@@ -16,11 +16,10 @@ import {
   messageOf,
   refreshMcp,
   retryFailed,
-  useFreshHealth,
   useFreshScan,
   useMcp,
+  useOpenedServer,
   useSources,
-  useServers,
   useTargetNames,
   type McpState,
   type MovableServer,
@@ -85,8 +84,16 @@ function useBeginSignIn() {
     try {
       const started = await begin.mutateAsync({ connection, origin: window.location.origin });
       if (started.status === "settings") return { message: started.message, inSettings: true };
-      if (started.status === "open") navigate.openUrl(started.url);
-      else void refreshMcp(client);
+      const health = queryKey("mcpHealth", { connection });
+      if (started.status === "open") {
+        // What is known from before the click is out of date, and so is a check on its way.
+        client.setQueryData<McpHealth>(health, { state: "sign-in", message: null });
+        void client.invalidateQueries({ queryKey: health });
+        navigate.openUrl(started.url);
+      } else {
+        void refreshMcp(client);
+        await client.invalidateQueries({ queryKey: health });
+      }
       return started.status;
     } catch (error) {
       return { message: messageOf(error), inSettings: false };
@@ -94,51 +101,51 @@ function useBeginSignIn() {
   };
 }
 
-/** Signs in to a server. When its page opens in the browser, watches until bb's copy answers. */
+/**
+ * Signs in to a server. Whether it is signed in is only ever what its last check found. While the
+ * sign-in page is open in the browser, this keeps checking.
+ */
 function useSignIn(connection: string) {
   const client = useQueryClient();
   const begin = useBeginSignIn();
-  const [phase, setPhase] = useState<"idle" | "starting" | "waiting" | "signed-in">("idle");
+  const [phase, setPhase] = useState<"idle" | "starting" | "waiting">("idle");
   const [problem, setProblem] = useState<Problem | null>(null);
   const waiting = phase === "waiting";
-  const health = useRpcQuery(
-    "mcpHealth",
-    { connection, fresh: true },
-    { enabled: waiting, refetchInterval: 3_000, staleTime: 0, gcTime: 0, retry: false },
-  );
-  const done = waiting && health.data?.state === "ok";
-  useEffect(() => {
-    if (!done) return;
-    // oxlint-disable-next-line react/set-state-in-effect -- the poll's answer ends the wait.
-    setPhase("signed-in");
-    void refreshMcp(client);
-  }, [client, done]);
+  const signedIn =
+    useRpcQuery(
+      "mcpHealth",
+      { connection },
+      { enabled: waiting, refetchInterval: 3_000, retry: false },
+    ).data?.state === "ok";
   useEffect(() => {
     if (!waiting) return;
-    const timer = setTimeout(() => setPhase("idle"), WAIT_FOR_SIGN_IN_MS);
-    return () => clearTimeout(timer);
-  }, [waiting]);
+    if (!signedIn) {
+      const timer = setTimeout(() => setPhase("idle"), WAIT_FOR_SIGN_IN_MS);
+      return () => clearTimeout(timer);
+    }
+    // oxlint-disable-next-line react/set-state-in-effect -- the check's answer ends the wait.
+    setPhase("idle");
+    void refreshMcp(client);
+    return;
+  }, [client, signedIn, waiting]);
   const start = async () => {
     setProblem(null);
     setPhase("starting");
     const begun = await begin(connection);
-    if (typeof begun === "string") setPhase(begun === "open" ? "waiting" : "signed-in");
-    else {
-      setPhase("idle");
-      setProblem(begun);
-    }
+    setPhase(begun === "open" ? "waiting" : "idle");
+    if (typeof begun !== "string") setProblem(begun);
   };
-  return { start: () => void start(), reset: () => setPhase("idle"), phase, problem };
+  return { start: () => void start(), busy: phase !== "idle", signedIn, problem };
 }
 type SignIn = ReturnType<typeof useSignIn>;
 
-const SignInAct = ({ signIn: { start, phase } }: { signIn: SignIn }) => (
+const SignInAct = ({ signIn: { start, busy, signedIn } }: { signIn: SignIn }) => (
   <Act
-    icon={phase === "signed-in" ? "Check" : "ai/sign-in"}
-    disabled={phase === "starting" || phase === "waiting"}
+    icon={signedIn && !busy ? "Check" : "ai/sign-in"}
+    disabled={busy || signedIn}
     onClick={start}
   >
-    {phase === "idle" ? "Sign in" : phase === "signed-in" ? "Signed in" : "Waiting…"}
+    {busy ? "Waiting…" : signedIn ? "Signed in" : "Sign in"}
   </Act>
 );
 
@@ -244,9 +251,8 @@ const STATE: Record<
 
 export function McpServerPage({ id }: { id: string }) {
   const mcp = useMcp();
-  const list = useServers();
+  const { list, server } = useOpenedServer(id);
   const targets = useTargetNames();
-  const server = mcp.servers.find((entry) => entry.id === id);
   if (mcp.unavailable !== null) return <Unavailable why={mcp.unavailable} retry={mcp.retry} />;
   if (server === undefined)
     return (
@@ -278,10 +284,9 @@ function Server({
 }) {
   const client = useQueryClient();
   const sources = useSources();
-  const signOut = useRpcMutation("mcpSignOut", { onSettled: () => refreshMcp(client) });
+  const signOut = useRpcMutation("mcpSignOut", { onSettled: () => refreshMcp(client, server.id) });
   const remove = useRemoveCopies();
   const signIn = useSignIn(server.id);
-  useFreshHealth(server, health?.state);
   const command = server.command !== undefined;
   const target = server.command ?? server.address ?? "";
   const project = sources.isPending
@@ -315,10 +320,7 @@ function Server({
                 icon="ai/sign-out"
                 variant="ghost"
                 disabled={signOut.isPending}
-                onClick={() => {
-                  signIn.reset();
-                  signOut.mutate({ connection: server.id });
-                }}
+                onClick={() => signOut.mutate({ connection: server.id })}
               >
                 Sign out
               </Act>
@@ -381,7 +383,7 @@ function Server({
               icon="Trash2"
               variant="destructive"
               disabled={remove.busy || health?.state !== "ok"}
-              onClick={() => void remove.run(server.slug, copies)}
+              onClick={() => void remove.run(server.id, copies)}
             >
               {copies.length === 1 ? "Remove that copy" : `Remove ${copies.length} copies`}
             </Act>
@@ -659,7 +661,7 @@ export function McpAddPage() {
         >
           <p>
             {only === 0
-              ? "Move to bb can't move the servers in your agents' own settings."
+              ? `Move to bb can't move the ${mcp.movable.length === 1 ? "server" : "servers"} in your agents' own settings.`
               : `${only === 1 ? "1 server is" : `${only} servers are`} only in your agents' own settings.`}
           </p>
         </Banner>
@@ -835,7 +837,7 @@ export function McpMovePage() {
                       <SignInButton connection={result.connection} />
                     )}
                     {result?.tone === "success" && (
-                      <MovedLink slug={result.connection} servers={mcp.servers} />
+                      <MovedLink id={result.connection} servers={mcp.servers} />
                     )}
                   </li>
                 );
@@ -868,8 +870,8 @@ export function McpMovePage() {
   );
 }
 
-function MovedLink({ slug, servers }: { slug: string | null; servers: readonly McpServer[] }) {
-  const server = servers.find((entry) => entry.slug === slug);
+function MovedLink({ id, servers }: { id: string | null; servers: readonly McpServer[] }) {
+  const server = servers.find((entry) => entry.id === id);
   if (server === undefined) return null;
   return (
     <PageLink

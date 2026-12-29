@@ -358,7 +358,7 @@ test("a spare MCP copy can go only while bb's own answers", async () => {
   fireEvent.click(remove);
   await waitFor(() => expect(calls("mcpRemoveCopies")).toHaveLength(1));
   expect(calls("mcpRemoveCopies")).toEqual([
-    { connection: "docs", places: [{ hostId: HOST, key: "key_docs" }] } as never,
+    { connection: "con_docs", places: [{ hostId: HOST, key: "key_docs" }] } as never,
   ]);
 });
 

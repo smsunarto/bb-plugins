@@ -15,8 +15,6 @@ export const mcpServerSchema = z.object({
   address: z.string().nullable(),
   /** The program it runs, without its arguments. Absent for a server with an address. */
   command: z.string().optional(),
-  /** Its command waits for a person's approval, also when the last check still found it running. */
-  needsApproval: z.boolean().optional(),
   enabled: z.boolean(),
   signedIn: z.boolean(),
   needsMoreAccess: z.boolean(),
@@ -62,7 +60,7 @@ export const localServerSchema = z.object({
   needsValues: z.array(z.string()),
   /** Why bb can't take it, or null when it can. */
   reason: z.string().nullable(),
-  /** The bb connection with the same address, or null when bb has none. */
+  /** The slug of the bb connection with the same address, or null when bb has none. */
   connection: z.string().nullable(),
 });
 export type LocalServer = z.infer<typeof localServerSchema>;
@@ -78,6 +76,7 @@ const place = z.object({ hostId: id, key: id }).strict();
 export const moveResultSchema = z.object({
   /** `kept` means bb has it, but a copy stayed because bb's own is not working yet. */
   outcome: z.enum(["moved", "kept", "failed"]),
+  /** Its id in bb. */
   connection: z.string().nullable(),
   /** What is left to do, or why it failed. */
   message: z.string().nullable(),
@@ -104,7 +103,7 @@ export const mcpContracts = {
     output: z.array(z.object({ id: z.string(), name: z.string(), connected: z.boolean() })),
   },
   mcpHealth: {
-    input: connection.extend({ fresh: z.boolean().optional() }),
+    input: connection,
     output: mcpHealthSchema,
   },
   mcpTools: { input: connection, output: z.object({ tools: z.array(mcpToolSchema) }) },

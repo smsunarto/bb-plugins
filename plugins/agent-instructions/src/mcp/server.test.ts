@@ -41,7 +41,7 @@ function setup({
   const connections: { id: string; slug: string; url: string }[] = [];
   const calls: { method: string; input: unknown }[] = [];
   const logs: string[] = [];
-  const published: string[] = [];
+  const published: unknown[] = [];
   let beforeWrite: (() => void) | null = null;
   const connection = (entry: (typeof connections)[number]) => ({
     ...entry,
@@ -90,7 +90,7 @@ function setup({
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   const bb = {
     log: { warn: (line: string) => logs.push(line) },
-    realtime: { publish: (channel: string) => published.push(channel) },
+    realtime: { publish: (...event: unknown[]) => published.push(event) },
     sdk: {
       plugins: {
         callRpc: async ({
@@ -145,7 +145,7 @@ function setup({
 
 test("moving a server adds it to bb, then takes it out of every agent's settings", async () => {
   const { mcp, files, places, calls } = setup();
-  expect(await mcp.mcpMove({ places })).toMatchObject({ outcome: "moved", connection: "docs" });
+  expect(await mcp.mcpMove({ places })).toMatchObject({ outcome: "moved", connection: "con_docs" });
   expect(JSON.parse(files.get(SETTINGS)!)).toEqual({
     theme: "dark",
     mcpServers: { other: { command: "x" } },
@@ -163,7 +163,7 @@ test("the agents keep their copies until bb's own copy answers", async () => {
     const before = new Map(files);
     expect(await mcp.mcpMove({ places })).toMatchObject({ outcome: "kept", next });
     expect(files).toEqual(before);
-    await expect(mcp.mcpRemoveCopies({ connection: "docs", places })).rejects.toThrow();
+    await expect(mcp.mcpRemoveCopies({ connection: "con_docs", places })).rejects.toThrow();
     expect(files).toEqual(before);
   }
 });
@@ -175,7 +175,7 @@ test("a server that needs a token says so, and passes on only the header it aske
   expect(calls.filter(({ method }) => method === "connections.setHeaderValues")).toEqual([
     {
       method: "connections.setHeaderValues",
-      input: { connection: "docs", values: { Authorization: TOKEN } },
+      input: { connection: "con_docs", values: { Authorization: TOKEN } },
     },
   ]);
 });
@@ -192,9 +192,12 @@ test("an agent rewriting its settings mid-edit loses nothing", async () => {
 
 test("a copy whose address no longer matches bb's stays", async () => {
   const { mcp, files, connections, places } = setup();
-  connections.push({ id: "con_x", slug: "elsewhere", url: "https://other.example.com/mcp" });
+  connections.push(
+    { id: "con_x", slug: "elsewhere", url: "https://other.example.com/mcp" },
+    { id: "con_docs", slug: "docs", url: "https://docs.example.com/new" },
+  );
   const before = new Map(files);
-  const result = await mcp.mcpRemoveCopies({ connection: "docs", places });
+  const result = await mcp.mcpRemoveCopies({ connection: "con_docs", places });
   expect(result.removed).toBe(0);
   expect(result.failed).toHaveLength(2);
   expect(files).toEqual(before);
@@ -285,7 +288,6 @@ test("bb's own reason stays for a server with an address", async () => {
 test("each answer to a sign-in says what comes next", async () => {
   const begin = async (answer: object) => {
     const made = setup({ state: "sign-in", answers: { "connections.signIn": answer } });
-    await made.mcp.mcpHealth({ connection: "docs" });
     return { ...made, started: await made.mcp.mcpSignIn({ connection: "docs" }) };
   };
   const open = await begin({ status: "open", authorizationUrl: "https://a.example", expiresAt: 1 });
@@ -296,10 +298,7 @@ test("each answer to a sign-in says what comes next", async () => {
   }
   const done = await begin({ status: "signed_in" });
   expect(done.started).toEqual({ status: "signed-in" });
-  expect(done.published).toEqual(["mcpChanged"]);
-  // The answer from before the sign-in is gone.
-  await done.mcp.mcpHealth({ connection: "docs" });
-  expect(done.calls.filter(({ method }) => method === "connections.test")).toHaveLength(2);
+  expect(done.published).toEqual([["mcpChanged", "docs"]]);
 });
 
 test("a connection that runs a command shows it, and says when it waits for approval", async () => {
@@ -322,7 +321,6 @@ test("a connection that runs a command shows it, and says when it waits for appr
               cwd: null,
               env: [],
             },
-            launch: { approved: false },
           },
         ],
       },
@@ -335,7 +333,6 @@ test("a connection that runs a command shows it, and says when it waits for appr
     [URL_DOCS, undefined],
     [null, "/usr/bin/uvx …"],
   ]);
-  expect(servers.map(({ needsApproval }) => needsApproval)).toEqual([undefined, undefined, true]);
   expect(await mcp.mcpHealth({ connection: "local" })).toEqual({
     state: "approval",
     message: "Approve it.",
@@ -373,37 +370,140 @@ test("no argument of a command reaches the page", async () => {
   }
 });
 
-test("a check that answers after the sign-in it was overtaken by changes nothing", async () => {
-  const late = Promise.withResolvers<unknown>();
-  const answers: Record<string, unknown> = {
-    "connections.test": late.promise,
-    "connections.signIn": { status: "signed_in" },
+/** The gateway's answers to checks, given by hand and in any order. */
+function byHand(more: Record<string, unknown> = {}) {
+  const answers: Record<string, unknown> = { ...more };
+  const made = setup({ answers });
+  const next = () => {
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    answers["connections.test"] = promise;
+    return resolve;
   };
-  const { mcp } = setup({ answers });
-  const overtaken = mcp.mcpHealth({ connection: "docs", fresh: true });
-  await mcp.mcpSignIn({ connection: "docs" });
-  answers["connections.test"] = { ok: true };
-  expect(await mcp.mcpHealth({ connection: "docs" })).toMatchObject({ state: "ok" });
-  late.resolve({ ok: false, reason: "needs_sign_in", error: "Sign in." });
-  expect(await overtaken).toMatchObject({ state: "ok" });
-  expect(await mcp.mcpHealth({ connection: "docs" })).toMatchObject({ state: "ok" });
+  const checks = () => made.calls.filter(({ method }) => method === "connections.test").length;
+  return { ...made, answers, next, checks };
+}
+const OUT = { ok: false, reason: "needs_sign_in", error: "Sign in." };
+
+test("checks of one server at once share a call, and no answer is kept", async () => {
+  const { mcp, next, checks } = byHand();
+  const answer = next();
+  const both = [mcp.mcpHealth({ connection: "docs" }), mcp.mcpHealth({ connection: "docs" })];
+  answer({ ok: true });
+  expect(await Promise.all(both)).toMatchObject([{ state: "ok" }, { state: "ok" }]);
+  expect(checks()).toBe(1);
+
+  // Its approval is taken back and given again in bb's settings, which tell this module nothing.
+  for (const [said, state] of [
+    [{ ok: false, reason: "needs_approval", error: "Approve it." }, "approval"],
+    [{ ok: false, reason: "unreachable", error: "It crashed." }, "unreachable"],
+  ] as const) {
+    next()(said);
+    expect(await mcp.mcpHealth({ connection: "docs" })).toMatchObject({ state });
+  }
+  expect(checks()).toBe(3);
 });
 
-test("an answer a person settles in bb's settings is asked again, and others are remembered", async () => {
-  for (const [reason, reads] of [
-    ["needs_approval", 2],
-    ["needs_sign_in", 2],
-    ["unreachable", 1],
-  ] as const) {
-    const answers: Record<string, unknown> = {
-      "connections.test": { ok: false, reason, error: "Not now." },
-    };
-    const { mcp, calls } = setup({ answers });
-    await mcp.mcpHealth({ connection: "docs" });
-    answers["connections.test"] = { ok: true };
-    const { state } = await mcp.mcpHealth({ connection: "docs" });
-    expect([reason, state]).toEqual([reason, reads === 2 ? "ok" : "unreachable"]);
-    await mcp.mcpHealth({ connection: "docs" });
-    expect(calls.filter(({ method }) => method === "connections.test")).toHaveLength(reads);
+test("a check asked for after a sign-in began never joins one from before", async () => {
+  for (const status of ["open", "signed_in"]) {
+    const { mcp, next, checks } = byHand({
+      "connections.signIn": { status, authorizationUrl: "https://a.example" },
+    });
+    const old = next();
+    const before = mcp.mcpHealth({ connection: "docs" });
+    await mcp.mcpSignIn({ connection: "docs" });
+    const fresh = next();
+    const after = mcp.mcpHealth({ connection: "docs" });
+    old({ ok: true });
+    expect(await before).toMatchObject({ state: "ok" });
+    // The old one ending leaves the new one shared.
+    const joined = mcp.mcpHealth({ connection: "docs" });
+    fresh(OUT);
+    expect(await Promise.all([after, joined])).toMatchObject([
+      { state: "sign-in" },
+      { state: "sign-in" },
+    ]);
+    expect(checks()).toBe(2);
   }
+});
+
+test("removing a server never checks it again, nor asks a window to", async () => {
+  const { mcp, next, checks, published } = byHand();
+  const answer = next();
+  const before = mcp.mcpHealth({ connection: "docs" });
+  await mcp.mcpRemove({ connection: "docs" });
+  answer({ ok: true });
+  await before;
+  expect(checks()).toBe(1);
+  expect(published).toEqual([["mcpChanged", null]]);
+});
+
+test("a Cursor server without a web address is never taken for one bb has", async () => {
+  const { mcp, files } = setup({
+    answers: {
+      "connections.list": {
+        connections: [
+          {
+            id: "con_local",
+            slug: "blender",
+            name: "Blender",
+            url: "",
+            command: { command: "/usr/bin/uvx", args: [] },
+            enabled: true,
+            homeProjectId: null,
+            signIn: null,
+          },
+        ],
+      },
+    },
+  });
+  const path = "/home/me/.cursor/mcp.json";
+  files.set(
+    path,
+    JSON.stringify({
+      mcpServers: { empty: { command: "node", url: "" }, socket: { url: "ws://127.0.0.1:1" } },
+    }),
+  );
+  const before = files.get(path);
+  const found = (await mcp.mcpScan({ hostId: HOST })).found.filter(({ path: at }) => at === path);
+  expect(found.map(({ name, reason, connection }) => [name, reason, connection])).toEqual([
+    ["empty", "Can't be moved: runs a local command", null],
+    ["socket", "Not a complete HTTP or HTTPS address.", null],
+  ]);
+  const places = found.map(({ key }) => ({ hostId: HOST, key }));
+  expect(await mcp.mcpRemoveCopies({ connection: "con_local", places })).toMatchObject({
+    removed: 0,
+  });
+  expect(files.get(path)).toBe(before);
+});
+
+test("Move to bb refuses a server bb gives a reason for, and moves one bb already has", async () => {
+  const entry = { ...command, transport: "http", url: URL_DOCS, needsValues: [] };
+  const scanned = (more: object) => ({ found: [{ ...entry, ...more }], unreadable: [] });
+  const places = [{ hostId: HOST, key: "k_blender" }];
+  const reason = "The gateway cannot set these headers.";
+  const refused = setup({ answers: { "imports.scan": scanned({ reason }) } });
+  await expect(refused.mcp.mcpMove({ places })).rejects.toMatchObject({ message: reason });
+  expect(refused.calls.some(({ method }) => method === "imports.apply")).toBe(false);
+
+  const has = setup({
+    state: "sign-in",
+    answers: { "imports.scan": scanned({ reason: "Already connected.", existing: "docs" }) },
+  });
+  has.connections.push({ id: "con_docs", slug: "docs", url: URL_DOCS });
+  expect(await has.mcp.mcpMove({ places })).toMatchObject({
+    outcome: "kept",
+    connection: "con_docs",
+  });
+});
+
+test("a copy stays while bb's own waits for approval, and that is what it says", async () => {
+  const { mcp, files, connections, places } = setup({
+    answers: { "connections.test": { ok: false, reason: "needs_approval", error: "Approve it." } },
+  });
+  connections.push({ id: "con_docs", slug: "docs", url: URL_DOCS });
+  const before = new Map(files);
+  await expect(mcp.mcpRemoveCopies({ connection: "con_docs", places })).rejects.toMatchObject({
+    message: "Approve bb's copy first. Without it, no working copy would be left.",
+  });
+  expect(files).toEqual(before);
 });

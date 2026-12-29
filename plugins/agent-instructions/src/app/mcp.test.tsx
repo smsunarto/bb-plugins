@@ -6,7 +6,7 @@ import { GATEWAY } from "../shared/gateway.ts";
 // The DOM must exist before the SDK's render harness is evaluated.
 installDom();
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
-const { cleanup, fireEvent, waitFor } = await import("@testing-library/react");
+const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
 const { queryClient } = await import("./query.ts");
 await import("./pages/late.tsx");
 
@@ -55,13 +55,11 @@ async function open(
     servers = [HTTP],
     health = { state: "sign-in", message: null } as McpHealth,
     scan = [] as LocalServer[],
-    signIn = { status: "signed-in" } as SignInStart | Error,
-    /** What the page's second check of the server answers instead, when it does. */
-    late = null as Promise<McpHealth> | null,
+    signIn = { status: "signed-in" } as SignInStart | Error | Promise<SignInStart>,
   } = {},
 ) {
-  const state = { servers, health };
-  let reads = 0;
+  /** `next` answers the next check instead of `health`. */
+  const state = { servers, health, next: null as Promise<McpHealth> | null };
   const panel = (await loaded).navPanels[0]!;
   const rpc = {
     rules: async () => ({ revision: 1, rules: [] }),
@@ -86,8 +84,9 @@ async function open(
     mcpServers: async () => ({ unavailable: null, servers: state.servers }),
     mcpMachines: async () => [{ id: HOST, name: "Desk", connected: true }],
     mcpHealth: async () => {
-      reads++;
-      return reads === 2 && late !== null ? late : state.health;
+      const { next } = state;
+      state.next = null;
+      return next ?? state.health;
     },
     mcpSignOut: async () => {
       state.servers = [HTTP];
@@ -101,14 +100,18 @@ async function open(
       return { connection: HTTP.id, health: state.health };
     },
     mcpSignIn: async () => {
-      if (signIn instanceof Error) throw signIn;
-      if (signIn.status === "signed-in") {
+      const begun = await signIn;
+      if (begun instanceof Error) throw begun;
+      if (begun.status === "signed-in") {
         state.servers = [{ ...HTTP, signedIn: true }];
         state.health = { state: "ok", message: null };
       }
-      return signIn;
+      return begun;
     },
-    mcpMove: async () => ({ outcome: "moved", connection: "new", message: null, next: null }),
+    mcpMove: async () =>
+      state.health.state === "sign-in" && state.servers.length > 0
+        ? { outcome: "kept", connection: "con_docs", message: null, next: "sign-in" }
+        : { outcome: "moved", connection: "new", message: null, next: null },
   };
   const slot = renderSlot(panel, { subPath }, { rpc: rpc as never });
   const Page = panel.component;
@@ -180,23 +183,133 @@ for (const [caller, start] of Object.entries(CALLERS)) {
   });
 }
 
-test("a check from before the sign-in can't sign the server page out again", async () => {
-  const late = Promise.withResolvers<McpHealth>();
-  const { slot, calls } = await open("mcp/con_docs", { late: late.promise });
-  const signIn = await slot.findByRole("button", { name: "Sign in" });
-  await waitFor(() => expect(calls("mcpHealth").length).toBeGreaterThan(1));
-  fireEvent.click(signIn);
-  await slot.findByRole("button", { name: "Sign out" });
-  late.resolve({ state: "sign-in", message: null });
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(slot.getByRole("button", { name: "Sign out" })).toBeTruthy();
+const OK: McpHealth = { state: "ok", message: null };
+const OUT: McpHealth = { state: "sign-in", message: null };
+const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+const button = async ({ slot }: Opened, name: string) =>
+  (await slot.findByRole("button", { name })) as HTMLButtonElement;
+
+test("a page that opens reads the list once and checks its server once, each time", async () => {
+  for (const _ of ["cold", "with everything known"]) {
+    const { slot, calls } = await open("mcp/con_docs");
+    await slot.findByRole("button", { name: "Sign in" });
+    await settled();
+    expect(calls("mcpServers")).toHaveLength(1);
+    expect(calls("mcpHealth").map(({ input }) => input)).toEqual([{ connection: "con_docs" }]);
+    slot.unmount();
+  }
 });
 
-test("signing out offers the sign-in again", async () => {
-  const { slot } = await CALLERS["the server page"]({ status: "signed-in" });
-  fireEvent.click(await slot.findByRole("button", { name: "Sign out" }));
-  await slot.findByRole("button", { name: "Sign in" });
-  expect(slot.queryByRole("button", { name: "Signed in" }) === null).toBe(true);
+test("a change to one server checks that one, and a change to the list checks none", async () => {
+  const wiki = { ...HTTP, id: "con_wiki", slug: "wiki", name: "Wiki" };
+  const { slot, calls } = await open("attention", { servers: [HTTP, wiki] });
+  await slot.findByText("Wiki needs you to sign in again.");
+  const checked = () =>
+    calls("mcpHealth").map(({ input }) => (input as { connection: string }).connection);
+  expect(checked()).toEqual(["con_docs", "con_wiki"]);
+  await slot.emitRealtime("mcpChanged", "con_docs");
+  await settled();
+  expect(checked()).toEqual(["con_docs", "con_wiki", "con_docs"]);
+  await slot.emitRealtime("mcpChanged", null);
+  await settled();
+  expect(checked()).toHaveLength(3);
+});
+
+test("only an answer asked for after the click ends the wait for a sign-in", async () => {
+  const page = await open("mcp/con_docs", {
+    signIn: { status: "open", url: "https://login.example.com/" },
+  });
+  const { slot, state } = page;
+  const signIn = await button(page, "Sign in");
+  // A check from before the click is still on its way.
+  const before = Promise.withResolvers<McpHealth>();
+  state.next = before.promise;
+  await slot.emitRealtime("mcpChanged", "con_docs");
+  fireEvent.click(signIn);
+  expect((await button(page, "Waiting…")).disabled).toBe(true);
+  before.resolve(OK);
+  await settled();
+  expect((await button(page, "Waiting…")).disabled).toBe(true);
+  expect(slot.container.textContent).toContain("Signed out");
+
+  state.health = OK;
+  state.servers = [{ ...HTTP, signedIn: true }];
+  await slot.emitRealtime("mcpChanged", "con_docs");
+  // The second sign-in on the same page waits as the first did.
+  fireEvent.click(await button(page, "Sign out"));
+  fireEvent.click(await button(page, "Sign in"));
+  await button(page, "Waiting…");
+  await settled();
+  await button(page, "Waiting…");
+  expect(slot.container.textContent).toContain("Signed out");
+});
+
+test("an ok that arrives while a sign-in starts doesn't end the wait for it", async () => {
+  const begun = Promise.withResolvers<SignInStart>();
+  const page = await open("mcp/con_docs", { signIn: begun.promise });
+  const signIn = await button(page, "Sign in");
+  const before = Promise.withResolvers<McpHealth>();
+  page.state.next = before.promise;
+  await page.slot.emitRealtime("mcpChanged", "con_docs");
+  fireEvent.click(signIn);
+  before.resolve(OK);
+  await settled();
+  // The check asked for after the click takes its time.
+  const after = Promise.withResolvers<McpHealth>();
+  page.state.next = after.promise;
+  begun.resolve({ status: "open", url: "https://login.example.com/" });
+  await waitFor(() => expect(page.asked()).toContain("https://login.example.com/"));
+  await settled();
+  expect((await button(page, "Waiting…")).disabled).toBe(true);
+  expect(page.slot.container.textContent).toContain("Signed out");
+
+  page.state.servers = [{ ...HTTP, signedIn: true }];
+  after.resolve(OK);
+  await button(page, "Sign out");
+});
+
+test("a check from before a sign-in bb finished by itself can't undo it", async () => {
+  const page = await open("mcp/con_docs");
+  const signIn = await button(page, "Sign in");
+  const before = Promise.withResolvers<McpHealth>();
+  page.state.next = before.promise;
+  await page.slot.emitRealtime("mcpChanged", "con_docs");
+  fireEvent.click(signIn);
+  await button(page, "Sign out");
+  before.resolve(OUT);
+  await settled();
+  await button(page, "Sign out");
+});
+
+test("a server signed out elsewhere offers the sign-in again", async () => {
+  const page = await CALLERS["the server page"]({ status: "signed-in" });
+  await button(page, "Sign out");
+  page.state.servers = [HTTP];
+  page.state.health = OUT;
+  await page.slot.emitRealtime("mcpChanged", "con_docs");
+  expect((await button(page, "Sign in")).disabled).toBe(false);
+  expect(page.slot.container.textContent).toContain("Signed out");
+});
+
+test("a moved server's sign-in goes by its id, and its button follows the server", async () => {
+  const page = await open("mcp/move", { servers: [], scan: [found("docs")] });
+  const { slot, state, calls } = page;
+  state.servers = [HTTP];
+  fireEvent.click(await button(page, "Move 1 to bb"));
+  fireEvent.click(await button(page, "Sign in"));
+  expect((await button(page, "Signed in")).disabled).toBe(true);
+  expect(calls("mcpSignIn")[0]!.input).toMatchObject({ connection: "con_docs" });
+  state.health = OUT;
+  await slot.emitRealtime("mcpChanged", "con_docs");
+  expect((await button(page, "Sign in")).disabled).toBe(false);
+});
+
+test("a copy in bb that waits for approval says so among the duplicates", async () => {
+  const { slot } = await open("duplicates", {
+    health: { state: "approval", message: null },
+    scan: [found("docs", { connection: "docs" })],
+  });
+  await slot.findByText("bb's copy needs approval");
 });
 
 test("a server that was added is not added again when its sign-in did not start", async () => {
@@ -256,29 +369,21 @@ test("a command that waits for approval shows what it runs and where to approve 
   await back.slot.findByText("Answers");
 });
 
-test("an approval taken back shows, whatever the last check of the command found", async () => {
-  const { slot, state } = await open("mcp/con_blender", {
-    servers: [COMMAND],
-    health: { state: "ok", message: null },
-  });
-  await slot.findByText("Answers");
-  // The check is still the remembered one; only bb's list of connections knows.
-  state.servers = [{ ...COMMAND, needsApproval: true }];
-  await slot.emitRealtime("mcpChanged", null);
-  await slot.findByText("Needs approval");
-  expect(slot.container.textContent).not.toContain("Answers");
-  await slot.findByText("bb runs this command only after you approve it.");
-  state.servers = [COMMAND];
-  await slot.emitRealtime("mcpChanged", null);
-  await slot.findByText("Answers");
-  slot.unmount();
+test("an approval given or taken back in bb's settings shows as the page opens again", async () => {
+  for (const [health, text] of [
+    [OK, "Answers"],
+    [{ state: "approval", message: null }, "Needs approval"],
+    [OK, "Answers"],
+  ] as const) {
+    const { slot } = await open("mcp/con_blender", { servers: [COMMAND], health });
+    await slot.findByText(text);
+    slot.unmount();
+  }
+});
 
-  // Taken back in bb's settings, which tell this plugin nothing. The page asks as it opens again.
-  const back = await open("mcp/con_blender", {
-    servers: [{ ...COMMAND, needsApproval: true }],
-    health: { state: "ok", message: null },
-  });
-  await back.slot.findByText("Needs approval");
+test("one server that can't be moved is spoken of as one", async () => {
+  const { slot } = await open("mcp/add", { servers: [], scan: [local("blender")] });
+  await slot.findByText("Move to bb can't move the server in your agents' own settings.");
 });
 
 test("Needs attention names a command that waits for approval", async () => {

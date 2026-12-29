@@ -130,7 +130,7 @@ export function DuplicatesPage() {
     </IconChip>
   );
   const removeAll = async () => {
-    for (const { server, places } of removable) await copies.run(server.slug, places);
+    for (const { server, places } of removable) await copies.run(server.id, places);
   };
 
   return (
@@ -177,7 +177,7 @@ export function DuplicatesPage() {
                   state={mcp.health.get(server.id)?.state}
                   targets={targets}
                   busy={copies.busy}
-                  onRemove={() => void copies.run(server.slug, places)}
+                  onRemove={() => void copies.run(server.id, places)}
                 />
               ))}
             </Group>
@@ -429,11 +429,13 @@ function ServerLine({
   const note =
     state === "sign-in"
       ? "bb is signed out"
-      : state === "unreachable"
-        ? "bb's copy does not answer"
-        : other !== undefined
-          ? `Called "${other.name}" there`
-          : undefined;
+      : state === "approval"
+        ? "bb's copy needs approval"
+        : state === "unreachable"
+          ? "bb's copy does not answer"
+          : other !== undefined
+            ? `Called "${other.name}" there`
+            : undefined;
   return (
     <Row
       icon={ICON.mcp}

@@ -120,12 +120,7 @@ export function useMcp(): McpState {
       new Map(
         results.flatMap(({ data, isError }, index) => {
           const server = list.filter(({ enabled }) => enabled)[index];
-          const read = data ?? (isError ? null : undefined);
-          // An approval taken back outdates a check from when the command could still run.
-          const known =
-            server?.needsApproval === true && read?.state !== "approval"
-              ? ({ state: "approval", message: null } as const)
-              : read;
+          const known = data ?? (isError ? null : undefined);
           return known === undefined || server === undefined ? [] : [[server.id, known] as const];
         }),
       ),
@@ -207,35 +202,36 @@ export function useFreshScan(): void {
 }
 
 /**
- * Asks again as a server's page opens for what a person changes elsewhere, such as in bb's MCP
- * settings: a command's approval, and a check that was waiting for one or for a sign-in.
+ * Reads bb's servers and checks this one as its page opens, behind what is already shown. bb's own
+ * settings change a sign-in or an approval without telling this plugin.
  */
-export function useFreshHealth(server: McpServer, state: McpHealth["state"] | undefined): void {
-  const client = useQueryClient();
-  const connection = server.id;
-  const runsCommand = server.command !== undefined;
-  const waits = state === "sign-in" || state === "approval";
-  useEffect(() => {
-    if (runsCommand) void client.invalidateQueries({ queryKey: queryKey("mcpServers") });
-  }, [client, runsCommand]);
-  useEffect(() => {
-    if (!waits) return;
-    const check = async () => {
-      const key = queryKey("mcpHealth", { connection });
-      await client.invalidateQueries({ queryKey: key });
-      if (client.getQueryData<McpHealth>(key)?.state === "ok")
-        await client.invalidateQueries({ queryKey: queryKey("mcpServers") });
-    };
-    void check();
-  }, [client, connection, waits]);
+export function useOpenedServer(id: string) {
+  const list = useRpcQuery("mcpServers", null, { staleTime: MINUTE, refetchOnMount: "always" });
+  const server = list.data?.servers.find((entry) => entry.id === id);
+  useRpcQuery(
+    "mcpHealth",
+    { connection: id },
+    {
+      enabled: server?.enabled === true,
+      staleTime: 5 * MINUTE,
+      refetchOnMount: "always",
+      retry: false,
+    },
+  );
+  return { list, server };
 }
 
-const MCP_READS = new Set(["mcpServers", "mcpHealth", "mcpScan", "mcpTools"]);
-
-export const refreshMcp = (client: QueryClient) =>
-  client.invalidateQueries({
-    predicate: ({ queryKey: [method] }) => MCP_READS.has(String(method)),
-  });
+/** Reads again which servers there are, and what is known of the one connection that changed. */
+export function refreshMcp(client: QueryClient, connection?: string): Promise<void> {
+  const lists = ["mcpServers", "mcpScan"].map((method) => [method]);
+  const own =
+    connection === undefined
+      ? []
+      : [queryKey("mcpHealth", { connection }), queryKey("mcpTools", { connection })];
+  return Promise.all(
+    [...lists, ...own].map((key) => client.invalidateQueries({ queryKey: key })),
+  ).then(() => undefined);
+}
 
 function revisionsOf(payload: unknown): { catalog: number | null; rules: number | null } {
   const read = (key: string) => {
@@ -273,7 +269,9 @@ export function useLiveUpdates(): void {
       void client.invalidateQueries({ queryKey: queryKey("projectDuplicates") });
     }
   });
-  useRealtime("mcpChanged", () => void refreshMcp(client));
+  useRealtime("mcpChanged", (connection: unknown) => {
+    void refreshMcp(client, typeof connection === "string" ? connection : undefined);
+  });
 }
 
 /** A change to the catalog; every view that lists it follows. */
