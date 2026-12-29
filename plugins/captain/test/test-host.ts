@@ -1448,7 +1448,8 @@ export async function captainHost(options: FakeOptions = {}) {
       sdk: createFakeSdk(state),
     });
     // Both have the one `data.db`; each fake host would open its own.
-    return start({ ...next.bb, storage: current.bb.storage }, startOptions);
+    const bb: BbPluginApi = Object.create(next.bb, { storage: { value: current.bb.storage } });
+    return start(bb, startOptions);
   };
   const { int: _int, ...exposed } = state;
   return {
