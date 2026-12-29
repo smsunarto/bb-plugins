@@ -1,10 +1,12 @@
 import { describe, expect, test } from "vitest";
 import { madeByCommand } from "./git-commands.ts";
+import { DID_NOTHING, withEvents } from "./thread-did.ts";
 
 const NOTHING = { branches: [], commits: [] };
 const branches = (command: string, output: string) => madeByCommand(command, output).branches;
 
 // Outputs are what git 2.56 printed in a scratch repository, with the names changed.
+// The words of git before 2.35 for tracking, `Branch 'a' set up …`, are from its source.
 describe("branches git said were made", () => {
   test.each([
     ["git switch -c a", "Switched to a new branch 'a'"],
@@ -25,6 +27,12 @@ describe("branches git said were made", () => {
       "git push -u origin a",
       "To github.com:owner/repo.git\n * [new branch]      a -> a\nbranch 'a' set up to track 'origin/a'.",
     ],
+    [
+      "git checkout -b a origin/main 2>&1 | head -1",
+      "Branch 'a' set up to track remote branch 'main' from 'origin'.",
+    ],
+    [`/bin/zsh -lc 'cd ~/repo&&(git switch -c a)'`, "Switched to a new branch 'a'"],
+    ["/usr/bin/git switch -c a", "Switched to a new branch 'a'"],
     ["git push origin HEAD:a", "To github.com:owner/repo.git\n * [new branch]      HEAD -> a"],
   ])("%s", (command, output) => expect(new Set(branches(command, output))).toEqual(new Set(["a"])));
 
@@ -47,7 +55,12 @@ describe("branches git said were made", () => {
       "git push -u origin a",
       "To github.com:owner/repo.git\n   1d37fc7..0dbd226  a -> a\nbranch 'a' set up to track 'origin/a'.",
     ],
+    [
+      "git fetch origin scott/other:scott/other 2>&1 | tail -1",
+      " * [new branch]      scott/other -> scott/other",
+    ],
     ["cat switch.log", "Switched to a new branch 'a'"],
+    ["cat git.log", "Switched to a new branch 'scott/other'"],
   ])("none: %s", (command, output) => expect(branches(command, output)).toEqual([]));
 
   test("a push after a fetch, and one whose first line was cut off", () => {
@@ -58,8 +71,18 @@ describe("branches git said were made", () => {
     expect(branches("git push 2>&1 | tail -1", pushed)).toEqual(["a"]);
   });
 
+  test("a push in the background, read later by a command that does not say so", () => {
+    const pushed = "To github.com:owner/repo.git\n * [new branch]      HEAD -> a";
+    expect(branches("git ls-remote origin a; tail -5 out.log", pushed)).toEqual(["a"]);
+    expect(branches("tail -5 out.log", pushed)).toEqual([]);
+  });
+
   test.each([
     ["git switch a", "Switched to a new branch 'a'\nbranch 'a' set up to track 'origin/a'."],
+    [
+      "git switch scott/other",
+      "Branch 'scott/other' set up to track remote branch 'scott/other' from 'origin'.\nSwitched to a new branch 'scott/other'",
+    ],
     [
       "git worktree add ../a a",
       "Preparing worktree (new branch 'a')\nbranch 'a' set up to track 'origin/a'.\nHEAD is now at 1d37fc7 Initial commit",
@@ -83,8 +106,26 @@ describe("commits git said it made", () => {
 
   test.each([
     ["cat git.log", "[main 0dbd226] One thing"],
+    ["cat git-commit.log", "[scott/other c0ffee1] Other work"],
+    [`git show --after="9 am"`, "[scott/other c0ffee1] Other work"],
+    ["git merge scott/other", "[scott/other c0ffee1] Other work"],
+    ["git commit", "[ 46%\rdone 0dbd226]\n[ 46%\u2028done 0dbd226]\n[ 46%\u2029done 0dbd226]"],
     ["git commit", "\x1b[32m✔ [lint 0dbd226]\x1b[0m\n[13:22:01] checked\n[0dbd226]\n[main 0dbd226"],
   ])("none: %s", (command, output) => expect(madeByCommand(command, output)).toEqual(NOTHING));
+});
+
+test("a noisy command leaves what the thread did before", () => {
+  const ran = (command: string, aggregatedOutput: string) => ({
+    type: "item/completed",
+    data: { item: { type: "commandExecution", status: "completed", command, aggregatedOutput } },
+  });
+  const id = (at: number) => at.toString(16).padStart(7, "0");
+  const noise = Array.from({ length: 10_000 }, (_, at) => `[a ${id(at)}]`).join("\n");
+  const log = [ran("git commit", "[a c0ffee1] One thing"), ran("git commit", `${noise}\n${noise}`)];
+  const { commits } = withEvents(DID_NOTHING, log, "/repo");
+  expect(commits).toEqual(["c0ffee1", ...Array.from({ length: 50 }, (_, at) => id(9_950 + at))]);
+  const pushes = noise.replace(/^\[a (\w+)\]$/gm, " * [new branch] $1 -> $1");
+  expect(branches("git push", pushes)).toHaveLength(50);
 });
 
 const CLEAN = "On branch main\nYour branch is up to date with 'origin/main'.\n\n";
@@ -121,12 +162,19 @@ test("the longest and oddest output takes milliseconds", () => {
     " * [new branch] ",
     " * [new branch] a -> b\n",
     "From x\n",
+    "[\r",
+    "[\u2028",
   ];
-  const quoted = ["branch '", "branch 'a' set up to track 'b\n", "Switched to a new branch '\n"];
+  const quoted = [
+    "branch '",
+    "branch 'a' set up to track 'b\n",
+    "Switched to a new branch '\n",
+    "branch 'a\r",
+  ];
   const took = [...lines, ...quoted, " ", "\n", "\x1b[32mhello\x1b[0m\r"].map((text) => {
     const output = fill(text);
     const from = performance.now();
-    madeByCommand("git commit", output);
+    madeByCommand("git commit && git push", output);
     return performance.now() - from;
   });
   // A few milliseconds each here; far more than that on a busy machine is still far from seconds.

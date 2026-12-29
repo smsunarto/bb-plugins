@@ -6,27 +6,43 @@
  */
 const MAX_OUTPUT = 1024 * 1024;
 
-const GIT = /\bgit\b/;
-const COMMITS = /\b(?:commit|cherry-pick|revert|merge|am)\b/;
+/** Kept from one command, so a noisy one leaves room for what the thread did before. */
+const MAX_CLAIMS = 50;
+
+const GIT = /(?:^|[\s;|&("'`/])git\s/;
+const COMMITS = /\b(?:commit|cherry-pick|revert)\b/;
+const PUSHES = /\bpush\b/;
 /** `[branch 1a2b3c4] subject` */
-const COMMITTED = /^\[[^\]\n]{1,300} ([0-9a-f]{7,40})\]/gm;
+const COMMITTED = /^\[[^\]\r\n\u2028\u2029]{1,300} ([0-9a-f]{7,40})\]/gm;
+const NAME = String.raw`([^'\r\n\u2028\u2029]{1,300})`;
 /** A new branch here. */
-const NEW_BRANCH =
-  /^(?:Switched to a new branch '([^'\n]{1,300})'|Preparing worktree \(new branch '([^'\n]{1,300})'\))/gm;
+const NEW_BRANCH = new RegExp(
+  String.raw`^(?:Switched to a new branch '${NAME}'|Preparing worktree \(new branch '${NAME}'\))`,
+  "gm",
+);
 /** Below `To`, a branch pushed for the first time; below `From`, one got from the remote. */
 const NEW_ON_REMOTE = /^(?:(From|To) \S| \* \[new branch\] +(\S{1,300}) -> (\S{1,300})$)/gm;
-const TRACKS = /^branch '([^'\n]{1,300})' set up to track '[^'/\n]{1,300}\/([^'\n]{1,300})'/gm;
+/** `'origin/main'`, or before git 2.35 `remote branch 'main' from 'origin'`. */
+const TRACKS = new RegExp(
+  String.raw`^[bB]ranch '${NAME}' set up to track (?:remote branch '|'[^'/\r\n\u2028\u2029]{1,300}/)${NAME}'`,
+  "gm",
+);
 
 /** Branch names, and the short ids of commits. */
 export type Made = { branches: string[]; commits: string[] };
 
-/** Branches first pushed from what is checked out or by their own name: from a commit's id, it can be another thread's work. */
-function firstPushed(output: string): string[] {
+const latest = (found: string[]) => [...new Set(found.reverse())].slice(0, MAX_CLAIMS).reverse();
+
+/**
+ * Branches first pushed from what is checked out or by their own name: from a
+ * commit's id, it can be another thread's work. `pushed`: whether a line with
+ * neither header above it is a push's, as a cut one can be.
+ */
+function firstPushed(output: string, pushed: boolean): string[] {
   const branches: string[] = [];
-  let fetched = false;
   for (const [, header, from, to] of output.matchAll(NEW_ON_REMOTE))
-    if (header) fetched = header === "From";
-    else if (!fetched && (from === "HEAD" || from === to)) branches.push(to!);
+    if (header) pushed = header === "To";
+    else if (pushed && (from === "HEAD" || from === to)) branches.push(to!);
   return branches;
 }
 
@@ -38,11 +54,13 @@ export function madeByCommand(command: string, printed: string): Made {
   const fetched = new Set(tracks.flatMap(({ branch, on }) => (branch === on ? [branch] : [])));
   const made = Array.from(output.matchAll(NEW_BRANCH), ([, here, elsewhere]) => here ?? elsewhere!);
   return {
-    branches: [
+    branches: latest([
       ...made.filter((branch) => !fetched.has(branch)),
       ...tracks.flatMap(({ branch, on }) => (branch === on ? [] : [branch])),
-      ...firstPushed(output),
-    ],
-    commits: COMMITS.test(command) ? Array.from(output.matchAll(COMMITTED), ([, id]) => id!) : [],
+      ...firstPushed(output, PUSHES.test(command)),
+    ]),
+    commits: COMMITS.test(command)
+      ? latest(Array.from(output.matchAll(COMMITTED), ([, id]) => id!))
+      : [],
   };
 }
