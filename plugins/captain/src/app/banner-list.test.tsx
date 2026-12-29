@@ -107,7 +107,7 @@ describe("shipping from a row", () => {
     // The failed one says why in its row, where Ship is the user's own call.
     U.tokens(view.slot.getByTitle("2 checks failed"), "text-destructive-text");
     U.btn(row(view, "ask:a3"), "Ship BBP-3");
-    await view.slot.findByText("3 of 3 changes sent to ship");
+    await view.slot.findByText("3 of 3 sent to ship");
   });
 
   test.each([
@@ -154,7 +154,7 @@ describe("shipping from a row", () => {
     U.btn(view.slot, "Review BBP-2");
     expect(view.of("shipReady")).toHaveLength(1);
     U.hasText(row(view, "ask:a1"), "Sent");
-    await view.slot.findByText("1 of 2 changes sent to ship");
+    await view.slot.findByText("1 of 2 sent to ship");
   });
 
   test("a call that fails says so, and Ship is there to press again", async () => {

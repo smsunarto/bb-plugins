@@ -71,7 +71,7 @@ export async function shipReady(
       const reason = state === "undelivered" ? notes.join("; ") : null;
       return { askId, state, reason, at: deps.now() };
     } catch (error) {
-      return stopped({ reason: errorMessage(error) });
+      return stopped({ reason: `Not recorded: ${errorMessage(error)}` });
     }
   };
   // One at a time: each answer posts to its task and wakes the same Captain.

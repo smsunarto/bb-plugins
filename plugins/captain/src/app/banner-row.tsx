@@ -39,14 +39,13 @@ const FACT_MAX = 20;
 export const Fact = (props: {
   ref?: Ref<HTMLElement>;
   tone?: FactTone;
+  /** One that is too long says only what comes before its colon: the tooltip has it whole. */
   children: string;
-  /** Said for one that is too long, which the tooltip has whole. */
-  short?: string;
 }) => {
-  const { ref, tone = "quiet", children, short = children } = props;
+  const { ref, tone = "quiet", children } = props;
   return (
     <span ref={ref} className={cn("min-w-0 truncate text-xs", FACT_TONE[tone])} title={children}>
-      {children.length > FACT_MAX ? short : children}
+      {children.length > FACT_MAX ? children.split(":")[0] : children}
     </span>
   );
 };

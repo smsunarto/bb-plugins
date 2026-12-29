@@ -721,7 +721,7 @@ function ShipReadyButton(props: {
       variant="outline"
       className={cn(HEAD_BUTTON, "px-2.5 max-md:@max-xs:px-1.5")}
       disabled={shipping > 0}
-      title="Ship every change that passed review and its checks."
+      title="Ship every change that passed review and checks."
       onClick={(press) => press.detail < 2 && meant(press) && onShip()}
     >
       {shipping > 0 ? (
@@ -1144,7 +1144,7 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
       icon={glyph(item, shipTone(hold))}
       fact={
         reason ? (
-          <Fact ref={readRef} tone={!failed && hold?.failed ? "bad" : "warn"} short="Couldn’t ship">
+          <Fact ref={readRef} tone={!failed && hold?.failed ? "bad" : "warn"}>
             {reason}
           </Fact>
         ) : preview === null ? null : (

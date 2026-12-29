@@ -410,7 +410,10 @@ test(
 );
 
 /** Where a reason of an opened question is: the list's scroll that has it there, in windows so low. */
-const PLACES: Record<string, { height: number; seen: boolean; to: (badge: DOMRect) => number }> = {
+const PLACES: Record<
+  string,
+  { height: number; seen: boolean; to: (badge: DOMRect) => number; leaves?: boolean }
+> = {
   "in view": { height: 667, seen: true, to: ({ top }) => top - 60 },
   "in view of a lower window": { height: 495, seen: true, to: ({ top }) => top - 60 },
   "above it, with Retry checks in view": {
@@ -419,10 +422,16 @@ const PLACES: Record<string, { height: number; seen: boolean; to: (badge: DOMRec
     to: ({ bottom }) => bottom + 1,
   },
   "under the answers": { height: 667, seen: false, to: () => 0 },
+  "gone under them just before": {
+    height: 667,
+    seen: false,
+    to: ({ top }) => top - 60,
+    leaves: true,
+  },
 };
 test.each(Object.entries(PLACES))(
   "a reason goes along only from where it can be read: %s",
-  async (_, { height, seen, to }) => {
+  async (_, { height, seen, to, leaves = false }) => {
     await everywhere(
       async (page, size) => {
         await draw(page, { unreviewed: true, steps: true }, named("Ship BBP-3"));
@@ -445,8 +454,12 @@ test.each(Object.entries(PLACES))(
           const { x, y, width, height: tall } = badge.getBoundingClientRect();
           return badge.contains(document.elementFromPoint(x + width / 2, y + tall / 2));
         });
-        expect(front, size).toBe(seen);
+        expect(front, size).toBe(seen || leaves);
         await pass(page, 900);
+        await page.evaluate((left) => {
+          if (left) document.querySelector("[data-captain-body]")!.scrollTop = 0;
+        }, leaves);
+        await pass(page, 40);
         const answers = '[data-captain-item="ask:a3"] [data-captain-ship-answers] button';
         await page.locator(answers).first().focus();
         await page.keyboard.press("Space");

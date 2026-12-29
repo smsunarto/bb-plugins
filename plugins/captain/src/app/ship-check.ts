@@ -6,7 +6,7 @@ import { usePageVisible } from "./banner-actions.tsx";
 import { createKeyedStore } from "./collapsed-storage.ts";
 import { SETTLE_MS } from "./loading.tsx";
 import { LOOK_MS } from "./moved-buttons.ts";
-import { plural, useCaptainMutation } from "./rpc-hooks.ts";
+import { useCaptainMutation } from "./rpc-hooks.ts";
 
 /** How long the banner says what became of an answer whose row may be gone. */
 const BRIEFLY_MS = 10_000;
@@ -78,7 +78,7 @@ export function useOneClickShip(
           if (result.state === "undelivered") warn(result.reason);
         }
       set((id) => stops.get(id) ?? { step: "sent" }, here());
-      say(`${askIds.length - stops.size} of ${plural(askIds.length, "change")} sent to ship`);
+      say(`${askIds.length - stops.size} of ${askIds.length} sent to ship`);
     } catch (error) {
       const failed = `Couldn’t ship: ${(error as Error).message}`;
       set((_, cur) => ({ stop: cur?.stop, failed }), here());
@@ -99,19 +99,20 @@ export function useShipPress(
   const reason = failed ? undefined : hold?.reason;
   const visible = usePageVisible();
   const since = useRef(Infinity);
+  const look = useRef(() => {});
   const readRef = useCallback(
     (says: HTMLElement | null) => {
       if (!says || !reason || !visible) return;
-      const look = () => {
-        const { x, y, width, height } = says.getBoundingClientRect();
+      look.current = () => {
+        const { x, y, height } = says.getBoundingClientRect();
         // Out of a list's view, or under the answers that stick to its end, it is not in front.
-        const front = document.elementFromPoint(x + width / 2, y + height / 2);
+        const front = document.elementFromPoint(x + 1, y + height / 2);
         since.current = says.contains(front)
           ? Math.min(since.current, performance.now())
           : Infinity;
       };
-      look();
-      const timer = setInterval(look, LOOK_MS);
+      look.current();
+      const timer = setInterval(look.current, LOOK_MS);
       return () => {
         clearInterval(timer);
         since.current = Infinity;
@@ -120,6 +121,7 @@ export function useShipPress(
     [reason, visible],
   );
   const press = ({ timeStamp }: { timeStamp: number }) => {
+    look.current();
     if (!step) ship(ready, timeStamp - since.current < SETTLE_MS ? undefined : reason);
   };
   return { press, readRef };
