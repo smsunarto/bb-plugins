@@ -1,6 +1,25 @@
 # Usage Bar
 
-CodexBar-style macOS menu bar meters for your Codex, Claude, and Antigravity accounts. It reads the Codex and Claude accounts in bb's Account Pooler. Without the pool, it reads the account each CLI is signed in to. Antigravity quota comes from the signed-in `agy` CLI.
+CodexBar-style macOS menu bar meters for your Codex, Claude, and Antigravity accounts. It reads the Codex and Claude accounts in bb's Account Pooler. Without the pool, it reads the account each CLI is signed in to. Antigravity quota comes from the signed-in `agy` CLI. In bb's sidebar footer, a chip counts down to the next Codex reset that OpenAI has announced; it needs no Mac.
+
+## Codex reset chip
+
+OpenAI sometimes resets the limits of every Codex account outside the weekly window. [codex-reset.com](https://codex-reset.com/), an independent site, tracks those resets. The chip shows its forecast, not your own weekly limit.
+
+| Chip            | Meaning                                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------ |
+| `Reset 21h`     | A reset has been promised, and its time is 21 hours away. The last hour counts in minutes.                   |
+| `Reset due`     | That time has passed, and the site has not confirmed a reset.                                                |
+| `Reset 2h ago`  | The site confirmed a reset. Shown for 6 hours.                                                               |
+| `Reset 43%`     | No reset time is announced. This is the chance of a reset in the next 24 hours, as on the site's front page. |
+| `Couldn't read` | The site has not answered yet. The details have **Retry**.                                                   |
+
+- **Details:** click the chip for the promise in the poster's words with a link to the post, its time in your time zone, the chance in 24 and 48 hours, the last reset, and when the forecast was read.
+- **Old readings:** if the site can't be read, the last reading stays. Once it is over an hour old, the chip dims and shows a crossed-out cloud.
+- **Placement:** the chip is a bb sidebar footer item. Right-click it to hide it or to customize the footer. When the footer is full, bb moves the last items into its **More** menu, and a new item starts last. In bb Monokai's phone drawer the chip is a tile that shows only the time or percentage.
+- **Setting:** turn off **Codex reset countdown** in Usage Bar's settings to remove the chip. Other open windows follow within 5 minutes.
+
+**What is sent:** the bb server requests `https://codex-reset.com/api/forecast` with the User-Agent `bb-usage-bar`. It sends nothing about you, the machine or your accounts, though the site sees the server's IP address, as any site does. One request serves every open window. It is made at most every 5 minutes, only while a bb window is visible, and never while the setting is off. **Retry** after a failed read can ask again after 10 seconds.
 
 ## What it does
 
@@ -45,7 +64,7 @@ CodexBar-style macOS menu bar meters for your Codex, Claude, and Antigravity acc
 
 ## Requirements
 
-- macOS 13 or later with the Xcode command line tools (`xcode-select --install`), for `swiftc`. Without them, bb lists Usage Bar as needing configuration. On other platforms the plugin idles.
+- macOS 13 or later with the Xcode command line tools (`xcode-select --install`), for `swiftc`. Without them, bb lists Usage Bar as needing configuration. On other platforms the menu bar part idles, and the Codex reset chip works.
 - The Mac must be connected to bb as a host, as the desktop app's own Mac is. Fallback credentials and the CodexBar CLI are read on the machine running the bb server.
 - Account Pooler accounts, or a signed-in Codex or Claude Code CLI. With neither, no Codex or Claude items appear.
 - For Antigravity, `agy` 1.1.12 or later, signed in with a Google account, on the machine running the bb server.

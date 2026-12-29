@@ -1,0 +1,212 @@
+import { installDom } from "@bb-plugins/testing";
+import { afterEach, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
+
+installDom();
+const { act, cleanup, fireEvent } = await import("@testing-library/react");
+const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
+const { default: definition } = await import("../src/app/app.tsx");
+const { chipState } = await import("../src/app/chip-state.ts");
+const { createResetChip } = await import("../src/app/reset-chip.tsx");
+const { createResetDetails } = await import("../src/app/reset-details.tsx");
+const { mountFooterText } = await import("../src/app/footer-text.ts");
+const { parseForecast } = await import("../src/server/lib/codex-reset.ts");
+const { default: feed } = await import("./fixtures/codex-reset-forecast.json");
+type ResetStore = import("../src/app/reset-store.ts").ResetStore;
+type ResetView = import("../src/app/reset-store.ts").ResetView;
+type ResetReading = import("../src/shared/codex-reset-contract.ts").ResetReading;
+
+const NOW = Date.parse("2026-12-29T10:31:00Z");
+const announced = parseForecast(feed);
+
+beforeAll(() => {
+  process.env.TZ = "America/New_York";
+  setSystemTime(NOW);
+});
+afterEach(cleanup);
+
+const ready = (
+  reading: ResetReading = announced,
+  extra: Partial<Extract<ResetView, { status: "ready" }>> = {},
+): ResetView => ({
+  status: "ready",
+  reading,
+  readAt: NOW,
+  at: NOW,
+  chip: chipState(reading, NOW),
+  isOld: false,
+  isFailed: false,
+  ...extra,
+});
+
+function storeOf(view: ResetView, retry = () => Promise.resolve()) {
+  return { subscribe: () => () => {}, getView: () => view, retry } as unknown as ResetStore;
+}
+const chip = (view: ResetView) =>
+  renderSlot({ component: createResetChip(storeOf(view)) }, {}).container;
+const details = (view: ResetView, retry?: () => Promise<void>) =>
+  renderSlot({ component: createResetDetails(storeOf(view, retry)) }, { dismiss() {} }).container;
+const long = (element: Element) =>
+  element.querySelector('[data-usage-bar-text="long"]')!.textContent;
+const short = (element: Element) =>
+  element.querySelector('[data-usage-bar-text="short"]')!.textContent;
+
+describe("the chip", () => {
+  const landedAt = NOW - 2 * 3_600_000;
+  test.each<[string, ResetView, string, string]>([
+    ["an announced reset", ready(), "Reset 21h", "21h"],
+    [
+      "a target that passed",
+      ready({ ...announced, promise: { ...announced.promise!, targetAt: NOW - 1 } }),
+      "Reset due",
+      "due",
+    ],
+    ["a confirmed reset", ready({ ...announced, lastResetAt: landedAt }), "Reset 2h ago", "2h ago"],
+    [
+      "nothing announced",
+      ready({ ...announced, promise: null, lastResetAt: NOW - 86_400_000 }),
+      "Reset 43%",
+      "43%",
+    ],
+    ["no reading", { status: "unread" }, "Couldn’t read", "Unread"],
+  ])("says %s", (_, view, words, tile) => {
+    const element = chip(view);
+    expect([long(element), short(element)]).toEqual([words, tile]);
+  });
+
+  test("loads as a skeleton, with no words", () => {
+    const element = chip({ status: "loading" });
+    expect(element.querySelectorAll(".animate-pulse")).toHaveLength(2);
+    expect(element.textContent).toBe("");
+  });
+
+  test("marks an old reading by its glyph, not by its shade alone", () => {
+    const glyph = (view: ResetView) => chip(view).querySelector("[data-icon]")!;
+    const fresh = glyph(ready()).getAttribute("data-icon");
+    const old = glyph(ready(announced, { isOld: true })).getAttribute("data-icon");
+    expect([fresh, old]).toEqual(["RotateCcw", "CloudOff"]);
+  });
+
+  test("hides its words wherever bb draws the item as an icon", () => {
+    for (const span of chip(ready()).querySelectorAll<HTMLElement>("[data-usage-bar-text]")) {
+      expect(span.getAttribute("style")).toMatch(/display: var\(--usage-bar-reset-\w+, none\)/);
+    }
+  });
+});
+
+describe("the details", () => {
+  const rows = (element: Element) =>
+    Object.fromEntries(
+      [...element.querySelectorAll("dl > div")].map((row) => [
+        row.querySelector("dt")!.textContent,
+        row.querySelector("dd")!.textContent!.replaceAll("\u202f", " "),
+      ]),
+    );
+
+  test("quote the promise and give each figure in the person's time zone", () => {
+    const element = details(ready());
+    expect(element.querySelector("h3")!.textContent).toBe("Reset promised within 21h");
+    expect(element.querySelector("q")!.textContent).toBe("We will reset again tomorrow");
+    expect(rows(element)).toEqual({
+      "Promised by": "Wed 2:59 AM",
+      "Chance in 24 hours": "43%",
+      "Chance in 48 hours": "67%",
+      "Last reset": "Mon 6:32 PM",
+      Read: "5:31 AM",
+    });
+    expect(element.querySelector("time")!.title).toMatch(/Wednesday, December 30, 2026.*EST/);
+    const links = [...element.querySelectorAll("a")].map((link) => [link.textContent, link.href]);
+    expect(links).toEqual([
+      ["View post", "https://x.com/thsottiaux/status/2137714741552595054"],
+      ["codex-reset.com", "https://codex-reset.com/"],
+    ]);
+    expect(element.textContent).toContain("by a third party");
+    expect(element.textContent).toContain("not your own weekly limit");
+  });
+
+  test("show the feed's text as text", () => {
+    const summary = '<img src=x onerror="alert(1)"> [link](https://evil.example)';
+    const element = details(
+      ready({ ...announced, promise: { ...announced.promise!, summary, url: null } }),
+    );
+    expect(element.querySelector("q")!.textContent).toBe(summary);
+    expect(element.querySelector("img")).toBeNull();
+    expect([...element.querySelectorAll("a")].map((link) => link.textContent)).toEqual([
+      "codex-reset.com",
+    ]);
+  });
+
+  test("say that a reading is old, or that there is none, with Retry", async () => {
+    let retries = 0;
+    const retry = async () => void retries++;
+    const old = details(ready(announced, { isOld: true, isFailed: true }), retry);
+    expect(old.querySelector("output")!.textContent).toContain("This reading is old.");
+    await act(async () => void fireEvent.click(old.querySelector("button")!));
+    const none = details({ status: "unread" }, retry);
+    expect(none.textContent).toContain("Couldn’t read the forecast.");
+    await act(async () => void fireEvent.click(none.querySelector("button")!));
+    expect(retries).toBe(2);
+    expect(details(ready()).querySelector("button")).toBeNull();
+    // Old without a failure is the site's own delay, which reading again does not cure.
+    expect(details(ready(announced, { isOld: true })).querySelector("button")).toBeNull();
+  });
+
+  test("claim nothing while loading", () => {
+    const element = details({ status: "loading" });
+    expect(element.querySelector(".animate-pulse")).not.toBeNull();
+    expect(element.querySelector("dl")).toBeNull();
+    expect(element.textContent).not.toMatch(/%|Couldn|No reset/);
+  });
+});
+
+test("turned off, the item is hidden in the footer, the More menu and its editor", () => {
+  const key = "plugin:usage-bar/codex-reset";
+  document.body.innerHTML = `
+    <li class="chip" data-footer-item="${key}"></li>
+    <div class="chip" role="menuitem"><span data-icon="usage-bar/codex-reset"></span>Codex reset</div>
+    <li class="chip" data-footer-more-item="${key}"></li>
+    <li class="chip"><button data-footer-icon="${key}"></button></li>
+    <li class="other" data-footer-item="builtin:settings"></li>
+    <div class="other" role="menuitem"><span data-icon="Bug"></span>Report a bug</div>`;
+  const hidden = (selector: string) =>
+    [...document.querySelectorAll(selector)].filter(
+      (element) => getComputedStyle(element).display === "none",
+    ).length;
+  const off = new AbortController();
+  mountFooterText(document, storeOf({ status: "off" }), off.signal);
+  expect([hidden(".chip"), hidden(".other")]).toEqual([4, 0]);
+  off.abort();
+  expect(document.querySelector("[data-usage-bar-footer]")).toBeNull();
+  const on = new AbortController();
+  mountFooterText(document, storeOf(ready()), on.signal);
+  expect(hidden(".chip")).toBe(0);
+  on.abort();
+  document.body.innerHTML = "";
+});
+
+describe("the app entry", () => {
+  test("registers the footer item with its own icon", async () => {
+    const app = await loadPluginApp(definition);
+    expect(app.experimentalSidebarFooterItems).toMatchObject([
+      {
+        id: "codex-reset",
+        kind: "disclosure",
+        label: "Codex reset",
+        icon: "usage-bar/codex-reset",
+      },
+    ]);
+    expect(app.icons.map(({ name }) => name)).toEqual(["usage-bar/codex-reset"]);
+    expect(app.contentScripts).toHaveLength(1);
+  });
+
+  test("registers nothing, and does not fail, on a bb without these APIs", () => {
+    const calls: string[] = [];
+    const older = {
+      contentScripts: { register: () => calls.push("script") },
+      slots: { settingsSection: () => calls.push("settings") },
+    };
+    for (const app of [older, { ...older, experimental_icons: {} }]) {
+      definition.setup(app as never);
+    }
+    expect(calls).toEqual([]);
+  });
+});

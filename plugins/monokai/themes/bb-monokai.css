@@ -1510,7 +1510,31 @@
 
   .dark [data-testid="sidebar-footer-body"] [data-sidebar="menu-item"] > [data-sidebar="menu"] {
     box-sizing: content-box;
+    width: 100%;
     padding-inline-end: 400px;
+  }
+
+  /* workaround:usage-bar/footer-text
+   * Usage Bar's footer chip reads "Reset 21h", wider than this column. Here
+   * it is one tile, the glyph over the short form, "21h". Its plugin holds both
+   * forms and shows the one these properties name; its own rules
+   * (footer-text.ts) are weaker than these, and the `width` above takes back
+   * the room they reserve in a row. */
+  .dark
+    [data-testid="sidebar-footer-body"]
+    [data-footer-item="plugin:usage-bar/codex-reset"]
+    > [data-sidebar="menu-button"] {
+    width: 44px;
+    height: 44px;
+    padding-inline: 2px;
+  }
+
+  .dark [data-testid="sidebar-footer-body"] [data-usage-bar-reset] {
+    --usage-bar-reset-long: none;
+    --usage-bar-reset-short: block;
+    --usage-bar-reset-glyph: block;
+    flex-direction: column;
+    gap: 1px;
   }
 
   .dark

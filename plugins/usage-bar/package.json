@@ -1,7 +1,7 @@
 {
   "name": "@smsunarto/bb-plugin-usage-bar",
   "version": "0.1.0",
-  "description": "CodexBar-style macOS menu bar meters for Codex, Claude, and Antigravity quota, from Account Pooler or each CLI's signed-in account.",
+  "description": "CodexBar-style macOS menu bar meters for Codex, Claude, and Antigravity quota, from Account Pooler or each CLI's signed-in account, and a countdown to the next Codex reset in bb's sidebar footer.",
   "license": "MIT",
   "author": "Scott Sunarto",
   "homepage": "https://github.com/smsunarto/bb-plugins/tree/main/plugins/usage-bar",
@@ -18,7 +18,7 @@
   },
   "bb": {
     "name": "Usage Bar",
-    "description": "Shows session, weekly, and per-model quota, limit reset credits, and extra usage for each Codex and Claude account, plus Antigravity quota, in the macOS menu bar.",
+    "description": "Shows session, weekly, and per-model quota, limit reset credits, and extra usage for each Codex and Claude account, plus Antigravity quota, in the macOS menu bar. Counts down to the next announced Codex reset in bb's sidebar footer.",
     "branding": {
       "icon": "./assets/icon.svg",
       "logo": {
@@ -27,11 +27,15 @@
       }
     },
     "server": "./src/server/server.ts",
-    "host": "./src/host/host.ts"
+    "host": "./src/host/host.ts",
+    "app": "./src/app/app.tsx"
   },
   "files": [
     "dist/server.js",
     "dist/server.meta.json",
+    "dist/app.js",
+    "dist/app.meta.json",
+    "dist/app.css",
     "dist/host.js",
     "dist/host.meta.json",
     "native/",
@@ -46,16 +50,24 @@
     "@bb-plugins/effect-bridge": "workspace:*"
   },
   "devDependencies": {
+    "@bb-plugins/testing": "workspace:*",
+    "@bb-plugins/ui": "workspace:*",
     "@get-bb/plugin-sdk": "0.6.255",
+    "@testing-library/react": "16.3.3",
     "@types/node": "^22.0.0",
-    "bun-types": "1.5.0"
+    "@types/react": "^19.0.0",
+    "bun-types": "1.5.0",
+    "jsdom": "31.3.0",
+    "playwright-core": "1.63.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
   },
   "scripts": {
     "dev": "bb plugin dev .",
     "build": "bb plugin build .",
     "lint": "bun run --bun oxlint",
     "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-usage-bar.tsbuildinfo",
-    "test": "bun test --timeout=30000",
+    "test": "bun test --isolate --timeout=30000",
     "clean": "rm -rf dist"
   }
 }
