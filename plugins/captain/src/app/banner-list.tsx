@@ -398,15 +398,14 @@ function useOpenRow(
   const [selected, select] = chosen;
   const lone = needs.length === 1 && !phone ? needs[0] : undefined;
   const { hold } = useShipHold(captainId, lone);
-  const key = shown && lone !== undefined ? lone.key : null;
+  const key = shown && lone ? lone.key : null;
   const [first, setFirst] = useState<{ key: string | null; opens: boolean }>({
     key: null,
     opens: false,
   });
-  const opens =
-    first.key === key ? first.opens : lone !== undefined && (!isShipAsk(lone) || !!hold);
+  const opens = first.key === key ? first.opens : !!lone && (!isShipAsk(lone) || !!hold);
   if (first.key !== key) setFirst({ key, opens });
-  const auto = opens && lone !== undefined && !isSending(lone) ? key : null;
+  const auto = opens && lone && !isSending(lone) ? key : null;
   useLayoutEffect(() => {
     if (auto !== null) select(auto);
   }, [auto, select]);

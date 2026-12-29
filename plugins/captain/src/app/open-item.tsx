@@ -156,7 +156,7 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
       patch({ editing: false });
     },
     refusal,
-    send: (...answer: Parameters<typeof send>) => void send(...answer),
+    send,
     actions: itemActions(item, {
       ...commands,
       navigate,
