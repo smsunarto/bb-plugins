@@ -21,11 +21,14 @@ import {
   type SourceControlHandlers as Handlers,
 } from "../../../test/review-harness.ts";
 import type { PullRequest } from "../../core/change.ts";
+import { reviewTag } from "../../core/ids.ts";
 import { reviewPath, type ChangeDetail } from "../../core/review.ts";
 import { attentionChips, changeState, shipPath, type ChangeSummary } from "../../core/status.ts";
+import { useChangeReview } from "../review-data.ts";
 import { ReviewPanel, STARTED_CLOSED } from "../review-entry.tsx";
 import { DETAILS_TAB, DetailsTab } from "./details.tsx";
 import { ReviewHostContext } from "./hooks.ts";
+import { usePullRequestRead, type PullRequestRead } from "./pull-request-read.ts";
 
 const toasts = vi.hoisted(() => [] as string[]);
 vi.mock("sonner", () => {
@@ -161,6 +164,43 @@ test("the sidebar tab follows the page's Change, and names none on the queue", a
   act(() => moveTo(""));
   expect(tab.getByText("Open a change to see its checks and review.")).toBeTruthy();
   expect(tab.queryByText("Checks")).toBeNull();
+});
+
+test("a review's writes leave what is known of the pull request alone, and its Retry reads the comments", async () => {
+  const seen = new Set<PullRequestRead>();
+  let retry!: () => void;
+  const read = detailOf(KEY) as Parameters<typeof usePullRequestRead>[0];
+  // As the sidebar tab: no review is shared around it, and a section beside it shows the comments.
+  function Shell() {
+    const pr = usePullRequestRead(read);
+    useLayoutEffect(() => {
+      seen.add(pr);
+      retry = pr.retry;
+    });
+    return <Comments />;
+  }
+  let shown = 0;
+  function Comments() {
+    const { review } = useChangeReview(KEY);
+    return <p>{review ? `read ${review.items[0]?.title}` : null}</p>;
+  }
+  const slot = renderSourceControl(
+    Shell,
+    {},
+    handlers((key) => detailOf(key), {
+      reviewForChange: ({ keys }) =>
+        mapKeys(keys, makeChangeReview({ items: [{ ...item, title: `v${++shown}` }] })),
+      refreshChange: () => ({ ok: true as const }),
+    }),
+  );
+  await slot.findByText("read v1");
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  seen.clear();
+  await slot.experimental_invalidateRpc([reviewTag(KEY)]);
+  await slot.findByText("read v2");
+  expect(seen.size).toBeLessThanOrEqual(1);
+  act(() => retry());
+  await slot.findByText("read v3");
 });
 
 test("the tab says what it is doing before a Change is read, and why it cannot be", async () => {

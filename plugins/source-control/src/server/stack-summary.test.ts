@@ -305,7 +305,14 @@ describe("store + createStackSummary", () => {
     expect(told).toContain(stackSummaryTag(KEY_01));
     expect(await read()).toBe(true);
     expect(warmed).toHaveLength(4);
+    // Its two failed again. Once those are cleared, another Retry has nothing to tell anyone.
+    api.retry(KEY_01);
+    told.length = 0;
+    api.retry(KEY_01);
+    expect(told).toEqual([]);
+    expect(await read()).toBe(true);
+    expect(warmed).toHaveLength(6);
     expect(await read()).toBe(false);
-    expect(warmed).toHaveLength(4);
+    expect(warmed).toHaveLength(6);
   });
 });

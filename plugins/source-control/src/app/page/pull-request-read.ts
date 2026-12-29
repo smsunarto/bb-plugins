@@ -8,7 +8,6 @@ import { sourceControlContract } from "../../contract/rpc.ts";
 import type { Problem } from "../../core/change.ts";
 import type { ChangeReview } from "../../core/items.ts";
 import type { ChangeDetail } from "../../core/review.ts";
-import { useChangeReview } from "../review-data.ts";
 import { useReadAgain } from "./hooks.ts";
 
 type Ready = Extract<ChangeDetail, { state: "change" }>;
@@ -23,6 +22,8 @@ export type PullRequestRead = (
   retrying: boolean;
 };
 
+const noRows = () => null;
+
 export function usePullRequestRead({ row, forge }: Ready): PullRequestRead {
   const { key, number } = row;
   const keys = useMemo(() => [key], [key]);
@@ -32,17 +33,24 @@ export function usePullRequestRead({ row, forge }: Ready): PullRequestRead {
     method: "changeDetail",
     keys,
   });
-  const { refetch: comments } = useChangeReview(key);
-  const again = useReadAgain(
+  // Only to read them again: whoever shows the comments holds their read, and this takes none of it.
+  const { refetch: comments } = useRpcKeyedQuery({
+    contract: sourceControlContract,
+    method: "reviewForChange",
+    keys,
+    enabled: false,
+    select: noRows,
+  });
+  const { retry, retrying } = useReadAgain(
     keys,
     useCallback(() => Promise.all([refetch(), comments()]), [refetch, comments]),
   );
-  if (forge.state === "failed" && forge.at === null)
-    return again.retrying
-      ? { state: "unread", ...again }
-      : { state: "failed", problem: forge.problem, ...again };
-  if (forge.state === "unread") return { state: "unread", ...again };
-  return { state: number === null ? "none" : "read", ...again };
+  return useMemo(() => {
+    const failed = forge.state === "failed" && forge.at === null;
+    if (failed && !retrying) return { state: "failed", problem: forge.problem, retry, retrying };
+    const unread = failed || forge.state === "unread";
+    return { state: unread ? "unread" : number === null ? "none" : "read", retry, retrying };
+  }, [forge, number, retry, retrying]);
 }
 
 /** Whether GitHub's comments are known. A later read that failed leaves the last ones known. */

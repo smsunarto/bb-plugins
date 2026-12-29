@@ -594,7 +594,7 @@ function useBulkRead(keys: readonly ChangeKey[], wanted: boolean) {
   });
   const plan = useMemo(() => planBulk(keys, details.data), [keys, details.data]);
   // What failed is read again: a pull request on GitHub, then every Change's details.
-  const { retry, retrying } = useReadAgain(plan.failed, details.refetch);
+  const { retry, retrying } = useReadAgain(keys, details.refetch, plan.failed);
   const reading = plan.reading || retrying;
   // An error is this selection's only while it leaves one of its Changes with no answer.
   const missing = wanted && keys.some((key) => !details.data?.[key]);

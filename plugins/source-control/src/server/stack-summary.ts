@@ -94,10 +94,11 @@ export function createStackSummary(deps: {
     if (tags.length > 0) deps.invalidate(tags);
   }
 
-  /** A person's Retry: the stack's next read, asked for now, tries its failed branches at once. */
+  /** A person's Retry: the stack's next read, asked for now if any branch failed, tries those at once. */
   function retry(key: ChangeKey): void {
-    for (const row of resolveMatch(key)?.stack ?? []) failures.delete(row.key);
-    invalidateForKey(key);
+    let cleared = false;
+    for (const row of resolveMatch(key)?.stack ?? []) cleared = failures.delete(row.key) || cleared;
+    if (cleared) invalidateForKey(key);
   }
 
   function summary(key: ChangeKey): StackSummary | null {

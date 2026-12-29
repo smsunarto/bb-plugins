@@ -746,6 +746,54 @@ test("a pull request GitHub never answered for turns every action off, until Ret
   expect(slot.getByTestId("sc-bulk-ready").textContent).toBe("Mark ready for review2");
 });
 
+test("a Retry is its own selection's: another one neither shows it nor ends with it", async () => {
+  const rows = [row("scott/one", 1), row("scott/two", 2)];
+  const reads = rows.map(() => deferred<{ ok: true }>());
+  const asked: string[] = [];
+  const slot = render({
+    inbox: ({ keys }) => mapKeys(keys, makeSourceRows(rows)),
+    changeDetail: ({ keys }) =>
+      Object.fromEntries(keys.map((k) => [k, unknownTo(rows.find((each) => each.key === k)!)])),
+    refreshChange: ({ key }) => {
+      asked.push(key);
+      return reads[rows.findIndex((each) => each.key === key)]!.promise;
+    },
+  });
+  await waitFor(() => expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(2));
+  const retryText = () => slot.getByTestId("sc-bulk-retry").textContent;
+  const swap = async (from: ChangeRow, to: ChangeRow) => {
+    act(() => {
+      fireEvent.keyDown(slot.getByRole("menu"), { key: "Escape" });
+    });
+    // The bar stays while anything is selected.
+    fireEvent.click(checkbox(slot, to.key));
+    fireEvent.click(checkbox(slot, from.key));
+    openActions(slot);
+    await slot.findByTestId("sc-bulk-retry", {}, { timeout: 4000 });
+  };
+  fireEvent.click(checkbox(slot, rows[0]!.key));
+  await choose(slot, "sc-bulk-retry");
+  await waitFor(() => expect(retryText()).toBe("Retrying…"));
+  await swap(rows[0]!, rows[1]!);
+  await waitFor(() => expect(retryText()).toBe("Couldn't read every change. Retry"));
+  act(() => {
+    const retry = slot.getByTestId("sc-bulk-retry");
+    retry.focus();
+    fireEvent.keyDown(retry, { key: "Enter" });
+  });
+  await waitFor(() => expect(retryText()).toBe("Retrying…"));
+  expect(asked).toEqual(rows.map((each) => each.key));
+  // Back on the first while both run: it is still being read.
+  await swap(rows[1]!, rows[0]!);
+  expect(retryText()).toBe("Retrying…");
+  await swap(rows[0]!, rows[1]!);
+  await act(async () => reads[0]!.resolve({ ok: true }));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+  expect(retryText()).toBe("Retrying…");
+  await act(async () => reads[1]!.resolve({ ok: true }));
+  await waitFor(() => expect(retryText()).toBe("Couldn't read every change. Retry"));
+});
+
 test("Retry reads many failed pull requests a few at a time", async () => {
   const rows = [1, 2, 3, 4, 5, 6].map((n) => row(`scott/c${n}`, n));
   let running = 0;
