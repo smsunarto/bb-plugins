@@ -15,7 +15,7 @@ const questions = [4, 5].map((n) =>
   A.makeAsk({ id: `a${n}`, key: `ask:a${n}`, task: `BBP-${n}`, since: n }),
 );
 
-const plans = [1, 2, 3].map((n) =>
+const plans = Array.from({ length: 12 }, (_, index) => index + 1).map((n) =>
   A.makeAsk({
     id: `a${n}`,
     key: `ask:a${n}`,
@@ -46,8 +46,8 @@ const guided = A.makeAsk({
 type Scene = {
   /** Guided steps come last. */
   steps?: boolean;
-  /** Three plans, in place of the changes and the questions. */
-  plans?: boolean;
+  /** Three plans, or as many as it says up to 12, in place of the changes and the questions. */
+  plans?: boolean | number;
   /** Leaves a phone at the rows it shows by itself, where it otherwise shows all. */
   few?: boolean;
   /** How many tasks run, and how many updates there are. */
@@ -73,13 +73,13 @@ async function mount(scene: Scene = {}): Promise<void> {
     ready = false,
     late = false,
     empty = false,
-    plans: onlyPlans = false,
+    plans: onlyPlans = 0,
     steps = false,
   } = scene;
   A.cleanupBannerTest();
   const { banner } = await slots;
   const asks = onlyPlans
-    ? [...plans]
+    ? plans.slice(0, onlyPlans === true ? 3 : onlyPlans)
     : [...ships.map(({ item }) => item), ...questions.slice(0, ready ? 2 : 1)];
   if (steps) asks.push(guided);
   let [refuses, unread, failing] = [false, false, false];

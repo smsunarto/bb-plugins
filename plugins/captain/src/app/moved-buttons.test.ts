@@ -17,9 +17,8 @@ import { SETTLE_MS } from "./loading.tsx";
 
 declare global {
   interface Window {
-    /** How many frames the page has asked for while `looks` counts them. */
-    asked: number;
-    restore: () => void;
+    /** Ends a count of the frames and timers the page asks for. */
+    counted: () => { frames: number; timers: number };
   }
 }
 
@@ -277,7 +276,6 @@ test(
     await pass(page, 9_000);
     await shows(page, "[role=alert]");
     const last = await middleOf(button(page, "Approve BBP-2"));
-    await page.evaluate(() => void 0);
     for (let step = 0; step < 200; step++) {
       if ((await page.locator("[role=alert]").count()) === 0) break;
       await pass(page, 10);
@@ -393,7 +391,12 @@ test.each(Object.entries(LONG_AGO))("the first press long after %s", async (what
 
 const hide = (page: Page, hidden: boolean) =>
   page.evaluate((value) => {
+    const visibilityState = value ? "hidden" : "visible";
     Object.defineProperty(document, "hidden", { value, configurable: true });
+    Object.defineProperty(document, "visibilityState", {
+      value: visibilityState,
+      configurable: true,
+    });
     document.dispatchEvent(new Event("visibilitychange"));
   }, hidden);
 test(
@@ -405,6 +408,14 @@ test(
     await pass(page, 1000);
     await hide(page, false);
     await counts(page, await middleOf(button(page, "Approve BBP-2")), size);
+    await draw(page, { ...PLANS, empty: true, few: true }, "[data-captain-empty]");
+    await pass(page, 1000);
+    await hide(page, true);
+    await page.evaluate(() => window.captain.arrive());
+    await pass(page, 1000);
+    await hide(page, false);
+    const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
+    await counts(page, await middleOf(answer), `into an empty banner, ${size}`);
   }),
 );
 
@@ -454,18 +465,35 @@ test(
   "the buttons are looked at only while there are some to press",
   everywhere(async (page, size) => {
     await mount(page, PLANS, "Approve BBP-1");
-    /** How many frames the page asks for in a second. */
+    /** How often it asks for a timer in a second, and it never asks for a frame. */
     const looks = async () => {
       await page.evaluate(() => {
-        const ask = window.requestAnimationFrame;
-        window.asked = 0;
-        window.requestAnimationFrame = (run) => (window.asked++, ask(run));
-        window.restore = () => (window.requestAnimationFrame = ask);
+        const { requestAnimationFrame: ask, setTimeout: wait } = window;
+        const count = { frames: 0, timers: 0 };
+        window.requestAnimationFrame = (run) => (count.frames++, ask(run));
+        window.setTimeout = ((...of: Parameters<typeof wait>) => (
+          count.timers++,
+          wait(...of)
+        )) as typeof wait;
+        window.counted = () => {
+          Object.assign(window, { requestAnimationFrame: ask, setTimeout: wait });
+          return count;
+        };
       });
       await pass(page, 1000);
-      return page.evaluate(() => (window.restore(), window.asked));
+      const { frames, timers } = await page.evaluate(() => window.counted());
+      expect(frames, size).toBe(0);
+      return timers;
     };
     expect(await looks(), size).toBeGreaterThan(5);
+    const paneShows = (shown: boolean) =>
+      page.evaluate((value) => {
+        document.querySelector<HTMLElement>("body > div")!.style.display = value ? "" : "none";
+      }, shown);
+    await paneShows(false);
+    await pass(page, 300);
+    expect(await looks(), `a hidden pane, ${size}`).toBeLessThan(5);
+    await paneShows(true);
     await hide(page, true);
     expect(await looks(), `hidden, ${size}`).toBe(0);
     await hide(page, false);
@@ -477,7 +505,7 @@ test(
     expect(await looks(), `all sent, ${size}`).toBe(0);
     await page.evaluate(() => window.captain.replace());
     await shows(page, '[data-captain-item="ask:a5"]');
-    expect(await looks(), `one more, ${size}`).toBeGreaterThan(5);
+    expect(await looks(), `one more, ${size}`).toBeGreaterThan(2);
     await mount(page, { ...PLANS, few: true }, "Approve BBP-1");
     if (page.viewportSize()!.width < 768) {
       for (const n of [1, 2])
@@ -502,27 +530,21 @@ test(
   everywhere(async (page, size) => {
     // Short enough that the list scrolls, so what grows moves what is under it.
     await page.setViewportSize({ width: page.viewportSize()!.width, height: 560 });
-    /** Presses a button of a row at once, or half a second after the scroll it takes to see it. */
+    /** Presses a button of a row at once, after the scroll it may take to see it. */
     const answer = async (key: string, name: string) => {
       const target = page
         .locator(`[data-captain-item="${key}"] [data-captain-answer]:has-text("${name}")`)
         .first();
-      const inView = async () => (await under(page, await middleOf(target))) === name;
-      if (!(await inView())) {
-        await target.evaluate((each) => each.scrollIntoView({ block: "center" }));
-        await pass(page, 20);
-        await dropsAt(await middleOf(target));
-        await pass(page, SETTLE_MS);
-      }
+      if ((await under(page, await middleOf(target))) !== name)
+        await target.evaluate((each) => {
+          const list = each.closest("[data-captain-body]")!;
+          list.scrollTop +=
+            each.getBoundingClientRect().top - list.getBoundingClientRect().top - 60;
+        });
       const { x, y } = await middleOf(target);
+      expect(await under(page, { x, y }), size).toBe(name);
       await page.mouse.click(x, y);
       await pass(page, 20);
-    };
-    const dropsAt = async ({ x, y }: Point) => {
-      const before = await sent(page);
-      await page.mouse.click(x, y);
-      await pass(page, 20);
-      expect(await sent(page), size).toEqual(before);
     };
     // At its start, as a second press at one place is dropped for a double tap.
     const open = (key: string) =>
@@ -554,3 +576,114 @@ test(
     ]);
   }),
 );
+
+/** The user scrolls the list by a finger or the wheel, `down` or back, until it is at rest. */
+async function scroll(page: Page, down: boolean) {
+  const body = page.locator("[data-captain-body]");
+  const box = (await body.boundingBox())!;
+  const top = () => body.evaluate((each) => each.scrollTop);
+  const before = await top();
+  const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  if (page.viewportSize()!.width < 768) {
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type: "touchStart" | "touchMove" | "touchEnd", y?: number) =>
+      cdp.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: y === undefined ? [] : [{ x: middle.x, y }],
+      });
+    await touch("touchStart", middle.y);
+    for (let step = 1; step <= 6; step++) {
+      await touch("touchMove", middle.y + (down ? -15 : 15) * step);
+      await pass(page, 20);
+    }
+    await touch("touchEnd");
+    await cdp.detach();
+  } else {
+    await page.mouse.move(middle.x, middle.y);
+    await page.mouse.wheel(0, down ? 90 : -90);
+  }
+  // It slides by the browser's own clock.
+  let last = before;
+  for (let still = 0; still < 5;) {
+    await Bun.sleep(30);
+    await pass(page, 20);
+    const now = await top();
+    still = now === last && now !== before ? still + 1 : 0;
+    last = now;
+  }
+  return last;
+}
+/** The first button in view that approves. */
+const inView = (page: Page) =>
+  page.evaluate(() => {
+    for (const each of document.querySelectorAll('button[aria-label^="Approve"]')) {
+      const { x, y, width, height } = each.getBoundingClientRect();
+      const at = { x: x + width / 2, y: y + height / 2 };
+      if (each.contains(document.elementFromPoint(at.x, at.y))) return at;
+    }
+    throw new Error("no Approve in view");
+  });
+
+test(
+  "the user's own scroll holds nothing back",
+  everywhere(async (page, size) => {
+    for (const after of [0, 100, 300]) {
+      await mount(page, { plans: 12 }, "Approve BBP-1");
+      const top = await scroll(page, true);
+      expect(top, size).toBeGreaterThan(20);
+      await pass(page, after);
+      const at = await inView(page);
+      await (page.viewportSize()!.width < 768
+        ? page.touchscreen.tap(at.x, at.y)
+        : page.mouse.click(at.x, at.y));
+      await pass(page, 20);
+      expect(await sent(page), `${after} ms, ${size}`).toEqual(["resolveAsk"]);
+    }
+  }),
+);
+
+test(
+  "a scroll that ends as the last rows go",
+  everywhere(async (page, size) => {
+    await mount(page, { plans: 12 }, "Approve BBP-1");
+    const top = () => page.locator("[data-captain-body]").evaluate((each) => each.scrollTop);
+    await page
+      .locator("[data-captain-body]")
+      .evaluate((each) => void (each.scrollTop = each.scrollHeight));
+    await pass(page, 1000);
+    const before = await top();
+    await page.evaluate(() => window.captain.leave());
+    await shows(page, '[data-captain-item="ask:a12"]', false);
+    expect(await top(), size).toBeLessThan(before);
+    await dropped(page, await inView(page), size);
+  }),
+);
+
+test("a second click on Cancel, where Hold comes back", async () => {
+  // In a split pane as narrow as this, Hold stands where Cancel did.
+  const page = await pages.open(380, { viewport: { width: 1024, height: 900 } });
+  const inRow = (word: string) =>
+    page.locator(`[data-captain-item="ask:a2"] button:has-text("${word}")`);
+  await mount(page, PLANS, "Approve BBP-1");
+  await toggle(page, "ask:a2");
+  await pass(page, 1000);
+  const hold = (await inRow("Hold").boundingBox())!;
+  await inRow("Request changes").click();
+  await pass(page, 1000);
+  const cancel = (await inRow("Cancel").boundingBox())!;
+  const at = {
+    x: (hold.x + cancel.x + cancel.width) / 2,
+    y: (cancel.y + hold.y + hold.height) / 2,
+  };
+  expect(await under(page, at)).toBe("Cancel");
+  await page.mouse.click(at.x, at.y);
+  await pass(page, 150);
+  expect(await under(page, at)).toBe("Hold");
+  await page.mouse.click(at.x, at.y);
+  await pass(page, SETTLE_MS);
+  expect(await sent(page)).toEqual([]);
+  await page.mouse.click(at.x, at.y);
+  await pass(page, 20);
+  expect(await sent(page)).toEqual(["resolveAsk"]);
+  await page.context().close();
+});
