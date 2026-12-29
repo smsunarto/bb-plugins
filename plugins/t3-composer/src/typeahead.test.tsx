@@ -213,7 +213,21 @@ describe("the code behind Antigravity's / menu", () => {
     slot.lifecycle.unmount();
   });
 
+  it("still shimmers after it failed while the machine has not answered", async () => {
+    let fail!: (error: Error) => void;
+    antigravityChunk.arrives = new Promise((_resolve, reject) => (fail = reject));
+    search.command = { ...searchState([]), ...loading };
+    const { slot, type } = await mountComposer("thread", "acp-antigravity");
+    type("/");
+    await act(async () => fail(new Error("offline")));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(menuOf(slot).querySelector(".animate-pulse")).not.toBeNull();
+    expect(slot.queryByText("Failed to load commands")).toBeNull();
+    slot.lifecycle.unmount();
+  });
+
   it("shimmers until it is there, says when it failed, and loads again on Retry", async () => {
+    const { loads } = antigravityChunk;
     let fail!: (error: Error) => void;
     antigravityChunk.arrives = new Promise((_resolve, reject) => (fail = reject));
     const { slot, type } = await mountComposer("thread", "acp-antigravity");
@@ -234,7 +248,7 @@ describe("the code behind Antigravity's / menu", () => {
     await act(async () => arrive());
     await waitFor(() => slot.getByText("goal"));
     expect(menuOf(slot).querySelector(".animate-pulse")).toBeNull();
-    expect(antigravityChunk.loads).toBe(2);
+    expect(antigravityChunk.loads).toBe(loads + 2);
     slot.lifecycle.unmount();
   });
 });
@@ -1053,6 +1067,55 @@ describe("while a menu's search has not answered", () => {
       expect(slot.composer.draft.text).toBe("/review");
       expect(options.composerRenderer.showError).not.toHaveBeenCalled();
       slot.lifecycle.unmount();
+    });
+
+    it("still shimmers after they failed while the search has not answered", async () => {
+      search.command = { ...searchState([skills("review")]), ...loading };
+      const offline = () => Promise.reject(new Error("offline"));
+      const { slot, type } = await mountComposer("thread", "codex", [], offline);
+      type("/");
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(isShimmering(slot)).toBe(true);
+      expect(slot.queryByText("Failed to load commands")).toBeNull();
+      slot.lifecycle.unmount();
+    });
+
+    describe.each(["loading", "failed"])("on Antigravity, %s", (state) => {
+      const read = () =>
+        state === "failed" ? Promise.reject(new Error("offline")) : new Promise(() => {});
+      async function openAntigravity(text: string) {
+        search.command = searchState([builtins("live-only", "compact"), skills("review")]);
+        const mounted = await mountComposer("thread", "acp-antigravity", [], read);
+        act(() => mounted.element.focus());
+        mounted.type(text);
+        await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+        return mounted;
+      }
+
+      it("sends a path that no command matches", async () => {
+        const { slot, element, run } = await openAntigravity("/etc");
+        expect(slot.container.querySelector("[data-t3-typeahead-list]")).toBeNull();
+        fireEvent.keyDown(element, { key: "Enter" });
+        expect(run).toHaveBeenCalledOnce();
+        slot.lifecycle.unmount();
+      });
+
+      it("shows a command as all there is when none of your skills matches", async () => {
+        const { slot } = await openAntigravity("/compact");
+        expect(rows(slot)).toEqual(["compact"]);
+        expect(isShimmering(slot)).toBe(false);
+        expect(slot.queryByText("Failed to load commands")).toBeNull();
+        slot.lifecycle.unmount();
+      });
+
+      it("holds back a skill of yours that matches", async () => {
+        const { slot } = await openAntigravity("/rev");
+        expect(rows(slot)).toEqual([]);
+        expect(isShimmering(slot)).toBe(state === "loading");
+        const isFailed = listOf(slot).textContent!.includes("Failed to load commands");
+        expect(isFailed).toBe(state === "failed");
+        slot.lifecycle.unmount();
+      });
     });
 
     it("says when they could not be read, and Retry reads them again", async () => {

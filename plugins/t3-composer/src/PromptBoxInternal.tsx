@@ -121,6 +121,7 @@ import { handlePromptEditorKeyDown, type PromptHistorySession } from "./prompt-k
 import {
   computeNextTriggerState,
   deriveTypeaheadDisplay,
+  isSearching,
   type ComposerMenuState,
   type DismissedTriggerRange,
 } from "./prompt-trigger-sync";
@@ -515,7 +516,8 @@ export function PromptBoxInternal({
   const onUpdateAttachmentsRef = useRef(onUpdateAttachments);
   const composerKeyRef = useRef(composer.key);
   const typedRef = useRef<TypedInput | null>(null);
-  // The browser itself is putting in pasted or dropped text, which ProseMirror reads like typing.
+  // The browser itself is putting in text that is not typed, such as a paste or a Redo, which
+  // ProseMirror reads like typing.
   const isPastingRef = useRef(false);
   const attachmentHistoryRef = useRef(new Map<string, AttachmentHistoryEntry>());
   const setAttachmentPresenceRef = useRef<(id: string, present: boolean) => void>(() => {});
@@ -596,21 +598,23 @@ export function PromptBoxInternal({
   }
   const isCommandReadOver = commandRead.of === commandsOf;
   const isCommandsAnswered = isCommandReadOver && commandRead.answered;
-  // Until it is known which of the person's skills are inline prompts, those still load.
-  const knownCommands = useMemo(
-    () =>
-      inlinePrompts.names ? commandSearch.groups : withoutInlineCandidates(commandSearch.groups),
-    [commandSearch.groups, inlinePrompts.names],
-  );
-  const lacksSkills = knownCommands !== commandSearch.groups;
-  const commandGroups = useMemo(
+  const matchingCommands = useMemo(
     () =>
       agyQuery === null
-        ? knownCommands
-        : (antigravity.chunk?.antigravityCommands(knownCommands, agyQuery, isCommandReadOver) ??
-          []),
-    [agyQuery, antigravity.chunk, knownCommands, isCommandReadOver],
+        ? commandSearch.groups
+        : (antigravity.chunk?.antigravityCommands(
+            commandSearch.groups,
+            agyQuery,
+            isCommandReadOver,
+          ) ?? []),
+    [agyQuery, antigravity.chunk, commandSearch.groups, isCommandReadOver],
   );
+  // Until it is known which of the person's skills are inline prompts, those still load.
+  const commandGroups = useMemo(
+    () => (inlinePrompts.names ? matchingCommands : withoutInlineCandidates(matchingCommands)),
+    [matchingCommands, inlinePrompts.names],
+  );
+  const lacksSkills = commandGroups !== matchingCommands;
   const [expandedImageIndex, setExpandedImageIndex] = useState<number | null>(null);
   const [historySession, setHistorySession] = useState<PromptHistorySession | null>(null);
   const failedVoiceRecordings = voice?.failedRecordings ?? [];
@@ -1007,16 +1011,22 @@ export function PromptBoxInternal({
             });
             return false;
           },
-          paste: (view) => {
-            isPastingRef.current = view.composing;
+          paste: () => {
+            isPastingRef.current = true;
             return false;
           },
-          drop: (view) => {
-            isPastingRef.current = view.composing;
+          drop: () => {
+            isPastingRef.current = true;
             return false;
           },
-          beforeinput: (_view, event) => {
-            isPastingRef.current = /^insertFrom(?!Composition)/.test(event.inputType);
+          compositionstart: () => {
+            isPastingRef.current = false;
+            return false;
+          },
+          beforeinput: (_view, { inputType }) => {
+            // A paste can end a composition before its own text goes in.
+            if (!/Composition/.test(inputType))
+              isPastingRef.current = !/^insert(Replacement)?Text$/.test(inputType);
             return false;
           },
           compositionend: (_view, event) => {
@@ -1342,6 +1352,7 @@ export function PromptBoxInternal({
   const isPartFailed =
     (agyQuery !== null && antigravity.isFailed) || (lacksSkills && inlinePrompts.isFailed);
   const isCommandLoading =
+    isSearching(commandSearch.status) ||
     (commandSearch.refreshing && !isCommandsAnswered) ||
     (agyQuery !== null && !antigravity.chunk && !antigravity.isFailed) ||
     (lacksSkills && !inlinePrompts.isFailed);

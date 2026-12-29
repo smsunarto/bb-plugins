@@ -132,7 +132,7 @@ export interface DerivedTypeaheadDisplay {
 }
 
 /** Whether a search has yet to answer. It is idle for a moment while it is asked again. */
-function isSearching(status: string): boolean {
+export function isSearching(status: string): boolean {
   return status === "loading" || status === "idle";
 }
 
