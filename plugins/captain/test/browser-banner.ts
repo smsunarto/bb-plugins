@@ -11,20 +11,42 @@ const ships = [1, 2, 3].map((n) => {
   const o = { id: `a${n}`, key: `ask:a${n}`, task: `BBP-${n}`, text: `Ship BBP-${n}: Change ${n}` };
   return { item: A.makeShipAsk(summary, { ...o, since: n }), summary };
 });
-const question = A.makeAsk({ id: "a4", key: "ask:a4", task: "BBP-4", since: 4 });
+const questions = [4, 5].map((n) =>
+  A.makeAsk({ id: `a${n}`, key: `ask:a${n}`, task: `BBP-${n}`, since: n }),
+);
+
+type Scene = {
+  /** Leaves a phone at the rows it shows by itself, where it otherwise shows all. */
+  few?: boolean;
+  /** How many tasks run, and how many updates there are. */
+  tasks?: number;
+  notes?: number;
+  /** All three changes are ready, and there are two questions. */
+  ready?: boolean;
+  /** The first change comes only with `arrive`. */
+  late?: boolean;
+};
 
 /**
- * Draws the banner afresh: two changes that are ready, one that is not, and a question. A phone
- * has its list opened, unless told to leave it `closed`.
+ * Draws the banner afresh: two changes that are ready, one that is not, and a question, over
+ * what else the scene has.
  */
-async function mount({ closed = false } = {}): Promise<void> {
+async function mount(scene: Scene = {}): Promise<void> {
+  const { few = false, tasks = 0, notes = 0, ready = false, late = false } = scene;
   A.cleanupBannerTest();
   const { banner } = await slots;
-  const { calls } = A.renderCaptainBanner(banner, {
-    asks: [...ships.map(({ item }) => item), question],
+  const asks = [...ships.map(({ item }) => item), ...questions.slice(0, ready ? 2 : 1)];
+  const first = asks[0]!;
+  if (late) asks.shift();
+  const { calls, slot } = A.renderCaptainBanner(banner, {
+    asks: () => [...asks],
+    notes: Array.from({ length: notes }, (_, n) => A.makeNote({ id: `n${n}`, text: `Told ${n}` })),
+    tasks: Array.from({ length: tasks }, (_, n) =>
+      A.makeTaskItem({ key: `RUN-${n}`, title: `Under way ${n}` }),
+    ),
     rpc: {
       shipReview: ({ askId }: { askId: string }) => ({
-        summary: ships.find(({ item }) => item.id === askId)!.summary,
+        summary: ready ? ships[0]!.summary : ships.find(({ item }) => item.id === askId)!.summary,
         unavailableReason: null,
         liveHead: "matched",
       }),
@@ -39,20 +61,26 @@ async function mount({ closed = false } = {}): Promise<void> {
   window.captain.state = () => ({
     sent: calls.map(({ method }) => method).filter((method) => answers.has(method)),
     open: A.ui.openKey(),
-    list: A.ui.openList(),
+    all: A.ui.fold()?.ariaExpanded === "true",
   });
-  if (closed || !matchMedia("(max-width: 767px)").matches) return;
-  while (A.ui.lines().length === 0) await A.ui.settle(10);
-  A.ui.lines()[0]!.click();
+  window.captain.arrive = () => {
+    asks.unshift(first);
+    void slot.experimental_invalidateRpc(null);
+  };
+  if (few || !matchMedia("(max-width: 767px)").matches) return;
+  while (A.ui.fold() === null) await A.ui.settle(10);
+  A.ui.fold()!.click();
 }
 
 declare global {
   interface Window {
     captain: {
       mount: typeof mount;
-      /** The answers the banner has sent, the row that is open, and a phone's open list. */
-      state: () => { sent: string[]; open: string | null; list: string | null };
+      /** Brings the change that was `late`, before all others. */
+      arrive: () => void;
+      /** The answers the banner has sent, the row that is open, and whether a phone shows all. */
+      state: () => { sent: string[]; open: string | null; all: boolean };
     };
   }
 }
-window.captain = { mount, state: () => ({ sent: [], open: null, list: null }) };
+window.captain = { mount, arrive: () => {}, state: () => ({ sent: [], open: null, all: false }) };

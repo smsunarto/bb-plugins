@@ -18,7 +18,7 @@ import {
 } from "../contract/ship.ts";
 import { crewWaitingOn } from "../contract/queue.ts";
 import { BANNER_ACTION, BannerButton } from "./banner-dismiss.tsx";
-import { ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
+import { FOLDED_ROW, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
 import { TAP } from "./banner-tokens.ts";
 import { GithubPrLink, githubPrLinkName } from "./ship-links-card.tsx";
 import { CrewClock } from "./elapsed.tsx";
@@ -364,9 +364,10 @@ const RUNNING_GRID = cn(ROW_GRID, "[--fact:9.75rem] max-md:[--fact:10.75rem]");
 export function RunningRow(props: {
   task: CaptainTaskItem;
   divider: boolean;
+  folded: boolean;
   rowRef?: RefCallback<HTMLElement>;
 }) {
-  const { task, divider, rowRef } = props;
+  const { task, divider, folded, rowRef } = props;
   const { crew } = task;
   const state = formatActiveTaskState(task);
   const change = crew === null && task.ready ? (task.sourceControl ?? null) : null;
@@ -397,10 +398,12 @@ export function RunningRow(props: {
   return (
     <li
       ref={rowRef}
+      hidden={folded}
       className={cn(
         "relative isolate flex min-w-0 items-stretch pe-2 @2xl:col-span-full @2xl:grid @2xl:grid-cols-subgrid",
         (crew !== null || change !== null) && surface.bannerHover,
         divider && surface.divider,
+        folded && FOLDED_ROW,
       )}
     >
       {crew !== null ? (
