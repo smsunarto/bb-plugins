@@ -237,6 +237,48 @@ test("arrows, Home and End go through headers and rows, and fold what they are o
     expect(await press(page, "ArrowUp")).toBe("Top");
   }));
 
+/** The middle of a row's chevron, and what the pointer meets there. */
+const arrow = (page: Page, name: string) =>
+  page.getByRole("button", { name, exact: true }).evaluate((stop) => {
+    const glyph = stop.closest("[data-sidebar-row]")!.querySelector('[data-icon="ChevronDown"]')!;
+    const box = glyph.getBoundingClientRect();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    return { x, y, cursor: getComputedStyle(document.elementFromPoint(x, y)!).cursor };
+  });
+
+for (const [how, options] of [
+  ["click", DESKTOP],
+  ["tap", PHONE],
+] as const) {
+  test(`a ${how} on the arrow of a row that only folds opens and closes it`, () =>
+    open(options, async (page) => {
+      await page.getByRole("button", { name: "Open Branch" }).click();
+      for (const shown of [1, 0]) {
+        const { x, y, cursor } = await arrow(page, "Folder");
+        expect(cursor).toBe("pointer");
+        if (how === "tap") await page.touchscreen.tap(x, y);
+        else await page.mouse.click(x, y);
+        await page.waitForFunction(
+          (count) => document.querySelectorAll('[data-page="deep"]').length === count,
+          shown,
+          { timeout: 2000 },
+        );
+      }
+    }));
+}
+
+test("a header ends where the rows under it end, with buttons or without", () =>
+  open(DESKTOP, async (page) => {
+    const right = async (role: "link" | "button", name: string) => {
+      const box = (await page.getByRole(role, { name, exact: true }).boundingBox())!;
+      return box.x + box.width;
+    };
+    const row = await right("link", "Row 0");
+    expect(await right("button", "Second")).toBe(row);
+    // An icon button keeps 4px at the end, as its hover fill is smaller than a row's.
+    expect(await right("button", "Add")).toBe(row - 4);
+  }));
+
 const expectGone = async (page: Page, name: string) =>
   expect(await link(page, name).count()).toBe(0);
 
@@ -351,9 +393,8 @@ test("a branch slides open and its chevron turns with it", () =>
     expect(frames.height).toBe(72);
   }));
 
-test("a pinned header lets no row show above it, and Retry answers a click", () =>
+test("a pinned header lets no row show above it, beside the drawn thumb", () =>
   open(DESKTOP, async (page) => {
-    await page.getByRole("button", { name: "Retry" }).click();
     await link(page, "Row 25").scrollIntoViewIfNeeded();
     const list = (await page.getByRole("navigation").boundingBox())!;
     const header = (await page.getByRole("button", { name: "Second" }).boundingBox())!;
@@ -370,4 +411,11 @@ test("a pinned header lets no row show above it, and Retry answers a click", () 
       (element) => getComputedStyle(element!).opacity === "1",
       await thumb.elementHandle(),
     );
+  }));
+
+test("Retry answers a click", () =>
+  open(DESKTOP, async (page) => {
+    await page.getByRole("button", { name: "Retry" }).click();
+    await page.getByText("Asked again").waitFor({ timeout: 2000 });
+    expect(await page.getByRole("button", { name: "Retry" }).count()).toBe(0);
   }));

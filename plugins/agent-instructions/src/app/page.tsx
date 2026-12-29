@@ -50,16 +50,23 @@ export function GoProvider({ page, children }: { page: string; children: ReactNo
 }
 
 /** A real link to a page of this plugin, so it opens in a new tab like any other. */
-export function RouteLink({ route, children, ...props }: { route: Route } & ComponentProps<"a">) {
+export function RouteLink({
+  route,
+  children,
+  onClick,
+  ...props
+}: { route: Route } & ComponentProps<"a">) {
   const go = useGo();
-  const onClick = (event: MouseEvent) => {
+  const follow = (event: MouseEvent<HTMLAnchorElement>) => {
+    onClick?.(event);
+    if (event.defaultPrevented) return;
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
       return;
     event.preventDefault();
     go(route);
   };
   return (
-    <a {...props} href={hrefOf(route)} onClick={onClick}>
+    <a {...props} href={hrefOf(route)} onClick={follow}>
       {children}
     </a>
   );
@@ -90,6 +97,13 @@ export function PageLink({
     </RouteLink>
   );
 }
+
+export const AddButton = ({ label, onClick }: { label: string; onClick: () => void }) => (
+  <Button type="button" size="sm" className={TOUCH} onClick={onClick}>
+    <Icon name="Plus" className="size-3.5" aria-hidden />
+    {label}
+  </Button>
+);
 
 /** The scroll area of a page that holds one item, with its text in a readable column. */
 export function Column({ children, className }: { children: ReactNode; className?: string }) {

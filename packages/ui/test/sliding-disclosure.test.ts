@@ -1,6 +1,6 @@
 /** The panel every fold in the sidebar slides through: its motion, its exit copy, its clip. */
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, mock, spyOn } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, it, mock, spyOn } from "bun:test";
 import { createElement, type ComponentType } from "react";
 import { installDom } from "@bb-plugins/testing";
 
@@ -24,13 +24,21 @@ window.matchMedia = (query) =>
   }) as unknown as MediaQueryList;
 beforeEach(() => setReducedMotion(true));
 afterEach(cleanup);
+afterAll(() =>
+  assert.equal("animate" in window.Element.prototype, false, "a mock was left behind"),
+);
 
 function mount(Content: ComponentType<{ open: boolean }>, open: boolean) {
   const { container, rerender, unmount } = render(createElement(Content, { open }));
   return { container, lifecycle: { rerender, unmount } };
 }
 
-/** jsdom has no Web Animations. */
+/** jsdom has no Web Animations, so taking a mock back removes the property. */
+function restoreAnimate(previous: PropertyDescriptor | undefined) {
+  if (previous) Object.defineProperty(window.Element.prototype, "animate", previous);
+  else Reflect.deleteProperty(window.Element.prototype, "animate");
+}
+
 async function withElementAnimate(
   animate: (...args: any[]) => unknown,
   run: () => Promise<void> | void,
@@ -43,7 +51,7 @@ async function withElementAnimate(
   try {
     await run();
   } finally {
-    if (previous) Object.defineProperty(window.Element.prototype, "animate", previous);
+    restoreAnimate(previous);
   }
 }
 
@@ -290,8 +298,7 @@ describe("a tall group's slide", () => {
       dispose() {
         slot.lifecycle.unmount();
         setReducedMotion(true);
-        if (previousAnimate)
-          Object.defineProperty(window.Element.prototype, "animate", previousAnimate);
+        restoreAnimate(previousAnimate);
       },
     };
   }
@@ -307,6 +314,26 @@ describe("a tall group's slide", () => {
       list.place(432, 2000);
       list.fold(false);
       assert.deepEqual(list.slides.at(-1)?.heights, ["184px", "0px"]);
+    } finally {
+      list.dispose();
+    }
+  });
+
+  it("reads the group's height once, before it writes a style", async () => {
+    const list = await slideHarness();
+    try {
+      const written: string[] = [];
+      Object.defineProperty(list.panel, "scrollHeight", {
+        configurable: true,
+        get() {
+          written.push(list.panel.style.overflow);
+          return 2000;
+        },
+      });
+      list.place(432, 0);
+      list.panel.style.overflow = "";
+      list.fold(true);
+      assert.deepEqual(written, [""]);
     } finally {
       list.dispose();
     }

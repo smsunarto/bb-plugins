@@ -1,6 +1,6 @@
 import type { KeyboardEvent } from "react";
 
-export type SidebarMove = "previous" | "next" | "first" | "last";
+type SidebarMove = "previous" | "next" | "first" | "last";
 
 const MOVES: Readonly<Record<string, SidebarMove>> = {
   ArrowUp: "previous",
@@ -61,14 +61,8 @@ function closeOrLeave(root: HTMLElement, stop: HTMLElement, toggle: HTMLElement 
  * rows as they show, Home and End to the first and last. Right opens a branch,
  * then goes into it; Left closes it, then goes to what holds the row. Tab order
  * is untouched, and keys with a modifier or from a field pass through.
- *
- * A list that leaves offscreen rows out of the DOM answers `onMove` with true
- * for the moves it makes itself; the rest walk the rows that are mounted.
  */
-export function moveInSidebar(
-  event: KeyboardEvent<HTMLElement>,
-  onMove?: (move: SidebarMove, from: HTMLElement) => boolean,
-): void {
+export function moveInSidebar(event: KeyboardEvent<HTMLElement>): void {
   if (event.defaultPrevented) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const root = event.currentTarget;
@@ -78,7 +72,7 @@ export function moveInSidebar(
   const move = MOVES[event.key];
   if (move !== undefined) {
     event.preventDefault();
-    if (onMove?.(move, stop) !== true) moveFocus(root, stop, move);
+    moveFocus(root, stop, move);
     return;
   }
   const toggle = toggleOf(stop);

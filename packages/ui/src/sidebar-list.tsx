@@ -25,8 +25,6 @@
 import { Slot } from "@radix-ui/react-slot";
 import {
   createContext,
-  lazy,
-  Suspense,
   useContext,
   useId,
   useMemo,
@@ -42,7 +40,8 @@ import { FadingText } from "./fading-text";
 import { useIsCompactViewport } from "./hooks/use-compact-viewport";
 import { usePointerCoarse } from "./hooks/use-pointer-coarse";
 import { Icon } from "./icon";
-import { moveInSidebar, type SidebarMove } from "./sidebar-keys";
+import { OverlayScrollbar } from "./overlay-scrollbar";
+import { moveInSidebar } from "./sidebar-keys";
 import "./sidebar-list.css";
 import { styles } from "./sidebar-list-styles";
 import { sidebarSizes, sidebarSizeVars } from "./sidebar-sizes";
@@ -50,24 +49,16 @@ import { Skeleton } from "./skeleton";
 import { SlidingDisclosure } from "./sliding-disclosure";
 import { cn } from "./utils";
 
-// Shows only on hover or while scrolling, so it stays out of a page's first load.
-const OverlayScrollbar = lazy(() =>
-  import("./overlay-scrollbar").then((module) => ({ default: module.OverlayScrollbar })),
-);
-
 export interface SidebarListProps extends Omit<ComponentProps<"nav">, "onKeyDown"> {
   /**
    * `sidebar` scrolls itself, under a thin thumb that shows on hover. `page` is
    * a list on a page that already scrolls, on that page's ground.
    */
   within?: "sidebar" | "page";
-  /** Makes a move itself, for a list that leaves offscreen rows out (`moveInSidebar`). */
-  onMove?: (move: SidebarMove, from: HTMLElement) => boolean;
 }
 
 export function SidebarList({
   within = "sidebar",
-  onMove,
   className,
   style,
   children,
@@ -87,7 +78,7 @@ export function SidebarList({
       data-touch={compact || coarse ? "" : undefined}
       className={cn(styles.list, className)}
       style={{ ...vars, ...style }}
-      onKeyDown={(event) => moveInSidebar(event, onMove)}
+      onKeyDown={moveInSidebar}
     >
       {within === "page" ? (
         children
@@ -97,11 +88,7 @@ export function SidebarList({
             {/* One box to observe: the thumb follows its height. */}
             <div className={styles.content}>{children}</div>
           </div>
-          {!compact && (
-            <Suspense>
-              <OverlayScrollbar scrollRef={scroller} />
-            </Suspense>
-          )}
+          {!compact && <OverlayScrollbar scrollRef={scroller} />}
         </>
       )}
     </nav>
@@ -192,10 +179,18 @@ export function SidebarSection({
   );
 }
 
-/** An icon button or link on a header or at a row's end. Pass the element, with its glyph. */
-export function SidebarAction({ label, children }: { label: string; children: ReactElement }) {
+/**
+ * An icon button or link on a header or at a row's end. Pass the element, with its glyph. The
+ * rest of the props go to it too, so a tooltip or menu trigger can wrap the action.
+ */
+export function SidebarAction({
+  label,
+  className,
+  children,
+  ...props
+}: { label: string; children: ReactElement } & Omit<ComponentProps<typeof Slot>, "children">) {
   return (
-    <Slot aria-label={label} className={styles.action}>
+    <Slot {...props} aria-label={label} className={cn(styles.action, className)}>
       {children}
     </Slot>
   );
@@ -278,7 +273,9 @@ export function SidebarRow({
 }
 
 /** A row in `SidebarRows`. */
-export function SidebarItem(props: Omit<SidebarRowProps, "fold" | "ref">) {
+export function SidebarItem(
+  props: Omit<SidebarRowProps, "fold" | "ref" | "target"> & { target: ReactElement },
+) {
   return (
     <li className={styles.item}>
       <SidebarRow {...props} />

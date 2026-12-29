@@ -17,6 +17,7 @@ const { queryClient } = await import("./query.ts");
 const { issuesOf } = await import("./attention.ts");
 const { resetDraftsForTest } = await import("./drafts.ts");
 const { setSourceMode } = await import("./text.tsx");
+const { GoProvider, RouteLink } = await import("./page.tsx");
 const { setChoice } = await import("./pages/preview.tsx");
 // The parts the app loads on first use. A busy machine can take longer than a test waits for them.
 await Promise.all([
@@ -720,6 +721,52 @@ test("the sidebar reads a branch when it opens, and keeps what is open for the n
   absent(again.queryByRole("link", { name: "skill-0" }));
   fireEvent.click(skills);
   expect(JSON.stringify(again.navigateCalls)).toContain("skills");
+});
+
+test("Add server says its name in a tooltip, and still opens its page", async () => {
+  const panel = (await loaded).navPanels[0]!;
+  const slot = renderSlot(
+    { ...panel, component: panel.experimental_sidebar! },
+    { subPath: "" },
+    { rpc: handlers(world()) as never },
+  );
+  const add = await slot.findByRole("link", { name: "Add server" });
+  absent(slot.queryByRole("tooltip"));
+  act(() => add.focus());
+  expect((await slot.findByRole("tooltip")).textContent).toBe("Add server");
+  fireEvent.click(add);
+  expect(JSON.stringify(slot.navigateCalls.at(-1))).toContain("mcp/add");
+});
+
+test("a link's own click handler runs first, and can keep the page", async () => {
+  const panel = (await loaded).navPanels[0]!;
+  const seen: boolean[] = [];
+  const links = (
+    <>
+      <RouteLink
+        route={{ page: "preview" }}
+        onClick={(event) => {
+          seen.push(event.defaultPrevented);
+          event.preventDefault();
+        }}
+      >
+        Stay
+      </RouteLink>
+      <RouteLink route={{ page: "preview" }} onClick={(event) => seen.push(event.defaultPrevented)}>
+        Go
+      </RouteLink>
+    </>
+  );
+  const slot = renderSlot(
+    { ...panel, component: () => <GoProvider page="rules">{links}</GoProvider> },
+    { subPath: "rules" },
+    { rpc: handlers(world()) as never },
+  );
+  fireEvent.click(slot.getByRole("link", { name: "Stay" }));
+  expect(slot.navigateCalls).toEqual([]);
+  fireEvent.click(slot.getByRole("link", { name: "Go" }));
+  expect(JSON.stringify(slot.navigateCalls.at(-1))).toContain("preview");
+  expect(seen).toEqual([false, false]);
 });
 
 test("the sidebar's lists say when they could not be read, and Retry shows them loading", async () => {

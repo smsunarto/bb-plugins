@@ -217,11 +217,14 @@ export class SlidingDisclosure extends Component<
     {
       from,
       destination,
+      runsOn,
       scroller,
       timing,
     }: {
       from: number;
       destination: number;
+      /** The group goes on past the slide's end. */
+      runsOn: boolean;
       scroller: DisclosureSnapshot["view"]["scroller"];
       timing: DisclosureTiming;
     },
@@ -237,7 +240,7 @@ export class SlidingDisclosure extends Component<
     void sliding.finished.then(land, () => {});
     // Scrolling down a group that runs past the edge would reach the
     // slide's end before it lands.
-    if (scroller && destination < panel.scrollHeight) {
+    if (scroller && runsOn) {
       scroller.addEventListener("scroll", land, { passive: true });
       this.releaseScroll = () => scroller.removeEventListener("scroll", land);
     }
@@ -262,7 +265,9 @@ export class SlidingDisclosure extends Component<
     const dropped = !open && scroller ? Math.min(hidden, snapshot.height) : 0;
     const reach = hidden - dropped + shown + FADE;
     const from = Math.min(snapshot.height - dropped, reach);
-    const destination = open ? Math.min(panel.scrollHeight, reach) : 0;
+    // Read once, before the styles below: a read after them would lay the list out again.
+    const full = open ? panel.scrollHeight : 0;
+    const destination = Math.min(full, reach);
     if (snapshot.content) {
       if (dropped) snapshot.content.style.translate = `0 ${-dropped}px`;
       panel.append(snapshot.content);
@@ -282,7 +287,7 @@ export class SlidingDisclosure extends Component<
       fade = panel.animate(fadeFrames, timing);
     }
     this.animations = [fade];
-    this.slide(panel, { from, destination, scroller, timing });
+    this.slide(panel, { from, destination, runsOn: destination < full, scroller, timing });
     if (dropped && scroller) scroller.scrollTop = scrollTop - dropped;
     panel.dispatchEvent(
       new CustomEvent<DisclosureTiming>(DISCLOSURE_START_EVENT, { bubbles: true, detail: timing }),

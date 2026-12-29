@@ -1,5 +1,4 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
-import { Button } from "@bb-plugins/ui/button";
 import {
   SidebarAction,
   SidebarBranch,
@@ -60,12 +59,11 @@ interface RowProps {
   icon?: string;
   tone?: string;
   label: string;
-  route?: Route;
   current?: boolean;
   end?: ReactNode;
 }
 
-const rowOf = ({ icon, tone, label, route, current = false, end }: RowProps) => ({
+const rowOf = ({ icon, tone, label, current = false, end }: RowProps) => ({
   label,
   selected: current,
   end,
@@ -74,21 +72,28 @@ const rowOf = ({ icon, tone, label, route, current = false, end }: RowProps) => 
     : {
         icon: <Icon name={icon} aria-hidden {...(tone === undefined ? {} : { className: tone })} />,
       }),
-  ...(route === undefined ? {} : { target: <RouteLink route={route} /> }),
 });
 
-const Leaf = (props: RowProps) => <SidebarItem {...rowOf(props)} />;
+const Leaf = ({ route, ...row }: RowProps & { route: Route }) => (
+  <SidebarItem {...rowOf(row)} target={<RouteLink route={route} />} />
+);
 
 /** A row that opens to show what it holds, and is open when the open page is inside (`holds`). */
 function Branch({
   id,
   holds,
+  route,
   children,
   ...row
-}: RowProps & { id: string; holds: boolean; children: () => ReactNode }) {
+}: RowProps & { id: string; holds: boolean; route?: Route; children: () => ReactNode }) {
   const open = useOpened(id, holds);
   return (
-    <SidebarBranch {...rowOf(row)} open={open} onToggle={() => setOpened(id, !open)}>
+    <SidebarBranch
+      {...rowOf(row)}
+      {...(route === undefined ? {} : { target: <RouteLink route={route} /> })}
+      open={open}
+      onToggle={() => setOpened(id, !open)}
+    >
       {children}
     </SidebarBranch>
   );
@@ -787,10 +792,3 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
     </SidebarList>
   );
 }
-
-export const AddButton = ({ label, onClick }: { label: string; onClick: () => void }) => (
-  <Button type="button" size="sm" className={TOUCH} onClick={onClick}>
-    <Icon name="Plus" className="size-3.5" aria-hidden />
-    {label}
-  </Button>
-);

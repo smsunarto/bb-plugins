@@ -62,9 +62,11 @@ function Fixture() {
       <SidebarSection label="Second" level={1} {...fold("second")}>
         <SidebarNote>No files yet</SidebarNote>
         <SidebarLoading />
-        <SidebarFailed onRetry={() => setOpen((all) => ({ ...all, retried: true }))}>
-          Could not list files
-        </SidebarFailed>
+        {open["retried"] ? (
+          <SidebarNote>Asked again</SidebarNote>
+        ) : (
+          <SidebarFailed onRetry={fold("retried").onToggle}>Could not list files</SidebarFailed>
+        )}
         {Array.from({ length: 30 }, (_, index) => (
           <SidebarItem
             key={index}
