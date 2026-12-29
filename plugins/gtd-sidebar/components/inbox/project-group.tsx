@@ -2,6 +2,7 @@ import { SlidingDisclosure } from "./sliding-disclosure";
 import {
   forwardRef,
   useCallback,
+  useEffect,
   useId,
   useState,
   type CSSProperties,
@@ -42,6 +43,9 @@ export function SortableProjectGroup(props: ProjectGroupProps) {
   return <ProjectGroup {...props} sortable={sortable} />;
 }
 
+/** The kit drawer's 220 ms slide out, and a margin. */
+const SHEET_CLOSE_MS = 270;
+
 /**
  * One project inside a shelf: a header naming the project, then its rows.
  *
@@ -79,8 +83,15 @@ export function ProjectGroup({
   );
   const isCoarsePointer = usePointerCoarse();
   const useTouchSheet = isCompactViewport && isCoarsePointer;
-  const [touchSheetOpen, setTouchSheetOpen] = useState(false);
-  const longPress = useIosLongPress<HTMLElement>(() => setTouchSheetOpen(true), {
+  // The kit's drawer keeps its body after a close. Unmounted instead once it has
+  // slid away, the sheet stops reading and starts over at the next press.
+  const [sheet, setSheet] = useState<"open" | "closing" | null>(null);
+  useEffect(() => {
+    if (sheet !== "closing") return;
+    const timer = setTimeout(() => setSheet(null), SHEET_CLOSE_MS);
+    return () => clearTimeout(timer);
+  }, [sheet]);
+  const longPress = useIosLongPress<HTMLElement>(() => setSheet("open"), {
     enabled: useTouchSheet,
     resolve: (element) => element.closest<HTMLElement>(".gtd-project-group-header"),
     mouse: false,
@@ -131,14 +142,16 @@ export function ProjectGroup({
       {useTouchSheet ? (
         <>
           {header}
-          <ProjectGroupTouchSheet
-            name={name}
-            open={touchSheetOpen}
-            onOpenChange={setTouchSheetOpen}
-            onNewThread={() => onNewThread(projectId)}
-          >
-            {menuItems}
-          </ProjectGroupTouchSheet>
+          {sheet === null ? null : (
+            <ProjectGroupTouchSheet
+              name={name}
+              open={sheet === "open"}
+              onOpenChange={(open) => setSheet(open ? "open" : "closing")}
+              onNewThread={() => onNewThread(projectId)}
+            >
+              {menuItems}
+            </ProjectGroupTouchSheet>
+          )}
         </>
       ) : (
         <ContextMenu>

@@ -406,6 +406,11 @@ export default async function plugin(bb: BbPluginApi) {
     bb,
     async () => (await settings.get()).localMachineId,
   );
+  settings.onChange((next, previous) => {
+    if (next.localMachineId !== previous.localMachineId) {
+      bb.rpc.experimental_invalidate([GTD_TAGS.projectFolders]);
+    }
+  });
   bb.rpc.register(
     gtdSidebarRpcContract,
     {

@@ -2,15 +2,15 @@ import { experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app"
 import { gtdSidebarRpcContract } from "../lib/rpc-contract";
 import { readState, useTimedRead } from "./use-list-gate";
 
-const NO_INPUT = {};
+const FOLDERS = {
+  contract: gtdSidebarRpcContract,
+  method: "listProjectFolders",
+  input: {},
+} as const;
 
-/** Every project's folder, by bb's records. Menus read one answer, refreshed as they open. */
+/** Every project's folder, by bb's records, for an open menu: bb reads them again as it mounts. */
 export function useProjectFolders() {
-  const { data, error, refetch } = useRpcQuery({
-    contract: gtdSidebarRpcContract,
-    method: "listProjectFolders",
-    input: NO_INPUT,
-  });
+  const { data, error, refetch } = useRpcQuery(FOLDERS);
   const read = useTimedRead({
     name: "the folder",
     state: readState(data, error),
@@ -21,6 +21,6 @@ export function useProjectFolders() {
 
 /** Reads the folders with the list, apart from it, so a menu opens on its final rows. */
 export function ProjectFoldersPreload() {
-  useProjectFolders();
+  useRpcQuery(FOLDERS);
   return null;
 }

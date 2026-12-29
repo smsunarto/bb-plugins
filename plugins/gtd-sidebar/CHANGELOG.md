@@ -4,11 +4,11 @@
 
 ### Minor Changes
 
-- A project header's right-click menu opens the project's folder in Finder or
-  your file manager and copies its path. It opens on every project now, also
+- A project header's right-click menu opens the project's folder in Finder, or
+  a Linux machine's file manager, and copies its path. It opens on every project now, also
   one that can't be moved, and the phone's sheet copies the path too. The
   folder opens on the **Local machine**; a project with a folder only on
-  another machine gets **Copy path** alone. Opening runs in a small worker
+  another machine, or on Windows, gets **Copy path** alone. Opening runs in a small worker
   that bb starts on that machine when you use it.
 - The rail's **More** menu lists every navigation item with a pin at the end of
   its row. Press the pin to put the item on the rail or take it off; the menu

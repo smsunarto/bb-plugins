@@ -10,7 +10,7 @@ import hostEntry from "../host.ts";
 import { openCommand, openFolder } from "../lib/open-folder.ts";
 import { withGtdPlugin, type GtdPluginHost } from "./helpers.ts";
 
-const os = (family: "macos" | "linux") => ({
+const os = (family: "macos" | "linux" | "windows") => ({
   family,
   id: null,
   idLike: [],
@@ -36,11 +36,17 @@ const PROJECTS = [
 interface Setup {
   localMachineId?: string;
   hosts?: unknown[];
+  projects?: unknown[];
   answer?: () => unknown;
 }
 
 function withServer(
-  { localMachineId = "mac", hosts = [MAC, PC], answer = () => ({ result: "opened" }) }: Setup,
+  {
+    localMachineId = "mac",
+    hosts = [MAC, PC],
+    projects = PROJECTS,
+    answer = () => ({ result: "opened" }),
+  }: Setup,
   run: (host: GtdPluginHost) => Promise<void>,
 ) {
   return withGtdPlugin(
@@ -49,7 +55,7 @@ function withServer(
       experimental_hostEntry: true,
       experimental_callHostRpc: answer,
       sdk: {
-        projects: { list: async () => PROJECTS },
+        projects: { list: async () => projects },
         hosts: { list: async () => hosts },
         system: { config: async () => ({ primaryHostId: "pc" }) },
       },
@@ -87,6 +93,49 @@ describe("a project's folder on the server", () => {
     });
   });
 
+  it("prefers the default one of several folders on the user's machine", async () => {
+    const projects = [
+      {
+        id: "several",
+        sources: [source("mac", "/mac/old"), source("mac", "/mac/main", true), source("pc", "/pc")],
+      },
+    ];
+    await withServer({ projects }, async ({ harness }) => {
+      assert.deepEqual(await harness.behavior.callRpc("listProjectFolders", {}), {
+        folders: [
+          { projectId: "several", path: "/mac/main", machine: "Laptop", opensIn: "finder" },
+        ],
+      });
+    });
+  });
+
+  it("offers no opening on a Windows machine, and refuses it", async () => {
+    const hosts = [{ ...MAC, os: os("windows") }, PC];
+    await withServer({ hosts }, async ({ harness }) => {
+      const { folders } = (await harness.behavior.callRpc("listProjectFolders", {})) as {
+        folders: { opensIn: string | null }[];
+      };
+      assert.equal(folders[0]!.opensIn, null);
+      assert.deepEqual(await harness.behavior.callRpc("openProjectFolder", { projectId: "both" }), {
+        failure: "This project’s folder can’t be opened on your machine.",
+      });
+      assert.deepEqual(harness.inspection.experimental_hostRpcCalls, []);
+    });
+  });
+
+  it("reads the folders again when Local machine changes, and for no other setting", async () => {
+    await withServer({}, async ({ harness }) => {
+      const invalidations = () =>
+        harness.inspection.experimental_rpcInvalidations.filter((entry) =>
+          JSON.stringify(entry).includes("projectFolders"),
+        ).length;
+      await harness.behavior.setSettings({ mobileHaptics: true });
+      assert.equal(invalidations(), 0);
+      await harness.behavior.setSettings({ localMachineId: "pc" });
+      assert.equal(invalidations(), 1);
+    });
+  });
+
   it("opens on the user's machine with bb's own path", async () => {
     await withServer({}, async ({ harness }) => {
       assert.deepEqual(await harness.behavior.callRpc("openProjectFolder", { projectId: "both" }), {
@@ -107,7 +156,7 @@ describe("a project's folder on the server", () => {
       );
       for (const projectId of ["remote", "bare", "orphan", "unknown"]) {
         assert.deepEqual(await harness.behavior.callRpc("openProjectFolder", { projectId }), {
-          failure: "This project has no folder on your machine.",
+          failure: "This project’s folder can’t be opened on your machine.",
         });
       }
       assert.deepEqual(harness.inspection.experimental_hostRpcCalls, []);
@@ -201,6 +250,14 @@ describe("opening a folder on a machine", () => {
     assert.equal(await openFolder("gone", desktop("works")), "failed");
   });
 
+  it("refuses a path with a line break, which xdg-open can read as a URL", async () => {
+    const broken = path.join(root, "a\nhttps:");
+    await mkdir(broken);
+    await rm(log, { force: true });
+    assert.equal(await openFolder(broken, desktop("works")), "failed");
+    await assert.rejects(readFile(log, "utf8"), { code: "ENOENT" });
+  });
+
   it("does not claim a folder opened on a Linux machine without a desktop", async () => {
     const { env, platform } = desktop("works");
     const headless = { PATH: env.PATH, OPEN_LOG: env.OPEN_LOG };
@@ -209,7 +266,6 @@ describe("opening a folder on a machine", () => {
 
   it("names Finder on a Mac, whatever app opens folders there", () => {
     assert.deepEqual(openCommand("darwin", "/a b.app"), ["open", "-a", "Finder", "/a b.app"]);
-    assert.deepEqual(openCommand("win32", "C:\\a b"), ["explorer.exe", "C:\\a b"]);
     assert.deepEqual(openCommand("linux", "/a b"), ["xdg-open", "/a b"]);
   });
 

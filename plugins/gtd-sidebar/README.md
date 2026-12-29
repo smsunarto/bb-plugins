@@ -113,7 +113,8 @@ The same menu starts with the project's folder. **Open in Finder** (**Open
 folder** off a Mac) shows it on the machine named by **Local machine**, and
 **Copy path** copies it. A project with no folder on that machine gets only
 **Copy path**, for its folder elsewhere, because bb has no folder view to open.
-A phone's or tablet's menu never offers opening. If the machine is offline or
+So does one whose **Local machine** runs Windows. A phone's or tablet's menu
+never offers opening. If the machine is offline or
 the folder is gone, a message says so.
 
 The shelf still comes first: the same project appears under Next Action and

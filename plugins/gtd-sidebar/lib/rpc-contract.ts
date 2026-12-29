@@ -15,6 +15,7 @@ export const GTD_TAGS = {
   automation: "automation",
   autoSettle: "autoSettle",
   groups: "groups",
+  projectFolders: "projectFolders",
 } as const;
 
 export const autoSettleBehaviorSchema = z.enum(["default", "never"]);
@@ -36,7 +37,7 @@ const projectFolderSchema = z.object({
   /** On the user's machine when the project has a folder there, else on `machine`. */
   path: z.string(),
   machine: z.string(),
-  /** The user's machine's file manager; null when the folder is only on another machine. */
+  /** The user's machine's file manager; null when the folder can't be opened there. */
   opensIn: z.enum(["finder", "other"]).nullable(),
 });
 export type ProjectFolder = z.infer<typeof projectFolderSchema>;
@@ -155,6 +156,7 @@ export const gtdSidebarRpcContract = defineRpcContract({
   listProjectFolders: {
     input: z.object({}),
     output: z.object({ folders: z.array(projectFolderSchema) }),
+    tags: () => [GTD_TAGS.projectFolders],
   },
   /** Shows a project's folder in the user's machine's file manager, or says why it could not. */
   openProjectFolder: {

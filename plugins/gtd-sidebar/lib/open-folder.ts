@@ -20,7 +20,6 @@ export const folderHostContract = defineRpcContract({
 export function openCommand(platform: NodeJS.Platform, path: string): [string, ...string[]] {
   // Finder by name, as bb's own Finder target does, whatever app opens folders by default.
   if (platform === "darwin") return ["open", "-a", "Finder", path];
-  if (platform === "win32") return ["explorer.exe", path];
   return ["xdg-open", path];
 }
 
@@ -31,15 +30,15 @@ export async function openFolder(
   path: string,
   { platform = process.platform, env = process.env } = {},
 ): Promise<OpenFolderResult> {
-  if (!isAbsolute(path)) return "failed";
+  // xdg-open can take a path with a line break for a URL.
+  if (!isAbsolute(path) || /\p{Cc}/u.test(path)) return "failed";
   try {
     if (!(await stat(path)).isDirectory()) return "missing";
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
     return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "failed";
   }
-  const ownDesktop = platform === "darwin" || platform === "win32";
-  if (!ownDesktop && !env["DISPLAY"] && !env["WAYLAND_DISPLAY"]) return "noDesktop";
+  if (platform !== "darwin" && !env["DISPLAY"] && !env["WAYLAND_DISPLAY"]) return "noDesktop";
 
   const [command, ...args] = openCommand(platform, path);
   return new Promise((resolve) => {
@@ -52,7 +51,6 @@ export async function openFolder(
       resolve(result);
     };
     child.once("error", () => settle("failed"));
-    // Explorer exits 1 when it has opened the folder.
-    child.once("exit", (code) => settle(code === 0 || platform === "win32" ? "opened" : "failed"));
+    child.once("exit", (code) => settle(code === 0 ? "opened" : "failed"));
   });
 }

@@ -16,15 +16,21 @@ const FAILURES: Record<Exclude<OpenFolderResult, "opened">, (machine: string) =>
   failed: (machine) => `Couldn’t open the folder on ${machine}.`,
 };
 
-/** The project's folder on the user's machine, else its default one; null when it has none. */
+/** The file manager a machine opens folders with. Windows is left out: Explorer rereads its argument. */
+function fileManager({ os }: Host): ProjectFolder["opensIn"] {
+  if (os?.family === "windows") return null;
+  return os?.family === "macos" ? "finder" : "other";
+}
+
+/** The project's folder on the user's machine, else on another; its default one first. */
 function pickFolder(project: Project, hosts: ReadonlyMap<string, Host>, localId: string) {
-  const sources = project.sources.filter((source) => hosts.has(source.hostId));
-  const source =
-    sources.find(({ hostId }) => hostId === localId) ??
-    sources.find(({ isDefault }) => isDefault) ??
-    sources[0];
+  const known = project.sources.filter((source) => hosts.has(source.hostId));
+  const here = known.filter(({ hostId }) => hostId === localId);
+  const sources = here.length > 0 ? here : known;
+  const source = sources.find(({ isDefault }) => isDefault) ?? sources[0];
   if (source === undefined) return null;
-  return { path: source.path, host: hosts.get(source.hostId)!, local: source.hostId === localId };
+  const host = hosts.get(source.hostId)!;
+  return { path: source.path, host, opensIn: here.length > 0 ? fileManager(host) : null };
 }
 
 export function createProjectFolders(bb: BbPluginApi, localMachineId: () => Promise<string>) {
@@ -47,16 +53,15 @@ export function createProjectFolders(bb: BbPluginApi, localMachineId: () => Prom
     async list(): Promise<ProjectFolder[]> {
       return [...(await folders())].flatMap(([projectId, folder]) => {
         if (folder === null) return [];
-        const { path, host, local } = folder;
-        const fileManager = host.os?.family === "macos" ? "finder" : "other";
-        return [{ projectId, path, machine: host.name, opensIn: local ? fileManager : null }];
+        const { path, host, opensIn } = folder;
+        return [{ projectId, path, machine: host.name, opensIn }];
       });
     },
 
     async open(projectId: string): Promise<{ failure: string | null }> {
       const folder = (await folders()).get(projectId);
-      if (!folder?.local) {
-        return { failure: "This project has no folder on your machine." };
+      if (!folder?.opensIn) {
+        return { failure: "This project’s folder can’t be opened on your machine." };
       }
       const { path, host } = folder;
       if (host.status !== "connected") return { failure: `${host.name} is offline.` };
