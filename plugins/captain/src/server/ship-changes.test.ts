@@ -12,7 +12,8 @@ const CHANGES = "Request changes";
 async function shipAsked(finalRound = true) {
   const s = await setup();
   await s.updateOk({ ...checks, finalRound });
-  expectCliOk(await s.pass(await s.report(), true));
+  const token = await s.report();
+  expectCliOk(await s.pass(token, true));
   const [ask] = s.store().asksOf(s.captainId, { open: true });
   expect(ask).toMatchObject({ kind: "ship", head: H1, options: ["Ship", "Hold"] });
   later(s);
@@ -20,7 +21,7 @@ async function shipAsked(finalRound = true) {
     s.host.runCli(["ask", "resolve", ask!.id, "--answer", answer, ...extra]);
   const rescope = (id = ask!.id) =>
     s.as(["round", "rescope", key, "--after-ask", id, "--reason", "the user's changes"]);
-  return { ...s, id: ask!.id, resolve, rescope, ask: () => s.store().ask(ask!.id)! };
+  return { ...s, token, id: ask!.id, resolve, rescope, ask: () => s.store().ask(ask!.id)! };
 }
 const later = (s: { host: { setNow: (at: number) => void; now: () => number } }) =>
   s.host.setNow(s.host.now() + 1000);
@@ -115,17 +116,19 @@ test("status says that changes were requested, until a new ship ask or a reviewe
   const changes = [
     { state: "changes", head: H1, note: `changes requested in ${s.id} @${H1} · in_review` },
   ];
-  expect((await status()).rows).toMatchObject(changes);
+  const asked = await status();
+  expect(asked.rows).toMatchObject(changes);
   expect((await status("--since", before.cursor)).rows).toMatchObject(changes);
   expect((await s.as(["status"])).stdout).toMatch(
     new RegExp(`^1 changes · [^]*\\n${key}  changes  changes requested in ${s.id} @${H1}`, "u"),
   );
   later(s);
   // The same head can be asked about again, and then that question counts.
-  expectCliOk(await s.pass(await s.report(), true));
+  expectCliOk(await s.pass(s.token, true));
   const [again] = s.store().asksOf(s.captainId, { open: true });
   expect(again).toMatchObject({ kind: "ship", head: H1 });
   expect((await status()).rows).toMatchObject(ready);
+  expect((await status("--since", asked.cursor)).rows).toMatchObject(ready);
   expectCliOk(
     await s.host.runCli(["ask", "resolve", again!.id, "--answer", CHANGES, "--feedback", WORDS]),
   );

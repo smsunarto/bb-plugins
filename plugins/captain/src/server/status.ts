@@ -172,20 +172,15 @@ export function deriveStatus(input: StatusInput): Status {
   rows.push(...readyRows(input));
   return visibleRows(input, rows);
 }
-/**
- * The ship ask that has the user's last word on a task's reviewed head, when that word was Request
- * changes. A newer ask for the same head takes its place.
- */
-function changesAsked(asks: StatusInput["asks"], taskId: string, head: string | null) {
-  const last = asks.findLast(
+/** The newest ship ask for a task's reviewed head: only its answer counts. */
+const lastShipAsk = (asks: StatusInput["asks"], taskId: string, head: string | null) =>
+  asks.findLast(
     (ask) =>
       ask.kind === "ship" &&
       ask.issueId === taskId &&
       ask.head === head &&
       ask.answer !== SUPERSEDED_ANSWER,
   );
-  return last && answerIs(last.answer, PLAN_CHANGES) ? last : null;
-}
 function readyRows({ taskRows, asks }: Pick<StatusInput, "taskRows" | "asks">) {
   const rows: StatusRow[] = [];
   // Ready to ship is a task's state, one row per task whatever its thread count.
@@ -201,13 +196,9 @@ function readyRows({ taskRows, asks }: Pick<StatusInput, "taskRows" | "asks">) {
     if (review === undefined || !SHIP_READY_REVIEWS.has(review.value)) continue;
     if (row.task.status === "done" || row.task.status === "canceled") continue;
     const at = review.head === null ? "" : ` @${review.head}`;
-    const changes = changesAsked(asks, row.task.id, review.head);
-    const said = changes
-      ? {
-          state: "changes" as const,
-          by: `changes requested in ${changes.id}`,
-          on: changes.answeredAt,
-        }
+    const ask = lastShipAsk(asks, row.task.id, review.head);
+    const said = answerIs(ask?.answer, PLAN_CHANGES)
+      ? { state: "changes" as const, by: `changes requested in ${ask!.id}`, on: ask!.answeredAt }
       : { state: "ready" as const, by: `review ${review.value}`, on: ms(review.writtenAt) };
     rows.push({
       id: row.task.key,
@@ -218,7 +209,8 @@ function readyRows({ taskRows, asks }: Pick<StatusInput, "taskRows" | "asks">) {
       head: review.head,
       note: `${said.by}${at} · ${row.task.status}`,
       since: said.on,
-      changedAt: Math.max(rowChangedAt(row), said.on ?? 0),
+      // A new ask makes a task ready again too.
+      changedAt: Math.max(rowChangedAt(row), said.on ?? 0, ask?.askedAt ?? 0),
     });
   }
 

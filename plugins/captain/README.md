@@ -240,7 +240,7 @@ In Needs you, a click meant for something else is dropped on every button that a
 - **One made within half a second of the button coming to where it is on the screen**, whatever moved it: another row, a line under the list, the message box, a row that opened, closed or grew, or the list itself coming up. The banner looks at where these buttons stand ten times a second and once more at each click, so this holds for causes nobody listed. Your own scroll of the list holds nothing back. What the banner is first drawn with takes a click at once, as do the answers of a row you just opened, and one step after another.
 - **One made within half a second of a change** in what the row says of the item, or of a refused answer.
 
-On an opened ship question the last also holds for Ship and Request changes, and in the Overview for Remind me later and Dismiss, when the live review adds or takes away a line above them. A key press always counts, and so does any click on an update's Dismiss.
+On an opened ship question the last also holds for Ship and Request changes, and in the Overview for Remind me later and Dismiss, when the live review adds or takes away a line above them. There, nothing in an open question takes a click for half a second after its answer box closes. A key press always counts, and so does any click on an update's Dismiss.
 
 Where a plan's tab stays open after a Dismiss, it reads "Dismissed". A plan closed from another device reads "No longer waiting", since the tab cannot tell how.
 
