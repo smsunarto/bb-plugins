@@ -273,10 +273,10 @@ describe("Changes", () => {
     expect(calls.find((call) => call.method === "checkoutStatus")?.args).toMatchObject({ environmentId: "env_work" });
   });
 
-  it("says a harness thread has no environment while none it works in is ready", async () => {
-    for (const threadId of ["thr_harn01", "thr_harn02"]) {
+  it("says a harness thread's checkout is still being set up, and that one it can't use is none", async () => {
+    for (const [threadId, reason] of [["thr_harn01", "pending"], ["thr_harn02", "no-environment"]] as const) {
       const { source, calls } = fakeBb();
-      expect(await source.changes(threadId, { kind: "uncommitted" }, null, null)).toMatchObject({ ok: false, reason: "no-environment" });
+      expect(await source.changes(threadId, { kind: "uncommitted" }, null, null)).toMatchObject({ ok: false, reason });
       expect(calls.some((call) => call.method === "checkoutStatus")).toBe(false);
     }
   });

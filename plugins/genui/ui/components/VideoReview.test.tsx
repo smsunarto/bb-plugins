@@ -613,3 +613,13 @@ it("starts no deadline for a chunk that arrives after another clip failed", asyn
   await act(async () => deliver({ done: false, value: new Uint8Array(8) }));
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("gives no length or frame until the recordings are in", async () => {
+  const page = await mount();
+  const time = () => page.container.querySelector('[aria-label="Loading the recording"]');
+  expect(time()).not.toBeNull();
+  expect(page.container.textContent).not.toMatch(/0:00|F0/);
+  for (const video of page.videos()) ready(video);
+  expect(time()).toBeNull();
+  expect(page.container.textContent).toContain("0:03");
+});

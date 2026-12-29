@@ -65,6 +65,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
       {children}
     </a>
   ),
+  experimental_useRpcMutation: () => ({ mutate: async () => ({}) }),
   experimental_useRpcKeyedQuery: ({ keys, enabled }: { keys: readonly string[]; enabled?: boolean }) => ({
     data: enabled === false ? undefined : Object.fromEntries(keys.flatMap((key) => (key in sourceControl.rows ? [[key, sourceControl.rows[key]]] : []))),
   }),
@@ -138,6 +139,7 @@ describe("SlotFence completion", () => {
 function renderedBlocks() {
   beforeEach(() => {
     settings.set({ animations: false });
+    vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   });
 }
 
@@ -375,11 +377,13 @@ describe("a half-written block", () => {
     expect(container.textContent).toContain("1 not tested");
   });
 
-  it("draws nothing for checks before the first is complete, and says so of a finished empty list", () => {
+  it("shimmers for checks before the first is complete, and says so of a finished empty list", () => {
     const source = 'Acceptance([{name: "Unit tests", status: "passed"}])';
     for (let end = "Acceptance(".length; end < source.length; end++) {
       render("ui", "streaming", source.slice(0, end));
-      expect(["", "AcceptanceDone: 1 criterion provenUnit testsPassed"]).toContain(container.querySelector("section")?.textContent ?? "");
+      const drawn = container.querySelector("section")?.textContent ?? "";
+      expect(["", "Acceptance", "AcceptanceDone: 1 criterion provenUnit testsPassed"]).toContain(drawn);
+      if (drawn === "Acceptance") expect(container.querySelector(".animate-pulse")).not.toBeNull();
       expect(container.textContent).not.toContain("No criteri");
     }
     render("ui", "closed", "Acceptance([])");

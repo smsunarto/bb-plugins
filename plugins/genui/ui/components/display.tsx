@@ -1,10 +1,10 @@
 import { stepStatus } from "../../core/fields";
-import { useContext } from "react";
+import { useContext, type ReactNode } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
-import { HalfWrittenContext, InTableContext, useUiRuntime } from "../runtime";
+import { HalfWrittenContext, InTableContext, StreamingContext, useUiRuntime } from "../runtime";
 import {
   finiteNumber,
   formatNumber,
@@ -278,6 +278,14 @@ export function ErrorLine({ message, title }: { message: string; title?: string 
       {message}
     </p>
   );
+}
+
+/** What says that a component has nothing in it: a shimmer of `className`'s size while the block is still being written. */
+export function EmptyState({ className = "h-5 w-2/3", children }: { className?: string; children: ReactNode }) {
+  const streaming = useContext(StreamingContext);
+  const halfWritten = useContext(HalfWrittenContext);
+  if (!streaming && !halfWritten) return children;
+  return <Skeleton role="status" aria-label="Loading" className={cn("motion-reduce:animate-none", className)} />;
 }
 
 /** Components that take one line of text; anything else waits as a block. */

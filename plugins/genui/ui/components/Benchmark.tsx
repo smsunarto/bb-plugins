@@ -39,7 +39,7 @@ import { formatAmount, formatDelta, formatPercent, niceTicks, unitInfo } from ".
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { ACCENT, optionalText, TONE_BADGE, TONE_TEXT, type Props, type Tone } from "../values";
 import { GROW, useWidth } from "./chartKit";
-import { ErrorLine } from "./display";
+import { EmptyState, ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { GROW_X, RISE, useEntrance } from "./motion";
 import { Frame, gridLines, Heading, Quiet } from "./kit";
@@ -94,7 +94,7 @@ function Comparisons({ report }: { report: CompareReport }) {
     }
     return max;
   }, [report.rows]);
-  if (report.rows.length === 0) return <Quiet>No results to compare{report.ignored > 0 ? ` (${report.ignored} without a name, before and after)` : ""}.</Quiet>;
+  if (report.rows.length === 0) return <EmptyState><Quiet>No results to compare{report.ignored > 0 ? ` (${report.ignored} without a name, before and after)` : ""}.</Quiet></EmptyState>;
   const { better, worse, same } = report.counts;
   const parts = [
     better > 0 ? <span key="b" className="text-success">{`${better} ${report.words.better}`}</span> : null,
@@ -267,7 +267,7 @@ function Bar({ width, className, style }: { width: string; className: string; st
 
 function Runs({ report }: { report: RunsReport }) {
   const groups = report.groups.filter((group) => group.runs.length > 0);
-  if (groups.length === 0) return <Quiet>No benchmark results{report.ignored > 0 ? ` (${report.ignored} without a mean)` : ""}.</Quiet>;
+  if (groups.length === 0) return <EmptyState><Quiet>No benchmark results{report.ignored > 0 ? ` (${report.ignored} without a mean)` : ""}.</Quiet></EmptyState>;
   const tool = report.tool === "hyperfine" ? "hyperfine" : report.tool === "vitest" ? "vitest bench" : null;
   return (
     <div className="flex min-w-0 flex-col gap-5">
@@ -501,7 +501,7 @@ function AllRuns({ report, persistId }: { report: AllRunsReport; persistId: stri
     [report],
   );
   const [shown, setShown] = useState(ROW_PAGE);
-  if (report.runs.length === 0) return <Quiet>No runs{report.ignored > 0 ? ` (${report.ignored} unreadable items left out)` : ""}.</Quiet>;
+  if (report.runs.length === 0) return <EmptyState><Quiet>No runs{report.ignored > 0 ? ` (${report.ignored} unreadable items left out)` : ""}.</Quiet></EmptyState>;
   const total = report.runs.length;
   const unmeasured = unmeasuredCounts(report.runs);
   const shared = formatConditions(report.shared);

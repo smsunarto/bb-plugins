@@ -178,10 +178,28 @@ export function environmentPull(
       tone: row.tone,
       forge: row.forge,
     };
-  if (known.some((candidate) => candidate.state === "pending") || known.length < threadIds.length) {
+  if (
+    known.length < threadIds.length ||
+    known.some((candidate) => statusPending(candidate, branch))
+  )
     return { ok: false, message: "Source Control hasn't read this environment's threads yet" };
-  }
   return { ok: false, message: `Source Control has no thread on ${branch}` };
+}
+
+/**
+ * Whether Source Control is still reading a thread's row, so a missing pull
+ * request isn't the answer yet. With `branch`, the one the thread's checkout is
+ * on, a row without a branch isn't either: it is one just after `pending`. A
+ * row on another branch says nothing of this one, so there is nothing to wait for.
+ */
+export function statusPending(
+  row: ThreadStatus | undefined,
+  branch: string | null = null,
+): boolean {
+  if (row?.state !== "change") return row?.state === "pending";
+  if (row.pullRequest !== null) return false;
+  if (branch !== null && row.branch !== branch) return row.branch === null;
+  return row.forge.state === "unread";
 }
 
 /** What a pull request fact says when there is none: as much as the row knows. */

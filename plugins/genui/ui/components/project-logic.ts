@@ -15,6 +15,14 @@ export function pollDelay(unchangedAnswers: number): number {
   return Math.min(POLL_MAX_MS, POLL_START_MS * 2 ** Math.max(0, unchangedAnswers));
 }
 
+/** Longest wait before asking again for a checkout BB is still creating: someone may be waiting for it. */
+export const SETTING_UP_MAX_MS = 15_000;
+
+/** The wait before asking again for a checkout BB is still creating, after `answers` that said so. */
+export function settingUpDelay(answers: number): number {
+  return Math.min(SETTING_UP_MAX_MS, pollDelay(answers));
+}
+
 /** Blocks in the proportion bar beside a file's counts (GitHub's five). */
 export const RATIO_BLOCKS = 5;
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { EnvironmentInfo } from "../../core/environments";
-import { detailsDue, ENVIRONMENT_PAGE, LIVE_DETAIL_MS, shownEnvironments } from "./environments-logic";
+import { type EnvironmentPull, type ForgeRead, type ThreadPullRequest } from "../../core/sourceControl";
+import { detailsDue, ENVIRONMENT_PAGE, LIVE_DETAIL_MS, pullToShow, shownEnvironments } from "./environments-logic";
 
 function environment(id: string, live: number, running = 0): EnvironmentInfo {
   return {
@@ -62,5 +63,41 @@ describe("Environments: details due", () => {
     ]);
     expect(detailsDue(["env_a", "env_b", "env_c"], rows, readAt, new Set(), now)).toEqual(["env_a"]);
     expect(detailsDue(["env_a"], rows, new Map([["env_a", now - 1]]), new Set(), now)).toEqual([]);
+  });
+});
+
+describe("the pull request a row shows", () => {
+  const PR: ThreadPullRequest = { number: 7, title: "Fix", url: "https://github.com/a/b/pull/7", state: "open" };
+  const answer = (pullRequest: ThreadPullRequest | null, forge: ForgeRead = { state: "read", at: 1 }): EnvironmentPull => ({
+    ok: true,
+    pullRequest,
+    line: "",
+    tone: "neutral",
+    forge,
+  });
+  const OPEN = answer(PR);
+  const NONE = answer(null);
+  const UNKNOWN: EnvironmentPull = { ok: false, message: "no answer" };
+  const FAILED: EnvironmentPull = { ok: false, message: "no gh" };
+  const settled = { waiting: false, failure: null };
+  const waiting = { waiting: true, failure: null };
+  const failed = { waiting: false, failure: "no gh" };
+
+  it.each([
+    ["a live pull request, though another thread is awaited", UNKNOWN, OPEN, waiting, OPEN],
+    ["a live pull request, though another thread failed", UNKNOWN, OPEN, failed, OPEN],
+    ["the detail's pull request while the rows are awaited", OPEN, UNKNOWN, waiting, OPEN],
+    ["the detail's pull request when the rows failed", OPEN, UNKNOWN, failed, OPEN],
+    ["a wait for the other thread, not the first one's \"no PR\"", UNKNOWN, NONE, waiting, null],
+    ["a wait, not the detail's \"no PR\", which another thread may still change", NONE, NONE, waiting, null],
+    ["the failure, not \"no PR\", once the other thread won't answer", NONE, NONE, failed, FAILED],
+    ["the failure of the only thread", UNKNOWN, UNKNOWN, failed, FAILED],
+    ["\"no PR\" once every thread is in", UNKNOWN, NONE, settled, NONE],
+    ["the live answer over the detail's", OPEN, NONE, settled, NONE],
+    ["the detail's answer when no live row says", OPEN, UNKNOWN, settled, OPEN],
+    ["the detail's answer without a branch", NONE, null, settled, NONE],
+    ["the detail's failure without a branch", UNKNOWN, null, settled, UNKNOWN],
+  ] as const)("is %s", (_what, detail, live, rows, shown) => {
+    expect(pullToShow(detail, live, rows)).toEqual(shown);
   });
 });

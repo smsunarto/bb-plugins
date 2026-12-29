@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { CAPTION, FOCUS_RING } from "./inputs";
 import { formatNumber, optionalText, tone, type Props } from "../values";
 import { calendarLayout, calendarStats, dayLabel, readDays, weekday } from "../../core/calendarMath";
-import { AXIS_TEXT, ChartTooltip, mouseLeave, NO_DATA, SweepMask, TONE_STROKE, TooltipRow, useWidth } from "./chartKit";
+import { AXIS_TEXT, ChartTooltip, mouseLeave, NoData, SweepMask, TONE_STROKE, TooltipRow, useWidth } from "./chartKit";
 import { heatLevel } from "./chartMath";
 import { ErrorLine } from "./display";
 
@@ -63,7 +63,7 @@ export function CalendarHeatmap({ props }: { props: Props }) {
   }, [active]);
 
   if (values.size === 0) {
-    return dropped === 0 ? NO_DATA : <ErrorLine message="CalendarHeatmap days need yyyy-mm-dd dates with numbers" />;
+    return dropped === 0 ? <NoData /> : <ErrorLine message="CalendarHeatmap days need yyyy-mm-dd dates with numbers" />;
   }
   const label = optionalText(props.label);
   const color = TONE_STROKE[tone(props.tone)];

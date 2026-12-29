@@ -5,8 +5,8 @@
 // a few at a time (project_environment). A row opens its newest thread in BB,
 // each thread line its own thread. Read-only: nothing here changes a checkout.
 // It polls, with backoff, only while visible and while a thread runs.
-import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
-import { experimental_useRpcKeyedQuery as useRpcKeyedQuery, UrlLink, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { experimental_PluginRpcCallError as PluginRpcCallError, experimental_useRpcKeyedQuery as useRpcKeyedQuery, experimental_useRpcMutation as useRpcMutation, UrlLink, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
@@ -34,19 +34,20 @@ import {
   type EnvironmentsResult,
   type PullRequestState,
 } from "../../core/project";
-import { environmentPull, forgeReadAt, noPullLabel, parseThreadStatuses, SOURCE_CONTROL_PLUGIN_ID, type StatusTone } from "../../core/sourceControl";
+import { environmentPull, forgeReadAt, noPullLabel, parseThreadStatuses, SOURCE_CONTROL_PLUGIN_ID, statusPending, type StatusTone } from "../../core/sourceControl";
 import { sourceControlContract } from "../../source-control-contract";
 import type { rpcContract } from "../../server";
 import { useUiRuntime } from "../runtime";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, TONE_BADGE, TONE_DOT, TONE_TEXT, type Props, type Tone } from "../values";
-import { DETAIL_CONCURRENCY, detailsDue, ENVIRONMENT_PAGE, shownEnvironments } from "./environments-logic";
+import { DETAIL_CONCURRENCY, detailFailed, detailMessage, detailsDue, ENVIRONMENT_PAGE, pullToShow, shownEnvironments } from "./environments-logic";
 import { FOCUS_RING } from "./inputs";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 import {
   EXACT_TIME,
   FailureLine,
   Freshness,
+  FreshnessPlaceholder,
   NeedsThread,
   Panel,
   QuietLine,
@@ -56,7 +57,7 @@ import {
   useVisible,
 } from "./kit";
 import { LiveDot, statusTone } from "./threads";
-import { Button } from "@bb-plugins/ui/button";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 
@@ -97,8 +98,16 @@ const LIFE_TONE: Record<EnvironmentLife, Tone> = {
   "host-gone": "warn",
 };
 
+interface ReadDetail {
+  /** When it was last read; 0 to have it read again. */
+  readonly at: number;
+  readonly result: EnvironmentDetailResult;
+  /** Why the last read failed, when `result` is from an earlier one. */
+  readonly problem: string | null;
+}
+
 /** The details read so far per thread and environment, kept across remounts so a row reopens with what it showed. */
-const detailCache = new Map<string, { readonly at: number; readonly result: EnvironmentDetailResult }>();
+const detailCache = new Map<string, ReadDetail>();
 
 export function Environments({ props }: { props: Props }) {
   const { threadId } = useUiRuntime();
@@ -127,10 +136,10 @@ function acceptView(stored: unknown): ViewState | null {
 function EnvironmentsPanel({ threadId, stateId }: { threadId: string; stateId: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const [ref, visible] = useVisible<HTMLDivElement>();
-  const { query, refresh } = useProjectQuery<EnvironmentsResult>(
+  const { query, refresh, retry } = useProjectQuery<EnvironmentsResult>(
     `environments\0${threadId}`,
     () => rpc.call("project_environments", { threadId }),
-    { visible, live: (answer) => answer.ok && answer.environments.some((environment) => environment.threadCounts.running > 0) },
+    { visible, live: (answer) => answer.ok && answer.environments.some((environment) => environment.life === "creating" || environment.threadCounts.running > 0) },
   );
   const now = useNow(15_000);
   const answer = query.status === "ready" ? query.answer : null;
@@ -140,7 +149,7 @@ function EnvironmentsPanel({ threadId, stateId }: { threadId: string; stateId: s
   const running = view === null ? 0 : view.environments.reduce((sum, environment) => sum + environment.threadCounts.running, 0);
   const waiting = view === null ? 0 : view.environments.reduce((sum, environment) => sum + environment.threadCounts.needsInput, 0);
   const onRefresh = useCallback(() => {
-    details.forget();
+    details.reread();
     void refresh();
   }, [details, refresh]);
   return (
@@ -161,13 +170,10 @@ function EnvironmentsPanel({ threadId, stateId }: { threadId: string; stateId: s
               </span>
             ) : null}
             {waiting > 0 ? <span className={cn("tabular-nums", TONE_TEXT.warn)}>{waiting} need input</span> : null}
-            {answer === null ? (
-              <span aria-hidden className="ml-auto flex h-6 items-center gap-2 max-md:h-11 pointer-coarse:h-11">
-                <Skeleton className="h-2 w-20 rounded-sm motion-reduce:animate-none" />
-                <Skeleton className="mx-2 size-4 rounded-full motion-reduce:animate-none" />
-              </span>
+            {query.status === "loading" ? (
+              <FreshnessPlaceholder settingUp={query.settingUp} />
             ) : view === null ? null : (
-              <Freshness at={view.fetchedAt} stored={false} refreshing={query.status === "ready" && query.refreshing} onRefresh={onRefresh} now={now} />
+              <Freshness at={view.fetchedAt} stored={false} refreshing={query.refreshing} onRefresh={onRefresh} now={now} />
             )}
           </>
         }
@@ -175,7 +181,7 @@ function EnvironmentsPanel({ threadId, stateId }: { threadId: string; stateId: s
         {answer === null ? (
           <LoadingEnvironment />
         ) : !answer.ok ? (
-          <FailureLine failure={answer} />
+          <FailureLine failure={answer} onRetry={retry} />
         ) : (
           <EnvironmentList view={answer} details={details} now={now} stateId={stateId} />
         )}
@@ -208,21 +214,37 @@ interface Details {
   get(environmentId: string): EnvironmentDetailResult | null;
   /** Watches a row: its detail is read while it is on screen. Returns the unwatch. */
   watch(element: Element, environmentId: string): () => void;
-  /** Drops what was read for the rows on screen and reads them again (Refresh). */
-  forget(): void;
+  /** Why the last read of what `get` gives failed, when it is from an earlier one. */
+  problem(environmentId: string): string | null;
+  /** Reads a row again, or (Refresh) every row on screen, showing meanwhile what it had. */
+  reread(environmentId?: string): void;
 }
 
 /**
  * Each environment's git status and pull request, read for the rows on
  * screen, DETAIL_CONCURRENCY at a time; rows with a running thread are read
  * again once their detail is LIVE_DETAIL_MS old (on the list's next poll).
+ * A read that failed before its row came on screen is made again; one that
+ * fails later keeps what the row shows.
  */
 function useDetails(threadId: string, view: EnvironmentsView | null, read: (environmentId: string) => Promise<EnvironmentDetailResult>): Details {
   const [, rerender] = useReducer((count: number) => count + 1, 0);
-  const onScreen = useRef(new Set<string>());
+  /** The rows on screen, with when each came on. */
+  const onScreen = useRef(new Map<string, number>());
   const reading = useRef(new Set<string>());
   const environments = useMemo(() => new Map((view?.environments ?? []).map((environment) => [environment.id, environment])), [view]);
   const order = useMemo(() => (view?.environments ?? []).map((environment) => environment.id), [view]);
+
+  /** What was read of a row; `due` when it is to be read again whatever its age. */
+  const known = useCallback(
+    (environmentId: string): (ReadDetail & { readonly due: boolean }) | null => {
+      const cached = detailCache.get(`${threadId}\0${environmentId}`);
+      if (cached === undefined) return null;
+      const failed = cached.problem !== null || detailFailed(cached.result);
+      return { ...cached, due: cached.at === 0 || (failed && cached.at < (onScreen.current.get(environmentId) ?? Number.POSITIVE_INFINITY)) };
+    },
+    [threadId],
+  );
 
   const pump = useRef(() => {});
   const readDue = useCallback(() => {
@@ -231,8 +253,8 @@ function useDetails(threadId: string, view: EnvironmentsView | null, read: (envi
     const key = (environmentId: string) => `${threadId}\0${environmentId}`;
     const readAt = new Map<string, number>();
     for (const id of order) {
-      const cached = detailCache.get(key(id));
-      if (cached !== undefined) readAt.set(id, cached.at);
+      const cached = known(id);
+      if (cached !== null && !cached.due) readAt.set(id, cached.at);
     }
     const due = detailsDue(
       order.filter((id) => onScreen.current.has(id)),
@@ -246,13 +268,15 @@ function useDetails(threadId: string, view: EnvironmentsView | null, read: (envi
       void read(id)
         .catch((cause: unknown): EnvironmentDetailResult => ({ ok: false, reason: "unavailable", message: cause instanceof Error ? cause.message : String(cause) }))
         .then((result) => {
-          detailCache.set(key(id), { at: Date.now(), result });
+          const shown = detailCache.get(key(id))?.result;
+          const keep = shown !== undefined && !detailFailed(shown) && detailFailed(result);
+          detailCache.set(key(id), { at: Date.now(), result: keep ? shown : result, problem: keep ? detailMessage(result) : null });
           reading.current.delete(id);
           rerender();
           pump.current();
         });
     }
-  }, [threadId, order, environments, read]);
+  }, [threadId, order, environments, read, known]);
 
   // Observers and completed requests should only schedule work for a committed list.
   useEffect(() => {
@@ -272,7 +296,9 @@ function useDetails(threadId: string, view: EnvironmentsView | null, read: (envi
         for (const entry of entries) {
           const id = ids.current.get(entry.target);
           if (id === undefined) continue;
-          if (entry.isIntersecting) onScreen.current.add(id);
+          if (entry.isIntersecting) {
+            if (!onScreen.current.has(id)) onScreen.current.set(id, Date.now());
+          }
           else onScreen.current.delete(id);
         }
         pump.current();
@@ -291,7 +317,11 @@ function useDetails(threadId: string, view: EnvironmentsView | null, read: (envi
 
   return useMemo<Details>(
     () => ({
-      get: (environmentId) => detailCache.get(`${threadId}\0${environmentId}`)?.result ?? null,
+      get(environmentId) {
+        const read = known(environmentId);
+        return read === null || (read.due && detailFailed(read.result)) ? null : read.result;
+      },
+      problem: (environmentId) => known(environmentId)?.problem ?? null,
       watch(element, environmentId) {
         ids.current.set(element, environmentId);
         observing.current().observe(element);
@@ -301,12 +331,16 @@ function useDetails(threadId: string, view: EnvironmentsView | null, read: (envi
           onScreen.current.delete(environmentId);
         };
       },
-      forget() {
-        for (const id of onScreen.current) detailCache.delete(`${threadId}\0${id}`);
+      reread(environmentId) {
+        for (const id of environmentId === undefined ? onScreen.current.keys() : [environmentId]) {
+          const cached = detailCache.get(`${threadId}\0${id}`);
+          if (cached !== undefined) detailCache.set(`${threadId}\0${id}`, { ...cached, at: 0 });
+        }
         pump.current();
+        rerender();
       },
     }),
-    [threadId],
+    [threadId, known],
   );
 }
 
@@ -446,8 +480,8 @@ function EnvironmentRow({
       )}
       <div className="@container flex min-w-0 flex-col gap-1 pb-2 pl-9 pr-3 pt-1">
         {/* Two 20px lines and their gap occupy the same space as the PR action. */}
-        <div className={cn("flex min-w-0 items-center", environment.git && "@max-lg:min-h-11 max-md:min-h-11 pointer-coarse:min-h-11")}>
-          <Facts environment={environment} detail={detail} />
+        <div className={cn("flex min-w-0 items-center", (environment.git || environment.life === "creating") && "@max-lg:min-h-11 max-md:min-h-11 pointer-coarse:min-h-11")}>
+          <Facts environment={environment} detail={detail} problem={details.problem(environment.id)} onRetry={() => details.reread(environment.id)} />
         </div>
         {lines.length === 0 ? (
           <span className="text-[11.5px] leading-5 text-muted-foreground">No threads</span>
@@ -494,8 +528,18 @@ function ThreadLine({ thread }: { thread: EnvironmentThread }) {
 }
 
 /** Stack the two Git counts beside the pull request when the row is narrow. */
-function Facts({ environment, detail }: { environment: EnvironmentInfo; detail: EnvironmentDetailResult | null }) {
-  if (detail === null) {
+function Facts({
+  environment,
+  detail,
+  problem,
+  onRetry,
+}: {
+  environment: EnvironmentInfo;
+  detail: EnvironmentDetailResult | null;
+  problem: string | null;
+  onRetry: () => void;
+}) {
+  if (detail === null || environment.life === "creating") {
     return (
       <span role="status" aria-label="Reading git status" className="flex h-5 items-center gap-2">
         <Skeleton className="h-2 w-24 rounded-sm motion-reduce:animate-none" />
@@ -503,12 +547,12 @@ function Facts({ environment, detail }: { environment: EnvironmentInfo; detail: 
       </span>
     );
   }
-  if (!detail.ok) return <FactLine icon="AlertCircle">{detail.message}</FactLine>;
+  if (!detail.ok) return <FactLine icon="AlertCircle" onRetry={onRetry}>{detail.message}</FactLine>;
   const checkout = detail.checkout;
   if (!checkout.ok) {
     const icon = checkout.reason === "not-git" ? "Folder" : checkout.reason === "gone" ? "Unavailable" : "FolderUnknown";
     return (
-      <FactLine icon={icon} tone={checkout.reason === "missing" ? "warn" : "neutral"} title={checkout.path ?? undefined}>
+      <FactLine icon={icon} tone={checkout.reason === "missing" ? "warn" : "neutral"} title={checkout.path ?? undefined} onRetry={detailFailed(detail) ? onRetry : undefined}>
         {checkout.message}
         {checkout.path === null ? null : <span className="sr-only">: {checkout.path}</span>}
       </FactLine>
@@ -520,16 +564,27 @@ function Facts({ environment, detail }: { environment: EnvironmentInfo; detail: 
         <Uncommitted status={checkout} />
         <Position status={checkout} environment={environment} />
       </span>
-      {detail.pull === null ? null : <PullFact pull={detail.pull} threadIds={detail.threadIds} branch={checkout.branch} />}
+      {/* Its wait and its Retry are about these threads on this branch, so others start anew. */}
+      {detail.pull === null ? null : <PullFact key={[checkout.branch, ...[...detail.threadIds].sort()].join()} pull={detail.pull} threadIds={detail.threadIds} branch={checkout.branch} />}
+      {problem === null ? null : (
+        <span title={`Last read failed: ${problem}`} className="flex shrink-0">
+          <Icon name="AlertCircle" aria-label={`Last read failed: ${problem}`} className={cn("size-3", TONE_TEXT.warn)} />
+        </span>
+      )}
     </span>
   );
 }
 
-function FactLine({ icon, tone = "neutral", title, children }: { icon: string; tone?: Tone; title?: string; children: ReactNode }) {
+function FactLine({ icon, tone = "neutral", title, onRetry, children }: { icon: string; tone?: Tone; title?: string; onRetry?: () => void; children: ReactNode }) {
   return (
-    <span title={title} className={cn("flex min-h-5 min-w-0 items-start gap-1 text-[11.5px] leading-5", tone === "neutral" ? "text-muted-foreground" : TONE_TEXT[tone])}>
-      <Icon name={icon} aria-hidden className="mt-[3px] size-3.5 shrink-0" />
+    <span title={title} className={cn("flex min-h-5 min-w-0 gap-1 text-[11.5px] leading-5", onRetry === undefined ? "items-start" : "items-center", tone === "neutral" ? "text-muted-foreground" : TONE_TEXT[tone])}>
+      <Icon name={icon} aria-hidden className={cn("size-3.5 shrink-0", onRetry === undefined && "mt-[3px]")} />
       <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+      {onRetry === undefined ? null : (
+        <CompactButton variant="ghost" size="sm" onClick={onRetry} className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11">
+          Retry
+        </CompactButton>
+      )}
     </span>
   );
 }
@@ -574,6 +629,74 @@ function Position({ status, environment }: { status: CheckoutStatus; environment
 
 const STATUS_TONE: Record<StatusTone, Tone> = { neutral: "neutral", warning: "warn", error: "bad", success: "good", merged: "neutral" };
 
+/** How long a fact waits for Source Control's rows without hearing anything new. */
+const GIVE_UP_MS = 15_000;
+
+/** What bb answers when Source Control is missing, or too old to know a call or its input. */
+const NO_SUCH_CALL = new Set(["unknown_method", "invalid_input", "plugin_not_found", "plugin_not_running"]);
+const noSuchCall = (error: unknown) => error instanceof PluginRpcCallError && NO_SUCH_CALL.has(error.code);
+
+/**
+ * Source Control's rows for threads, whose checkout is on `branch` when that
+ * is known. What it keeps is about the threads and branch it began with, so a
+ * component whose threads or branch change needs a `key` made of them.
+ *
+ * Only these threads' rows that aren't answers yet count, missing or still
+ * being read: `waiting` while they are on their way (bb asks once the component
+ * is on the page, so its first frame waits too), then `failure` when a read
+ * failed or nothing changed for GIVE_UP_MS. `retry` has Source Control read
+ * those threads now. A row that is no answer even then won't become one by
+ * waiting, so it is a failure at once.
+ */
+export function useThreadStatuses(threadIds: readonly string[], branch: string | null = null) {
+  const rows = useRpcKeyedQuery({
+    pluginId: SOURCE_CONTROL_PLUGIN_ID,
+    contract: sourceControlContract,
+    method: "statusForThread",
+    keys: threadIds,
+    enabled: threadIds.length > 0,
+  });
+  const refresh = useRpcMutation({ pluginId: SOURCE_CONTROL_PLUGIN_ID, contract: sourceControlContract, method: "refreshThread" });
+  const [asked, setAsked] = useState(false);
+  useEffect(() => setAsked(true), []);
+  const [gaveUpOn, setGaveUpOn] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  /** Set once a Retry has run its course, until every row is an answer. */
+  const [retried, setRetried] = useState<{ readonly error: string | null } | null>(null);
+  const statuses = parseThreadStatuses(rows.data);
+  const pending = threadIds.filter((id) => statusPending(statuses[id], branch));
+  const unanswered = threadIds.filter((id) => !Object.hasOwn(rows.data ?? {}, id) || pending.includes(id));
+  const heard = unanswered.length > 0 ? JSON.stringify(threadIds.map((id) => statuses[id] ?? null)) : "";
+  const asking = rows.isFetching || !asked;
+  // Source Control announces a pending row once it has read it; a missing one comes only with a read.
+  const coming = asking || (pending.length > 0 && rows.error === null);
+  const listening = heard !== "" && !retrying && retried === null && coming && gaveUpOn !== heard;
+  const waiting = listening || (heard !== "" && retrying);
+  useEffect(() => {
+    if (heard === "") setRetried(null);
+    if (!listening) return;
+    const timer = setTimeout(() => setGaveUpOn(heard), GIVE_UP_MS);
+    return () => clearTimeout(timer);
+  }, [listening, heard, retried]);
+  const retry = async () => {
+    setGaveUpOn(null);
+    setRetried(null);
+    setRetrying(true);
+    const calls = await Promise.allSettled(unanswered.map((threadId) => refresh.mutate({ threadId, reprobe: true })));
+    await rows.refetch();
+    const errors = calls.flatMap((call) => (call.status === "rejected" ? [call.reason as Error] : []));
+    // Without the call, all there is to do is wait for the rows again.
+    if (!errors.some(noSuchCall)) setRetried({ error: errors[0]?.message ?? null });
+    setRetrying(false);
+  };
+  return {
+    statuses,
+    waiting,
+    failure: heard === "" || waiting ? null : (retried?.error ?? rows.error?.message ?? "it hasn't read this yet"),
+    retry: () => void retry(),
+  };
+}
+
 /**
  * Local (bb-plugins): the branch's pull request as Source Control's rows for
  * the environment's threads say. The rows are watched while the fact shows,
@@ -582,21 +705,42 @@ const STATUS_TONE: Record<StatusTone, Tone> = { neutral: "neutral", warning: "wa
  * when the row tells.
  */
 function PullFact({ pull, threadIds, branch }: { pull: EnvironmentPull; threadIds: readonly string[]; branch: string | null }) {
-  const rows = useRpcKeyedQuery({
-    pluginId: SOURCE_CONTROL_PLUGIN_ID,
-    contract: sourceControlContract,
-    method: "statusForThread",
-    keys: threadIds,
-    enabled: threadIds.length > 0 && branch !== null,
-  });
+  const rows = useThreadStatuses(branch === null ? [] : threadIds, branch);
   const now = useNow();
-  const shown = rows.data === undefined || branch === null ? pull : environmentPull(threadIds, parseThreadStatuses(rows.data), branch);
-  if (!shown.ok) {
+  const live = branch === null ? null : environmentPull(threadIds, rows.statuses, branch);
+  const shown = pullToShow(pull, live, rows);
+  if (shown === null) {
     return (
-      <span className="flex min-w-0 max-w-[45%] items-center gap-1" title={shown.message}>
+      <span role="status" aria-label="Reading the pull request" className="flex h-5 items-center">
+        <Skeleton className="h-2 w-20 rounded-sm motion-reduce:animate-none" />
+      </span>
+    );
+  }
+  if (!shown.ok) {
+    const content = (
+      <>
         <Icon name="GitPullRequest" aria-hidden className="size-3.5 shrink-0" />
         <span className="truncate">PR unknown</span>
-      </span>
+      </>
+    );
+    const shape = "flex min-w-0 max-w-[45%] items-center gap-1";
+    if (rows.failure === null) {
+      return (
+        <span className={shape} title={shown.message}>
+          {content}
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={rows.retry}
+        title={`Source Control couldn't say: ${rows.failure}\nPress to retry`}
+        aria-label="PR unknown: retry"
+        className={cn(shape, "cursor-pointer rounded-sm hover:text-foreground max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11", FOCUS_RING)}
+      >
+        {content}
+      </button>
     );
   }
   const read = forgeReadAt(shown.forge);

@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { answerSignature, pollDelay, POLL_MAX_MS, POLL_START_MS, ratioBlocks } from "./project-logic";
+import { answerSignature, pollDelay, POLL_MAX_MS, POLL_START_MS, ratioBlocks, SETTING_UP_MAX_MS, settingUpDelay } from "./project-logic";
 
 describe("polling", () => {
   it("backs off while nothing changes and never waits longer than the cap", () => {
     expect(pollDelay(0)).toBe(POLL_START_MS);
     expect(pollDelay(1)).toBe(2 * POLL_START_MS);
     expect(pollDelay(50)).toBe(POLL_MAX_MS);
+    expect([0, 1, 50].map(settingUpDelay)).toEqual([POLL_START_MS, 2 * POLL_START_MS, SETTING_UP_MAX_MS]);
   });
 
   it("compares answers without the time they were read", () => {

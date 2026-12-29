@@ -61,11 +61,11 @@ const runtime = (threadId: string | null): UiRuntime => ({
 
 /** A report showing the root it would read paths against, with the resolver rendered beside it. */
 function Report({ needed }: { needed: boolean }) {
-  const { root, resolver } = useWorkspaceRoot(needed);
+  const { root, pending, resolver } = useWorkspaceRoot(needed);
   return (
     <>
       {resolver}
-      <output>{root ?? "none"}</output>
+      <output>{root ?? (pending ? "pending" : "none")}</output>
     </>
   );
 }
@@ -114,7 +114,7 @@ describe("useWorkspaceRoot", () => {
   });
 
   it("follows a harness thread's work environment from creating to ready under the same id, without remounting", () => {
-    expect(show("thr_harness")).toBe("none");
+    expect(show("thr_harness")).toBe("pending");
     publish(() => bb.environments.set("env_tree", { status: "ready", path: "/work/tree" }));
     expect(container.querySelector("output")?.textContent).toBe("/work/tree");
   });

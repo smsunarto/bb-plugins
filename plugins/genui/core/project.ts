@@ -108,7 +108,8 @@ export function projectRequestKey(request: ProjectRequest): string {
 /** Why BB state couldn't be read, in one sentence for the user. */
 export interface ProjectFailure {
   readonly ok: false;
-  readonly reason: "no-thread" | "not-found" | "no-environment" | "not-git" | "unavailable" | "invalid";
+  /** `pending`: bb is still creating the thread's checkout, so asking again later may succeed. */
+  readonly reason: "no-thread" | "not-found" | "no-environment" | "not-git" | "pending" | "unavailable" | "invalid";
   readonly message: string;
 }
 

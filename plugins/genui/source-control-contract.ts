@@ -1,9 +1,10 @@
-// Local (bb-plugins): a mirror of the one Source Control read GenUI uses,
-// `statusForThread` (plugin id "source-control"): each thread's Change as a
-// small row, keyed by thread id. Watching it from the app makes Source
-// Control read a thread it hasn't read lately; its rows are parsed leniently
-// in core/sourceControl.ts, so this mirror checks nothing and pulls no zod
-// into the app bundle.
+// Local (bb-plugins): a mirror of the Source Control calls GenUI uses (plugin
+// id "source-control"). `statusForThread` is each thread's Change as a small
+// row, keyed by thread id. Watching it from the app makes Source Control read
+// a thread it hasn't read lately. `refreshThread` reads a thread's checkout and
+// pull request now and resolves once its row is current; an older Source
+// Control may not have it. Rows are parsed leniently in core/sourceControl.ts,
+// so this mirror checks nothing and pulls no zod into the app bundle.
 import { defineRpcContract, type StandardSchemaV1 } from "@get-bb/plugin-sdk";
 import { threadTag } from "./core/sourceControl";
 
@@ -19,5 +20,9 @@ export const sourceControlContract = defineRpcContract({
     input: unchecked<{ keys: string[] }>(),
     output: unchecked<Record<string, unknown>>(),
     keyTags: (key: string) => [threadTag(key)],
+  },
+  refreshThread: {
+    input: unchecked<{ threadId: string; reprobe: boolean }>(),
+    output: unchecked<unknown>(),
   },
 });
