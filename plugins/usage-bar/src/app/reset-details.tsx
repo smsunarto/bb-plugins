@@ -5,12 +5,16 @@ import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react
 import type { ResetStore, ResetView } from "./reset-store.ts";
 
 const SITE = "https://codex-reset.com/";
+/** On a touch phone a link is 44px tall on a line of its own, so it opens no gap inside a sentence. */
 const LINK =
-  "whitespace-nowrap rounded-sm text-sidebar-foreground underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring max-md:pointer-coarse:py-3.5";
+  "whitespace-nowrap rounded-sm text-sidebar-foreground underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring max-md:pointer-coarse:flex max-md:pointer-coarse:w-fit max-md:pointer-coarse:h-11 max-md:pointer-coarse:items-center";
 
 const DAY_MS = 24 * 60 * 60_000;
 
-/** A time in the person's own zone and locale: "2:59 AM" today, "Wed 2:59 AM" near it, else with its date. */
+/**
+ * A time in the person's own zone and locale: "2:59 AM" today, "Wed 2:59 AM" within 6 days,
+ * and "Dec 30, 2:59 AM" after that. Longer ago the day is enough, and fits the narrowest sidebar.
+ */
 export function localTime(time: number, now: number): string {
   const isToday = new Date(time).toDateString() === new Date(now).toDateString();
   const isNear = Math.abs(time - now) < 6 * DAY_MS;
@@ -19,8 +23,7 @@ export function localTime(time: number, now: number): string {
     : ({ month: "short", day: "numeric" } as const);
   return new Intl.DateTimeFormat(undefined, {
     ...(isToday ? {} : day),
-    hour: "numeric",
-    minute: "2-digit",
+    ...(isNear || time > now ? ({ hour: "numeric", minute: "2-digit" } as const) : {}),
   }).format(time);
 }
 
@@ -36,15 +39,15 @@ function Time({ at, now }: { at: number; now: number }) {
 type Ready = Extract<ResetView, { status: "ready" }>;
 
 function headline({ chip, reading }: Ready): string {
-  if (chip.kind === "due") return "Reset due, not confirmed yet";
+  if (chip.kind === "due") return "Due, not confirmed yet";
   if (chip.kind === "confirmed") return `Codex reset ${chip.value}`;
   if (chip.kind === "chance") return "No reset time announced";
-  return `Reset promised ${reading.promise?.isDeadline ? "within" : "in"} ${chip.value}`;
+  return `Promised ${reading.promise?.isDeadline ? "within" : "in"} ${chip.value}`;
 }
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex h-6 items-center justify-between gap-3">
+    <div className="flex h-6 items-center justify-between gap-2">
       <dt className="shrink-0 text-muted-foreground">{label}</dt>
       <dd className="min-w-0 truncate tabular-nums">{children}</dd>
     </div>
@@ -104,12 +107,12 @@ function Reading({ view, store }: { view: Ready; store: ResetStore }) {
       )}
       <dl>
         {promise?.targetAt != null && (
-          <Row label={promise.isDeadline ? "Promised by" : "Promised for"}>
+          <Row label={promise.isDeadline ? "Due by" : "Due at"}>
             <Time at={promise.targetAt} now={now} />
           </Row>
         )}
-        <Row label="Chance in 24 hours">{Math.round(reading.chance24h)}%</Row>
-        <Row label="Chance in 48 hours">{Math.round(reading.chance48h)}%</Row>
+        <Row label="Chance in 24h">{Math.round(reading.chance24h)}%</Row>
+        <Row label="Chance in 48h">{Math.round(reading.chance48h)}%</Row>
         {reading.lastResetAt !== null && (
           <Row label="Last reset">
             <Time at={reading.lastResetAt} now={now} />
@@ -152,10 +155,13 @@ export function createResetDetails(store: ResetStore) {
           </output>
         )}
         <p className="text-muted-foreground">
-          A forecast by a third party for every Codex account, not your own weekly limit. Data:{" "}
-          <UrlLink href={SITE} className={LINK}>
-            codex-reset.com
-          </UrlLink>
+          A forecast by a third party for every Codex account, not your own weekly limit.{" "}
+          <span className="max-md:pointer-coarse:flex max-md:pointer-coarse:items-center max-md:pointer-coarse:gap-1">
+            Data:{" "}
+            <UrlLink href={SITE} className={LINK}>
+              codex-reset.com
+            </UrlLink>
+          </span>
         </p>
       </div>
     );

@@ -104,12 +104,12 @@ describe("the details", () => {
 
   test("quote the promise and give each figure in the person's time zone", () => {
     const element = details(ready());
-    expect(element.querySelector("h3")!.textContent).toBe("Reset promised within 21h");
+    expect(element.querySelector("h3")!.textContent).toBe("Promised within 21h");
     expect(element.querySelector("q")!.textContent).toBe("We will reset again tomorrow");
     expect(rows(element)).toEqual({
-      "Promised by": "Wed 2:59 AM",
-      "Chance in 24 hours": "43%",
-      "Chance in 48 hours": "67%",
+      "Due by": "Wed 2:59 AM",
+      "Chance in 24h": "43%",
+      "Chance in 48h": "67%",
       "Last reset": "Mon 6:32 PM",
       Read: "5:31 AM",
     });
@@ -121,6 +121,18 @@ describe("the details", () => {
     ]);
     expect(element.textContent).toContain("by a third party");
     expect(element.textContent).toContain("not your own weekly limit");
+  });
+
+  test("give a reset long ago by its day, and a far target by day and time", () => {
+    const day = 86_400_000;
+    const element = details(
+      ready({
+        ...announced,
+        lastResetAt: NOW - 20 * day,
+        promise: { ...announced.promise!, targetAt: NOW + 10 * day },
+      }),
+    );
+    expect(rows(element)).toMatchObject({ "Due by": "Jan 8, 5:31 AM", "Last reset": "Dec 9" });
   });
 
   test("show the feed's text as text", () => {
