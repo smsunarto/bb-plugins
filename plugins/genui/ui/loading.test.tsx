@@ -7,6 +7,9 @@ import { failedRead } from "@bb-plugins/testing/unanswered";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentDetail, EnvironmentInfo } from "../core/environments";
 import { threadTag } from "../core/sourceControl";
+// workaround:genui/lazy-markdown-height begin
+import { Prose } from "./components/display";
+// workaround:genui/lazy-markdown-height end
 import { GalleryFooter } from "./FrameFooter";
 import { rememberHeight } from "./reservedHeight";
 import { SlotFence } from "./SlotFence";
@@ -1364,9 +1367,18 @@ describe("a text drawn by bb's Markdown", () => {
       (element) => element.textContent === "a **bold** word",
     );
     const skeleton = markdown?.nextElementSibling ?? null;
-    expect(markdown?.classList.contains("aria-busy:hidden")).toBe(true);
-    expect(skeleton?.classList.contains("animate-pulse")).toBe(true);
-    expect(skeleton?.classList.contains("peer-aria-busy/prose:block")).toBe(true);
+    // Either one shows: bb's text, or the shimmer beside it while that is busy.
+    expect([...(markdown?.classList ?? [])]).toEqual(
+      expect.arrayContaining(["peer/prose", "aria-busy:hidden"]),
+    );
+    expect([...(skeleton?.classList ?? [])]).toEqual(
+      expect.arrayContaining([
+        "animate-pulse",
+        "peer-not-aria-busy/prose:hidden",
+        "text-transparent",
+      ]),
+    );
+    expect(skeleton?.getAttribute("aria-hidden")).toBe("true");
     // bb Monokai sizes a reply's text by this mark.
     expect(skeleton?.hasAttribute("data-markdown-preview")).toBe(true);
     expect(words(skeleton)).toEqual(["a bold word"]);
@@ -1387,6 +1399,34 @@ describe("a text drawn by bb's Markdown", () => {
     ]);
   });
 
+  it("reads a text full of opening brackets at once", () => {
+    const brackets = "[".repeat(100_000);
+    const content = `See [the docs](https://example.com) ${brackets}`;
+    const start = performance.now();
+    const slot = renderSlot(
+      { component: () => <Prose content={content} className="text-sm" /> } as never,
+      {} as never,
+      { pluginId: "genui" } as never,
+    );
+    mounted.push(slot);
+    // Reading on from every bracket takes seconds.
+    expect(performance.now() - start).toBeLessThan(1_000);
+    const [text] = words(slot.container.querySelector('[data-testid="bb-markdown"] + *'));
+    expect(text === `See the docs ${brackets}`).toBe(true);
+  });
+
+  it("leaves a caller's clamp and word breaking to the caller", () => {
+    const { container } = block(
+      'Entity("Bell", note: "a **bold** word")\nStatus([{name: "API", status: "ok", note: "a **bold** word"}])',
+    );
+    const [note, status] = [...container.querySelectorAll('[data-testid="bb-markdown"] + *')];
+    expect(note?.classList.contains("line-clamp-2")).toBe(true);
+    expect([...(note?.classList ?? [])].filter((name) => /^(hidden|block)$/.test(name))).toEqual(
+      [],
+    );
+    expect(status?.classList.contains("[overflow-wrap:anywhere]")).toBe(true);
+  });
+
   it("is a drawing's shape, never its source, for a diagram", async () => {
     vi.useFakeTimers();
     const { container } = block('Diagram("flowchart LR\\n  a --> b")', {
@@ -1395,7 +1435,7 @@ describe("a text drawn by bb's Markdown", () => {
     // The wait for the drawing's font gives up.
     await act(async () => vi.advanceTimersByTime(60_000));
     const holder = container.querySelector(".genui-drawing + *");
-    expect(holder?.classList.contains("peer-aria-busy/prose:block")).toBe(true);
+    expect(holder?.classList.contains("peer-not-aria-busy/prose:hidden")).toBe(true);
     expect(holder && waits(holder, "Drawing diagram")).not.toBeNull();
     expect(container.querySelector("[data-prose]")).toBeNull();
   });

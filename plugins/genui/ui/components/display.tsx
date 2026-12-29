@@ -1,5 +1,11 @@
 import { stepStatus } from "../../core/fields";
-import { memo, useContext, type ReactNode } from "react";
+import {
+  // workaround:genui/lazy-markdown-height begin
+  memo,
+  // workaround:genui/lazy-markdown-height end
+  useContext,
+  type ReactNode,
+} from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -42,7 +48,7 @@ const PROSE_BREAK = /\n\s*\n|\n(?=\s*(?:[-*+]|\d+[.)])\s)/;
 
 /** A paragraph's words, without the marks and link addresses BB's Markdown doesn't draw. */
 function proseWords(paragraph: string): string {
-  return paragraph.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*\*|`/g, "");
+  return paragraph.replace(/\[([^[\]]*)\]\([^()]*\)/g, "$1").replace(/\*\*|`/g, "");
 }
 
 /**
@@ -50,10 +56,11 @@ function proseWords(paragraph: string): string {
  * width and type size. Each paragraph is a `<p>` with BB's own margins, so a caller's `[&_p]`
  * classes size it too, and it carries BB's own mark, so a theme that sizes a reply's Markdown
  * sizes it alike. The words are drawn from an attribute, so the page's text has them once.
+ * It is hidden once loaded rather than shown while busy, so a caller's `line-clamp` keeps its display.
  */
 const ProseSkeleton = memo(function ProseSkeleton({ content, className }: { content: string; className: string }) {
   return (
-    <Skeleton aria-hidden data-markdown-preview="" className={cn(className, "hidden select-none text-transparent [overflow-wrap:break-word] peer-aria-busy/prose:block motion-reduce:animate-none")}>
+    <Skeleton aria-hidden data-markdown-preview="" className={cn("[overflow-wrap:break-word]", className, "select-none text-transparent peer-not-aria-busy/prose:hidden motion-reduce:animate-none")}>
       {content.trim().split(PROSE_BREAK).map((paragraph, index) => (
         // Paragraphs have no name but their place.
         <p key={index} data-prose={proseWords(paragraph)} className="mb-2 mt-0 before:content-[attr(data-prose)] last:mb-0" />
@@ -63,10 +70,11 @@ const ProseSkeleton = memo(function ProseSkeleton({ content, className }: { cont
 });
 // workaround:genui/lazy-markdown-height end
 
-/**
- * BB's Markdown, and the only place GenUI draws it (markdown-import.test.ts): BB renders an empty
- * busy div until its Markdown chunk loads, so every text shimmers in its own size until then.
- */
+/** Text written as Markdown, drawn by BB. */
+// workaround:genui/lazy-markdown-height begin
+// The only place GenUI draws BB's Markdown (markdown-import.test.ts): BB renders an empty busy
+// div until its Markdown chunk loads, so every text shimmers in its own size until then.
+// workaround:genui/lazy-markdown-height end
 export function Prose({
   content,
   className,
@@ -96,7 +104,7 @@ export function Prose({
       {placeholder === undefined ? (
         <ProseSkeleton content={content} className={className} />
       ) : (
-        <div className="hidden peer-aria-busy/prose:block">{placeholder}</div>
+        <div className="peer-not-aria-busy/prose:hidden">{placeholder}</div>
       )}
       {/* workaround:genui/lazy-markdown-height end */}
     </>

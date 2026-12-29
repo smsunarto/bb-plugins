@@ -17,7 +17,7 @@
       "id": "genui/lazy-markdown-height",
       "defect": "The SDK Markdown renderer returns a zero-height aria-busy div while its chunk loads. GenUI text such as a Plan's step details, Quiz options and Flashcards is blank, and what is below it jumps when that chunk arrives.",
       "verifiedOn": "0.52.0",
-      "files": [],
+      "files": ["plugins/genui/ui/markdown-import.test.ts"],
       "probe": {
         "needed": null,
         "fixed": null

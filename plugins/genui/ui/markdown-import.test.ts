@@ -6,7 +6,7 @@ const ROOT = path.join(import.meta.dirname, "..");
 
 /** Whether a file takes BB's `Markdown` from the SDK: by name, by alias, as a namespace, re-exported or loaded late. */
 function takesMarkdown(source: string): boolean {
-  const code = source.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
+  const code = source.replace(/\/\*[\s\S]*?\*\/|(?<!:)\/\/.*$/gm, "");
   const sdk =
     /(?:import|export)\s+(?!type\b)((?:(?!\b(?:import|export)\b)[^;"'])*?)\s*from\s*["']@get-bb\/plugin-sdk\/app["']/g;
   return (
@@ -26,6 +26,7 @@ describe("BB's Markdown", () => {
     'export { Markdown } from "@get-bb/plugin-sdk/app";',
     'export * from "@get-bb/plugin-sdk/app";',
     'const { Markdown } = await import("@get-bb/plugin-sdk/app");',
+    'import {\n  useRpc, // the page\'s; "typed"\n  Markdown, // BB\'s own\n} from "@get-bb/plugin-sdk/app";',
   ])("is found in %j", (source) => {
     expect(takesMarkdown(source)).toBe(true);
   });
@@ -35,6 +36,8 @@ describe("BB's Markdown", () => {
     'import { Markdown } from "./elsewhere";\nimport { useRpc } from "@get-bb/plugin-sdk/app";',
     'import type { MarkdownProps } from "@get-bb/plugin-sdk/app";',
     '// import { Markdown } from "@get-bb/plugin-sdk/app";',
+    'const a = 1; // import { Markdown } from "@get-bb/plugin-sdk/app";',
+    'import {\n  useRpc, // not Markdown\n} from "@get-bb/plugin-sdk/app";',
   ])("is not found in %j", (source) => {
     expect(takesMarkdown(source)).toBe(false);
   });
