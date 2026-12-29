@@ -64,6 +64,9 @@
   in Safari, which sends that key after composition ends. Ported from bb
   desktop-v0.51.0 (get-bb/bb#7793).
 
+- The New thread button in the sidebar header is a little dimmer in dark themes.
+  Pointing at it brings back the full white. Light themes look as before.
+
 - The New thread button in the sidebar header is a white disc with a dark
   icon, sized and centered like Linear's compose button, so it reads as the
   header's main action. Its fill shifts slightly on hover, and its focus ring

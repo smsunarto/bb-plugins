@@ -1068,9 +1068,10 @@ button.gtd-nested-disclosure svg {
   }
 }
 /* New thread, the header's main action, after Linear's compose button: a white
-   disc with a dark glyph. Dark takes the theme's white, its ink, and needs no
-   ring; Light takes the page ground and a hairline ring. The disc keeps bb's
-   title-bar control size while the button grows to a 44px touch target. */
+   disc with a dark glyph. Dark takes the theme's white, its ink, dimmed a step
+   so it doesn't glare on the dark header, and needs no ring; Light takes the
+   page ground and a hairline ring. The disc keeps bb's title-bar control size
+   while the button grows to a 44px touch target. */
 .gtd-tile.gtd-compose {
   --gtd-tile-size: var(--bb-title-bar-control-size, 28px);
   color: var(--foreground);
@@ -1094,6 +1095,7 @@ button.gtd-nested-disclosure svg {
 }
 .dark .gtd-compose-disc {
   background: var(--foreground);
+  filter: brightness(0.88);
   box-shadow: none;
 }
 /* Linear's ink is 12.25px across a 28px disc, drawn 1.3px thick. The pen's
@@ -1105,14 +1107,14 @@ button.gtd-nested-disclosure svg {
 .gtd-compose-disc path {
   stroke-width: 2.4;
 }
-/* Light steps down to a gray, as Linear does. Dark can still lighten. */
+/* Light steps down to a gray, as Linear does. Dark lightens to the full ink. */
 @media not (pointer: coarse) {
   .gtd-compose:enabled:hover .gtd-compose-disc {
     background: var(--secondary);
   }
   .dark .gtd-compose:enabled:hover .gtd-compose-disc {
     background: var(--foreground);
-    filter: brightness(1.08);
+    filter: none;
   }
 }
 /* bb's header slot clips at the button's edge, so the ring sits inside it, in
