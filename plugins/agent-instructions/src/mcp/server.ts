@@ -14,6 +14,8 @@ import { removeServer, SettingsEditError, type SettingsSource } from "./settings
  */
 
 const HEALTH_TTL_MS = 5 * 60_000;
+/** Settled by a person, often in bb's own settings, which don't tell this module. Never reused. */
+const WAITS = new Set<McpHealth["state"]>(["sign-in", "approval"]);
 const SCAN_TTL_MS = 60_000;
 const CALL_MS = 30_000;
 const EDIT_TRIES = 3;
@@ -77,7 +79,7 @@ const SOURCES: Record<string, { source: SettingsSource; agent: string }> = {
  * bb itself takes local commands since 0.52.1 and refused them before. Moving one from here would
  * also need its environment's values and the person's approval of what it runs.
  */
-const LOCAL_COMMAND = "Runs as a local command, which Move to bb can't move";
+const LOCAL_COMMAND = "Can't be moved: runs a local command";
 
 /** One address for the same server however it is written. */
 function sameAddress(url: string): string {
@@ -376,8 +378,11 @@ export function openMcp(bb: BbPluginApi) {
 
     async mcpHealth({ connection, fresh }: { connection: string; fresh?: boolean | undefined }) {
       const cached = health.get(connection);
-      if (!fresh && cached !== undefined && Date.now() - cached.at < HEALTH_TTL_MS)
-        return cached.value;
+      const usable =
+        cached !== undefined &&
+        !WAITS.has(cached.value.state) &&
+        Date.now() - cached.at < HEALTH_TTL_MS;
+      if (usable && !fresh) return cached.value;
       return test(connection);
     },
 

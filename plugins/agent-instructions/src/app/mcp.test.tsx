@@ -29,7 +29,7 @@ const COMMAND: McpServer = {
   address: null,
   command: "/usr/bin/uvx …",
 };
-const WHY = "Runs as a local command, which Move to bb can't move";
+const WHY = "Can't be moved: runs a local command";
 const found = (name: string, more: Partial<LocalServer> = {}): LocalServer => ({
   hostId: HOST,
   key: `key_${name}`,
@@ -56,11 +56,12 @@ async function open(
     health = { state: "sign-in", message: null } as McpHealth,
     scan = [] as LocalServer[],
     signIn = { status: "signed-in" } as SignInStart | Error,
-    /** What a check that skips the cache answers instead, when it does. */
+    /** What the page's second check of the server answers instead, when it does. */
     late = null as Promise<McpHealth> | null,
   } = {},
 ) {
   const state = { servers, health };
+  let reads = 0;
   const panel = (await loaded).navPanels[0]!;
   const rpc = {
     rules: async () => ({ revision: 1, rules: [] }),
@@ -84,8 +85,10 @@ async function open(
     plugins: async () => ({ plugins: [] }),
     mcpServers: async () => ({ unavailable: null, servers: state.servers }),
     mcpMachines: async () => [{ id: HOST, name: "Desk", connected: true }],
-    mcpHealth: async ({ fresh }: { fresh?: boolean }) =>
-      fresh === true && late !== null ? late : state.health,
+    mcpHealth: async () => {
+      reads++;
+      return reads === 2 && late !== null ? late : state.health;
+    },
     mcpSignOut: async () => {
       state.servers = [HTTP];
       state.health = { state: "sign-in", message: null };
@@ -135,9 +138,9 @@ const CALLERS = {
     return page;
   },
 };
-const goesToSettings = async ({ slot, asked }: Opened) => {
-  fireEvent.click(await slot.findByRole("button", { name: "Open MCP settings" }));
-  expect(asked()).toContain(GATEWAY);
+const goesToSettings = async ({ slot }: Opened) => {
+  const link = await slot.findByRole("link", { name: "Open MCP settings" });
+  expect(link.getAttribute("href")).toBe(`/settings/plugins/${GATEWAY}`);
 };
 
 beforeEach(() => {
@@ -168,7 +171,7 @@ for (const [caller, start] of Object.entries(CALLERS)) {
   test(`${caller}: a sign-in that failed says why`, async () => {
     const page = await start(new Error("Docs did not answer."));
     await page.slot.findByText("Docs did not answer.");
-    expect(page.slot.queryByRole("button", { name: "Open MCP settings" }) === null).toBe(true);
+    expect(page.slot.queryByRole("link", { name: "Open MCP settings" }) === null).toBe(true);
   });
 
   test(`${caller}: a sign-in page still opens in the browser`, async () => {
@@ -237,7 +240,7 @@ test("a command that waits for approval shows what it runs and where to approve 
     servers: [COMMAND],
     health: { state: "approval", message },
   });
-  const { slot, state } = page;
+  const { slot } = page;
   await slot.findByText("/usr/bin/uvx …");
   await slot.findByText("Needs approval");
   await slot.findByText(message);
@@ -245,9 +248,11 @@ test("a command that waits for approval shows what it runs and where to approve 
   await goesToSettings(page);
   slot.unmount();
 
-  // Approved in bb's settings: the page asks again instead of showing the old answer.
-  state.health = { state: "ok", message: null };
-  const back = await open("mcp/con_blender", { servers: [COMMAND], health: state.health });
+  // Approved in bb's settings: the page asks again instead of keeping the old answer.
+  const back = await open("mcp/con_blender", {
+    servers: [COMMAND],
+    health: { state: "ok", message: null },
+  });
   await back.slot.findByText("Answers");
 });
 

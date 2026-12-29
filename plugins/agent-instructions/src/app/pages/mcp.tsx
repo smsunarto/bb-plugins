@@ -1,4 +1,5 @@
 import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { Button } from "@bb-plugins/ui/button";
 import { Checkbox } from "@bb-plugins/ui/checkbox";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
@@ -39,6 +40,7 @@ import {
   PageLink,
   RowSkeletons,
   Search,
+  TOUCH,
   useGo,
 } from "../page.tsx";
 import { queryKey, useRpcMutation, useRpcQuery } from "../rpc.ts";
@@ -140,25 +142,27 @@ const SignInAct = ({ signIn: { start, phase } }: { signIn: SignIn }) => (
   </Act>
 );
 
-/** Opens bb's own MCP settings, which can do more with a connection than these pages. */
-function SettingsAct({ connection }: { connection: string }) {
+/** A link to bb's own MCP settings, which can do more with a connection than these pages. */
+function SettingsLink({ connection }: { connection: string }) {
   const client = useQueryClient();
-  const navigate = useBbNavigate();
-  const open = () => {
-    // Settings replaces this page, so whatever is changed there is read on the way back.
+  // Settings replaces this page, so whatever is changed there is read on the way back.
+  const forget = () => {
     for (const key of [queryKey("mcpServers"), queryKey("mcpHealth", { connection })])
       void client.invalidateQueries({ queryKey: key, refetchType: "none" });
-    navigate.experimental_toPluginManagement(GATEWAY);
   };
+  // bb opens a plain link in place. The SDK's own call opens the plugin's overview instead.
   return (
-    <Act icon="Settings" onClick={open}>
-      Open MCP settings
-    </Act>
+    <Button asChild size="sm" variant="outline" className={TOUCH}>
+      <a href={`/settings/plugins/${GATEWAY}`} onClick={forget}>
+        <Icon name="Settings" className="size-3.5" aria-hidden />
+        Open MCP settings
+      </a>
+    </Button>
   );
 }
 
 const InSettings = ({ connection, message }: { connection: string; message: string }) => (
-  <Banner tone="warning" actions={<SettingsAct connection={connection} />}>
+  <Banner tone="warning" actions={<SettingsLink connection={connection} />}>
     <p className="min-w-0 break-words">{message}</p>
   </Banner>
 );
@@ -189,7 +193,7 @@ export function SignInButton({ connection }: { connection: string }) {
         </span>
       )}
       {problem?.inSettings === true ? (
-        <SettingsAct connection={connection} />
+        <SettingsLink connection={connection} />
       ) : (
         <SignInAct signIn={signIn} />
       )}
@@ -801,19 +805,17 @@ export function McpMovePage() {
                       )}
                       aria-hidden
                     />
-                    <div
-                      className={cn(
-                        "flex min-w-0 flex-1 gap-1 max-md:flex-col md:items-center md:gap-3.5",
-                        off && "opacity-50",
-                      )}
-                    >
+                    <div className="flex min-w-0 flex-1 gap-1 max-md:flex-col md:items-center md:gap-3.5">
                       <span
-                        className="truncate font-medium md:w-42 md:shrink-0"
+                        className={cn(
+                          "truncate font-medium md:w-42 md:shrink-0",
+                          off && "opacity-50",
+                        )}
                         title={server.name}
                       >
                         {server.name}
                       </span>
-                      <span className="flex min-w-0 md:w-56 md:shrink-0">
+                      <span className={cn("flex min-w-0 md:w-56 md:shrink-0", off && "opacity-50")}>
                         <Places places={server.places} targets={targets} />
                       </span>
                       {note !== null && (

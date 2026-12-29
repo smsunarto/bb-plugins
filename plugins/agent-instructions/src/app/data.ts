@@ -206,23 +206,18 @@ export function useFreshScan(): void {
  * such as in bb's MCP settings.
  */
 export function useFreshHealth(connection: string, state: McpHealth["state"] | undefined): void {
-  const rpc = useAgentInstructionsRpc();
   const client = useQueryClient();
   const waits = state === "sign-in" || state === "approval";
   useEffect(() => {
     if (!waits) return;
-    // A refresh that starts meanwhile, as a finished sign-in does, cancels this older check.
-    void client
-      .fetchQuery({
-        queryKey: queryKey("mcpHealth", { connection }),
-        queryFn: () => rpc.call("mcpHealth", { connection, fresh: true }),
-      })
-      .then(
-        ({ state: now }) =>
-          now === "ok" ? client.invalidateQueries({ queryKey: queryKey("mcpServers") }) : undefined,
-        () => undefined,
-      );
-  }, [client, connection, rpc, waits]);
+    const check = async () => {
+      const key = queryKey("mcpHealth", { connection });
+      await client.invalidateQueries({ queryKey: key });
+      if (client.getQueryData<McpHealth>(key)?.state === "ok")
+        await client.invalidateQueries({ queryKey: queryKey("mcpServers") });
+    };
+    void check();
+  }, [client, connection, waits]);
 }
 
 const MCP_READS = new Set(["mcpServers", "mcpHealth", "mcpScan", "mcpTools"]);

@@ -254,7 +254,7 @@ test("a local command can't be moved, whichever way bb's scan describes it", asy
     });
     files.set("/home/me/.cursor/mcp.json", '{"mcpServers":{"local":{"command":"x"}}}');
     const { found } = await mcp.mcpScan({ hostId: HOST });
-    const why = "Runs as a local command, which Move to bb can't move";
+    const why = "Can't be moved: runs a local command";
     expect([version, ...found.map(({ name, reason }) => [name, reason])]).toEqual([
       version,
       ["blender", why],
@@ -385,4 +385,23 @@ test("a check that answers after the sign-in it was overtaken by changes nothing
   late.resolve({ ok: false, reason: "needs_sign_in", error: "Sign in." });
   expect(await overtaken).toMatchObject({ state: "ok" });
   expect(await mcp.mcpHealth({ connection: "docs" })).toMatchObject({ state: "ok" });
+});
+
+test("an answer a person settles in bb's settings is asked again, and others are remembered", async () => {
+  for (const [reason, reads] of [
+    ["needs_approval", 2],
+    ["needs_sign_in", 2],
+    ["unreachable", 1],
+  ] as const) {
+    const answers: Record<string, unknown> = {
+      "connections.test": { ok: false, reason, error: "Not now." },
+    };
+    const { mcp, calls } = setup({ answers });
+    await mcp.mcpHealth({ connection: "docs" });
+    answers["connections.test"] = { ok: true };
+    const { state } = await mcp.mcpHealth({ connection: "docs" });
+    expect([reason, state]).toEqual([reason, reads === 2 ? "ok" : "unreachable"]);
+    await mcp.mcpHealth({ connection: "docs" });
+    expect(calls.filter(({ method }) => method === "connections.test")).toHaveLength(reads);
+  }
 });
