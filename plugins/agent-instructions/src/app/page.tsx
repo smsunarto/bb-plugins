@@ -15,6 +15,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  type ComponentProps,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -49,6 +50,22 @@ export function GoProvider({ page, children }: { page: string; children: ReactNo
 }
 
 /** A real link to a page of this plugin, so it opens in a new tab like any other. */
+export function RouteLink({ route, children, ...props }: { route: Route } & ComponentProps<"a">) {
+  const go = useGo();
+  const onClick = (event: MouseEvent) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+      return;
+    event.preventDefault();
+    go(route);
+  };
+  return (
+    <a {...props} href={hrefOf(route)} onClick={onClick}>
+      {children}
+    </a>
+  );
+}
+
+/** A `RouteLink` with a page's focus ring. */
 export function PageLink({
   route,
   label,
@@ -62,23 +79,15 @@ export function PageLink({
   className?: string;
   children?: ReactNode;
 }) {
-  const go = useGo();
-  const onClick = (event: MouseEvent) => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-      return;
-    event.preventDefault();
-    go(route);
-  };
   return (
-    <a
-      href={hrefOf(route)}
+    <RouteLink
+      route={route}
       aria-label={label}
       aria-current={current === true ? "page" : undefined}
-      onClick={onClick}
       className={cn("outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
     >
       {children}
-    </a>
+    </RouteLink>
   );
 }
 

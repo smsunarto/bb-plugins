@@ -1,6 +1,7 @@
 import { definePluginApp, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalPageTitle, PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { SidebarSlot } from "@bb-plugins/ui/sidebar-slot";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, type ReactNode } from "react";
@@ -120,7 +121,9 @@ function Sidebar({ subPath }: PluginNavPanelProps) {
   const route = useRoute(subPath);
   return (
     <Shell route={route}>
-      <Tree route={route} />
+      <SidebarSlot>
+        <Tree route={route} />
+      </SidebarSlot>
     </Shell>
   );
 }

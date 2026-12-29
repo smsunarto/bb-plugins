@@ -1,5 +1,16 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
+import {
+  SidebarAction,
+  SidebarBranch,
+  SidebarFailed,
+  SidebarItem,
+  SidebarList,
+  SidebarLoading,
+  SidebarNote,
+  SidebarRows,
+  SidebarSection,
+} from "@bb-plugins/ui/sidebar-list";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { cn } from "../../lib/utils.ts";
@@ -10,11 +21,10 @@ import { useIssues } from "./attention.ts";
 import { useCatalog, useMcp, usePlugins, useRules, useSources, type McpState } from "./data.ts";
 import { Hint } from "./hint.tsx";
 import { ICON } from "./icons.tsx";
-import { PageLink, Search, TOUCH } from "./page.tsx";
+import { PageLink, RouteLink, Search, TOUCH } from "./page.tsx";
 import { checkoutOf, documentSource, NEW_RULE, noteTool, type Route } from "./routes.ts";
 import { useRpcQuery } from "./rpc.ts";
 
-const ROW = "min-h-7 max-md:min-h-11 pointer-coarse:min-h-11";
 /** How many projects, plugins or skills show before "N more". */
 const SHORT = 4;
 const SHORT_FILES = 40;
@@ -46,142 +56,43 @@ function setOpened(id: string, open: boolean): void {
 const useOpened = (id: string, otherwise: boolean): boolean =>
   useSyncExternalStore(subscribe, () => opened[id] ?? otherwise);
 
-/** One line of the tree. The link covers the row, under any control that sits on it. */
-function Row({
-  icon,
-  tone,
-  label,
-  route,
-  current = false,
-  expanded,
-  onToggle,
-  end,
-  plain = false,
-}: {
+interface RowProps {
   icon?: string;
   tone?: string;
   label: string;
   route?: Route;
   current?: boolean;
-  expanded?: boolean | undefined;
-  onToggle?: () => void;
   end?: ReactNode;
-  /** A nested row without an icon. */
-  plain?: boolean;
-}) {
-  return (
-    <div
-      className={cn(
-        "relative flex min-w-0 items-center gap-2 rounded-md px-2 text-sm text-foreground hover:bg-state-hover",
-        ROW,
-        current && "bg-state-active hover:bg-state-active",
-      )}
-    >
-      {route === undefined ? (
-        <button
-          type="button"
-          aria-label={label}
-          aria-expanded={expanded}
-          onClick={onToggle}
-          className="absolute inset-0 cursor-pointer rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        />
-      ) : (
-        <PageLink
-          route={route}
-          label={label}
-          current={current}
-          className="absolute inset-0 rounded-md"
-        />
-      )}
-      {icon !== undefined && (
-        <Icon
-          name={icon}
-          className={cn(
-            "size-3.5 shrink-0",
-            tone ?? (current ? "text-foreground" : "text-muted-foreground"),
-          )}
-          aria-hidden
-        />
-      )}
-      <span
-        className={cn("min-w-0 truncate", plain && !current && "text-foreground/80")}
-        title={label}
-      >
-        {label}
-      </span>
-      {expanded !== undefined &&
-        (route === undefined ? (
-          <Chevron open={expanded} />
-        ) : (
-          <button
-            type="button"
-            aria-label={expanded ? `Close ${label}` : `Open ${label}`}
-            aria-expanded={expanded}
-            onClick={onToggle}
-            className={cn(
-              "relative z-10 -ml-1.5 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm outline-none hover:bg-state-hover focus-visible:ring-2 focus-visible:ring-ring",
-              TOUCH,
-            )}
-          >
-            <Chevron open={expanded} />
-          </button>
-        ))}
-      {end !== undefined && <span className="ml-auto flex shrink-0 items-center">{end}</span>}
-    </div>
-  );
 }
 
-const Chevron = ({ open }: { open: boolean }) => (
-  <Icon
-    name={open ? "ChevronDown" : "ChevronRight"}
-    className="size-3 shrink-0 text-muted-foreground"
-    aria-hidden
-  />
-);
+const rowOf = ({ icon, tone, label, route, current = false, end }: RowProps) => ({
+  label,
+  selected: current,
+  end,
+  ...(icon === undefined
+    ? {}
+    : {
+        icon: <Icon name={icon} aria-hidden {...(tone === undefined ? {} : { className: tone })} />,
+      }),
+  ...(route === undefined ? {} : { target: <RouteLink route={route} /> }),
+});
 
-/** A row that opens to show what it holds. `lines` draws a guide beside rows without icons. */
+const Leaf = (props: RowProps) => <SidebarItem {...rowOf(props)} />;
+
+/** A row that opens to show what it holds, and is open when the open page is inside (`holds`). */
 function Branch({
   id,
   holds,
-  lines = false,
   children,
   ...row
-}: {
-  id: string;
-  icon?: string;
-  label: string;
-  route?: Route;
-  current?: boolean;
-  end?: ReactNode;
-  plain?: boolean;
-  /** The open page is somewhere inside. */
-  holds: boolean;
-  lines?: boolean;
-  children: () => ReactNode;
-}) {
+}: RowProps & { id: string; holds: boolean; children: () => ReactNode }) {
   const open = useOpened(id, holds);
   return (
-    <li>
-      <Row {...row} expanded={open} onToggle={() => setOpened(id, !open)} />
-      {open && (
-        <ul
-          className={cn(
-            "flex flex-col gap-px pt-px",
-            lines ? "ml-[0.9375rem] border-l border-border pl-1.5" : "pl-4",
-          )}
-        >
-          {children()}
-        </ul>
-      )}
-    </li>
+    <SidebarBranch {...rowOf(row)} open={open} onToggle={() => setOpened(id, !open)}>
+      {children}
+    </SidebarBranch>
   );
 }
-
-const Leaf = (props: Parameters<typeof Row>[0]) => (
-  <li>
-    <Row {...props} />
-  </li>
-);
 
 function Section({
   id,
@@ -196,25 +107,15 @@ function Section({
 }) {
   const open = useOpened(`section:${id}`, true);
   return (
-    <section aria-label={label} className="flex flex-col gap-px pt-3">
-      <div className={cn("flex items-center gap-1.5 px-2", ROW)}>
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpened(`section:${id}`, !open)}
-          className={cn(
-            "flex cursor-pointer items-center gap-1.5 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-            TOUCH,
-          )}
-        >
-          {label}
-          <Chevron open={open} />
-        </button>
-        <span className="flex-1" />
-        {actions}
-      </div>
-      {open && <ul className="flex flex-col gap-px">{children}</ul>}
-    </section>
+    <SidebarSection
+      label={label}
+      open={open}
+      onToggle={() => setOpened(`section:${id}`, !open)}
+      actions={actions}
+      level={1}
+    >
+      {children}
+    </SidebarSection>
   );
 }
 
@@ -242,28 +143,16 @@ function Some<T>({
     <>
       {shown.map(children)}
       {(rest > 0 || (all && items.length > limit + 1)) && (
-        <li>
-          <button
-            type="button"
-            onClick={() => setOpened(`all:${id}`, !all)}
-            className={cn(
-              "flex w-full cursor-pointer items-center rounded-md px-2 pl-[1.875rem] text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-              ROW,
-            )}
-          >
-            {rest > 0 ? `${rest} more` : "Show fewer"}
-          </button>
-        </li>
+        <SidebarItem
+          quiet
+          label={rest > 0 ? `${rest} more` : "Show fewer"}
+          // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the row names it.
+          target={<button type="button" onClick={() => setOpened(`all:${id}`, !all)} />}
+        />
       )}
     </>
   );
 }
-
-const Waiting = () => (
-  <li className={cn("flex items-center px-2", ROW)} aria-busy="true" aria-label="Loading">
-    <Skeleton className="h-3 w-3/5" />
-  </li>
-);
 
 /** A list that is on its way, or that could not be read, with Retry. Nothing once it is there. */
 function Unread({
@@ -273,24 +162,8 @@ function Unread({
   read: { data: unknown; isError: boolean; isFetching: boolean; refetch: () => unknown };
   what: string;
 }) {
-  if (!read.isError || read.isFetching) return read.data === undefined ? <Waiting /> : null;
-  return (
-    <li>
-      <button
-        type="button"
-        onClick={() => void read.refetch()}
-        className={cn(
-          "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-          ROW,
-        )}
-      >
-        <span className="min-w-0 flex-1 truncate" title={what}>
-          {what}
-        </span>
-        <span className="shrink-0 font-medium">Retry</span>
-      </button>
-    </li>
-  );
+  if (!read.isError || read.isFetching) return read.data === undefined ? <SidebarLoading /> : null;
+  return <SidebarFailed onRetry={() => void read.refetch()}>{what}</SidebarFailed>;
 }
 
 /** A folder's own files first, then its folders, as `{ name, path }` and nested folders. */
@@ -344,15 +217,13 @@ export function FolderRows({
         isCurrent={({ path }) => path === current}
       >
         {({ name, path }) => (
-          <Leaf key={path} plain label={name} route={route(path)} current={path === current} />
+          <Leaf key={path} label={name} route={route(path)} current={path === current} />
         )}
       </Some>
       {folder.folders.map(({ name, path, inside }) => (
         <Branch
           key={path}
           id={`${id}/${path}`}
-          plain
-          lines
           label={name}
           holds={current?.startsWith(path) === true}
         >
@@ -386,7 +257,7 @@ function SkillBranch({
   const row = { icon: ICON.skill, label: name, route: toFile(`${root}SKILL.md`) };
   if (files.length <= 1) return <Leaf {...row} current={open !== null} />;
   return (
-    <Branch id={id} {...row} lines holds={open !== null}>
+    <Branch id={id} {...row} holds={open !== null}>
       {() => <FolderRows id={id} folder={folderOf(files, root)} route={toFile} current={open} />}
     </Branch>
   );
@@ -433,8 +304,8 @@ function ProjectRows({
     enabled: source !== null && checkout?.connected === true,
     staleTime: 30_000,
   });
-  if (checkout === undefined) return <Note>No checkout</Note>;
-  if (!checkout.connected) return <Note>{`${checkout.hostName} is offline`}</Note>;
+  if (checkout === undefined) return <SidebarNote>No checkout</SidebarNote>;
+  if (!checkout.connected) return <SidebarNote>{`${checkout.hostName} is offline`}</SidebarNote>;
   if (files.data === undefined) return <Unread read={files} what="Could not read it" />;
   const missing = new Set(files.data.missing);
   const listed = files.data.files.filter((path) => !missing.has(path));
@@ -452,7 +323,7 @@ function ProjectRows({
   /** The row that holds a path: a skill's row stands for its whole folder. */
   const holds = (path: string) =>
     open !== null && (path === open || open.startsWith(SKILL_FILE.exec(path)?.[1] ?? "\0"));
-  if (rows.length === 0) return <Note>No files yet</Note>;
+  if (rows.length === 0) return <SidebarNote>No files yet</SidebarNote>;
   return (
     <Some id={`project:${project.id}`} items={rows} limit={12} isCurrent={holds}>
       {(path) => {
@@ -503,21 +374,13 @@ const NO_CHECKOUT = {
   isDefault: false,
 };
 
-const Note = ({ children }: { children: string }) => (
-  <li className={cn("flex items-center px-2 text-xs text-muted-foreground", ROW)}>
-    <span className="truncate" title={children}>
-      {children}
-    </span>
-  </li>
-);
-
 const Mark = ({ icon, tone, label }: { icon: string; tone: string; label: string }) => (
   <Hint label={label}>
     <span
       // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- it holds an icon.
       role="img"
       aria-label={label}
-      className="relative z-10 flex size-5 items-center justify-center"
+      className="pointer-events-auto flex size-5 items-center justify-center"
     >
       <Icon name={icon} className={cn("size-3.5", tone)} aria-hidden />
     </span>
@@ -580,26 +443,23 @@ function McpSection({ mcp, route }: { mcp: McpState; route: Route }) {
               </PageLink>
             )}
             <Hint label="Add server">
-              <PageLink
-                route={{ page: "mcp-add" }}
-                label="Add server"
-                current={route.page === "mcp-add"}
-                className={cn(
-                  "-mr-1 flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground aria-[current=page]:bg-state-active",
-                  TOUCH,
-                )}
-              >
-                <Icon name="Plus" className="size-3.5" aria-hidden />
-              </PageLink>
+              <SidebarAction label="Add server">
+                <RouteLink
+                  route={{ page: "mcp-add" }}
+                  aria-current={route.page === "mcp-add" ? "page" : undefined}
+                >
+                  <Icon name="Plus" aria-hidden />
+                </RouteLink>
+              </SidebarAction>
             </Hint>
           </>
         )
       }
     >
-      {mcp.loading && <Waiting />}
+      {mcp.loading && <SidebarLoading />}
       {mcp.unavailable !== null &&
         (mcp.retry === null ? (
-          <Note>{mcp.unavailable}</Note>
+          <SidebarNote>{mcp.unavailable}</SidebarNote>
         ) : (
           <Unread
             read={{ data: undefined, isError: true, isFetching: false, refetch: mcp.retry }}
@@ -696,10 +556,11 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
       ? entries(mcp).filter(({ label }) => label.toLowerCase().includes(wanted))
       : null;
   return (
-    <nav
+    <SidebarList
       aria-label="Agent instructions"
       data-ai-root
-      className="flex min-w-0 flex-col gap-px px-1 pb-6 max-md:px-2"
+      within={home ? "page" : "sidebar"}
+      className={cn(home && "px-2 pb-6")}
     >
       {home && (
         <Search
@@ -710,21 +571,21 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
         />
       )}
       {found !== null ? (
-        <ul className="flex flex-col gap-px">
+        <SidebarRows level={0}>
           {found.map(({ icon, label, route: to }) => (
             <Leaf key={JSON.stringify(to)} icon={icon} label={label} route={to} {...go} />
           ))}
           {found.length === 0 &&
             (mcp.loading ||
             [catalog, rules, sources, plugins].some(({ isPending }) => isPending) ? (
-              <Waiting />
+              <SidebarLoading />
             ) : (
-              <Note>Nothing matches</Note>
+              <SidebarNote>Nothing matches</SidebarNote>
             ))}
-        </ul>
+        </SidebarRows>
       ) : (
         <>
-          <ul className="flex flex-col gap-px">
+          <SidebarRows level={0}>
             <Leaf
               icon={ICON.preview}
               label="Preview"
@@ -765,21 +626,14 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
                 }
               />
             ) : null}
-          </ul>
+          </SidebarRows>
           <Section id="yours" label="Yours">
             {docs.length > 1 ? (
-              <Branch
-                id="docs"
-                icon={ICON.doc}
-                label="Global AGENTS.md"
-                lines
-                holds={here === "doc"}
-              >
+              <Branch id="docs" icon={ICON.doc} label="Global AGENTS.md" holds={here === "doc"}>
                 {() =>
                   docs.map(({ id, name }) => (
                     <Leaf
                       key={id}
-                      plain
                       label={name}
                       route={{ page: "doc", id }}
                       current={route.page === "doc" && route.id === id}
@@ -811,7 +665,6 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
                   label="Rules"
                   route={{ page: "rules" }}
                   current={here === "rules" || (route.page === "rule" && route.id === NEW_RULE)}
-                  lines
                   holds={route.page === "rule" && route.id !== NEW_RULE}
                 >
                   {() =>
@@ -821,7 +674,6 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
                       rules.data.rules.map(({ id, name }) => (
                         <Leaf
                           key={id}
-                          plain
                           label={name || "Untitled rule"}
                           route={{ page: "rule", id }}
                           current={route.page === "rule" && route.id === id}
@@ -932,7 +784,7 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
           <McpSection mcp={mcp} route={route} />
         </>
       )}
-    </nav>
+    </SidebarList>
   );
 }
 

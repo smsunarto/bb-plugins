@@ -671,6 +671,43 @@ test("a server's project, places and answer shimmer until they are known", async
   expect(shimmers(failed.slot)).toBe(1);
 });
 
+test("the sidebar reads a branch when it opens, and keeps what is open for the next visit", async () => {
+  const panel = (await loaded).navPanels[0]!;
+  const state = world();
+  state.catalog.skills = Array.from({ length: 12 }, (_, index) => ({
+    ...state.catalog.skills[0]!,
+    name: `skill-${index}`,
+  }));
+  const sidebar = () =>
+    renderSlot(
+      { ...panel, component: panel.experimental_sidebar! },
+      { subPath: "" },
+      { rpc: handlers(state) as never },
+    );
+  const slot = sidebar();
+  await slot.findByRole("button", { name: "Mentions" });
+  absent(slot.queryByRole("link", { name: "skill-0" }));
+  // The chevron opens the branch; the row itself is a link to its page.
+  fireEvent.click(slot.getByRole("button", { name: "Open Skills" }));
+  await slot.findByRole("link", { name: "skill-7" });
+  absent(slot.queryByRole("link", { name: "skill-8" }));
+  expect(slot.navigateCalls).toEqual([]);
+  fireEvent.click(slot.getByRole("button", { name: "4 more" }));
+  await slot.findByRole("link", { name: "skill-11" });
+  slot.unmount();
+
+  const again = sidebar();
+  await again.findByRole("link", { name: "skill-11" });
+  fireEvent.click(again.getByRole("button", { name: "Show fewer" }));
+  absent(again.queryByRole("link", { name: "skill-11" }));
+  const skills = again.getByRole("link", { name: "Skills" });
+  skills.focus();
+  fireEvent.keyDown(skills, { key: "ArrowLeft" });
+  absent(again.queryByRole("link", { name: "skill-0" }));
+  fireEvent.click(skills);
+  expect(JSON.stringify(again.navigateCalls)).toContain("skills");
+});
+
 test("the sidebar's lists say when they could not be read, and Retry shows them loading", async () => {
   failFast();
   const panel = (await loaded).navPanels[0]!;

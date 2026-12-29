@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { sharedStyles } from "./shared-ui-styles";
+import { sharedStyles, SHEETS } from "./shared-ui-styles";
 import { BANNER_HOVER } from "../packages/ui/src/banner-hover";
 import { styles } from "../packages/ui/src/styles";
 
@@ -57,11 +57,14 @@ test("plugin UI consumers declare @bb-plugins/ui cleanly and never fork shared c
 });
 
 test("shared selectors match their content fingerprint", () => {
+  for (const [css, classes] of SHEETS) {
+    const sheet = readFileSync(`packages/ui/src/${css}`, "utf8");
+    const result = sharedStyles(sheet);
+    expect(result.css).toBe(sheet);
+    expect(result.classes).toBe(readFileSync(`packages/ui/src/${classes}`, "utf8"));
+    expect(sharedStyles(sheet + "\n/* changed */").classes).not.toBe(result.classes);
+  }
   const source = readFileSync("packages/ui/src/controls.css", "utf8");
-  const result = sharedStyles(source);
-  expect(result.css).toBe(source);
-  expect(result.classes).toBe(readFileSync("packages/ui/src/styles.ts", "utf8"));
-  expect(sharedStyles(source + "\n/* changed */").classes).not.toBe(result.classes);
 
   // controls.css banner-hover custom properties stay in lockstep with BANNER_HOVER,
   // bound specifically to the light base rule and the .dark rule (swapping them fails).
