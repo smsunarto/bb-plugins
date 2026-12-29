@@ -233,9 +233,8 @@ test("moving to another page of the plugin asks, and keeps the text unless it is
   type(await editor(slot), "Unsaved.");
   // The browser's Back changes the page without asking first.
   show("rules");
-  const dialog = await slot.findByRole("alertdialog", {
-    name: "Discard changes to Release checks?",
-  });
+  const dialog = await slot.findByRole("alertdialog", { name: "Discard changes?" });
+  expect(dialog.textContent).toContain("Your unsaved changes to Release checks will be lost.");
   fireEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
   expect(asked()).toContain("rules/release");
   show("rules/release");
@@ -255,9 +254,7 @@ test("leaving the plugin with unsaved text brings the page back with the questio
   first.slot.unmount();
   await waitFor(() => expect(first.asked()).toContain("rules/release"));
   const { slot } = await open("rules/release", first.state);
-  expect(
-    await slot.findByRole("alertdialog", { name: "Discard changes to Release checks?" }),
-  ).toBeTruthy();
+  expect(await slot.findByRole("alertdialog", { name: "Discard changes?" })).toBeTruthy();
 });
 
 test("leaving without unsaved text goes through", async () => {
