@@ -415,6 +415,37 @@ test(
   }),
 );
 
+test(
+  "a press held on Ship while what speaks against it comes in: the user had not read that",
+  everywhere(async (page, size) => {
+    const cdp = await page.context().newCDPSession(page);
+    const finger = (type: "touchStart" | "touchEnd", touchPoints: Point[]) =>
+      cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    const holds: [string, (at: Point) => Promise<unknown>, () => Promise<unknown>, string[]][] = [
+      [
+        "mouse",
+        async (at) => (await page.mouse.move(at.x, at.y), await page.mouse.down()),
+        () => page.mouse.up(),
+        [],
+      ],
+      ["Space", () => page.keyboard.down("Space"), () => page.keyboard.up("Space"), ["shipReady"]],
+      ["finger", (at) => finger("touchStart", [at]), () => finger("touchEnd", []), []],
+    ];
+    for (const [by, down, up, answers] of holds) {
+      if (by === "finger" && size === "1280 px") continue;
+      await mount(page, { unreviewed: true }, "Ship BBP-3");
+      await button(page, "Ship BBP-3").focus();
+      await down(await middleOf(button(page, "Ship BBP-3")));
+      await page.evaluate(() => window.captain.review());
+      await until(page, () => document.body.textContent.includes("2 checks failed"), null, "it");
+      await pass(page, 700);
+      await up();
+      await pass(page, 20);
+      expect(await sent(page), `${size}, ${by}`).toEqual(answers);
+    }
+  }),
+);
+
 /** Moves long past, after which the row stands still: the first press has to count. */
 const LONG_AGO: Record<string, (page: Page, width: number) => Promise<unknown>> = {
   "a wider and taller window": (page, width) =>

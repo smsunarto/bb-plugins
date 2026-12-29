@@ -3,7 +3,15 @@
  * screen reader hears once for the whole surface, and the rule that a later reload keeps what shows.
  * The banner above the message box is not one of them: it draws nothing until it has content.
  */
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react";
 import { cn } from "@bb-plugins/ui/utils";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { LoadingShimmer } from "./item-text.tsx";
@@ -44,21 +52,41 @@ export const HeldFill = (props: { held?: boolean | undefined; className?: string
 
 /** A press this soon after a control changed or moved was aimed at what stood there before. */
 export const SETTLE_MS = 500;
-type Press = { detail: number; timeStamp: number };
+type Press = { detail: number; timeStamp: number; target?: EventTarget };
+
+const buttonOf = (target: EventTarget | undefined) =>
+  (target as Element | undefined)?.closest?.("button");
+let began: { button?: Element | null | undefined; at: number } = { at: 0 };
+const begin = ({ target, timeStamp }: PointerEvent | KeyboardEvent) =>
+  void (began = { button: buttonOf(target), at: timeStamp });
+/** For the root of what answers: a press that is held is known there from its start. */
+export const PRESS_START = {
+  onPointerDownCapture: begin,
+  onKeyDownCapture: (event: KeyboardEvent) => event.key === " " && !event.repeat && begin(event),
+};
+/** When a press began: a click comes only as the button is let go. */
+export const startOf = ({ timeStamp, target }: Omit<Press, "detail">): number =>
+  began.button && began.button === buttonOf(target) ? Math.min(began.at, timeStamp) : timeStamp;
+
 /**
- * Whether a press was made too soon after `at`. It counts from when it was made, as a page that is
- * busy gets to it later. One from the keyboard is never too soon.
+ * Whether a press was made too soon after `at`. It counts from when it began, as a page that is
+ * busy gets to it later. One from the keyboard is never too soon, but for what goes by `keys` too.
  */
-export const isEarly = ({ detail, timeStamp }: Press, at: number): boolean =>
-  detail > 0 && timeStamp - at < SETTLE_MS;
+export const isEarly = (press: Press, at: number, keys = false): boolean =>
+  (keys || press.detail > 0) && startOf(press) - at < SETTLE_MS;
 /** Whether a press is meant for a control that goes by `value`. */
-export function useMeant(value: string): (press: Press) => boolean {
+export function useMeant(value: string, keys = false): (press: Press) => boolean {
   const seen = useRef({ value, at: -Infinity });
   useLayoutEffect(() => {
     if (seen.current.value !== value) seen.current = { value, at: performance.now() };
   }, [value]);
-  return (press) => !isEarly(press, seen.current.at);
+  return (press) => !isEarly(press, seen.current.at, keys);
 }
+
+/** Keep keyboard focus on the banner when the pressed control is about to leave it. */
+export const keepFocusIn = (root: HTMLElement | null): void => {
+  if (root?.contains(document.activeElement)) root.focus();
+};
 
 type Failure = { code: string; message: string } | null;
 export type Read<T> = {

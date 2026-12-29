@@ -38,7 +38,6 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import type { CaptainTaskItem, DriveFileItem } from "../contract/rpc.ts";
-import { SHIP_ANSWER } from "../contract/ship.ts";
 import {
   ErrorAlert,
   StillSkeleton,
@@ -57,9 +56,9 @@ import {
   bannerKind,
   isPlanAsk,
   itemActions,
-  keepFocusIn,
   RelatedNotes,
   useOpenShip,
+  useShipAskReview,
   type ShipLive,
   sendingText,
   useItemCommands,
@@ -74,7 +73,7 @@ import {
   writeStoredJson,
 } from "./collapsed-storage.ts";
 import { useCaptainQuery } from "./rpc-hooks.ts";
-import { useOneClickShip } from "./ship-check.ts";
+import { useOneClickShip, type ShipHow } from "./ship-check.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item } from "@bb-plugins/ui/item";
 import { cn } from "@bb-plugins/ui/utils";
@@ -86,7 +85,14 @@ import { TASK_GROUPS, taskGroup, TaskRow, type TaskGroup } from "./task-status.t
 import { SurfaceLive } from "./elapsed.tsx";
 import { useIsCaptain } from "./header-hints.ts";
 import { ItemText, LoadingShimmer } from "./item-text.tsx";
-import { LoadingStatus, useLastLoaded, useMeant, useSettled, useSteadyRead } from "./loading.tsx";
+import {
+  LoadingStatus,
+  PRESS_START,
+  useLastLoaded,
+  useMeant,
+  useSettled,
+  useSteadyRead,
+} from "./loading.tsx";
 
 /**
  * Shown only on a live Captain's thread: one shared, cached read of the Captain ids. bb closes a
@@ -789,13 +795,26 @@ function NeedsYouRows({
     expanded,
     keep: openAskStore.use(captainId),
   });
+  const panel = useId();
+  // What an answer that shipped left to say: its row is gone.
+  const [warning, warn] = useState<string | null>(null);
+  const { send, said } = useOneClickShip(captainId, () => document.getElementById(panel), warn);
   return (
     <>
-      <ul className="m-0 flex list-none flex-col p-0">
+      <ul className="m-0 flex list-none flex-col p-0" {...PRESS_START}>
         {shown.map((item) => (
-          <AskRow dismiss={dismiss} key={item.key} captainId={captainId} item={item} now={now} />
+          <AskRow
+            key={item.key}
+            {...{ dismiss, captainId, item, now, panel }}
+            onShip={(askId, how) => {
+              warn(null);
+              void send([askId], how);
+            }}
+          />
         ))}
       </ul>
+      {warning ? <ErrorAlert role="alert">{warning}</ErrorAlert> : null}
+      <output className="sr-only">{said}</output>
       {folds ? (
         <TapButton
           tone="muted"
@@ -817,35 +836,27 @@ function AskRow({
   item,
   now,
   dismiss,
+  panel,
+  onShip,
 }: {
   dismiss: (item: QueueItem) => void;
   captainId: string;
   item: QueueItem;
   now: number;
+  /** The id of what is open under a row: there is one at most. */
+  panel: string;
+  onShip: (askId: string, how: ShipHow) => void;
 }) {
   const open = openAskStore.use(captainId) === item.key;
-  const panel = useId();
   const [error, setError] = useState<string | null>(null);
-  const [sent, setSent] = useState(false);
-  const home = () => document.getElementById(panel);
-  const { send, shipping, checking, stops, said } = useOneClickShip(
-    captainId,
-    home,
-    () => {
-      keepFocusIn(home());
-      setSent(true);
-    },
-    setError,
-  );
-  const askId = item.kind === "ask" ? item.id : "";
-  const sending = isSending(item) || sent || shipping.has(askId);
-  const ship = item.kind === "ask" && item.askKind === "ship";
-  const title = ship ? shipAskTitle(item.text, item.task, item.ship?.taskTitle) : itemTitle(item);
-  const sub = [
-    ship ? null : deliveryLabel(item),
-    item.task,
-    sending ? "Sending…" : BANNER_KIND_LABEL[bannerKind(item)],
-  ]
+  const { ask, reason, preview, step } = useShipAskReview(captainId, item);
+  const sending = isSending(item) || step === "shipping" || step === "sent";
+  const title = ask ? shipAskTitle(ask.text, ask.task, ask.ship?.taskTitle) : itemTitle(item);
+  const kind = bannerKind(item);
+  // A change says what its row in the banner does.
+  const size = preview && `+${preview.totalAdditions} −${preview.totalDeletions}`;
+  const stands = kind === "ship" ? (reason ?? size) : BANNER_KIND_LABEL[kind];
+  const sub = [ask ? null : deliveryLabel(item), item.task, sending ? "Sending…" : stands]
     .filter(Boolean)
     .join(" · ");
   // The banner's glyph and tone for the item, so one ask reads the same in both places.
@@ -866,9 +877,10 @@ function AskRow({
         <button
           type="button"
           aria-expanded={open}
-          aria-controls={panel}
+          aria-controls={open ? panel : undefined}
           onClick={() => {
-            setError(null);
+            // One that came while this was closed is still to be read.
+            if (open) setError(null);
             openAskStore.set(captainId, open ? null : item.key);
           }}
         >
@@ -898,16 +910,9 @@ function AskRow({
         <Answer
           dismiss={() => dismiss(item)}
           id={panel}
-          {...{ captainId, item, sending, error, setError }}
-          checking={checking.has(askId)}
-          stop={stops.get(askId)}
-          onShip={(ready) => {
-            setError(null);
-            void send([askId], ready);
-          }}
+          {...{ captainId, item, sending, error, setError, onShip }}
         />
       ) : null}
-      {ship ? <output className="sr-only">{said}</output> : null}
     </li>
   );
 }
@@ -951,7 +956,6 @@ function StandardAnswer(p: {
     setEditing(value !== null);
   };
   const dismiss = p.dismiss;
-  const meant = useMeant(p.ship.lines);
   const openOther = (text?: string) => setOther(text ?? draft ?? "");
   const actions = sending
     ? []
@@ -1017,10 +1021,7 @@ function StandardAnswer(p: {
           <OverviewOtherButton hasDraft={draft !== null} onClick={() => openOther()} />
         ) : null}
         {item.kind !== "note" && !sending ? (
-          <TapButton
-            className="gap-1.5 text-muted-foreground"
-            onClick={(press) => meant(press) && p.onLater()}
-          >
+          <TapButton className="gap-1.5 text-muted-foreground" onClick={() => p.onLater()}>
             <Icon name="Clock" aria-hidden className="size-3.5" />
             Remind me later
           </TapButton>
@@ -1038,8 +1039,6 @@ function Answer({
   sending,
   error,
   setError,
-  checking,
-  stop,
   onShip,
 }: {
   dismiss: () => void;
@@ -1050,19 +1049,11 @@ function Answer({
   /** Kept by the row, as an answer can fail after this was closed. */
   error: string | null;
   setError: (value: string | null) => void;
-  checking: boolean;
-  stop: string | undefined;
-  onShip: (ready: boolean) => void;
+  onShip: (askId: string, how: ShipHow) => void;
 }) {
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const commands = useItemCommands(captainId, item.key, root, setError);
-  const { review, ship, refusal } = useOpenShip(
-    captainId,
-    item,
-    { stop, checking },
-    onShip,
-    () => void (item.kind === "ask" && commands.answer(item.id, SHIP_ANSWER)),
-  );
+  const { review, ship, refusal } = useOpenShip(captainId, item, onShip);
   // Dismiss is under the lines that come and go.
   const meant = useMeant(ship.lines);
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;

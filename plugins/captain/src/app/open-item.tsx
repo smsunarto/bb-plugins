@@ -19,7 +19,8 @@ import {
 } from "react";
 import { beforeImages, hasImages } from "../contract/item-images.ts";
 import { age, isNote, type AskItem, type BlockedItem, type QueueItem } from "../contract/queue.ts";
-import { buildReviewLink, SHIP_ANSWER } from "../contract/ship.ts";
+import { buildReviewLink } from "../contract/ship.ts";
+import type { ShipHow } from "./ship-check.ts";
 import { openTitle, taskLink } from "../contract/task-url.ts";
 import {
   BrowserPreview,
@@ -104,12 +105,8 @@ export type OpenItemProps = {
   /** The server holds this answer; the refreshed list may still be on its way. */
   onAnswered: (askId: string, answer: string) => void;
   focusReturnRef: RefCallback<HTMLElement>;
-  /** Ships it if the server finds that it still passes; `ready` when that is known already. */
-  onShip?: (askId: string, ready: boolean) => void;
-  /** The server is looking at the change, after a press on Ship. */
-  checking?: boolean;
-  /** Why the server just refused to ship it. */
-  stop?: string | undefined;
+  /** What a press on Ship does; a plan has none. */
+  onShip?: (askId: string, how: ShipHow) => void;
 };
 
 /** Everything an opened item can do, and what came of it. */
@@ -127,14 +124,7 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
     setDraft(null);
     patch({ editing: false });
   };
-  const askId = item.kind === "ask" ? item.id : "";
-  const { review, ship, refusal } = useOpenShip(
-    captainId,
-    item,
-    { stop: props.stop, checking: props.checking },
-    (ready) => props.onShip?.(askId, ready),
-    () => void send(askId, SHIP_ANSWER),
-  );
+  const { review, ship, refusal } = useOpenShip(captainId, item, props.onShip);
   const browser = itemBrowser(item);
   const session = useSessionState(browser);
   const tell = (note: string) => patch({ note, error: null });

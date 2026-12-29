@@ -625,7 +625,12 @@ const SURFACES: Surface[] = [
     { asks: [...READY_SHIPS, SNOOZED], notes: UPDATES },
     /Sending 3/u,
     [TASK_TITLE],
-    (slot) => U.clickFound(slot, /^Ship 3/u),
+    async (slot) => {
+      const button = await U.findBtn(slot, /^Ship 3/u);
+      // Its number has to have stood there for a while.
+      const now = performance.now() + 550;
+      U.mouse(button, 1, { at: now });
+    },
     { ...activeTasks(IP_TASKS), shipReady: () => new Promise(() => {}) },
   ),
   bSurf("two rows, only running", {}, TASK_TITLE, [TASK_TITLE], few, activeTasks(IP_TASKS)),
@@ -2993,6 +2998,72 @@ test.each(SHIP_PLACES)(
   60_000,
 );
 
+test("Checking… has the room of any other button, and nothing about it answers a pointer", async () => {
+  const never = () => new Promise<never>(() => {});
+  const slot = renderBanner({ asks: [ship, decision] }, { shipReview: never, shipReady: never });
+  const body = await capture(slot, async () => {
+    await waitFor(() => U.row(ship.key));
+    fireEvent.click(U.row(ship.key).querySelector("[data-captain-answer]")!);
+    await waitFor(() => U.hasText(U.row(ship.key), "Checking…"));
+  });
+  const live = "body { font-family: 'SF Pro Text', sans-serif !important }";
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE + live;
+  for (const [size, room] of [
+    [[1920, 1080], 10],
+    [[390, 844], 12],
+  ] as const)
+    await inThread(body, style, size, async (page) => {
+      const button = page.locator("[aria-disabled=true]");
+      const read = () =>
+        button.evaluate((el) => {
+          const words = document.createRange();
+          words.selectNodeContents(el.querySelector("span span")!);
+          const [outer, inner] = [el, words].map((each) => each.getBoundingClientRect());
+          const { cursor, backgroundColor } = getComputedStyle(el);
+          return {
+            sides: [inner!.left - outer!.left, outer!.right - inner!.right],
+            looks: [cursor, backgroundColor],
+          };
+        });
+      const before = await read();
+      for (const side of before.sides) expect(side).toBeGreaterThanOrEqual(room);
+      if (size[0] < 1000) return;
+      await page.mouse.move(0, 0);
+      await button.hover();
+      await page.waitForTimeout(300);
+      expect((await read()).looks).toEqual(["default", before.looks[1]!]);
+    });
+}, 30_000);
+
+test("Retry checks has a finger's 44 px to itself in an opened question, whatever stands around it", async () => {
+  const failing: Overrides = { shipReview: () => Promise.reject(new Error("gh is not signed in")) };
+  for (const where of ["banner", "Overview"] as const) {
+    const queue = { asks: [ship, decision] };
+    const slot =
+      where === "Overview" ? renderOverview(queue, failing) : renderBanner(queue, failing);
+    const body = await capture(slot, async (s) => {
+      await shows("Convex P0");
+      const toggle = await s.findByRole("button", { name: /Convex P0/u });
+      if (U.expanded(toggle) === "false") fireEvent.click(toggle);
+      await U.findBtn(s, "Retry checks");
+    });
+    const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+    const reach = await inThread(body, style, [390, 844], (page) =>
+      page.getByRole("button", { name: "Retry checks" }).evaluate((button) => {
+        button.scrollIntoView({ block: "center" });
+        const { left, width, top, height } = button.getBoundingClientRect();
+        const [x, y] = [left + width / 2, top + height / 2];
+        const mine = (at: number) => button.contains(document.elementFromPoint(x, at));
+        let [up, down] = [y, y];
+        while (mine(up - 0.5)) up -= 0.5;
+        while (mine(down + 0.5)) down += 0.5;
+        return down - up;
+      }),
+    );
+    expect(reach, where).toBeGreaterThanOrEqual(43);
+  }
+}, 30_000);
+
 test("the banner’s rows hold still when failed checks come in, and an open question when the tasks do", async () => {
   const review = (checks: ShipSummary["checks"]): Overrides => ({
     shipReview: () => ({
@@ -3257,8 +3328,8 @@ describe.each([
       if (related) await expandNotes();
       if (overview) {
         const region = await slot.findByRole("region", { name: "Needs you" });
-        await waitFor(() => expect(region.querySelector("li button[aria-controls]")).toBeTruthy());
-        const row = region.querySelector("li button[aria-controls]")!;
+        await waitFor(() => expect(region.querySelector("li button[aria-expanded]")).toBeTruthy());
+        const row = region.querySelector("li button[aria-expanded]")!;
         if (row.getAttribute("aria-expanded") !== "true") fireEvent.click(row);
       }
       await settleImages(slot);

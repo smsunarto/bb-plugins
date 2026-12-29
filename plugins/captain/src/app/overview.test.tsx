@@ -201,7 +201,7 @@ test("Needs you, Tasks and Drive list their items with counts, sublines, and plu
 
   const needs = await section("Needs you");
   await within(needs).findByText("Pick the cache backend");
-  U.hasText(needs, "Needs you2", "BBP-43 · Decision", "BBP-44 · Ready to ship", "3d");
+  U.hasText(needs, "Needs you2", "BBP-43 · Decision", "BBP-44 · Couldn’t load", "3d");
 
   const tasks = await section("Tasks");
   await within(tasks).findByText("Fix the sidebar");

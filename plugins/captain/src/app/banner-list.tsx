@@ -44,7 +44,7 @@ import {
 } from "../contract/queue.ts";
 import { PLAN_APPROVE } from "../contract/ask-answer.ts";
 import { type CaptainTaskItem, isAtMerge } from "../contract/rpc.ts";
-import { isShipApproval, SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
+import { isShipApproval, SHIP_ANSWER } from "../contract/ship.ts";
 import { useFormPollOwner, useSplitLayoutReader } from "./banner-actions.tsx";
 import {
   BANNER_CONTROL,
@@ -57,16 +57,14 @@ import {
 } from "./banner-dismiss.tsx";
 import { useSeeNote } from "./banner-notes.tsx";
 import { createKeyedStore } from "./collapsed-storage.ts";
-import { Fact, FOLDED_ROW, ROW_EDGE, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
+import { ASK_END, Fact, FOLDED_ROW, ROW_EDGE, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
 import { isStepsAsk } from "./banner-steps.tsx";
 import { BANNER_PRIMARY, FOCUS_OUTLINE, SMALL_BOX, TOUCH_ROW } from "./banner-tokens.ts";
 import {
   bannerIcon,
   bannerKind,
   bannerTitle,
-  hasBlocker,
   itemActions,
-  keepFocusIn,
   ShipWord,
   useItemCommands,
   useShipHold,
@@ -75,10 +73,10 @@ import {
 import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural } from "./rpc-hooks.ts";
-import { SETTLE_MS, useMeant } from "./loading.tsx";
+import { keepFocusIn, PRESS_START, SETTLE_MS, useMeant } from "./loading.tsx";
 import { ANSWERS, useMovedButtons } from "./moved-buttons.ts";
-import { isShipAsk } from "./ship-ask.tsx";
-import { shownHold, useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
+import { hasBlocker, isShipAsk } from "./ship-ask.tsx";
+import { useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
 import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
 import { isStopped } from "./stopped.tsx";
@@ -426,8 +424,8 @@ export function BannerList(props: BannerListProps) {
   const oneClick = useOneClickShip(
     captainId,
     () => root,
-    (id) => onAnswered(id, SHIP_ANSWER),
     setNotice,
+    (id) => onAnswered(id, SHIP_ANSWER),
   );
   const commands = useItemCommands(captainId, null, root, setNotice);
   const phone = useIsCompactViewport();
@@ -449,8 +447,9 @@ export function BannerList(props: BannerListProps) {
   const taskUrlOf = (key: string) => tasks?.find((task) => task.key === key)?.taskUrl;
   const sentState = (item: QueueItem) => {
     if (item.kind !== "ask") return null;
-    if (recorded.has(item.id)) return "sent";
-    return isSending(item) || oneClick.shipping.has(item.id) ? "sending" : null;
+    const step = oneClick.ships.get(item.id)?.step;
+    if (recorded.has(item.id) || step === "sent") return "sent";
+    return isSending(item) || step === "shipping" ? "sending" : null;
   };
   // A row that is sent or folded has no button to look at.
   const isAsking = (item: QueueItem, index: number) => !isFolded(index) && sentState(item) === null;
@@ -478,13 +477,11 @@ export function BannerList(props: BannerListProps) {
         open={open === item.key && sent === null}
         closable={item.key !== auto}
         sent={sent}
-        checking={item.kind === "ask" && oneClick.checking.has(item.id)}
-        stop={item.kind === "ask" ? oneClick.stops.get(item.id) : undefined}
         onToggle={() => {
           if (open !== item.key) see(item);
           select(open === item.key ? null : item.key);
         }}
-        onShip={(askId, ready) => void oneClick.send([askId], ready)}
+        onShip={(askId, how) => void oneClick.send([askId], how)}
         onAnswer={async (askId, answer) => {
           if (await commands.answer(askId, answer)) onAnswered(askId, answer);
         }}
@@ -507,6 +504,7 @@ export function BannerList(props: BannerListProps) {
   const frame = {
     ref: setRoot,
     tabIndex: -1,
+    ...PRESS_START,
     "data-bb-plugin": "captain",
     "data-bb-plugin-scope-captain": "",
   };
@@ -528,7 +526,8 @@ export function BannerList(props: BannerListProps) {
       </section>
     );
   }
-  const shipIds = oneClick.idle(ready);
+  const shipIds = [...ready].filter((id) => !oneClick.ships.get(id)?.step);
+  const shipping = [...oneClick.ships.values()].filter(({ step }) => step === "shipping").length;
   const unsent = needs.filter((item) => !isSending(item));
   const counts: Record<TabId, number> = {
     needs: unsent.length,
@@ -560,9 +559,9 @@ export function BannerList(props: BannerListProps) {
           <div className="flex shrink-0 items-center gap-0.5">
             {tab === "needs" ? (
               <ShipReadyButton
-                ready={shipIds.length}
-                shipping={oneClick.shipping.size}
-                onShip={() => void oneClick.send(shipIds, true)}
+                ready={shipIds}
+                shipping={shipping}
+                onShip={() => void oneClick.send(shipIds, "ready")}
               />
             ) : null}
             <SnoozedChip
@@ -571,7 +570,7 @@ export function BannerList(props: BannerListProps) {
               // It makes room for what is done with the whole list.
               className={cn({
                 "@max-lg:hidden": shipIds.length > 1,
-                "max-md:@max-lg:hidden": oneClick.shipping.size > 1,
+                "max-md:@max-lg:hidden": shipping > 1,
               })}
             />
             <OverviewIcon className="@max-lg:hidden" />
@@ -704,9 +703,15 @@ const Notice = ({ children }: { children: string }) => (
 );
 
 /** Ships every change that is ready, once there are two or more. */
-function ShipReadyButton(props: { ready: number; shipping: number; onShip: () => void }) {
+function ShipReadyButton(props: {
+  ready: readonly string[];
+  shipping: number;
+  onShip: () => void;
+}) {
   const { ready, shipping, onShip } = props;
-  if (ready < 2 && shipping < 2) return null;
+  // A press sends what the button stood for as it was read, from the keyboard too.
+  const meant = useMeant(ready.join(), true);
+  if (ready.length < 2 && shipping < 2) return null;
   return (
     <BannerButton
       action
@@ -716,7 +721,7 @@ function ShipReadyButton(props: { ready: number; shipping: number; onShip: () =>
       className={cn(HEAD_BUTTON, "px-2.5 max-md:@max-xs:px-1.5")}
       disabled={shipping > 0}
       title="Ship every change that passed review and its checks. Each is checked once more first."
-      onClick={(press) => press.detail < 2 && onShip()}
+      onClick={(press) => press.detail < 2 && meant(press) && onShip()}
     >
       {shipping > 0 ? (
         <span>
@@ -728,7 +733,7 @@ function ShipReadyButton(props: { ready: number; shipping: number; onShip: () =>
       ) : (
         // One text run, so the button's gap does not split it.
         <span>
-          Ship {ready}
+          Ship {ready.length}
           <span className="@max-lg:sr-only"> ready</span>
         </span>
       )}
@@ -814,8 +819,6 @@ type RowProps = Omit<OpenItemProps, "item"> & {
   closable: boolean;
   /** Its answer is on the way to the Captain, or has reached the server. */
   sent: "sending" | "sent" | null;
-  checking: boolean;
-  onShip: NonNullable<OpenItemProps["onShip"]>;
   onToggle: () => void;
   onReady: (askId: string, ready: boolean) => void;
   /** Sends an answer as it is. */
@@ -902,13 +905,13 @@ const glyph = (item: QueueItem, tone = bannerIcon(item).tone) => (
 );
 
 /** Green ships in one click, amber needs a look first, and neither is known until its review loads. */
-const shipTone = (hold: ShipHold | null | undefined) =>
+const shipTone = (hold: object | null | undefined) =>
   hold === undefined ? undefined : hold === null ? "text-success-foreground" : "text-warning-text";
 
 /** An opened item's glyph, where its closed row has it. */
 function OpenGlyph({ captainId, item }: Pick<ShownRow, "captainId" | "item">) {
-  const { hold } = useShipHold(captainId, item);
-  return glyph(item, item.kind === "ask" && isShipAsk(item) ? shipTone(hold) : undefined);
+  const { hold, refusal } = useShipHold(captainId, item);
+  return glyph(item, shipTone(refusal ?? hold));
 }
 
 /** The few words that tell an item's own buttons from its neighbours'. */
@@ -1082,7 +1085,7 @@ function OpeningRow(
         </span>
       </button>
       {/* A button that does something else is another button, so none keeps the focus of the last. */}
-      <span key={label} ref={endRef} className={cn(ROW_END, lane, "col-start-2")}>
+      <span key={label} ref={endRef} className={cn(asks ? ASK_END : ROW_END, lane, "col-start-2")}>
         {!asks ? (
           dismiss
         ) : (
@@ -1121,19 +1124,15 @@ const ROW_BUTTON = cn(
 );
 
 /** A closed row's button fills its lane, so the buttons are one width down the list. */
-const END_BUTTON = cn(ROW_BUTTON, "w-full px-0 max-md:px-0");
+const END_BUTTON = cn(ROW_BUTTON, "w-full");
 
 function ShipRow(props: ShownRow & { item: AskItem }) {
-  const { captainId, item, stop, checking, onReady, onShip, onAnswer } = props;
-  const { hold: read, unread, preview, over } = useShipHold(captainId, item);
-  const hold = shownHold(read, stop);
-  const ready = hold === null;
+  const { captainId, item, onReady, onShip } = props;
+  const stands = useShipHold(captainId, item);
+  const { hold, refusal, reason, ready, preview, over } = stands;
   const { id } = item;
-  const press = useShipPress(
-    { hold, unread, checking },
-    (known) => onShip(id, known),
-    () => onAnswer(id, SHIP_ANSWER),
-  );
+  const checking = stands.step === "checking";
+  const press = useShipPress(stands, (how) => onShip?.(id, how));
   useEffect(() => {
     onReady(id, ready);
     return () => onReady(id, false);
@@ -1141,10 +1140,10 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
   return (
     <OpeningRow
       {...props}
-      icon={glyph(item, shipTone(hold))}
+      icon={glyph(item, shipTone(refusal ?? hold))}
       fact={
-        hold ? (
-          <Fact tone={hold.failed ? "bad" : "warn"}>{hold.reason}</Fact>
+        reason ? (
+          <Fact tone={!refusal && hold?.failed ? "bad" : "warn"}>{reason}</Fact>
         ) : preview === null ? null : (
           <span className="flex shrink-0 items-center gap-1.5 font-mono text-2xs tabular-nums">
             <span className="text-success-foreground">+{preview.totalAdditions}</span>
@@ -1155,7 +1154,7 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
       action={
         (over && !checking) || !item.options.some(isShipApproval)
           ? undefined
-          : { label: SHIP_ANSWER, answers: true, settles: hold?.reason, checking, run: press }
+          : { label: SHIP_ANSWER, answers: true, settles: reason, checking, run: press }
       }
     />
   );
@@ -1268,7 +1267,7 @@ function SentRow({ item, sent }: { item: QueueItem; sent: "sending" | "sent" }) 
           dim
         />
       </span>
-      <span className={ROW_END} />
+      <span className={ASK_END} />
       <span className={ROW_EDGE} />
     </div>
   );

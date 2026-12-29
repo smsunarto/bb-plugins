@@ -9,18 +9,20 @@ import type { ReactNode } from "react";
 
 /**
  * The box around a `RowLine`: a button or a link. In a small window, where a finger's targets and
- * type are larger, the task's lane gives up the room that leaves the title its 40%.
+ * type are larger, both lanes give up the room that leaves the title its 40%.
  */
 export const ROW_GRID =
-  "grid min-w-0 flex-1 [--fact:8rem] [--task:5.375rem] max-md:[--task:4.375rem] grid-cols-[0.875rem_minmax(0,1fr)] items-center gap-x-2.5 gap-y-px py-2 ps-3.5 max-md:gap-y-0.5 max-md:py-2.5 text-start @2xl:h-10 @2xl:grid-cols-[0.875rem_minmax(0,1fr)_var(--task)_var(--fact)] @2xl:py-0";
+  "grid min-w-0 flex-1 [--fact:7.25rem] [--task:5.375rem] max-md:[--fact:6.75rem] max-md:[--task:4.375rem] grid-cols-[0.875rem_minmax(0,1fr)] items-center gap-x-2.5 gap-y-px py-2 ps-3.5 max-md:gap-y-0.5 max-md:py-2.5 text-start @2xl:h-10 @2xl:grid-cols-[0.875rem_minmax(0,1fr)_var(--task)_var(--fact)] @2xl:py-0";
 /**
  * A row a phone leaves out until the user asks for all of them. It stays mounted, so that the list
  * counts what its change says. While the list slides over it, it is still drawn.
  */
 export const FOLDED_ROW =
   "hidden! in-data-captain-sliding:transition-[display] in-data-captain-sliding:transition-discrete in-data-captain-sliding:duration-200";
-/** The button's lane, as wide on every row as its longest label needs, which is Ship's "Checking…". */
-export const ROW_END = "ms-2.5 flex min-w-17 shrink-0 items-center justify-end max-md:min-w-20";
+/** The button's lane, as wide on every row as its longest label needs. */
+export const ROW_END = "ms-2.5 flex min-w-16 shrink-0 items-center justify-end max-md:min-w-18";
+/** In Needs you that is Ship's "Checking…". */
+export const ASK_END = cn(ROW_END, "min-w-21.5 max-md:min-w-25");
 /** The X's lane, from the width that has room for one: clear of the button by more than a finger's reach. */
 export const ROW_EDGE =
   "ms-2.5 flex w-6.5 shrink-0 items-center justify-center @max-lg:hidden max-md:ms-3.5 max-md:w-8.5 pointer-coarse:ms-3.5 pointer-coarse:w-8.5";

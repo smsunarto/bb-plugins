@@ -128,9 +128,10 @@ An answered row has no button: it waits for nothing. An answer the server refuse
 **Approve** and **Ship** answer from the row, as they do in the opened item. Press the row anywhere else to read it first.
 
 - **Ship sends `shipReady`:** the server reads the change again from GitHub before it records Ship, and one that no longer passes stays open with the reason. This holds in the row, in the opened question and in the Overview.
-- **Pressed before the live review is in,** Ship says **Checking…** until the server answers, in the same place and size, and takes no second press, whatever the review says when it comes in meanwhile. What the server refused it for then shows for ten seconds, or until the question's own facts say the same. The other answers still count meanwhile, and the server keeps the first it gets.
+- **Pressed before the live review is in,** Ship says **Checking…** until the server answers, in the same place and size, and takes no second press, whatever the review says when it comes in meanwhile. The other answers still count at once, and the server keeps the first it gets.
+- **Whenever Ship did not ship, the question says why** until the next press: in its row, opened, and in the Overview. An answer that was recorded but did not reach the Captain says so too.
 - **A change is ready** when its live review is in, its review passed, its checks passed on the reviewed commit, and nothing blocks its task. A draft pull request counts; so does a direct ship with no CI. With two or more changes ready, **Ship N ready** ships them all.
-- **Any other change** says why to look first ("2 checks failed", "Checks running", "Blocker"). Once the live review is in and the reason has shown for half a second, Ship is the user's own call, so it is recorded as it is. A press before that, by mouse or key, goes to `shipReady`.
+- **Any other change** says why to look first ("2 checks failed", "Checks running", "Blocker"). Once a reason from the live review or the server has shown for half a second, Ship is the user's own call, so it is recorded as it is. A click made before that does nothing, and a key press goes to `shipReady`. A press counts from when it began, however long it is held.
 - **Where Ship can lead nowhere** the row has **Review** instead: Ship covers the reviewed commit alone, so not a change with a new one, nor a pull request already merged or closed.
 
 **Read plan** opens a plan question's whole text in the side panel, in a Plan tab beside the thread.
@@ -239,8 +240,9 @@ In Needs you, a click meant for something else is dropped on every button that a
 - **The second click of a double click**, on a closed row's button, on Dismiss and on Ship N ready.
 - **One made within half a second of the button coming to where it is on the screen**, whatever moved it: another row, a line under the list, the message box, a row that opened, closed or grew, or the list itself coming up. The banner looks at where these buttons stand ten times a second and once more at each click, so this holds for causes nobody listed. Your own scroll of the list holds nothing back. What the banner is first drawn with takes a click at once, as do the answers of a row you just opened, and one step after another.
 - **One made within half a second of a change** in what the row says of the item, or of a refused answer.
+- **One on Ship N ready within half a second of its number changing**, by key too: it sends what the button said.
 
-On an opened ship question the last also holds for Ship and Don’t ship, and in the Overview for Remind me later and Dismiss, when the live review adds or takes away a line above them. A key press always counts, and so does any click on an update's Dismiss.
+On an opened ship question a change of the lines beside the answers also holds back Ship and Don’t ship, and in the Overview Dismiss, which is under them. Any other key press counts, and so does any click on an update's Dismiss.
 
 Where a plan's tab stays open after a Dismiss, it reads "Dismissed". A plan closed from another device reads "No longer waiting", since the tab cannot tell how.
 

@@ -22,9 +22,9 @@ import {
   useDismiss,
 } from "./banner-dismiss.tsx";
 import { PROSE, SMALL_BOX } from "./banner-tokens.ts";
-import { bannerTitle, isPlanAsk, keepFocusIn, sendingText, useNow } from "./item-controls.tsx";
+import { bannerTitle, isPlanAsk, sendingText, useNow } from "./item-controls.tsx";
 import { ItemText, LoadingShimmer } from "./item-text.tsx";
-import { LoadingStatus, useSettled } from "./loading.tsx";
+import { keepFocusIn, LoadingStatus, useSettled } from "./loading.tsx";
 import { PlanAnswers, useItemUi } from "./open-item.tsx";
 import { planAskId } from "./plan-tab-id.ts";
 import { useCaptainQuery } from "./rpc-hooks.ts";

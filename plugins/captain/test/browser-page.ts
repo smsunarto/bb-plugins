@@ -39,7 +39,8 @@ async function bundle(): Promise<string> {
 const words = ["plugins/captain/src/app", "packages/ui/src"].flatMap((dir) =>
   readdirSync(resolve(ROOT, dir))
     .filter((name) => /(?<!\.test)\.tsx?$/u.test(name))
-    .flatMap((name) => readFileSync(resolve(ROOT, dir, name), "utf8").split(/[\s"'`]+/u)),
+    // Not at a single quote, which a class can hold.
+    .flatMap((name) => readFileSync(resolve(ROOT, dir, name), "utf8").split(/[\s"`]+/u)),
 );
 
 /** Lets the page's clock go on for `ms`, and what slides arrive. */
@@ -87,7 +88,9 @@ export async function bannerPages() {
         align-items: center; padding-bottom: 150px; box-sizing: border-box }
       body > div { width: ${width}px }</style><body>`;
     // A page of some site, so the banner has storage.
-    await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body }));
+    await page.route("**/*", (route) =>
+      route.fulfill({ contentType: "text/html; charset=utf-8", body }),
+    );
     // It stands still but for `pass`, so nothing depends on how fast a test talks to the browser.
     await page.clock.install({ time: 0 });
     await page.clock.pauseAt(1000);

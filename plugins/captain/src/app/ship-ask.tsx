@@ -9,6 +9,7 @@ import { parsePullRequestUrl, requestPullRequestReview } from "@bb-plugins/revie
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { ReactNode } from "react";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
+import type { Refusal } from "./ship-check.ts";
 import {
   FULL_SHA_RE,
   githubCompareUrl,
@@ -16,6 +17,7 @@ import {
   shipOver,
   shortSha,
   type ShipChecks,
+  type ShipHold,
   type ShipPreview,
   type ShipReviewResult,
   type ShipSummary,
@@ -126,6 +128,21 @@ const FACTS =
 /** The row that holds the PR link and View diff: 44px on touch. */
 const ACTION_ROW = "h-5 max-md:h-11 pointer-coarse:h-11";
 
+/** A blocker the crew reported on the same task, folded into this item. */
+export const hasBlocker = (item: QueueItem): boolean =>
+  item.related?.some((note) => note.noteKind === "blocker") === true;
+
+/**
+ * Why a change needs a look first, null when it does not, and undefined while the review is unread
+ * and the question itself knows of nothing: a blocker, or that Ship can lead nowhere.
+ */
+export function readHold(item: AskItem, review: ShipReviewQueryState): ShipHold | null | undefined {
+  if (hasBlocker(item)) return { reason: "Blocker", failed: false };
+  if (review.data) return shipHold(review.data);
+  if (review.error) return { reason: "Couldn’t load", failed: false };
+  return shipOver(item.ship ?? null) ?? undefined;
+}
+
 /** What is known of a ship ask: its live review, else what was stored with it, else its verdict. */
 function readFacts(item: AskItem, review: ShipReviewQueryState) {
   const summary = review.data?.summary ?? null;
@@ -148,7 +165,8 @@ function readFacts(item: AskItem, review: ShipReviewQueryState) {
     headMatched: isLiveHeadMatched(review, summary),
     headUnknown: review.data?.liveHead === "unknown",
     over: shipOver(preview, review.data?.liveHead),
-    hold: review.data ? shipHold(review.data) : null,
+    blocked: hasBlocker(item),
+    hold: readHold(item, review),
   };
 }
 
@@ -164,7 +182,7 @@ export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
   const facts = readFacts(item, review);
   const { preview, unread, loading, error, head } = facts;
   const openDiff = buildDiffOpener(captainId, facts, openUrl);
-  const { passed, retry } = readStatuses(facts);
+  const { passed } = readStatuses(facts);
   return (
     <div className="@container min-w-0">
       <LoadingStatus busy={unread} label={LOADING} />
@@ -211,7 +229,6 @@ export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
             <Status key={status["data-testid"]} {...status} />
           ))}
           {unread ? <StillSkeleton className="h-3 w-24" /> : null}
-          {retry ? <RetryChecks review={review} className="h-5 shrink-0" /> : null}
         </div>
       </div>
     </div>
@@ -253,7 +270,7 @@ function RetryChecks({ review, className }: { review: ShipReviewQueryState; clas
     <BannerButton
       action
       tone="muted"
-      className={cn(SMALL_BOX, "px-0 text-xs", className, isFetching && "opacity-50")}
+      className={cn("px-0 text-xs", className, isFetching && "pointer-events-none opacity-50")}
       // Not `disabled`, which would drop the focus of whoever just pressed it.
       aria-disabled={isFetching}
       onClick={() => !isFetching && void refetch()}
@@ -264,24 +281,21 @@ function RetryChecks({ review, className }: { review: ShipReviewQueryState; clas
 }
 
 /**
- * What speaks against shipping, after why the server just refused to where that does not say so.
- * In the banner, `lines`: one each, above the reason to ship, with a way to read them again. In the
- * Overview it goes under the answers: it comes with the live review, and Ship must not move for it.
+ * Why the last press did not ship, then what speaks against shipping, with a way to read that again.
+ * In the banner, `lines`: one each, above the reason to ship. In the Overview it goes under the
+ * answers: it comes with the live review, and Ship must not move for it.
  */
 export function ShipTrouble(
-  props: Omit<ShipFactsProps, "captainId"> & { refusal: string | undefined; lines?: boolean },
+  props: Omit<ShipFactsProps, "captainId"> & { refusal: Refusal | undefined; lines?: boolean },
 ) {
   const { item, review, refusal, lines = false } = props;
   const facts = readFacts(item, review);
   const { wrong, again } = readStatuses(facts);
   const { error } = facts;
   if (refusal !== undefined)
-    wrong.unshift({
-      tone: "warning",
-      icon: "AlertTriangle",
-      label: `Not shipped: ${refusal}`,
-      "data-testid": "ship-stop",
-    });
+    wrong.unshift(
+      warning("ship-stop", refusal.looked ? `Not shipped: ${refusal.reason}` : refusal.reason),
+    );
   if (error === null && wrong.length === 0) return null;
   return (
     <div
@@ -304,7 +318,9 @@ export function ShipTrouble(
           {error}
         </p>
       )}
-      {lines && again ? <RetryChecks review={review} className="self-start" /> : null}
+      {again ? (
+        <RetryChecks review={review} className={lines ? cn(SMALL_BOX, "self-start") : TAP} />
+      ) : null}
     </div>
   );
 }
@@ -385,6 +401,13 @@ export function ShipLinks({ captainId, item, review }: ShipFactsProps) {
   );
 }
 
+const warning = (id: string, label: string) => ({
+  tone: "warning" as const,
+  icon: "AlertTriangle",
+  label,
+  "data-testid": id,
+});
+
 /** The review, the checks and a head that moved since. */
 function readStatuses({
   preview,
@@ -392,6 +415,7 @@ function readStatuses({
   error,
   headUnknown,
   over,
+  blocked,
   hold,
   ...facts
 }: ReturnType<typeof readFacts>) {
@@ -413,39 +437,26 @@ function readStatuses({
       "data-testid": "ship-checks-badge",
       "data-check-status": live.checks.status,
     },
-    moved && {
-      tone: "warning" as const,
-      icon: "AlertTriangle",
-      label: `${moved.source === "pr" ? "PR" : "Branch"} moved to ${shortSha(moved.currentHead)} after this review`,
-      "data-testid": "ship-head-moved",
-    },
-    headUnknown &&
-      !error && {
-        tone: "warning" as const,
-        icon: "AlertTriangle",
-        label: "Head not checked",
-        "data-testid": "ship-head-unknown",
-      },
+    moved &&
+      warning(
+        "ship-head-moved",
+        `${moved.source === "pr" ? "PR" : "Branch"} moved to ${shortSha(moved.currentHead)} after this review`,
+      ),
+    headUnknown && !error && warning("ship-head-unknown", "Head not checked"),
   ].filter((status) => !!status);
   const passed = statuses.filter(({ tone }) => tone === "success");
   const wrong = statuses.filter(({ tone }) => tone !== "success");
-  // What the row says, where none of these does: as that the pull request is already merged.
-  const unsaid = moved || error !== null ? null : (over ?? (wrong.length === 0 ? hold : null));
-  if (unsaid !== null)
-    wrong.push({
-      tone: "warning",
-      icon: "AlertTriangle",
-      label: unsaid.reason,
-      "data-testid": "ship-hold",
-    });
-  const checks = live?.checks.status;
-  const retry = error !== null || stale || checks === "unavailable";
+  // What the row says, where none of these does: a blocker, or that it is already merged.
+  const told = moved || over || error !== null || (facts.verdict !== null && wrong.length > 0);
+  if ((blocked || !told) && hold) wrong.push(warning("ship-hold", hold.reason));
+  if (!moved && error === null && over) wrong.push(warning("ship-over", over.reason));
   return {
     passed,
     wrong,
-    retry,
-    /** An opened question also offers it for checks that failed or still run. */
-    again: retry || checks === "failed" || checks === "pending",
+    again:
+      error !== null ||
+      stale ||
+      (live !== null && !["passed", "none"].includes(live.checks.status)),
   };
 }
 
@@ -453,8 +464,7 @@ function readStatuses({
 export function shipLines(item: AskItem, review: ShipReviewQueryState): string {
   const facts = readFacts(item, review);
   const { wrong, again } = readStatuses(facts);
-  const wrongOnes = [facts.error, ...wrong.map((status) => status["data-testid"])].join("");
-  return [wrongOnes, wrongOnes && again].join();
+  return [facts.error, again, ...wrong.map((status) => status["data-testid"])].join();
 }
 
 /** What ships and where. The branch gives way first; the row's tooltip holds it whole. */
