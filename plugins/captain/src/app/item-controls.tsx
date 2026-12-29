@@ -56,7 +56,7 @@ import { ItemText } from "./item-text.tsx";
 import { HELD, HeldFill, useMeant, useSteadyRead } from "./loading.tsx";
 import { prefillText } from "./other-drafts.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
-import { isShipAsk, isUnread, shipAskTitle } from "./ship-ask.tsx";
+import { isShipAsk, isUnread, shipAskTitle, shipLines } from "./ship-ask.tsx";
 import { itemTitle, useDefer } from "./snooze.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
@@ -109,23 +109,36 @@ export type Action = {
   shipAnswer?: boolean;
 };
 
-/**
- * A ship question's live review, and whether something speaks against shipping: `unread` until it
- * first answers or fails, as what was stored with the question may no longer hold.
- */
+/** What a ship question's live review says of its answers. */
+export type ShipLive = {
+  /**
+   * Whether something speaks against shipping: `unread` until the review first answers or fails, as
+   * what was stored with the question may no longer hold.
+   */
+  caution: boolean | "unread";
+  /** The lines above the answers, which move them as they come and go. */
+  lines: string;
+};
+const UNREAD: ShipLive = { caution: "unread", lines: "" };
+
+/** A ship question's live review; for any other item, one that is never read. */
 export function useShipAskReview(captainId: string, item: QueueItem | undefined) {
-  const shipAskId = item?.kind === "ask" && item.askKind === "ship" ? item.id : null;
-  const input = useMemo(() => ({ captainId, askId: shipAskId ?? "a0" }), [captainId, shipAskId]);
-  const read = useCaptainQuery("shipReview", input, shipAskId !== null);
-  const review = useSteadyRead(read, input.askId);
-  const preview = review.data?.summary ?? (item?.kind === "ask" ? item.ship : null);
+  const ask = item?.kind === "ask" && item.askKind === "ship" ? item : null;
+  const askId = ask?.id ?? "a0";
+  const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
+  const read = useCaptainQuery("shipReview", input, ask !== null);
+  const review = useSteadyRead(read, askId);
   const errorReason = review.error?.message ?? review.data?.unavailableReason ?? null;
-  return {
-    review,
-    caution:
-      shipAskId !== null &&
-      (isUnread(review) ? ("unread" as const) : isShipCaution(preview, errorReason)),
-  };
+  const ship: ShipLive =
+    ask === null
+      ? UNREAD
+      : {
+          caution: isUnread(review)
+            ? "unread"
+            : isShipCaution(review.data?.summary ?? ask.ship, errorReason),
+          lines: shipLines(ask, review),
+        };
+  return { review, ship };
 }
 
 /** How often a ship question whose checks still run is read again while it shows. */
@@ -709,8 +722,8 @@ type ActionContext = {
   navigate: ReturnType<typeof useBbNavigate>;
   sdk: ReturnType<typeof useSdk>;
   fail: (error: unknown) => void;
-  /** Whether something speaks against shipping; `unread` until the live review says. */
-  shipCaution?: boolean | "unread";
+  /** What the live review of a ship question says. */
+  ship?: ShipLive;
   /** Open a plan ask's feedback box; without it the ask offers no Request changes. */
   requestChanges?: () => void;
 } & Omit<DirectContext, "navigate" | "sdk">;
@@ -806,14 +819,14 @@ function askActions(
       },
     ];
   }
-  const caution = ctx.shipCaution ?? "unread";
+  const { caution, lines } = ctx.ship ?? UNREAD;
   return item.options.map((option, index) => {
     const first = index === 0;
     const base = {
       run: () => ctx.answer(item.id, option),
       primary: first && !leads,
       recommended: first,
-      ...(item.askKind === "ship" ? { shipAnswer: true, settles: String(caution) } : {}),
+      ...(item.askKind === "ship" ? { shipAnswer: true, settles: lines } : {}),
     };
     if (item.askKind === "ship" && isShipApproval(option)) {
       const hint =
@@ -830,6 +843,8 @@ function askActions(
         primary: true,
         recommended: first && !caution,
         held: caution === "unread",
+        // It also comes up in a place that was empty.
+        settles: caution === "unread" ? "" : `ship ${lines}`,
         tooltip: `Ship — ${hint}`,
       };
     }

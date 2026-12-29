@@ -58,6 +58,7 @@ import {
   itemActions,
   RelatedNotes,
   useShipAskReview,
+  type ShipLive,
   sendingText,
   useItemCommands,
   useNow,
@@ -82,7 +83,7 @@ import { TASK_GROUPS, taskGroup, TaskRow, type TaskGroup } from "./task-status.t
 import { SurfaceLive } from "./elapsed.tsx";
 import { useIsCaptain } from "./header-hints.ts";
 import { ItemText, LoadingShimmer } from "./item-text.tsx";
-import { LoadingStatus, useLastLoaded, useSettled } from "./loading.tsx";
+import { LoadingStatus, useLastLoaded, useSettled, useSteadyRead } from "./loading.tsx";
 
 /**
  * Shown only on a live Captain's thread: one shared, cached read of the Captain ids. bb closes a
@@ -290,7 +291,8 @@ function useNeedsYou(threadId: string, input: { captainId: string }, visible: bo
     () => snoozedItems([...(asks.data?.items ?? []), ...(crew.data?.items ?? [])], now),
     [asks.data, crew.data, now],
   );
-  const stepRequests = useStepRequests(crew, asks);
+  // Steady, as a step whose first read failed tries it again by itself, and waits longer each time.
+  const stepRequests = useStepRequests(useSteadyRead(crew), asks);
   return { grouped, snoozed, dismissal, now, stepRequests, needs: [asks, crew, notes] };
 }
 
@@ -899,7 +901,7 @@ const OverviewOtherButton = ({ hasDraft, onClick }: { hasDraft: boolean; onClick
 
 function StandardAnswer(p: {
   dismiss: () => void;
-  caution: boolean | "unread";
+  ship: ShipLive;
   captainId: string;
   item: QueueItem;
   root: HTMLDivElement | null;
@@ -923,7 +925,7 @@ function StandardAnswer(p: {
   const actions = sending
     ? []
     : itemActions(item, {
-        shipCaution: p.caution,
+        ship: p.ship,
         answer: commands.answer,
         retryWake: commands.retryWake,
         navigate,
@@ -1008,7 +1010,7 @@ function Answer({
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const commands = useItemCommands(captainId, item.key, root, setError);
-  const { review, caution } = useShipAskReview(captainId, item);
+  const { review, ship } = useShipAskReview(captainId, item);
   const sending = isSending(item);
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   const closeLater = (until?: number) => {
@@ -1049,7 +1051,7 @@ function Answer({
       ) : (
         <StandardAnswer
           dismiss={dismiss}
-          caution={caution}
+          ship={ship}
           captainId={captainId}
           item={item}
           root={root}

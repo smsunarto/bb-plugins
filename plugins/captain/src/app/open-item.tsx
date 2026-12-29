@@ -114,7 +114,7 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
   const [draft, setDraft] = useOtherDraft(captainId, item.key);
   const setError = (error: string | null) => patch({ error });
   const commands = useItemCommands(captainId, item.key, root, setError, onNotice);
-  const { review, caution } = useShipAskReview(captainId, item);
+  const { review, ship } = useShipAskReview(captainId, item);
   const browser = itemBrowser(item);
   const session = useSessionState(browser);
   const tell = (note: string) => patch({ note, error: null });
@@ -156,7 +156,7 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
       ...commands,
       navigate,
       sdk,
-      shipCaution: caution,
+      ship,
       requestChanges: () => write(),
       captainId,
       root,
@@ -253,7 +253,7 @@ function BrowserSession(props: {
     <>
       {/* Above the view, as the answers can stay in front of what is under it. */}
       {unchecked ? (
-        <output className="block text-xs text-muted-foreground">
+        <output data-captain-prose="" className="block text-xs text-muted-foreground">
           bb is reconnecting, so it is not known if the browser session is still open.
         </output>
       ) : null}

@@ -160,8 +160,7 @@ export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
   const facts = readFacts(item, review);
   const { preview, unread, loading, error, head } = facts;
   const openDiff = buildDiffOpener(captainId, facts, openUrl);
-  const { statuses, retry } = readStatuses(facts);
-  const passed = statuses.filter(({ tone }) => tone === "success");
+  const { passed, retry } = readStatuses(facts);
   return (
     <div className="@container min-w-0">
       <LoadingStatus busy={unread} label={LOADING} />
@@ -184,7 +183,7 @@ export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
             data-testid="ship-work-summary"
           >
             {loading ? <StillSkeleton className="h-3 w-28" /> : null}
-            {preview ? <ShipSize preview={preview} known={error === null} /> : null}
+            {preview ? <ShipSize preview={preview} known={!unread && error === null} /> : null}
             {head !== null ? (
               <span className="shrink-0">
                 at{" "}
@@ -208,16 +207,7 @@ export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
               <Status key={status["data-testid"]} {...status} />
             ))}
             {unread ? <StillSkeleton className="h-3 w-24" /> : null}
-            {retry ? (
-              <BannerButton
-                action
-                tone="muted"
-                className="h-5 shrink-0 px-0 text-xs"
-                onClick={() => void review.refetch()}
-              >
-                Retry checks
-              </BannerButton>
-            ) : null}
+            {retry ? <RetryChecks review={review} className="h-5 shrink-0" /> : null}
           </div>
         ) : null}
       </div>
@@ -246,9 +236,26 @@ function DiffButton(props: {
       aria-hidden={held}
       onClick={open}
     >
-      <HeldFill held={held} />
+      <HeldFill held={held} className="inset-y-auto h-3.5" />
       <Icon name="FileDiff" aria-hidden className="size-3.5!" />
       View diff
+    </BannerButton>
+  );
+}
+
+/** Reads the review again. No taller than its line: the kit spreads its touch area around it. */
+function RetryChecks({ review, className }: { review: ShipReviewQueryState; className: string }) {
+  const { isFetching, refetch } = review;
+  return (
+    <BannerButton
+      action
+      tone="muted"
+      className={cn(SMALL_BOX, "px-0 text-xs", className, isFetching && "opacity-50")}
+      // Not `disabled`, which would drop the focus of whoever just pressed it.
+      aria-disabled={isFetching}
+      onClick={() => !isFetching && void refetch()}
+    >
+      {isFetching ? "Checking…" : "Retry checks"}
     </BannerButton>
   );
 }
@@ -256,7 +263,7 @@ function DiffButton(props: {
 /** What is not right with the change. It sits beside the answers, where nothing scrolls. */
 export function ShipTrouble({ item, review }: Omit<ShipFactsProps, "captainId">) {
   const facts = readFacts(item, review);
-  const wrong = readStatuses(facts).statuses.filter(({ tone }) => tone !== "success");
+  const { wrong } = readStatuses(facts);
   if (facts.error === null && wrong.length === 0) return null;
   return (
     <div
@@ -299,15 +306,13 @@ export function ShipFacts({ item, review }: Omit<ShipFactsProps, "captainId">) {
           className="flex shrink-0 items-center gap-2 tabular-nums"
           data-testid="ship-work-summary"
         >
-          {preview ? <ShipSize preview={preview} known={error === null} /> : null}
+          {preview ? <ShipSize preview={preview} known={!unread && error === null} /> : null}
         </span>
-        {readStatuses(facts)
-          .statuses.filter(({ tone }) => tone === "success")
-          .map((status) => (
-            <span key={status["data-testid"]} className="flex min-w-0 @max-lg:hidden">
-              <Status {...status} />
-            </span>
-          ))}
+        {readStatuses(facts).passed.map((status) => (
+          <span key={status["data-testid"]} className="flex min-w-0 @max-lg:hidden">
+            <Status {...status} />
+          </span>
+        ))}
       </span>
     </>
   );
@@ -316,10 +321,8 @@ export function ShipFacts({ item, review }: Omit<ShipFactsProps, "captainId">) {
 /** Everything that speaks against shipping, one line each, above the reason to ship. */
 export function ShipProblems({ item, review }: Omit<ShipFactsProps, "captainId">) {
   const facts = readFacts(item, review);
-  const { statuses, retry } = readStatuses(facts);
-  const wrong = statuses.filter(({ tone }) => tone !== "success");
+  const { wrong, again } = readStatuses(facts);
   if (facts.error === null && wrong.length === 0) return null;
-  const waiting = facts.unread ? null : facts.preview?.checks.status;
   return (
     <div className="flex min-w-0 flex-col gap-1 text-sm" data-testid="ship-trouble">
       {wrong.map((status) => (
@@ -335,18 +338,7 @@ export function ShipProblems({ item, review }: Omit<ShipFactsProps, "captainId">
           {facts.error}
         </p>
       )}
-      {retry || waiting === "failed" || waiting === "pending" ? (
-        <BannerButton
-          action
-          tone="muted"
-          className={cn(SMALL_BOX, "self-start px-0 text-xs", review.isFetching && "opacity-50")}
-          // Not `disabled`, which would drop the focus of whoever just pressed it.
-          aria-disabled={review.isFetching}
-          onClick={() => !review.isFetching && void review.refetch()}
-        >
-          {review.isFetching ? "Checking…" : "Retry checks"}
-        </BannerButton>
-      ) : null}
+      {again ? <RetryChecks review={review} className="self-start" /> : null}
     </div>
   );
 }
@@ -436,10 +428,23 @@ function readStatuses({
         "data-testid": "ship-head-unknown",
       },
   ].filter((status) => !!status);
+  const checks = live?.checks.status;
+  const retry = error !== null || stale || checks === "unavailable";
   return {
-    statuses,
-    retry: error !== null || stale || live?.checks.status === "unavailable",
+    passed: statuses.filter(({ tone }) => tone === "success"),
+    wrong: statuses.filter(({ tone }) => tone !== "success"),
+    retry,
+    /** An opened question also offers it for checks that failed or still run. */
+    again: retry || checks === "failed" || checks === "pending",
   };
+}
+
+/** Which lines stand above the answers: they move when one comes or goes, not when its words change. */
+export function shipLines(item: AskItem, review: ShipReviewQueryState): string {
+  const facts = readFacts(item, review);
+  const { passed, wrong, retry, again } = readStatuses(facts);
+  const wrongOnes = [facts.error, ...wrong.map((status) => status["data-testid"])].join("");
+  return [facts.unread || retry || passed.length > 0, wrongOnes, wrongOnes && again].join();
 }
 
 /** What ships and where. The branch gives way first; the row's tooltip holds it whole. */

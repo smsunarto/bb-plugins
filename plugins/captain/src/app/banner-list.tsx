@@ -318,12 +318,13 @@ const FRAME = cn(
 function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean, tasksRead: boolean) {
   const tabs = (["needs", "running", "updates"] as const).filter((id) => lists[id].length > 0);
   const [picked, pick] = useState<TabId | null>(null);
-  // Tasks that come in late leave the list on show where it is.
+  // Tasks that come in late leave Updates on show, for as long as it has any.
   const [read, setRead] = useState(tasksRead);
   if (read !== tasksRead) {
     setRead(tasksRead);
-    if (tasksRead && lists.needs.length === 0 && lists.updates.length > 0) pick("updates");
+    if (tasksRead && tabs[0] === "running" && tabs[1] === "updates") pick("updates");
   }
+  if (picked === "updates" && lists.updates.length === 0) pick(null);
   /** How often the user chose a list; one also comes forward on its own. */
   const [picks, setPicks] = useState(0);
   const onPick = (id: TabId) => {

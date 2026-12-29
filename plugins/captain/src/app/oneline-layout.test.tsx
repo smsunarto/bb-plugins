@@ -3000,6 +3000,56 @@ test("the banner’s rows hold still when failed checks come in, and an open que
   }
 }, 30_000);
 
+test("the Overview’s ship question keeps its lines on a phone as its review loads, fails and is read again", async () => {
+  const never = () => new Promise<never>(() => {});
+  const measured: { strip: number; shimmer: number | null }[] = [];
+  for (const state of ["loading", "failed", "again"] as const) {
+    let reads = 0;
+    const slot = renderOverview(
+      { asks: [ship, decision] },
+      {
+        shipReview: () => {
+          reads += 1;
+          return state === "loading" || reads > 1
+            ? never()
+            : Promise.reject(new Error("gh is not signed in"));
+        },
+      },
+    );
+    const body = await capture(slot, async (s) => {
+      const toggle = await s.findByRole("button", { name: /Convex P0/u });
+      if (U.expanded(toggle) === "false") fireEvent.click(toggle);
+      await U.findId(s, "captain-ship-ask");
+      if (state === "loading") return;
+      await U.findBtn(s, "Retry checks");
+      if (state === "failed") return;
+      U.clickBtn(s, "Retry checks");
+      await U.findBtn(s, "Checking…");
+    });
+    const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+    await inThread(body, style, [393, 852], async (page) => {
+      measured.push(
+        await page.evaluate(() => {
+          const height = (el: Element | null | undefined) =>
+            el ? Math.round(el.getBoundingClientRect().height) : null;
+          const diff = [...document.querySelectorAll("button[aria-hidden=true]")].find((el) =>
+            el.textContent.includes("View diff"),
+          );
+          return {
+            strip: height(document.querySelector("[data-testid=ship-verification-strip]"))!,
+            shimmer: height(diff?.querySelector(".animate-pulse")),
+          };
+        }),
+      );
+    });
+  }
+  const [loading, failed, again] = measured;
+  // A line of text, in a button that is as high as a finger needs.
+  expect(loading!.shimmer).toBeGreaterThan(8);
+  expect(loading!.shimmer).toBeLessThanOrEqual(20);
+  expect([failed!.strip, again!.strip]).toEqual([loading!.strip, loading!.strip]);
+}, 30_000);
+
 test("the reason a browser session is not known shows as its question opens, over the live view", async () => {
   const signIn = A.makeAsk({
     askKind: "access",
@@ -3044,9 +3094,11 @@ test("the reason a browser session is not known shows as its question opens, ove
           document.querySelector("[data-captain-answers]")!,
         ].map((el) => {
           const { top, bottom } = el.getBoundingClientRect();
-          return { top, bottom };
+          return { top, bottom, prose: el.closest("[data-captain-prose]") !== null };
         }),
       );
+      // Two lines on a phone.
+      expect(reason!.prose).toBe(true);
       expect(reason!.top, `${size}`).toBeGreaterThanOrEqual(view!.top);
       expect(reason!.bottom, `${size}`).toBeLessThanOrEqual(answers!.top);
     });

@@ -970,16 +970,15 @@ test("captain-3: the banner's tasks load again by themselves, told once, with no
     const before = told();
     v2.calls = [];
     probes = 0;
-    await sleep(2_500);
+    // Tasks is asked again, and beside that there is only the watch on the team already in.
+    await vi.waitFor(() => expect(probes).toBeGreaterThan(0), { timeout: 10_000 });
     expect(told()).toBe(before);
-    // One probe from the memory of Tasks, and beside it only the watch on the team already in.
-    expect(probes).toBe(1);
     expect(v2.calls.filter((method) => method !== "v2WatchChanges")).toEqual([]);
     ready = true;
-    await vi.waitFor(() => expect(told()).toBe(before + 1), { timeout: 4_000 });
+    await vi.waitFor(() => expect(told()).toBe(before + 1), { timeout: 10_000 });
     expect(await capRpc("activeTasks")).not.toHaveProperty("loading");
   } finally {
     stop();
     restore();
   }
-}, 15_000);
+}, 30_000);

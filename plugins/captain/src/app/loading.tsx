@@ -4,7 +4,7 @@
  * The banner above the message box is not one of them: it draws nothing until it has content.
  */
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { StillSkeleton } from "./banner-dismiss.tsx";
+import { cn } from "@bb-plugins/ui/utils";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { LoadingShimmer } from "./item-text.tsx";
 import { useCaptainQuery } from "./rpc-hooks.ts";
@@ -31,9 +31,15 @@ export function LoadingStatus({ busy, label }: { busy: boolean; label: string })
  * page and draws nothing in the banner. Make the control `disabled` too.
  */
 export const HELD = "relative invisible disabled:opacity-100";
-export const HeldFill = ({ held = false }: { held?: boolean | undefined }) =>
-  useContext(LoadingShimmer) && held ? (
-    <StillSkeleton className="visible absolute inset-0" />
+export const HeldFill = (props: { held?: boolean | undefined; className?: string }) =>
+  useContext(LoadingShimmer) && props.held ? (
+    // The kit's skeleton is a `div`, which a button or a line of text may not hold.
+    <span
+      className={cn(
+        "visible absolute inset-0 animate-pulse rounded-md bg-surface-selected motion-reduce:animate-none",
+        props.className,
+      )}
+    />
   ) : null;
 
 /** A press this soon after a control changed or moved was aimed at what stood there before. */
