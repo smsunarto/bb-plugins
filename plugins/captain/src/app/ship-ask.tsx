@@ -12,6 +12,8 @@ import type { AskItem, QueueItem } from "../contract/queue.ts";
 import {
   FULL_SHA_RE,
   githubCompareUrl,
+  shipHold,
+  shipOver,
   shortSha,
   type ShipChecks,
   type ShipPreview,
@@ -145,6 +147,8 @@ function readFacts(item: AskItem, review: ShipReviewQueryState) {
     verdict: preview?.verdict ?? item.verdict ?? null,
     headMatched: isLiveHeadMatched(review, summary),
     headUnknown: review.data?.liveHead === "unknown",
+    over: shipOver(preview, review.data?.liveHead),
+    hold: review.data ? shipHold(review.data) : null,
   };
 }
 
@@ -387,6 +391,8 @@ function readStatuses({
   unread,
   error,
   headUnknown,
+  over,
+  hold,
   ...facts
 }: ReturnType<typeof readFacts>) {
   const verdict = formatVerdict(facts.verdict);
@@ -421,11 +427,22 @@ function readStatuses({
         "data-testid": "ship-head-unknown",
       },
   ].filter((status) => !!status);
+  const passed = statuses.filter(({ tone }) => tone === "success");
+  const wrong = statuses.filter(({ tone }) => tone !== "success");
+  // What the row says, where none of these does: as that the pull request is already merged.
+  const unsaid = moved || error !== null ? null : (over ?? (wrong.length === 0 ? hold : null));
+  if (unsaid !== null)
+    wrong.push({
+      tone: "warning",
+      icon: "AlertTriangle",
+      label: unsaid.reason,
+      "data-testid": "ship-hold",
+    });
   const checks = live?.checks.status;
   const retry = error !== null || stale || checks === "unavailable";
   return {
-    passed: statuses.filter(({ tone }) => tone === "success"),
-    wrong: statuses.filter(({ tone }) => tone !== "success"),
+    passed,
+    wrong,
     retry,
     /** An opened question also offers it for checks that failed or still run. */
     again: retry || checks === "failed" || checks === "pending",

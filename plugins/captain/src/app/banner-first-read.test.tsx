@@ -376,6 +376,35 @@ test("the Overview says what the server found, beside what its older review does
   U.hasText(U.byId(slot, "ship-trouble"), "2 checks failed");
 });
 
+test.each(
+  (["banner", "Overview"] as const).flatMap((where) =>
+    (
+      [
+        ["Already merged", { pr: { ...A.makeShipSummary().pr!, state: "merged" } }],
+        ["Already closed", { pr: { ...A.makeShipSummary().pr!, state: "closed" } }],
+        ["No pull request", { pr: null }],
+      ] as [string, Partial<ShipSummary>][]
+    ).map(([reason, facts]) => [where, reason, facts] as const),
+  ),
+)(
+  "the opened question in the %s says %j, before and after the server does",
+  async (where, reason, facts) => {
+    const { slot, reviews } = await openShip(where, A.makeShipSummary(), {
+      shipReady: () => ({ results: [{ askId: "a1", state: "stopped", reason }] }),
+    });
+    fireEvent.click(U.btn(slot, SHIP));
+    await slot.findByText(`Not shipped: ${reason}`);
+    reviews.at(-1)!.resolve({
+      summary: A.makeShipSummary(facts),
+      unavailableReason: null,
+      liveHead: "matched",
+    });
+    await waitFor(() => U.hasText(U.byId(slot, "ship-trouble"), reason));
+    await waitFor(() => expect(slot.queryByText(`Not shipped: ${reason}`)).toBeNull());
+    expect(U.byId(slot, "ship-trouble").textContent).toContain(reason);
+  },
+);
+
 const GOOD = A.makeShipChecks();
 /** How often an answer was sent. */
 const sent = (slot: Slot) =>
