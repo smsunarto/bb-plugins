@@ -373,6 +373,9 @@ test("secret and sudo requests show details and focus their forms in split or co
     "on Dev PC",
     "Captain never sees the password",
   );
+  // A name bb has: it lacks lucide's `ShieldCheck`, and would draw the fallback.
+  const go = U.btn(sudo.slot, "Go to sudo request");
+  expect(go.querySelector('[data-icon="SecurityCheck"]')).not.toBeNull();
   U.clickBtn(sudo.slot, "Go to sudo request");
   await U.waitFocused(sudoForm.input);
 });

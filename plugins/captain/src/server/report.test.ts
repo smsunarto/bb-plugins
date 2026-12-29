@@ -517,15 +517,13 @@ describe("bb captain report: delivery & files", () => {
     const at = 80_000;
     host.setNow(at);
     const ctrl = new AbortController();
-    const { threads } = host.bb.sdk;
-    const send = async (args: Parameters<typeof threads.send>[0]) => {
-      const sent = await threads.send(args);
-      // A reload lands just as bb takes the message.
-      ctrl.abort();
-      return sent;
+    // A reload lands just as bb takes the message.
+    host.sdkGate.after = (path) => {
+      if (path === "threads.send") ctrl.abort();
     };
-    const bb = { ...host.bb, sdk: { ...host.bb.sdk, threads: { ...threads, send } } };
-    await retryReports({ bb, store, now: () => at }, ctrl.signal).catch(() => {});
+    await retryReports({ bb: host.bb, store, now: () => at }, ctrl.signal).catch(() => {});
+    host.sdkGate.after = null;
+    expect(ctrl.signal.aborted).toBe(true);
     await passAt(at + 60 * 60_000);
     expect(taskWakes()).toHaveLength(1);
     expect(reports()[0]?.delivery).toEqual({ state: "delivered" });
