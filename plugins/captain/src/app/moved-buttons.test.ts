@@ -247,6 +247,30 @@ test(
 );
 
 test(
+  "Request changes of an open change, which opens its box only once it stands still",
+  everywhere(async (page, size) => {
+    await mount(page, {}, "Ship BBP-1");
+    await toggle(page, "ask:a1");
+    const changes = page.locator('button:has-text("Request changes")');
+    await changes.waitFor();
+    await pass(page, 1000);
+    const from = await middleOf(changes);
+    await composer(60)(page);
+    const at = await middleOf(changes);
+    expect(at, size).not.toEqual(from);
+    expect(await under(page, at), size).toBe("Request changes");
+    const boxes = page.locator("[data-captain-item] textarea");
+    await page.mouse.click(at.x, at.y);
+    await pass(page, SETTLE_MS);
+    expect(await boxes.count(), `at once, ${size}`).toBe(0);
+    await page.mouse.click(at.x, at.y);
+    await pass(page, 20);
+    expect(await boxes.count(), `later, ${size}`).toBe(1);
+    expect(await sent(page), size).toEqual([]);
+  }),
+);
+
+test(
   "Dismiss, on rows that moved",
   everywhere(
     async (page) => {
