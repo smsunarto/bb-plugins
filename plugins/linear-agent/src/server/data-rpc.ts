@@ -411,10 +411,9 @@ export function registerDataRpc(
     const self =
       p.fields.delegateId &&
       p.fields.delegateId === store.installation(p.organizationId)?.appUserId;
-    const attempt = self ? crypto.randomUUID() : undefined;
     // Preallocate even for an anonymous create so a fast webhook cannot win the race.
     const id = create ? (p.id ?? (self ? crypto.randomUUID() : undefined)) : p.issueId;
-    if (attempt && id) store.markDelegation(p.organizationId, id, attempt);
+    const own = self && id ? store.beginDelegation(p.organizationId, id) : undefined;
     try {
       const row = create
         ? await a.mutate(
@@ -436,12 +435,13 @@ export function registerDataRpc(
             { id, input: p.fields },
             `issue{${issueFields}}`,
           );
-      const i = owner.parse(row);
+      const i = owner.extend({ updatedAt: z.string() }).parse(row);
       if (i.team.id !== p.teamId || (id && i.id !== id)) fail("unknown_outcome");
-      if (attempt) store.markDelegation(p.organizationId, i.id, attempt);
+      own?.confirmed(Date.parse(i.updatedAt));
       return row;
     } catch (error) {
-      if (attempt && !a.mayHaveWritten) store.cancelDelegation(attempt);
+      if (a.mayHaveWritten) own?.unanswered();
+      else own?.refused();
       throw error;
     }
   }

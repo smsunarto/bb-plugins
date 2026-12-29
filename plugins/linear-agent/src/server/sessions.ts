@@ -104,6 +104,8 @@ const Created = Schema.Struct({
   agentSession: Schema.Struct({
     id: Schema.String,
     url: Schema.optional(Schema.NullOr(Schema.String)),
+    /** When Linear created the session, however late or often it sends the event. */
+    createdAt: Schema.optional(Schema.NullOr(Schema.String)),
     /** The user who started the session; none, or the app itself, when an app created it. */
     commentId: Schema.optional(Schema.NullOr(Schema.String)),
     creatorId: Schema.optional(Schema.NullOr(Schema.String)),
@@ -280,14 +282,22 @@ const postAck = (
 const stoppedBeforeStart = (stopActivityId: string, dropped: number) =>
   stopReply(stopActivityId, "before-start", dropped);
 
+/**
+ * Whether the session comes from bb delegating an issue to itself. Linear names
+ * no creator for one, so it is told by its time: Linear created it while bb was
+ * writing, however late the event arrives.
+ */
 function isSelfDelegation(
   store: Store,
-  { organizationId, agentSession, actor }: Created,
+  { organizationId, agentSession, actor, webhookTimestamp }: Created,
   appUserId: string,
 ) {
-  const issueId = agentSession.issue?.id ?? agentSession.issueId;
   if (agentSession.creatorId != null) return agentSession.creatorId === appUserId;
-  return actor?.id === appUserId || (issueId && store.selfDelegated(organizationId, issueId));
+  if (actor?.id === appUserId) return true;
+  const issueId = agentSession.issue?.id ?? agentSession.issueId;
+  if (issueId == null) return false;
+  const createdAt = Date.parse(agentSession.createdAt ?? "") || webhookTimestamp;
+  return store.selfDelegated(organizationId, issueId, createdAt);
 }
 export function sessionWorker(deps: SessionDeps) {
   const { store, now } = deps;

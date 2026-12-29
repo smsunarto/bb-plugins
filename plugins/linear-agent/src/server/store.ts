@@ -9,6 +9,7 @@ import { dirname } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { conversationQueries, replyQueries } from "./conversation-store.ts";
 import { sessionQueries } from "./session-store.ts";
+import { MAX_AGE_MS, MAX_FUTURE_MS } from "./webhook.ts";
 
 export type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
@@ -284,7 +285,29 @@ export const MIGRATIONS = [
   // Earlier builds saved only a sequence. Those notes were already visible.
   `INSERT INTO session_notes SELECT session_id,note_seq,'Done.' FROM agent_sessions WHERE note_seq IS NOT NULL`,
   `ALTER TABLE agent_sessions ADD COLUMN turn_message_seq INTEGER`,
+  // BBP-268: the span of time in which a session on the issue is bb's own
+  // (`beginDelegation`), one row per write. It replaces `self_delegations`,
+  // which told only how soon the webhook had to arrive. That table stays,
+  // unread, so an earlier build still runs on this database.
+  `CREATE TABLE delegation_windows (
+    attempt TEXT PRIMARY KEY, organization_id TEXT NOT NULL, issue_id TEXT NOT NULL,
+    since_at INTEGER NOT NULL, until_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX delegation_windows_issue ON delegation_windows (organization_id, issue_id)`,
+  `CREATE INDEX delegation_windows_until ON delegation_windows (until_at)`,
+  // `expires_at` was 60 s after the write.
+  `INSERT INTO delegation_windows SELECT attempt, organization_id, issue_id,
+    expires_at - 120000, expires_at FROM self_delegations`,
 ];
+
+/** How far from bb's write a session may be timed and still be bb's own: Linear creates it a moment later. */
+export const DELEGATION_SLACK_MS = 60_000;
+/**
+ * How long a delegation bb made is remembered: longer than the listener
+ * accepts a delivery (MAX_AGE_MS, by its send time), plus a day, since a
+ * delivery Linear sends again (for about 7 hours) is timed later than its session.
+ */
+export const DELEGATION_RETENTION_MS = MAX_AGE_MS + 24 * 60 * 60_000;
 
 /** How long an authorize URL stays usable. */
 export const OAUTH_STATE_TTL_MS = 15 * 60_000;
@@ -416,23 +439,69 @@ export function openStore(storage: BbPluginApi["storage"], clock = Date.now) {
     ...conversationQueries(db),
     ...replyQueries(db),
 
-    // Independent attempts keep a rejected retry from cancelling an earlier write.
-    markDelegation(org: string, issue: string, attempt: string) {
-      const now = clock();
-      db().prepare("DELETE FROM self_delegations WHERE expires_at <= ?").run(now);
+    /**
+     * Records that bb is about to delegate the issue to itself, so the write's
+     * webhook cannot win the race. The caller then says how the write ended.
+     * Attempts are independent: a refused retry never forgets an earlier write.
+     *
+     * Sessions carry the time of Linear's clock, which may be MAX_FUTURE_MS off
+     * bb's. The window allows for that until Linear confirms the write; then it
+     * need only reach `linearAt`, the write's time by that clock. One further
+     * off is left out: an update that changed nothing answers with the time of
+     * an older one.
+     */
+    beginDelegation(org: string, issue: string) {
+      const attempt = crypto.randomUUID();
+      const startedAt = clock();
+      const remember = (now: number, linearAt?: number) => {
+        const times = [startedAt, now];
+        if (
+          linearAt !== undefined &&
+          linearAt >= startedAt - MAX_FUTURE_MS &&
+          linearAt <= now + MAX_FUTURE_MS
+        ) {
+          times.push(linearAt);
+        }
+        const slack = DELEGATION_SLACK_MS + (linearAt === undefined ? MAX_FUTURE_MS : 0);
+        db()
+          .prepare(
+            `INSERT OR REPLACE INTO delegation_windows
+              (attempt, organization_id, issue_id, since_at, until_at) VALUES (?, ?, ?, ?, ?)`,
+          )
+          .run(attempt, org, issue, Math.min(...times) - slack, Math.max(...times) + slack);
+      };
+      // Old windows go here: those no delivery can need any more, counting from
+      // now or from when the oldest session event still waiting for ingest came.
+      // The index is named so that only waiting events are read, never the
+      // whole log.
       db()
-        .prepare("INSERT OR REPLACE INTO self_delegations VALUES (?, ?, ?, ?)")
-        .run(attempt, org, issue, now + 60_000);
+        .prepare(
+          `DELETE FROM delegation_windows WHERE until_at <= (
+            SELECT coalesce(min(received_at), ?) FROM webhook_events
+              INDEXED BY webhook_events_pending
+              WHERE processed_at IS NULL AND type = 'AgentSessionEvent' AND action = 'created'
+          ) - ?`,
+        )
+        .run(startedAt, DELEGATION_RETENTION_MS);
+      remember(startedAt);
+      return {
+        confirmed: (linearAt: number) =>
+          remember(clock(), Number.isFinite(linearAt) ? linearAt : undefined),
+        /** The write may have reached Linear, or not. */
+        unanswered: () => remember(clock()),
+        refused: () => {
+          db().prepare("DELETE FROM delegation_windows WHERE attempt = ?").run(attempt);
+        },
+      };
     },
-    cancelDelegation(attempt: string) {
-      db().prepare("DELETE FROM self_delegations WHERE attempt = ?").run(attempt);
-    },
-    selfDelegated(org: string, issue: string) {
+    /** Whether bb was delegating the issue to itself at `at` (epoch ms). */
+    selfDelegated(org: string, issue: string, at: number) {
       return !!db()
         .prepare(
-          "SELECT 1 FROM self_delegations WHERE organization_id=? AND issue_id=? AND expires_at>? LIMIT 1",
+          `SELECT 1 FROM delegation_windows WHERE organization_id=? AND issue_id=?
+            AND since_at<=? AND until_at>? LIMIT 1`,
         )
-        .get(org, issue, clock());
+        .get(org, issue, at, at);
     },
     maxWebhookSeq() {
       const row = db().prepare("SELECT coalesce(max(seq),0) AS seq FROM webhook_events").get() as {

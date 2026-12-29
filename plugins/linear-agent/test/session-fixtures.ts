@@ -944,6 +944,7 @@ export function createdEvent(
     webhookId: "webhook-1",
     agentSession: {
       id: overrides.sessionId ?? "session-1",
+      createdAt: new Date(timestamp).toISOString(),
       issueId: "issue-1",
       status: "pending",
       url: "https://linear.app/acme/session/abc",
