@@ -855,6 +855,18 @@ describe("while a menu's search has not answered", () => {
     slot.lifecycle.unmount();
   });
 
+  it("does not shimmer again when a later refresh matches only bb's own commands", async () => {
+    search.command = searchState([skills("alpha"), builtins("compact")]);
+    const { slot, type } = await mountComposer("thread", "codex");
+    type("/");
+    await waitFor(() => expect(rows(slot)).toEqual(["alpha", "compact"]));
+    answer({ command: { ...searchState([builtins("compact")]), refreshing: true } });
+    type("comp");
+    await waitFor(() => expect(rows(slot)).toEqual(["compact"]));
+    expect(slot.container.querySelector("[data-t3-typeahead-list] .animate-pulse")).toBeNull();
+    slot.lifecycle.unmount();
+  });
+
   it("does not send a command that is still loading", async () => {
     search.command = { ...searchState([]), ...loading };
     const { slot, type, element, run } = await mountComposer("thread", "codex");
@@ -953,11 +965,14 @@ describe("while a menu's search has not answered", () => {
 
     it("waits, sends nothing meanwhile, and then inserts the prompt", async () => {
       const { read, end } = heldRead();
-      const { slot, run } = await pickReview(read);
+      const { slot, run, options } = await pickReview(read);
       expect(pill(slot)).toBeUndefined();
       slot.getByLabelText("Updating results");
       fireEvent.submit(slot.container.querySelector("form")!);
       expect(run).not.toHaveBeenCalled();
+      expect(options.composerRenderer.showError).toHaveBeenCalledWith(
+        "Wait for the picked skill to load before sending.",
+      );
 
       await end(Promise.resolve({ names: ["review"] }));
       expect(pill(slot)).toContain('"provider":"inline-prompts"');

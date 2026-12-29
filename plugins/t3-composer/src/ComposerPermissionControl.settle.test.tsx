@@ -284,8 +284,7 @@ it("never paints the mode about to change", async () => {
         <SlowCommit />
       </>,
     );
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(bb.calls).toHaveLength(1);
+    await waitFor(() => expect(bb.calls).toHaveLength(1));
     expect(painted[0]).toBe("shimmer");
     expect(painted).not.toContain("mode");
   } finally {

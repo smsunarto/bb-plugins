@@ -70,19 +70,21 @@ function canNavigatePromptHistory(ctx: PromptKeyDownContext, event: KeyboardEven
   );
 }
 
+/** The command being typed may be one that is still loading, so it is not sent as text. */
+function holdsLoadingCommand(ctx: PromptKeyDownContext, event: KeyboardEvent): boolean {
+  if (!ctx.isLoadingCommands || hasAnyModifier(event)) return false;
+  if (event.key !== "Tab" && !isNonImeKey(event, "Enter")) return false;
+  event.preventDefault();
+  return true;
+}
+
 function handleTypeaheadKeyDown(
   ctx: PromptKeyDownContext,
   event: KeyboardEvent,
   canNavigateHistory: boolean,
 ): boolean {
   if (!ctx.showTypeaheadMenu) return false;
-  if (ctx.activeSuggestions.length === 0) {
-    // The command being typed may be one that is still loading, so it is not sent as text.
-    if (!ctx.isLoadingCommands || hasAnyModifier(event)) return false;
-    if (event.key !== "Tab" && !isNonImeKey(event, "Enter")) return false;
-    event.preventDefault();
-    return true;
-  }
+  if (ctx.activeSuggestions.length === 0) return holdsLoadingCommand(ctx, event);
   const canMove = !hasAnyModifier(event) && !canNavigateHistory;
   if (canMove && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
     event.preventDefault();

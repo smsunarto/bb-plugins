@@ -147,7 +147,19 @@ function buildResults<Group>(
   return { kind: "results", groups, refreshing, rest };
 }
 
-export function deriveTypeaheadDisplay(input: {
+function mentionMenuStateOf(input: TypeaheadInput): MentionMenuState {
+  if (input.activeMentionQuery.length > 0) {
+    return buildResults(input.mentionGroups, {
+      status: input.mentionStatus,
+      refreshing: input.mentionRefreshing,
+      loading: isSearching(input.mentionStatus),
+    });
+  }
+  if (input.mentionGroups.length === 0) return { kind: "hint" };
+  return { kind: "results", groups: input.mentionGroups, refreshing: false };
+}
+
+interface TypeaheadInput {
   composerMenu: ComposerMenuState;
   activeTrigger: ActiveTrigger | null;
   activeMentionQuery: string;
@@ -161,18 +173,11 @@ export function deriveTypeaheadDisplay(input: {
   commandLoading: boolean;
   commandRefreshing: boolean;
   showVoiceActionGroup: boolean;
-}): DerivedTypeaheadDisplay {
+}
+
+export function deriveTypeaheadDisplay(input: TypeaheadInput): DerivedTypeaheadDisplay {
   const { activeTrigger, activeMentionQuery } = input;
-  const mentionMenuState: MentionMenuState =
-    activeMentionQuery.length === 0
-      ? input.mentionGroups.length === 0
-        ? { kind: "hint" }
-        : { kind: "results", groups: input.mentionGroups, refreshing: false }
-      : buildResults(input.mentionGroups, {
-          status: input.mentionStatus,
-          refreshing: input.mentionRefreshing,
-          loading: isSearching(input.mentionStatus),
-        });
+  const mentionMenuState = mentionMenuStateOf(input);
   const commandMenuState: CommandMenuState = buildResults(input.commandGroups, {
     status: input.commandStatus,
     refreshing: input.commandRefreshing,

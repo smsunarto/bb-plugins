@@ -102,25 +102,7 @@ export default function PromptStashDialog({
             )}
             <div className="relative min-h-0 flex-1">
               <div onScroll={showPosition} className={scroll + " h-full"}>
-                {!matches && query.error && !query.isFetching && (
-                  <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
-                    <p>Could not load templates</p>
-                    <RetryButton isTrying={false} onRetry={query.refetch}>
-                      Retry
-                    </RetryButton>
-                  </div>
-                )}
-                {!matches &&
-                  (!query.error || query.isFetching) &&
-                  PLACEHOLDER_WIDTHS.map((width) => (
-                    <div
-                      key={width}
-                      className="flex h-9 items-center justify-between px-2.5 max-md:h-11 pointer-coarse:h-11"
-                    >
-                      <Skeleton className={"h-4 " + width} />
-                      <Skeleton className="size-4" />
-                    </div>
-                  ))}
+                {!matches && <MissingTemplates query={query} />}
                 {matches?.length === 0 && (
                   <p className="flex h-full items-center justify-center text-sm text-muted-foreground">
                     {search ? "No matching templates" : "No prompt templates yet"}
@@ -194,6 +176,33 @@ export default function PromptStashDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+/** The list before its first answer. */
+function MissingTemplates({
+  query,
+}: {
+  query: { error: unknown; isFetching: boolean; refetch: () => void };
+}) {
+  if (query.error && !query.isFetching) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+        <p>Could not load templates</p>
+        <RetryButton isTrying={false} onRetry={query.refetch}>
+          Retry
+        </RetryButton>
+      </div>
+    );
+  }
+  return PLACEHOLDER_WIDTHS.map((width) => (
+    <div
+      key={width}
+      className="flex h-9 items-center justify-between px-2.5 max-md:h-11 pointer-coarse:h-11"
+    >
+      <Skeleton className={"h-4 " + width} />
+      <Skeleton className="size-4" />
+    </div>
+  ));
 }
 
 function RetryButton({

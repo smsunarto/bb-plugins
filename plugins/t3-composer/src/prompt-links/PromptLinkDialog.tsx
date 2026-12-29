@@ -1,5 +1,12 @@
 import { useTemplateChange } from "../prompt-stash/useTemplateChange";
-import { useCallback, useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   experimental_useActiveComposer as useActiveComposer,
@@ -7,6 +14,7 @@ import {
   useBbNavigate,
   useComposers,
   useSdk,
+  type BbNavigate,
   type ComposerSelection,
   type PluginBrowserBbSdk,
   type PluginComposerApi,
@@ -384,6 +392,127 @@ function PromptLinkBanner({
 
 const NOTICE_ICONS = { warning: "AlertTriangle", success: "Check", default: "Copy" } as const;
 
+/** What the link flow reads from BB, as it stands when asked. */
+interface Surroundings {
+  sdk: PluginBrowserBbSdk;
+  navigate: BbNavigate;
+  composers: readonly PluginComposerApi[];
+  activeComposer: PluginComposerApi | null;
+  providersState: PluginProvidersState;
+}
+
+interface Target {
+  composer: PluginComposerApi | null;
+  /** Whether the link fills that composer itself, so it cannot open without one. */
+  fills: boolean;
+  /** Why the link cannot open while that composer is missing. */
+  error?: string;
+}
+
+/** The composer a link is for, once it is there. */
+async function findTarget(
+  link: ParsedPromptLink,
+  now: () => Surroundings,
+  signal: AbortSignal,
+): Promise<Target> {
+  const find = (matches: (composer: PluginComposerApi) => boolean) => {
+    const { composers, activeComposer } = now();
+    return [...composers, activeComposer].find((composer) => composer && matches(composer)) ?? null;
+  };
+  const { targetThreadId } = link;
+  if (targetThreadId) {
+    const composer = await waitFor(() => find(isThreadComposer(targetThreadId)), signal);
+    return { composer, fills: true, error: "Could not open the message box of this thread" };
+  }
+  const isCompact = getMediaQuerySnapshot(COMPACT_VIEWPORT_QUERY);
+  if (isCompact && !isRootComposeVisible()) now().navigate.toCompose({ focusPrompt: true });
+  if (isCompact || link.opensCompose || isRootComposeVisible()) {
+    const composer = await waitFor(
+      () => (isRootComposeVisible() ? find(isNewThreadComposer) : null),
+      signal,
+    );
+    if (composer || isCompact) {
+      return { composer, fills: true, error: "Could not open the new thread page" };
+    }
+  }
+  // The popup opens on the link, or takes it over the draft it already holds.
+  return { composer: find(isNewThreadComposer), fills: false };
+}
+
+/** Everything the link needs, or why it cannot open. Waits for what is still loading. */
+async function resolveLink(
+  link: ParsedPromptLink,
+  now: () => Surroundings,
+  signal: AbortSignal,
+): Promise<ResolvedPromptLink | FailedPromptLink> {
+  const [projectMatch, target] = await Promise.all([
+    resolveProjectMatch(now().sdk, link.targetThreadId ? null : link.repo),
+    findTarget(link, now, signal),
+    link.provider && waitFor(() => now().providersState.status !== "loading", signal),
+  ]);
+  if (!projectMatch) return { link, title: "Could not load projects" };
+  if (target.fills && !target.composer) return { link, title: target.error! };
+
+  const provider = resolveProviderSelection(now().providersState, link.provider, link.model);
+  const noun = link.strippedCount === 1 ? "character" : "characters";
+  return {
+    link,
+    finalPrompt: formatPromptWithPr(link.prompt, link.pr),
+    targetComposer: target.composer,
+    fillsComposer: target.fills,
+    matchedProjectId: projectMatch.projectId,
+    matchedProjectName: projectMatch.projectName,
+    providerId: provider.providerId,
+    model: provider.model,
+    warnings:
+      link.strippedCount > 0
+        ? [`Removed ${link.strippedCount} hidden Unicode ${noun} from this prompt link.`]
+        : [],
+    notices: [
+      link.truncated ? "Prompt exceeded 8,000 characters and was truncated." : null,
+      projectMatch.notice,
+      provider.notice,
+    ].filter((message) => message !== null),
+  };
+}
+
+/** What BB applied instead of what the link asked for. */
+function reconciledMessage(
+  { providerId, model }: ResolvedPromptLink,
+  applied: ComposerSelection | null,
+  error: string | null,
+): string | null {
+  if (providerId && applied?.providerId && applied.providerId !== providerId) {
+    return `Provider "${providerId}" was unavailable — using "${applied.providerId}".`;
+  }
+  if (model && applied?.model && applied.model !== model) {
+    return `Model "${model}" is not available — fell back to "${applied.model}".`;
+  }
+  return error;
+}
+
+/** Puts the link where it goes, and calls `fail` when it could not. */
+async function applyLink(
+  resolved: ResolvedPromptLink,
+  setNotice: (notice: PromptLinkNotice) => void,
+  fail: (title: string) => void,
+): Promise<void> {
+  const { link, targetComposer, warnings, notices } = resolved;
+  const initialBanner = buildSafetyMessages(link, warnings, notices);
+  if (initialBanner) setNotice(initialBanner);
+  const onReconciled: Reconciled = (applied, error) => {
+    const message = reconciledMessage(resolved, applied, error);
+    const merged = message && buildSafetyMessages(link, warnings, [...notices, message]);
+    if (merged) setNotice(merged);
+  };
+  if (targetComposer && resolved.fillsComposer) {
+    await fillComposer(targetComposer, resolved, onReconciled);
+    return;
+  }
+  const onFailed = () => fail("Could not open the new thread window");
+  if (!openInPopup(resolved, onReconciled, onFailed)) onFailed();
+}
+
 export default function PromptLinkDialog() {
   const { incoming, finishIncoming, notice, setNotice } = useIncomingLinks();
   const scopeProps = usePortalScopeProps();
@@ -392,158 +521,38 @@ export default function PromptLinkDialog() {
   const activeComposer = useActiveComposer();
   const composers = useComposers();
   const providersState = useProviders();
+  const surroundings = useRef<Surroundings>(null);
+  useLayoutEffect(() => {
+    surroundings.current = { sdk, navigate, composers, activeComposer, providersState };
+  });
 
   const [pendingConfirm, setPendingConfirm] = useState<ResolvedPromptLink | null>(null);
   const [isWaiting, setIsWaiting] = useState(false);
   const [failed, setFailed] = useState<readonly FailedPromptLink[]>([]);
-
-  const reportReconciledSelection = useCallback(
-    (resolved: ResolvedPromptLink, applied: ComposerSelection | null, error: string | null) => {
-      const extraNotices: string[] = [];
-      if (
-        resolved.providerId &&
-        applied?.providerId &&
-        applied.providerId !== resolved.providerId
-      ) {
-        extraNotices.push(
-          `Provider "${resolved.providerId}" was unavailable — using "${applied.providerId}".`,
-        );
-      } else if (resolved.model && applied?.model && applied.model !== resolved.model) {
-        extraNotices.push(
-          `Model "${resolved.model}" is not available — fell back to "${applied.model}".`,
-        );
-      } else if (error) {
-        extraNotices.push(error);
-      }
-      if (extraNotices.length === 0) return;
-      const merged = buildSafetyMessages(resolved.link, resolved.warnings, [
-        ...resolved.notices,
-        ...extraNotices,
-      ]);
-      if (merged) setNotice(merged);
-    },
-    [setNotice],
-  );
-
-  const { mutate } = useTemplateChange();
   const fail = (link: ParsedPromptLink, title: string) =>
     setFailed((current) => [...current, { link, title }]);
 
-  const applyResolvedLink = async (resolved: ResolvedPromptLink, stashCurrentFirst: boolean) => {
-    const { link, targetComposer } = resolved;
-    if (stashCurrentFirst && targetComposer && !isDraftEmpty(targetComposer.draft)) {
-      if (!(await stashComposerDraft({ composer: targetComposer, mutate }))) {
-        fail(link, "Could not save your draft as a template");
-        return;
-      }
-    }
-    const initialBanner = buildSafetyMessages(link, resolved.warnings, resolved.notices);
-    if (initialBanner) setNotice(initialBanner);
-
-    const onReconciled: Reconciled = (applied, error) =>
-      reportReconciledSelection(resolved, applied, error);
-    if (targetComposer && resolved.fillsComposer) {
-      await fillComposer(targetComposer, resolved, onReconciled);
-      return;
-    }
-    const onFailed = () => fail(link, "Could not open the new thread window");
-    if (!openInPopup(resolved, onReconciled, onFailed)) onFailed();
-  };
-
-  const latest = useEffectEvent(() => ({ composers, activeComposer, providersState }));
-
-  /** The composer a link is for, once it is there. */
-  const findTarget = async (
-    link: ParsedPromptLink,
-    signal: AbortSignal,
-  ): Promise<{ composer: PluginComposerApi | null; fills: boolean; error?: string }> => {
-    const find = (matches: (composer: PluginComposerApi) => boolean) => {
-      const now = latest();
-      const mounted = [...now.composers, now.activeComposer];
-      return mounted.find((composer) => composer && matches(composer)) ?? null;
-    };
-    const { targetThreadId } = link;
-    if (targetThreadId) {
-      const composer = await waitFor(() => find(isThreadComposer(targetThreadId)), signal);
-      return { composer, fills: true, error: "Could not open the message box of this thread" };
-    }
-    const isCompact = getMediaQuerySnapshot(COMPACT_VIEWPORT_QUERY);
-    if (isCompact && !isRootComposeVisible()) navigate.toCompose({ focusPrompt: true });
-    if (isCompact || link.opensCompose || isRootComposeVisible()) {
-      const composer = await waitFor(
-        () => (isRootComposeVisible() ? find(isNewThreadComposer) : null),
-        signal,
-      );
-      if (composer || isCompact) {
-        return { composer, fills: true, error: "Could not open the new thread page" };
-      }
-    }
-    // The popup opens on the link, or takes it over the draft it already holds.
-    return { composer: find(isNewThreadComposer), fills: false };
-  };
-
-  const load = useEffectEvent(async (link: ParsedPromptLink, signal: AbortSignal) => {
-    const [projectMatch, target] = await Promise.all([
-      resolveProjectMatch(sdk, link.targetThreadId ? null : link.repo),
-      findTarget(link, signal),
-      link.provider && waitFor(() => latest().providersState.status !== "loading", signal),
-    ]);
-    return { projectMatch, target };
-  });
-
-  type Loaded = Awaited<ReturnType<typeof load>>;
-  const open = useEffectEvent(async (link: ParsedPromptLink, { projectMatch, target }: Loaded) => {
+  const arrive = useEffectEvent((result: ResolvedPromptLink | FailedPromptLink) => {
     setIsWaiting(false);
-    const isTargetMissing = target.fills && !target.composer;
-    if (!projectMatch || isTargetMissing) {
-      fail(link, (projectMatch && target.error) || "Could not load projects");
-      finishIncoming();
+    if (!("finalPrompt" in result)) {
+      fail(result.link, result.title);
+    } else if (result.targetComposer && !isDraftEmpty(result.targetComposer.draft)) {
+      setPendingConfirm(result);
       return;
-    }
-
-    const warnings: string[] = [];
-    const notices: string[] = [];
-    if (link.strippedCount > 0) {
-      const noun = link.strippedCount === 1 ? "character" : "characters";
-      warnings.push(`Removed ${link.strippedCount} hidden Unicode ${noun} from this prompt link.`);
-    }
-    if (link.truncated) notices.push("Prompt exceeded 8,000 characters and was truncated.");
-    if (projectMatch.notice) notices.push(projectMatch.notice);
-    const providerMatch = resolveProviderSelection(
-      latest().providersState,
-      link.provider,
-      link.model,
-    );
-    if (providerMatch.notice) notices.push(providerMatch.notice);
-
-    const resolved: ResolvedPromptLink = {
-      link,
-      finalPrompt: formatPromptWithPr(link.prompt, link.pr),
-      targetComposer: target.composer,
-      fillsComposer: target.fills,
-      matchedProjectId: projectMatch.projectId,
-      matchedProjectName: projectMatch.projectName,
-      providerId: providerMatch.providerId,
-      model: providerMatch.model,
-      warnings,
-      notices,
-    };
-    if (target.composer && !isDraftEmpty(target.composer.draft)) {
-      setPendingConfirm(resolved);
-      return;
+    } else {
+      void applyLink(result, setNotice, (title) => fail(result.link, title));
     }
     finishIncoming();
-    await applyResolvedLink(resolved, false);
   });
 
   useEffect(() => {
     if (!incoming) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => setIsWaiting(true), WAIT_NOTICE_DELAY_MS);
-    void load(incoming, controller.signal).then((loaded) => {
+    void resolveLink(incoming, () => surroundings.current!, controller.signal).then((result) => {
       if (controller.signal.aborted) return;
       window.clearTimeout(timer);
-      return open(incoming, loaded);
+      return arrive(result);
     });
     return () => {
       window.clearTimeout(timer);
@@ -557,11 +566,17 @@ export default function PromptLinkDialog() {
     return () => window.clearTimeout(timer);
   }, [notice, setNotice]);
 
-  const confirmAndApply = (stashCurrentFirst: boolean) => {
-    if (!pendingConfirm) return;
+  const { mutate } = useTemplateChange();
+  const confirmAndApply = async (resolved: ResolvedPromptLink, stashCurrentFirst: boolean) => {
+    const { link, targetComposer: composer } = resolved;
     setPendingConfirm(null);
     finishIncoming();
-    void applyResolvedLink(pendingConfirm, stashCurrentFirst);
+    const mustStash = stashCurrentFirst && composer && !isDraftEmpty(composer.draft);
+    if (mustStash && !(await stashComposerDraft({ composer, mutate }))) {
+      fail(link, "Could not save your draft as a template");
+      return;
+    }
+    await applyLink(resolved, setNotice, (title) => fail(link, title));
   };
 
   const failure = failed[0];
@@ -581,7 +596,7 @@ export default function PromptLinkDialog() {
             setPendingConfirm(null);
             finishIncoming();
           }}
-          onConfirm={confirmAndApply}
+          onConfirm={(stashCurrentFirst) => void confirmAndApply(pendingConfirm, stashCurrentFirst)}
         />
       ) : null}
       {createPortal(

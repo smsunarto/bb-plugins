@@ -24,6 +24,34 @@ async function resolveProjectRepo(ctx: PluginCommandContext): Promise<string | n
   return (project.gitRemoteUrl && normalizeRepoSlug(project.gitRemoteUrl)) || project.name || null;
 }
 
+/** Says what the copied link holds, and what is missing from it. */
+function emitCopiedNotice({
+  repo,
+  model,
+  isProjectUnread,
+  truncated,
+}: {
+  repo: string | null;
+  model: string | null;
+  isProjectUnread: boolean;
+  truncated: boolean;
+}) {
+  const extras = [repo && "repo", model && "model"].filter(Boolean).join(" and ");
+  const messages = [
+    isProjectUnread && "Could not read the project.",
+    truncated && "Prompt exceeded 8,000 characters and was truncated in the link.",
+  ].filter((message) => message !== false);
+  emitPromptLinkNotice({
+    id: nanoid(),
+    variant: messages.length > 0 ? "warning" : "success",
+    title: isProjectUnread
+      ? "Prompt link copied without the repo"
+      : `Prompt link${extras && ` with ${extras}`} copied`,
+    messages,
+    autoDismissMs: messages.length > 0 ? 6_000 : 3_000,
+  });
+}
+
 export async function copyPromptLink(
   ctx: PluginCommandContext,
   { includeContext }: CopyPromptLinkOptions,
@@ -75,23 +103,6 @@ export async function copyPromptLink(
     return false;
   }
 
-  const messages: string[] = [];
-  if (isProjectUnread) messages.push("Could not read the project.");
-  if (truncated) {
-    messages.push("Prompt exceeded 8,000 characters and was truncated in the link.");
-  }
-
-  const extras = [repo && "repo", model && "model"].filter(Boolean).join(" and ");
-  const isIncomplete = truncated || isProjectUnread;
-  emitPromptLinkNotice({
-    id: nanoid(),
-    variant: isIncomplete ? "warning" : "success",
-    title: isProjectUnread
-      ? "Prompt link copied without the repo"
-      : `Prompt link${extras && ` with ${extras}`} copied`,
-    messages,
-    autoDismissMs: isIncomplete ? 6_000 : 3_000,
-  });
-
+  emitCopiedNotice({ repo, model, isProjectUnread, truncated });
   return true;
 }

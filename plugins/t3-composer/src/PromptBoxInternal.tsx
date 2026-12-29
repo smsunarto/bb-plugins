@@ -2031,8 +2031,15 @@ export function PromptBoxInternal({
           ? effectiveSubmitDisabledReason
           : submitTitle;
 
+  /** The typed words are about to become the picked skill, so they are not sent as they are. */
+  const waitsForPick = useCallback(() => {
+    if (heldPickRef.current?.key !== composerKeyRef.current) return false;
+    rendererRef.current.showError("Wait for the picked skill to load before sending.");
+    return true;
+  }, []);
+
   const submitPrompt = useCallback(() => {
-    if (heldPickRef.current) return;
+    if (waitsForPick()) return;
     if (secretPaste.hasPendingSecrets) {
       secretPaste.warnPendingSubmit();
       return;
@@ -2042,7 +2049,7 @@ export function PromptBoxInternal({
     if (queued) cancel();
     else if (canQueue) queue(blur);
     else submitNow(blur);
-  }, [secretPaste, queued, cancel, canQueue, queue, submitNow]);
+  }, [waitsForPick, secretPaste, queued, cancel, canQueue, queue, submitNow]);
 
   const composerDispatch = useComposerDispatch({
     surface,
@@ -2126,7 +2133,7 @@ export function PromptBoxInternal({
   );
 
   const submitModifierPrompt = useCallback(() => {
-    if (heldPickRef.current) return;
+    if (waitsForPick()) return;
     if (secretPaste.hasPendingSecrets) {
       secretPaste.warnPendingSubmit();
       return;
@@ -2136,7 +2143,7 @@ export function PromptBoxInternal({
     if (editorRef.current) cancelPromptThreadLinkPaste(editorRef.current);
     onModifierSubmit();
     restoreWhitespace?.();
-  }, [secretPaste, canModifierSubmit, onModifierSubmit, prepareHandoff]);
+  }, [waitsForPick, secretPaste, canModifierSubmit, onModifierSubmit, prepareHandoff]);
 
   const applyHistoryDraft = useCallback(
     (draft: ComposerDraftSnapshot) => {
