@@ -104,7 +104,10 @@ interface PressedPin {
 let writes: Promise<unknown> = Promise.resolve();
 
 export function useRailOptions() {
-  const { values, state, retry } = useSidebarSettings();
+  const {
+    values,
+    read: { state, retry },
+  } = useSidebarSettings();
   const sdk = useSdk();
   /** By pin or setting: whether its last save failed. */
   const [failed, setFailed] = useState<Record<string, boolean>>({});

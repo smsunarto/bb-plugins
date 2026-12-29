@@ -1,4 +1,4 @@
-import { useId, useReducer, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import {
   experimental_useRpcMutation as useRpcMutation,
   experimental_useSidebarThreads as useSidebarThreads,
@@ -20,8 +20,10 @@ import { Field, FieldError, FieldLabel, FieldLegend, FieldSet } from "@bb-plugin
 import { Input } from "@bb-plugins/ui/input";
 import { cn } from "@bb-plugins/ui/utils";
 import { FailedRead, MenuShimmer } from "../shimmer";
+import { useTimedRead } from "../../hooks/use-list-gate";
 import { CAPTAIN_PLUGIN_ID, captainContract } from "../../lib/captain-contract";
 import { newCaptainProblems, type RepoChoice } from "../../lib/new-captain";
+import { SIDEBAR_LIFECYCLES } from "../../lib/settled-threads";
 
 /** Which form is open: the project it was opened from, if any, starts picked. */
 export interface NewCaptainRequest {
@@ -93,7 +95,13 @@ export function NewCaptainForm({
   const reposId = useId();
   const reposErrorId = useId();
   const [name, setName] = useState("");
-  const [attempt, retry] = useReducer((count: number) => count + 1, 0);
+  /** Ends the Retry that is out. */
+  const [endRetry, setEndRetry] = useState<() => void>();
+  const read = useTimedRead({
+    name: "projects",
+    state: reposStatus === "error" ? "failed" : reposStatus,
+    retry: () => new Promise<void>((end) => setEndRetry(() => end)),
+  });
   // Undefined until the person changes a tick; the project the form was
   // opened from starts ticked once the projects are in.
   const [ticked, setPicked] = useState<readonly string[]>();
@@ -110,6 +118,7 @@ export function NewCaptainForm({
     pluginId: CAPTAIN_PLUGIN_ID,
     method: "newCaptain",
   });
+  const blocked = start.isPending || read.state !== "ready";
   const problems = newCaptainProblems(name, picked);
   const nameProblem = shown === "problems" ? problems.name : null;
   const reposProblem = shown === "problems" ? problems.repos : null;
@@ -131,7 +140,7 @@ export function NewCaptainForm({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (start.isPending) return;
+    if (blocked) return;
     setShown("problems");
     setRefusal([]);
     if (problems.name !== null || problems.repos !== null) return;
@@ -166,13 +175,20 @@ export function NewCaptainForm({
         <FieldLegend id={reposId} variant="label" className="mb-1.5">
           Repos
         </FieldLegend>
-        {attempt > 0 ? <ProjectsReader key={attempt} /> : null}
-        {reposStatus === "loading" ? (
+        {endRetry === undefined ? null : (
+          <ProjectsReader
+            onEnd={() => {
+              endRetry();
+              setEndRetry(undefined);
+            }}
+          />
+        )}
+        {read.state === "loading" || read.retrying ? (
           <div className="flex flex-col rounded-md border">
             <MenuShimmer inset="h-9 border-t px-3 first:border-t-0" />
           </div>
-        ) : reposStatus === "error" ? (
-          <FailedRead name="projects" onRetry={retry} />
+        ) : read.state === "failed" ? (
+          <FailedRead name={read.name} onRetry={read.retry} />
         ) : repos.length === 0 ? (
           <EmptyState message="No bb projects to pick yet." />
         ) : (
@@ -213,7 +229,7 @@ export function NewCaptainForm({
         </Button>
         <Button
           type="submit"
-          disabled={start.isPending}
+          disabled={blocked}
           aria-busy={start.isPending || undefined}
           className="max-md:pointer-coarse:min-h-11"
         >
@@ -225,8 +241,11 @@ export function NewCaptainForm({
 }
 
 /** bb reads its thread list again when a new reader mounts on the failed read. */
-function ProjectsReader() {
-  useSidebarThreads();
+function ProjectsReader({ onEnd }: { onEnd: () => void }) {
+  const { status } = useSidebarThreads({ experimental_lifecycles: SIDEBAR_LIFECYCLES });
+  useEffect(() => {
+    if (status !== "loading") onEnd();
+  });
   return null;
 }
 

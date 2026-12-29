@@ -11,7 +11,8 @@ const PREFIX = "gtd-sidebar:";
 
 export function savedAnswer<T>(name: string, schema: z.ZodType<T>): T | undefined {
   try {
-    return schema.safeParse(JSON.parse(localStorage.getItem(PREFIX + name)!)).data;
+    const text = localStorage.getItem(PREFIX + name);
+    return text === null ? undefined : schema.safeParse(JSON.parse(text)).data;
   } catch {
     return undefined;
   }
@@ -23,7 +24,8 @@ export const useSavedAnswer = <T>(name: string, schema: z.ZodType<T>): T | undef
 
 export function saveAnswer(name: string, answer: unknown): void {
   try {
-    localStorage.setItem(PREFIX + name, JSON.stringify(answer));
+    const text = JSON.stringify(answer);
+    if (localStorage.getItem(PREFIX + name) !== text) localStorage.setItem(PREFIX + name, text);
   } catch {
     // Private mode or a full quota: the next load waits for the read instead.
   }

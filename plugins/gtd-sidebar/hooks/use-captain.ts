@@ -16,9 +16,10 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
 import { CAPTAIN_PLUGIN_ID, captainContract, threadId } from "../lib/captain-contract";
+import { untilDeadline } from "../lib/read-until-answered";
 import { savedAnswer, saveAnswer, useSavedAnswer } from "../lib/saved-answer";
 import { confirmNeedsYou, shelvedCaptainIds } from "../lib/project-groups";
-import { readState, type ListRead } from "./use-list-gate";
+import { readState, useTimedRead, type ListRead } from "./use-list-gate";
 import { useRetained } from "./use-retained";
 import { isLongLivedThread } from "../lib/long-lived";
 
@@ -28,7 +29,6 @@ const NO_IDS: ReadonlySet<string> = new Set();
 const NO_COUNTS: Readonly<Record<string, number>> = {};
 /** Statuses in which Captain's server answers its RPCs. */
 const SERVING = new Set(["running", "degraded"]);
-const AVAILABILITY_TIMEOUT_MS = 5_000;
 /** Failed tries at bb's plugin list before the sidebar stops showing it as loading. */
 const AVAILABILITY_TRIES = 4;
 /** The same for a plugin bb keeps calling "starting": about a minute and a half. */
@@ -52,12 +52,13 @@ const hiddenCopy = z.object({
  * previous session to enable actions or RPCs.
  */
 const CAPTAIN_ROW = "captain-row";
+const rowCopy = z.number();
 
 /** Whether each plugin serves; undefined until bb has said so. */
 interface SidebarPlugins {
   captain?: boolean;
   sourceControl?: boolean;
-  /** The tries above ran out without an answer. Tries go on. */
+  /** The tries above ran out without an answer. */
   failed: boolean;
 }
 
@@ -68,6 +69,8 @@ interface CaptainAvailabilityCache {
   /** Keep New Captain's place, unless this browser last saw bb without Captain. */
   reserveRow: boolean;
   pending: Promise<void> | null;
+  /** Ends the pending read. */
+  stop: AbortController;
   unsubscribes: (() => void)[];
   sawReconnect: boolean;
   listeners: Set<() => void>;
@@ -82,8 +85,9 @@ function getAvailabilityCache(sdk: ReturnType<typeof useSdk>): CaptainAvailabili
     cache = {
       available: { failed: false },
       tries: 0,
-      reserveRow: savedAnswer(CAPTAIN_ROW, z.number()) !== 0,
+      reserveRow: savedAnswer(CAPTAIN_ROW, rowCopy) !== 0,
       pending: null,
+      stop: new AbortController(),
       unsubscribes: [],
       sawReconnect: false,
       listeners: new Set(),
@@ -93,21 +97,28 @@ function getAvailabilityCache(sdk: ReturnType<typeof useSdk>): CaptainAvailabili
   return cache;
 }
 
+function setAvailable(cache: CaptainAvailabilityCache, available: SidebarPlugins): void {
+  if (JSON.stringify(available) === JSON.stringify(cache.available)) return;
+  cache.available = available;
+  for (const listener of cache.listeners) listener();
+}
+
 /**
  * Reads bb's plugin list. A failed read, or one that finds a plugin still
  * starting, says nothing about it: the last answer stands and another try
- * follows, waiting longer each time.
+ * follows, waiting longer each time, until the tries above run out. A newer
+ * read replaces this one, and this one's promise then ends with it.
  */
 function refreshAvailability(
   sdk: ReturnType<typeof useSdk>,
   cache: CaptainAvailabilityCache,
 ): Promise<void> {
   clearTimeout(cache.retry);
-  const request = Promise.race([
+  cache.stop.abort();
+  const request: Promise<void> = untilDeadline(
     sdk.plugins.list(),
-    // bb's client can hang on a dead connection.
-    new Promise<never>((_resolve, reject) => setTimeout(reject, AVAILABILITY_TIMEOUT_MS)),
-  ])
+    (cache.stop = new AbortController()),
+  )
     .then(
       ({ plugins }) => {
         const serving = (id: string) => {
@@ -119,36 +130,40 @@ function refreshAvailability(
       },
       () => undefined,
     )
-    .then((next) => {
-      if (cache.pending !== request) return;
-      const last = cache.available;
-      const captain = next?.captain ?? last.captain;
-      const sourceControl = next?.sourceControl ?? last.sourceControl;
+    .then((next): Promise<void> | undefined => {
+      if (cache.pending !== request) return cache.pending ?? undefined;
       const unknown = next?.captain === undefined || next.sourceControl === undefined;
       cache.tries = unknown ? cache.tries + 1 : 0;
-      if (unknown) {
+      const failed = cache.tries >= (next ? STARTING_TRIES : AVAILABILITY_TRIES);
+      if (unknown && !failed) {
         cache.retry = setTimeout(
           () => {
             // While bb is away its reconnect reads the list again.
-            if (!cache.sawReconnect) void refreshAvailability(sdk, cache);
+            if (!cache.sawReconnect) refreshAvailability(sdk, cache);
           },
           Math.min(500 * 2 ** cache.tries, 30_000),
         );
       }
       if (next?.captain !== undefined) saveAnswer(CAPTAIN_ROW, next.captain ? 1 : 0);
-      const available = {
-        captain,
-        sourceControl,
-        failed: cache.tries >= (next ? STARTING_TRIES : AVAILABILITY_TRIES),
-      };
-      if (JSON.stringify(available) !== JSON.stringify(last)) {
-        cache.available = available;
-        for (const listener of cache.listeners) listener();
-      }
+      setAvailable(cache, {
+        captain: next?.captain ?? cache.available.captain,
+        sourceControl: next?.sourceControl ?? cache.available.sourceControl,
+        failed,
+      });
       return undefined;
     });
   cache.pending = request;
   return request;
+}
+
+/** Reads the list with all its tries ahead again: Retry, a plugin change, a reconnect. */
+function restartAvailability(
+  sdk: ReturnType<typeof useSdk>,
+  cache: CaptainAvailabilityCache,
+): Promise<void> {
+  cache.tries = 0;
+  setAvailable(cache, { ...cache.available, failed: false });
+  return refreshAvailability(sdk, cache);
 }
 
 function ensureSubscribed(sdk: ReturnType<typeof useSdk>, cache: CaptainAvailabilityCache): void {
@@ -157,7 +172,7 @@ function ensureSubscribed(sdk: ReturnType<typeof useSdk>, cache: CaptainAvailabi
     sdk.subscribe({
       event: "system:changed",
       callback: (event) => {
-        if (event.changes.includes("plugins-changed")) refreshAvailability(sdk, cache);
+        if (event.changes.includes("plugins-changed")) void restartAvailability(sdk, cache);
       },
     }),
     sdk.subscribe({
@@ -169,7 +184,7 @@ function ensureSubscribed(sdk: ReturnType<typeof useSdk>, cache: CaptainAvailabi
         }
         if (event.state === "connected" && (event.reconnected || cache.sawReconnect)) {
           cache.sawReconnect = false;
-          refreshAvailability(sdk, cache);
+          void restartAvailability(sdk, cache);
         }
       },
     }),
@@ -187,6 +202,7 @@ export function disposeCaptainAvailability(): void {
     cache.unsubscribes.length = 0;
     cache.sawReconnect = false;
     cache.pending = null;
+    cache.stop.abort();
     clearTimeout(cache.retry);
   }
   subscribedCaches.clear();
@@ -222,7 +238,7 @@ export function useCaptainAvailability() {
     // The rail's first default destination can register well after the rail.
     // This only reserves geometry. Actual navigation still needs a live item.
     reserveSourceControl: sourceControl ?? !failed,
-    retry: useCallback(() => refreshAvailability(sdk, cache), [sdk, cache]),
+    retry: () => restartAvailability(sdk, cache),
   };
 }
 
@@ -352,32 +368,20 @@ export function useCaptainRoster(threads: readonly PluginSidebarThread[]): Capta
     [joinedShelved],
   );
 
-  // A Captain Captain does not list has no count to wait for.
+  // A Captain Captain does not list has no count to wait for, and without the
+  // list no count is asked for.
+  const listing = available ? readState(rpcIds, captains.error) : availability;
   const joinedUncounted =
-    availability === "loading" || (available && rpcIds === undefined)
+    listing === "loading"
       ? joinedIds
       : keys.filter((id) => counts.data?.[id] === undefined).join(",");
   const states = available
     ? [
-        readState(rpcIds, captains.error),
+        listing,
         readState(answeredHidden, hidden.error),
         readState(joinedUncounted === "" ? true : undefined, counts.error),
       ]
     : [availability];
-  // One failed read and one still out is still loading.
-  const state = states.includes("loading")
-    ? "loading"
-    : states.includes("failed")
-      ? "failed"
-      : "ready";
-  const uncounted = useMemo<ReadonlySet<string>>(
-    () =>
-      state !== "loading" || joinedUncounted === "" ? NO_IDS : new Set(joinedUncounted.split(",")),
-    [state, joinedUncounted],
-  );
-  const [placed, setPlaced] = useState(cached !== undefined);
-  // With none hidden, a count places nothing.
-  if (!placed && (state !== "loading" || answeredHidden === "")) setPlaced(true);
 
   const refetchCaptains = captains.refetch;
   const refetchHidden = hidden.refetch;
@@ -391,17 +395,24 @@ export function useCaptainRoster(threads: readonly PluginSidebarThread[]): Capta
       hasNeedsYouKeys ? refetchCounts() : Promise.resolve(),
     ]);
   }, [available, hasNeedsYouKeys, refetchCaptains, refetchHidden, refetchCounts]);
-
-  const read = useMemo<ListRead>(
-    () => ({
-      name: "Captains",
-      state,
-      decorates: true,
-      starting: availability === "loading",
-      retry: () => (available ? refetch() : retryAvailability()),
-    }),
-    [state, availability, available, refetch, retryAvailability],
+  // One failed read and one still out is still loading.
+  const read = useTimedRead({
+    name: "Captains",
+    decorates: true,
+    // bb's plugin list runs out of tries by itself.
+    untimed: availability === "loading",
+    retry: () => (available ? refetch() : retryAvailability()),
+    state: states.includes("loading") ? "loading" : states.includes("failed") ? "failed" : "ready",
+  });
+  const { state } = read;
+  const uncounted = useMemo<ReadonlySet<string>>(
+    () =>
+      state !== "loading" || joinedUncounted === "" ? NO_IDS : new Set(joinedUncounted.split(",")),
+    [state, joinedUncounted],
   );
+  const [placed, setPlaced] = useState(cached !== undefined);
+  // With none hidden, a count places nothing.
+  if (!placed && (state !== "loading" || answeredHidden === "")) setPlaced(true);
 
   return useMemo(
     () => ({

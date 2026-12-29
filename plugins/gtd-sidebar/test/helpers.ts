@@ -126,7 +126,7 @@ export async function withOpenGate() {
   const gate: ListGate = {
     open: true,
     known: true,
-    late: false,
+    countable: true,
     failed: "",
     retrying: false,
     retry() {},

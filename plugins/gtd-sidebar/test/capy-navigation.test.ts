@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, it, jest, spyOn } from "bun:test";
 import type { ExperimentalSidebarNavigationItem } from "@get-bb/plugin-sdk/app";
 import { installReactDom, makeNavItem as item, setWindowMatchMedia } from "./helpers.ts";
 
@@ -283,10 +283,6 @@ describe("CapyNavigation", () => {
     it("keeps the row when a refresh times out, and reads again on plugins-changed and real reconnect", async () => {
       const published = { settle() {}, canSettle: () => false, openNewCaptain() {} };
       publishSidebarActions(published);
-      const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
-      const timeoutSpy = spyOn(AbortSignal, "timeout").mockImplementation(() =>
-        originalTimeout(20),
-      );
       const handlers = new Map<string, Set<(event: unknown) => void>>();
       const emit = (eventName: string, payload: unknown) => {
         for (const cb of handlers.get(eventName) ?? []) cb(payload);
@@ -335,7 +331,8 @@ describe("CapyNavigation", () => {
         });
         assert.equal(calls, 1);
 
-        // Make plugins.list hang on refresh: the 20ms timeout says nothing about Captain.
+        // Make plugins.list hang on refresh: its deadline says nothing about Captain.
+        jest.useFakeTimers();
         mode = "hang";
         act(() =>
           emit("system:changed", {
@@ -344,10 +341,12 @@ describe("CapyNavigation", () => {
             changes: ["plugins-changed"],
           }),
         );
-        await act(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 60));
-        });
+        assert.equal(calls, 2);
+        // It ends there and the next try follows, though nothing ever answered.
+        for (const ms of [5_000, 1_000]) await act(async () => jest.advanceTimersByTime(ms));
+        assert.equal(calls, 3);
         assert.ok(slot.getByRole("button", { name: "New Captain" }));
+        jest.useRealTimers();
 
         // plugins-changed reads it again.
         mode = "running";
@@ -390,7 +389,7 @@ describe("CapyNavigation", () => {
         );
         await slot.findByRole("button", { name: "New Captain" });
       } finally {
-        timeoutSpy.mockRestore();
+        jest.useRealTimers();
         forgetSidebarActions(published);
       }
     });

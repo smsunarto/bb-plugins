@@ -282,19 +282,21 @@ const More = memo(function More({
         {options}
         <ServerMenu />
         {failure && (
-          <div role="alert" className="gtd-rail-failure">
-            {failure}
+          <div className="gtd-rail-failure">
+            <div role="alert" className="truncate px-2 py-1.5" title={failure}>
+              {failure}
+            </div>
+            {state === "failed" && (
+              <DropdownMenuItem
+                onSelect={(event) => {
+                  event.preventDefault();
+                  retry();
+                }}
+              >
+                Retry
+              </DropdownMenuItem>
+            )}
           </div>
-        )}
-        {state === "failed" && (
-          <DropdownMenuItem
-            onSelect={(event) => {
-              event.preventDefault();
-              void retry();
-            }}
-          >
-            Retry
-          </DropdownMenuItem>
         )}
       </RailMenuContent>
     </DropdownMenu>

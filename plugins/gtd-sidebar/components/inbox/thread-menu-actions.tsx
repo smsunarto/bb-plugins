@@ -97,16 +97,13 @@ function menuGroups(
   }
   if (extraRows && extraRows.length > 0) {
     groups.push(
-      extraRows.map((extra) => ({
-        key: extra.key,
-        label: extra.label,
-        ...(extra.detail === undefined ? {} : { detail: extra.detail }),
+      extraRows.map(({ detail, choices, ...extra }) => ({
+        ...extra,
         icon: <Icon name={extra.icon} className="size-full" />,
-        ...(extra.destructive === undefined ? {} : { destructive: extra.destructive }),
-        ...(extra.disabled === undefined ? {} : { disabled: extra.disabled }),
-        ...(extra.choices === undefined ? {} : { choices: extra.choices }),
-        ...(extra.read === undefined ? {} : { read: extra.read }),
-        run: extra.run,
+        // An unread row names no value: this browser's copy may be out of date.
+        ...(isUnread(extra)
+          ? { choices: { items: [] } }
+          : { ...(detail && { detail }), ...(choices && { choices }) }),
       })),
     );
   }
@@ -167,17 +164,18 @@ function UnreadChoices({
   inset?: string;
 }) {
   if (read.state === "loading") return <MenuShimmer inset={inset} />;
+  const message = `Couldn’t load ${read.name}.`;
   return (
     <>
-      <div className={cn("truncate py-1 text-xs text-muted-foreground", inset)}>
-        Couldn’t load {read.name}.
+      <div className={cn("truncate py-1 text-xs text-muted-foreground", inset)} title={message}>
+        {message}
       </div>
       {retry}
     </>
   );
 }
 
-const isUnread = (row: MenuRow): row is MenuRow & { read: ListRead } =>
+const isUnread = <Row extends { read?: ListRead }>(row: Row): row is Row & { read: ListRead } =>
   row.read !== undefined && row.read.state !== "ready";
 
 function ChoiceMarks({ choice }: { choice: PluginThreadActionChoices["items"][number] }) {

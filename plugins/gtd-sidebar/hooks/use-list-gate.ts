@@ -5,13 +5,11 @@ import {
   useRealtimeConnectionState,
 } from "@get-bb/plugin-sdk/app";
 import { gtdSidebarRpcContract } from "../lib/rpc-contract";
+import { READ_DEADLINE_MS } from "../lib/read-until-answered";
 import { saveAnswer, useSavedAnswer } from "../lib/saved-answer";
 import { useCommittedEvent } from "./use-committed-event";
 
-/** How long a connected read may go unanswered before it counts as failed. */
-export const READ_DEADLINE_MS = 5_000;
-
-/** One read the list is built from. */
+/** One read the list is built from, as `useTimedRead` returns it. */
 export interface ListRead {
   /** What it reads, for "Couldn’t load …". */
   name: string;
@@ -21,13 +19,61 @@ export interface ListRead {
   saved?: boolean;
   /** Decorates its own rows only, so the list opens without it. */
   decorates?: boolean;
-  /** bb is still starting the plugin that answers it, so no deadline runs. */
-  starting?: boolean;
-  retry(): unknown;
+  /** Its Retry was pressed and has not ended. */
+  retrying: boolean;
+  retry(): void;
 }
 
 export const readState = (data: unknown, error: unknown): ListRead["state"] =>
   data !== undefined ? "ready" : error ? "failed" : "loading";
+
+/** A Retry whose attempt has ended, before the read's state follows. */
+const SETTLED = {};
+
+/**
+ * A read with a deadline. Unanswered past it, the read has failed until it
+ * answers or Retry starts it over, and a Retry ends there too. Only time
+ * connected to bb counts. `untimed` is for a read that ends its own tries.
+ */
+export function useTimedRead({
+  name,
+  state,
+  retry,
+  saved = false,
+  decorates = false,
+  untimed = false,
+}: Omit<ListRead, "retrying" | "retry"> & { untimed?: boolean; retry(): unknown }): ListRead {
+  const connected = useRealtimeConnectionState() === "connected";
+  const [late, setLate] = useState(false);
+  /** The Retry that is running, one object per press. */
+  const [run, setRun] = useState<object | null>(null);
+  const loading = state === "loading";
+  if (late && !loading) setLate(false);
+  if (run === SETTLED && !loading) setRun(null);
+  const waiting = connected && !untimed && (loading || run !== null);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => {
+      setLate(true);
+      setRun(null);
+    }, READ_DEADLINE_MS);
+    return () => clearTimeout(timer);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- each Retry gets a full deadline
+  }, [waiting, run]);
+  const press = useCommittedEvent(() => {
+    const pressed = {};
+    setRun(pressed);
+    setLate(false);
+    const ended = () => setRun((current) => (current === pressed ? SETTLED : current));
+    void Promise.resolve(retry()).then(ended, ended);
+  });
+  const retrying = run !== null;
+  const shown = late && loading ? "failed" : state;
+  return useMemo(
+    () => ({ name, state: shown, saved, decorates, retrying, retry: press }),
+    [name, shown, saved, decorates, retrying, press],
+  );
+}
 
 const NO_INPUT = {};
 type PlainRead =
@@ -68,10 +114,7 @@ export function useListRead<Method extends PlainRead>(
   }, [method, live]);
   const saved = copy !== undefined;
   const state = enabled ? readState(live, error) : "ready";
-  const read = useMemo<ListRead>(
-    () => ({ name, state, saved, retry: refetch }),
-    [name, state, saved, refetch],
-  );
+  const read = useTimedRead({ name, state, saved, retry: refetch });
   return { data: live ?? copy, live, error, isFetching, read };
 }
 
@@ -80,8 +123,8 @@ export interface ListGate {
   open: boolean;
   /** Every read that places a thread has answered, so an action may go by the list. */
   known: boolean;
-  /** The connected deadline passed with reads still out; they count as failed. */
-  late: boolean;
+  /** Each of those reads has answered or draws from this browser's copy, and none failed. */
+  countable: boolean;
   /** The names of the reads that failed, for "Couldn’t load …". */
   failed: string;
   retrying: boolean;
@@ -94,49 +137,22 @@ export interface ListGate {
  * A read that decides where a thread goes holds the list until it answers or
  * fails, or draws from this browser's copy of its last answer, so no thread
  * shows in one place and then jumps. A read that failed, or that went
- * unanswered past the deadline, lets the list draw and is named with Retry.
- * The deadline runs only while bb is connected.
+ * unanswered past its deadline, lets the list draw and is named with Retry.
  */
 export function useListGate(reads: readonly ListRead[]): ListGate {
-  const connected = useRealtimeConnectionState() === "connected";
-  const [opened, setOpened] = useState(false);
-  const [late, setLate] = useState(false);
-  /** The Retry still running, one object per press. */
-  const [run, setRun] = useState<object | null>(null);
-  const loading = reads.some((read) => read.state === "loading" && !read.starting);
-  const open =
-    opened ||
-    late ||
-    !reads.some((read) => read.state === "loading" && !read.saved && !read.decorates);
-  if (open && !opened) setOpened(true);
-  if (late && !loading) setLate(false);
-  const waiting = connected && (loading || run !== null);
-  useEffect(() => {
-    if (!waiting) return;
-    const timer = setTimeout(() => {
-      setLate(true);
-      setRun(null);
-    }, READ_DEADLINE_MS);
-    return () => clearTimeout(timer);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- each Retry gets a full deadline
-  }, [waiting, run]);
-  const failed = reads.filter(
-    (read) => read.state === "failed" || (late && read.state === "loading" && !read.starting),
-  );
-  const retry = useCommittedEvent(() => {
-    const pressed = {};
-    setRun(pressed);
-    setLate(false);
-    void Promise.allSettled(failed.map((read) => read.retry())).then(() =>
-      setRun((current) => (current === pressed ? null : current)),
-    );
-  });
+  const placing = reads.filter((read) => !read.decorates);
+  const held = placing.some((read) => read.state === "loading" && !read.saved);
+  const [opened, setOpened] = useState(!held);
+  if (!held && !opened) setOpened(true);
+  const failed = reads.filter((read) => read.state === "failed");
   return {
-    open,
-    known: reads.every((read) => read.decorates || read.state === "ready"),
-    late,
+    open: opened || !held,
+    known: placing.every((read) => read.state === "ready"),
+    countable: !held && !placing.some((read) => read.state === "failed"),
     failed: failed.map((read) => read.name).join(", "),
-    retrying: run !== null,
-    retry,
+    retrying: reads.some((read) => read.retrying),
+    retry: () => {
+      for (const read of failed) read.retry();
+    },
   };
 }

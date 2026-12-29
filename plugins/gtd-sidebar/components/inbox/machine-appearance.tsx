@@ -1,13 +1,13 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { useSdk, type PluginSidebarThread } from "@get-bb/plugin-sdk/app";
-import { READ_DEADLINE_MS } from "../../hooks/use-list-gate";
+import { createContext, useContext, useState, type ReactNode } from "react";
+import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { useBoatMachineIds } from "../../lib/machine-colors";
 import { z } from "zod";
-import { readUntilAnswered } from "../../lib/read-until-answered";
+import { useConnectedRead } from "../../lib/read-until-answered";
 import { saveAnswer, useSavedAnswer } from "../../lib/saved-answer";
 import type { SidebarMachine } from "../../lib/machines";
 
 const PRIMARY = "primary-host";
+const machineId = z.string();
 /** A machine id, null while it is still being read, or undefined when it can't be. */
 type LocalMachineId = string | null | undefined;
 
@@ -20,25 +20,18 @@ const BoatMachineContext = createContext<ReadonlySet<string> | undefined>(undefi
  */
 export function useLocalMachine(localMachineId: unknown, settingsKnown: boolean): LocalMachineId {
   const setting = typeof localMachineId === "string" ? localMachineId.trim() : "";
-  const sdk = useSdk();
-  const saved = useSavedAnswer(PRIMARY, z.string());
+  const saved = useSavedAnswer(PRIMARY, machineId);
   const [answer, setAnswer] = useState<LocalMachineId>(saved ?? null);
-  // Reads once, and again only when the setting is cleared.
-  useEffect(() => {
-    if (setting !== "") return;
-    const giveUp = () => setAnswer((known) => known ?? undefined);
-    // It leaves an answer alone, so nothing needs to clear it.
-    setTimeout(giveUp, READ_DEADLINE_MS);
-    return readUntilAnswered(
-      (signal) => sdk.system.config({ signal }),
-      (config) => {
-        const id = config.primaryHostId ?? "";
-        saveAnswer(PRIMARY, id);
-        setAnswer(id);
-      },
-      giveUp,
-    );
-  }, [sdk, setting]);
+  useConnectedRead(
+    setting === "" ? PRIMARY : null,
+    (sdk, signal) => sdk.system.config({ signal }),
+    (config) => {
+      const id = config.primaryHostId ?? "";
+      saveAnswer(PRIMARY, id);
+      setAnswer(id);
+    },
+    () => setAnswer((known) => known ?? undefined),
+  );
   // Until settings load, a saved choice may still name another machine.
   return settingsKnown ? setting || answer : undefined;
 }

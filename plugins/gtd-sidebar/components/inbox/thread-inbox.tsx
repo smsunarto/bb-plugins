@@ -122,7 +122,7 @@ import {
 } from "../../lib/project-groups";
 import { ProjectGroup, ShelvedGroup, SortableProjectGroup } from "./project-group";
 import type { LineageLookup } from "../../lib/lineage";
-import { isOwnWork, isShelvedThread } from "../../lib/settled-threads";
+import { isOwnWork, isShelvedThread, SIDEBAR_LIFECYCLES } from "../../lib/settled-threads";
 import { isLongLivedThread, stayOpenReason } from "../../lib/long-lived";
 import { useStableThreads } from "../../hooks/use-stable-threads";
 import { useMinuteClock } from "../../hooks/use-minute-clock";
@@ -130,7 +130,7 @@ import { NewThreadFab } from "./new-thread-fab";
 import { NewCaptainDialog, type NewCaptainRequest } from "./new-captain-dialog";
 import { useCaptainRoster } from "../../hooks/use-captain";
 import { useAutomationThreadIds } from "../../hooks/use-automation-threads";
-import { useListGate, type ListGate, type ListRead } from "../../hooks/use-list-gate";
+import { useListGate, useTimedRead, type ListGate } from "../../hooks/use-list-gate";
 import { useSidebarSettings } from "../../hooks/use-sidebar-settings";
 import { repoChoices } from "../../lib/new-captain";
 import { MachineAppearanceProvider, useLocalMachine, useRemoteMachine } from "./machine-appearance";
@@ -165,8 +165,6 @@ import { handOffRowFocus } from "../../lib/row-focus";
 // The Settled shelf is a view of bb's archive, so the host list is asked for
 // archived threads too; `isShelvedThread` cuts it to the shelf's window and
 // `isOwnWork` to the user's own threads.
-const SIDEBAR_LIFECYCLES = ["active", "archived"] as const;
-
 export function ThreadInbox(props: PluginThreadListProps) {
   const sdk = useSdk();
   // Retry after a failed roster read remounts the list: bb's roster query
@@ -321,22 +319,22 @@ function InboxList({
   );
   const archive = sidebar.experimental_archived;
   const localMachine = useLocalMachine(settingValues?.localMachineId, settingValues !== undefined);
-  const reads: ListRead[] = [
+  const archiveRead = useTimedRead({
+    name: "settled threads",
+    state: archive?.status === "error" ? "failed" : (archive?.status ?? "ready"),
+    // With no page loaded, bb's next page is the first one again.
+    retry: () => archive?.fetchNextPage(),
+  });
+  const gate = useListGate([
     lifecycle.read,
     workerActivity.read,
     automationRead,
     foldRead,
     threadGroups.read,
-    { name: "settings", ...settings },
-    {
-      name: "settled threads",
-      state: archive?.status === "error" ? "failed" : (archive?.status ?? "ready"),
-      // With no page loaded, bb's next page is the first one again.
-      retry: () => archive?.fetchNextPage(),
-    },
+    settings.read,
+    archiveRead,
     captainRead,
-  ];
-  const gate = useListGate(reads);
+  ]);
   /** Whether the list was on screen before this render. */
   const drawn = useRef(false);
   useEffect(() => {
@@ -347,8 +345,8 @@ function InboxList({
     () => attentionTotal(shelves.captains, needsYou),
     [shelves.captains, needsYou],
   );
-  const shelvedTotal = shelvedCount(shelves);
-  usePublishNextCount(status === "ready" && gate.open ? shelves.nextAction.length : 0);
+  const shelvedTotal = shelvedCount(shelves) + undecided.size;
+  usePublishNextCount(status === "ready" && gate.countable ? shelves.nextAction.length : 0);
   const grouped = repositoryGroupsEnabled && shouldGroupByProject(shelves, captainProjectIds);
   const { isGroupCollapsed: isProjectGroupCollapsed, toggleGroup: toggleProjectGroup } =
     useCollapsedGroups();
@@ -503,7 +501,7 @@ function InboxList({
         command={command}
         drag={drag}
         dropAllowed={threadDropAllowed(drag, tree, thread.id, captainIds)}
-        needsYou={needsYou[thread.id] ?? (uncounted.has(thread.id) && !gate.late ? undefined : 0)}
+        needsYou={needsYou[thread.id] ?? (uncounted.has(thread.id) ? undefined : 0)}
       />
     );
   };
@@ -812,7 +810,8 @@ function InboxList({
                     onRetry={onRetry}
                   >
                     {shelfViews.map(({ shelf, label, fold }) =>
-                      groupedShelves[shelf].length > 0 ? (
+                      groupedShelves[shelf].length > 0 ||
+                      (shelf === "settled" && undecided.size > 0) ? (
                         <Shelf
                           key={label}
                           label={label}
@@ -824,7 +823,7 @@ function InboxList({
                           measureRef={inboxWindow.measureRef}
                           measureIndex={windowLayout.headerIndex.get(shelfKey(shelf))}
                         >
-                          {shelf === "captains" && !captainsPlaced && !gate.late ? (
+                          {shelf === "captains" && !captainsPlaced ? (
                             <PlaceholderRows
                               count={shelves.captains.length}
                               isCompactViewport={isCompactViewport}
@@ -1151,7 +1150,7 @@ function menuTargetFor(
     extraRows.push({
       key: "gtd/auto-settle",
       label: "Auto-settle",
-      ...(behavior === undefined ? {} : { detail: behavior === "never" ? "Never" : "Default" }),
+      detail: behavior === "never" ? "Never" : "Default",
       read: autoSettle.read,
       icon: "Clock",
       choices: {
@@ -2282,7 +2281,8 @@ function ShelfHeader({
           folded
             ? attention > 0
               ? `${label} (${count}), ${attention} ${attention === 1 ? "needs" : "need"} you`
-              : `${label} (${count})`
+              : // None yet while the first ones are still being decided.
+                `${label}${count ? ` (${count})` : ""}`
             : undefined
         }
         // `cursor-pointer` is explicit because Tailwind v4's preflight gives a button `cursor: default`,

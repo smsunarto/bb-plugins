@@ -1,6 +1,5 @@
-import { useEffect, useState } from "react";
-import { useSdk, useRealtimeConnectionState } from "@get-bb/plugin-sdk/app";
-import { readUntilAnswered } from "./read-until-answered";
+import { useState } from "react";
+import { useConnectedRead } from "./read-until-answered";
 
 // A globe sits beside status glyphs, so no entry may read as error, attention,
 // success, or merged. That leaves blue through cyan, plus pink, and lightness
@@ -34,29 +33,24 @@ export function machineColor(hostId: string): string {
 export function useBoatMachineIds(
   hosts: readonly { id: string }[] | undefined,
 ): ReadonlySet<string> | undefined {
-  const sdk = useSdk();
-  const connection = useRealtimeConnectionState();
   const [ids, setIds] = useState<ReadonlySet<string>>();
+  // Machines that join or leave refresh provider identity.
   const rosterKey =
     hosts
       ?.map((host) => host.id)
       .sort()
       .join("\n") ?? "";
-  useEffect(() => {
-    if (connection !== "connected") return;
-    return readUntilAnswered(
-      (signal) => sdk.hosts.list({ signal }),
-      (machines) =>
-        setIds(
-          new Set(
-            machines
-              .filter((machine) => machine.machineProviderId === "boat-sandbox")
-              .map((machine) => machine.id),
-          ),
+  useConnectedRead(
+    rosterKey,
+    (sdk, signal) => sdk.hosts.list({ signal }),
+    (machines) =>
+      setIds(
+        new Set(
+          machines
+            .filter((machine) => machine.machineProviderId === "boat-sandbox")
+            .map((machine) => machine.id),
         ),
-    );
-    // Refresh provider identity when machines join/leave or the server reconnects.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sdk, rosterKey, connection]);
+      ),
+  );
   return ids;
 }

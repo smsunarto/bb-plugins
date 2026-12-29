@@ -2,7 +2,7 @@
 // fails. The gate is hooks/use-list-gate.ts; the suites about the loaded list
 // open it by hand (`withOpenGate`).
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, jest } from "bun:test";
+import { afterEach, beforeEach, describe, it, jest, spyOn } from "bun:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import {
@@ -24,7 +24,7 @@ const { installTestPluginRuntime, loadPluginApp, renderSlot } =
   await import("@get-bb/plugin-sdk/testing/app");
 installTestPluginRuntime();
 const { disposeCaptainAvailability } = await import("../hooks/use-captain.ts");
-const { READ_DEADLINE_MS } = await import("../hooks/use-list-gate.ts");
+const { READ_DEADLINE_MS } = await import("../lib/read-until-answered.ts");
 const app = await loadPluginApp(() => import("../app.tsx"));
 const inbox = app.threadLists[0]!;
 const rail = app.experimentalSidebarNavigations.find(({ id }) => id === "linear-rail")!;
@@ -105,6 +105,20 @@ function mount({
   } as never);
 }
 
+/** The SDK the plugin runs on, for a hook the harness holds still. */
+const sdkRuntime = () => {
+  const { pluginSdkApp, react } = (globalThis as never as { __bbPluginRuntime: Runtime })
+    .__bbPluginRuntime;
+  return { runtime: pluginSdkApp, react };
+};
+interface Runtime {
+  pluginSdkApp: Record<
+    "useSettings" | "experimental_useSidebarThreads",
+    (options?: unknown) => unknown
+  >;
+  react: typeof import("react");
+}
+
 const rows = (slot: { container: Element }) =>
   [...slot.container.querySelectorAll("[data-gtd-row]")].map((row) =>
     row.getAttribute("data-gtd-row"),
@@ -115,6 +129,42 @@ const shimmers = (root: Element) => root.querySelectorAll(".animate-pulse").leng
 const pause = (ms: number) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 const loaded = (slot: { container: Element }) =>
   waitFor(() => assert.ok(rows(slot).length > 0, "no thread row was drawn"));
+
+const advance = async (ms: number) => {
+  for (let round = 0; round < 3; round++) await act(async () => jest.advanceTimersByTime(0));
+  await act(async () => jest.advanceTimersByTime(ms));
+};
+
+/** The deadlines running, each cut to `ms`. A plain swap: a spy reads as fake timers. */
+function watchDeadlines(ms = READ_DEADLINE_MS) {
+  const { setTimeout: start, clearTimeout: clear } = globalThis;
+  const running = new Set<unknown>();
+  globalThis.setTimeout = ((run: () => void, delay: number) => {
+    const deadline = delay === READ_DEADLINE_MS;
+    const timer = start(run, deadline ? ms : delay);
+    if (deadline) running.add(timer);
+    return timer;
+  }) as never;
+  globalThis.clearTimeout = ((timer: never) => {
+    running.delete(timer);
+    clear(timer);
+  }) as never;
+  const restore = () => Object.assign(globalThis, { setTimeout: start, clearTimeout: clear });
+  return { running, restore };
+}
+
+/** Opens a choice list from a row's menu. Neither name says more than its label. */
+const openChoices = async (slot: ReturnType<typeof mount>, label: string) => {
+  await loaded(slot);
+  fireEvent.contextMenu(slot.container.querySelector('[data-gtd-row="a"] a')!, {
+    clientX: 5,
+    clientY: 5,
+  });
+  const item = await screen.findByRole("menuitem", { name: label });
+  act(() => item.focus());
+  fireEvent.keyDown(item, { key: "ArrowRight" });
+  return screen.findByRole("menu", { name: label });
+};
 
 beforeEach(() => {
   localStorage.clear();
@@ -236,10 +286,58 @@ describe("this browser's copy of the last answers", () => {
 
   it("draws the list as it was while every read runs, and moves nothing when they agree", async () => {
     const drawn = await visitOnce();
-    const slot = mount({ threads: PARENT, ...everything });
+    let release!: () => void;
+    const go = new Promise<void>((resolve) => (release = resolve));
+    const after = (answer: () => unknown) => () => go.then(answer);
+    const slot = mount({
+      threads: PARENT,
+      rpc: Object.fromEntries(
+        Object.entries({ ...ANSWERS, ...saved }).map(([method, answer]) => [method, after(answer)]),
+      ),
+      sdk: {
+        threads: { list: after(() => []) },
+        plugins: { list: after(() => ({ plugins: [] })) },
+      },
+    });
     assert.deepEqual(rows(slot), ["parent", "child"]);
-    assert.equal(slot.container.querySelector("[data-gtd-thread-content]")!.textContent, drawn);
+    const content = () => slot.container.querySelector("[data-gtd-thread-content]")!.textContent;
+    assert.equal(content(), drawn);
     assert.ok(slot.queryByText(/Couldn’t load/) === null);
+    assert.equal(window.__bbGtdSidebarNextAction?.(), undefined);
+    const parent = slot.container.querySelector('[data-gtd-row="parent"]');
+    await act(async () => release());
+    // Every answer is in: the list may be acted on, and it is the same list.
+    await waitFor(() => assert.equal(window.__bbGtdSidebarNextAction?.(), "parent"));
+    assert.deepEqual(rows(slot), ["parent", "child"]);
+    assert.equal(content(), drawn);
+    assert.ok(slot.container.querySelector('[data-gtd-row="parent"]') === parent);
+  });
+
+  it("names no saved choice in a thread's menu", async () => {
+    const group = {
+      id: "g",
+      name: "Old group",
+      icon: "Layers",
+      threadIds: ["a"],
+      collapsed: false,
+    };
+    const first = mount({
+      rpc: {
+        listAutoSettle: () => ({ overrides: { a: "never" } }),
+        listGroups: () => ({ groups: [{ ...group, createdAt: 1, updatedAt: 1 }] }),
+      },
+    });
+    await loaded(first);
+    await act(async () => {});
+    assert.ok(localStorage.getItem("gtd-sidebar:listGroups")!.includes("Old group"));
+    cleanup();
+    const slot = mount({ rpc: { listAutoSettle: held, listGroups: held } });
+    for (const label of ["Auto-settle", "Group"]) {
+      const menu = await openChoices(slot, label);
+      assert.equal(shimmers(menu), 2);
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      await waitFor(() => assert.ok(screen.queryByRole("menu") === null));
+    }
   });
 
   it("is not acted on", async () => {
@@ -293,15 +391,21 @@ describe("a read that failed", () => {
   });
 
   it("names the archive, and does not call the list empty", async () => {
+    const page = deferred<void>();
     let asked = 0;
     const slot = mount({
       threads: [],
       archived: "error",
-      fetchArchive: async () => void (asked += 1),
+      fetchArchive: () => {
+        asked += 1;
+        return page.promise;
+      },
     });
     fireEvent.click(await slot.findByRole("button", { name: "Retry" }));
     assert.equal(asked, 1);
-    await act(async () => {});
+    assert.equal(shimmers(slot.container), 1);
+    assert.ok(slot.queryByText(/Couldn’t load/) === null);
+    await act(async () => page.resolve());
     assert.ok(slot.getByText("Couldn’t load settled threads."));
     assert.ok(slot.queryByText("No threads yet") === null);
   });
@@ -362,11 +466,6 @@ it("puts shelves in place on the first draw, and slides in one that joins later"
 });
 
 describe("a read that never answers", () => {
-  const advance = async (ms: number) => {
-    for (let round = 0; round < 3; round++) await act(async () => jest.advanceTimersByTime(0));
-    await act(async () => jest.advanceTimersByTime(ms));
-  };
-
   it("counts as failed after the deadline", async () => {
     jest.useFakeTimers();
     const slot = mount({ rpc: { listLifecycle: held } });
@@ -383,6 +482,88 @@ describe("a read that never answers", () => {
     await advance(READ_DEADLINE_MS * 3);
     assert.deepEqual(rows(slot), []);
     assert.ok(slot.queryByText(/Couldn’t load/) === null);
+  });
+
+  it("starts a hung worker lookup over on Retry, and shimmers until that one ends", async () => {
+    jest.useFakeTimers();
+    const signals: AbortSignal[] = [];
+    const second = deferred<object[]>();
+    const slot = mount({
+      sdk: {
+        threads: {
+          list: ({ signal }: { signal: AbortSignal }) => {
+            signals.push(signal);
+            return signals.length <= 3 ? held() : second.promise;
+          },
+        },
+      },
+    });
+    await advance(READ_DEADLINE_MS + 100);
+    assert.ok(slot.getByText("Couldn’t load running reviews."));
+    fireEvent.click(slot.getByRole("button", { name: "Retry" }));
+    await advance(100);
+    assert.deepEqual(
+      signals.map((signal) => signal.aborted),
+      [true, true, true, false, false, false],
+    );
+    assert.equal(shimmers(slot.container), 1);
+    await act(async () => second.resolve([]));
+    await advance(0);
+    assert.equal(shimmers(slot.container), 0);
+    assert.ok(slot.queryByText(/Couldn’t load/) === null);
+  });
+
+  it("shimmers through a worker lookup already under way when Retry is pressed", async () => {
+    jest.useFakeTimers();
+    let calls = 0;
+    const again = deferred<object[]>();
+    const slot = mount({
+      sdk: { threads: { list: () => (++calls <= 3 ? fails() : again.promise) } },
+    });
+    await advance(1_100);
+    assert.equal(calls, 6);
+    fireEvent.click(slot.getByRole("button", { name: "Retry" }));
+    await advance(100);
+    assert.equal(shimmers(slot.container), 1);
+    // Ended by the same lookup, with no second one beside it.
+    assert.equal(calls, 6);
+    await act(async () => again.resolve([]));
+    await advance(0);
+    assert.equal(shimmers(slot.container), 0);
+  });
+
+  it("ends a menu's Retry too", async () => {
+    let read: () => Promise<never> = fails;
+    const slot = mount({ rpc: { listAutoSettle: () => read() } });
+    const menu = await openChoices(slot, "Auto-settle");
+    read = held;
+    const { restore } = watchDeadlines(200);
+    try {
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "Retry" }));
+      await waitFor(() => assert.equal(shimmers(menu), 2));
+      await waitFor(() => assert.ok(within(menu).getByText("Couldn’t load auto-settle.").title));
+    } finally {
+      restore();
+    }
+  });
+
+  it("leaves no deadline running", async () => {
+    const { running, restore } = watchDeadlines();
+    try {
+      const slot = mount({
+        threads: [captainOf("two"), thread("a")],
+        rpc: { listLifecycle: held },
+        sdk: { system: { config: held }, plugins: { list: held }, threads: { list: held } },
+      });
+      await pause(20);
+      assert.ok(running.size > 0);
+      slot.lifecycle.unmount();
+      disposeCaptainAvailability();
+      await pause(0);
+      assert.equal(running.size, 0);
+    } finally {
+      restore();
+    }
   });
 });
 
@@ -405,10 +586,8 @@ describe("acting on the list", () => {
     assert.equal(window.__bbGtdSidebarNextAction?.(), undefined);
   });
 
-  it("counts Next Action on the rail only once the list is drawn", async () => {
-    const snoozes = deferred<{ rows: object[] }>();
-    mount({ rpc: { listLifecycle: () => snoozes.promise } });
-    const nav = renderSlot(
+  const mountRail = () =>
+    renderSlot(
       rail,
       { isCompactViewport: false, placement: "rail", experimental_Original: () => null },
       {
@@ -416,23 +595,32 @@ describe("acting on the list", () => {
         sdk: { plugins: { list: async () => ({ plugins: [] }) }, subscribe: () => () => {} },
       } as never,
     );
+
+  it("counts nothing on the rail after a failed read, and counts a saved copy", async () => {
+    const failed = mount({ rpc: { listLifecycle: fails } });
+    await loaded(failed);
+    const nav = mountRail();
+    await pause(20);
+    assert.ok(nav.getByRole("button", { name: "Threads" }));
+    cleanup();
+    const first = mount();
+    await loaded(first);
+    await act(async () => {});
+    cleanup();
+    const warm = mount({ rpc: { listLifecycle: held } });
+    await loaded(warm);
+    assert.ok(mountRail().getByRole("button", { name: "Threads · 2 Next Action" }));
+  });
+
+  it("counts Next Action on the rail only once the list is drawn", async () => {
+    const snoozes = deferred<{ rows: object[] }>();
+    mount({ rpc: { listLifecycle: () => snoozes.promise } });
+    const nav = mountRail();
     await pause(300);
     assert.ok(nav.getByRole("button", { name: "Threads" }));
     await act(async () => snoozes.resolve({ rows: [] }));
     await waitFor(() => assert.ok(nav.getByRole("button", { name: "Threads · 2 Next Action" })));
   });
-
-  const openChoices = async (slot: ReturnType<typeof mount>, label: string) => {
-    await loaded(slot);
-    fireEvent.contextMenu(slot.container.querySelector('[data-gtd-row="a"] a')!, {
-      clientX: 5,
-      clientY: 5,
-    });
-    const item = await screen.findByRole("menuitem", { name: label });
-    act(() => item.focus());
-    fireEvent.keyDown(item, { key: "ArrowRight" });
-    return screen.findByRole("menu", { name: new RegExp(label, "i") });
-  };
 
   it("offers no auto-settle choice until the saved one is known", async () => {
     const saved = deferred<{ overrides: object }>();
@@ -502,6 +690,31 @@ describe("Captains", () => {
     assert.equal(shimmers(slot.container), 0);
   });
 
+  it("names Captains at once when their list could not be read", async () => {
+    const slot = mount({
+      threads: [thread("a"), ...ids.map(captain)],
+      sdk: serving,
+      rpc: { captains: fails },
+    });
+    assert.ok(await slot.findByText("Couldn’t load Captains."));
+    assert.equal(rows(slot).length, 3);
+    assert.equal(shimmers(slot.container), 0);
+  });
+
+  it("waits for Captain, whatever another read does", async () => {
+    jest.useFakeTimers();
+    const starting = { plugins: [{ id: "captain", enabled: true, status: "starting" }] };
+    const slot = mount({
+      threads: [thread("a"), captain("thr_one")],
+      sdk: { plugins: { list: async () => starting } },
+      rpc: { listLifecycle: held },
+    });
+    await advance(READ_DEADLINE_MS + 100);
+    assert.ok(slot.getByText("Couldn’t load snoozes."));
+    assert.deepEqual(rows(slot), ["a"]);
+    assert.equal(shimmers(slot.getByRole("region", { name: "Captains" })), 1);
+  });
+
   it("names Captains when their counts could not be read", async () => {
     const { read, retry } = failedRead();
     const slot = mount({
@@ -562,18 +775,50 @@ describe("Captains", () => {
     assert.equal(shimmers(slot.container), 0);
   });
 
-  it("names Captains, and stops waiting, when bb's plugin list keeps failing", async () => {
+  it("names Captains, and stops trying, when bb's plugin list keeps failing", async () => {
     jest.useFakeTimers();
+    let tries = 0;
+    let changed!: (event: object) => void;
     const slot = mount({
       threads: [thread("a"), captain("thr_one")],
-      sdk: { plugins: { list: fails } },
+      sdk: {
+        subscribe: (({ event, callback }: { event: string; callback: typeof changed }) => {
+          if (event === "system:changed") changed = callback;
+          return () => {};
+        }) as never,
+        plugins: {
+          list: () => {
+            tries += 1;
+            return fails();
+          },
+        },
+      },
     });
-    for (let second = 0; second < 20; second++) {
-      await act(async () => jest.advanceTimersByTime(1_000));
-    }
+    const wait = async (seconds: number) => {
+      for (let second = 0; second < seconds; second++) {
+        await act(async () => jest.advanceTimersByTime(1_000));
+      }
+    };
+    await wait(20);
     assert.ok(slot.getByText("Couldn’t load Captains."));
     assert.deepEqual(rows(slot), ["thr_one", "a"]);
     assert.equal(shimmers(slot.container), 0);
+    assert.equal(tries, 4);
+    await wait(120);
+    assert.equal(tries, 4);
+    // Retry has all its tries again, and shimmers through them.
+    fireEvent.click(slot.getByRole("button", { name: "Retry" }));
+    await wait(2);
+    assert.ok(shimmers(slot.container) > 0);
+    assert.ok(slot.queryByText(/Couldn’t load/) === null);
+    await wait(20);
+    assert.equal(tries, 8);
+    assert.ok(slot.getByText("Couldn’t load Captains."));
+    // So does a plugin change.
+    await act(async () => changed({ changes: ["plugins-changed"] }));
+    assert.ok(slot.queryByText(/Couldn’t load/) === null);
+    await wait(20);
+    assert.equal(tries, 12);
   });
 
   it("gives up New Captain's place once bb is known to lack Captain", async () => {
@@ -664,6 +909,37 @@ describe("rows that wait on their own", () => {
     assert.equal(silent.columns(), "shared");
   });
 
+  it("reads the main machine only while connected, and again on reconnect", async () => {
+    let asked = 0;
+    const slot = mount({
+      connection: "reconnecting",
+      sdk: { system: { config: () => ((asked += 1), held()) } },
+    });
+    await pause(20);
+    assert.equal(asked, 0);
+    await slot.behavior.setRealtimeConnectionState("connected");
+    assert.equal(asked, 1);
+    await slot.behavior.setRealtimeConnectionState("reconnecting");
+    await slot.behavior.setRealtimeConnectionState("connected");
+    assert.equal(asked, 2);
+  });
+
+  it("shows Settled, not an empty list, while its only threads are undecided", async () => {
+    const slot = mount({
+      threads: [makeSettledThread("crew", { parentThreadId: "gone" })],
+      sdk: {
+        threads: {
+          list: ({ threadIds }: { threadIds?: string[] }) =>
+            threadIds === undefined ? Promise.resolve([]) : held(),
+        },
+      },
+    });
+    // No count: none is known yet.
+    fireEvent.click(await slot.findByRole("button", { name: "Settled" }));
+    assert.equal(shimmers(slot.getByRole("region", { name: "Settled" })), 1);
+    assert.ok(slot.queryByText("No threads yet") === null);
+  });
+
   it("lists a settled thread whose parent never could be read", async () => {
     jest.useFakeTimers();
     const slot = mount({
@@ -728,11 +1004,49 @@ describe("New Captain's projects", () => {
     );
   });
 
-  it("say when they could not be read", async () => {
-    await render("error");
-    assert.ok(screen.getByText("Couldn’t load projects."));
-    assert.ok(screen.getByRole("button", { name: "Retry" }));
-    assert.ok(screen.queryByText(/No bb projects/) === null);
+  it("say when they could not be read, and shimmer from Retry until bb answers", async () => {
+    const { runtime } = sdkRuntime();
+    const original = runtime.experimental_useSidebarThreads;
+    const asked: unknown[] = [];
+    // bb reads again when a reader mounts on the failed read.
+    runtime.experimental_useSidebarThreads = (options: unknown) => {
+      asked.push(options);
+      return { status: answer };
+    };
+    let answer = "loading";
+    try {
+      const { update } = await render("error");
+      assert.ok(screen.getByText("Couldn’t load projects."));
+      assert.ok(screen.queryByText(/No bb projects/) === null);
+      assert.equal(asked.length, 0);
+      const retry = () => fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      retry();
+      await act(async () => {});
+      assert.equal(shimmers(screen.getByRole("dialog")), 2);
+      assert.ok(screen.queryByText(/Couldn’t load/) === null);
+      // The list's own read, archive and all.
+      assert.deepEqual(asked[0], { experimental_lifecycles: ["active", "archived"] });
+      answer = "error";
+      update("error", []);
+      await waitFor(() => assert.ok(screen.getByText("Couldn’t load projects.")));
+      answer = "loading";
+      retry();
+      await act(async () => {});
+      assert.equal(shimmers(screen.getByRole("dialog")), 2);
+      answer = "ready";
+      update("ready", [{ id: "one", name: "One" }]);
+      await waitFor(() => assert.ok(screen.getByRole("checkbox", { name: "One" })));
+    } finally {
+      runtime.experimental_useSidebarThreads = original;
+    }
+  });
+
+  it("ask for no repo while there is none to pick", async () => {
+    await render("loading");
+    const start = screen.getByRole("button", { name: "Start Captain" });
+    assert.equal(start.hasAttribute("disabled"), true);
+    fireEvent.submit(start.closest("form")!);
+    assert.ok(screen.queryByText(/Pick at least one/) === null);
   });
 });
 
@@ -791,6 +1105,80 @@ describe("the rail's menu", () => {
     assert.equal(pin.getAttribute("aria-checked"), "true");
   });
 
+  it("keeps the failure and its Retry together at the end of the menu", async () => {
+    // Nothing is left over from another test's Retry.
+    await open({});
+    const alert = screen.getByRole("alert");
+    const retry = screen.getByRole("menuitem", { name: "Retry" });
+    assert.equal(alert.nextElementSibling === retry, true);
+    assert.equal(alert.parentElement!.classList.contains("gtd-rail-failure"), true);
+    assert.equal(alert.parentElement!.nextElementSibling === null, true);
+  });
+
+  it("brings Retry back when the settings never answer, and drops an old answer", async () => {
+    const answers = [deferred<{ values: object }>(), deferred<{ values: object }>()];
+    let asked = 0;
+    await open({
+      sdk: {
+        plugins: {
+          list: async () => ({ plugins: [] }),
+          getSettings: () => answers[asked++]!.promise,
+        },
+        subscribe: () => () => {},
+      },
+    });
+    jest.useFakeTimers();
+    const retry = () => fireEvent.click(screen.getByRole("menuitem", { name: "Retry" }));
+    retry();
+    await advance(READ_DEADLINE_MS + 100);
+    assert.equal(screen.getByRole("alert").textContent, "Could not load settings.");
+    retry();
+    await act(async () => answers[1]!.resolve({ values: { railVisibility: "" } }));
+    assert.ok(screen.queryByRole("alert") === null);
+    await act(async () => answers[0]!.reject(new Error("The read failed.")));
+    assert.ok(screen.queryByRole("alert") === null);
+    assert.equal(asked, 2);
+  });
+
+  it("follows bb's own settings again once they arrive", async () => {
+    const { runtime, react } = sdkRuntime();
+    const original = runtime.useSettings;
+    let values: object | undefined;
+    let changed!: () => void;
+    runtime.useSettings = () => {
+      const [, redraw] = react.useReducer((count: number) => count + 1, 0);
+      changed = redraw;
+      return { values, isLoading: false };
+    };
+    try {
+      await open({
+        sdk: {
+          plugins: {
+            list: async () => ({ plugins: [] }),
+            getSettings: async () => ({ values: { groupThreadsByProject: true } }),
+          },
+          subscribe: () => () => {},
+        },
+      });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Retry" }));
+      await act(async () => {});
+      const display = await sub("Display");
+      const ticked = () =>
+        within(display).getByRole("menuitemradio", { checked: true }).textContent!.trim();
+      assert.equal(ticked(), "Group by project");
+      // bb reads them again after a save.
+      values = { groupThreadsByProject: false };
+      act(() => changed());
+      assert.equal(ticked(), "Flat list");
+      // From then on Retry's older value is gone.
+      values = undefined;
+      act(() => changed());
+      assert.equal(screen.getByRole("alert").textContent, "Could not load settings.");
+    } finally {
+      runtime.useSettings = original;
+    }
+  });
+
   it("shimmers in Server until bb Desktop lists the servers", async () => {
     await open({
       settings: {},
@@ -805,5 +1193,38 @@ describe("the rail's menu", () => {
     const server = await sub("Server");
     assert.equal(shimmers(server), 2);
     assert.ok(within(server).queryByText(document.defaultView!.location.hostname) === null);
+  });
+});
+
+describe("a warm open", () => {
+  it("draws once", async () => {
+    const { useListGate } = await import("../hooks/use-list-gate.ts");
+    let renders = 0;
+    const read = { name: "", state: "ready", retrying: false, retry() {} } as const;
+    renderSlot(
+      {
+        component: () => {
+          renders += 1;
+          assert.equal(useListGate([read]).open, true);
+          return null;
+        },
+      },
+      {},
+    );
+    assert.equal(renders, 1);
+  });
+
+  it("stores only what changed", async () => {
+    const { saveAnswer } = await import("../lib/saved-answer.ts");
+    const writes = spyOn(Storage.prototype, "setItem");
+    try {
+      saveAnswer("x", { one: 1 });
+      saveAnswer("x", { one: 1 });
+      assert.equal(writes.mock.calls.length, 1);
+      saveAnswer("x", { one: 2 });
+      assert.equal(writes.mock.calls.length, 2);
+    } finally {
+      writes.mockRestore();
+    }
   });
 });

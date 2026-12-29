@@ -1208,13 +1208,9 @@ button.gtd-nested-disclosure svg {
   position: sticky;
   bottom: 0;
   flex-shrink: 0;
-  overflow: hidden;
-  padding: 6px 8px;
   background: var(--popover);
   font-size: var(--text-sm);
   line-height: var(--text-sm--line-height);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 @media (max-width: 767px) {
   .gtd-rail-failure {

@@ -42,21 +42,24 @@ export interface CollapsedThreadsApi {
 export function useCollapsedThreads(
   familyIds: readonly string[] = NO_FAMILIES,
 ): CollapsedThreadsApi {
-  const { data, error, isFetching, read } = useListRead("listExpandedThreads", "open threads");
+  const { data, live, error, isFetching, read } = useListRead(
+    "listExpandedThreads",
+    "open threads",
+  );
 
   const [intents, setIntents] = useState(NO_INTENTS);
-  // A read landed when its data changed (nothing predicts on it), or, since an
-  // unchanged answer keeps the old data, when a fetch finished cleanly or a
-  // success cleared a failed refresh. The error is a new object each render,
-  // so only whether there is one is compared.
+  // A read landed when its answer changed (nothing predicts on it), or, since
+  // an unchanged one keeps the old data, when a fetch finished cleanly or a
+  // success cleared a failed refresh. This browser's copy is no answer. The
+  // error is a new object each render, so only whether there is one is compared.
   const failed = Boolean(error);
-  const [checked, setChecked] = useState({ data, failed, isFetching });
-  if (data !== checked.data || failed !== checked.failed || isFetching !== checked.isFetching) {
-    setChecked({ data, failed, isFetching });
+  const [checked, setChecked] = useState({ live, failed, isFetching });
+  if (live !== checked.live || failed !== checked.failed || isFetching !== checked.isFetching) {
+    setChecked({ live, failed, isFetching });
     const landed =
-      data !== undefined &&
+      live !== undefined &&
       !failed &&
-      (data !== checked.data || (checked.isFetching && !isFetching) || checked.failed);
+      (live !== checked.live || (checked.isFetching && !isFetching) || checked.failed);
     const held = new Map(
       [...intents].filter(
         ([id, intent]) =>

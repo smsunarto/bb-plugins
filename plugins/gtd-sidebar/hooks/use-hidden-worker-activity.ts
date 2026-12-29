@@ -6,12 +6,14 @@ import {
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
+import { READ_DEADLINE_MS } from "../lib/read-until-answered";
 import { saveAnswer, useSavedAnswer } from "../lib/saved-answer";
-import type { ListRead } from "./use-list-gate";
+import { useTimedRead, type ListRead } from "./use-list-gate";
 
 type WorkerList = Awaited<ReturnType<PluginBrowserBbSdk["threads"]["list"]>>;
 
 const SAVED = "workers";
+const savedCounts = z.array(z.tuple([z.string(), z.number()]));
 const RUNNING = new Set(["pending", "starting", "active", "stopping"]);
 /** Plugins whose workers run hidden under the thread that launched them. */
 const WORKER_PLUGINS = ["review", "scott-engineering", "scott-advisor"];
@@ -83,10 +85,9 @@ export function useHiddenWorkerActivity(
 ): HiddenWorkerActivityState {
   const sdk = useSdk();
   const connection = useRealtimeConnectionState();
-  const refreshRef = useRef<(() => void) | null>(null);
   const refreshNowRef = useRef<(() => unknown) | null>(null);
   const previousConnection = useRef(connection);
-  const saved = useSavedAnswer(SAVED, z.array(z.tuple([z.string(), z.number()])));
+  const saved = useSavedAnswer(SAVED, savedCounts);
   const [counts, setCounts] = useState<ReadonlyMap<string, number>>(() => new Map(saved));
   const [state, setState] = useState<ListRead["state"]>("loading");
 
@@ -95,26 +96,20 @@ export function useHiddenWorkerActivity(
     // One lookup at a time. A change during it marks the lookup dirty, and a
     // follow-up starts when it lands, so every finished lookup is the newest
     // and always applies.
-    let inFlight = false;
+    let lookup: { startedAt: number; done: Promise<void> } | undefined;
+    let stop = new AbortController();
     let dirty = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // When the current burst of changes began; a steady stream still reads
     // within `BURST_MAX_WAIT_MS` of its first change.
     let burstStartedAt: number | undefined;
     let retryDelay = 1000;
-    const controller = new AbortController();
-    const refresh = async () => {
-      clearTimeout(timer);
-      burstStartedAt = undefined;
-      inFlight = true;
-      dirty = false;
+    const read = async (signal: AbortSignal) => {
       try {
         const results = await Promise.allSettled(
-          WORKER_PLUGINS.map((originPluginId) =>
-            listWorkers(sdk, originPluginId, controller.signal),
-          ),
+          WORKER_PLUGINS.map((originPluginId) => listWorkers(sdk, originPluginId, signal)),
         );
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
         const next = runningByOwner(
           results.map((result) => {
             if (result.status === "rejected") throw result.reason;
@@ -131,18 +126,28 @@ export function useHiddenWorkerActivity(
         );
       } catch {
         // Preserve known running work through a failed read; a retry or reconnect reconciles it.
-        if (controller.signal.aborted) return;
         setState((current) => (current === "ready" ? current : "failed"));
         if (dirty) return;
-        timer = setTimeout(() => void refresh(), retryDelay);
+        timer = setTimeout(refresh, retryDelay);
         retryDelay = Math.min(retryDelay * 2, 30000);
       } finally {
-        inFlight = false;
-        if (!controller.signal.aborted && dirty) schedule();
+        if (!signal.aborted) {
+          lookup = undefined;
+          if (dirty) schedule();
+        }
       }
     };
+    const refresh = () => {
+      clearTimeout(timer);
+      burstStartedAt = undefined;
+      dirty = false;
+      stop.abort();
+      stop = new AbortController();
+      lookup = { startedAt: Date.now(), done: read(stop.signal) };
+      return lookup.done;
+    };
     const schedule = () => {
-      if (inFlight) {
+      if (lookup) {
         dirty = true;
         return;
       }
@@ -150,18 +155,16 @@ export function useHiddenWorkerActivity(
       burstStartedAt ??= now;
       clearTimeout(timer);
       timer = setTimeout(
-        () => void refresh(),
+        refresh,
         Math.max(0, Math.min(BURST_DEBOUNCE_MS, burstStartedAt + BURST_MAX_WAIT_MS - now)),
       );
     };
     const refreshNow = () => {
-      if (inFlight) {
-        dirty = true;
-        return;
-      }
-      return refresh();
+      // One out past the deadline may never answer.
+      if (!lookup || Date.now() - lookup.startedAt >= READ_DEADLINE_MS) return refresh();
+      dirty = true;
+      return lookup.done;
     };
-    refreshRef.current = schedule;
     refreshNowRef.current = refreshNow;
     const unsubscribe = sdk.subscribe({
       event: "thread:changed",
@@ -171,25 +174,26 @@ export function useHiddenWorkerActivity(
     });
     void refresh();
     return () => {
-      controller.abort();
+      stop.abort();
       clearTimeout(timer);
       unsubscribe();
-      if (refreshRef.current === schedule) refreshRef.current = null;
-      if (refreshNowRef.current === refreshNow) refreshNowRef.current = null;
+      refreshNowRef.current = null;
     };
   }, [sdk]);
 
   useEffect(() => {
     const previous = previousConnection.current;
     previousConnection.current = connection;
-    if (previous !== "connected" && connection === "connected") refreshRef.current?.();
+    if (previous !== "connected" && connection === "connected") refreshNowRef.current?.();
   }, [connection]);
 
   const refresh = useCallback(() => refreshNowRef.current?.(), []);
-  const read = useMemo<ListRead>(
-    () => ({ name: "running reviews", state, saved: saved !== undefined, retry: refresh }),
-    [state, saved, refresh],
-  );
+  const read = useTimedRead({
+    name: "running reviews",
+    state,
+    saved: saved !== undefined,
+    retry: refresh,
+  });
 
   const enrichedThreads = useMemo(() => {
     if (counts.size === 0) return threads;

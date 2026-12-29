@@ -101,6 +101,39 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
   });
 
   describe("useCollapsedThreads", () => {
+    it("holds a fold over this browser's copy until a read answers", async () => {
+      localStorage.setItem("gtd-sidebar:listExpandedThreads", '{"threadIds":[]}');
+      let read: () => Promise<Folds> = async () => {
+        throw new Error("The read failed.");
+      };
+      const slot = renderSlot(
+        { component: FoldProbe },
+        { familyIds: ["t"] },
+        {
+          rpc: {
+            listExpandedThreads: () => read(),
+            setThreadCollapsed: async () => ({ threadIds: ["t"] }),
+          } as never,
+        },
+      );
+      await flush();
+      const folds = () => slot.getByRole("status").textContent;
+      assert.equal(folds(), "t");
+      fireEvent.click(slot.getByRole("button", { name: "Fold" }));
+      await flush();
+      assert.equal(folds(), "");
+      // The read runs again, which clears its error but answers nothing.
+      const answer = deferred<Folds>();
+      read = () => answer.promise;
+      const reread = slot.behavior.experimental_invalidateRpc(["collapsed"]);
+      await flush();
+      assert.equal(folds(), "");
+      answer.resolve({ threadIds: ["t"] });
+      await reread;
+      await flush();
+      assert.equal(folds(), "");
+    });
+
     it("loads a saved expansion despite roster updates with the same families", async () => {
       const pending = deferred<Folds>();
       let reads = 0;
