@@ -7,7 +7,7 @@ const ROW = "[data-captain-item]";
 /** What brings answers the user waits for: it opens a row, or goes to another guided step. */
 const LEADS = "[data-captain-toggle], [data-captain-opens], [data-captain-steps] li button";
 /** How often the buttons are looked at. */
-const LOOK_MS = 100;
+export const LOOK_MS = 100;
 
 /** Where a button stands, on the screen and `inList`, scrolled or not, and since when. */
 type Stand = { box: DOMRect; inList: number; at: number };

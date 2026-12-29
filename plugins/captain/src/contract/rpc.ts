@@ -561,7 +561,7 @@ export const captainContract = defineRpcContract({
    */
   shipReady: {
     experimental_description:
-      "Answer Ship to Captain ship questions. One that does not pass a fresh check stays open with the reason, unless seen names it.",
+      "Answer Ship to Captain ship questions. One that does not pass a fresh check stays open, unless seen names the reason.",
     input: z
       .object({
         captainId: threadId,

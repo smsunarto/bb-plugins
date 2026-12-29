@@ -63,14 +63,6 @@ const shows = (page: Page, selector: string, wanted = true) =>
     [selector, wanted] as const,
     `${selector} ${wanted ? "shown" : "gone"}`,
   );
-/** The browser has told what is on screen, which it does by its own frames. */
-const onScreen = (page: Page) =>
-  page.evaluate(
-    () =>
-      new Promise<void>((done) => {
-        new IntersectionObserver((_, own) => (own.disconnect(), done())).observe(document.body);
-      }),
-  );
 const named = (name: string) => `button[aria-label="${name}"]`;
 
 /** Draws the banner; `ready` is what shows once it has read all it needs. */
@@ -89,11 +81,6 @@ const WINDOWS = [
   [1280, 900, 728],
   [390, 844, 358],
   [320, 844, 288],
-] as const;
-/** Phones with a keyboard up: too low for an opened question. */
-const LOW = [
-  [390, 495, 358],
-  [320, 495, 288],
 ] as const;
 /** Runs one case in every window, each with a page of its own. */
 const everywhere =
@@ -412,7 +399,6 @@ test(
       await page.evaluate(() => window.captain.review());
       await until(page, () => document.body.textContent.includes("2 checks failed"), null, "it");
       expect(await places(), size).toEqual(before);
-      await onScreen(page);
       await pass(page, wait);
       await counts(page, await middleOf(button(page, "Ship BBP-3")), size);
       expect(await page.evaluate(() => window.captain.state().seen), `${size}, ${wait} ms`).toEqual(
@@ -423,39 +409,54 @@ test(
   }),
 );
 
-test(
-  "a reason scrolled out of an opened question does not go along, whatever else of its lines shows",
-  everywhere(async (page, size) => {
-    for (const shown of [false, true]) {
-      await draw(page, { unreviewed: true, steps: true }, named("Ship BBP-3"));
-      await toggle(page, "ask:a3");
-      await page.evaluate(() => window.captain.review());
-      await shows(page, "[data-testid=ship-checks-badge]");
-      const [reason, retry] = await page.evaluate((whole) => {
-        const [body, badge] = ["[data-captain-body]", "[data-testid=ship-checks-badge]"].map(
-          (each) => document.querySelector(each)!,
-        );
-        // The list ends just under the badge, or shows it.
-        const over = badge!.getBoundingClientRect().bottom - body!.getBoundingClientRect().top;
-        body!.scrollTop += over + (whole ? -60 : 1);
-        const top = body!.getBoundingClientRect().top;
-        const again = [...document.querySelectorAll("button")].find((each) =>
-          each.textContent.includes("Retry checks"),
-        )!;
-        return [badge!, again].map((each) => each.getBoundingClientRect().bottom > top);
-      }, shown);
-      expect([reason, retry], size).toEqual([shown, true]);
-      await onScreen(page);
-      await pass(page, 900);
-      const ship = page.locator('[data-captain-item="ask:a3"] [data-captain-ship-answers] button');
-      await ship.first().focus();
-      await page.keyboard.press("Space");
-      await pass(page, 20);
-      expect(await page.evaluate(() => window.captain.state().seen), `${size}, ${shown}`).toEqual([
-        shown ? "2 checks failed" : null,
-      ]);
-    }
-  }, LOW),
+/** Where a reason of an opened question is: the list's scroll that has it there, in windows so low. */
+const PLACES: Record<string, { height: number; seen: boolean; to: (badge: DOMRect) => number }> = {
+  "in view": { height: 667, seen: true, to: ({ top }) => top - 60 },
+  "in view of a lower window": { height: 495, seen: true, to: ({ top }) => top - 60 },
+  "above it, with Retry checks in view": {
+    height: 495,
+    seen: false,
+    to: ({ bottom }) => bottom + 1,
+  },
+  "under the answers": { height: 667, seen: false, to: () => 0 },
+};
+test.each(Object.entries(PLACES))(
+  "a reason goes along only from where it can be read: %s",
+  async (_, { height, seen, to }) => {
+    await everywhere(
+      async (page, size) => {
+        await draw(page, { unreviewed: true, steps: true }, named("Ship BBP-3"));
+        await toggle(page, "ask:a3");
+        await page.evaluate(() => window.captain.review());
+        await shows(page, "[data-testid=ship-checks-badge]");
+        const at = await page.evaluate(() => {
+          const [body, badge] = ["[data-captain-body]", "[data-testid=ship-checks-badge]"].map(
+            (each) => document.querySelector(each)!.getBoundingClientRect(),
+          );
+          const { scrollTop } = document.querySelector("[data-captain-body]")!;
+          const by = scrollTop - body!.top;
+          return { top: badge!.top + by, bottom: badge!.bottom + by } as DOMRect;
+        });
+        await page.evaluate((top) => {
+          document.querySelector("[data-captain-body]")!.scrollTop = top;
+        }, to(at));
+        const front = await page.evaluate(() => {
+          const badge = document.querySelector("[data-testid=ship-checks-badge]")!;
+          const { x, y, width, height: tall } = badge.getBoundingClientRect();
+          return badge.contains(document.elementFromPoint(x + width / 2, y + tall / 2));
+        });
+        expect(front, size).toBe(seen);
+        await pass(page, 900);
+        const answers = '[data-captain-item="ask:a3"] [data-captain-ship-answers] button';
+        await page.locator(answers).first().focus();
+        await page.keyboard.press("Space");
+        await pass(page, 20);
+        const state = await page.evaluate(() => window.captain.state());
+        expect(state.seen, size).toEqual([seen ? "2 checks failed" : null]);
+      },
+      [[390, height, 358]],
+    )();
+  },
 );
 
 /** Moves long past, after which the row stands still: the first press has to count. */
@@ -559,11 +560,10 @@ test.each(Object.entries(AWAY))(
   async (_, { few = false, away }) => {
     await everywhere(
       async (page, size) => {
-        for (const wait of [40, SETTLE_MS]) {
+        for (const wait of [40, SETTLE_MS + 100]) {
           await draw(page, { unreviewed: true, few }, "[data-captain-item]");
           await pass(page, 1000);
           await away(page, true);
-          await onScreen(page);
           await page.evaluate(() => window.captain.review());
           await until(
             page,
@@ -571,11 +571,9 @@ test.each(Object.entries(AWAY))(
             null,
             "it",
           );
-          await onScreen(page);
           await pass(page, 1200);
           await away(page, false);
           await shows(page, named("Ship BBP-3"));
-          await onScreen(page);
           await pass(page, wait);
           await button(page, "Ship BBP-3").focus();
           await page.keyboard.press("Space");

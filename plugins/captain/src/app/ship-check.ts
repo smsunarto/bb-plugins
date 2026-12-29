@@ -5,6 +5,7 @@ import type { ShipHold } from "../contract/ship.ts";
 import { usePageVisible } from "./banner-actions.tsx";
 import { createKeyedStore } from "./collapsed-storage.ts";
 import { SETTLE_MS } from "./loading.tsx";
+import { LOOK_MS } from "./moved-buttons.ts";
 import { plural, useCaptainMutation } from "./rpc-hooks.ts";
 
 /** How long the banner says what became of an answer whose row may be gone. */
@@ -22,14 +23,12 @@ export function useBriefly<T>(rest: T) {
   return state;
 }
 
-/** How much of a reason is on screen for it to be read. */
-const HALF = 0.5;
-
+type ShipStop = ShipHold & { at: number };
 export type ShipState = {
   /** `shipping` is known to pass: the question goes at once. `checking` stays until it is read. */
   step?: "checking" | "shipping" | "sent";
   /** Why the server did not ship it. */
-  stop?: ShipHold & { at: number };
+  stop?: ShipStop;
   /** Why the last press has no answer from the server. */
   failed?: string;
 };
@@ -38,15 +37,15 @@ export type ShipState = {
 export const shipStore = createKeyedStore<ReadonlyMap<string, ShipState>>(new Map());
 
 /** Sends Ship: `ready` when all are known to pass, else with what the user had read against it. */
-export type SendShip = (askIds: readonly string[], ready: boolean, seen?: string) => void;
+export type SendShip = (askIds: string[], ready: boolean, seen?: string) => void;
 
 /** Ships changes on one press. The server reads each again, and alone decides. */
 export function useOneClickShip(
   captainId: string,
   /** All that wait for the user: what is kept of other questions is dropped. */
   items: readonly QueueItem[],
-  /** Tells that an answer the server holds did not reach the Captain. */
-  warn: (message: string) => void,
+  /** Tells that an answer the server holds did not reach the Captain, until the next press. */
+  warn: (message: string | null) => void,
   onAnswered?: (askId: string) => void,
 ) {
   const { mutate } = useCaptainMutation("shipReady");
@@ -68,14 +67,15 @@ export function useOneClickShip(
     const here = () => askIds.filter((id) => shipStore.get(captainId).has(id));
     set((_, cur) => ({ ...cur, step: ready ? "shipping" : "checking" }));
     say("Checking…");
+    warn(null);
     try {
-      const { results } = await mutate({ captainId, askIds: [...askIds], ...(seen && { seen }) });
+      const { results } = await mutate({ captainId, askIds, ...(seen && { seen }) });
       const stops = new Map<string, ShipState>();
-      for (const { askId, state, reason, ...rest } of results)
-        if (state === "stopped") stops.set(askId, { stop: { reason: reason!, ...rest } });
+      for (const result of results)
+        if (result.state === "stopped") stops.set(result.askId, { stop: result as ShipStop });
         else {
-          onAnswered?.(askId);
-          if (state === "undelivered") warn(reason!);
+          onAnswered?.(result.askId);
+          if (result.state === "undelivered") warn(result.reason);
         }
       set((id) => stops.get(id) ?? { step: "sent" }, here());
       say(`${askIds.length - stops.size} of ${plural(askIds.length, "change")} sent to ship`);
@@ -90,7 +90,7 @@ export function useOneClickShip(
 
 /**
  * What a press on Ship does: it tells the server what the user had time to read against the change.
- * `readRef` goes on what says that reason: only while it is on screen is it read.
+ * `readRef` goes on what says that reason: only while that is in front on the screen is it read.
  */
 export function useShipPress(
   { hold, ready, step, failed }: { hold: ShipHold | null | undefined; ready: boolean } & ShipState,
@@ -102,15 +102,18 @@ export function useShipPress(
   const readRef = useCallback(
     (says: HTMLElement | null) => {
       if (!says || !reason || !visible) return;
-      const observer = new IntersectionObserver(
-        (entries) => {
-          since.current = entries.at(-1)!.intersectionRatio < HALF ? Infinity : performance.now();
-        },
-        { threshold: HALF },
-      );
-      observer.observe(says);
+      const look = () => {
+        const { x, y, width, height } = says.getBoundingClientRect();
+        // Out of a list's view, or under the answers that stick to its end, it is not in front.
+        const front = document.elementFromPoint(x + width / 2, y + height / 2);
+        since.current = says.contains(front)
+          ? Math.min(since.current, performance.now())
+          : Infinity;
+      };
+      look();
+      const timer = setInterval(look, LOOK_MS);
       return () => {
-        observer.disconnect();
+        clearInterval(timer);
         since.current = Infinity;
       };
     },

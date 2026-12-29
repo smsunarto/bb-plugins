@@ -313,17 +313,16 @@ export function cleanupBannerTest(): void {
   shipStore.clear();
 }
 
-/** jsdom lays nothing out: all that is drawn is on screen at once. A real browser keeps its own. */
-globalThis.IntersectionObserver ??= class {
-  readonly #tell: IntersectionObserverCallback;
-  constructor(tell: IntersectionObserverCallback) {
-    this.#tell = tell;
-  }
-  observe(target: Element) {
-    this.#tell([{ target, intersectionRatio: 1 } as IntersectionObserverEntry], this as never);
-  }
-  disconnect() {}
-} as unknown as typeof IntersectionObserver;
+// jsdom lays nothing out: what was measured last is in front. A real browser keeps its own.
+if (typeof document !== "undefined" && !("elementFromPoint" in document)) {
+  const last: Element[] = [];
+  const measure = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function () {
+    last[0] = this;
+    return measure.call(this);
+  };
+  Object.assign(document, { elementFromPoint: () => last[0] ?? null });
+}
 
 /** Stops the clock the click guards read, so a slow machine never runs it out; call to move it on. */
 export const stopClock = () => {

@@ -796,14 +796,7 @@ function NeedsYouRows({
       {items.length === 0 ? <EmptyState message="Nothing needs you." className="m-2" /> : null}
       <ul className="m-0 flex list-none flex-col p-0 empty:hidden">
         {shown.map((item) => (
-          <AskRow
-            key={item.key}
-            {...{ dismiss, captainId, item, now, panel }}
-            onShip={(...what) => {
-              warn(null);
-              void send(...what);
-            }}
-          />
+          <AskRow key={item.key} {...{ dismiss, captainId, item, now, panel }} onShip={send} />
         ))}
       </ul>
       {warning ? <ErrorAlert role="alert">{warning}</ErrorAlert> : null}
