@@ -59,6 +59,7 @@ async function relay(base: string) {
     { threadId, home, providerThreadId: "session", tools: new Map(), servers: [] },
     home,
     home,
+    {},
     client,
   );
   onTestFinished(close);
