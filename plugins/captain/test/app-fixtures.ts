@@ -659,10 +659,11 @@ export const ui = {
   mouse: (
     button: HTMLElement,
     nth = 1,
-    { x = placeOf(button), at }: { x?: number; at?: number } = {},
+    { x = placeOf(button), at = performance.now() }: { x?: number; at?: number } = {},
   ) => {
     const click = createEvent.click(button, { detail: nth, clientX: x });
-    if (at !== undefined) Object.defineProperty(click, "timeStamp", { value: at });
+    // jsdom times its events by a clock of its own.
+    Object.defineProperty(click, "timeStamp", { value: at });
     return fireEvent(button, click);
   },
   /** Shows one of the banner's lists. Radix's tabs listen for the press, not the click. */

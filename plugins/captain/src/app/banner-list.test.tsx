@@ -149,7 +149,7 @@ describe("shipping from a row", () => {
     await waitFor(() => expect(view.of("shipReady")).toHaveLength(1));
   });
 
-  // Rows that moved are in moved-rows.test.ts, where they have places.
+  // Rows that moved are in moved-buttons.test.ts, where they have places.
   test("the second click of a double click is dropped", async () => {
     const view = render([ship(1), ship(2)]);
     await waitFor(() => expect(U.btn(view.slot, "Ship BBP-2").disabled).toBe(false));
@@ -400,8 +400,14 @@ describe("answering from a row that says why to look first", () => {
     await refresh(view);
     await waitFor(() => U.hasText(row(view, "ask:a1"), "Blocker"));
     U.mouse(button);
+    // A busy page gets to a click late: this one was made as soon as the last.
+    const made = performance.now();
+    pass(700);
+    U.mouse(button, 1, { at: made });
     await U.settle();
     expect(view.inputsOf("resolveAsk")).toEqual([]);
+    U.mouse(button);
+    await waitFor(() => expect(view.of("resolveAsk")).toHaveLength(1));
   });
 
   test.each<[string, Row, string]>([
