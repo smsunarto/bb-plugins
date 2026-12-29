@@ -45,6 +45,12 @@ appendFileSync(
   join(home, "requests.jsonl"),
   JSON.stringify({ args, input, cwd: process.cwd(), session }) + "\n",
 );
+// Report what this CLI got from its mcp.json and its environment.
+const { TEST_SERVERS_FILE: report, BB_LOCAL_ACCESS_TOKEN: leaked } = process.env;
+if (report) {
+  const { mcpServers } = JSON.parse(readFileSync(join(home, "mcp.json"), "utf8"));
+  writeFileSync(report, JSON.stringify({ mcpServers, leaked }));
+}
 let seq = 0;
 function emit(type, payload) {
   process.stdout.write(

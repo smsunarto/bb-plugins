@@ -7,7 +7,10 @@ import {
   type CommandDeps,
 } from "./deps.ts";
 
-import { attachReviewer, dispatchRound } from "../rounds.ts";
+import { attachReviewer, checkTaskRepo, dispatchRound } from "../rounds.ts";
+import { repoPolicy } from "../repos.ts";
+import { shellWord } from "../asks.ts";
+import { isSafeRef, readRepoLines, sameRepo } from "../ship-data.ts";
 import { roleSources } from "../role-settings.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { adoptThread, crewResultItem, pendingPart, runningItem } from "../adopt.ts";
@@ -25,7 +28,7 @@ import {
   type CrewThread,
   recordDispatched,
 } from "../crew.ts";
-import { Refusal, refuse, render, type Blocker, type Item } from "../output.ts";
+import { Refusal, refuse, refuseWith, render, type Blocker, type Item } from "../output.ts";
 import { rungLabel, type Rung } from "../../contract/ladder.ts";
 import {
   pickRung,
@@ -80,6 +83,7 @@ type Flags = {
   neutralAttachmentIds: readonly string[];
   issue?: string | undefined;
   again: boolean;
+  afterAsk?: string;
   dryRun: boolean;
   baseBranch: string | undefined;
   thread: string | undefined;
@@ -154,6 +158,12 @@ export function dispatchCommand(deps: CommandDeps) {
         type: "boolean",
         description: "Start another thread even when a live one has this task and role",
       },
+      "after-ask": {
+        type: "string",
+        placeholder: "id",
+        description:
+          "With --again, move a final review round to the repo the brief names now: the task decision the user answered Fix & check",
+      },
       "dry-run": {
         type: "boolean",
         description: "Print the resolved rung, preset, machine and branch without spawning",
@@ -168,11 +178,16 @@ export function dispatchCommand(deps: CommandDeps) {
         neutralAttachmentIds: options["neutral-attachment"],
         issue: options.issue,
         again: options.again,
+        afterAsk: options["after-ask"]?.trim() || undefined,
         dryRun: options["dry-run"],
         baseBranch: options["base-branch"]?.trim() || undefined,
         thread: options.thread?.trim() || undefined,
         rung: parseRungFlag(options.rung),
       };
+      for (const name of ["base-branch", "baseline"] as const) {
+        const ref = options[name]?.trim();
+        if (ref && !isSafeRef(ref)) refuseWith(`--${name} is not a branch name`, "pass a branch");
+      }
       const { captain } = await actingFor(deps, ctx, { captain: options.captain });
       if (options.repo !== undefined)
         flags.bbProjectId = await selectCheckout(deps, captain, options.repo.trim());
@@ -216,9 +231,22 @@ function dispatchHint(task: TasksTask, role: Role, bbProjectId?: string) {
   return `bb captain dispatch ${task.key} --role ${ROLE_SPECS[role].label}${repo}`;
 }
 
-function retryDispatch(unit: Unit) {
-  return "rerun " + dispatchHint(unit.task, unit.role, unit.bbProjectId);
+/** The same dispatch in another project, with every flag that decides what it starts. */
+function dispatchIn(project: string | undefined, { task, role }: Unit, flags: Flags) {
+  const values = [
+    ["issue", flags.issue],
+    ["base-branch", flags.baseBranch],
+    ["baseline", flags.baseline],
+    ["rung", flags.rung],
+    ["after-ask", flags.afterAsk],
+    ...flags.neutralAttachmentIds.map((id) => ["neutral-attachment", id]),
+  ].flatMap(([name, value]) => (value == null ? [] : [` --${name} ${shellWord(String(value))}`]));
+  return dispatchHint(task, role, project) + (flags.again ? " --again" : "") + values.join("");
 }
+
+/** The answer to `--after-ask` is used up once a start went as far as bb. */
+const retryDispatch = (unit: Unit, flags: Flags) =>
+  "rerun " + dispatchIn(unit.bbProjectId, unit, { ...flags, afterAsk: undefined });
 
 async function refreshTask(plan: Plan, units: Unit[], flags: Flags) {
   const crew = await readCrew(plan.deps, plan.captain.threadId);
@@ -278,15 +306,63 @@ type RungCtx = {
   now: number;
 };
 
+const startProject = (captain: Captain, { bbProjectId, task }: Unit) =>
+  bbProjectId ?? findCaptainRepo(captain, task.key, task.projectId)?.bbProjectId ?? null;
+
+/** Refuse a start in a project bb deleted, and name the project that holds the repo now. */
+async function checkProjectExists(ctx: RungCtx, unit: Unit, id: string, flags: Flags) {
+  const { deps, captain, reader } = ctx;
+  if (!(await reader.projectDeleted(id))) return;
+  const dir = deps.registry.driveDir(captain.threadId);
+  const reposOf = (repo: Captain["repos"][number]) => {
+    const { repos, unreadable } = readRepoLines(repoPolicy(deps.drive, dir, repo).body);
+    return unreadable.length > 0 ? [] : repos;
+  };
+  const dead = captain.repos.find((r) => r.bbProjectId === id);
+  const named = readRepoLines(unit.task.description).repos;
+  const candidates = named.length > 0 || !dead ? named : reposOf(dead);
+  const wanted = candidates.length === 1 ? candidates[0] : undefined;
+  const holders: string[] = [];
+  for (const repo of captain.repos)
+    if (
+      reposOf(repo).some((name) => wanted && sameRepo(name, wanted)) &&
+      !(await reader.projectDeleted(repo.bbProjectId))
+    )
+      holders.push(repo.bbProjectId);
+  unit.blockers.push({
+    reason: `bb project ${id} of ${unit.task.key} is deleted`,
+    fix: !wanted
+      ? `write the one "Repo: <owner>/<repo>" line of its repo in ${unit.task.key}'s brief, then dispatch again`
+      : holders.length === 1
+        ? dispatchIn(holders[0], unit, flags)
+        : `dispatch again with --repo and the ID of the live bb project that holds the repo now, whose Drive file needs the line "Repo: ${wanted}"; bb captain repo list shows both`,
+  });
+}
+
+/** Refuse a start before anyone works when the project or the repo of the task is not clear. */
+async function checkStart(ctx: RungCtx, unit: Unit, flags: Flags) {
+  const { deps, captain } = ctx;
+  const { task, role } = unit;
+  const id = startProject(captain, unit);
+  if (id === null) return;
+  await checkProjectExists(ctx, unit, id, flags);
+  if (unit.blockers.length || (role !== "implement" && role !== "review")) return;
+  // Implement may start in the new repo first: a round there needs its branch.
+  const round = role === "review" ? deps.store.reviewRound(captain.threadId, task.id) : null;
+  try {
+    checkTaskRepo(deps, captain, id, task, round, role === "review" ? flags : {});
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    unit.blockers.push(...error.blockers);
+  }
+}
+
 async function planUnitRung(
   { deps, captain, settings, pool, reader, forced, now }: RungCtx,
   unit: Unit,
 ) {
   const { role } = unit;
-  const bbProjectId =
-    unit.bbProjectId ??
-    findCaptainRepo(captain, unit.task.key, unit.task.projectId)?.bbProjectId ??
-    null;
+  const bbProjectId = startProject(captain, unit);
   const check = (_rung: number, spec: Rung) =>
     reader.rungCheck({
       role,
@@ -338,7 +414,8 @@ async function planUnit(
         fix: `${held.fix}; when the user asked for a new thread, archive this one first`,
       });
   }
-  const existing = checkCheckout(ctx.deps, ctx.captain, crew, unit, flags);
+  const existing = await checkCheckout(ctx, crew, unit, flags);
+  if (!existing && !unit.blockers.length) await checkStart(ctx, unit, flags);
   if (!existing && !unit.blockers.length) await planUnitRung(ctx, unit);
   return unit;
 }
@@ -484,7 +561,7 @@ function unreadUnit({ deps, captain }: Plan, unit: Unit, flags: Flags, error: un
     const open = openStart(deps, captain.threadId, task.id, role);
     if (open) return startingItem(deps, unit, open);
   }
-  return failedItem(unit, error);
+  return failedItem(unit, flags, error);
 }
 
 function existingItem(
@@ -513,12 +590,13 @@ function startingItem(deps: CommandDeps, unit: Unit, error: StartPendingError): 
 }
 
 /** Nothing was started: every caller knows that no thread runs for the unit. */
-function failedItem(unit: Unit, error: unknown): Item {
+function failedItem(unit: Unit, flags: Flags, error: unknown): Item {
+  if (error instanceof Refusal) return unitItem(unit, "failed", { blockers: error.blockers });
   const detail = errorMessage(error);
   const blocker =
     error instanceof TasksError
       ? tasksBlocker(error)
-      : { reason: detail, fix: retryDispatch(unit) };
+      : { reason: detail, fix: retryDispatch(unit, flags) };
   return unitItem(unit, "failed", { detail, blockers: [blocker] });
 }
 
@@ -582,7 +660,7 @@ async function existingUnit(
     const blockers =
       error instanceof Refusal
         ? error.blockers
-        : [{ reason: errorMessage(error), fix: retryDispatch(unit) }];
+        : [{ reason: errorMessage(error), fix: retryDispatch(unit, flags) }];
     return { item: unitItem(unit, "exists", { thread, blockers, ok: false }), notes: [] };
   }
 }
@@ -595,7 +673,7 @@ async function dispatchUnit(
 ): Promise<{ item: Item; notes: string[] }> {
   const { captain, crew, deps } = plan;
   const notes: string[] = [];
-  const existing = checkCheckout(deps, captain, crew, unit, flags);
+  const existing = await checkCheckout(plan, crew, unit, flags);
   if (unit.blockers.length)
     return { item: unitItem(unit, "refused", { blockers: unit.blockers }), notes };
   if (existing !== undefined) {
@@ -605,7 +683,10 @@ async function dispatchUnit(
   if (open) return { item: startingItem(deps, unit, open), notes };
   const { choice, role } = unit;
   if (choice === null)
-    return { item: failedItem(unit, new Error("previous crew thread is no longer live")), notes };
+    return {
+      item: failedItem(unit, flags, new Error("previous crew thread is no longer live")),
+      notes,
+    };
   const presetName = rungPresetName(role, choice.rung);
   const defaults = resolveRoleDefaults(role, plan.settings);
   if (flags.dryRun) {
@@ -637,6 +718,7 @@ async function dispatchUnit(
       baseline: flags.baseline,
       neutralAttachmentIds: flags.neutralAttachmentIds,
       again: flags.again,
+      afterAsk: flags.afterAsk,
       known: new Set(crew.map((member) => member.thread.id)),
       cache: plan.reader,
       listProjects: plan.listProjects,
@@ -652,7 +734,7 @@ async function dispatchUnit(
     };
   } catch (error) {
     if (error instanceof StartPendingError) return { item: startingItem(deps, unit, error), notes };
-    return { item: failedItem(unit, error), notes };
+    return { item: failedItem(unit, flags, error), notes };
   }
 }
 
@@ -715,9 +797,8 @@ async function selectCheckout(deps: CommandDeps, captain: Captain, address: stri
   return matches[0]!.bbProjectId;
 }
 
-function checkCheckout(
-  deps: CommandDeps,
-  captain: Captain,
+async function checkCheckout(
+  { deps, captain, reader }: Pick<RungCtx, "deps" | "captain" | "reader">,
   crew: readonly CrewThread[],
   unit: Unit,
   flags: Flags,
@@ -726,7 +807,11 @@ function checkCheckout(
   const existing = flags.again
     ? undefined
     : findExistingCrewForTask(deps, captain.threadId, crew, task.id, role);
-  const implementations = role === "review" ? crewOnTask(crew, task, "implement") : [];
+  // One in a project deleted since cannot say where the task is now.
+  const implementations: CrewThread[] = [];
+  if (role === "review")
+    for (const member of crewOnTask(crew, task, "implement"))
+      if (!(await reader.projectDeleted(member.thread.projectId))) implementations.push(member);
   unit.bbProjectId =
     flags.bbProjectId ?? implementations[0]?.thread.projectId ?? existing?.thread.projectId;
   if (implementations.some((m) => m.thread.projectId !== unit.bbProjectId))
@@ -745,7 +830,7 @@ function checkCheckout(
   if (existing && unit.bbProjectId && existing.thread.projectId !== unit.bbProjectId)
     unit.blockers.push({
       reason: "Existing " + role + " thread uses a different project",
-      fix: "check bb captain status",
+      fix: `to start another one there, ${dispatchIn(unit.bbProjectId, unit, { ...flags, again: true })}`,
     });
   return existing;
 }

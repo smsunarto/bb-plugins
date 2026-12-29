@@ -121,7 +121,6 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
             successor,
             source,
           ]);
-        run("UPDATE captain_icons SET thread_id=? WHERE thread_id=?", [successor, source]);
         // A served record belongs to one session. The successor's first turn records its own, and
         // the source's stays for an abort, which drops what the successor recorded.
         if (message === null) run("DELETE FROM served_instructions WHERE thread_id=?", [source]);

@@ -3,15 +3,15 @@
   "workarounds": [
     {
       "id": "monokai/lazy-work-image",
-      "defect": "ImageWorkRowBody gives its lazy image no height before decode. WebKit can leave an expanded Viewed image row at zero height indefinitely.",
-      "verifiedOn": "0.52.0",
+      "defect": "Before bb 0.52.1, ImageWorkRowBody gives its lazy image no height before decode, and WebKit can leave an expanded Viewed image row at zero height indefinitely. Fixed in 0.52.1, which loads an unsized image eagerly and then sets its width and height, so the rule skips sized images and matches nothing there. It stays for older bb: remove it once monokai's engines.bb starts at 0.52.1. The probes are null because a fixed host does not retire it.",
+      "verifiedOn": "0.52.1",
       "files": [],
       "probe": {
         "needed": null,
         "fixed": null
       },
       "afterRemoval": ["cd plugins/monokai && bun run check && bun run test"],
-      "verify": "In WebKit at 390px and 1920px expand cold JPEG and PNG reads. Check that the images decode and that the next row stays put during loading."
+      "verify": "On bb 0.52.1 or later, expand cold tall, square and wide image reads at 390px and 1920px, then collapse and reopen them. Check that each keeps its own shape once loaded, and that the next row only moves down while the row opens, never back up. On older bb, in WebKit, check that cold images decode and that the next row stays put during loading."
     },
     {
       "id": "genui/lazy-markdown-height",
@@ -161,7 +161,7 @@
     },
     {
       "id": "source-control/sidebar-fill",
-      "defect": "bb mounts a navPanel's experimental_sidebar in an auto-height block inside the scrolling [data-sidebar=\"content\"] column and offers no fill layout, so a sidebar whose content sizes itself with flex-1 min-h-0 (Source Control's review list) renders 0px tall.",
+      "defect": "bb mounts a navPanel's experimental_sidebar in an auto-height block inside the scrolling [data-sidebar=\"content\"] column and offers no fill layout, so a sidebar whose content sizes itself with flex-1 min-h-0 (Source Control's review list, Agent Instructions' list) renders 0px tall.",
       "verifiedOn": "0.52.0",
       "files": ["packages/ui/src/sidebar-fill.ts", "packages/ui/test/sidebar-fill.test.ts"],
       "probe": {
@@ -170,10 +170,11 @@
       },
       "afterRemoval": [
         "cd plugins/source-control && bun run typecheck && bun run test",
+        "cd plugins/agent-instructions && bun run typecheck && bun run test",
         "cd packages/ui && bun run test"
       ],
-      "verify": "Open a review in Source Control, with its list in the left sidebar at viewport heights 400 and 1080: the list fills the space above its footer or the sidebar bottom, and the outer sidebar does not scroll.",
-      "manual": "Remove the useSidebarColumnFill call and its root ref in plugins/source-control/src/app/review-entry.tsx (ReviewSidebar, which then scrolls with bb's column again), then the ./sidebar-fill export in packages/ui/package.json."
+      "verify": "Open Agent Instructions: its list fills the left column under a pinned section header, with one scroll thumb and no scrolling column around it. Open a review in Source Control, with its list in the left sidebar at viewport heights 400 and 1080: the list fills the space above its footer or the sidebar bottom, and the outer sidebar does not scroll.",
+      "manual": "Remove the useSidebarColumnFill call and its root ref in plugins/source-control/src/app/review-entry.tsx (ReviewSidebar, which then scrolls with bb's column again) and from packages/ui/src/sidebar-slot.tsx (SidebarSlot then only gives the list the column's height and padding by bb's own layout option), then the ./sidebar-fill export in packages/ui/package.json."
     },
     {
       "id": "source-control/sidebar-starts-closed",
@@ -348,18 +349,6 @@
       },
       "afterRemoval": ["cd plugins/kitchen-sink && bun run typecheck && bun run test"],
       "verify": "Remove it once bb itself starts this section closed in every thread. To check whether it still works, connect an MCP server and open a thread in a wide pane: MCP connections is one line with its count and a chevron. Open it, switch threads, reload, and unpin and pin the card: it is closed each time and never drawn open first. The switches and Manage work while it is open. If the heading no longer matches, recapture scripts/fixtures/bb-0.52-thread-context-card and update fold.ts and the probe. After removing the workaround, delete its lines from Kitchen Sink's README and the kitchen-sink-thread-details feature file, and run `bb settings ui reset threadContextCard.collapsedSections`, or bb keeps the section closed as last saved."
-    },
-    {
-      "id": "inbox/reread-threads",
-      "defect": "experimental_useSidebarThreads reports a failed thread list as status error but has no refetch, so a plugin cannot offer Retry. Inbox turns the hook off for one render with experimental_enabled and on again, which makes bb read the list again.",
-      "verifiedOn": "0.52.0",
-      "manual": "In plugins/inbox/src/app.tsx, delete the rereading state, its effect and experimental_enabled, and make the thread list entry's refetch call the one bb's hook returns.",
-      "probe": {
-        "needed": null,
-        "fixed": null
-      },
-      "afterRemoval": ["cd plugins/inbox && bun run typecheck && bun run test"],
-      "verify": "Fail bb's thread list request, open Inbox and let the request work again. Agents unavailable · Retry reads the list once: the rows shimmer, then load, and Nothing needs you never shows in between."
     },
     {
       "id": "kitchen-sink/machines-loading",

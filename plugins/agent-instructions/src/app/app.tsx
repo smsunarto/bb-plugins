@@ -1,12 +1,13 @@
 import { definePluginApp, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalPageTitle, PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { SidebarSlot } from "@bb-plugins/ui/sidebar-slot";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, type ReactNode } from "react";
 import { cn } from "../../lib/utils.ts";
 import { LeaveDialog } from "./confirm.tsx";
-import { useLiveUpdates, useSources } from "./data.ts";
+import { useLiveUpdates, useOpenedServer, useSources } from "./data.ts";
 import { HeaderActions, HeaderTitle, useTrail } from "./header.tsx";
 import { ICONS } from "./icons.tsx";
 import { useLeaveGuard } from "./leave-guard.ts";
@@ -93,11 +94,20 @@ function Content({ route }: { route: Route }) {
       return <FindCheckout key={`${route.hostId}/${route.rootPath}`} route={route} />;
     default:
       return (
-        <Suspense fallback={<ItemSkeleton />}>
-          <LatePage route={route} />
-        </Suspense>
+        <>
+          {route.page === "mcp" && <OpenedServer key={route.id} id={route.id} />}
+          <Suspense fallback={<ItemSkeleton />}>
+            <LatePage route={route} />
+          </Suspense>
+        </>
       );
   }
+}
+
+/** Starts with the route, not its late page, so it shares the sidebar's first read. */
+function OpenedServer({ id }: { id: string }) {
+  useOpenedServer(id);
+  return null;
 }
 
 /** Opens a link that names a checkout by its machine and folder. */
@@ -120,7 +130,9 @@ function Sidebar({ subPath }: PluginNavPanelProps) {
   const route = useRoute(subPath);
   return (
     <Shell route={route}>
-      <Tree route={route} />
+      <SidebarSlot>
+        <Tree route={route} />
+      </SidebarSlot>
     </Shell>
   );
 }

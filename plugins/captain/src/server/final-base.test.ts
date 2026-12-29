@@ -437,7 +437,8 @@ test("a Review replaced after the rescope counts only for the base it names", as
   const store = s.store();
   const next = "thr_replacement";
   store.putCrewRole({ ...store.crewRole(s.rev)!, threadId: next });
-  recoverReviewer({ store, now: () => s.host.now() }, s.captainId, s.task.id, s.rev, next);
+  const deps = { ...s.host.server, bb: s.host.bb, now: s.host.now, wakeCheck: () => {} };
+  recoverReviewer(deps, s.captainId, s.task.id, s.rev, next);
   expect(s.round().reviewerThreadId).toBe(next);
   const report = (base: string) => {
     store.postReport({

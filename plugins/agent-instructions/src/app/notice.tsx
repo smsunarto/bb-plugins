@@ -4,8 +4,11 @@ import { useSyncExternalStore } from "react";
 import { failureText } from "../shared/block.ts";
 import { Banner, TOUCH } from "./page.tsx";
 
-/** Why something started from the title bar did not happen, shown at the top of its page. */
-let notice: { page: string; text: string } | null = null;
+/**
+ * Why something started from the title bar did not happen, shown at the top of its page, or of
+ * whichever page is open when `page` is null.
+ */
+let notice: { page: string | null; text: string } | null = null;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
@@ -38,7 +41,7 @@ export function attempt<T>(
 
 export function Notice({ page }: { page: string }) {
   const shown = useSyncExternalStore(subscribe, () => notice);
-  if (shown === null || shown.page !== page) return null;
+  if (shown === null || (shown.page !== null && shown.page !== page)) return null;
   return (
     <div className="px-5 pt-3 max-md:px-4">
       <Banner

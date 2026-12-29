@@ -10,7 +10,6 @@
     "**/*.template.css",
     "**/generated/**",
     "packages/video-player/src/player.ts",
-    "plugins/inbox/prompts/briefs/**",
     "plugins/slopcop/skills/slopcop/references/appendix.md",
     "plugins/slopcop/skills/slopcop/references/review_profile.md",
     "plugins/monokai/themes/**",

@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chromium, type Page } from "playwright-core";
 import {
   type CodeThemeRuleFile,
   codeThemeRulesPath,
@@ -39,6 +40,19 @@ function styleRules(css: string): Array<{ selector: string; atRules: string[]; b
     if (!selector.startsWith("@")) rules.push({ selector, atRules: [...open], body: text });
   }
   return rules;
+}
+
+async function inChromium<T>(body: string, read: (page: Page) => Promise<T>): Promise<T> {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent(
+      `<!doctype html><html class="dark"><style>${theme}</style><body>${body}</body></html>`,
+    );
+    return await read(page);
+  } finally {
+    await browser.close();
+  }
 }
 
 // bb marks each plugin's DOM with the id it derives from the package name.
@@ -87,11 +101,76 @@ describe("bb Monokai stylesheet guardrails", () => {
       ({ selector, body }) => selector.includes("img") && body.includes("aspect-ratio:"),
     );
     expect(previews.map(({ selector }) => selector)).toEqual([
-      '.dark button[aria-label^="Open image preview: "] > img[loading="lazy"]',
+      '.dark button[aria-label^="Open image preview: "] > img[loading="lazy"]:not([width])',
     ]);
     expect(previews[0]?.body).toContain("aspect-ratio: 3 / 2");
   });
+
+  test("frames a work image only where bb gives it no size", async () => {
+    const pictures = [
+      [100, 200],
+      [150, 150],
+      [300, 100],
+    ] as const;
+    // ImageWorkRowBody's <img> attributes: bb 0.52.0 always sends `lazy` alone;
+    // 0.52.1 sends `eager`, then `lazy` with the size once the image has loaded.
+    const states = {
+      "0.52.0": () => 'loading="lazy"',
+      "0.52.1 unsized": () => 'loading="eager"',
+      "0.52.1 loaded": (width: number, height: number) =>
+        `loading="lazy" width="${width}" height="${height}"`,
+    };
+    const rows = Object.entries(states).flatMap(([state, attributes]) =>
+      pictures.map(([width, height]) => {
+        const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='${width}' height='${height}'/>`;
+        return `<button aria-label="Open image preview: a.png"><img data-state="${state}" src="data:image/svg+xml,${encodeURIComponent(svg)}" ${attributes(width, height)}></button>`;
+      }),
+    );
+    const heights = await inChromium(
+      `<style>button { display: block; width: 300px; border: 0; padding: 0 }
+        img { display: block; width: 100%; height: auto }</style>${rows.join("")}`,
+      async (page) => {
+        const images = page.locator("img");
+        await images.evaluateAll((all) =>
+          Promise.all(all.map((image) => (image as HTMLImageElement).decode())),
+        );
+        return images.evaluateAll((all) =>
+          all.map((image) => [
+            image.getAttribute("data-state"),
+            image.getBoundingClientRect().height,
+          ]),
+        );
+      },
+    );
+    const ownShapes = [600, 300, 100];
+    expect(heights).toEqual([
+      ...[200, 200, 200].map((height) => ["0.52.0", height]),
+      ...ownShapes.map((height) => ["0.52.1 unsized", height]),
+      ...ownShapes.map((height) => ["0.52.1 loaded", height]),
+    ]);
+  });
   /* workaround:monokai/lazy-work-image end */
+
+  test("draws the same task checkbox in tight and loose lists", async () => {
+    const item = (checked: string) => `<input type="checkbox" disabled ${checked}> Task`;
+    const list = (wrap: (html: string) => string) =>
+      `<ul>${["", "checked"].map((checked) => `<li class="task-list-item">${wrap(item(checked))}</li>`).join("")}</ul>`;
+    const boxes = await inChromium(
+      `<div data-message-column="assistant" class="group/message"><div data-markdown-preview>
+        ${list((html) => html)}${list((html) => `<p>${html}</p>`)}</div></div>`,
+      (page) =>
+        page.locator("input").evaluateAll((all) =>
+          all.map((box) => {
+            const { appearance, width, maskImage } = getComputedStyle(box);
+            return { appearance, width, maskImage };
+          }),
+        ),
+    );
+    const [open, done, looseOpen, looseDone] = boxes;
+    expect(open).toMatchObject({ appearance: "none", width: "14px" });
+    expect(done?.maskImage).not.toBe(open?.maskImage);
+    expect([looseOpen, looseDone]).toEqual([open, done]);
+  });
 
   test("leaves bb's scroll floor container unpadded", () => {
     // bb sizes the timeline's scroll floor to its container's full height, so

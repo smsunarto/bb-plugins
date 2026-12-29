@@ -27,10 +27,20 @@ import { poolTicketEnv, poolUrlEnv } from "../shared/pool.ts";
 
 export type EnvVars = Record<string, string> | undefined;
 
+// bb's key for calls from its own machine. Only the bridge may hold it: the
+// CLI's environment reaches every command the model runs.
+export const localAccessEnv = "BB_LOCAL_ACCESS_TOKEN";
+export interface LocalAccess {
+  token?: string;
+  serverUrl?: string;
+}
+
 export async function resolveCli(vars: EnvVars) {
   const env = environment(vars);
   delete env[poolUrlEnv];
   delete env[poolTicketEnv];
+  const access: LocalAccess = { token: env[localAccessEnv], serverUrl: env.BB_SERVER_URL };
+  delete env[localAccessEnv];
   const override = env.BB_NANOCODE_EXECUTABLE?.trim();
   const home = env.HOME || homedir();
   const command = override
@@ -38,7 +48,7 @@ export async function resolveCli(vars: EnvVars) {
     : ((await resolveExecutable("nanocode", env)) ??
       (await resolveExecutable(join(home, ".nanocode/bin/nanocode"), env)) ??
       (await resolveExecutable(join(home, ".cargo/bin/nanocode"), env)));
-  return { command, env, home, override };
+  return { command, env, home, override, access };
 }
 
 // A bridge may be opened directly, without a preceding settings probe.

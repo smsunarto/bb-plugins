@@ -959,17 +959,95 @@ describe("rows that wait on their own", () => {
     assert.equal(next.columns(), columns);
   });
 
-  it("draws a family whose main machine can't be read, or never answers", async () => {
+  it("draws a family whose main machine can't be read, or never answers, as a local one", async () => {
     const failed = family("other", fails);
     await loaded(failed.slot);
-    await waitFor(() => assert.equal(failed.columns(), "shared"));
+    // No globe is drawn, so the titles make no room for one.
+    await waitFor(() => assert.equal(failed.columns(), "shelf"));
     cleanup();
     jest.useFakeTimers();
     const silent = family("other", held);
     await act(async () => {});
     assert.equal(silent.columns(), undefined);
     await act(async () => jest.advanceTimersByTime(READ_DEADLINE_MS + 200));
-    assert.equal(silent.columns(), "shared");
+    assert.equal(silent.columns(), "shelf");
+  });
+
+  describe("a parent under its project", () => {
+    const parents = (config: () => Promise<unknown>) => {
+      const slot = mount({
+        rpc: { listExpandedThreads: () => ({ threadIds: ["parent", "near"] }) },
+        threads: [
+          thread("parent", { host: on("other") }),
+          thread("child", { parentThreadId: "parent", host: on("other") }),
+          thread("near", { projectId: "two", host: on("local") }),
+          thread("near-child", { projectId: "two", parentThreadId: "near", host: on("local") }),
+        ],
+        sdk: { system: { config } },
+      });
+      const row = (id: string) => slot.container.querySelector(`[data-gtd-row="${id}"]`)!;
+      const globe = (id: string) => row(id).querySelector(".gtd-host-lead") !== null;
+      /** Its link is there, and its chevron folds and unfolds it. */
+      const usable = (id: string) => {
+        assert.ok(row(id).querySelector("a[data-sidebar-thread-id]") !== null, `${id}'s link`);
+        const chevron = row(id).querySelector("button.gtd-disclosure")!;
+        for (const open of ["false", "true"]) {
+          fireEvent.click(chevron);
+          assert.equal(chevron.getAttribute("aria-expanded"), open, id);
+        }
+      };
+      return { slot, row, globe, usable };
+    };
+
+    it("is usable before the main machine is known, and gets its globe with the answer", async () => {
+      const config = deferred<{ primaryHostId: string }>();
+      const { slot, row, globe, usable } = parents(() => config.promise);
+      await loaded(slot);
+      assert.equal(shimmers(slot.container), 0);
+      for (const id of ["parent", "near"]) usable(id);
+      assert.ok(!globe("parent"));
+      const chevron = row("parent").querySelector("button.gtd-disclosure");
+      await act(async () => config.resolve({ primaryHostId: "local" }));
+      assert.ok(globe("parent") && !globe("near"));
+      // app.css moves the chevron by the globe in its row, so both share one.
+      assert.ok(
+        row("parent").querySelector(
+          "[data-gtd-columns]:has(.gtd-host-lead) > button.gtd-disclosure",
+        ) === chevron,
+      );
+    });
+
+    it("gets its globe after a first read that failed", async () => {
+      let broken = true;
+      const { slot, globe, usable } = parents(async () => {
+        if (broken) throw new Error("The read failed.");
+        return { primaryHostId: "local" };
+      });
+      await loaded(slot);
+      usable("parent");
+      assert.ok(!globe("parent"));
+      broken = false;
+      await waitFor(() => assert.ok(globe("parent")), { timeout: 3_000 });
+      assert.ok(!globe("near"));
+      usable("parent");
+    });
+
+    it("stays usable when the connection drops before the answer", async () => {
+      jest.useFakeTimers();
+      let answers = false;
+      const { slot, globe, usable } = parents(() =>
+        answers ? Promise.resolve({ primaryHostId: "local" }) : held(),
+      );
+      await advance(0);
+      await slot.behavior.setRealtimeConnectionState("reconnecting");
+      await advance(READ_DEADLINE_MS + 200);
+      assert.equal(shimmers(slot.container), 0);
+      for (const id of ["parent", "near"]) usable(id);
+      answers = true;
+      await slot.behavior.setRealtimeConnectionState("connected");
+      await advance(0);
+      assert.ok(globe("parent") && !globe("near"));
+    });
   });
 
   it("reads the main machine only while connected, and again on reconnect", async () => {

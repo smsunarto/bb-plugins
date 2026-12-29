@@ -17,11 +17,13 @@ const { queryClient } = await import("./query.ts");
 const { issuesOf } = await import("./attention.ts");
 const { resetDraftsForTest } = await import("./drafts.ts");
 const { setSourceMode } = await import("./text.tsx");
+const { GoProvider, RouteLink } = await import("./page.tsx");
 const { setChoice } = await import("./pages/preview.tsx");
 // The parts the app loads on first use. A busy machine can take longer than a test waits for them.
 await Promise.all([
   import("./prompt-editor.tsx"),
   import("./diff-card.tsx"),
+  import("./new-dialogs.tsx"),
   import("./pages/late.tsx"),
 ]);
 
@@ -358,7 +360,7 @@ test("a spare MCP copy can go only while bb's own answers", async () => {
   fireEvent.click(remove);
   await waitFor(() => expect(calls("mcpRemoveCopies")).toHaveLength(1));
   expect(calls("mcpRemoveCopies")).toEqual([
-    { connection: "docs", places: [{ hostId: HOST, key: "key_docs" }] } as never,
+    { connection: "con_docs", places: [{ hostId: HOST, key: "key_docs" }] } as never,
   ]);
 });
 
@@ -413,6 +415,19 @@ test("Preview shows each part in order and what is left out", async () => {
     "rules/release",
   );
   expect(calls("preview")[0]).toMatchObject({ provider: "claude-code", hostId: HOST });
+});
+
+test("a form opens on its first field, and again after it was closed", async () => {
+  const { slot } = await open("skills");
+  const add = () => slot.getAllByRole("button", { name: "New" }).at(-1)!;
+  await waitFor(() => add());
+  for (const _ of ["first", "again"]) {
+    fireEvent.click(add());
+    const name = await slot.findByRole("textbox", { name: "Name" });
+    expect(document.activeElement === name).toBe(true);
+    fireEvent.click(slot.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(slot.queryByRole("dialog") === null).toBe(true));
+  }
 });
 
 test("deleting one skill file or rule never waits on the other pages", async () => {
@@ -669,6 +684,89 @@ test("a server's project, places and answer shimmer until they are known", async
   await failed.slot.findByText("Could not check");
   await retry(failed.slot.container, "Try again");
   expect(shimmers(failed.slot)).toBe(1);
+});
+
+test("the sidebar reads a branch when it opens, and keeps what is open for the next visit", async () => {
+  const panel = (await loaded).navPanels[0]!;
+  const state = world();
+  state.catalog.skills = Array.from({ length: 12 }, (_, index) => ({
+    ...state.catalog.skills[0]!,
+    name: `skill-${index}`,
+  }));
+  const sidebar = () =>
+    renderSlot(
+      { ...panel, component: panel.experimental_sidebar! },
+      { subPath: "" },
+      { rpc: handlers(state) as never },
+    );
+  const slot = sidebar();
+  await slot.findByRole("button", { name: "Mentions" });
+  absent(slot.queryByRole("link", { name: "skill-0" }));
+  // The chevron opens the branch; the row itself is a link to its page.
+  fireEvent.click(slot.getByRole("button", { name: "Open Skills" }));
+  await slot.findByRole("link", { name: "skill-7" });
+  absent(slot.queryByRole("link", { name: "skill-8" }));
+  expect(slot.navigateCalls).toEqual([]);
+  fireEvent.click(slot.getByRole("button", { name: "4 more" }));
+  await slot.findByRole("link", { name: "skill-11" });
+  slot.unmount();
+
+  const again = sidebar();
+  await again.findByRole("link", { name: "skill-11" });
+  fireEvent.click(again.getByRole("button", { name: "Show fewer" }));
+  absent(again.queryByRole("link", { name: "skill-11" }));
+  const skills = again.getByRole("link", { name: "Skills" });
+  skills.focus();
+  fireEvent.keyDown(skills, { key: "ArrowLeft" });
+  absent(again.queryByRole("link", { name: "skill-0" }));
+  fireEvent.click(skills);
+  expect(JSON.stringify(again.navigateCalls)).toContain("skills");
+});
+
+test("Add server says its name in a tooltip, and still opens its page", async () => {
+  const panel = (await loaded).navPanels[0]!;
+  const slot = renderSlot(
+    { ...panel, component: panel.experimental_sidebar! },
+    { subPath: "" },
+    { rpc: handlers(world()) as never },
+  );
+  const add = await slot.findByRole("link", { name: "Add server" });
+  absent(slot.queryByRole("tooltip"));
+  act(() => add.focus());
+  expect((await slot.findByRole("tooltip")).textContent).toBe("Add server");
+  fireEvent.click(add);
+  expect(JSON.stringify(slot.navigateCalls.at(-1))).toContain("mcp/add");
+});
+
+test("a link's own click handler runs first, and can keep the page", async () => {
+  const panel = (await loaded).navPanels[0]!;
+  const seen: boolean[] = [];
+  const links = (
+    <>
+      <RouteLink
+        route={{ page: "preview" }}
+        onClick={(event) => {
+          seen.push(event.defaultPrevented);
+          event.preventDefault();
+        }}
+      >
+        Stay
+      </RouteLink>
+      <RouteLink route={{ page: "preview" }} onClick={(event) => seen.push(event.defaultPrevented)}>
+        Go
+      </RouteLink>
+    </>
+  );
+  const slot = renderSlot(
+    { ...panel, component: () => <GoProvider page="rules">{links}</GoProvider> },
+    { subPath: "rules" },
+    { rpc: handlers(world()) as never },
+  );
+  fireEvent.click(slot.getByRole("link", { name: "Stay" }));
+  expect(slot.navigateCalls).toEqual([]);
+  fireEvent.click(slot.getByRole("link", { name: "Go" }));
+  expect(JSON.stringify(slot.navigateCalls.at(-1))).toContain("preview");
+  expect(seen).toEqual([false, false]);
 });
 
 test("the sidebar's lists say when they could not be read, and Retry shows them loading", async () => {

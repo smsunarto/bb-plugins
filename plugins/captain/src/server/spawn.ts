@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { dispatchRound, roundSeed } from "./rounds.ts";
+import { dispatchRound, holdsSeveralRepos, roundSeed } from "./rounds.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { LadderRole, Rung } from "../contract/ladder.ts";
 import type { CommandDeps } from "./commands/deps.ts";
@@ -774,6 +774,8 @@ export async function spawnCrew(
     known: ReadonlySet<string>;
     /** Start even while bb may still create an earlier thread for this task and role. */
     again?: boolean;
+    /** The user's answer that lets a final round move to another repo. */
+    afterAsk?: string;
     /** Failed thread id this spawn restarts, when launched by rate-limit fallback. */
     restarts?: string;
     /** Optional memoized host/project reader shared with rung checks. */
@@ -793,6 +795,11 @@ export async function spawnCrew(
   if (open) throw open;
   // Read before the spawn: the new session's CREW.md holds at least these rules.
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
+  // The task's branch may be in another repo than the worktree, so Review fetches it itself.
+  const { defaults, baseBranch } =
+    start.role === "review" && holdsSeveralRepos(deps, captain, bbProjectId)
+      ? { defaults: { ...start.defaults, environmentKind: "new-worktree" as const } }
+      : start;
   deps.registry.setPending(captain.threadId, start.taskKey, start.role, start.known);
   try {
     const [contextResult, envResult] = await Promise.allSettled([
@@ -803,14 +810,7 @@ export async function spawnCrew(
         task: start.task,
         listProjects: start.listProjects,
       }),
-      presetSpawnEnvironment(
-        deps.bb,
-        start.defaults,
-        bbProjectId,
-        start.baseBranch,
-        start.cache,
-        signal,
-      ),
+      presetSpawnEnvironment(deps.bb, defaults, bbProjectId, baseBranch, start.cache, signal),
     ]);
     signal?.throwIfAborted();
     if (contextResult.status === "rejected") throw contextResult.reason;
@@ -829,6 +829,7 @@ export async function spawnCrew(
             environment.type === "host" ? (environment.hostId ?? null) : null,
             start.restarts,
             bbProjectId,
+            { again: start.again, afterAsk: start.afterAsk },
           )
         : null;
     signal?.throwIfAborted();
@@ -861,7 +862,7 @@ export async function spawnCrew(
           bbProjectId,
           role: start.role,
           neutralAttachmentIds: start.neutralAttachmentIds,
-          baseBranch: start.baseBranch ?? start.defaults.baseBranch ?? undefined,
+          baseBranch: baseBranch ?? defaults.baseBranch ?? undefined,
           presetInstructions: start.defaults.instructions,
           extraInstructions:
             deps.files.read("crew-recovery", { role: ROLE_SPECS[start.role].label }) +

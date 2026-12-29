@@ -1,5 +1,4 @@
 import { sqlOps } from "./references.ts";
-import { captainIconSchema, type CaptainIcon, type IconChoice } from "../../contract/icon.ts";
 import type { Database } from "./migrations.ts";
 
 export const TASK_OWNER_SOURCES = ["created", "dispatched", "claimed", "inferred"] as const;
@@ -106,7 +105,7 @@ export function captainsTables(db: Database) {
           [at, threadId],
         );
     },
-    /** Archive a Captain. Its icon goes, since only live Captains draw one, and so do its open starts. */
+    /** Archive a Captain. Its open starts go too. */
     archiveCaptain(threadId: string, at: number): void {
       db.transaction(() => {
         run("UPDATE captains SET archived_at = ? WHERE thread_id = ? AND archived_at IS NULL", [
@@ -120,11 +119,16 @@ export function captainsTables(db: Database) {
           [threadId, threadId],
         );
         run("DELETE FROM model_moves WHERE source=? OR successor=?", [threadId, threadId]);
-        run("DELETE FROM captain_icons WHERE thread_id = ?", [threadId]);
         run("DELETE FROM crew_starts WHERE captain_id = ?", [threadId]);
       })();
     },
     putRepo,
+    /** The bb projects any Captain, archived ones too, has bound to a team, newest first. */
+    projectsOfTeam: (team: string): string[] =>
+      all<{ id: string }>(
+        "SELECT bb_project_id AS id FROM captain_repos WHERE linear_team_key = ? OR linear_team_id = ? ORDER BY rowid DESC",
+        [team, team],
+      ).map((row) => row.id),
     /** The folder `repo add` put on the Captain's project for a repo, and its source; null when none. */
     repoFolder(captainId: string, bbProjectId: string): RepoFolder | null {
       const row = get<{ folder_path: string | null; folder_source_id: string | null }>(
@@ -166,28 +170,6 @@ export function captainsTables(db: Database) {
         run(
           "INSERT INTO role_ladders (role, rungs, updated_at) VALUES (?, ?, ?) ON CONFLICT (role) DO UPDATE SET rungs = excluded.rungs, updated_at = excluded.updated_at",
           [role, rungs, at],
-        );
-    },
-    /** The Captain's own icon; the default glyph when it has none. */
-    captainIcon(threadId: string): CaptainIcon {
-      const row = get<{ kind: "icon" | "image"; value: string }>(
-        "SELECT kind, value FROM captain_icons WHERE thread_id = ?",
-        [threadId],
-      );
-      if (row === undefined) return { kind: "default" };
-      const icon =
-        row.kind === "icon" ? { kind: "icon", name: row.value } : { kind: "image", src: row.value };
-      // A row an earlier build stored, such as an SVG, reads as no icon: never a failed read.
-      const parsed = captainIconSchema.safeParse(icon);
-      return parsed.success ? parsed.data : { kind: "default" };
-    },
-    /** Set the Captain's icon; null goes back to the default glyph. */
-    setCaptainIcon(threadId: string, icon: IconChoice, at: number): void {
-      if (icon === null) run("DELETE FROM captain_icons WHERE thread_id = ?", [threadId]);
-      else
-        run(
-          "INSERT INTO captain_icons (thread_id, kind, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (thread_id) DO UPDATE SET kind = excluded.kind, value = excluded.value, updated_at = excluded.updated_at",
-          [threadId, icon.kind, icon.kind === "icon" ? icon.name : icon.src, at],
         );
     },
   };

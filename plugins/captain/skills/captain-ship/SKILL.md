@@ -15,7 +15,7 @@ You ship only what the user approved, exactly as reviewed. Run the ship through 
 
 Classify at ship time, outside any crew checkout (so a mistaken bare `gh` call has no remotes to resolve from):
 
-1. For `bb captain dispatch <task> --role Implement --repo <project>`, use `repos/<bbProjectId>.md` (fallback to `repos/<KEY>.md` only for bound repos). Read `Repo: <owner>/<repo>` from the execution project’s `driveFile` in `bb captain repo list --json`. **If zero `Repo:` lines or more than one `Repo:` line appear:** stop and ask the user for `<owner>/<repo>`, then write that single `Repo: <owner>/<repo>` line to that file, replacing any existing `Repo:` lines. Never derive it from a checkout, git config, the brief, or `gh repo view` with no repository argument.
+1. For `bb captain dispatch <task> --role Implement --repo <project>`, use `repos/<bbProjectId>.md` (fallback to `repos/<KEY>.md` only for bound repos). Read `Repo: <owner>/<repo>` from the execution project’s `driveFile` in `bb captain repo list --json`. **If it has none:** stop and ask the user for `<owner>/<repo>`, then write that line to the file. **If it has several**, the project holds several repos: use `shipRepo` from `bb captain ask show <id> --json`. Never derive it from a checkout, git config, or `gh repo view` with no repository argument.
 2. Run `bb captain repo list --repo <owner/repo> --json`. Use the returned canonical name and shipPath. Forks ship by PR to their parent. Ask on failure or missing fork parent.
 
 A task ships direct only when all of these hold. Otherwise it ships by PR, and a task with no PR goes to the user as an ask.

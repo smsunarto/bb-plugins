@@ -512,6 +512,24 @@ export function ownerRoute(owner: Pick<Captain, "name" | "threadId">): Blocker {
     fix: `bb thread tell ${owner.threadId} --mode steer --message "<handoff>"`,
   };
 }
+/**
+ * The refusal for a team none of a Captain's repos is bound to, with the command that binds it.
+ * Null when no other Captain had the team in a project this one can bind it to.
+ */
+export function unboundTeam(
+  store: Pick<CommandDeps["store"], "projectsOfTeam">,
+  captain: Pick<Captain, "name" | "threadId" | "repos">,
+  team: string,
+): Blocker | null {
+  const own = (id: string) => captain.repos.find((repo) => repo.bbProjectId === id);
+  const id = store.projectsOfTeam(team).find((known) => !own(known)?.linearTeamKey);
+  if (id === undefined) return null;
+  return {
+    reason: `no repo of the ${captain.name} Captain is bound to Linear team ${team}`,
+    fix: `bb captain repo ${own(id) ? "bind" : "add"} ${id} --team ${team} --captain ${captain.threadId}`,
+  };
+}
+
 export async function resolveTask(
   deps: Pick<CommandDeps, "tasks" | "store">,
   captain: Captain,
@@ -526,7 +544,15 @@ export async function resolveTask(
     return fail("invalid --issue UUID", "use the canonical issue UUID");
   if (!key && issue === undefined)
     return fail("missing task", "provide a task key or --issue <uuid>");
-  const task = await (issue !== undefined ? client.getTask(issue) : client.getTaskByKey(key));
+  const team = taskPrefix(key);
+  const read = issue !== undefined ? client.getTask(issue) : client.getTaskByKey(key);
+  const task = await read.catch((error: unknown) => {
+    // Read after the failure: the lookup itself may have learned a renamed team's key.
+    const isBound = captain.repos.some((repo) => repo.linearTeamKey === team);
+    const unbound = error instanceof TasksError && problem(error) === "unbound" && !isBound;
+    const blocker = unbound && unboundTeam(deps.store, captain, team);
+    throw blocker ? new Refusal([blocker]) : error;
+  });
   if (issue !== undefined && (!task || task.id !== issue || (key && task.key !== key)))
     return fail("key and --issue do not match", "use the current identifier");
   if (task === null)

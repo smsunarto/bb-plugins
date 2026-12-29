@@ -23,7 +23,7 @@ const LATER = 10 * 60_000;
 /**
  * A Captain in a project of its own with everything a move has to carry: a
  * neighbour already in the shared project, crew the user stopped, an ask, a
- * note, a review round, an icon, a paused routine and files in its old folder.
+ * note, a review round, a paused routine and files in its old folder.
  */
 async function ownSession() {
   const s = await captainSession({
@@ -101,7 +101,10 @@ async function ownSession() {
         host.database().prepare(`SELECT 1 FROM ${table} WHERE captain_id=?`).get(now),
         table,
       ).toBeTruthy();
-    expect(store().captainIcon(now)).toEqual({ kind: "icon", name: "Star" });
+    // A leftover row of the removed table stays as it is.
+    expect(host.database().prepare("SELECT * FROM captain_icons").all()).toEqual([
+      { thread_id: id, kind: "icon", value: "Star", updated_at: 1 },
+    ]);
     expect(store().hiddenCaptainIds()).toEqual([now]);
     expect(readFileSync(join(host.storageRoot, now, "NOTES.md"), "utf8")).toBe("handoff");
     expect(readFileSync(join(folder, "watch.py"), "utf8")).toBe("mine");

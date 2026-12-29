@@ -12,6 +12,8 @@ import {
   type DynamicTool,
 } from "@get-bb/plugin-sdk/provider-bridge";
 import { z } from "zod";
+import type { LocalAccess } from "./cli.ts";
+import type { Connections } from "./connections.ts";
 import type { PoolClient } from "./pool.ts";
 
 interface Context {
@@ -19,7 +21,13 @@ interface Context {
   providerThreadId: string;
   tools: ReadonlyMap<string, DynamicTool>;
   servers: BridgeMcpServer[];
+  connections?: Connections;
   home: string;
+}
+
+interface Endpoint {
+  list(): Promise<object[]>;
+  call(tool: z.infer<typeof invocation>, signal: AbortSignal): Promise<object>;
 }
 
 const request = z.object({
@@ -46,22 +54,23 @@ async function nativeServers(home: string) {
   }
 }
 
-// Nanocode's headless MCP client discovers tools on demand. Expose only
-// the current thread's tool definitions for the duration of this process.
-async function listen(
-  ctx: Context,
-  tracker: ReturnType<typeof createPendingToolCallTracker>,
-  pool?: PoolClient,
-) {
+async function answer(run: () => Promise<object>) {
+  try {
+    return await run();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "The tool server failed.";
+    return { error: { code: -32603, message } };
+  }
+}
+
+// Nanocode's headless MCP client discovers tools on demand. Each endpoint
+// serves one server's tools, only for the duration of this process.
+async function listen(endpoints: ReadonlyMap<string, Endpoint>, pool?: PoolClient) {
   const token = "Bearer " + randomBytes(32).toString("hex");
-  const tools = [...ctx.tools.values()].map(({ name, description, inputSchema }) => ({
-    name,
-    description,
-    inputSchema,
-  }));
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
-    if (req.headers.authorization !== token || req.url !== "/mcp" || req.headers.origin) {
+    const endpoint = endpoints.get(req.url ?? "");
+    if (req.headers.authorization !== token || !endpoint || req.headers.origin) {
       res.writeHead(403).end();
       return;
     }
@@ -103,20 +112,14 @@ async function listen(
       case "ping":
         return reply({ result: {} });
       case "tools/list":
-        return reply({ result: { tools } });
+        return reply(await answer(async () => ({ result: { tools: await endpoint.list() } })));
       case "tools/call": {
         const parsed = invocation.safeParse(params);
-        if (!parsed.success || !ctx.tools.has(parsed.data.name)) {
-          return reply({ error: { code: -32602, message: "Tool unavailable for this thread." } });
-        }
-        const result = await tracker.forwardToolCall({
-          scope: ctx,
-          threadId: ctx.threadId,
-          providerThreadId: ctx.providerThreadId,
-          toolName: parsed.data.name,
-          arguments: parsed.data.arguments,
-        });
-        return reply({ result: { content: blocks(result), isError: result.isError ?? false } });
+        if (!parsed.success)
+          return reply({ error: { code: -32602, message: "Name a tool to call." } });
+        const gone = new AbortController();
+        res.once("close", () => gone.abort());
+        return reply(await answer(() => endpoint.call(parsed.data, gone.signal)));
       }
       default:
         return reply({ error: { code: -32601, message: "Method not found" } });
@@ -124,7 +127,7 @@ async function listen(
   }
 
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 5000 }, (req, res) => {
-    const run = pool && req.url !== "/mcp" ? pool.handle : handle;
+    const run = pool && !endpoints.has(req.url ?? "") ? pool.handle : handle;
     void run(req, res).catch(() => {
       if (!res.headersSent) res.writeHead(400).end();
       else res.destroy();
@@ -141,11 +144,11 @@ async function listen(
   });
   pool?.connect(port);
   return {
-    config: {
+    config: (path: string) => ({
       type: "http",
-      url: `http://127.0.0.1:${port}/mcp`,
+      url: `http://127.0.0.1:${port}${path}`,
       headers: { Authorization: token },
-    },
+    }),
     close() {
       server.close();
       server.closeAllConnections();
@@ -180,22 +183,60 @@ export function toolRelay(send: (request: BridgeToolCallRequest | Cancel) => voi
     }
   }
 
+  function threadTools(ctx: Context): Endpoint {
+    const tools = [...ctx.tools.values()].map(({ name, description, inputSchema }) => ({
+      name,
+      description,
+      inputSchema,
+    }));
+    return {
+      list: async () => tools,
+      async call(tool) {
+        if (!ctx.tools.has(tool.name))
+          return { error: { code: -32602, message: "Tool unavailable for this thread." } };
+        const result = await tracker.forwardToolCall({
+          scope: ctx,
+          threadId: ctx.threadId,
+          providerThreadId: ctx.providerThreadId,
+          toolName: tool.name,
+          arguments: tool.arguments,
+        });
+        return { result: { content: blocks(result), isError: result.isError ?? false } };
+      },
+    };
+  }
+
   return {
     response(value: unknown) {
       const reply = decodeBridgeJsonRpcResponse(value);
       if (reply && tracker.handleToolCallResponse(reply)) owners.delete(reply.id);
     },
-    async prepare(ctx: Context, tempDir: string, nativeHome: string, pool?: PoolClient) {
+    async prepare(
+      ctx: Context,
+      tempDir: string,
+      nativeHome: string,
+      access: LocalAccess,
+      pool?: PoolClient,
+    ) {
       const servers = new Map(Object.entries(await nativeServers(nativeHome)));
+      const { connections } = ctx;
       for (const { name, ...server } of ctx.servers) {
-        if (name === "bb") {
-          process.stderr.write("Nanocode reserves MCP server name bb for this thread's tools.\n");
-          continue;
-        }
         servers.set(name, server);
       }
-      const relay = ctx.tools.size || pool ? await listen(ctx, tracker, pool) : undefined;
-      if (relay && ctx.tools.size) servers.set("bb", relay.config);
+      const endpoints = new Map<string, Endpoint>();
+      if (ctx.tools.size) endpoints.set("/mcp", threadTools(ctx));
+      if (connections)
+        endpoints.set("/connections", {
+          list: () => connections.list(access),
+          call: (tool, signal) => connections.call(access, tool, signal),
+        });
+      const relay = endpoints.size || pool ? await listen(endpoints, pool) : undefined;
+      if (relay && ctx.tools.size) servers.set("bb", relay.config("/mcp"));
+      if (relay && connections) {
+        let name = "bb_connections";
+        while (servers.has(name)) name += "_";
+        servers.set(name, relay.config("/connections"));
+      }
       // Leave only a link in the durable store. The daemon owns tempDir
       // and removes the private configuration even if the bridge crashes.
       const config = join(tempDir, ctx.providerThreadId + ".json");

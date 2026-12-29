@@ -1,0 +1,85 @@
+/** A sidebar list to measure and drive in a real browser (sidebar-list.test.ts). */
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  SidebarAction,
+  SidebarBranch,
+  SidebarFailed,
+  SidebarItem,
+  SidebarList,
+  SidebarLoading,
+  SidebarNote,
+  SidebarRows,
+  SidebarSection,
+} from "../../src/sidebar-list";
+
+// oxlint-disable-next-line jsx-a11y/anchor-has-content, jsx-a11y/control-has-associated-label -- the row names its target.
+const page = (name: string) => <a href={`#${name}`} data-page={name} />;
+const icon = <svg viewBox="0 0 24 24" data-icon="" />;
+/** A plugin's own icon, in the box bb draws around it. */
+const pluginIcon = (
+  <span className="inline-flex size-6 shrink-0" data-icon="" data-icon-root="">
+    <svg viewBox="0 0 24 24" data-icon-root="" className="size-full" />
+  </span>
+);
+const LONG = "A name that is much longer than the sidebar is wide, at every size";
+
+function Fixture() {
+  const [open, setOpen] = useState<Record<string, boolean>>({ first: true, second: true });
+  const fold = (id: string) => ({
+    open: open[id] === true,
+    onToggle: () => setOpen((all) => ({ ...all, [id]: !all[id] })),
+  });
+  return (
+    <SidebarList aria-label="Fixture">
+      <SidebarRows level={0}>
+        <SidebarItem icon={icon} label="Top" target={page("top")} />
+      </SidebarRows>
+      <SidebarSection
+        label="First"
+        level={1}
+        {...fold("first")}
+        actions={
+          <SidebarAction label="Add">
+            <button type="button">{icon}</button>
+          </SidebarAction>
+        }
+      >
+        <SidebarBranch icon={pluginIcon} label="Branch" target={page("branch")} {...fold("branch")}>
+          {() => (
+            <>
+              <SidebarItem label="Child" target={page("child")} selected />
+              <SidebarBranch icon={icon} label="Folder" {...fold("folder")}>
+                {() => <SidebarItem label="Deep" target={page("deep")} />}
+              </SidebarBranch>
+            </>
+          )}
+        </SidebarBranch>
+        <SidebarItem icon={icon} label={LONG} target={page("long")} end={<b data-end="">9</b>} />
+        {/* oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the row names it. */}
+        <SidebarItem quiet label="4 more" target={<button type="button" />} />
+      </SidebarSection>
+      <SidebarSection label="Second" level={1} {...fold("second")}>
+        <SidebarNote>No files yet</SidebarNote>
+        <SidebarLoading />
+        {open["retried"] ? (
+          <SidebarNote>Asked again</SidebarNote>
+        ) : (
+          <SidebarFailed onRetry={fold("retried").onToggle}>Could not list files</SidebarFailed>
+        )}
+        {Array.from({ length: 30 }, (_, index) => (
+          <SidebarItem
+            key={index}
+            icon={icon}
+            label={`Row ${index}`}
+            target={page(`row-${index}`)}
+          />
+        ))}
+      </SidebarSection>
+      {/* A field in the list keeps its own arrow keys. */}
+      <input aria-label="Field" />
+    </SidebarList>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<Fixture />);

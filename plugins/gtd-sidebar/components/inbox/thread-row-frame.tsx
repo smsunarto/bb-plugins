@@ -140,7 +140,8 @@ export function familyPanelId(threadId: string): string {
 }
 
 /**
- * Where a row's chevron, machine and title start; app.css gives each its inset.
+ * Where a row's title starts; app.css gives each its inset, and places the
+ * chevron before the title or, on a row that has one, before the machine.
  * `flat` and `project` are the thread column with projects ungrouped and
  * grouped. A row beside the folders on another shelf starts at theirs: `shelf`,
  * or `shared` when a family needs room for both a chevron and a machine.
@@ -156,12 +157,6 @@ export const FamilyColumns = createContext<RowColumns | "waiting">("flat");
 
 /** True inside the Shelved group, whose Captains the user hid: one step further in. */
 export const ShelvedRows = createContext(false);
-
-function useDisclosureColumn(depth: number) {
-  const columns = useContext(FamilyColumns);
-  if (columns === "flat") return undefined;
-  return depth === 0 && columns !== "project" ? "gtd-root-disclosure" : "gtd-nested-disclosure";
-}
 
 export function ThreadHierarchy({
   threadId,
@@ -184,7 +179,6 @@ export function ThreadHierarchy({
   mobile: boolean;
   toggleThread: (threadId: string) => void;
 }) {
-  const disclosureColumn = useDisclosureColumn(depth);
   const guideOffsets: number[] = [];
   for (let level = 0; level < guides.length; level++) {
     if (guides[level] === "1") guideOffsets.push(depthStep + level * depthStep);
@@ -205,7 +199,7 @@ export function ThreadHierarchy({
       {childCount > 0 ? (
         <button
           type="button"
-          className={cn("gtd-disclosure", disclosureColumn, mobile && "gtd-disclosure-touch")}
+          className={cn("gtd-disclosure", mobile && "gtd-disclosure-touch")}
           aria-label={`${expanded ? "Collapse" : "Expand"} children of ${title}`}
           aria-expanded={expanded}
           aria-controls={familyPanelId(threadId)}

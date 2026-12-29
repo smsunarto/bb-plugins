@@ -185,7 +185,14 @@ export function repoAddCommand(deps: CommandDeps) {
     run: (input, ctx) =>
       runLockedRepo(deps, "captain repo add", ctx, input.options, async (captain) => {
         const projects = await deps.bb.sdk.projects.list();
-        const resolved = resolveBbProject(input.positionals.project, projects);
+        const address = input.positionals.project.trim();
+        const { team } = input.options;
+        const listed = resolveBbProject(address, projects);
+        // bb no longer lists a project it deleted, but its team's tasks are still reached by it.
+        const resolved =
+          "blocker" in listed && team && deps.store.projectsOfTeam(team).includes(address)
+            ? { project: { id: address, name: address } }
+            : listed;
         if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
         const current = captain.repos.find((r) => r.bbProjectId === resolved.project.id);
         return addRepo({

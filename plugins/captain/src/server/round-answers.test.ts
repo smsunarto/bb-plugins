@@ -93,7 +93,8 @@ test("a round replaced before #628 still asks for what the replaced Review found
   expect(refused.stderr).toContain(`Review report ${late} counts 1`);
   expect(refused.stderr).not.toContain(s.closed);
   // Another replacement hides it neither.
-  attachReviewer({ store: s.store(), now: s.host.now }, s.round(), s.rev);
+  const deps = { ...s.host.server, bb: s.host.bb, now: s.host.now, wakeCheck: () => {} };
+  attachReviewer(deps, s.round(), s.rev);
   s.host.updateThread(s.rev, { archivedAt: null });
   s.host.updateThread(s.next, { archivedAt: s.host.now() });
   expect((await s.tell()).stderr).toContain(`Review report ${late} counts 1`);

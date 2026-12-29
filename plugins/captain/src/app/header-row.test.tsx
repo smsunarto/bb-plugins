@@ -8,7 +8,6 @@ import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compac
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import type { ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
-import type { CaptainIcon } from "../contract/icon.ts";
 import type { CrewRoster, CrewRosterMember } from "../contract/rpc.ts";
 import type { AdoptData } from "./adopt.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
@@ -39,12 +38,10 @@ const member = (threadId: string, o?: Partial<CrewRosterMember>): CrewRosterMemb
   updatedAt: 1_000,
   ...o,
 });
-const rosterOf = (
-  threadId: string,
-  name: string,
-  members: CrewRosterMember[],
-  icon: CaptainIcon = { kind: "default" },
-): CrewRoster => ({ captain: { threadId, name, icon }, members });
+const rosterOf = (threadId: string, name: string, members: CrewRosterMember[]): CrewRoster => ({
+  captain: { threadId, name },
+  members,
+});
 const bar = getResolvedHeaderBar;
 const pendingCrewOf = () => A.deferred<Record<string, string | null>>().promise;
 const navOf = (slot: ReturnType<typeof renderHeader>["slot"]) =>
@@ -162,9 +159,11 @@ test("crew thread publishes lineage + crew menu at priority 10 and navigates cle
   expect(resolved.slots.lineage).toMatchObject({
     owner: "captain",
     priority: CAPTAIN_SEGMENT_PRIORITY,
+    prefixIcon: "ArrowLeft",
     label: "Plugins",
     tag: "Implement",
   });
+  expect(resolved.slots.lineage?.glyph).toBeUndefined();
   expect(resolved.slots.threads?.menu).toMatchObject({
     triggerLabel: "2 crew",
     glyph: { kind: "dot", tone: "warning" },
@@ -185,6 +184,30 @@ test("crew thread publishes lineage + crew menu at priority 10 and navigates cle
 
   slot.unmount();
   expect(bar(CREW_1).isEmpty).toBe(true);
+});
+
+test("the rendered Back link is the arrow and a long name on one line, with no second icon", async () => {
+  const name = "Game studio production Captain for every studio repo and the shared runners";
+  const { slot } = renderHeader(CREW_1, {
+    withStrip: true,
+    crewOf: { [CREW_1]: CAPTAIN_A },
+    rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, name, [member(CREW_1)]) },
+  });
+  const link = await screen.findByRole("button", { name: `Back to ${name}` });
+  expect(
+    [...link.querySelectorAll("[data-icon], img, svg")].map((el) => U.attr(el, "data-icon")),
+  ).toEqual(["ArrowLeft"]);
+  const [arrow, label, role] = [...link.children];
+  expect(arrow?.matches("[data-icon=ArrowLeft]")).toBe(true);
+  expect([label?.textContent, role?.textContent, link.children.length]).toEqual([
+    name,
+    "Implement",
+    3,
+  ]);
+  // The link and its name shrink, so the name ends in an ellipsis instead of a second line.
+  expect(label?.className.split(" ")).toEqual(expect.arrayContaining(["min-w-0", "truncate"]));
+  expect(link.className.split(" ")).toEqual(expect.arrayContaining(["min-w-0", "shrink"]));
+  slot.unmount();
 });
 
 test("captain thread publishes crew dropdown and conditional Overview action", async () => {
@@ -287,7 +310,8 @@ test("degraded crewRoster error retains back-to-captain lineage and Retry action
   });
   await waitFor(() => expect(bar(CREW_1).slots.action?.label).toBe("Retry"));
   const resolved = bar(CREW_1);
-  expect(resolved.slots.lineage?.label).toBe("Captain");
+  expect(resolved.slots.lineage).toMatchObject({ prefixIcon: "ArrowLeft", label: "Captain" });
+  expect(resolved.slots.lineage?.glyph).toBeUndefined();
   const before = callCount("crewRoster");
   act(() => resolved.slots.action?.onClick?.());
   await waitFor(() => expect(callCount("crewRoster")).toBeGreaterThan(before));
