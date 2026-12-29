@@ -22,6 +22,9 @@ export function useBriefly<T>(rest: T) {
   return state;
 }
 
+/** How much of a reason is on screen for it to be read. */
+const HALF = 0.5;
+
 export type ShipState = {
   /** `shipping` is known to pass: the question goes at once. `checking` stays until it is read. */
   step?: "checking" | "shipping" | "sent";
@@ -99,9 +102,12 @@ export function useShipPress(
   const readRef = useCallback(
     (says: HTMLElement | null) => {
       if (!says || !reason || !visible) return;
-      const observer = new IntersectionObserver((entries) => {
-        since.current = entries.at(-1)!.isIntersecting ? performance.now() : Infinity;
-      });
+      const observer = new IntersectionObserver(
+        (entries) => {
+          since.current = entries.at(-1)!.intersectionRatio < HALF ? Infinity : performance.now();
+        },
+        { threshold: HALF },
+      );
       observer.observe(says);
       return () => {
         observer.disconnect();

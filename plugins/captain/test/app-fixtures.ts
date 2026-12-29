@@ -320,7 +320,7 @@ globalThis.IntersectionObserver ??= class {
     this.#tell = tell;
   }
   observe(target: Element) {
-    this.#tell([{ target, isIntersecting: true } as IntersectionObserverEntry], this as never);
+    this.#tell([{ target, intersectionRatio: 1 } as IntersectionObserverEntry], this as never);
   }
   disconnect() {}
 } as unknown as typeof IntersectionObserver;

@@ -7,7 +7,7 @@
  */
 import { parsePullRequestUrl, requestPullRequestReview } from "@bb-plugins/review-request";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import type { ReactNode, Ref } from "react";
+import type { ReactNode, Ref, RefCallback } from "react";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import {
   FULL_SHA_RE,
@@ -304,19 +304,20 @@ export function ShipTrouble(
   props: Omit<ShipFactsProps, "captainId"> & {
     hold: ShipHold | null | undefined;
     failed: string | undefined;
-    readRef: Ref<HTMLDivElement>;
+    readRef: RefCallback<HTMLElement>;
     lines?: boolean;
   },
 ) {
   const { item, review, hold, failed, readRef, lines = false } = props;
   const facts = readFacts(item, review);
-  const { wrong, again } = readStatuses(facts, hold);
+  const { wrong, again, unreadable } = readStatuses(facts, hold);
   const { error } = facts;
+  // What the row's word stands for: the first that is not all well, or the error.
+  const told = unreadable ? undefined : wrong[0];
   if (failed) wrong.unshift(warning("ship-failed", failed));
   if (error === null && wrong.length === 0) return null;
   return (
     <div
-      ref={readRef}
       className={cn(
         "flex min-w-0",
         lines
@@ -326,10 +327,15 @@ export function ShipTrouble(
       data-testid="ship-trouble"
     >
       {wrong.map((status) => (
-        <Status key={status["data-testid"]} {...status} />
+        <Status
+          key={status["data-testid"]}
+          {...status}
+          ref={status === told ? readRef : undefined}
+        />
       ))}
       {error === null ? null : (
         <p
+          ref={told ? undefined : readRef}
           data-captain-prose=""
           className="m-0 line-clamp-2 min-w-0 wrap-anywhere text-warning-text"
           data-testid="ship-error-reason"
@@ -464,15 +470,18 @@ function readStatuses(
   const told =
     moved || (live !== null && facts.verdict !== null && wrong.length > 0 && !hold?.over);
   const reason = hold?.reason;
+  const unreadable = error !== null && reason === UNREADABLE.reason;
   if (
     reason &&
-    (reason === BLOCKED.reason || !(told || (error && reason === UNREADABLE.reason))) &&
+    (reason === BLOCKED.reason || !(told || unreadable)) &&
     !wrong.some(({ label }) => label === reason)
   )
-    wrong.push(warning("ship-hold", reason));
+    wrong.unshift(warning("ship-hold", reason));
   return {
     passed,
+    /** What speaks first against shipping leads. */
     wrong,
+    unreadable,
     again:
       error !== null ||
       stale ||
@@ -557,7 +566,12 @@ function Status({
   tooltip,
   children,
   ...rest
-}: StatusDisplay & { children?: ReactNode; "data-testid"?: string; "data-check-status"?: string }) {
+}: StatusDisplay & {
+  ref?: Ref<HTMLElement> | undefined;
+  children?: ReactNode;
+  "data-testid"?: string;
+  "data-check-status"?: string;
+}) {
   return (
     <span
       {...rest}

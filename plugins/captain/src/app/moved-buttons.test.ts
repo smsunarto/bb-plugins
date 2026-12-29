@@ -90,6 +90,11 @@ const WINDOWS = [
   [390, 844, 358],
   [320, 844, 288],
 ] as const;
+/** Phones with a keyboard up: too low for an opened question. */
+const LOW = [
+  [390, 495, 358],
+  [320, 495, 288],
+] as const;
 /** Runs one case in every window, each with a page of its own. */
 const everywhere =
   (
@@ -416,6 +421,41 @@ test(
       expect(await places(), size).toEqual(before);
     }
   }),
+);
+
+test(
+  "a reason scrolled out of an opened question does not go along, whatever else of its lines shows",
+  everywhere(async (page, size) => {
+    for (const shown of [false, true]) {
+      await draw(page, { unreviewed: true, steps: true }, named("Ship BBP-3"));
+      await toggle(page, "ask:a3");
+      await page.evaluate(() => window.captain.review());
+      await shows(page, "[data-testid=ship-checks-badge]");
+      const [reason, retry] = await page.evaluate((whole) => {
+        const [body, badge] = ["[data-captain-body]", "[data-testid=ship-checks-badge]"].map(
+          (each) => document.querySelector(each)!,
+        );
+        // The list ends just under the badge, or shows it.
+        const over = badge!.getBoundingClientRect().bottom - body!.getBoundingClientRect().top;
+        body!.scrollTop += over + (whole ? -60 : 1);
+        const top = body!.getBoundingClientRect().top;
+        const again = [...document.querySelectorAll("button")].find((each) =>
+          each.textContent.includes("Retry checks"),
+        )!;
+        return [badge!, again].map((each) => each.getBoundingClientRect().bottom > top);
+      }, shown);
+      expect([reason, retry], size).toEqual([shown, true]);
+      await onScreen(page);
+      await pass(page, 900);
+      const ship = page.locator('[data-captain-item="ask:a3"] [data-captain-ship-answers] button');
+      await ship.first().focus();
+      await page.keyboard.press("Space");
+      await pass(page, 20);
+      expect(await page.evaluate(() => window.captain.state().seen), `${size}, ${shown}`).toEqual([
+        shown ? "2 checks failed" : null,
+      ]);
+    }
+  }, LOW),
 );
 
 /** Moves long past, after which the row stands still: the first press has to count. */
