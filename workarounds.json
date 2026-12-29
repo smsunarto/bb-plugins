@@ -3,15 +3,15 @@
   "workarounds": [
     {
       "id": "monokai/lazy-work-image",
-      "defect": "ImageWorkRowBody gives its lazy image no height before decode. WebKit can leave an expanded Viewed image row at zero height indefinitely.",
-      "verifiedOn": "0.52.0",
+      "defect": "Before bb 0.52.1, ImageWorkRowBody gives its lazy image no height before decode, and WebKit can leave an expanded Viewed image row at zero height indefinitely. Fixed in 0.52.1, which loads an unsized image eagerly and then sets its width and height, so the rule skips sized images and matches nothing there. It stays for older bb: remove it once monokai's engines.bb starts at 0.52.1. The probes are null because a fixed host does not retire it.",
+      "verifiedOn": "0.52.1",
       "files": [],
       "probe": {
         "needed": null,
         "fixed": null
       },
       "afterRemoval": ["cd plugins/monokai && bun run check && bun run test"],
-      "verify": "In WebKit at 390px and 1920px expand cold JPEG and PNG reads. Check that the images decode and that the next row stays put during loading."
+      "verify": "On bb 0.52.1 or later, expand cold tall, square and wide image reads at 390px and 1920px, then collapse and reopen them. Check that each keeps its own shape once loaded, and that the next row only moves down while the row opens, never back up. On older bb, in WebKit, check that cold images decode and that the next row stays put during loading."
     },
     {
       "id": "genui/lazy-markdown-height",

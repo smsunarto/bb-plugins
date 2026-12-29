@@ -2114,10 +2114,12 @@
 }
 
 /* workaround:monokai/lazy-work-image begin */
-/* ImageWorkRowBody has no intrinsic dimensions before decode. WebKit can
- * leave a zero-height lazy image unloaded indefinitely. Reserve the same
- * proportions as assistant attachments and let bb's object-contain fit it. */
-.dark button[aria-label^="Open image preview: "] > img[loading="lazy"] {
+/* Before bb 0.52.1, ImageWorkRowBody's lazy image has no dimensions before
+ * decode, and WebKit can leave it at zero height, unloaded, indefinitely.
+ * Reserve the same proportions as assistant attachments and let bb's
+ * object-contain fit it. bb 0.52.1 loads an unsized image eagerly, then marks
+ * it lazy together with its real width and height, which must win. */
+.dark button[aria-label^="Open image preview: "] > img[loading="lazy"]:not([width]) {
   aspect-ratio: 3 / 2;
 }
 /* workaround:monokai/lazy-work-image end */
@@ -3776,12 +3778,14 @@ diffs-container {
   margin-top: calc(var(--agent-md-rem) * 0.25);
 }
 
-/* bb drops GFM's task-list-item class, and the theme avoids :has(), so the
- * bullet stays and the box sits after it. The box is a 14px rounded square
- * with Lucide's check, drawn as mask layers over the ink because native
- * inputs take no pseudo-elements: 12% edge like --border, 8% fill like
- * --accent. */
+/* bb 0.52.1 hides a bulleted task's marker and puts the box in its place.
+ * Older bb drops GFM's task-list-item class, so there the bullet stays and
+ * the box sits after it. A loose list wraps the box in the item's paragraph.
+ * The box is a 14px rounded square with Lucide's check, drawn as mask layers
+ * over the ink because native inputs take no pseudo-elements: 12% edge like
+ * --border, 8% fill like --accent. */
 .dark [data-message-column].group\/message [data-markdown-preview] li > input[type="checkbox"],
+.dark [data-message-column].group\/message [data-markdown-preview] li > p > input[type="checkbox"],
 .dark .bb-markdown-prose li > input[type="checkbox"],
 .dark .bb-markdown-prose li > label > input[type="checkbox"],
 .dark .bb-markdown-prose li[role="checkbox"]::before {
@@ -3795,6 +3799,7 @@ diffs-container {
 }
 
 .dark [data-message-column].group\/message [data-markdown-preview] li > input[type="checkbox"]:checked,
+.dark [data-message-column].group\/message [data-markdown-preview] li > p > input[type="checkbox"]:checked,
 .dark .bb-markdown-prose li > input[type="checkbox"]:checked,
 .dark .bb-markdown-prose li > label > input[type="checkbox"]:checked,
 .dark .bb-markdown-prose li[role="checkbox"][aria-checked="true"]::before {
