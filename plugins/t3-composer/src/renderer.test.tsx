@@ -17,8 +17,7 @@ import type {
   PluginComposerApi,
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
-import type { Editor } from "@tiptap/react";
-import { noteTyped } from "./composer-settings/useSettingKeywords";
+import { editorIn, input, typeDraft } from "../test/typing";
 import * as composerHandle from "./composer-handle";
 import { SaveDraftAction } from "./SaveDraftAction";
 import {
@@ -1613,11 +1612,26 @@ function held<T>() {
   return { read: vi.fn(() => promise), answer };
 }
 
-/** Typing, as the editor reports it. `setComposerText` alone is text that code put in. */
-async function typeText(slot: { setComposerText(text: string): Promise<void> }, text: string) {
-  noteTyped(text);
-  await slot.setComposerText(text);
-}
+/** Typing. `setComposerText` is text that code put in. */
+const typeText = (slot: { container: Element }, text: string) => typeDraft(slot.container, text);
+
+const typeIn = (slot: { container: Element }, text: string) =>
+  act(async () => input(editorIn(slot.container), text));
+const paste = (slot: { container: Element }, text: string) =>
+  act(async () => {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    const clipboardData = {
+      items: [],
+      files: [],
+      types: ["text/plain"],
+      getData: (type: string) => (type === "text/plain" ? text : ""),
+    };
+    editorIn(slot.container).view.dom.dispatchEvent(Object.assign(event, { clipboardData }));
+  });
+
+/** What the browser is about to do to the text itself. */
+const browserSays = (dom: HTMLElement, inputType: string) =>
+  fireEvent(dom, new InputEvent("beforeinput", { bubbles: true, inputType }));
 
 describe("setting keywords", () => {
   it("sets what is typed in the editor, not what code puts in the draft", async () => {
@@ -1628,12 +1642,333 @@ describe("setting keywords", () => {
       await listsLoad();
       expect(slot.composer.selections).toEqual([]);
       expect(slot.composer.draft.text).toBe("Placed #full #max here. ");
-      const dom = slot.container.querySelector<HTMLElement & { editor: Editor }>(".ProseMirror")!;
-      act(() => void dom.editor.chain().focus("end").insertContent("#max ").run());
+      const editor = editorIn(slot.container);
+      act(() => {
+        editor.commands.focus("end");
+        input(editor, "#max ");
+      });
       await waitFor(() =>
         expect(slot.composer.selections).toMatchObject([{ reasoningLevel: "max" }]),
       );
       expect(slot.composer.draft.text).toContain("Placed #full #max here.");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+});
+
+describe("which words of a draft the person typed", () => {
+  it.each<[string, (slot: { container: Element }) => unknown, string]>([
+    ["a paste", (slot) => paste(slot, "Fix #full now"), "Fix #full now"],
+    [
+      "insertAtCursor",
+      () => editorReports.at(-1)!.insertAtCursor({ text: "Fix #full now", mentions: [] }, false),
+      "Fix #full now",
+    ],
+    [
+      "a voice transcript",
+      () => editorReports.at(-1)!.voice!.deliverTranscript("Fix #full now", "insert"),
+      "Fix #full now",
+    ],
+    [
+      "dropped text",
+      (slot) => {
+        const { view } = editorIn(slot.container);
+        const dataTransfer = {
+          files: [],
+          types: ["text/plain"],
+          getData: (type: string) => (type === "text/plain" ? "Fix #full now" : ""),
+        };
+        const pointer = vi.spyOn(view, "posAtCoords").mockReturnValue({ pos: 1, inside: 0 });
+        fireEvent.drop(view.dom, { dataTransfer });
+        pointer.mockRestore();
+        // It is left selected, and the next key would replace it.
+        editorIn(slot.container).commands.focus("end");
+      },
+      "Fix #full now",
+    ],
+    [
+      "input that made no edit, then a paste",
+      async (slot) => {
+        const { view } = editorIn(slot.container);
+        view.someProp("handleTextInput", (handle) => handle(view, 1, 1, "x", () => view.state.tr));
+        await Promise.resolve();
+        await paste(slot, "Fix #full now");
+      },
+      "Fix #full now",
+    ],
+    [
+      "typing around a pasted word",
+      async (slot) => {
+        await typeIn(slot, "Fix #fu");
+        await paste(slot, "ll");
+        await typeIn(slot, " now");
+      },
+      "Fix #full now",
+    ],
+  ])("keeps a # word that nobody typed as text: %s", async (_, put, text) => {
+    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
+    try {
+      await listsLoad();
+      await act(async () => void (await put(slot)));
+      await listsLoad();
+      await typeIn(slot, " ");
+      await listsLoad();
+      expect(slot.composer.draft.text.trimEnd()).toBe(text);
+      expect(slot.composer.selections).toEqual([]);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it.each([" ", "\n"])("keeps a link's last #full once %j is typed after it", async (space) => {
+    const text = "Review this PR #full";
+    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text });
+    try {
+      await listsLoad();
+      act(() => void editorIn(slot.container).commands.focus("end"));
+      if (space === " ") await typeIn(slot, space);
+      else {
+        const { dom } = editorIn(slot.container).view;
+        await act(async () => void fireEvent.keyDown(dom, { key: "Enter", shiftKey: true }));
+      }
+      await listsLoad();
+      expect(slot.composer.draft.text).toBe(text + space);
+      expect(slot.composer.selections).toEqual([]);
+      // The person's own word still counts beside it.
+      await typeIn(slot, "#max ");
+      await waitFor(() =>
+        expect(slot.composer.selections).toMatchObject([{ reasoningLevel: "max" }]),
+      );
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("forgets what was typed once code replaces the draft, even with the same words", async () => {
+    const text = "Review #full";
+    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
+    try {
+      await listsLoad();
+      await typeIn(slot, text);
+      await slot.setComposerText("");
+      await slot.setComposerText(text);
+      act(() => void editorIn(slot.container).commands.focus("end"));
+      await typeIn(slot, " ");
+      await listsLoad();
+      expect(slot.composer.draft.text).toBe(text + " ");
+      expect(slot.composer.selections).toEqual([]);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("sets a word typed right before a # that was pasted, and not the pasted word", async () => {
+    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
+    try {
+      await listsLoad();
+      await paste(slot, "#full is what the log says");
+      const { commands } = editorIn(slot.container);
+      act(() => void commands.setTextSelection(1));
+      for (const key of "#max ") await typeIn(slot, key);
+      await waitFor(() =>
+        expect(slot.composer.selections).toMatchObject([{ reasoningLevel: "max" }]),
+      );
+      expect(slot.composer.draft.text).toBe("#full is what the log says");
+      act(() => void editorIn(slot.container).commands.setTextSelection(6));
+      await typeIn(slot, " ");
+      await listsLoad();
+      expect(slot.composer.selections).toHaveLength(1);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("does not take a pasted line for typing when it becomes a quote", async () => {
+    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
+    try {
+      await listsLoad();
+      await paste(slot, "Use #full");
+      const { commands } = editorIn(slot.container);
+      act(() => void commands.setTextSelection(1));
+      for (const key of "> ") await typeIn(slot, key);
+      expect(slot.composer.draft.text.trimEnd()).toBe("> Use #full");
+      const end = "  Use #full".length;
+      act(() => void editorIn(slot.container).commands.setTextSelection(end));
+      await typeIn(slot, " ");
+      await listsLoad();
+      expect(slot.composer.draft.text.trimEnd()).toBe("> Use #full");
+      expect(slot.composer.draft.text).toContain("#full \n");
+      expect(slot.composer.selections).toEqual([]);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("does not take a pasted word for typing when a line follows it into a quote", async () => {
+    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
+    try {
+      await listsLoad();
+      await paste(slot, "#full\nrest");
+      act(() => void editorIn(slot.container).commands.setTextSelection(1));
+      for (const key of "> ") await typeIn(slot, key);
+      await listsLoad();
+      expect(slot.composer.draft.text).toContain("> #full\n");
+      expect(slot.composer.selections).toEqual([]);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  // A phone's keyboard edits the page itself, and ProseMirror reads the change back from it.
+  describe("words a phone's keyboard writes", () => {
+    async function onPhone() {
+      const mounted = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
+      await listsLoad();
+      const editor = editorIn(mounted.slot.container);
+      const { dom } = editor.view;
+      act(() => void editor.commands.focus("end"));
+      /** The keyboard leaves the paragraph reading `text`, with the caret at its end. */
+      const write = (text: string) =>
+        act(async () => {
+          const paragraph = dom.querySelector("p")!;
+          const node = paragraph.firstChild;
+          if (node instanceof Text) node.data = text;
+          else paragraph.replaceChildren(text);
+          getSelection()!.collapse(paragraph.firstChild, text.length);
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        });
+      return { ...mounted, dom, write };
+    }
+    const isSetTo = (slot: { composer: { selections: unknown } }, permissionMode: string) =>
+      waitFor(() => expect(slot.composer.selections).toMatchObject([{ permissionMode }]));
+
+    it("counts a word that ends a composition", async () => {
+      const { slot, dom, write } = await onPhone();
+      await write("Fix ");
+      fireEvent.compositionStart(dom);
+      for (const text of ["Fix #", "Fix #fu", "Fix #full"]) await write(text);
+      expect(editorIn(slot.container).view.composing).toBe(true);
+      fireEvent.compositionEnd(dom);
+      await write("Fix #full ");
+      await isSetTo(slot, "full");
+      expect(slot.composer.draft.text).toBe("Fix ");
+      slot.lifecycle.unmount();
+    });
+
+    it("counts a word that autocorrect or a tapped suggestion replaced", async () => {
+      const { slot, write } = await onPhone();
+      await write("Fix #fukk");
+      // The correction and the space after it come as one change.
+      await write("Fix #full ");
+      await isSetTo(slot, "full");
+      slot.lifecycle.unmount();
+    });
+
+    // The browser puts the text in itself then, and ProseMirror reads it back like typing.
+    it.each([
+      ["a paste", "paste", ["insertFromPaste"]],
+      ["a quoted paste", "paste", ["insertFromPasteAsQuotation"]],
+      ["a drop", "drop", ["insertFromDrop"]],
+      ["a paste in a browser that says nothing of it", "paste", []],
+      ["a paste in a browser that does not name it", "paste", [""]],
+      ["a paste that ends the composition", "paste", ["insertFromComposition"]],
+      ["a paste that takes the composed text out", "paste", ["deleteCompositionText"]],
+    ])("keeps words %s puts in during a composition", async (_, event, inputTypes) => {
+      const { slot, dom, write } = await onPhone();
+      fireEvent.compositionStart(dom);
+      await write("Review");
+      fireEvent(dom, new Event(event, { bubbles: true, cancelable: true }));
+      for (const inputType of inputTypes) browserSays(dom, inputType);
+      await write("Review #full ");
+      await listsLoad();
+      expect(slot.composer.draft.text).toBe("Review #full ");
+      expect(slot.composer.selections).toEqual([]);
+
+      // What is typed next counts again, though the browser names the edit only now.
+      fireEvent(dom, new InputEvent("beforeinput", { bubbles: true, inputType: "insertText" }));
+      await write("Review #full #auto ");
+      await isSetTo(slot, "auto");
+      slot.lifecycle.unmount();
+    });
+
+    it("keeps a pasted word that the browser's own Redo brings back", async () => {
+      const { slot, dom, write } = await onPhone();
+      await act(async () => void (await paste(slot, "Review #full ")));
+      browserSays(dom, "historyUndo");
+      await write("Review");
+      browserSays(dom, "historyRedo");
+      await write("Review #full ");
+      await listsLoad();
+      expect(slot.composer.draft.text).toBe("Review #full ");
+      expect(slot.composer.selections).toEqual([]);
+      slot.lifecycle.unmount();
+    });
+
+    it.each([
+      ["a key", (dom: HTMLElement) => browserSays(dom, "insertText")],
+      ["autocorrect", (dom: HTMLElement) => browserSays(dom, "insertReplacementText")],
+      ["a composition", (dom: HTMLElement) => fireEvent.compositionStart(dom)],
+    ])("counts what %s types after a paste that put nothing in", async (_, startTyping) => {
+      const { slot, dom, write } = await onPhone();
+      await write("Fix ");
+      fireEvent(dom, new Event("paste", { bubbles: true, cancelable: true }));
+      startTyping(dom);
+      await write("Fix #full ");
+      await isSetTo(slot, "full");
+      slot.lifecycle.unmount();
+    });
+
+    it("counts what is typed right after pasted text", async () => {
+      const { slot, dom, write } = await onPhone();
+      await act(async () => void (await paste(slot, "Fix ")));
+      browserSays(dom, "insertText");
+      await write("Fix #full ");
+      await isSetTo(slot, "full");
+      slot.lifecycle.unmount();
+    });
+
+    it("counts a word that Safari ends a composition with", async () => {
+      const { slot, dom, write } = await onPhone();
+      fireEvent.compositionStart(dom);
+      await write("Fix #ful");
+      const inputType = "insertFromComposition";
+      fireEvent(dom, new InputEvent("beforeinput", { bubbles: true, inputType }));
+      await write("Fix #full ");
+      await isSetTo(slot, "full");
+      slot.lifecycle.unmount();
+    });
+
+    it("keeps a pasted word that a composition only ends with a space", async () => {
+      const { slot, dom, write } = await onPhone();
+      await act(async () => void (await paste(slot, "Fix #full")));
+      fireEvent.compositionStart(dom);
+      await write("Fix #full ");
+      fireEvent.compositionEnd(dom);
+      await listsLoad();
+      expect(slot.composer.draft.text).toBe("Fix #full ");
+      expect(slot.composer.selections).toEqual([]);
+      slot.lifecycle.unmount();
+    });
+  });
+});
+
+describe("setting keywords in a draft", () => {
+  it("keeps a half-typed word typed while the one before it is taken out", async () => {
+    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
+    try {
+      await listsLoad();
+      act(() => void editorIn(slot.container).commands.focus("end"));
+      act(() => input(editorIn(slot.container), "#max #fu"));
+      await waitFor(() => expect(slot.composer.draft.text).toBe("#fu"));
+      act(() => void editorIn(slot.container).commands.focus("end"));
+      await typeIn(slot, "ll ");
+      await waitFor(() =>
+        expect(slot.composer.selections).toMatchObject([
+          { reasoningLevel: "max" },
+          { permissionMode: "full" },
+        ]),
+      );
     } finally {
       slot.lifecycle.unmount();
     }

@@ -19,7 +19,7 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { resetMachineDataForTest } from "../machine-picker/machine-data";
 import * as catalogStore from "../model-picker/catalog";
-import { noteTyped } from "./useSettingKeywords";
+import { typeDraft } from "../../test/typing";
 import { resetStarredModelsForTest } from "../starred-models/useStarredModels";
 
 const picks = { following: false, applying: 0 };
@@ -107,11 +107,8 @@ async function mount(
   return { slot, showError };
 }
 
-/** Typing, which the editor reports. Text set without that was put in by code. */
-function typeText(slot: Awaited<ReturnType<typeof mount>>["slot"], text: string) {
-  noteTyped(text);
-  return slot.setComposerText(text);
-}
+/** Typing. `setComposerText` is text that code put in. */
+const typeText = (slot: { container: Element }, text: string) => typeDraft(slot.container, text);
 
 describe("setting keywords by composer", () => {
   beforeEach(() => {

@@ -11,6 +11,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useMemo,
   useState,
   type ComponentType,
@@ -228,6 +229,12 @@ function TestComposer(props: NewThreadComposerProps) {
       }),
     [stableHandle, selection, text, added, setAdded, key],
   );
+  // bb puts it in after its composer has mounted.
+  const { initialPrompt } = props;
+  const putIn = useEffectEvent((prompt: string) => handle.replace({ text: prompt, mentions: [] }));
+  useEffect(() => {
+    if (typeof initialPrompt === "string") putIn(initialPrompt);
+  }, [initialPrompt]);
   const popup = useContext(NewThreadPopupDispatchContext);
   const handleSubmit = async (background: boolean) => {
     if (background) popup?.armBackgroundFire();
@@ -297,6 +304,16 @@ function TestComposer(props: NewThreadComposerProps) {
     </>
   );
 }
+let isComposerLate = false;
+const lateComposer = { mount() {} };
+/** bb may still be loading its composer when the popup opens. */
+function LateComposer(props: NewThreadComposerProps) {
+  const [isMounted, setIsMounted] = useState(!isComposerLate);
+  useEffect(() => {
+    lateComposer.mount = () => setIsMounted(true);
+  }, []);
+  return isMounted && <TestComposer {...props} />;
+}
 vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   ...(await original<typeof import("@get-bb/plugin-sdk/app")>()),
   useSettings: () => ({
@@ -322,9 +339,10 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   experimental_useRpcMutation: ({ method }: { method: string }) => ({
     mutate: (request: NewThreadRequest) => mutate(method, request),
   }),
-  experimental_NewThreadComposer: TestComposer,
+  experimental_NewThreadComposer: LateComposer,
 }));
 afterEach(() => {
+  isComposerLate = false;
   voiceState = "idle";
   ready = true;
   withPicker = false;
@@ -922,6 +940,174 @@ it.each(["rotate", "supersede", "escape"])(
     else expect(screen.queryByRole("dialog")).toBeNull();
   },
 );
+
+/** Opens the popup as the command does, or for a link whose end it counts. */
+function openPopup(projectId: string, text?: string, replaces?: ComposerDraftSnapshot) {
+  const ended = { shown: vi.fn(), failed: vi.fn(), controller: new AbortController() };
+  const promptLink = text && {
+    text,
+    projectId,
+    replaces,
+    providerId: "codex",
+    model: "linked",
+    signal: ended.controller.signal,
+    onShown: ended.shown,
+    onFailed: ended.failed,
+  };
+  const event = new CustomEvent("t3-composer:new-thread", {
+    cancelable: true,
+    detail: { projectId, source: "command", promptLink },
+  });
+  window.dispatchEvent(event);
+  return ended;
+}
+
+it("opens a manual New thread without the link it overtakes, now and later", async () => {
+  await mount();
+  let link!: ReturnType<typeof openPopup>;
+  await act(async () => {
+    link = openPopup("proj_a", "From the link");
+    openPopup("proj_b");
+    await import("./popup");
+  });
+  expect(link.failed).toHaveBeenCalledOnce();
+  expect(link.shown).not.toHaveBeenCalled();
+  for (let turn = 0; turn < 2; turn++) {
+    const prompt = await screen.findByLabelText<HTMLTextAreaElement>("Prompt");
+    expect(prompt.value).toBe("");
+    expect(prompt.getAttribute("data-model")).not.toBe("codex/linked");
+    screen.getByText("proj_b");
+    await closePopup();
+    await act(async () => void openPopup("proj_b"));
+  }
+});
+
+it("says a link is shown once its prompt is in the popup, over a draft too", async () => {
+  await mount();
+  await act(async () => {
+    openPopup("proj_b");
+    await import("./popup");
+  });
+  const prompt = await screen.findByLabelText<HTMLTextAreaElement>("Prompt");
+  fireEvent.change(prompt, { target: { value: "My draft" } });
+  let link!: ReturnType<typeof openPopup>;
+  const replaces = { text: "My draft", ...noExtras };
+  await act(async () => void (link = openPopup("proj_a", "From the link", replaces)));
+  expect(prompt.value).toBe("From the link");
+  expect(link.shown).toHaveBeenCalledOnce();
+  expect(link.failed).not.toHaveBeenCalled();
+});
+
+it.each(["phone", "new thread page", "Escape", "cancel", "unmount"])(
+  "gives a link back that cannot be shown: %s",
+  async (reason) => {
+    const rotate = rotatingViewport();
+    await mount();
+    if (reason === "phone") rotate(true);
+    if (reason === "new thread page") {
+      const page = document.createElement("div");
+      page.id = "root-compose-main-panel";
+      page.innerHTML = '<div data-promptbox><div contenteditable="true"></div></div>';
+      document.body.append(page);
+      onTestFinished(() => page.remove());
+    }
+    let link!: ReturnType<typeof openPopup>;
+    await act(async () => {
+      link = openPopup("proj_a", "From the link");
+      if (reason === "Escape") fireEvent.keyDown(window, { key: "Escape" });
+      if (reason === "cancel") link.controller.abort();
+      if (reason === "unmount") cleanup();
+      await import("./popup");
+    });
+    expect(link.failed).toHaveBeenCalledOnce();
+    expect(link.shown).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  },
+);
+
+async function composerArrives() {
+  act(() => lateComposer.mount());
+  await act(() => new Promise((resolve) => setTimeout(resolve, 120)));
+}
+/** The popup open again on a draft it was closed on, before bb has its composer there. */
+async function resumeDraft() {
+  await mount();
+  await act(async () => {
+    openPopup("proj_b");
+    await import("./popup");
+  });
+  await write("My draft");
+  await closePopup();
+  isComposerLate = true;
+  await act(async () => void openPopup("proj_b"));
+}
+
+it("closes a popup opened only for a link that is cancelled, and forgets its text", async () => {
+  await mount();
+  await act(() => import("./popup"));
+  isComposerLate = true;
+  let link!: ReturnType<typeof openPopup>;
+  await act(async () => void (link = openPopup("proj_a", "From the link")));
+  screen.getByRole("dialog");
+  act(() => link.controller.abort());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  isComposerLate = false;
+  await act(async () => void openPopup("proj_b"));
+  expect((await screen.findByLabelText<HTMLTextAreaElement>("Prompt")).value).toBe("");
+  expect(link.shown).not.toHaveBeenCalled();
+});
+
+it("leaves an open popup its draft and project when a link for it is cancelled", async () => {
+  await resumeDraft();
+  let link!: ReturnType<typeof openPopup>;
+  await act(async () => void (link = openPopup("proj_a", "From the link")));
+  act(() => link.controller.abort());
+  await composerArrives();
+  const prompt = screen.getByLabelText<HTMLTextAreaElement>("Prompt");
+  expect(prompt.value).toBe("My draft");
+  expect(prompt.getAttribute("data-model")).not.toBe("codex/linked");
+  screen.getByText("proj_b");
+  expect(link.shown).not.toHaveBeenCalled();
+});
+
+it("gives a link back at once when its popup closes before the prompt is in it", async () => {
+  await mount();
+  await act(() => import("./popup"));
+  isComposerLate = true;
+  let link!: ReturnType<typeof openPopup>;
+  await act(async () => void (link = openPopup("proj_a", "From the link")));
+  expect(link.failed).not.toHaveBeenCalled();
+  await closePopup();
+  expect(link.failed).toHaveBeenCalledOnce();
+  expect(link.shown).not.toHaveBeenCalled();
+});
+
+it("lets go of Escape when the link it waited for is cancelled", async () => {
+  await mount();
+  await act(async () => {
+    openPopup("proj_a", "From the link").controller.abort();
+    expect(fireEvent.keyDown(window, { key: "Escape" })).toBe(true);
+    await import("./popup");
+  });
+});
+
+it.each([
+  ["nobody was asked about", undefined, "My draft"],
+  ["changed since", "An older draft", "My draft"],
+  ["the person gave up", "My draft", "From the link"],
+])("asks for a draft that shows late and %s", async (_, agreed, left) => {
+  await resumeDraft();
+  const replaces = agreed ? { text: agreed, ...noExtras } : undefined;
+  let link!: ReturnType<typeof openPopup>;
+  await act(async () => void (link = openPopup("proj_a", "From the link", replaces)));
+  await composerArrives();
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Prompt").value).toBe(left);
+  const isTaken = left === "From the link";
+  expect(link.shown).toHaveBeenCalledTimes(isTaken ? 1 : 0);
+  expect(link.failed).toHaveBeenCalledTimes(isTaken ? 0 : 1);
+  if (isTaken) await waitFor(() => expect(apply).toHaveBeenCalled());
+  else screen.getByText("proj_b");
+});
 
 it("applies only on click, stays chosen through a manual edit and reopens on the current project", async () => {
   ready = false;

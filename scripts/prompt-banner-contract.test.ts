@@ -1470,7 +1470,7 @@ async function assertThemeBannerContract(
           );
         case "captain-ask":
         case "captain-plan":
-          return card.querySelector('[role="tab"][data-state="active"] > span');
+          return card.querySelector('[role="tab"][data-state="active"] > span > span');
         case "core-plan":
           return card.querySelector("#plan-label");
         case "core-todo":
@@ -1510,7 +1510,7 @@ async function assertThemeBannerContract(
       switch (kind) {
         case "captain-ask":
         case "captain-plan":
-          return [...card.querySelectorAll('[role="tab"] > span:nth-child(2)')];
+          return [...card.querySelectorAll('[role="tab"] > span > span:nth-child(2)')];
         case "core-bg-1":
         case "core-bg-2":
           return [...card.querySelectorAll("[data-t3-prompt-stack-value]:not(#bg-model-badge)")];

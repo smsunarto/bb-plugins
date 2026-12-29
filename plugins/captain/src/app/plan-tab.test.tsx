@@ -128,7 +128,7 @@ test("the tab shows its own plan's refusal, and no other item's", async () => {
   A.renderCaptainBanner(banner, both);
   const tab = renderTab({ askId: "a3" }, { compact: true, ...both });
   await waitFor(() => U.btn(tab.container, "Dismiss BBP-147"));
-  await waitFor(() => U.tapList("Needs you"));
+  await waitFor(() => U.row(other.key));
   U.dismiss(other.key);
   await waitFor(() => U.hasText(document.body, "ask:a9 is held"));
   U.noText(tab.container, "ask:a9 is held");

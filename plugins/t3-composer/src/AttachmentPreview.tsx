@@ -17,6 +17,7 @@ import {
 } from "./context-mentions";
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { cn } from "@/lib/utils";
 
@@ -98,6 +99,25 @@ function ImageUploadPreview({ file }: { file: File }) {
         Uploading
       </span>
     </output>
+  );
+}
+
+function ImageThumbnail({ src, alt }: { src: string; alt: string }) {
+  const [isLoading, setIsLoading] = useState(true);
+  const finish = () => setIsLoading(false);
+  return (
+    <>
+      {isLoading ? <Skeleton className="absolute inset-0 rounded-none" /> : null}
+      <img
+        src={src}
+        alt={alt}
+        className="relative size-full object-cover"
+        loading="lazy"
+        decoding="async"
+        onLoad={finish}
+        onError={finish}
+      />
+    </>
   );
 }
 
@@ -349,12 +369,10 @@ export function AttachmentPreview({
               {isVideoAttachment(attachment) ? (
                 <VideoThumbnail src={attachmentImageItems[index]!.src} />
               ) : (
-                <img
-                  src={attachmentImageItems[index]?.src}
+                <ImageThumbnail
+                  key={attachmentImageItems[index]!.src}
+                  src={attachmentImageItems[index]!.src}
                   alt={attachment.name}
-                  className="size-full object-cover"
-                  loading="lazy"
-                  decoding="async"
                 />
               )}
             </button>

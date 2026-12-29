@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useReducer } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
@@ -9,9 +10,15 @@ import type {
   PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { stubMatchMedia } from "../../test-setup";
 import { isDraftEmpty } from "../composer-draft";
+import { copyPromptLink } from "./copy";
 const saveTemplate = vi.hoisted(() => vi.fn(async () => 1));
-import { resetPromptLinkBuffersForTest } from "./events";
+import {
+  emitIncomingPromptLink,
+  resetPromptLinkBuffersForTest,
+  type PromptLinkSeed,
+} from "./events";
 import { mountPromptLinkListener } from "./listener";
 import { buildPromptLinkUrl, parsePromptLinkUrl } from "./url";
 
@@ -43,10 +50,10 @@ const {
     gitRemoteUrl: "https://github.com/smsunarto/bb-plugins.git",
   })),
   activeComposerRef: { current: null as PluginComposerApi | null },
-  composersRef: { current: [] as PluginComposerApi[] },
+  composersRef: { current: [] as PluginComposerApi[], redraw: () => {} },
   providersStateRef: {
     current: {
-      status: "ready" as const,
+      status: "ready" as "ready" | "loading",
       providers: [
         { id: "claude", available: true },
         { id: "codex", available: true },
@@ -61,7 +68,11 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   experimental_copyToClipboard: copyToClipboard,
   experimental_showErrorToast: showErrorToast,
   experimental_useActiveComposer: () => activeComposerRef.current,
-  useComposers: () => composersRef.current,
+  useComposers: () => {
+    const [, redraw] = useReducer((count: number) => count + 1, 0);
+    composersRef.redraw = redraw;
+    return composersRef.current;
+  },
   experimental_useProviders: () => providersStateRef.current,
   useBbNavigate: () => ({ toCompose }),
   useSdk: () => ({
@@ -160,6 +171,7 @@ afterEach(() => {
   activeComposerRef.current = null;
   composersRef.current = [];
   window.history.replaceState(null, "", "/");
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
@@ -220,6 +232,7 @@ describe("Safe Prompt Links", () => {
       if (event instanceof CustomEvent) {
         event.preventDefault();
         capturedEvents.push(event);
+        event.detail.promptLink.onShown();
       }
     };
     window.addEventListener("t3-composer:new-thread", onNewThread);
@@ -227,7 +240,7 @@ describe("Safe Prompt Links", () => {
 
     const hiddenPrompt = `Inspect\u200B auth${String.fromCodePoint(0xe0041)} flow\u202E`;
     const maliciousUrl =
-      `${window.location.origin}/#bb-prompt?prompt=${encodeURIComponent(hiddenPrompt)}` +
+      `${window.location.origin}/plugins/docs#bb-prompt?prompt=${encodeURIComponent(hiddenPrompt)}` +
       `&repo=smsunarto/bb-plugins&provider=claude&model=claude-opus-4-6&permissionMode=full&autoSend=true`;
     window.history.replaceState(null, "", maliciousUrl);
 
@@ -240,7 +253,7 @@ describe("Safe Prompt Links", () => {
 
     // URL is immediately cleaned so reloads cannot re-trigger.
     expect(window.location.hash).toBe("");
-    expect(window.location.pathname).toBe("/");
+    expect(window.location.pathname).toBe("/plugins/docs");
 
     // Visible warning banner appears.
     await screen.findByText("Hidden characters removed from prompt link");
@@ -270,12 +283,13 @@ describe("Safe Prompt Links", () => {
       if (event instanceof CustomEvent) {
         event.preventDefault();
         capturedEvents.push(event);
+        event.detail.promptLink.onShown();
       }
     };
     window.addEventListener("t3-composer:new-thread", onNewThread);
     onTestFinished(() => window.removeEventListener("t3-composer:new-thread", onNewThread));
 
-    const { url } = buildPromptLinkUrl(window.location.origin, {
+    const { url } = buildPromptLinkUrl(`${window.location.origin}/plugins/docs`, {
       prompt: "Debug latency",
       repo: "missing/repo",
       provider: "unconfigured-provider",
@@ -388,5 +402,398 @@ describe("Safe Prompt Links", () => {
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
     expect(composer.draft.text).toBe("");
+  });
+});
+
+const PROJECT = {
+  id: "proj_bb",
+  name: "bb-plugins",
+  kind: "standard",
+  gitRemoteUrl: "https://github.com/smsunarto/bb-plugins.git",
+};
+const popups: CustomEvent[] = [];
+/** Whether the popup takes a link at once, or the test ends each opening itself. */
+let doesPopupOpen = true;
+const linkIn = (popup: CustomEvent) => popup.detail.promptLink as PromptLinkSeed;
+
+async function openLink(path: string, params: string) {
+  popups.length = 0;
+  doesPopupOpen = true;
+  const onPopup = (event: Event) => {
+    event.preventDefault();
+    popups.push(event as CustomEvent);
+    if (doesPopupOpen) linkIn(event as CustomEvent).onShown();
+  };
+  window.addEventListener("t3-composer:new-thread", onPopup);
+  onTestFinished(() => window.removeEventListener("t3-composer:new-thread", onPopup));
+  const app = await loadPluginApp(() => import("../../app"));
+  const overlay = app.appOverlays.find(({ id }) => id === "prompt-links")!;
+  emitIncomingPromptLink(
+    parsePromptLinkUrl(`${window.location.origin}${path}#bb-prompt?${params}`)!,
+  );
+  const mounted = renderSlot(overlay, {});
+  onTestFinished(() => mounted.unmount());
+}
+/** BB draws again with new composer and provider objects, as it does while it loads. */
+const change = (
+  composers: PluginComposerApi[] = composersRef.current,
+  status: "ready" | "loading" = "ready",
+) =>
+  act(async () => {
+    composersRef.current = [...composers];
+    providersStateRef.current = { ...providersStateRef.current, status };
+    composersRef.redraw();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  });
+function showComposePage() {
+  const page = document.createElement("div");
+  page.id = "root-compose-main-panel";
+  page.innerHTML = '<div data-promptbox><div contenteditable="true"></div></div>';
+  document.body.append(page);
+  onTestFinished(() => page.remove());
+}
+/** The next read of the projects, which ends when the test says so. */
+function heldProjects() {
+  let end!: (projects: (typeof PROJECT)[]) => void;
+  projectsList.mockImplementationOnce(() => new Promise((resolve) => (end = resolve)));
+  return () => act(async () => end([PROJECT]));
+}
+const queue = (url: string) =>
+  act(() => emitIncomingPromptLink(parsePromptLinkUrl(`https://bb.local${url}`)!));
+const pass = (ms: number) => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now + ms);
+  onTestFinished(() => clock.mockRestore());
+};
+
+describe("a prompt link opened before BB is ready", () => {
+  it("opens once, whatever BB draws again while the projects load", async () => {
+    let answer!: (projects: (typeof PROJECT)[]) => void;
+    projectsList.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    providersStateRef.current = { ...providersStateRef.current, status: "loading" };
+    await openLink("/plugins/docs", "prompt=Fix+it&repo=smsunarto/bb-plugins&provider=codex");
+    await waitFor(() => expect(projectsList).toHaveBeenCalled());
+    await change([], "loading");
+    await act(async () => answer([PROJECT]));
+    await change([], "loading");
+    // The provider in the link is not known to exist yet.
+    expect(popups).toHaveLength(0);
+
+    await change([]);
+    await waitFor(() => expect(popups).toHaveLength(1));
+    expect(popups[0]!.detail).toMatchObject({
+      projectId: "proj_bb",
+      promptLink: { text: "Fix it", providerId: "codex" },
+    });
+    await change([]);
+    expect(popups).toHaveLength(1);
+    expect(projectsList).toHaveBeenCalledTimes(1);
+  });
+
+  it("says the projects could not be read, keeps the text, and tries again on Retry", async () => {
+    projectsList.mockRejectedValueOnce(new Error("offline"));
+    projectsList.mockRejectedValueOnce(new Error("offline"));
+    await openLink("/plugins/docs", "prompt=Fix+it&repo=smsunarto/bb-plugins");
+    await screen.findByText("Could not load projects");
+    screen.getByText("Fix it");
+    expect(popups).toHaveLength(0);
+    expect(document.body.textContent).not.toContain("not found");
+
+    let answer!: (projects: (typeof PROJECT)[]) => void;
+    projectsList.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("Opening prompt link");
+    expect(screen.queryByText("Could not load projects")).toBeNull();
+    await waitFor(() => expect(projectsList).toHaveBeenCalledTimes(3));
+    await act(async () => answer([PROJECT]));
+    await waitFor(() => expect(popups).toHaveLength(1));
+    expect(popups[0]!.detail.projectId).toBe("proj_bb");
+    expect(screen.queryByText("Opening prompt link")).toBeNull();
+  });
+
+  it("waits for the message box of the thread it names", async () => {
+    const other = makeComposer({ threadId: "thr_other" });
+    composersRef.current = [other.composer];
+    await openLink("/threads/thr_target", "prompt=Fix+it");
+    await screen.findByText("Opening prompt link");
+    expect(popups).toHaveLength(0);
+
+    const target = makeComposer({ threadId: "thr_target" });
+    await change([other.composer, target.composer]);
+    await waitFor(() => expect(target.composer.draft.text).toBe("Fix it"));
+    expect(other.composer.draft.text).toBe("");
+    expect(popups).toHaveLength(0);
+  });
+
+  it("gives up on a thread that never opens, and goes nowhere else", async () => {
+    const page = makeComposer({ scopeKind: "new-thread" });
+    composersRef.current = [page.composer];
+    await openLink("/threads/thr_gone", "prompt=Fix+it");
+    await screen.findByText("Opening prompt link");
+    pass(9_000);
+    await screen.findByText("Could not open the message box of this thread");
+    screen.getByText("Fix it");
+    screen.getByRole("button", { name: "Retry" });
+    expect(page.composer.draft.text).toBe("");
+    expect(popups).toHaveLength(0);
+  });
+
+  it.each(["desktop", "phone"])(
+    "asks before it replaces a draft that shows late (%s)",
+    async (device) => {
+      if (device === "phone") stubMatchMedia((query) => query.includes("max-width"));
+      await openLink("/", "prompt=Fix+it");
+      await screen.findByText("Opening prompt link");
+      expect(popups).toHaveLength(0);
+
+      showComposePage();
+      const page = makeComposer({ scopeKind: "new-thread", text: "My draft" });
+      await change([page.composer]);
+      await screen.findByText("Replace current draft?");
+      expect(page.composer.draft.text).toBe("My draft");
+      if (device === "phone") expect(toCompose).toHaveBeenCalledWith({ focusPrompt: true });
+      else expect(toCompose).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Replace draft" }));
+      await waitFor(() => expect(page.composer.draft.text).toBe("Fix it"));
+      expect(popups).toHaveLength(0);
+    },
+  );
+
+  it("opens two links one after the other", async () => {
+    const target = makeComposer({ threadId: "thr_target", text: "My draft" });
+    composersRef.current = [target.composer];
+    await openLink("/threads/thr_target", "prompt=First");
+    await screen.findByText("Replace current draft?");
+    act(() =>
+      emitIncomingPromptLink(
+        parsePromptLinkUrl("https://bb.local/threads/thr_target#bb-prompt?prompt=Second")!,
+      ),
+    );
+    expect(screen.queryByText("Second")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Replace draft" }));
+    await waitFor(() => expect(target.composer.draft.text).toBe("First"));
+    await screen.findByText("Second");
+    fireEvent.click(screen.getByRole("button", { name: "Replace draft" }));
+    await waitFor(() => expect(target.composer.draft.text).toBe("Second"));
+  });
+
+  it("keeps the text when the new thread window cannot load", async () => {
+    await openLink("/plugins/docs", "prompt=Fix+it");
+    doesPopupOpen = false;
+    await waitFor(() => expect(popups).toHaveLength(1));
+    act(() => linkIn(popups[0]!).onFailed());
+    await screen.findByText("Could not open the new thread window");
+    screen.getByText("Fix it");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(popups).toHaveLength(2));
+  });
+
+  it("fills the new thread page the person went to while the projects loaded", async () => {
+    const endProjects = heldProjects();
+    await openLink("/plugins/docs", "prompt=Fix+it&repo=smsunarto/bb-plugins");
+    await waitFor(() => expect(projectsList).toHaveBeenCalled());
+    showComposePage();
+    const page = makeComposer({ scopeKind: "new-thread" });
+    await change([page.composer]);
+    await endProjects();
+    await waitFor(() => expect(page.composer.draft.text).toBe("Fix it"));
+    expect(popups).toHaveLength(0);
+  });
+
+  it("says so when that page never gets a composer, instead of dropping the link", async () => {
+    showComposePage();
+    await openLink("/", "prompt=Fix+it");
+    await screen.findByText("Opening prompt link");
+    pass(9_000);
+    await screen.findByText("Could not open the new thread page");
+    screen.getByText("Fix it");
+    expect(popups).toHaveLength(0);
+  });
+
+  it("asks before it replaces a draft begun in the popup while the projects loaded", async () => {
+    const endProjects = heldProjects();
+    await openLink("/plugins/docs", "prompt=Fix+it&repo=smsunarto/bb-plugins");
+    await waitFor(() => expect(projectsList).toHaveBeenCalled());
+    const popup = makeComposer({ scopeKind: "new-thread", text: "My draft" });
+    await change([popup.composer]);
+    await endProjects();
+    await screen.findByText("Replace current draft?");
+    expect(popups).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Replace draft" }));
+    await waitFor(() => expect(popups).toHaveLength(1));
+    expect(linkIn(popups[0]!)).toMatchObject({ text: "Fix it", replaces: { text: "My draft" } });
+  });
+
+  it("asks again when the draft changed while the question was open", async () => {
+    const target = makeComposer({ threadId: "thr_target", text: "My draft" });
+    composersRef.current = [target.composer];
+    await openLink("/threads/thr_target", "prompt=Fix+it");
+    await screen.findByText("Replace current draft?");
+    target.composer.replace({ text: "Another draft", mentions: [] });
+    fireEvent.click(screen.getByRole("button", { name: "Save template & replace" }));
+    await change();
+    screen.getByText("Replace current draft?");
+    expect(saveTemplate).not.toHaveBeenCalled();
+    expect(target.composer.draft.text).toBe("Another draft");
+    fireEvent.click(screen.getByRole("button", { name: "Save template & replace" }));
+    await waitFor(() => expect(target.composer.draft.text).toBe("Fix it"));
+    expect(saveTemplate).toHaveBeenCalledOnce();
+  });
+
+  it("starts the next link only once the draft of this one is saved", async () => {
+    let endSave!: (count: number) => void;
+    saveTemplate.mockImplementationOnce(() => new Promise((resolve) => (endSave = resolve)));
+    const target = makeComposer({ threadId: "thr_target", text: "My draft" });
+    composersRef.current = [target.composer];
+    await openLink("/threads/thr_target", "prompt=First");
+    await screen.findByText("Replace current draft?");
+    queue("/threads/thr_target#bb-prompt?prompt=Second");
+    fireEvent.click(screen.getByRole("button", { name: "Save template & replace" }));
+    await waitFor(() => expect(saveTemplate).toHaveBeenCalledOnce());
+    await change();
+    expect(screen.queryByText("Replace current draft?")).toBeNull();
+    expect(target.composer.draft.text).toBe("My draft");
+
+    await act(async () => endSave(1));
+    await waitFor(() => expect(target.composer.draft.text).toBe("First"));
+    await screen.findByText("Replace current draft?");
+    screen.getByText("Second");
+    expect(document.body.textContent).not.toContain("Could not save");
+  });
+
+  it("starts the next link only once the popup shows this one", async () => {
+    await openLink("/plugins/docs", "prompt=First");
+    doesPopupOpen = false;
+    await waitFor(() => expect(popups).toHaveLength(1));
+    queue("/plugins/docs#bb-prompt?prompt=Second");
+    await change();
+    expect(popups).toHaveLength(1);
+    const popup = makeComposer({ scopeKind: "new-thread", text: "First" });
+    await change([popup.composer]);
+    act(() => linkIn(popups[0]!).onShown());
+    await screen.findByText("Replace current draft?");
+    screen.getByText("Second");
+  });
+
+  it("gives up on a popup that never comes, which then stays closed", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    await openLink("/plugins/docs", "prompt=Fix+it");
+    doesPopupOpen = false;
+    for (let turn = 0; turn < 20 && popups.length === 0; turn++) await act(async () => {});
+    const { signal } = linkIn(popups[0]!);
+    expect(signal.aborted).toBe(false);
+    await act(async () => void vi.advanceTimersByTime(9_000));
+    vi.useRealTimers();
+    await screen.findByText("Could not open the new thread window");
+    expect(signal.aborted).toBe(true);
+  });
+
+  it("leaves no timer behind once the popup shows it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    await openLink("/plugins/docs", "prompt=Fix+it");
+    for (let turn = 0; turn < 20 && popups.length === 0; turn++) await act(async () => {});
+    expect(popups).toHaveLength(1);
+    await act(async () => {});
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("says what it adjusted only once it is in a composer", async () => {
+    await openLink("/plugins/docs", "prompt=Fix+it&provider=unconfigured-provider");
+    doesPopupOpen = false;
+    await waitFor(() => expect(popups).toHaveLength(1));
+    await change();
+    expect(screen.queryByText("Prompt link applied with adjustments")).toBeNull();
+    act(() => linkIn(popups[0]!).onFailed());
+    await screen.findByText("Could not open the new thread window");
+    expect(screen.queryByText("Prompt link applied with adjustments")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(popups).toHaveLength(2));
+    act(() => linkIn(popups[1]!).onShown());
+    await screen.findByText("Prompt link applied with adjustments");
+  });
+
+  it("does not say another link is opening when Retry only puts one in line", async () => {
+    const target = makeComposer({ threadId: "thr_target", text: "My draft" });
+    composersRef.current = [target.composer];
+    await openLink("/plugins/docs", "prompt=First");
+    doesPopupOpen = false;
+    await waitFor(() => expect(popups).toHaveLength(1));
+    queue("/threads/thr_target#bb-prompt?prompt=Second");
+    act(() => linkIn(popups[0]!).onFailed());
+    await screen.findByText("Replace current draft?");
+    const retry = screen.getByText("Retry");
+    fireEvent.click(retry);
+    expect(screen.queryByText("Opening prompt link")).toBeNull();
+    expect(popups).toHaveLength(1);
+  });
+
+  it("keeps the next link when this one is cancelled as it ends", async () => {
+    await openLink("/plugins/docs", "prompt=First");
+    doesPopupOpen = false;
+    await waitFor(() => expect(popups).toHaveLength(1));
+    queue("/plugins/docs#bb-prompt?prompt=Second");
+    const cancel = await screen.findByRole("button", { name: "Cancel prompt link" });
+    await act(async () => {
+      linkIn(popups[0]!).onShown();
+      for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+      cancel.click();
+    });
+    await waitFor(() => expect(popups).toHaveLength(2));
+    expect(linkIn(popups[1]!).text).toBe("Second");
+  });
+
+  it("stops reading the projects when it is cancelled, and leaves nothing behind", async () => {
+    let signal!: AbortSignal;
+    projectsList.mockImplementationOnce(((options: { signal: AbortSignal }) => {
+      signal = options.signal;
+      return new Promise((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(new Error("aborted"))),
+      );
+    }) as never);
+    const children = document.body.childElementCount;
+    await openLink("/plugins/docs", "prompt=Fix+it&repo=smsunarto/bb-plugins");
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel prompt link" }));
+    expect(signal.aborted).toBe(true);
+    await change();
+    expect(projectsList).toHaveBeenCalledOnce();
+    expect(popups).toHaveLength(0);
+    // Only the slot itself: no portal waits there for the next banner.
+    expect(document.body.childElementCount).toBe(children + 1);
+  });
+});
+
+describe("copying a prompt link with its repo and model", () => {
+  async function copy(options: Parameters<typeof makeComposer>[0] = {}) {
+    const { composer } = makeComposer({ text: "Fix it", ...options });
+    const ctx = { composer, sdk: { projects: { get: projectsGet } } };
+    await copyPromptLink(ctx as unknown as PluginCommandContext, { includeContext: true });
+    const app = await loadPluginApp(() => import("../../app"));
+    const mounted = renderSlot(
+      app.appOverlays.find(({ id }) => id === "prompt-links")!,
+      {},
+    );
+    onTestFinished(() => mounted.unmount());
+    const [[copied]] = copyToClipboard.mock.calls as unknown as [[{ text: string }]];
+    return parsePromptLinkUrl(copied.text)!;
+  }
+
+  it("says the repo is missing when the project could not be read", async () => {
+    projectsGet.mockRejectedValueOnce(new Error("offline"));
+    expect(await copy()).toMatchObject({ repo: null, model: "claude-sonnet-4-6" });
+    await screen.findByText("Prompt link copied without the repo");
+    screen.getByText("Could not read the project.");
+  });
+
+  it("names only what the link holds", async () => {
+    projectsGet.mockResolvedValueOnce({ ...(await projectsGet()), kind: "personal" });
+    expect(await copy()).toMatchObject({ repo: null });
+    await screen.findByText("Prompt link with model copied");
+    cleanup();
+    copyToClipboard.mockClear();
+    await copy();
+    await screen.findByText("Prompt link with repo and model copied");
   });
 });

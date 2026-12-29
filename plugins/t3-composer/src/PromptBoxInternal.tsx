@@ -1,4 +1,5 @@
-import { noteTyped } from "./composer-settings/useSettingKeywords";
+import { forgetTyped, noteEdit } from "./composer-settings/useSettingKeywords";
+import type { TypedInput } from "./composer-settings/setting-keywords";
 import { PopupEditor } from "./new-thread/overlay";
 import {
   experimental_ComposerRoot as ComposerRoot,
@@ -39,6 +40,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   pillDismissedRangeEnd,
   findActiveTrigger,
@@ -46,14 +48,13 @@ import {
 } from "./mentions/find-active-trigger";
 import {
   attachmentMentionGroup,
-  typeaheadSuggestionKey,
   type MenuMentionSuggestion,
   type TypeaheadSuggestion,
 } from "./mentions/typeahead-suggestions";
 import { ComposerPopupHost } from "./ComposerPopupHost";
 import { markComposerHost } from "./composer-host";
 import { isInOpenedSideChat, isSideChatComposer } from "./side-chat-composer";
-import { antigravityCommands } from "./antigravity-commands";
+import { useChunk } from "./useChunk";
 import { useComposerHandle } from "./composer-handle";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
@@ -96,8 +97,13 @@ import {
   type PromptEditorValue,
 } from "./editor/prompt-editor-serialization";
 import { removeEmptyBlockquotes } from "./editor/prompt-editor-blockquote";
+import { useHeldRows } from "./mentions/useHeldRows";
 import { MentionMenu, typeaheadAnnouncement, typeaheadOptionId } from "./mentions/MentionMenu";
-import { inlinePromptMentionTarget, useInlinePromptNames } from "./inline-prompts/useInlinePrompts";
+import {
+  inlinePromptMentionTarget,
+  useInlinePromptNames,
+  withoutInlineCandidates,
+} from "./inline-prompts/useInlinePrompts";
 import { useTypeaheadMenuMaxHeight } from "./useTypeaheadMenuMaxHeight";
 import {
   blurPromptEditor,
@@ -115,6 +121,7 @@ import { handlePromptEditorKeyDown, type PromptHistorySession } from "./prompt-k
 import {
   computeNextTriggerState,
   deriveTypeaheadDisplay,
+  isSearching,
   type ComposerMenuState,
   type DismissedTriggerRange,
 } from "./prompt-trigger-sync";
@@ -383,6 +390,7 @@ function isIPadHardwareEnterCandidate(event: KeyboardEvent): boolean {
   return isNonImeKey(event, "Enter") && (event.code === "Enter" || event.code === "NumpadEnter");
 }
 
+const loadAntigravityCommands = () => import("./antigravity-commands");
 const NO_ATTACHMENT_CONFIG: NonNullable<ExperimentalComposerInput["attachments"]> = {};
 
 // oxlint-disable-next-line complexity/complexity -- upstream composer code kept as forked so later syncs merge cleanly.
@@ -506,7 +514,11 @@ export function PromptBoxInternal({
   const attachmentNamesRef = useRef<ReadonlySet<string>>(new Set());
   const attachmentItemsRef = useRef<readonly ComposerAttachment[]>([]);
   const onUpdateAttachmentsRef = useRef(onUpdateAttachments);
-  const attachmentDraftKeyRef = useRef<string | null>(null);
+  const composerKeyRef = useRef(composer.key);
+  const typedRef = useRef<TypedInput | null>(null);
+  // The browser itself is putting in text that is not typed, such as a paste or a Redo, which
+  // ProseMirror reads like typing.
+  const isPastingRef = useRef(false);
   const attachmentHistoryRef = useRef(new Map<string, AttachmentHistoryEntry>());
   const setAttachmentPresenceRef = useRef<(id: string, present: boolean) => void>(() => {});
   const attachFilesWithHistoryRef = useRef<
@@ -518,7 +530,7 @@ export function PromptBoxInternal({
   const composerMenuRef = useRef<ComposerMenuState>(null);
   const mentionSearch = useComposerMentionSearch();
   const commandSearch = useComposerCommandSearch();
-  const inlinePromptNames = useInlinePromptNames();
+  const inlinePrompts = useInlinePromptNames();
   const isAntigravity = composer.selection?.providerId === "acp-antigravity";
   const searchRef = useRef({
     mention: mentionSearch.search,
@@ -555,18 +567,54 @@ export function PromptBoxInternal({
   );
   const activeTrigger = composerMenu?.kind === "suggestions" ? composerMenu.trigger : null;
   const mentionGroups = mentionSearch.groups;
+  const antigravity = useChunk(loadAntigravityCommands, isAntigravity);
   const agyQuery =
     isAntigravity && activeTrigger?.kind === "command" && activeTrigger.char === "/"
       ? activeTrigger.query
       : null;
-  const commandGroups = useMemo(
+  // What the commands are read for, and how that read last ended.
+  const commandsOf = JSON.stringify([
+    composer.scope,
+    composer.selection?.projectId,
+    composer.selection?.providerId,
+    composer.selection?.environment,
+  ]);
+  const [lastCommandRead, setCommandRead] = useState({ of: "", answered: false });
+  let commandRead = lastCommandRead;
+  if (activeTrigger?.kind === "command") {
+    // bb reports `ready` during its first read too, when commands of its own match. Only a
+    // skill or a plugin's command shows that the read has answered.
+    const answered =
+      commandSearch.status === "ready" &&
+      (!commandSearch.refreshing ||
+        commandSearch.groups.some(({ suggestions }) =>
+          suggestions.some((item) => item.source === "skill" || item.pluginId),
+        ));
+    const isNews = commandRead.of !== commandsOf || (answered && !commandRead.answered);
+    if (isNews && (answered || commandSearch.status === "error")) {
+      commandRead = { of: commandsOf, answered };
+      setCommandRead(commandRead);
+    }
+  }
+  const isCommandReadOver = commandRead.of === commandsOf;
+  const isCommandsAnswered = isCommandReadOver && commandRead.answered;
+  const matchingCommands = useMemo(
     () =>
       agyQuery === null
         ? commandSearch.groups
-        : antigravityCommands(commandSearch.groups, agyQuery),
-    [agyQuery, commandSearch.groups],
+        : (antigravity.chunk?.antigravityCommands(
+            commandSearch.groups,
+            agyQuery,
+            isCommandReadOver,
+          ) ?? []),
+    [agyQuery, antigravity.chunk, commandSearch.groups, isCommandReadOver],
   );
-  const [selectedSuggestionKey, setSelectedSuggestionKey] = useState<string | null>(null);
+  // Until it is known which of the person's skills are inline prompts, those still load.
+  const commandGroups = useMemo(
+    () => (inlinePrompts.names ? matchingCommands : withoutInlineCandidates(matchingCommands)),
+    [matchingCommands, inlinePrompts.names],
+  );
+  const lacksSkills = commandGroups !== matchingCommands;
   const [expandedImageIndex, setExpandedImageIndex] = useState<number | null>(null);
   const [historySession, setHistorySession] = useState<PromptHistorySession | null>(null);
   const failedVoiceRecordings = voice?.failedRecordings ?? [];
@@ -658,7 +706,7 @@ export function PromptBoxInternal({
   }, [onUpdateAttachments]);
 
   useEffect(() => {
-    attachmentDraftKeyRef.current = composerKey;
+    composerKeyRef.current = composerKey;
   }, [composerKey]);
 
   const removeHistoryAttachments = useCallback(
@@ -700,8 +748,7 @@ export function PromptBoxInternal({
   const setAttachmentPresence = useCallback(
     (id: string, present: boolean) => {
       const entry = attachmentHistoryRef.current.get(id);
-      if (!entry || entry.present === present || entry.draftKey !== attachmentDraftKeyRef.current)
-        return;
+      if (!entry || entry.present === present || entry.draftKey !== composerKeyRef.current) return;
       cancel();
       entry.present = present;
       if (entry.attachments === null) return;
@@ -718,7 +765,7 @@ export function PromptBoxInternal({
       const id = nanoid();
       const entry: AttachmentHistoryEntry = {
         attachments: null,
-        draftKey: attachmentDraftKeyRef.current,
+        draftKey: composerKeyRef.current,
         positions: [],
         present: true,
       };
@@ -746,7 +793,7 @@ export function PromptBoxInternal({
       const id = nanoid();
       const entry: AttachmentHistoryEntry = {
         attachments: [attachment],
-        draftKey: attachmentDraftKeyRef.current,
+        draftKey: composerKeyRef.current,
         positions: [],
         present: false,
       };
@@ -870,7 +917,6 @@ export function PromptBoxInternal({
       dismissedTriggerRef.current = result.nextDismissed;
       if (result.triggerKeyChanged) {
         triggerKeyRef.current = result.nextTriggerKey;
-        setSelectedSuggestionKey(null);
       }
       setComposerMenu(result.nextMenu);
     },
@@ -965,6 +1011,24 @@ export function PromptBoxInternal({
             });
             return false;
           },
+          paste: () => {
+            isPastingRef.current = true;
+            return false;
+          },
+          drop: () => {
+            isPastingRef.current = true;
+            return false;
+          },
+          compositionstart: () => {
+            isPastingRef.current = false;
+            return false;
+          },
+          beforeinput: (_view, { inputType }) => {
+            // A paste can end a composition before its own text goes in.
+            if (!/Composition/.test(inputType))
+              isPastingRef.current = !/^insert(Replacement)?Text$/.test(inputType);
+            return false;
+          },
           compositionend: (_view, event) => {
             if (!_view.composing) return false;
             compositionEndedAtRef.current = event.timeStamp;
@@ -1010,6 +1074,16 @@ export function PromptBoxInternal({
         },
         handleKeyDown: (_view, event) => {
           return handleEditorKeyDownRef.current(event);
+        },
+        // Its edit follows at once, or never.
+        handleTextInput: ({ state: { doc } }, from, _to, text) => {
+          if (isPastingRef.current) return false;
+          typedRef.current = {
+            text,
+            start: () => promptEditorValueFromDoc(doc.cut(0, from)).text.length,
+          };
+          queueMicrotask(() => (typedRef.current = null));
+          return false;
         },
         handlePaste: (view, event, slice) => {
           if (
@@ -1068,8 +1142,11 @@ export function PromptBoxInternal({
               };
         }
         const nextValue = promptEditorValueFromDoc(updatedEditor.state.doc);
+        const previous = lastSyncedEditorValueRef.current?.text ?? "";
         lastSyncedEditorValueRef.current = nextValue;
-        if (transaction.docChanged) noteTyped(nextValue.text);
+        noteEdit(composerKeyRef.current, previous, nextValue.text, typedRef.current);
+        typedRef.current = null;
+        isPastingRef.current = false;
         onChangeRef.current(nextValue.text, nextValue.mentions);
         syncTriggerStateRef.current(updatedEditor);
         if (transaction.getMeta("uiEvent") !== undefined) {
@@ -1204,6 +1281,7 @@ export function PromptBoxInternal({
 
     dismissedTriggerRef.current = null;
     triggerKeyRef.current = "";
+    forgetTyped(composerKeyRef.current, value);
 
     try {
       skipEditorChangeRef.current = true;
@@ -1259,56 +1337,78 @@ export function PromptBoxInternal({
   const hasAttachments = attachments.length > 0;
   const hasSubmittableInput = trimmedValue.length > 0 || hasAttachments;
 
-  const activeTriggerKind = activeTrigger?.kind ?? null;
-  const orderedCommandSuggestions = useMemo(
-    () => commandGroups.flatMap((group) => group.suggestions),
-    [commandGroups],
-  );
   const activeMentionQuery = activeTrigger?.kind === "mention" ? activeTrigger.query.trim() : "";
   const isDefaultMentionTrigger =
     activeTrigger?.kind === "mention" && activeTrigger.char === DEFAULT_MENTION_TRIGGER;
-  const attachmentGroup = useMemo(
-    () =>
-      isDefaultMentionTrigger ? attachmentMentionGroup(attachments, activeMentionQuery) : null,
-    [activeMentionQuery, attachments, isDefaultMentionTrigger],
+  const composerMentionGroups = useMemo(() => {
+    const attached = isDefaultMentionTrigger
+      ? attachmentMentionGroup(attachments, activeMentionQuery)
+      : null;
+    return attached === null ? mentionGroups : [attached, ...mentionGroups];
+  }, [activeMentionQuery, attachments, isDefaultMentionTrigger, mentionGroups]);
+  const menuView = activeTrigger
+    ? JSON.stringify([activeTrigger.char, activeTrigger.from, activeTrigger.query])
+    : "";
+  const isPartFailed =
+    (agyQuery !== null && antigravity.isFailed) || (lacksSkills && inlinePrompts.isFailed);
+  const isCommandLoading =
+    isSearching(commandSearch.status) ||
+    (commandSearch.refreshing && !isCommandsAnswered) ||
+    (agyQuery !== null && !antigravity.chunk && !antigravity.isFailed) ||
+    (lacksSkills && !inlinePrompts.isFailed);
+  const heldCommands = useHeldRows(
+    activeTrigger?.kind === "command" ? menuView : "",
+    commandGroups,
+    {
+      holdOrder: true,
+      settled: commandSearch.status === "error" || (isCommandsAnswered && !lacksSkills),
+    },
   );
-  const composerMentionGroups = useMemo(
-    () => (attachmentGroup === null ? mentionGroups : [attachmentGroup, ...mentionGroups]),
-    [attachmentGroup, mentionGroups],
+  // bb ranks mentions as each source answers, and shows the last query's until the first does.
+  const heldMentions = useHeldRows(
+    activeTrigger?.kind === "mention" ? menuView : "",
+    composerMentionGroups,
+    {
+      holdOrder: false,
+      settled:
+        mentionSearch.status === "error" ||
+        (mentionSearch.status === "ready" && !mentionSearch.refreshing),
+    },
   );
-  const activeSuggestions = useMemo<readonly TypeaheadSuggestion[]>(
-    () =>
-      activeTriggerKind === "command"
-        ? orderedCommandSuggestions
-        : activeTriggerKind === "mention"
-          ? composerMentionGroups.flatMap((group) => group.suggestions)
-          : [],
-    [activeTriggerKind, composerMentionGroups, orderedCommandSuggestions],
-  );
-  const selectedSuggestionIndex = useMemo(() => {
-    if (selectedSuggestionKey === null) return -1;
-    return activeSuggestions.findIndex(
-      (suggestion) => typeaheadSuggestionKey(suggestion) === selectedSuggestionKey,
-    );
-  }, [activeSuggestions, selectedSuggestionKey]);
-  const selectedIndex = Math.max(0, selectedSuggestionIndex);
+  const {
+    rows: activeSuggestions,
+    index: selectedIndex,
+    setHighlight,
+  } = activeTrigger?.kind === "command" ? heldCommands : heldMentions;
   const { isUnmatchedMultiwordMention, showTypeaheadMenu, typeaheadMenuState } =
     deriveTypeaheadDisplay({
       composerMenu,
       activeTrigger,
       activeMentionQuery,
       activeSuggestions,
-      orderedCommandSuggestions,
-      attachmentGroup,
-      composerMentionGroups,
-      mentionGroups,
+      mentionGroups: heldMentions.groups,
       mentionStatus: mentionSearch.status,
       mentionRefreshing: mentionSearch.refreshing,
-      commandGroups,
-      commandStatus: agyQuery !== null && commandGroups.length ? "ready" : commandSearch.status,
+      commandGroups: heldCommands.groups,
+      commandStatus: isPartFailed && !isCommandLoading ? "error" : commandSearch.status,
+      commandLoading: isCommandLoading,
       commandRefreshing: commandSearch.refreshing,
       showVoiceActionGroup,
     });
+  const isLoadingCommands =
+    typeaheadMenuState.trigger === "command" && typeaheadMenuState.state.kind === "loading";
+  // bb reads again when a search starts over, which takes a render without one.
+  const retryChunk = antigravity.retry;
+  const retryNames = inlinePrompts.isFailed ? inlinePrompts.retry : null;
+  const retrySearch = useCallback(() => {
+    retryChunk();
+    void retryNames?.();
+    flushSync(() => {
+      searchRef.current.mention(null);
+      searchRef.current.command(null);
+    });
+    setComposerMenu(composerMenuRef.current);
+  }, [retryChunk, retryNames, setComposerMenu]);
 
   useEffect(() => {
     if (isUnmatchedMultiwordMention) dismissUnmatchedMention();
@@ -1324,9 +1424,10 @@ export function PromptBoxInternal({
     composerMenu?.kind !== "plugin" &&
     typeaheadMenuState.state.kind === "results" &&
     activeSuggestions.length > 0;
-  const typeaheadActiveOptionId = typeaheadHasResults
-    ? typeaheadOptionId(typeaheadListboxId, selectedIndex)
-    : null;
+  const typeaheadActiveOptionId =
+    typeaheadHasResults && selectedIndex >= 0
+      ? typeaheadOptionId(typeaheadListboxId, selectedIndex)
+      : null;
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     const dom = editor.view.dom;
@@ -1353,16 +1454,12 @@ export function PromptBoxInternal({
     composerMenu?.kind === "plugin" && composerMenu.open && popupContribution !== null;
   const composerMenuOpen = popupOpen || showTypeaheadMenu;
 
-  useEffect(() => {
-    if (selectedSuggestionKey !== null && selectedSuggestionIndex === -1) {
-      setSelectedSuggestionKey(null);
-    }
-  }, [selectedSuggestionIndex, selectedSuggestionKey]);
-
   const finishApply = useCallback(
     (appliedEditor: Editor) => {
       const nextValue = promptEditorValueFromDoc(appliedEditor.state.doc);
+      const previous = lastSyncedEditorValueRef.current?.text ?? "";
       lastSyncedEditorValueRef.current = nextValue;
+      noteEdit(composerKeyRef.current, previous, nextValue.text, null);
       onChangeRef.current(nextValue.text, nextValue.mentions);
 
       requestAnimationFrame(() => {
@@ -1391,32 +1488,27 @@ export function PromptBoxInternal({
       trailingText: string;
       dismissedTrigger: DismissedTriggerRange | null;
     }) => {
+      const content = [
+        ...pills.flatMap(({ mention, serializedText }, index) => [
+          ...(index > 0 ? [{ type: "text", text: " " }] : []),
+          {
+            type: "mention",
+            attrs: {
+              mention,
+              serializedText,
+            } satisfies PromptEditorMentionAttrs,
+          },
+        ]),
+        ...(trailingText ? [{ type: "text", text: trailingText }] : []),
+      ];
       triggerKeyRef.current = "";
       dismissedTriggerRef.current = dismissedTrigger;
       isRestoringAppliedMentionRef.current = true;
       setComposerMenu(null);
-      setSelectedSuggestionKey(null);
 
       try {
         skipEditorChangeRef.current = true;
-        targetEditor
-          .chain()
-          .focus()
-          .deleteRange(range)
-          .insertContent([
-            ...pills.flatMap(({ mention, serializedText }, index) => [
-              ...(index > 0 ? [{ type: "text", text: " " }] : []),
-              {
-                type: "mention",
-                attrs: {
-                  mention,
-                  serializedText,
-                } satisfies PromptEditorMentionAttrs,
-              },
-            ]),
-            ...(trailingText ? [{ type: "text", text: trailingText }] : []),
-          ])
-          .run();
+        targetEditor.chain().focus().deleteRange(range).insertContent(content).run();
       } finally {
         skipEditorChangeRef.current = false;
       }
@@ -1480,42 +1572,39 @@ export function PromptBoxInternal({
     [activeTrigger, insertPromptMentionPill],
   );
 
+  const inlineNames = inlinePrompts.names;
   const applyCommandSuggestion = useCallback(
     (item: ExperimentalComposerCommandSuggestion) => {
       const currentEditor = editorRef.current;
-      if (!currentEditor || activeTrigger === null) return;
-      if (activeTrigger.kind !== "command") return;
-
-      const trailingText = isBuiltinHandoff(item, activeTrigger.char)
+      if (!currentEditor || activeTrigger?.kind !== "command") return;
+      const { char, from, to } = activeTrigger;
+      const trailingText = isBuiltinHandoff(item, char)
         ? ""
-        : mentionPillTrailingText(currentEditor.state.doc, activeTrigger.to);
+        : mentionPillTrailingText(currentEditor.state.doc, to);
       // An inline prompt's text must not read as a command: a leading `/name` would still make
       // Claude load the skill, sending the prompt twice.
-      const inlinePrompt = inlinePromptMentionTarget(item, inlinePromptNames);
+      const inlinePrompt = inlinePromptMentionTarget(item, inlineNames);
       insertPromptMentionPill({
         editor: currentEditor,
-        range: { from: activeTrigger.from, to: activeTrigger.to },
+        range: { from, to },
         pills: [
           inlinePrompt
             ? { mention: inlinePrompt, serializedText: `@${item.name}` }
             : {
-                mention: commandMentionTarget(item, activeTrigger.char),
-                serializedText: `${activeTrigger.char}${item.name}`,
+                mention: commandMentionTarget(item, char),
+                serializedText: `${char}${item.name}`,
               },
         ],
         trailingText,
         dismissedTrigger: {
-          start: activeTrigger.from,
-          end: pillDismissedRangeEnd({
-            triggerPosition: activeTrigger.from,
-            trailingText,
-          }),
+          start: from,
+          end: pillDismissedRangeEnd({ triggerPosition: from, trailingText }),
           hasLeftRange: false,
           reopenBeforeOffset: null,
         },
       });
     },
-    [activeTrigger, inlinePromptNames, insertPromptMentionPill],
+    [activeTrigger, inlineNames, insertPromptMentionPill],
   );
 
   const applyTrigger = useCallback(
@@ -1544,7 +1633,7 @@ export function PromptBoxInternal({
       }
       return false;
     },
-    [composerMenuOpen, dismissComposerMenu, popupOpen],
+    [dismissComposerMenu, composerMenuOpen, popupOpen],
   );
 
   const openPopupForPlugin = useCallback(
@@ -1682,7 +1771,6 @@ export function PromptBoxInternal({
 
       triggerKeyRef.current = "";
       dismissedTriggerRef.current = null;
-      setSelectedSuggestionKey(null);
       currentEditor
         .chain()
         .focus()
@@ -2134,7 +2222,8 @@ export function PromptBoxInternal({
           showTypeaheadMenu,
           activeSuggestions,
           selectedIndex,
-          setSelectedSuggestionKey,
+          setSelectedSuggestionKey: setHighlight,
+          isLoadingCommands,
           chooseSuggestion,
           applyTrigger,
           offeredPromptSuggestion,
@@ -2165,12 +2254,14 @@ export function PromptBoxInternal({
       handleComposerMenuKeyDown,
       history,
       historySession,
+      isLoadingCommands,
       isPointerCoarse,
       offeredPromptSuggestion,
       onEscape,
       onModifierSubmit,
       postCompositionKeyDownEvents,
       selectedIndex,
+      setHighlight,
       showTypeaheadMenu,
       submitModifierPrompt,
       submitPrompt,
@@ -2329,6 +2420,7 @@ export function PromptBoxInternal({
                 selectedIndex={selectedIndex}
                 listboxId={typeaheadListboxId}
                 onApply={chooseSuggestion}
+                onRetry={retrySearch}
                 onDismiss={isPointerCoarse ? dismissComposerMenu : undefined}
               />
             )}

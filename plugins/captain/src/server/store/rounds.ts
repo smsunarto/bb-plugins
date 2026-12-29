@@ -43,7 +43,7 @@ export type Round = {
 };
 
 export function roundsTables(db: Database) {
-  const { get, run } = sqlOps(db);
+  const { all, run } = sqlOps(db);
   db.exec(`CREATE TABLE IF NOT EXISTS review_rounds (
  captain_id TEXT NOT NULL,task_id TEXT,linear_issue_id TEXT,repo TEXT NOT NULL,
  host_id TEXT,target_repo TEXT NOT NULL,branch TEXT NOT NULL,round INTEGER NOT NULL,version INTEGER NOT NULL,
@@ -55,21 +55,27 @@ export function roundsTables(db: Database) {
  CHECK ((task_id IS NULL) != (linear_issue_id IS NULL)),
  UNIQUE(captain_id,task_id,repo,version), UNIQUE(captain_id,linear_issue_id,repo,version))`);
   ensureColumns(db, "review_rounds", ["host_id TEXT", "bb_project_id TEXT"]);
-  function reviewRound(captainId: string, taskId: string, repo?: string): Round | null {
-    const row = get<{ data: string }>(
+  // Before #628 a replacement Review was saved with floor 0, which forgot what had been handled.
+  // Every floor is a report that was there at a send, so the highest one so far still holds.
+  const floor = `(SELECT MAX(sent.report_floor) FROM review_rounds sent
+ WHERE sent.captain_id=r.captain_id AND sent.linear_issue_id=r.linear_issue_id AND sent.rowid<=r.rowid)`;
+  /** Every saved state of a task's round, newest first. */
+  function roundHistory(captainId: string, taskId: string, repo?: string, limit = -1): Round[] {
+    return all<{ data: string }>(
       `SELECT json_object('bbProjectId',bb_project_id,'repo',repo,'hostId',host_id,'targetRepo',target_repo,'branch',branch,'round',round,'version',version,
  'baseRef',base_ref,'baseSha',base_sha,'priorSha',prior_sha,'priorBase',prior_base,'currentSha',current_sha,
  'reviewerThreadId',reviewer_thread_id,'sourceReportCommentId',source_report_comment_id,'sourceReportToken',source_report_token,
- 'reportFloor',report_floor,'findings',json(findings_json),'dispositions',json(dispositions_json),
+ 'reportFloor',${floor},'findings',json(findings_json),'dispositions',json(dispositions_json),
  'acceptedDecisions',json(accepted_decisions_json),'fixtureRefs',json(fixture_refs_json),'checkEvidence',json(check_evidence_json),
  'finalRound',json(iif(final_round,'true','false')),'rescopeReason',rescope_reason,'standaloneBaseline',standalone_baseline,
- 'updatedAt',updated_at) data FROM review_rounds WHERE captain_id=? AND linear_issue_id=? AND (? IS NULL OR repo=?) ORDER BY rowid DESC LIMIT 1`,
-      [captainId, taskId, repo ?? null, repo ?? null],
-    );
-    return row ? { ...JSON.parse(row.data), captainId, taskId } : null;
+ 'updatedAt',updated_at) data FROM review_rounds r WHERE captain_id=? AND linear_issue_id=? AND (? IS NULL OR repo=?) ORDER BY rowid DESC LIMIT ?`,
+      [captainId, taskId, repo ?? null, repo ?? null, limit],
+    ).map((row) => Object.assign(JSON.parse(row.data), { captainId, taskId }));
   }
   return {
-    reviewRound,
+    roundHistory,
+    reviewRound: (captainId: string, taskId: string, repo?: string): Round | null =>
+      roundHistory(captainId, taskId, repo, 1)[0] ?? null,
     saveRound(r: Round, now: number): Round {
       const next = { ...r, version: r.version + 1, updatedAt: now };
       // Append only. The unique version rejects concurrent edits based on the same snapshot.

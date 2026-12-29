@@ -114,11 +114,11 @@ function offeredModes({ provider, ceiling }: PermissionInfo) {
   return provider && permissionModeOptions(provider.modes, ceiling);
 }
 
-/** A mode BB applied something else for, in the composer and at the mode it was asked from. */
+/** A mode BB would not settle on, in the composer and at the mode it was asked from. */
 interface Refusal {
   key: string;
   mode: PermissionMode;
-  seen: PermissionMode | null;
+  seen: PermissionMode;
 }
 
 /** Why the last pick did not apply, for the mode it was raised against in its composer. */
@@ -157,7 +157,8 @@ function usePermissionMode(
     onRefusedRef.current = onRefused;
   });
 
-  // Stable, so the effect below does not re-run for a new callback.
+  // Stable, so the effect below does not re-run for a new callback. Resolves to whether BB
+  // applied something else.
   const apply = useCallback(
     async (permissionMode: PermissionMode, byHand?: boolean) => {
       const target = composerRef.current;
@@ -168,20 +169,18 @@ function usePermissionMode(
       setError(null);
       if (controlRef.current && !isAnchorInteractive(controlRef.current)) {
         setError({ key: pickKey, mode: current, text: "Answer the agent's question first." });
-        return;
+        return false;
       }
       const run = () => applySelection(target, { permissionMode });
       const { applied, error } = await (byHand
         ? pickByHand(target, { permissionMode }, run)
         : run());
       const appliedMode = applied?.permissionMode ?? null;
-      if (applied && appliedMode !== permissionMode && !byHand) {
-        refused.current = { key: pickKey, mode: permissionMode, seen: appliedMode };
-      }
       if (appliedMode !== permissionMode) refusedOn(permissionMode, appliedMode);
       if (error && pick === latestPick.current) {
         setError({ key: pickKey, mode: applied ? appliedMode : current, text: error });
       }
+      return applied !== null && appliedMode !== permissionMode;
     },
     [controlRef],
   );
@@ -190,15 +189,25 @@ function usePermissionMode(
   // Once the machine answers, a value it does not allow settles as BB's picker settles it.
   const settled =
     info && provider && value ? resolvePermissionMode(value, provider.modes, info.ceiling) : null;
+  // A refusal holds until its composer moves to another mode or limit.
+  useLayoutEffect(() => {
+    const last = refused.current;
+    if (last?.key !== key || !settled) return;
+    if (last.mode !== settled || last.seen !== value) refused.current = null;
+  }, [key, settled, value]);
   // Before paint, so a mode about to change never shows. Only the latest run ends the wait.
   useLayoutEffect(() => {
-    if (!settled || settled === value) return;
-    // A refusal holds only for the composer and mode it came from.
+    if (!settled || !value || settled === value) return;
     const last = refused.current;
     if (last?.key === key && last.mode === settled && last.seen === value) return;
     let stale = false;
     setSettling(true);
-    void apply(settled).then(() => stale || setSettling(false));
+    void apply(settled).then((kept) => {
+      if (stale) return;
+      if (kept) refused.current = { key, mode: settled, seen: value };
+      setSettling(false);
+      return undefined;
+    });
     return () => {
       stale = true;
       setSettling(false);

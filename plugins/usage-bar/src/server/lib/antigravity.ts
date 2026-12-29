@@ -502,6 +502,9 @@ export async function probeAntigravity(
 
 const ANTIGRAVITY_ACCOUNT_ID = "antigravity";
 const STALE = "Couldn't refresh Antigravity. Showing the last reading.";
+const UNREAD: MenuProvider = { id: "antigravity", name: "Antigravity", accounts: [] };
+/** Before agy first answers. */
+export const READING_ANTIGRAVITY: MenuProvider = { ...UNREAD, reading: true };
 
 function provider(
   windows: MenuWindow[],
@@ -526,6 +529,7 @@ function provider(
 
 /**
  * The menu's Antigravity provider, or null when agy is absent, signed out, or unsafe.
+ * Until agy first answers, it has no accounts and says it is being read or could not be.
  * `onUpdate` hears the result of a read this call starts, including one that
  * finishes in the background after a poll returned.
  */
@@ -555,7 +559,7 @@ export function createAntigravityReader(
   log: Pick<Console, "warn" | "debug"> = { warn: () => {}, debug: () => {} },
   readIdentity: (signal: AbortSignal) => Promise<string | null> = readAntigravityIdentity,
 ): AntigravityReader {
-  let current: MenuProvider | null = null;
+  let current: MenuProvider | null = READING_ANTIGRAVITY;
   let at: number | null = null;
   let pending: Promise<void> | null = null;
   let disabled = false;
@@ -567,7 +571,9 @@ export function createAntigravityReader(
 
   /** Keep the last reading, dimmed and labelled, rather than flicker the item away. */
   const stale = () => {
-    if (current !== null && current.error !== STALE) current = { ...current, error: STALE };
+    if (current === null) return;
+    if (current.accounts.length === 0) current = { ...UNREAD, error: "Couldn't read Antigravity." };
+    else if (current.error !== STALE) current = { ...current, error: STALE };
   };
   const clearIdentity = () => {
     identityResolved = false;

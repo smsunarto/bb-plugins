@@ -26,6 +26,8 @@ export const bb = {
   ]),
   mode: "auto" as PermissionMode,
   ceiling: "full" as PermissionMode,
+  /** The modes the provider has. */
+  modes: ALL as readonly PermissionMode[],
   /** Whether the machine has answered with its limit and the provider's modes. */
   machineKnown: true,
   /** Whether the machine's first read failed. */
@@ -115,7 +117,7 @@ export const catalogMock = {
   usePermissionInfo: () => {
     if (bb.readFailed) return null;
     return bb.machineKnown
-      ? { ceiling: bb.ceiling, provider: { name: "Claude Code", modes: ALL } }
+      ? { ceiling: bb.ceiling, provider: { name: "Claude Code", modes: bb.modes } }
       : undefined;
   },
   notePermissionRefused: () => {},
@@ -157,6 +159,7 @@ export function resetFakeComposer(refuses: readonly PermissionMode[] = []) {
   ]);
   bb.mode = "auto";
   bb.ceiling = "full";
+  bb.modes = ALL;
   bb.machineKnown = true;
   bb.readFailed = false;
   bb.newThreadKey = "new-thread";

@@ -26,7 +26,7 @@ import { clearAllDispatchToasts } from "../background-fire/toast-store";
 import { setFanoutTargets } from "../multi-model-fanout/store";
 import { inTurn } from "./hand-picks";
 import { noHandPicks } from "./pick-by-hand";
-import { noteTyped } from "../composer-settings/useSettingKeywords";
+import { noteEdit } from "../composer-settings/useSettingKeywords";
 import { applyPick, PopupPicksContext, savedPicks, savePicks } from "./saved-picks";
 import { watchPicks } from "./watch-picks";
 
@@ -199,7 +199,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
 beforeAll(() => Promise.all([import("./popup"), import("./preset-picker"), import("../../app")]));
 beforeEach(() => {
   world = bbWorld();
-  editor.noteTyped = noteTyped;
+  editor.noteEdit = noteEdit;
   sdk = worldSdk(world);
   started = async () => ({ threadId: "thr_new" });
   const pc = { hostId: "host_pc", environmentProviderId: "project-checkout" };
@@ -636,11 +636,18 @@ it.each(["open", "closed"])("sets nothing from a prompt link's words, popup %s",
     press("Close");
     await waitFor(() => expect(screen.queryByRole("button", { name: "Chat" })).toBeNull());
   }
+  const promptLink = {
+    text: WORDS,
+    projectId: "proj_code",
+    signal: new AbortController().signal,
+    onShown() {},
+    onFailed() {},
+  };
   act(() => {
     window.dispatchEvent(
       new CustomEvent("t3-composer:new-thread", {
         cancelable: true,
-        detail: { projectId: "proj_code", source: "command", promptLink: { text: WORDS } },
+        detail: { projectId: "proj_code", source: "command", promptLink },
       }),
     );
   });
