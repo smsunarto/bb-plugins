@@ -152,7 +152,8 @@ export const hasBlocker = (item: QueueItem): boolean =>
 /**
  * How a ship question stands. `hold` is why it needs a look first, null when it does not, and
  * undefined while its live review loads; a blocker on the same task always needs one. `over` is
- * whether Ship can lead nowhere, whatever `hold` says.
+ * whether Ship can lead nowhere, whatever `hold` says, by what was stored with the question where
+ * its live review cannot be read.
  */
 export function useShipHold(captainId: string, item: QueueItem | undefined) {
   const { review, ship } = useShipAskReview(captainId, item);
@@ -173,7 +174,7 @@ export function useShipHold(captainId: string, item: QueueItem | undefined) {
   else if (data !== undefined) hold = shipHold(data);
   else if (error !== null) hold = { reason: "Couldn’t load", failed: false };
   const preview = data?.summary ?? (item?.kind === "ask" ? item.ship : null) ?? null;
-  return { hold, preview, ship, over: data !== undefined && cannotShip(data) };
+  return { hold, preview, ship, over: cannotShip(preview, data?.liveHead) };
 }
 
 type RelatedNotesProps = {
@@ -635,6 +636,7 @@ export function ActionButton(props: {
     <Control
       ref={controlRef}
       type="button"
+      data-captain-answer=""
       size="sm"
       variant={action.primary ? "default" : "outline"}
       className={meta.classes}

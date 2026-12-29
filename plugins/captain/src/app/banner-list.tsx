@@ -44,7 +44,7 @@ import {
 } from "../contract/queue.ts";
 import { PLAN_APPROVE } from "../contract/ask-answer.ts";
 import { type CaptainTaskItem, isAtMerge } from "../contract/rpc.ts";
-import { SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
+import { isShipApproval, SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
 import { useFormPollOwner, useSplitLayoutReader } from "./banner-actions.tsx";
 import {
   BANNER_CONTROL,
@@ -53,7 +53,6 @@ import {
   DismissRefusalBar,
   FOOT_BAR,
   useDismiss,
-  type Press,
   type ItemRead,
 } from "./banner-dismiss.tsx";
 import { useSeeNote } from "./banner-notes.tsx";
@@ -71,12 +70,11 @@ import {
   useItemCommands,
   useShipHold,
   type BannerKind,
-  type ShipLive,
 } from "./item-controls.tsx";
 import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural, useCaptainMutation } from "./rpc-hooks.ts";
-import { SETTLE_MS, useMeant } from "./loading.tsx";
+import { SETTLE_MS, useMeant, useStill } from "./loading.tsx";
 import { isShipAsk } from "./ship-ask.tsx";
 import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
@@ -327,12 +325,6 @@ function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean, task
     if (tasksRead && tabs[0] === "running" && tabs[1] === "updates") pick("updates");
   }
   if (picked === "updates" && lists.updates.length === 0) pick(null);
-  /** How often the user chose a list; one also comes forward on its own. */
-  const [picks, setPicks] = useState(0);
-  const onPick = (id: TabId) => {
-    pick(id);
-    setPicks((n) => n + 1);
-  };
   // The first thing to need the user brings its list forward, unless something is being read.
   const waiting = lists.needs.length > 0;
   const [waited, setWaited] = useState(waiting);
@@ -341,7 +333,7 @@ function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean, task
     if (waiting) pick(picked === "running" ? "needs" : null);
   }
   const wanted = picked ?? (reading ? "updates" : null);
-  return { tabs, tab: wanted !== null && tabs.includes(wanted) ? wanted : tabs[0], picks, onPick };
+  return { tabs, tab: wanted !== null && tabs.includes(wanted) ? wanted : tabs[0], onPick: pick };
 }
 
 /** How many rows of a list a phone shows until the user asks for all of them. */
@@ -421,28 +413,6 @@ function useReady() {
   return { ready, onReady };
 }
 
-/** Runs what a press asks for, unless the user did not mean it for that row. */
-type Settled = (press: Press, run: () => void) => void;
-/**
- * Two presses are not meant for the row they land on: the second of a double click, and one just
- * after the row slid under the pointer. A press from the keyboard is always meant.
- */
-function useSettled(picks: number, items: readonly QueueItem[]): Settled {
-  const layoutKey = items.map(({ key }) => key).join(" ");
-  const movedAt = useRef(Number.NEGATIVE_INFINITY);
-  const seen = useRef({ picks, layoutKey });
-  useLayoutEffect(() => {
-    const before = seen.current;
-    seen.current = { picks, layoutKey };
-    // A list the user chose is what they press in, and rows added at the end move nothing.
-    if (before.picks === picks && !`${layoutKey} `.startsWith(`${before.layoutKey} `))
-      movedAt.current = performance.now();
-  }, [picks, layoutKey]);
-  return useCallback(({ detail }, run) => {
-    if (detail === 0 || (detail === 1 && performance.now() - movedAt.current >= SETTLE_MS)) run();
-  }, []);
-}
-
 /**
  * Opening or closing a row slides the list, so the second press of a double tap lands on whatever
  * has come under the finger: same place, moments later. That one is dropped. A press meant for
@@ -503,17 +473,17 @@ export function BannerList(props: BannerListProps) {
   useFormPollOwner();
   const [notice, setNotice] = useBriefly<string | null>(null);
   const oneClick = useOneClickShip(captainId, root, onAnswered, setNotice);
+  const commands = useItemCommands(captainId, null, root, setNotice);
   const phone = useIsCompactViewport();
   const chosen = useSelectedKey(captainId, phone);
   const [selected, select] = chosen;
-  const { tabs, tab, picks, onPick } = useTab(lists, holds(updates, selected), props.tasksRead);
+  const { tabs, tab, onPick } = useTab(lists, holds(updates, selected), props.tasksRead);
   const { ready, onReady } = useReady();
   const see = useSeeNote(captainId);
   const focusReturnRef = useFocusReturn(root);
   const { open, auto } = useOpenRow(captainId, needs, { shown: tab === "needs", phone }, chosen);
   const items = itemsOf(tab, lists);
   const state = useItemUi(open, setNotice, holds(items, open));
-  const settled = useSettled(picks, items);
   const moveFocus = useFocusMove(root);
   const dropSecondPress = useDropSecondPress();
   const openAt = items.findIndex(({ key }) => key === open);
@@ -542,8 +512,10 @@ export function BannerList(props: BannerListProps) {
           if (open !== item.key) see(item);
           select(open === item.key ? null : item.key);
         }}
-        onShip={(askId, press) => settled(press, () => void oneClick.ship([askId]))}
-        onHurry={settled}
+        onShip={(askId) => void oneClick.ship([askId])}
+        onAnswer={async (askId, answer) => {
+          if (await commands.answer(askId, answer)) onAnswered(askId, answer);
+        }}
         onNotice={setNotice}
         onSeen={see}
         onDismiss={(each, press) => {
@@ -555,8 +527,7 @@ export function BannerList(props: BannerListProps) {
             void dismissal.dismiss(each);
           };
           // Losing one update too many costs nothing, so they clear as fast as they are pressed.
-          if (press !== undefined && needsUser(each)) settled(press, run);
-          else run();
+          if (press === undefined || press.detail < 2 || !needsUser(each)) run();
         }}
       />
     );
@@ -615,8 +586,7 @@ export function BannerList(props: BannerListProps) {
               <ShipReadyButton
                 ready={shipIds.length}
                 shipping={oneClick.shipping.size}
-                late={phone}
-                onShip={(press) => settled(press, () => void oneClick.ship(shipIds))}
+                onShip={() => void oneClick.ship(shipIds)}
               />
             ) : null}
             <SnoozedChip
@@ -758,32 +728,20 @@ const Notice = ({ children }: { children: string }) => (
 );
 
 /** Ships every change that is ready, once there are two or more. */
-function ShipReadyButton(props: {
-  ready: number;
-  shipping: number;
-  /** It can come up under a finger that is on its way to the button that was there. */
-  late: boolean;
-  onShip: (press: Press) => void;
-}) {
-  const { ready, shipping, late, onShip } = props;
-  const several = ready > 1;
-  const cameUp = useRef(Number.NEGATIVE_INFINITY);
-  useLayoutEffect(() => {
-    if (several) cameUp.current = performance.now();
-  }, [several]);
+function ShipReadyButton(props: { ready: number; shipping: number; onShip: () => void }) {
+  const { ready, shipping, onShip } = props;
+  const { ref, still } = useStill();
   if (ready < 2 && shipping < 2) return null;
   return (
     <BannerButton
+      ref={ref}
       action
       size="xs"
       variant="outline"
       className={cn(HEAD_BUTTON, "px-2.5 max-md:@max-xs:px-1.5")}
       disabled={shipping > 0}
       title="Ship every change that passed review and its checks. Each is checked once more first."
-      onClick={(press) => {
-        const fresh = late && performance.now() - cameUp.current < SETTLE_MS;
-        if (press.detail === 0 || !fresh) onShip(press);
-      }}
+      onClick={(press) => press.detail < 2 && still(press) && onShip()}
     >
       {shipping > 0 ? (
         <span>
@@ -885,8 +843,10 @@ type RowProps = Omit<OpenItemProps, "item"> & {
   stop: string | undefined;
   onToggle: () => void;
   onReady: (askId: string, ready: boolean) => void;
-  onShip: (askId: string, press: Press) => void;
-  onHurry: Settled;
+  /** Ships it if the server finds that it still passes. */
+  onShip: (askId: string) => void;
+  /** Sends an answer as it is. */
+  onAnswer: (askId: string, answer: string) => void;
   onNotice: (message: string | null) => void;
 };
 
@@ -912,13 +872,16 @@ function Row(props: RowProps) {
   };
   // A refused answer brings its button back under the pointer.
   const settled = useMeant(String(sent));
-  const shown = { ...props, onToggle, body, settled };
+  const shown = { ...props, onToggle, body };
+  const { ref: placeRef, still, pressed } = useStill();
+  const asks = needsUser(item);
   const ref = useCallback(
     (each: HTMLLIElement | null) => {
       node.current = each;
-      return focusReturnRef(each);
+      const undo = [focusReturnRef(each), asks ? placeRef(each) : undefined];
+      return () => undo.forEach((run) => run?.());
     },
-    [focusReturnRef],
+    [focusReturnRef, placeRef, asks],
   );
   return (
     <li
@@ -927,6 +890,14 @@ function Row(props: RowProps) {
       data-open={open ? "" : undefined}
       hidden={folded}
       className={cn("min-w-0", !first && surface.divider, folded && FOLDED_ROW)}
+      onClickCapture={(press) => {
+        // Any other button of a row that was not meant costs nothing.
+        const answers = "[data-captain-answer], [data-captain-dismiss]";
+        const free = !asks || !(press.target as Element).closest(answers);
+        if (free || (settled(press) && still(press))) return pressed();
+        press.preventDefault();
+        press.stopPropagation();
+      }}
     >
       {sent !== null ? (
         <SentRow item={item} sent={sent} />
@@ -944,11 +915,7 @@ function Row(props: RowProps) {
     </li>
   );
 }
-type ShownRow = RowProps & {
-  body: string;
-  /** Whether a press is meant for the row as it is, rather than for what stood there before. */
-  settled: (press: Press) => boolean;
-};
+type ShownRow = RowProps & { body: string };
 
 /** A row by what can be done from it: ship the change, approve the plan, take the one way forward,
  * or just open it. */
@@ -957,7 +924,7 @@ function ClosedRow(props: ShownRow) {
   if (item.kind === "ask" && isShipAsk(item)) return <ShipRow {...props} item={item} />;
   if (item.kind === "blocked" || (item.kind === "health" && item.action !== null))
     return <ActionRow {...props} item={item} />;
-  return bannerKind(item) === "plan" ? <PlanRow {...props} /> : <PlainRow {...props} />;
+  return <PlainRow {...props} />;
 }
 
 const glyph = (item: QueueItem, tone = bannerIcon(item).tone) => (
@@ -1060,7 +1027,7 @@ type RowAction = {
   answers?: boolean;
   /** What the row says beside it: a press just after that changed was not meant for this. */
   settles?: string | undefined;
-  run?: (press: Press) => void;
+  run?: () => void;
 };
 
 /** The word for what waits inside a row, where its button only opens it. */
@@ -1089,7 +1056,7 @@ function OpeningRow(
     action?: RowAction | null;
   },
 ) {
-  const { item, body, onToggle, icon, fact, dim, onDismiss, settled } = props;
+  const { item, body, onToggle, icon, fact, dim, onDismiss } = props;
   const { action = { label: nextStep(item) } } = props;
   const label = action?.label ?? "";
   const [toggle, setToggle] = useState<HTMLButtonElement | null>(null);
@@ -1154,11 +1121,11 @@ function OpeningRow(
             className={cn(BANNER_PRIMARY, END_BUTTON)}
             title={action.title}
             aria-label={action.name ?? `${label} ${nameOf(item)}`}
-            data-captain-opens={action.run === undefined ? "" : undefined}
+            {...{ [action.run ? "data-captain-answer" : "data-captain-opens"]: "" }}
             onKeyDown={action.answers ? noEnter : undefined}
             onClick={(press) => {
               if (action.run === undefined) onToggle();
-              else if (settled(press) && meant(press)) action.run(press);
+              else if (press.detail < 2 && meant(press)) action.run();
             }}
           >
             {label}
@@ -1184,9 +1151,8 @@ const ROW_BUTTON = cn(
 const END_BUTTON = cn(ROW_BUTTON, "w-full px-0 max-md:px-0");
 
 function ShipRow(props: ShownRow & { item: AskItem }) {
-  const { captainId, item, stop, onReady, onShip, onHurry } = props;
+  const { captainId, item, stop, onReady, onShip, onAnswer } = props;
   const { hold: read, preview, ship, over } = useShipHold(captainId, item);
-  const answer = useRowActions(props, ship).find((each) => each.label === SHIP_ANSWER);
   const hold: ShipHold | null | undefined =
     stop === undefined ? read : (read ?? { reason: stop, failed: false });
   const ready = hold === null;
@@ -1212,15 +1178,14 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
       action={
         ship.caution === "unread"
           ? null
-          : over || answer === undefined
+          : over || !item.options.some(isShipApproval)
             ? undefined
             : {
                 label: SHIP_ANSWER,
-                title: answer.tooltip,
                 answers: true,
                 settles: hold?.reason,
                 // What the row does not speak against is read once more before it ships.
-                run: (press) => (read === null ? onShip(id, press) : onHurry(press, answer.run)),
+                run: () => (read === null ? onShip(id) : onAnswer(id, SHIP_ANSWER)),
               }
       }
     />
@@ -1241,19 +1206,14 @@ function blockedFact(item: BlockedItem): string {
   return known ? BLOCKED_FACT[known] : "Form";
 }
 
-/** What the opened item offers, for a row that offers one of them itself. */
-function useRowActions({ captainId, item, root, onNotice }: ShownRow, ship?: ShipLive) {
+/** A paused crew thread, or a Captain problem: its one way forward is on the row. */
+function ActionRow(props: ShownRow & { item: BlockedItem | HealthItem }) {
+  const { captainId, item, root, onNotice } = props;
   const navigate = useBbNavigate();
   const sdk = useSdk();
   const layout = useSplitLayoutReader();
   const commands = useItemCommands(captainId, item.key, root, onNotice);
-  return itemActions(item, { ...commands, navigate, sdk, layout, captainId, root, ship });
-}
-
-/** A paused crew thread, or a Captain problem: its one way forward is on the row. */
-function ActionRow(props: ShownRow & { item: BlockedItem | HealthItem }) {
-  const { item, onHurry } = props;
-  const actions = useRowActions(props);
+  const actions = itemActions(item, { ...commands, navigate, sdk, layout, captainId, root });
   // A crew thread's form, rather than a browser it also holds open.
   const action = actions.find((each) => !each.direct) ?? actions[0];
   const label = item.kind === "health" && action?.label.startsWith("Retry") ? "Retry" : "Open";
@@ -1273,7 +1233,7 @@ function ActionRow(props: ShownRow & { item: BlockedItem | HealthItem }) {
           label,
           name: `${action.label}: ${bannerTitle(item)}`,
           title: action.tooltip ?? action.label,
-          run: (press) => onHurry(press, action.run),
+          run: action.run,
         }
       }
     />
@@ -1294,33 +1254,27 @@ function plainFact(item: QueueItem, now: number): string {
   return item.since === null ? "" : `${age(now, item.since)} ago`;
 }
 
-function PlainRow(props: ShownRow & { action?: RowAction | undefined }) {
-  const { item, now } = props;
+/** The answer that approves a plan, where it is the first of the item's own. */
+const approves = (item: QueueItem): item is AskItem =>
+  item.kind === "ask" && bannerKind(item) === "plan" && item.options[0] === PLAN_APPROVE;
+
+function PlainRow(props: ShownRow) {
+  const { item, now, onAnswer } = props;
   return (
     <OpeningRow
       {...props}
       icon={glyph(item)}
       fact={<RowFact item={item}>{plainFact(item, now)}</RowFact>}
       dim={isNote(item) && item.seenAt !== null}
-    />
-  );
-}
-
-/** A plan, approved from its row. An older question about one may have no Approve: it only opens. */
-function PlanRow(props: ShownRow) {
-  const { item, onHurry } = props;
-  const approve = useRowActions(props).find((each) => each.label === PLAN_APPROVE);
-  return (
-    <PlainRow
-      {...props}
       action={
-        approve && {
-          label: approve.label,
-          title: approve.tooltip,
-          answers: true,
-          settles: String(hasBlocker(item)),
-          run: (press) => onHurry(press, approve.run),
-        }
+        approves(item)
+          ? {
+              label: PLAN_APPROVE,
+              answers: true,
+              settles: String(hasBlocker(item)),
+              run: () => onAnswer(item.id, PLAN_APPROVE),
+            }
+          : undefined
       }
     />
   );

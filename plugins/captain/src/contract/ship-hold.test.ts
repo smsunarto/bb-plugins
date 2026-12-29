@@ -77,5 +77,5 @@ test.each<[string, boolean, ShipReviewResult]>([
     review({ path: "direct", pr: { ...OPEN_PR, state: "closed" } }),
   ],
 ])("whether Ship can lead nowhere, for %s: %s", (_name, nowhere, input) => {
-  expect(cannotShip(input)).toBe(nowhere);
+  expect(cannotShip(input.summary, input.liveHead)).toBe(nowhere);
 });

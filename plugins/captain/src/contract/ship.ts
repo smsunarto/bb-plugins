@@ -443,11 +443,13 @@ export function shipHold(review: ShipReviewResult): ShipHold | null {
  * Whether Ship can lead nowhere: its answer covers the reviewed commit alone, which is no longer
  * the change's newest, or whose pull request is already merged or closed.
  */
-export const cannotShip = ({ summary, liveHead }: ShipReviewResult): boolean =>
-  liveHead === "moved" ||
-  (summary !== null && (summary.headMoved !== null || isPullRequestOver(summary)));
+export const cannotShip = (
+  ship: Pick<ShipPreview, "headMoved" | "path" | "pr"> | null,
+  liveHead?: ShipLiveHeadState,
+): boolean =>
+  liveHead === "moved" || (ship !== null && (ship.headMoved !== null || isPullRequestOver(ship)));
 
-const isPullRequestOver = ({ path, pr }: ShipSummary) =>
+const isPullRequestOver = ({ path, pr }: Pick<ShipPreview, "path" | "pr">) =>
   path !== "direct" && (pr?.state === "merged" || pr?.state === "closed");
 
 function checksHold(summary: ShipSummary, headMatched: boolean): ShipHold | null {

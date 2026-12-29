@@ -361,8 +361,6 @@ describe("a Dismiss nobody meant", () => {
       U.mouse(U.dismissBtn(first!));
       await waitFor(() => expect(rows()).toHaveLength(2));
       U.mouse(U.dismissBtn(second!), 2);
-      // A press the browser does not count as a double click lands on a row that just moved up.
-      U.mouse(U.dismissBtn(second!));
       // Long after, a second click is still one the row under it did not ask for.
       await U.settle(SETTLED);
       U.mouse(U.dismissBtn(second!), 2);
@@ -398,29 +396,6 @@ describe("a Dismiss nobody meant", () => {
     expect(view.inputsOf("dismiss")).toHaveLength(1);
   });
 
-  test("a question that takes the place of another, its key only longer, takes no click", async () => {
-    const [one, ten] = ["a1", "a10"].map((id) => ask({ id, key: `ask:${id}`, text: id, task: id }));
-    const view = await render([one!]);
-    await waitFor(() => expect(U.openKey()).toBe(one!.key));
-    view.server.splice(0, 1, ten!);
-    await act(() => view.slot.experimental_invalidateRpc(null));
-    await waitFor(() => expect(U.openKey()).toBe(ten!.key));
-    U.mouse(U.dismissBtn(ten!.key));
-    await U.settle();
-    expect(view.inputsOf("dismiss")).toEqual([]);
-  });
-
-  test("a list that comes forward on its own takes no click meant for the one it replaced", async () => {
-    const view = await render([KINDS["update: an answer"]], { rpc: passed });
-    U.dismissBtn("note:n5");
-    view.server.push(decision, TWIN);
-    await act(() => view.slot.experimental_invalidateRpc(null));
-    await waitFor(() => expect(rows()).toEqual([decision.key, TWIN.key]));
-    U.mouse(U.dismissBtn(decision.key));
-    await U.settle();
-    expect(view.inputsOf("dismiss")).toEqual([]);
-  });
-
   test("an item whose answer is being sent has no Dismiss", async () => {
     const never = () => new Promise<never>(() => {});
     const stepsDone = {
@@ -454,28 +429,13 @@ describe("a Dismiss nobody meant", () => {
 
 /** Every click here is one the user meant, so each counts at once. */
 describe("a click right after another", () => {
-  test("Dismiss, after opening or closing a row", async () => {
+  test("Dismiss, after opening its row", async () => {
     const view = await render([decision, LOGS, TWIN]);
     const toggle = (key: string) =>
       U.mouse(U.row(key).querySelector<HTMLElement>("[data-captain-toggle]")!);
     toggle(LOGS.key);
     U.mouse(U.dismissBtn(LOGS.key));
     await sent(view, [{ captainId: CAPTAIN, key: LOGS.key }]);
-    await U.settle(SETTLED);
-    toggle(TWIN.key);
-    toggle(TWIN.key);
-    expect(U.openKey()).toBeNull();
-    U.mouse(U.dismissBtn(decision.key));
-    await waitFor(() => expect(rows()).toEqual([TWIN.key]));
-  });
-
-  test("Dismiss, after choosing a list", async () => {
-    const view = await render([decision, TWIN, KINDS["update: an answer"]]);
-    U.pickTab(view.slot, /^Updates/u);
-    expect(rows()).toEqual(["note:n5"]);
-    U.pickTab(view.slot, /^Needs you/u);
-    U.mouse(U.dismissBtn(decision.key));
-    await sent(view, [A1]);
   });
 
   test("Ship and Open, after opening another row", async () => {

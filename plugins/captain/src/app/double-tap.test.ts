@@ -2,49 +2,9 @@
  * Double taps on the banner's rows, in Chromium with a finger. Opening or closing a row slides the
  * list, so what is under the finger for the second tap is known only where there is layout.
  */
-import { readdirSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { build } from "bun";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { compileClasses, CONTROLS_CSS, ROOT, TOUCH_TYPE } from "../../test/browser-css.ts";
-
-const CAPTAIN = resolve(ROOT, "plugins/captain");
-
-/** The page's script: the banner and its fixtures, which only name `vitest` for their checks. */
-async function bundle(): Promise<string> {
-  const built = await build({
-    entrypoints: [resolve(CAPTAIN, "test/browser-banner.ts")],
-    target: "browser",
-    format: "iife",
-    define: { __BB_PLUGIN_ID__: '"captain"', "process.env.NODE_ENV": '"test"' },
-    plugins: [
-      {
-        name: "browser-fixture",
-        setup(builder) {
-          builder.onResolve({ filter: /^vitest$/ }, () => ({
-            path: "vitest",
-            namespace: "fixture",
-          }));
-          builder.onLoad({ filter: /^vitest$/, namespace: "fixture" }, () => ({
-            contents: "export const expect = null, vi = null;",
-            loader: "js",
-          }));
-        },
-      },
-    ],
-  });
-  const script = built.outputs.find((output) => output.kind === "entry-point");
-  if (!script) throw new Error("Missing browser banner bundle");
-  return script.text();
-}
-
-/** Every word of the sources that draw the banner: its classes are among them. */
-const words = ["plugins/captain/src/app", "packages/ui/src"].flatMap((dir) =>
-  readdirSync(resolve(ROOT, dir))
-    .filter((name) => /(?<!\.test)\.tsx?$/u.test(name))
-    .flatMap((name) => readFileSync(resolve(ROOT, dir, name), "utf8").split(/[\s"'`]+/u)),
-);
+import { bannerPages, type BannerPages } from "../../test/browser-page.ts";
 
 declare global {
   interface Window {
@@ -53,17 +13,9 @@ declare global {
   }
 }
 
-let browser: Browser;
-let script: string;
-let css: string;
-beforeAll(async () => {
-  [browser, script, css] = await Promise.all([
-    chromium.launch(),
-    bundle(),
-    compileClasses(words).then((classes) => classes + CONTROLS_CSS + TOUCH_TYPE),
-  ]);
-}, 120_000);
-afterAll(async () => void (await browser?.close()));
+let pages: BannerPages;
+beforeAll(async () => void (pages = await bannerPages()), 120_000);
+afterAll(async () => void (await pages?.close()));
 
 const ROWS = ["ask:a1", "ask:a2", "ask:a3", "ask:a4"];
 
@@ -76,23 +28,12 @@ describe.each([
   { width: 512, low: 384, end: 0.898 },
   { width: 728, low: 400, end: 0.929 },
 ])("in a banner $width px wide", ({ width, low, end }) => {
-  /** The banner over a composer, as bb places it: a taller one grows upward until it has to scroll. */
   async function openPage(height: number): Promise<Page> {
-    const context = await browser.newContext({
+    const page = await pages.open(width, {
       viewport: { width: width < 500 ? 392 : 1024, height },
       hasTouch: true,
       isMobile: true,
     });
-    const page = await context.newPage();
-    page.setDefaultTimeout(20_000);
-    const body = `<!doctype html><meta name="viewport" content="width=device-width"><style>${css}
-      body { margin: 0; height: 100vh; display: flex; flex-direction: column; justify-content: end;
-        align-items: center; padding-bottom: 150px; box-sizing: border-box }
-      body > div { width: ${width}px }</style><body>`;
-    // A page of some site, so the banner has storage.
-    await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body }));
-    await page.goto("http://captain.test/");
-    await page.addScriptTag({ content: script });
     await page.evaluate(() => {
       window.clicks = 0;
       window.addEventListener("click", () => window.clicks++, true);

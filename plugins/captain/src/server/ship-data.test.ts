@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import {
+  cannotShip,
   isShipCaution,
   type ShipCheckItem,
   type ShipChecks,
@@ -497,6 +498,35 @@ describe("snapshot-only shipReview", () => {
       host.setNow(host.now() + 20_000);
       const res = await shipReview();
       expect([res.liveHead, res.summary?.headMoved], mode).toEqual([liveHead, headMoved]);
+    }
+  });
+
+  test("shipReview has the pull request's state of now, and the stored one when it cannot be read", async () => {
+    const head = "1".repeat(40);
+    let state: "open" | "draft" | "merged" | "closed" | null = "open";
+    const { host, expectShipOk, shipReview } = await shipSession("3", {
+      pr: makePr(285, head, { title: "Live state test" }),
+      title: "Live state test",
+      description: PR_DESC,
+      provider: {
+        readPullRequest: async () => {
+          if (state === null) throw new Error("gh api timeout");
+          return makePr(285, head, { title: "Live state test", state });
+        },
+        readCompare: async () => fileCompare(head, "plugins/captain/src/a.ts"),
+      },
+    });
+    await expectShipOk(head);
+    for (const [now, seen, over] of [
+      ["draft", "draft", false],
+      ["merged", "merged", true],
+      ["closed", "closed", true],
+      [null, "open", false],
+    ] as const) {
+      state = now;
+      host.setNow(host.now() + 20_000);
+      const { summary, liveHead } = await shipReview();
+      expect([summary?.pr?.state, cannotShip(summary, liveHead)], `${now}`).toEqual([seen, over]);
     }
   });
 
