@@ -444,7 +444,7 @@ function formAction(item: BlockedItem, ctx: DirectContext): DirectAction | null 
   const target = formTarget(item);
   return direct({
     label: kind === "secret" ? "Go to secret form" : "Go to sudo request",
-    icon: kind === "secret" ? "Lock" : "ShieldCheck",
+    icon: kind === "secret" ? "Lock" : "SecurityCheck",
     tooltip: own
       ? "Focus the secure form under this banner"
       : "Open the thread's secure form beside this one",
