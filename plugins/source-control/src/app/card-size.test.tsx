@@ -107,8 +107,10 @@ test.each([576, 358])(
           .evaluate((element) => element.getBoundingClientRect().height);
       }
       console.info(width, heights);
-      expect(heights.pullRequest).toBe(heights.loading);
-      expect(heights.unshipped).toBe(heights.loading);
+      for (const name of Object.keys(ROWS)) {
+        expect(heights[name]).toBeGreaterThan(100);
+        expect([name, heights[name]]).toEqual([name, heights[`${name} loading`]]);
+      }
     } finally {
       await page.close();
     }

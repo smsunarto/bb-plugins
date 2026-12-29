@@ -187,7 +187,10 @@ export function createShipThread(deps: {
     if (row?.state !== "checkout")
       return {
         ok: false,
-        message: row?.state === "none" ? row.reason : "This thread has no checkout to ship from.",
+        message:
+          row?.state === "none"
+            ? row.reason
+            : "bb is still reading this checkout. Try again in a moment.",
       };
     if (row.readOnly)
       return { ok: false, message: "Use a separate Git worktree to ship this branch." };

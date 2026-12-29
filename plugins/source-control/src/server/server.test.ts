@@ -4081,7 +4081,7 @@ describe("grouped share", () => {
     expect(createPrText).toContain("do not archive or settle");
     expect(createPrText).toContain("Open or update a pull request");
     expect(createPrText).toContain("`::source-control` on its own line");
-    // A thread bb has no checkout for is told so, and nothing is sent.
+    // A thread bb has not placed yet is told so, and nothing is sent.
     expect(
       await harness.behavior.callRpc("shipThread", {
         expected: routeTarget,
@@ -4089,7 +4089,7 @@ describe("grouped share", () => {
       }),
     ).toEqual({
       ok: false,
-      message: "This thread has no checkout to ship from.",
+      message: "bb is still reading this checkout. Try again in a moment.",
     });
     expect(world.messages!["thread-none"]).toBeUndefined();
   });

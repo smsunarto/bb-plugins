@@ -460,6 +460,24 @@ test("a thread's card says nothing is left to ship only once GitHub answered", a
   expect(await slot.findByTestId("sc-card-clean")).toBeTruthy();
 });
 
+test("a card for uncommitted files alone stays hidden while GitHub is unread", async () => {
+  const files = [{ path: "src/a.ts", kind: "modified" as const }];
+  const row = unreadForge({ workspace: { ...empty, uncommitted: files } });
+  const cards = [
+    [{}, cardRpc(threadRow(row))],
+    [
+      { path: "/work/api" },
+      { workAtCheckout: ({ keys }) => mapKeys(keys, { row, reviewable: false }) },
+    ],
+  ] as [Record<string, string>, Partial<Handlers>][];
+  for (const [attributes, rpc] of cards) {
+    const slot = renderSourceControl(ChangeDirective, card(attributes), rpc);
+    expect(await slot.findByTestId("sc-card-hidden")).toBeTruthy();
+    expect(slot.queryByTestId("sc-card-loading")).toBeNull();
+    cleanup();
+  }
+});
+
 test("a checkout bb could not read says why, and Try again reads that checkout again", async () => {
   const path = "/work/api";
   const row = makeCheckoutChange({ local: { read: null, problem: OFFLINE }, forge: NONE });

@@ -311,12 +311,12 @@ export function WorkCardShell({
     );
   }
   const checkout = row?.state === "checkout" ? row : undefined;
-  // GitHub may still name a pull request for a branch with nothing of its own left here.
-  const unread = checkout && forgeState(checkout.key, checkout.forge).state === "unread";
   // Only uncommitted files: no Change to show yet. The root stays to keep the read live.
-  if (summary && !unread && hideWhenUncommittedOnly(summary, checkout)) {
+  if (summary && hideWhenUncommittedOnly(summary, checkout)) {
     return <div ref={root} data-bb-plugin="source-control" data-testid="sc-card-hidden" />;
   }
+  // GitHub may still name a pull request for a branch with nothing of its own left here.
+  const unread = checkout && forgeState(checkout.key, checkout.forge).state === "unread";
   let body: ReactNode;
   if (row?.state === "none") body = <Quiet testId="sc-card-none">{noneReason(row.reason)}</Quiet>;
   else if (summary) body = unread ? <CardSkeleton /> : renderSummary(summary, checkout);
