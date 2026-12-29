@@ -7,7 +7,7 @@ import {
 import type {
   CommandMenuState,
   MentionMenuState,
-  MenuMentionGroup,
+  MenuResults,
   TypeaheadMenuState,
   TypeaheadSuggestion,
 } from "./mentions/typeahead-suggestions";
@@ -131,37 +131,20 @@ export interface DerivedTypeaheadDisplay {
   typeaheadMenuState: TypeaheadMenuState;
 }
 
-function buildMentionMenuState(input: {
-  attachmentGroup: MenuMentionGroup | null;
-  composerMentionGroups: MentionResultsGroups;
-  mentionGroups: MentionResultsGroups;
-  activeMentionQuery: string;
-  mentionLoading: boolean;
-  mentionError: boolean;
-  mentionRefreshing: boolean;
-}): MentionMenuState {
-  if (input.attachmentGroup !== null) {
-    return {
-      kind: "results",
-      groups: input.composerMentionGroups,
-      refreshing: input.mentionRefreshing,
-    };
-  }
-  if (input.activeMentionQuery.length === 0) return { kind: "hint" };
-  if (input.mentionLoading) return { kind: "loading" };
-  if (input.mentionError) return { kind: "error" };
-  return { kind: "results", groups: input.mentionGroups, refreshing: input.mentionRefreshing };
+/** Whether a search has yet to answer. It is idle for a moment while it is asked again. */
+function isSearching(status: string): boolean {
+  return status === "loading" || status === "idle";
 }
 
-function buildCommandMenuState(input: {
-  commandGroups: CommandResultsGroups;
-  commandLoading: boolean;
-  commandError: boolean;
-  commandRefreshing: boolean;
-}): CommandMenuState {
-  if (input.commandLoading) return { kind: "loading" };
-  if (input.commandError) return { kind: "error" };
-  return { kind: "results", groups: input.commandGroups, refreshing: input.commandRefreshing };
+/** The rows there are, and below them what is still loading or could not be read. */
+function buildResults<Group>(
+  groups: readonly Group[],
+  { status, refreshing, loading }: { status: string; refreshing: boolean; loading: boolean },
+): MenuResults<Group> | { kind: "loading" | "error" } {
+  const retrying = status === "error" && refreshing;
+  const rest = loading || retrying ? "loading" : status === "error" ? "error" : undefined;
+  if (rest && groups.length === 0) return { kind: rest };
+  return { kind: "results", groups, refreshing, rest };
 }
 
 export function deriveTypeaheadDisplay(input: {
@@ -169,44 +152,37 @@ export function deriveTypeaheadDisplay(input: {
   activeTrigger: ActiveTrigger | null;
   activeMentionQuery: string;
   activeSuggestions: readonly TypeaheadSuggestion[];
-  orderedCommandSuggestions: readonly TypeaheadSuggestion[];
-  attachmentGroup: MenuMentionGroup | null;
-  composerMentionGroups: MentionResultsGroups;
   mentionGroups: MentionResultsGroups;
   mentionStatus: string;
   mentionRefreshing: boolean;
   commandGroups: CommandResultsGroups;
   commandStatus: string;
+  /** Whether the commands are still being read for the first time, or again after a failure. */
+  commandLoading: boolean;
   commandRefreshing: boolean;
   showVoiceActionGroup: boolean;
 }): DerivedTypeaheadDisplay {
   const { activeTrigger, activeMentionQuery } = input;
-  const mentionLoading = input.mentionStatus === "loading";
-  const mentionError = input.mentionStatus === "error";
-  const commandLoading = input.commandStatus === "loading";
-  const commandError = input.commandStatus === "error";
-
-  const mentionMenuState = buildMentionMenuState({
-    attachmentGroup: input.attachmentGroup,
-    composerMentionGroups: input.composerMentionGroups,
-    mentionGroups: input.mentionGroups,
-    activeMentionQuery,
-    mentionLoading,
-    mentionError,
-    mentionRefreshing: input.mentionRefreshing,
-  });
-  const commandMenuState = buildCommandMenuState({
-    commandGroups: input.commandGroups,
-    commandLoading,
-    commandError,
-    commandRefreshing: input.commandRefreshing,
+  const mentionMenuState: MentionMenuState =
+    activeMentionQuery.length === 0
+      ? input.mentionGroups.length === 0
+        ? { kind: "hint" }
+        : { kind: "results", groups: input.mentionGroups, refreshing: false }
+      : buildResults(input.mentionGroups, {
+          status: input.mentionStatus,
+          refreshing: input.mentionRefreshing,
+          loading: isSearching(input.mentionStatus),
+        });
+  const commandMenuState: CommandMenuState = buildResults(input.commandGroups, {
+    status: input.commandStatus,
+    refreshing: input.commandRefreshing,
+    loading: input.commandLoading || isSearching(input.commandStatus),
   });
 
   const isCommandTriggerLiteral =
     activeTrigger?.kind === "command" &&
-    !commandLoading &&
-    !commandError &&
-    input.orderedCommandSuggestions.length === 0;
+    commandMenuState.kind === "results" &&
+    commandMenuState.groups.length === 0;
   const isBareNonDefaultMentionTrigger =
     activeTrigger?.kind === "mention" &&
     activeTrigger.char !== DEFAULT_MENTION_TRIGGER &&

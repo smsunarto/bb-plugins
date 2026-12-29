@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 // The `@` and `/` menus in a mounted composer, with BB's mention and command search stubbed.
-import { useEffect } from "react";
+import { useEffect, useReducer } from "react";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { useComposer } from "@get-bb/plugin-sdk/app";
 import type {
+  ComposerAttachment,
   ComposerDraftReplacement,
   ComposerDraftSnapshot,
   ExperimentalComposerCommandSuggestion,
@@ -25,6 +27,8 @@ interface SearchState<Group> {
 const search = vi.hoisted(() => ({
   mention: null as unknown,
   command: null as unknown,
+  /** Draws the composer again with what the searches now say. */
+  redraw: () => {},
 }));
 
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
@@ -32,12 +36,27 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
   return {
     ...sdk,
     experimental_useComposerMentionSearch: () => search.mention,
-    experimental_useComposerCommandSearch: () => search.command,
+    experimental_useComposerCommandSearch: () => {
+      const [, redraw] = useReducer((count: number) => count + 1, 0);
+      search.redraw = redraw;
+      return search.command;
+    },
   };
 });
 
 function searchState<Group>(groups: readonly Group[]): SearchState<Group> {
   return { status: "ready", refreshing: false, groups, search: () => {} };
+}
+
+const loading = { status: "loading", refreshing: true } as const;
+const failed = { status: "error", refreshing: false } as const;
+
+/** The searches answer while the menu is open. */
+function answer(next: { mention?: unknown; command?: unknown }) {
+  act(() => {
+    Object.assign(search, next);
+    search.redraw();
+  });
 }
 
 function pathMention(path: string): ExperimentalComposerMentionSuggestion {
@@ -65,9 +84,13 @@ function command(
   };
 }
 
-async function mountComposer(
-  surface: ExperimentalComposerInput["surface"] = "new-thread",
+type Surface = ExperimentalComposerInput["surface"];
+
+/** The registered composer, and what `renderSlot` needs to mount it. */
+async function composerSlot(
+  surface: Surface,
   providerId?: string,
+  items: readonly ComposerAttachment[] = [],
 ) {
   const run = vi.fn();
   const input: ExperimentalComposerInput = {
@@ -78,6 +101,7 @@ async function mountComposer(
     commandTriggers: ["/"],
     resolveMentionLink: () => null,
     mentionMenuPlacement: "bottom",
+    attachments: { items },
     submission: {
       enter: {
         kind: "send",
@@ -106,31 +130,37 @@ async function mountComposer(
   const app = await loadPluginApp(() => import("../app"));
   const composer = app.composers[0];
   if (!composer) throw new Error("Composer replacement was not registered");
+  const options = {
+    composer: {
+      scope:
+        surface === "thread"
+          ? { kind: "thread" as const, threadId: "t1", projectId: "p1", environmentId: null }
+          : { kind: "new-thread" as const, projectId: "p1" },
+      ...(providerId ? { selection: { providerId, model: "test" } } : {}),
+      text: "",
+    },
+    composerRenderer: renderer,
+    sdk: { subscribe: () => () => {} },
+    rpc: { starredModels: () => ({ models: [] }), changeStarredModels: () => ({ models: [] }) },
+  };
+  return { Composer: composer.component, options, run };
+}
+
+async function mountComposer(
+  surface: Surface = "new-thread",
+  providerId?: string,
+  items?: readonly ComposerAttachment[],
+) {
+  const { Composer, options, run } = await composerSlot(surface, providerId, items);
   let replaceDraft: ((draft: ComposerDraftReplacement) => void) | undefined;
   function ComposerWithHostDraft() {
     const { replace } = useComposer();
     useEffect(() => {
       replaceDraft = replace;
     }, [replace]);
-    return <composer.component />;
+    return <Composer />;
   }
-  const slot = renderSlot(
-    { component: ComposerWithHostDraft },
-    {},
-    {
-      composer: {
-        scope:
-          surface === "thread"
-            ? { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null }
-            : { kind: "new-thread", projectId: "p1" },
-        ...(providerId ? { selection: { providerId, model: "test" } } : {}),
-        text: "",
-      },
-      composerRenderer: renderer,
-      sdk: { subscribe: () => () => {} },
-      rpc: { starredModels: () => ({ models: [] }), changeStarredModels: () => ({ models: [] }) },
-    },
-  );
+  const slot = renderSlot({ component: ComposerWithHostDraft }, {}, options);
   const element = await waitFor(() => {
     const found = slot.container.querySelector<HTMLElement>('[contenteditable="true"]');
     if (!found) throw new Error("editor not mounted");
@@ -727,5 +757,164 @@ describe("Antigravity slash commands", () => {
     } finally {
       slot.lifecycle.unmount();
     }
+  });
+});
+
+describe("while a menu's search has not answered", () => {
+  const builtins = (...names: string[]) => ({
+    key: "agent-command",
+    label: "Commands",
+    suggestions: names.map((name) => command(name, "builtin")),
+  });
+  const skills = (...names: string[]) => ({
+    key: "skill",
+    label: "Skills",
+    suggestions: names.map((name) => command(name, "user")),
+  });
+  const files = (...paths: string[]) => ({
+    key: "workspace",
+    label: "Folder",
+    suggestions: paths.map(pathMention),
+  });
+  const rows = (slot: { queryAllByRole(role: string): HTMLElement[] }) =>
+    slot.queryAllByRole("option").map((row) => row.querySelector(".truncate")?.textContent);
+  const highlighted = (slot: { queryAllByRole(role: string): HTMLElement[] }) =>
+    slot
+      .queryAllByRole("option")
+      .filter((row) => row.getAttribute("aria-selected") === "true")
+      .map((row) => row.querySelector(".truncate")?.textContent);
+
+  it("claims nothing in the / menu before the commands arrive", async () => {
+    search.command = { ...searchState([]), ...loading };
+    const { Composer, options } = await composerSlot("thread", "acp-antigravity");
+    function ComposerWithSlash() {
+      useEffect(() => {
+        void waitFor(() => {
+          const element = document.querySelector<HTMLElement & { editor: Editor }>(".ProseMirror")!;
+          element.editor.commands.insertContent("/");
+        });
+      }, []);
+      return <Composer />;
+    }
+    const until = "[data-t3-typeahead-list]";
+    const slot = await mountUnanswered(
+      renderSlot,
+      { component: ComposerWithSlash },
+      {},
+      { ...options, until },
+    );
+    expect(slot.container.querySelector(`${until} .animate-pulse`)).not.toBeNull();
+    slot.lifecycle.unmount();
+  });
+
+  it.each(["/", "/go"])(
+    "shimmers for Antigravity instead of guessing its commands (%s)",
+    async (text) => {
+      search.command = { ...searchState([]), ...loading };
+      const { slot, type } = await mountComposer("thread", "acp-antigravity");
+      type(text);
+      const menu = await waitFor(() => slot.container.querySelector("[data-t3-typeahead-list]")!);
+      await waitFor(() => expect(menu.querySelector(".animate-pulse")).not.toBeNull());
+      expect(rows(slot)).toEqual([]);
+
+      answer({ command: searchState([]) });
+      expect(rows(slot)).toContain("goal");
+      expect(menu.querySelector(".animate-pulse")).toBeNull();
+      slot.lifecycle.unmount();
+    },
+  );
+
+  it("says the commands could not be read, and keeps Antigravity's own list", async () => {
+    search.command = { ...searchState([]), ...failed };
+    const { slot, type } = await mountComposer("thread", "acp-antigravity");
+    type("/");
+    await waitFor(() => slot.getByText("Failed to load commands"));
+    expect(rows(slot)).toContain("goal");
+    slot.lifecycle.unmount();
+  });
+
+  it("keeps bb's own commands usable, and still, while the rest load", async () => {
+    search.command = { ...searchState([builtins("handoff", "compact")]), refreshing: true };
+    const { slot, type, element } = await mountComposer("thread", "codex");
+    type("/");
+    await waitFor(() => expect(rows(slot)).toEqual(["handoff", "compact"]));
+    expect(slot.container.querySelector("[data-t3-typeahead-list] .animate-pulse")).not.toBeNull();
+    fireEvent.keyDown(element, { key: "ArrowDown" });
+    expect(highlighted(slot)).toEqual(["compact"]);
+
+    answer({ command: searchState([skills("alpha"), builtins("goal", "handoff", "compact")]) });
+    expect(rows(slot)).toEqual(["handoff", "compact", "goal", "alpha"]);
+    expect(highlighted(slot)).toEqual(["compact"]);
+    expect(slot.container.querySelector("[data-t3-typeahead-list] .animate-pulse")).toBeNull();
+    slot.lifecycle.unmount();
+  });
+
+  it("does not send a command that is still loading", async () => {
+    search.command = { ...searchState([]), ...loading };
+    const { slot, type, element, run } = await mountComposer("thread", "codex");
+    type("/deploy");
+    await waitFor(() =>
+      expect(slot.container.querySelector("[data-t3-typeahead-list]")).not.toBeNull(),
+    );
+    fireEvent.keyDown(element, { key: "Enter" });
+    expect(run).not.toHaveBeenCalled();
+
+    answer({ command: searchState([]) });
+    fireEvent.keyDown(element, { key: "Enter" });
+    expect(run).toHaveBeenCalledOnce();
+    slot.lifecycle.unmount();
+  });
+
+  it("takes the highlight off a row that leaves, and picks nothing then", async () => {
+    search.mention = searchState([files("a.ts", "b.ts", "c.ts")]);
+    const { slot, type, element } = await mountComposer();
+    type("@s");
+    await waitFor(() => expect(rows(slot)).toHaveLength(3));
+    fireEvent.keyDown(element, { key: "ArrowDown" });
+
+    answer({ mention: searchState([files("new.ts", "c.ts", "b.ts")]) });
+    expect(highlighted(slot)).toEqual(["b.ts"]);
+    answer({ mention: searchState([files("new.ts", "c.ts")]) });
+    expect(highlighted(slot)).toEqual([]);
+    expect(element.hasAttribute("aria-activedescendant")).toBe(false);
+    fireEvent.keyDown(element, { key: "Enter" });
+    expect(slot.composer.draft.text).toBe("@s");
+    fireEvent.keyDown(element, { key: "ArrowDown" });
+    expect(highlighted(slot)).toEqual(["new.ts"]);
+    slot.lifecycle.unmount();
+  });
+
+  it("shimmers below a matching attachment, then says the rest failed, then retries", async () => {
+    const lookup = vi.fn();
+    search.mention = { ...searchState([]), ...loading, search: lookup };
+    const file = (name: string): ComposerAttachment => ({
+      type: "localFile",
+      path: `/a/${name}`,
+      name,
+      sizeBytes: 1,
+    });
+    const attached = [file("shot.txt"), file("short.txt")];
+    const { slot, type, element } = await mountComposer("new-thread", undefined, attached);
+    type("@sho");
+    await waitFor(() => expect(rows(slot)).toEqual(["shot.txt", "short.txt"]));
+    const list = slot.container.querySelector("[data-t3-typeahead-list]")!;
+    expect(list.querySelector(".animate-pulse")).not.toBeNull();
+    fireEvent.keyDown(element, { key: "ArrowDown" });
+
+    answer({ mention: { ...searchState([]), ...failed, search: lookup } });
+    expect(list.querySelector(".animate-pulse")).toBeNull();
+    slot.getByText("Failed to load suggestions");
+    lookup.mockClear();
+    lookup.mockImplementation((query: unknown) => {
+      if (query) answer({ mention: { ...searchState([]), ...loading, search: lookup } });
+    });
+    act(() => slot.getByRole("button", { name: "Retry" }).click());
+    // bb reads again only once the search has been off for a render.
+    expect(lookup.mock.calls.map(([query]) => query && query.text)).toEqual([null, "sho"]);
+    await waitFor(() => expect(slot.queryByText("Failed to load suggestions")).toBeNull());
+    expect(list.querySelector(".animate-pulse")).not.toBeNull();
+    expect(rows(slot)).toEqual(["shot.txt", "short.txt"]);
+    expect(highlighted(slot)).toEqual(["short.txt"]);
+    slot.lifecycle.unmount();
   });
 });

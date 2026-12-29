@@ -41,6 +41,7 @@ function skillMenu(
       }}
       selectedIndex={selectedIndex}
       onApply={onApply}
+      onRetry={vi.fn()}
     />
   );
 }

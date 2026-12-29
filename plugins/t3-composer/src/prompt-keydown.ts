@@ -30,9 +30,12 @@ export interface PromptKeyDownContext {
   dispatchAppCommandKey: (event: KeyboardEvent) => boolean;
   handleComposerMenuKeyDown: (event: KeyboardEvent) => boolean;
   showTypeaheadMenu: boolean;
+  /** Whether the open `/` menu has no command to pick yet. */
+  isLoadingCommands: boolean;
   activeSuggestions: readonly TypeaheadSuggestion[];
+  /** The highlighted row, or -1 when it has left the list. */
   selectedIndex: number;
-  setSelectedSuggestionKey: (key: string | null) => void;
+  setSelectedSuggestionKey: (key: string) => void;
   chooseSuggestion: (suggestion: TypeaheadSuggestion) => void;
   applyTrigger: (suggestion: TypeaheadSuggestion) => void;
   offeredPromptSuggestion: string | null;
@@ -72,19 +75,27 @@ function handleTypeaheadKeyDown(
   event: KeyboardEvent,
   canNavigateHistory: boolean,
 ): boolean {
-  if (!ctx.showTypeaheadMenu || ctx.activeSuggestions.length === 0) return false;
+  if (!ctx.showTypeaheadMenu) return false;
+  if (ctx.activeSuggestions.length === 0) {
+    // The command being typed may be one that is still loading, so it is not sent as text.
+    if (!ctx.isLoadingCommands || hasAnyModifier(event)) return false;
+    if (event.key !== "Tab" && !isNonImeKey(event, "Enter")) return false;
+    event.preventDefault();
+    return true;
+  }
   const canMove = !hasAnyModifier(event) && !canNavigateHistory;
   if (canMove && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
     event.preventDefault();
-    const delta = event.key === "ArrowDown" ? 1 : ctx.activeSuggestions.length - 1;
-    const next = ctx.activeSuggestions[(ctx.selectedIndex + delta) % ctx.activeSuggestions.length];
+    const step =
+      event.key === "ArrowDown" ? ctx.selectedIndex + 1 : Math.max(ctx.selectedIndex, 0) - 1;
+    const next = ctx.activeSuggestions.at(step % ctx.activeSuggestions.length);
     if (next) ctx.setSelectedSuggestionKey(typeaheadSuggestionKey(next));
     return true;
   }
   const isEnter = isNonImeKey(event, "Enter");
   if (!isEnter && event.key !== "Tab") return false;
   event.preventDefault();
-  const selected = ctx.activeSuggestions[ctx.selectedIndex] ?? ctx.activeSuggestions[0];
+  const selected = ctx.activeSuggestions[ctx.selectedIndex];
   if (selected) {
     if (isEnter) ctx.chooseSuggestion(selected);
     else ctx.applyTrigger(selected);

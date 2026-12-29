@@ -13,6 +13,7 @@ import {
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Pill } from "@bb-plugins/ui/pill";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { TruncateStart } from "@bb-plugins/ui/truncate-start";
 import { cn } from "@/lib/utils";
@@ -31,6 +32,7 @@ interface MentionMenuProps {
   /** The listbox id the editor names in `aria-controls`; rows take ids from it. */
   listboxId: string;
   onApply: (item: TypeaheadSuggestion) => void;
+  onRetry: () => void;
   onDismiss?: () => void;
 }
 
@@ -141,6 +143,7 @@ function getMentionTitle(item: MenuMentionSuggestion): string {
   return `${getPathSectionLabel(item)}: ${item.mention.path}`;
 }
 
+const ROW_CLASS = "min-h-7 px-2 py-1 max-md:min-h-11 pointer-coarse:min-h-11";
 const ROW_ICON_CLASS = "size-3.5 shrink-0 text-muted-foreground";
 
 function getCommandIcon(
@@ -212,7 +215,8 @@ function SuggestionRow({
         onApply();
       }}
       className={cn(
-        "grid min-h-7 w-full scroll-mt-7 content-center rounded px-2 py-1 text-left text-xs max-md:min-h-11 pointer-coarse:min-h-11 pointer-coarse:scroll-mt-11",
+        "grid w-full scroll-mt-7 content-center rounded text-left text-xs pointer-coarse:scroll-mt-11",
+        ROW_CLASS,
         isSelected ? "bg-state-active text-foreground" : "hover:bg-state-hover",
       )}
       title={title}
@@ -295,8 +299,8 @@ function MenuSectionHeader({
   refreshing = false,
   onDismiss,
 }: {
-  id: string;
-  label: string;
+  id?: string;
+  label: ReactNode;
   refreshing?: boolean;
   onDismiss?: () => void;
 }) {
@@ -320,6 +324,51 @@ function MenuSectionHeader({
       </span>
       {onDismiss ? <CloseSuggestionsButton onDismiss={onDismiss} /> : null}
     </div>
+  );
+}
+
+const PLACEHOLDER_WIDTHS = ["w-2/5", "w-3/5", "w-1/3", "w-1/2", "w-1/4"];
+
+/** Rows still loading, in the size of the rows that take their place. */
+function PlaceholderRows({ count }: { count: number }) {
+  return (
+    <div aria-hidden className="flex flex-col px-1">
+      {PLACEHOLDER_WIDTHS.slice(0, count).map((width) => (
+        <div key={width} className={cn("flex items-center gap-1", ROW_CLASS)}>
+          <Skeleton className="size-3.5 shrink-0" />
+          <Skeleton className={cn("h-3", width)} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ErrorRow({
+  command,
+  onRetry,
+  onDismiss,
+}: {
+  command: boolean;
+  onRetry: () => void;
+  onDismiss?: () => void;
+}) {
+  return (
+    <MenuStatusRow onDismiss={onDismiss} className="text-destructive">
+      <span className="truncate">
+        {command ? "Failed to load commands" : "Failed to load suggestions"}
+      </span>
+      <Button
+        type="button"
+        variant="link"
+        size="sm"
+        // The menu closes when the editor loses focus.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={onRetry}
+        className="h-auto p-0 text-xs text-foreground max-md:size-11 pointer-coarse:size-11"
+      >
+        Retry
+      </Button>
+    </MenuStatusRow>
   );
 }
 
@@ -627,6 +676,8 @@ export function typeaheadAnnouncement(state: TypeaheadMenuState): string {
   if (inner.kind === "loading") return `Searching ${noun}s`;
   if (inner.kind === "error") return `Failed to load ${noun}s`;
   if (inner.kind !== "results") return "";
+  if (inner.rest === "loading") return `Searching ${noun}s`;
+  if (inner.rest === "error") return `${resultsLength} ${noun}s. Failed to load the rest`;
   if (resultsLength === 0) return `No ${noun}s found`;
   return `${resultsLength} ${resultsLength === 1 ? noun : `${noun}s`}`;
 }
@@ -637,6 +688,7 @@ function MenuBody({
   selectedIndex,
   listboxId,
   onApply,
+  onRetry,
   onDismiss,
   registerItem,
 }: MentionMenuProps & {
@@ -653,17 +705,16 @@ function MenuBody({
       );
     case "loading":
       return (
-        <MenuStatusRow onDismiss={onDismiss} className="text-muted-foreground">
-          <Spinner />
-          <span>{command ? "Searching commands…" : "Searching mentions…"}</span>
-        </MenuStatusRow>
+        <>
+          <MenuSectionHeader
+            label={<Skeleton className="my-0.5 h-3 w-16" />}
+            onDismiss={onDismiss}
+          />
+          <PlaceholderRows count={5} />
+        </>
       );
     case "error":
-      return (
-        <MenuStatusRow onDismiss={onDismiss} className="text-destructive">
-          {command ? "Failed to load commands" : "Failed to load suggestions"}
-        </MenuStatusRow>
-      );
+      return <ErrorRow command={command} onRetry={onRetry} onDismiss={onDismiss} />;
   }
   if (state.trigger === "command") {
     return (
@@ -698,6 +749,7 @@ export function MentionMenu({
   selectedIndex,
   listboxId,
   onApply,
+  onRetry,
   onDismiss,
 }: MentionMenuProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -707,6 +759,7 @@ export function MentionMenu({
   }, []);
 
   const resultsLength = typeaheadResultsLength(state);
+  const rest = state.state.kind === "results" ? state.state.rest : undefined;
 
   useEffect(() => {
     itemRefs.current = itemRefs.current.slice(0, resultsLength);
@@ -731,7 +784,10 @@ export function MentionMenu({
         // any change in its height moved its top edge and every row. The list's own maximum,
         // 192px of rows on desktop and 320px of 44px touch rows, is the size; a short composer
         // still caps it through the outer max height, and fewer rows leave space below them.
-        className="h-48 min-h-0 overflow-y-auto pointer-coarse:h-80"
+        className={cn(
+          "h-48 min-h-0 overflow-y-auto pointer-coarse:h-80",
+          rest === "error" && "scroll-pb-11",
+        )}
         onScroll={(event) => {
           scrolledRef.current = event.currentTarget.scrollTop > 0;
         }}
@@ -742,9 +798,17 @@ export function MentionMenu({
           selectedIndex={selectedIndex}
           listboxId={listboxId}
           onApply={onApply}
+          onRetry={onRetry}
           onDismiss={onDismiss}
           registerItem={registerItem}
         />
+        {rest === "loading" ? <PlaceholderRows count={2} /> : null}
+        {rest === "error" ? (
+          // At the list's edge it is in view however many rows there are, and moves none of them.
+          <div className="sticky bottom-0 bg-popover">
+            <ErrorRow command={state.trigger === "command"} onRetry={onRetry} />
+          </div>
+        ) : null}
       </div>
     </div>
   );

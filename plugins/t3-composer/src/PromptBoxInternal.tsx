@@ -39,6 +39,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   pillDismissedRangeEnd,
   findActiveTrigger,
@@ -46,7 +47,6 @@ import {
 } from "./mentions/find-active-trigger";
 import {
   attachmentMentionGroup,
-  typeaheadSuggestionKey,
   type MenuMentionSuggestion,
   type TypeaheadSuggestion,
 } from "./mentions/typeahead-suggestions";
@@ -96,6 +96,7 @@ import {
   type PromptEditorValue,
 } from "./editor/prompt-editor-serialization";
 import { removeEmptyBlockquotes } from "./editor/prompt-editor-blockquote";
+import { useHeldRows } from "./mentions/useHeldRows";
 import { MentionMenu, typeaheadAnnouncement, typeaheadOptionId } from "./mentions/MentionMenu";
 import { inlinePromptMentionTarget, useInlinePromptNames } from "./inline-prompts/useInlinePrompts";
 import { useTypeaheadMenuMaxHeight } from "./useTypeaheadMenuMaxHeight";
@@ -560,14 +561,39 @@ export function PromptBoxInternal({
     isAntigravity && activeTrigger?.kind === "command" && activeTrigger.char === "/"
       ? activeTrigger.query
       : null;
+  // What the commands are read for, and how that read last ended.
+  const commandsOf = JSON.stringify([
+    composer.scope,
+    composer.selection?.projectId,
+    composer.selection?.providerId,
+    composer.selection?.environment,
+  ]);
+  const [lastCommandRead, setCommandRead] = useState({ of: "", answered: false });
+  let commandRead = lastCommandRead;
+  if (activeTrigger?.kind === "command") {
+    // bb reports `ready` during its first read too, when commands of its own match. Only a
+    // skill or a plugin's command shows that the read has answered.
+    const answered =
+      commandSearch.status === "ready" &&
+      (!commandSearch.refreshing ||
+        commandSearch.groups.some(({ suggestions }) =>
+          suggestions.some((item) => item.source === "skill" || item.pluginId),
+        ));
+    const isNews = commandRead.of !== commandsOf || (answered && !commandRead.answered);
+    if (isNews && (answered || commandSearch.status === "error")) {
+      commandRead = { of: commandsOf, answered };
+      setCommandRead(commandRead);
+    }
+  }
+  const isCommandReadOver = commandRead.of === commandsOf;
+  const isCommandsAnswered = isCommandReadOver && commandRead.answered;
   const commandGroups = useMemo(
     () =>
       agyQuery === null
         ? commandSearch.groups
-        : antigravityCommands(commandSearch.groups, agyQuery),
-    [agyQuery, commandSearch.groups],
+        : antigravityCommands(commandSearch.groups, agyQuery, isCommandReadOver),
+    [agyQuery, commandSearch.groups, isCommandReadOver],
   );
-  const [selectedSuggestionKey, setSelectedSuggestionKey] = useState<string | null>(null);
   const [expandedImageIndex, setExpandedImageIndex] = useState<number | null>(null);
   const [historySession, setHistorySession] = useState<PromptHistorySession | null>(null);
   const failedVoiceRecordings = voice?.failedRecordings ?? [];
@@ -870,7 +896,6 @@ export function PromptBoxInternal({
       dismissedTriggerRef.current = result.nextDismissed;
       if (result.triggerKeyChanged) {
         triggerKeyRef.current = result.nextTriggerKey;
-        setSelectedSuggestionKey(null);
       }
       setComposerMenu(result.nextMenu);
     },
@@ -1266,56 +1291,63 @@ export function PromptBoxInternal({
   const hasAttachments = attachments.length > 0;
   const hasSubmittableInput = trimmedValue.length > 0 || hasAttachments;
 
-  const activeTriggerKind = activeTrigger?.kind ?? null;
-  const orderedCommandSuggestions = useMemo(
-    () => commandGroups.flatMap((group) => group.suggestions),
-    [commandGroups],
-  );
   const activeMentionQuery = activeTrigger?.kind === "mention" ? activeTrigger.query.trim() : "";
   const isDefaultMentionTrigger =
     activeTrigger?.kind === "mention" && activeTrigger.char === DEFAULT_MENTION_TRIGGER;
-  const attachmentGroup = useMemo(
-    () =>
-      isDefaultMentionTrigger ? attachmentMentionGroup(attachments, activeMentionQuery) : null,
-    [activeMentionQuery, attachments, isDefaultMentionTrigger],
+  const composerMentionGroups = useMemo(() => {
+    const attached = isDefaultMentionTrigger
+      ? attachmentMentionGroup(attachments, activeMentionQuery)
+      : null;
+    return attached === null ? mentionGroups : [attached, ...mentionGroups];
+  }, [activeMentionQuery, attachments, isDefaultMentionTrigger, mentionGroups]);
+  const menuView = activeTrigger
+    ? JSON.stringify([activeTrigger.char, activeTrigger.from, activeTrigger.query])
+    : "";
+  const isCommandLoading = commandSearch.refreshing && !isCommandsAnswered;
+  const heldCommands = useHeldRows(
+    activeTrigger?.kind === "command" ? menuView : "",
+    commandGroups,
+    { holdOrder: true, settled: commandSearch.status === "error" || isCommandsAnswered },
   );
-  const composerMentionGroups = useMemo(
-    () => (attachmentGroup === null ? mentionGroups : [attachmentGroup, ...mentionGroups]),
-    [attachmentGroup, mentionGroups],
+  // bb ranks mentions as each source answers, and shows the last query's until the first does.
+  const heldMentions = useHeldRows(
+    activeTrigger?.kind === "mention" ? menuView : "",
+    composerMentionGroups,
+    {
+      holdOrder: false,
+      settled:
+        mentionSearch.status === "error" ||
+        (mentionSearch.status === "ready" && !mentionSearch.refreshing),
+    },
   );
-  const activeSuggestions = useMemo<readonly TypeaheadSuggestion[]>(
-    () =>
-      activeTriggerKind === "command"
-        ? orderedCommandSuggestions
-        : activeTriggerKind === "mention"
-          ? composerMentionGroups.flatMap((group) => group.suggestions)
-          : [],
-    [activeTriggerKind, composerMentionGroups, orderedCommandSuggestions],
-  );
-  const selectedSuggestionIndex = useMemo(() => {
-    if (selectedSuggestionKey === null) return -1;
-    return activeSuggestions.findIndex(
-      (suggestion) => typeaheadSuggestionKey(suggestion) === selectedSuggestionKey,
-    );
-  }, [activeSuggestions, selectedSuggestionKey]);
-  const selectedIndex = Math.max(0, selectedSuggestionIndex);
+  const {
+    rows: activeSuggestions,
+    index: selectedIndex,
+    setHighlight,
+  } = activeTrigger?.kind === "command" ? heldCommands : heldMentions;
   const { isUnmatchedMultiwordMention, showTypeaheadMenu, typeaheadMenuState } =
     deriveTypeaheadDisplay({
       composerMenu,
       activeTrigger,
       activeMentionQuery,
       activeSuggestions,
-      orderedCommandSuggestions,
-      attachmentGroup,
-      composerMentionGroups,
-      mentionGroups,
+      mentionGroups: heldMentions.groups,
       mentionStatus: mentionSearch.status,
       mentionRefreshing: mentionSearch.refreshing,
-      commandGroups,
-      commandStatus: agyQuery !== null && commandGroups.length ? "ready" : commandSearch.status,
+      commandGroups: heldCommands.groups,
+      commandStatus: commandSearch.status,
+      commandLoading: isCommandLoading,
       commandRefreshing: commandSearch.refreshing,
       showVoiceActionGroup,
     });
+  // bb reads again when a search starts over, which takes a render without one.
+  const retrySearch = useCallback(() => {
+    flushSync(() => {
+      searchRef.current.mention(null);
+      searchRef.current.command(null);
+    });
+    setComposerMenu(composerMenuRef.current);
+  }, [setComposerMenu]);
 
   useEffect(() => {
     if (isUnmatchedMultiwordMention) dismissUnmatchedMention();
@@ -1331,9 +1363,10 @@ export function PromptBoxInternal({
     composerMenu?.kind !== "plugin" &&
     typeaheadMenuState.state.kind === "results" &&
     activeSuggestions.length > 0;
-  const typeaheadActiveOptionId = typeaheadHasResults
-    ? typeaheadOptionId(typeaheadListboxId, selectedIndex)
-    : null;
+  const typeaheadActiveOptionId =
+    typeaheadHasResults && selectedIndex >= 0
+      ? typeaheadOptionId(typeaheadListboxId, selectedIndex)
+      : null;
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     const dom = editor.view.dom;
@@ -1359,12 +1392,6 @@ export function PromptBoxInternal({
   const popupOpen =
     composerMenu?.kind === "plugin" && composerMenu.open && popupContribution !== null;
   const composerMenuOpen = popupOpen || showTypeaheadMenu;
-
-  useEffect(() => {
-    if (selectedSuggestionKey !== null && selectedSuggestionIndex === -1) {
-      setSelectedSuggestionKey(null);
-    }
-  }, [selectedSuggestionIndex, selectedSuggestionKey]);
 
   const finishApply = useCallback(
     (appliedEditor: Editor) => {
@@ -1402,7 +1429,6 @@ export function PromptBoxInternal({
       dismissedTriggerRef.current = dismissedTrigger;
       isRestoringAppliedMentionRef.current = true;
       setComposerMenu(null);
-      setSelectedSuggestionKey(null);
 
       try {
         skipEditorChangeRef.current = true;
@@ -1689,7 +1715,6 @@ export function PromptBoxInternal({
 
       triggerKeyRef.current = "";
       dismissedTriggerRef.current = null;
-      setSelectedSuggestionKey(null);
       currentEditor
         .chain()
         .focus()
@@ -2141,7 +2166,9 @@ export function PromptBoxInternal({
           showTypeaheadMenu,
           activeSuggestions,
           selectedIndex,
-          setSelectedSuggestionKey,
+          setSelectedSuggestionKey: setHighlight,
+          isLoadingCommands:
+            typeaheadMenuState.trigger === "command" && typeaheadMenuState.state.kind === "loading",
           chooseSuggestion,
           applyTrigger,
           offeredPromptSuggestion,
@@ -2178,7 +2205,9 @@ export function PromptBoxInternal({
       onModifierSubmit,
       postCompositionKeyDownEvents,
       selectedIndex,
+      setHighlight,
       showTypeaheadMenu,
+      typeaheadMenuState,
       submitModifierPrompt,
       submitPrompt,
     ],
@@ -2336,6 +2365,7 @@ export function PromptBoxInternal({
                 selectedIndex={selectedIndex}
                 listboxId={typeaheadListboxId}
                 onApply={chooseSuggestion}
+                onRetry={retrySearch}
                 onDismiss={isPointerCoarse ? dismissComposerMenu : undefined}
               />
             )}
