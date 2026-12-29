@@ -1,4 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { T3_COMPOSER_PLUGIN_ID } from "../inline-prompts/contract";
 
 export type PromptSuggestionThreadEventRow = Awaited<
   ReturnType<BbPluginApi["sdk"]["threads"]["events"]["list"]>
@@ -79,9 +80,14 @@ function isDisqualifyingTailEvent(row: PromptSuggestionThreadEventRow): boolean 
   );
 }
 
+/** This plugin only starts threads with what the user typed, so its own ID still means the user. */
+export function isFromAnotherPlugin(originPluginId: string | null | undefined): boolean {
+  return Boolean(originPluginId) && originPluginId !== T3_COMPOSER_PLUGIN_ID;
+}
+
 function isNonUserTurnRequest(data: ClientTurnRequestedData): boolean {
   if (data.initiator !== "user") return true;
-  if (typeof data.originPluginId === "string" && data.originPluginId.length > 0) return true;
+  if (isFromAnotherPlugin(data.originPluginId)) return true;
   if (typeof data.senderThreadId === "string" && data.senderThreadId.length > 0) return true;
   // BB tags ordinary user turns with `systemMessageKind: "unlabeled"`; only labeled system
   // notices (or non-user initiators above) mark non-user messages.

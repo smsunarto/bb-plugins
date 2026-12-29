@@ -56,6 +56,10 @@
 - While marked, the theme draws the panel like the main chat: `--background` from the status bar to the bottom edge, the page's card fills above the composer, and the composer at the main chat's height. The panel keeps bb's bottom padding, which follows the keyboard (`--bb-safe-area-bottom`); every other tab runs under the home indicator and reads `--bb-panel-bottom-inset`, which does not.
 - `test/panel-chat.test.ts` compares both chats in Chromium with bb's layout and stacking copied into the fixture; recheck in a browser at phone size after bb upgrades.
 
+## Phone footer column
+
+- On phones the theme stacks bb's sidebar footer icons in the nav rail. Usage Bar's reset chip is text in that footer, so the column has its own form of it: `[data-usage-bar-reset]` turns it into a glyph over a short label. The words, and the properties that pick a form, belong to `plugins/usage-bar/src/app/reset-chip.tsx`. `plugins/usage-bar/test/footer-text.test.ts` checks the tile against this theme in Chromium.
+
 ## Palette-independent files
 
 - `app/ui-font-bridge.ts` writes `--bb-monokai-ui-font` on `<html>`. Only the theme's `--font-sans` reads it, so the UI font setting does nothing under another palette.
