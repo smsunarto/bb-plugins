@@ -1,8 +1,11 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { CAPTAINS_TAG } from "../../contract/rpc.ts";
-import { isNotFound } from "../audience.ts";
+import { withCaptainLock } from "../deadline.ts";
+import type { Captain } from "../registry.ts";
+import { moveTarget, moveThread } from "./home-move.ts";
+import { discardContinuation, invalidateSwitchUi, recheckDispatch } from "./switch-model.ts";
 import { actingFor } from "../caller.ts";
-import { render, type Item } from "../output.ts";
+import { refuseWith, render, type Item } from "../output.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 import { refreshIcon } from "../icon.ts";
 
@@ -23,35 +26,70 @@ export function archiveCommand(deps: CommandDeps) {
           json,
         );
       }
-      const { captain } = await actingFor(deps, ctx, { captain: address });
-      deps.store.requireAvailable(captain.threadId);
-      return deps.store.withArchive(captain.threadId, async () => {
-        const items = await releaseCrew(deps, captain.threadId);
-        if (items.some((item) => !item.ok)) {
-          items.push({
-            id: captain.threadId,
-            ok: false,
-            state: "refused",
-            blockers: [{ reason: "some crew were not released", fix: "bb captain archive" }],
-          });
-          return render(items, json);
-        }
-        const thread = await deps.bb.sdk.threads
-          .get({ threadId: captain.threadId })
-          .catch((error: unknown) => {
-            // bb no longer has the thread: only Captain's own record is left to archive.
-            if (isNotFound(error)) return null;
-            throw error;
-          });
-        if (thread?.archivedAt === null)
-          await deps.bb.sdk.threads.archive({ threadId: captain.threadId });
-        deps.registry.archive(captain.threadId, deps.now());
-        deps.bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
-        refreshIcon(deps, captain.threadId);
-        items.push({ id: captain.threadId, ok: true, state: "archived", detail: captain.name });
-        return render(items, json);
+      const move = address && deps.store.modelMove(address);
+      const { captain } = await actingFor(deps, ctx, {
+        switching: true,
+        captain: move ? (move.message === null ? move.source : move.successor) : address,
+      });
+      const id = captain.threadId;
+      const pending = deps.store.modelMove(id);
+      if (!pending) {
+        deps.store.requireAvailable(id);
+        return archive(deps, captain, json, null);
+      }
+      return withCaptainLock(pending.source, async () => {
+        const current = deps.store.modelMove(id);
+        if (current?.successor !== pending.successor || current.message !== pending.message)
+          refuseWith("Captain changed during the move", "check bb captain status --all");
+        if (await moveThread(deps, pending.source)) deps.store.requireAvailable(id);
+        return archive(deps, captain, json, pending);
       });
     },
+  });
+}
+
+type PendingMove = ReturnType<CommandDeps["store"]["modelMove"]>;
+
+async function archive(deps: CommandDeps, captain: Captain, json: boolean, pending: PendingMove) {
+  const { threadId: id } = captain;
+  return deps.store.withArchive(id, async () => {
+    // A partial reparent can leave live children on either side.
+    const items = await releaseCrew(deps, pending?.source ?? id);
+    if (pending) items.push(...(await releaseCrew(deps, pending.successor)));
+    if (items.some((item) => !item.ok)) {
+      items.push({
+        id,
+        ok: false,
+        state: "refused",
+        blockers: [{ reason: "some crew were not released", fix: "bb captain archive" }],
+      });
+      return render(items, json);
+    }
+    const thread = await moveThread(deps, pending?.successor ?? id);
+    if (pending) {
+      const { home } = moveTarget(pending.settings);
+      // Drop only Captain-owned copies in the project the record won't keep.
+      const other = id === pending.source ? thread?.projectId : home?.projectId;
+      if (home && other) await deps.routines.dropCopies(id, other);
+      if (thread?.archivedAt === null)
+        await discardContinuation(deps, pending.source, thread.id, captain.name, home);
+      if (thread && id !== thread.id)
+        await deps.bb.sdk.threads.updatePluginMetadata({
+          threadId: thread.id,
+          remove: ["captain"],
+        });
+    }
+    if (thread?.archivedAt === null) await deps.bb.sdk.threads.archive({ threadId: thread.id });
+    deps.registry.archive(id, deps.now());
+    if (pending) {
+      recheckDispatch(deps.bb);
+      invalidateSwitchUi(deps, pending.source, pending.successor);
+    } else {
+      deps.bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
+      refreshIcon(deps, id);
+    }
+    items.push({ id, ok: true, state: "archived", detail: captain.name });
+    return render(items, json);
   });
 }
 

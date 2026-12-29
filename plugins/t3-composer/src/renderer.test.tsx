@@ -2943,7 +2943,7 @@ describe("long-press drawers in the composer", () => {
     });
     try {
       const wrapper = await waitFor(() => {
-        const found = slot.container.querySelector("[data-promptbox-submit-disabled-reason]");
+        const found = slot.container.querySelector("[data-promptbox-submit-tooltip]");
         expect(found).not.toBeNull();
         return found!;
       });

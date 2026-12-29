@@ -109,8 +109,9 @@ vi.mock("../PromptBoxInternal", () => ({
       </button>
     );
     const anchor = useRef<HTMLDivElement>(null);
-    const { handleDispatchKeyDown, submitFanoutIfActive } = useComposerDispatch({
+    const { handleDispatchKeyDown, submitNewThread } = useComposerDispatch({
       surface: "new-thread",
+      startsNewThread: true,
       composer,
       isRunning: false,
       hasModifierSubmit: false,
@@ -148,7 +149,7 @@ vi.mock("../PromptBoxInternal", () => ({
         >
           Fire
         </button>
-        <button onClick={submitFanoutIfActive}>Fan out</button>
+        <button onClick={() => submitNewThread(false)}>Fan out</button>
       </>
     );
   },
