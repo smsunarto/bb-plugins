@@ -281,7 +281,7 @@ test("provider extras requests obey service cancellation", async () => {
   }
 });
 
-test("a transient request leaves only the fields it reports unknown, and a revoked token clears", async () => {
+test("a transient request leaves only the fields it reports unknown, and a revoked token refuses them", async () => {
   const { claudeExtras, codexExtras } = await import("../src/server/lib/extras.ts");
   const original = globalThis.fetch;
   let listed: number | undefined = 7;
@@ -331,14 +331,13 @@ test("a transient request leaves only the fields it reports unknown, and a revok
     });
     other = 401;
     usage = 401;
-    const cleared = {
-      resetCredits: null,
-      extraUsage: null,
+    const refused = {
       resetNotice: null,
       webResetCredits: null,
+      refused: ["resetCredits" as const, "extraUsage" as const],
     };
-    expect(await codexExtras("fixture-token", null)).toStrictEqual(cleared);
-    expect(await claudeExtras("fixture-token")).toStrictEqual(cleared);
+    expect(await codexExtras("fixture-token", null)).toStrictEqual(refused);
+    expect(await claudeExtras("fixture-token")).toStrictEqual(refused);
   } finally {
     globalThis.fetch = original;
   }

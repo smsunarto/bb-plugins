@@ -1,6 +1,6 @@
 import { sep } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { Data, Effect, FiberSet, Schedule } from "effect";
+import { Data, Effect, FiberSet, Schedule, Semaphore } from "effect";
 import { z } from "zod";
 import { menuHostContract, menuHostSignals } from "../../shared/host-contract.ts";
 import { type AntigravityReader, createAntigravityReader } from "./antigravity.ts";
@@ -12,6 +12,15 @@ import { POOL_PLUGIN_ID, createSourceReader } from "./sources.ts";
 const POLL_MS = 15_000;
 /** The first render on a Mac compiles the helper, which can take a minute. */
 const RENDER_TIMEOUT_MS = 5 * 60_000;
+/** Remembers which providers last had an account, so a restart draws no item for the others. */
+const LAST_HAD_KEY = "last-had-account";
+const lastHadSchema = z.object({
+  codex: z.boolean().optional(),
+  claude: z.boolean().optional(),
+  antigravity: z.boolean().optional(),
+});
+/** Storage is local. Past this, the menu draws without the stored value, or a write is given up. */
+const LAST_HAD_TIMEOUT_MS = 1_000;
 /** Refresh asks Account Pooler about a few accounts at a time. */
 const REFRESH_CONCURRENCY = 4;
 
@@ -20,6 +29,15 @@ class SdkError extends Data.TaggedError("SdkError")<{ readonly cause: unknown }>
 
 const sdkCall = <A>(call: (signal: AbortSignal) => Promise<A>) =>
   Effect.tryPromise({ try: call, catch: (cause) => new SdkError({ cause }) });
+
+const readLastHad = (bb: BbPluginApi) =>
+  sdkCall(() => bb.storage.kv.get(LAST_HAD_KEY)).pipe(
+    Effect.timeout(LAST_HAD_TIMEOUT_MS),
+    Effect.match({
+      onSuccess: (stored) => lastHadSchema.safeParse(stored).data,
+      onFailure: () => undefined,
+    }),
+  );
 
 /**
  * Share one read until it settles, and wait at most one poll for it. An SDK read
@@ -188,7 +206,18 @@ export const menuBar = Effect.fn("menuBar")(function* (
     }),
   );
 
-  const state = createMenuState(signal, render);
+  const lastHad = yield* readLastHad(bb);
+  /** One write at a time, in order, so an older value never lands on a newer one. */
+  const writes = yield* Semaphore.make(1);
+  const state = createMenuState(signal, render, undefined, lastHad, (next) =>
+    run(
+      sdkCall(() => bb.storage.kv.set(LAST_HAD_KEY, next)).pipe(
+        Effect.timeout(LAST_HAD_TIMEOUT_MS),
+        Effect.ignore,
+        writes.withPermit,
+      ),
+    ),
+  );
   const readSource = createSourceReader(bb);
   const pollRead = singleFlight(() => readSource(signal, false));
   const refreshRead = singleFlight(() => readSource(signal, true));
@@ -262,6 +291,8 @@ export const menuBar = Effect.fn("menuBar")(function* (
   );
 
   yield* listHosts;
+  // Draw the items before their first reading, which can take a while.
+  render();
   yield* publish(false);
   return yield* Effect.schedule(
     Effect.gen(function* () {
