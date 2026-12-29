@@ -276,7 +276,11 @@
 .gtd-shimmer-row {
   display: flex;
   align-items: center;
-  padding: 0 0.5rem 0 calc(var(--gtd-title-inset) + var(--gtd-family-inset, 0px));
+  padding: 0 0.5rem 0
+    calc(
+      var(--gtd-family-inset, 0px) + var(--gtd-title-inset) + var(--gtd-depth, 0) *
+        var(--gtd-depth-step)
+    );
 }
 .gtd-thread-row {
   min-height: var(--gtd-thread-row-height);
@@ -685,20 +689,32 @@
 [data-gtd-columns="flat"],
 [data-gtd-columns="shared"] {
   --gtd-family-inset: calc(var(--gtd-column-shift) + var(--gtd-shelved-step, 0px));
+  /* These columns hold less room before the globe. */
+  --gtd-globe-arrow: 0px;
 }
 [data-gtd-shelved] {
   --gtd-shelved-step: var(--gtd-depth-step, 16px);
 }
-/* Shared families still follow the grouped disclosure and guide columns. */
+/* Shared families keep the grouped guide column. */
 [data-gtd-columns="shared"] {
   --gtd-guide-offset: 0px;
 }
+/* One rule for every parent: its arrow sits right before its title. The button
+   can start at the row's edge, so it takes no trim, which would clip its focus
+   ring. Its glyph takes it instead. */
 button.gtd-disclosure {
-  left: calc(
-    var(--gtd-guide-offset, var(--gtd-family-inset, 0px)) - var(--gtd-edge-trim, 0px) +
-      var(--gtd-depth, 0) * var(--gtd-depth-step, 16px)
-  );
+  left: calc(var(--gtd-family-inset, 0px) + var(--gtd-depth, 0) * var(--gtd-depth-step, 16px));
   justify-content: flex-start;
+}
+button.gtd-disclosure svg {
+  margin-left: calc(var(--gtd-column-shift) - var(--gtd-edge-trim, 0px));
+}
+/* A machine's globe takes that place, and the arrow sits before the globe. */
+[data-gtd-columns]:has(.gtd-host-lead) > button.gtd-disclosure {
+  margin-left: calc(var(--gtd-globe-arrow, -6px) - var(--gtd-edge-trim, 0px));
+}
+[data-gtd-columns]:has(.gtd-host-lead) > button.gtd-disclosure svg {
+  margin-left: 0;
 }
 .gtd-disclosure.gtd-disclosure-touch {
   width: 44px;
@@ -710,29 +726,6 @@ button.gtd-disclosure {
 [data-gtd-sidebar-thread-list],
 .gtd-sheet-lift {
   --gtd-column-shift: 10px;
-}
-button.gtd-root-disclosure svg {
-  margin-left: calc(var(--gtd-column-shift) - var(--gtd-edge-trim, 0px));
-}
-/* This button can start at the row's edge, so it takes no trim, which would
-   clip its focus ring. Its glyph takes it instead. */
-button.gtd-root-disclosure {
-  left: var(--gtd-guide-offset, var(--gtd-family-inset, 0px));
-}
-/* Keep the full touch target inside the row. */
-button.gtd-nested-disclosure svg {
-  pointer-events: none;
-  position: relative;
-  left: -6px;
-}
-/* With a mouse, move the button with the glyph so both strokes toggle. */
-@media not (pointer: coarse) {
-  .gtd-thread-row .gtd-nested-disclosure {
-    margin-left: -6px;
-  }
-  .gtd-thread-row .gtd-nested-disclosure svg {
-    left: 0;
-  }
 }
 /* A coarse pointer keeps 44px targets at every width (BBP-310), so a wide
    touch screen in the desktop layout grows its rows, project headers and

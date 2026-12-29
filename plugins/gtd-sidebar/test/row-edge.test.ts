@@ -14,8 +14,8 @@ mountPhoneDrawerStyle(document, controller.signal);
 const railCss = strip(document.querySelector("[data-gtd-phone-drawer-style]")!.textContent!);
 controller.abort();
 
-/** The first value `css` gives `property` in a rule for exactly `selector`, or `initial`. */
-function declared(css: string, selector: string, property: string, initial?: string): string {
+/** The first value `css` gives `property` in a rule for exactly `selector`. */
+function declared(css: string, selector: string, property: string): string {
   for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (!selectors!.split(/,(?![^(]*\))/).some((part) => part.trim() === selector)) continue;
     for (const declaration of body!.split(";")) {
@@ -24,7 +24,6 @@ function declared(css: string, selector: string, property: string, initial?: str
         return declaration.slice(colon + 1).trim();
     }
   }
-  if (initial !== undefined) return initial;
   throw new Error(`${selector} sets no ${property}`);
 }
 
@@ -75,18 +74,17 @@ function columns({ gutter, frame, inset }: { gutter: number; frame: number; inse
   for (const [, name, value] of list.matchAll(/(--gtd-[\w-]+):([^;]+);/g)) vars[name!] = value!;
   const at = (selector: string, property: string) => px(declared(appCss, selector, property), vars);
   const row = at(`${LIST} [data-gtd-thread-scroll]`, "margin-left");
-  const nested = declared(appCss, "button.gtd-disclosure", "left");
-  const button = row + px(declared(appCss, "button.gtd-root-disclosure", "left", nested), vars);
+  const button = row + at("button.gtd-disclosure", "left");
   const guides = declared(appCss, ".gtd-tree-guides", "inset").replace(/^0 0 0\s+/, "");
   const title = declared(appCss, ".gtd-thread-row", "padding").replace(/^0 \S+ 0\s+/, "");
   return {
     row,
-    // A Captain's row has no family inset, so its chevron starts at the edge.
+    // A family beside the folders has no inset, so its chevron's button starts at the edge.
     button,
     label: row + at(".gtd-shelf-header", "padding-left"),
     title: row + px(title, vars),
     folder: row + at(".gtd-disclosure", "left"),
-    chevron: button + at("button.gtd-root-disclosure svg", "margin-left"),
+    chevron: button + at("button.gtd-disclosure svg", "margin-left"),
     guides: row + px(guides, vars),
   };
 }

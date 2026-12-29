@@ -4442,11 +4442,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           row(view.slot, id).parentElement!.getAttribute("data-gtd-columns"),
         );
       assert.deepEqual(columns(), ["shared", "shared", "shared"]);
-      assert.ok(row(view.slot, "parent").parentElement!.querySelector(".gtd-root-disclosure"));
-      assert.ok(row(view.slot, "child").parentElement!.querySelector(".gtd-nested-disclosure"));
       view.setGrouping(false);
       assert.deepEqual(columns(), ["flat", "flat", "flat"]);
-      assert.equal(view.slot.container.querySelector(".gtd-nested-disclosure"), null);
     });
 
     it("places Captains on a flat shelf with no Captains folder on any shelf, and shows summed Needs-you cue when folded", async () => {
@@ -4581,7 +4578,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.ok(flat.querySelector('[data-sidebar-thread-id="thr_c1"]'));
       assert.equal(flat.querySelector(".gtd-project-group-rows"), null);
       assert.ok(flat.querySelector('[data-gtd-columns="flat"] button.gtd-disclosure'));
-      assert.equal(flat.querySelector(".gtd-root-disclosure"), null);
     });
 
     it.each([false, true])(

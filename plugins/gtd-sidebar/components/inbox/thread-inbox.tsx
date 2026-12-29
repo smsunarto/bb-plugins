@@ -465,7 +465,7 @@ function InboxList({
     if (shelf === "snoozed" || shelf === "settled") {
       return (
         <SlimRow
-          isCaptain={captainIds.has(thread.id)}
+          host={markedHost(thread, captainIds)}
           isUnread={row.isUnread}
           thread={thread}
           isActive={thread.id === activeThreadId}
@@ -484,7 +484,7 @@ function InboxList({
     }
     return (
       <ThreadCard
-        isCaptain={captainIds.has(thread.id)}
+        host={markedHost(thread, captainIds)}
         isUnread={row.isUnread}
         thread={thread}
         shelf={shelf}
@@ -1356,6 +1356,11 @@ const THREAD_COLUMN_SHELVES: ReadonlySet<InboxShelf> = new Set([
   "waiting",
 ]);
 
+/** The machine a row marks when it is not the main one. A Captain's row marks none. */
+function markedHost(thread: PluginSidebarThread, captainIds: ReadonlySet<string>) {
+  return captainIds.has(thread.id) ? null : thread.host;
+}
+
 interface FamilyLayout {
   grouped: boolean;
   /** Outside any group on another shelf, where a root starts in the folders' column. */
@@ -1374,12 +1379,11 @@ function Family({
   root: InboxThreadNode;
   children: React.ReactNode;
 }) {
-  const remote = useRemoteMachine(root.thread.host);
+  const remote = useRemoteMachine(markedHost(root.thread, layout.captainIds));
   const columns = () => {
     if (!layout.grouped || !layout.besideFolders) return threadColumns(layout.grouped);
-    const captain = layout.captainIds.has(root.thread.id);
-    if (captain || remote === false || root.children.length === 0) return "shelf";
-    // These columns hang on the machine alone, so the family's rows wait for it.
+    if (remote === false || root.children.length === 0) return "shelf";
+    // This title's column hangs on the machine, so the family's rows wait for it.
     return remote === null ? "waiting" : "shared";
   };
   return <FamilyColumns value={columns()}>{children}</FamilyColumns>;

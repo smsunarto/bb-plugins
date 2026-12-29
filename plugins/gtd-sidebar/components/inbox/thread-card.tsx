@@ -50,7 +50,8 @@ export {
 } from "./thread-row-frame";
 
 interface ThreadCardProps {
-  isCaptain: boolean;
+  /** The machine the row marks when it is not the main one; null for a Captain. */
+  host: PluginSidebarThread["host"];
   thread: PluginSidebarThread;
   isUnread: boolean;
   shelf: ActiveThreadShelf;
@@ -118,7 +119,7 @@ export const ThreadCard = memo(function ThreadCard(props: ThreadCardProps) {
  * the user or the agent can act next.
  */
 const ThreadCardBody = memo(function ThreadCardBody({
-  isCaptain,
+  host,
   thread,
   isUnread,
   shelf,
@@ -175,7 +176,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
 
   const title = (
     <>
-      <HostLead host={thread.host} isCaptain={isCaptain} />
+      <HostLead host={host} />
       <ThreadTitle
         editor={rename.editor}
         title={titleText}
@@ -227,6 +228,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
   const row = (
     <ThreadRowFrame
       thread={thread}
+      host={host}
       rowState={rowState}
       isUnread={isUnread}
       isActive={isActive}

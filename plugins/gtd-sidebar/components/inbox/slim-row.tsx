@@ -25,7 +25,8 @@ import {
 import { useSettleWait } from "./pending-archives";
 
 interface SlimRowProps {
-  isCaptain: boolean;
+  /** The machine the row marks when it is not the main one; null for a Captain. */
+  host: PluginSidebarThread["host"];
   thread: PluginSidebarThread;
   isUnread: boolean;
   isActive: boolean;
@@ -53,7 +54,7 @@ export const SlimRow = memo(function SlimRow(props: SlimRowProps) {
  * because a `<button>` inside an `<a>` is invalid interactive nesting.
  */
 const SlimRowBody = memo(function SlimRowBody({
-  isCaptain,
+  host,
   thread,
   isUnread,
   isActive,
@@ -119,6 +120,7 @@ const SlimRowBody = memo(function SlimRowBody({
   return (
     <ThreadRowFrame
       thread={thread}
+      host={host}
       rowState={rowState}
       isUnread={isUnread}
       isActive={isActive}
@@ -138,7 +140,7 @@ const SlimRowBody = memo(function SlimRowBody({
         "data-gtd-batch-selected": batchSelected ?? undefined,
       }}
     >
-      <HostLead host={thread.host} isCaptain={isCaptain} />
+      <HostLead host={host} />
       {rename.isEditing ? (
         // The title's classes minus the click-through and the clip, which
         // would hide the editor's error below the row.

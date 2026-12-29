@@ -21,6 +21,7 @@ import { cn } from "@bb-plugins/ui/utils";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { compactShelfInset, depthStep } from "../../lib/inbox-window";
 import { useThreadRename, type ThreadRename } from "./inline-rename";
+import { useRemoteMachine } from "./machine-appearance";
 import { openMenuFromKeyboard } from "./menu-surface";
 import { LIST_HOVER_TRANSITION, ROW_HOVER, ROW_HOVER_FILL } from "./row-motion";
 import { ROW_MENU_ATTRIBUTE, useRowMenuState, type RowMenuState } from "./row-menu";
@@ -140,7 +141,8 @@ export function familyPanelId(threadId: string): string {
 }
 
 /**
- * Where a row's chevron, machine and title start; app.css gives each its inset.
+ * Where a row's title starts; app.css gives each its inset, and places the
+ * chevron before the title or, on a row that has one, before the machine.
  * `flat` and `project` are the thread column with projects ungrouped and
  * grouped. A row beside the folders on another shelf starts at theirs: `shelf`,
  * or `shared` when a family needs room for both a chevron and a machine.
@@ -156,12 +158,6 @@ export const FamilyColumns = createContext<RowColumns | "waiting">("flat");
 
 /** True inside the Shelved group, whose Captains the user hid: one step further in. */
 export const ShelvedRows = createContext(false);
-
-function useDisclosureColumn(depth: number) {
-  const columns = useContext(FamilyColumns);
-  if (columns === "flat") return undefined;
-  return depth === 0 && columns !== "project" ? "gtd-root-disclosure" : "gtd-nested-disclosure";
-}
 
 export function ThreadHierarchy({
   threadId,
@@ -184,7 +180,6 @@ export function ThreadHierarchy({
   mobile: boolean;
   toggleThread: (threadId: string) => void;
 }) {
-  const disclosureColumn = useDisclosureColumn(depth);
   const guideOffsets: number[] = [];
   for (let level = 0; level < guides.length; level++) {
     if (guides[level] === "1") guideOffsets.push(depthStep + level * depthStep);
@@ -205,7 +200,7 @@ export function ThreadHierarchy({
       {childCount > 0 ? (
         <button
           type="button"
-          className={cn("gtd-disclosure", disclosureColumn, mobile && "gtd-disclosure-touch")}
+          className={cn("gtd-disclosure", mobile && "gtd-disclosure-touch")}
           aria-label={`${expanded ? "Collapse" : "Expand"} children of ${title}`}
           aria-expanded={expanded}
           aria-controls={familyPanelId(threadId)}
@@ -270,6 +265,8 @@ function handleTreeKeyDown(
 
 export interface ThreadRowFrameProps {
   thread: PluginSidebarThread;
+  /** The machine the row marks when it is not the main one, as `HostLead` takes it. */
+  host: PluginSidebarThread["host"];
   rowState: ThreadRowState;
   isUnread: boolean;
   isActive: boolean;
@@ -298,6 +295,7 @@ export interface ThreadRowFrameProps {
  */
 export function ThreadRowFrame({
   thread,
+  host,
   rowState,
   isUnread,
   isActive,
@@ -321,8 +319,18 @@ export function ThreadRowFrame({
   const { title, rename, shortcut, unreadId, describedBy } = rowState;
   const columns = useContext(FamilyColumns);
   const isShelved = useContext(ShelvedRows);
-  if (columns === "waiting") {
-    return <RowShimmer columns="shelf" className="w-2/3" isCompactViewport={isCompactViewport} />;
+  // A parent's arrow makes room for its globe, so the row waits to know whether it has one.
+  const waitsForMachine = useRemoteMachine(host) === null && childCount > 0;
+  if (columns === "waiting" || waitsForMachine) {
+    return (
+      <RowShimmer
+        columns={columns === "waiting" ? "shelf" : columns}
+        depth={depth}
+        isShelved={isShelved}
+        className="w-2/3"
+        isCompactViewport={isCompactViewport}
+      />
+    );
   }
   return (
     <div
