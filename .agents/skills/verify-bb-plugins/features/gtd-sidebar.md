@@ -24,6 +24,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - `gtd-row-menu` opens one right-click / `Shift+F10` menu per row: GTD moves first, then every bb and plugin thread action except Archive.
 - `gtd-rename-inline` renames a row in place from the menu's `Rename`; a click or double-click on a row only opens it.
 - `gtd-group-reorder` reorders projects in bb from the group header's `Move up` / `Move down` or by dragging a header.
+- `gtd-group-folder` starts a project header's menu with `Open in Finder` (`Open folder` off a Mac) and `Copy path`. Opening shows only when the project has a folder on the **Local machine**, never on touch; a project without a folder shows a disabled `No folder`.
 - `gtd-group-new-thread` opens the composer for a project from the header's `New thread in <project>` button.
 - `gtd-new-captain` opens the `New Captain` dialog from the rail's `More` menu while the Captain plugin runs.
 - `gtd-status-slot` shows a status glyph, unread dot, shortcut pill, or age in each row's trailing slot.
@@ -60,7 +61,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - The same settings page holds **Auto-settle idle threads (days)**, where `0` turns it off. A row's menu has **Auto-settle → Default / Never** for one thread.
 - The same settings page also holds **Local machine**, **Let agents name threads**, and **Enable mobile haptics**.
 - Choose a folded shelf header (`Waiting`, `SlopCop`, `Snoozed`, `Settled`) to open or close it. A folded header shows only the shelf's name; its button's accessible name adds the count, such as `Snoozed (1)`. On a parked row, hover or `Tab` from its link to reach **Wake now** or **Un-settle**.
-- Right-click a project group header, or focus it and press `Shift+F10`, for **Move up** and **Move down**; drag a header onto another group on desktop. The header's `+` is **New thread in <project>**.
+- Right-click a project group header, or focus it and press `Shift+F10`, for **Open in Finder** or **Open folder**, **Copy path**, **Move up** and **Move down**; drag a header onto another group on desktop. The header's `+` is **New thread in <project>**.
 - Choose a family's chevron (**Expand children of <title>** / **Collapse children of <title>**), or press `ArrowRight` / `ArrowLeft` on the parent row.
 - Rest the pointer on a row, or reach it with `Tab`, for its hover card.
 - Choose **Rename** in a row's menu to rename it in place.

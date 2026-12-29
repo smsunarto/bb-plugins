@@ -41,6 +41,7 @@
     },
     "server": "./server.ts",
     "app": "./app.tsx",
+    "host": "./host.ts",
     "skills": [
       "skills"
     ]
@@ -48,6 +49,8 @@
   "files": [
     "dist/server.js",
     "dist/server.meta.json",
+    "dist/host.js",
+    "dist/host.meta.json",
     "dist/app.js",
     "dist/app.meta.json",
     "dist/app.css",
@@ -56,6 +59,7 @@
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "server.ts",
+    "host.ts",
     "app.tsx",
     "app.css",
     "thread-namer.ts",
