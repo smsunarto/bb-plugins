@@ -739,12 +739,16 @@ button.gtd-disclosure {
   .gtd-disclosure.gtd-project-group-icon {
     height: 44px;
   }
-  /* The scrollport leaves 8px before a row. Extend 12px to the left and the
-     other 8px to the right, which ends 4px into the title. */
+  /* Extend to 44px, ending 4px into the title. The list clips at the row's
+     edge, so a root beside the folders gets 36px: more would cover its title. */
   .gtd-disclosure:not(.gtd-project-group-icon, .gtd-disclosure-touch)::before {
     content: "";
     position: absolute;
     inset: 0 -8px 0 -12px;
+  }
+  /* A globe leaves room on the right, and its arrow starts nearer the edge. */
+  [data-gtd-columns]:has(.gtd-host-lead) > .gtd-disclosure::before {
+    inset: 0 -16px 0 -4px;
   }
   .gtd-project-group-new {
     width: 44px;

@@ -249,7 +249,7 @@ interface Edges {
   guide: number | null;
   /** From the button's edges to the chevron's, which the focus ring shows. */
   ring: { left: number; right: number } | null;
-  /** The chevron's hit area, with what a touch screen adds around the button. */
+  /** Where a tap reaches the chevron's button, after all clipping. */
   target: { left: number; right: number; height: number } | null;
   globe: number | null;
   title: number | null;
@@ -273,7 +273,7 @@ afterAll(() => browser?.close());
 async function measure(options: Options): Promise<Measured> {
   const html = await drawn(options);
   const context = await browser.newContext({
-    viewport: options.phone ? { width: 390, height: 2400 } : { width: 1440, height: 2400 },
+    viewport: options.phone ? { width: 390, height: 4000 } : { width: 1440, height: 4000 },
     hasTouch: options.phone || options.touch === true,
     isMobile: options.phone,
   });
@@ -281,7 +281,7 @@ async function measure(options: Options): Promise<Measured> {
     const page = await context.newPage();
     await page.setContent(
       `<meta name="viewport" content="width=device-width"><style>${styles(html)}</style>
-       <div style="width:320px;height:2400px;display:flex">${html}</div>`,
+       <div style="width:320px;height:4000px;display:flex">${html}</div>`,
     );
     return await page.evaluate(() => {
       const edge = document
@@ -293,12 +293,15 @@ async function measure(options: Options): Promise<Measured> {
       for (const row of document.querySelectorAll("[data-gtd-row]")) {
         const button = row.querySelector("button.gtd-disclosure");
         const chevron = button?.querySelector("svg")?.getBoundingClientRect();
-        const target = button?.getBoundingClientRect();
-        const added = (side: "left" | "right") =>
-          ["::before", "::after"].reduce((sum, pseudo) => {
-            const style = getComputedStyle(button!, pseudo);
-            return style.content === "none" ? sum : sum - parseFloat(style[side]);
-          }, 0);
+        const box = button?.getBoundingClientRect();
+        const hits = (x: number, y: number) =>
+          document.elementFromPoint(x, y)?.closest("button") === button;
+        const reach = (from: number, count: number, hit: (at: number) => boolean) =>
+          Array.from({ length: count }, (_, step) => Math.round(from) + step).filter(hit);
+        const tapped = box && {
+          x: reach(edge - 20, 160, (x) => hits(x, box.top + box.height / 2)),
+          y: reach(box.top - 10, box.height + 20, (y) => hits(box.left + box.width / 2, y)),
+        };
         const globe = left(row.querySelector(".gtd-host-lead svg"));
         const title = left(row.querySelector(".gtd-fading-text"));
         const guide = left(
@@ -312,14 +315,14 @@ async function measure(options: Options): Promise<Measured> {
           guide:
             chevron && guide !== null ? guide - (chevron.left + chevron.width / 2 - edge) : null,
           ring:
-            target && chevron
-              ? { left: chevron.left - target.left, right: target.right - chevron.right }
+            box && chevron
+              ? { left: chevron.left - box.left, right: box.right - chevron.right }
               : null,
-          target: target
+          target: tapped
             ? {
-                left: target.left - edge - added("left"),
-                right: target.right - edge + added("right"),
-                height: target.height,
+                left: tapped.x[0]! - edge,
+                right: tapped.x.at(-1)! + 1 - edge,
+                height: tapped.y.length,
               }
             : null,
           globe,
@@ -508,10 +511,13 @@ describe.each(LAYOUTS)(
       const { rows } = await measure({ phone, grouped, touch: true });
       for (const [id, { target, title: start }] of Object.entries(rows)) {
         if (target === null) continue;
-        assert.ok(target.right - target.left >= 44 && target.height >= 44, id);
+        // The list clips at the row's edge, and 44px from there would cover 12px of a
+        // title in the folders' column. A globe moves the title out of the way.
+        const beside = !phone && grouped && id === "pinned-loose-local-parent";
+        assert.equal(target.right - target.left, beside ? 36 : 44, `${id}'s touch width`);
+        assert.ok(target.height >= 44, `${id}'s touch height`);
         assert.ok(target.right - start! <= 4, `${id}: ${target.right - start!}px of the title`);
-        // The scrollport leaves 8px before a row at desktop width.
-        assert.ok(target.left >= (phone ? 0 : -8), `${id} starts at ${target.left}`);
+        assert.ok(target.left >= 0, `${id} starts at ${target.left}`);
       }
     }, 30_000);
 
