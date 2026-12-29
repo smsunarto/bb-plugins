@@ -58,7 +58,7 @@ import { HELD, HeldFill, useMeant, useSteadyRead } from "./loading.tsx";
 import { prefillText } from "./other-drafts.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 import { isShipAsk, isUnread, shipAskTitle, shipLines } from "./ship-ask.tsx";
-import { useShipPress } from "./ship-check.ts";
+import { shownHold, useShipPress } from "./ship-check.ts";
 import { itemTitle, useDefer } from "./snooze.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
@@ -156,17 +156,20 @@ export function useOpenShip(
   { stop, checking = false }: { stop: string | undefined; checking: boolean | undefined },
   check: (ready: boolean) => void,
   own: () => void,
-): { review: ReturnType<typeof useShipAskReview>["review"]; ship: ShipLive } {
-  const { review, unread, hold, preview, ask } = useShipAskReview(captainId, item);
+) {
+  const { review, unread, hold: read, preview, ask } = useShipAskReview(captainId, item);
+  const hold = shownHold(read, stop);
+  /** What the server refused it for, where the facts beside it do not say so. */
+  const refusal = hold === read ? undefined : stop;
   const press = useShipPress({ hold, unread, checking }, check, own);
   const reason = review.error?.message ?? review.data?.unavailableReason;
-  const ship = {
+  const ship: ShipLive = {
     caution: unread || isShipCaution(preview, reason),
-    lines: ask === null ? "" : `${shipLines(ask, review)} ${stop} ${checking}`,
+    lines: ask === null ? "" : `${shipLines(ask, review)} ${refusal} ${checking}`,
     checking,
     press,
   };
-  return { review, ship };
+  return { review, ship, refusal };
 }
 
 /** How often a ship question whose checks still run is read again while it shows. */

@@ -364,6 +364,18 @@ test("captain-12: Ship pressed early in the Overview has the server look first, 
   expect(reviews.length).toBeGreaterThan(0);
 });
 
+test("the Overview says what the server found, beside what its older review does", async () => {
+  const { slot, reviews } = await openShip("Overview", A.makeShipSummary(), {
+    shipReady: () => ({ results: [{ askId: "a1", state: "stopped", reason: "New commit" }] }),
+  });
+  const summary = A.makeShipSummary({ checks: A.makeShipChecks({ status: "failed", failed: 2 }) });
+  reviews.at(-1)!.resolve({ summary, unavailableReason: null, liveHead: "matched" });
+  await waitFor(() => U.hasText(U.byId(slot, "ship-trouble"), "2 checks failed"));
+  fireEvent.click(U.btn(slot, SHIP));
+  await slot.findByText("Not shipped: New commit");
+  U.hasText(U.byId(slot, "ship-trouble"), "2 checks failed");
+});
+
 const GOOD = A.makeShipChecks();
 /** How often an answer was sent. */
 const sent = (slot: Slot) =>

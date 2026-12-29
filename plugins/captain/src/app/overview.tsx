@@ -1056,7 +1056,7 @@ function Answer({
 }) {
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const commands = useItemCommands(captainId, item.key, root, setError);
-  const { review, ship } = useOpenShip(
+  const { review, ship, refusal } = useOpenShip(
     captainId,
     item,
     { stop, checking },
@@ -1112,7 +1112,7 @@ function Answer({
         />
       )}
       {item.kind === "ask" && item.askKind === "ship" ? (
-        <ShipTrouble item={item} review={review} stop={stop} />
+        <ShipTrouble item={item} review={review} refusal={refusal} />
       ) : null}
       {item.kind !== "note" && !sending ? (
         <TapButton className="self-start" onClick={(press) => meant(press) && dismiss()}>

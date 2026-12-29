@@ -567,6 +567,55 @@ describe("Ship pressed before its live review is in", () => {
     },
   );
 
+  test.each<[string, Partial<ShipReviewResult>, string]>([
+    ["a new commit", { liveHead: "moved" }, "New commit"],
+    ["a merge", ship(1, { pr: { ...CLOSED.pr, state: "merged" } }).review, "Already merged"],
+  ])(
+    "%s that comes in meanwhile leaves Checking… until the server answers",
+    async (_, now, fact) => {
+      const view = await early();
+      const button = view.button();
+      button.focus();
+      U.mouse(button);
+      await waitFor(() => expect(view.replies).toHaveLength(1));
+      view.review.resolve({ ...ship(1).review, ...now });
+      await waitFor(() => U.hasText(row(view, "ask:a1"), fact));
+      view.pass(550);
+      U.mouse(button);
+      fireEvent.click(button);
+      await U.settle(20);
+      expect(view.button()).toBe(button);
+      U.hasText(button, "Checking…");
+      U.focused(button);
+      expect([U.openKey(), checks(view)]).toEqual([null, 1]);
+      view.replies[0]!.resolve(stopped(fact));
+      await U.findBtn(view.slot, "Review BBP-1");
+      U.hasText(row(view, "ask:a1"), fact);
+      expect(view.inputsOf("resolveAsk")).toEqual([]);
+    },
+  );
+
+  test.each([
+    ["row", false],
+    ["opened question", true],
+  ])("the %s says what the server found, not what its older review does", async (_, open) => {
+    const view = await early({ open });
+    view.review.resolve(ship(1, { checks: A.makeShipChecks({ status: "pending" }) }).review);
+    await waitFor(() => U.hasText(row(view, "ask:a1"), open ? "Checks pending" : "Checks running"));
+    for (const n of [1, 2]) {
+      // The second one is made as what the server found has only just come to show.
+      fireEvent.click(view.button());
+      await waitFor(() => expect(view.replies).toHaveLength(n));
+      view.replies[n - 1]!.resolve(stopped("New commit"));
+      await waitFor(() => U.hasText(row(view, "ask:a1"), "New commit"));
+      await waitFor(() => U.hasText(view.button(), "Ship"));
+    }
+    expect(view.inputsOf("resolveAsk")).toEqual([]);
+    view.pass(550);
+    U.mouse(view.button());
+    await waitFor(() => expect(view.inputsOf("resolveAsk")).toHaveLength(1));
+  });
+
   test("a key's press is judged by when it was made, not by when the page got to it", async () => {
     const view = await early();
     view.review.resolve(ship(1, { checks: FAILED }).review);

@@ -78,7 +78,7 @@ import { plural } from "./rpc-hooks.ts";
 import { SETTLE_MS, useMeant } from "./loading.tsx";
 import { useMovedButtons } from "./moved-buttons.ts";
 import { isShipAsk } from "./ship-ask.tsx";
-import { useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
+import { shownHold, useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
 import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
 import { isStopped } from "./stopped.tsx";
@@ -1127,12 +1127,11 @@ const END_BUTTON = cn(ROW_BUTTON, "w-full px-0 max-md:px-0");
 function ShipRow(props: ShownRow & { item: AskItem }) {
   const { captainId, item, stop, checking, onReady, onShip, onAnswer } = props;
   const { hold: read, unread, preview, over } = useShipHold(captainId, item);
-  const hold: ShipHold | null | undefined =
-    stop === undefined ? read : (read ?? { reason: stop, failed: false });
+  const hold = shownHold(read, stop);
   const ready = hold === null;
   const { id } = item;
   const press = useShipPress(
-    { hold: read, unread, checking },
+    { hold, unread, checking },
     (known) => onShip(id, known),
     () => onAnswer(id, SHIP_ANSWER),
   );
@@ -1155,7 +1154,7 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
         )
       }
       action={
-        over || !item.options.some(isShipApproval)
+        (over && !checking) || !item.options.some(isShipApproval)
           ? undefined
           : { label: SHIP_ANSWER, answers: true, settles: hold?.reason, checking, run: press }
       }

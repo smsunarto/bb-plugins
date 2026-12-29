@@ -260,25 +260,25 @@ function RetryChecks({ review, className }: { review: ShipReviewQueryState; clas
 }
 
 /**
- * What speaks against shipping, or why the server just refused to where nothing read since says so.
+ * What speaks against shipping, after why the server just refused to where that does not say so.
  * In the banner, `lines`: one each, above the reason to ship, with a way to read them again. In the
  * Overview it goes under the answers: it comes with the live review, and Ship must not move for it.
  */
 export function ShipTrouble(
-  props: Omit<ShipFactsProps, "captainId"> & { stop: string | undefined; lines?: boolean },
+  props: Omit<ShipFactsProps, "captainId"> & { refusal: string | undefined; lines?: boolean },
 ) {
-  const { item, review, stop, lines = false } = props;
+  const { item, review, refusal, lines = false } = props;
   const facts = readFacts(item, review);
   const { wrong, again } = readStatuses(facts);
   const { error } = facts;
-  const told = error !== null || wrong.length > 0;
-  if (!told && stop === undefined) return null;
-  const refused = {
-    tone: "warning" as const,
-    icon: "AlertTriangle",
-    label: `Not shipped: ${stop}`,
-    "data-testid": "ship-stop",
-  };
+  if (refusal !== undefined)
+    wrong.unshift({
+      tone: "warning",
+      icon: "AlertTriangle",
+      label: `Not shipped: ${refusal}`,
+      "data-testid": "ship-stop",
+    });
+  if (error === null && wrong.length === 0) return null;
   return (
     <div
       className={cn(
@@ -287,7 +287,7 @@ export function ShipTrouble(
       )}
       data-testid="ship-trouble"
     >
-      {(told ? wrong : [refused]).map((status) => (
+      {wrong.map((status) => (
         <Status key={status["data-testid"]} {...status} />
       ))}
       {error === null ? null : (

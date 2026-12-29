@@ -128,7 +128,7 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
     patch({ editing: false });
   };
   const askId = item.kind === "ask" ? item.id : "";
-  const { review, ship } = useOpenShip(
+  const { review, ship, refusal } = useOpenShip(
     captainId,
     item,
     { stop: props.stop, checking: props.checking },
@@ -165,6 +165,7 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
       setDraft(null);
       patch({ editing: false });
     },
+    refusal,
     send: (...answer: Parameters<typeof send>) => void send(...answer),
     actions: itemActions(item, {
       ...commands,
@@ -212,7 +213,7 @@ function OpenAny(props: BodyProps) {
       answers={isStepsAsk(item) ? null : <Answers {...props} model={model} ship={ship} />}
       links={ship ? <ShipLinks captainId={captainId} item={ship} review={review} /> : null}
     >
-      {ship ? <ShipTrouble lines item={ship} review={review} stop={props.stop} /> : null}
+      {ship ? <ShipTrouble lines item={ship} review={review} refusal={model.refusal} /> : null}
       {item.kind === "blocked" && (item.secret || item.sudo) ? <FormRequest item={item} /> : null}
       {text ? (
         <LongText

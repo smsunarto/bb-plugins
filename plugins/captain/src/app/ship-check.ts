@@ -77,6 +77,13 @@ export function useOneClickShip(
   return { send, shipping, checking, idle, stops, said };
 }
 
+/** What the user is told speaks against a change: what the server refused it for, until its facts do. */
+export const shownHold = <Read extends ShipHold | null | undefined>(
+  read: Read,
+  stop: string | undefined,
+): Read | ShipHold =>
+  stop === undefined || stop === read?.reason ? read : { reason: stop, failed: false };
+
 /**
  * What a press on Ship does. It is the user's own call only once what speaks against the change has
  * been on show for long enough to be read, as the press was made: `own` then answers as it is. Any
