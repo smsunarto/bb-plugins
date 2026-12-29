@@ -1022,6 +1022,13 @@ describe("zero-arg RPC inputs", () => {
   });
 });
 
+test("a page from before BBP-256 gets a plain error for the removed icon calls, and the next call works", async () => {
+  const { captainId, rpc } = await bannerHost();
+  await expect(rpc("captainIcons")).rejects.toThrow(/captainIcons/u);
+  await expect(rpc("setIcon", { captainId, icon: null })).rejects.toThrow(/setIcon/u);
+  expect(await rpc("captains")).toEqual({ ids: [captainId] });
+});
+
 describe("crewWatch disposal and stale context", () => {
   test.each([
     ["stops polling cleanly on plugin dispose without logging stale warnings", "dispose"],

@@ -186,6 +186,30 @@ test("crew thread publishes lineage + crew menu at priority 10 and navigates cle
   expect(bar(CREW_1).isEmpty).toBe(true);
 });
 
+test("the rendered Back link is the arrow and a long name on one line, with no second icon", async () => {
+  const name = "Game studio production Captain for every studio repo and the shared runners";
+  const { slot } = renderHeader(CREW_1, {
+    withStrip: true,
+    crewOf: { [CREW_1]: CAPTAIN_A },
+    rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, name, [member(CREW_1)]) },
+  });
+  const link = await screen.findByRole("button", { name: `Back to ${name}` });
+  expect(
+    [...link.querySelectorAll("[data-icon], img, svg")].map((el) => U.attr(el, "data-icon")),
+  ).toEqual(["ArrowLeft"]);
+  const [arrow, label, role] = [...link.children];
+  expect(arrow?.matches("[data-icon=ArrowLeft]")).toBe(true);
+  expect([label?.textContent, role?.textContent, link.children.length]).toEqual([
+    name,
+    "Implement",
+    3,
+  ]);
+  // The link and its name shrink, so the name ends in an ellipsis instead of a second line.
+  expect(label?.className.split(" ")).toEqual(expect.arrayContaining(["min-w-0", "truncate"]));
+  expect(link.className.split(" ")).toEqual(expect.arrayContaining(["min-w-0", "shrink"]));
+  slot.unmount();
+});
+
 test("captain thread publishes crew dropdown and conditional Overview action", async () => {
   const { slot } = renderHeader(CAPTAIN_A, {
     panelOpen: false,

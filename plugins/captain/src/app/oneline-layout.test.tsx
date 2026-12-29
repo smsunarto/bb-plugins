@@ -266,25 +266,6 @@ const ovSurf = (
   clips,
   html: () => (before?.(), capture(renderOverview(queue, ov), ready)),
 });
-const setSurf = (
-  name: string,
-  comp: unknown,
-  rpc: Record<string, unknown>,
-  text: string,
-  clips: string[] = [],
-): Surface => ({
-  name,
-  width: BANNER,
-  clips,
-  html: () =>
-    capture(renderIn(comp, {}, rpc), async (s) => {
-      await shows(text);
-      if (comp === crewModels) {
-        await U.clickFound(s, "Reset to default");
-        await shows("Affected Captains");
-      }
-    }),
-});
 
 const clickRoutineAction = async (slot: Slot, buttonName: string) => {
   // The row stays open from the surface before: Routines keeps its state per Captain.
@@ -972,35 +953,47 @@ const SURFACES: Surface[] = [
     await clickRoutineAction(s, "Edit");
     await U.findId(s, "captain-routine-form");
   }),
-  setSurf(
-    "Settings: Crew models",
-    crewModels,
-    {
-      ladders: () => ({
-        affectedCaptains: [
-          { name: TASK_TITLE, threadId: F.CAPTAIN },
-          { name: "Operations", threadId: "thr_ops" },
-        ],
-        roles: [
+  {
+    name: "Settings: Crew models",
+    width: BANNER,
+    clips: [],
+    html: () =>
+      capture(
+        renderIn(
+          crewModels,
+          {},
           {
-            role: "implement",
-            label: "Implement",
-            rungs: RUNG_DEFAULTS,
-            custom: true,
-            defaults: RUNG_DEFAULTS,
+            ladders: () => ({
+              affectedCaptains: [
+                { name: TASK_TITLE, threadId: F.CAPTAIN },
+                { name: "Operations", threadId: "thr_ops" },
+              ],
+              roles: [
+                {
+                  role: "implement",
+                  label: "Implement",
+                  rungs: RUNG_DEFAULTS,
+                  custom: true,
+                  defaults: RUNG_DEFAULTS,
+                },
+                {
+                  role: "review",
+                  label: "Review",
+                  rungs: RUNG_DEFAULTS,
+                  custom: false,
+                  defaults: RUNG_DEFAULTS,
+                },
+              ],
+            }),
           },
-          {
-            role: "review",
-            label: "Review",
-            rungs: RUNG_DEFAULTS,
-            custom: false,
-            defaults: RUNG_DEFAULTS,
-          },
-        ],
-      }),
-    },
-    "Implement",
-  ),
+        ),
+        async (s) => {
+          await shows("Implement");
+          await U.clickFound(s, "Reset to default");
+          await shows("Affected Captains");
+        },
+      ),
+  },
   {
     name: "Adopt dialog",
     width: PHONE_WIDTH,

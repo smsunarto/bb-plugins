@@ -167,17 +167,16 @@ test("makes zero localStorage reads on a non-Captain thread even when storage ha
 });
 
 test("rendered Captain loaders and every JSX animate-pulse/Skeleton honour prefers-reduced-motion", () => {
-  const checkPulses = (container: HTMLElement) => {
-    const pulses = [...container.querySelectorAll(".animate-pulse")];
-    expect(pulses.length).toBeGreaterThan(0);
-    for (const el of pulses) expect(el.className).toContain("motion-reduce:animate-none");
-    cleanup();
-  };
   const never = new Promise<never>(() => undefined);
-  checkPulses(
-    A.renderCaptainSlot(crewModels, {}, { pluginId: "captain", rpc: { ladders: () => never } })
-      .container,
+  const { container } = A.renderCaptainSlot(
+    crewModels,
+    {},
+    { pluginId: "captain", rpc: { ladders: () => never } },
   );
+  const pulses = [...container.querySelectorAll(".animate-pulse")];
+  expect(pulses.length).toBeGreaterThan(0);
+  for (const el of pulses) expect(el.className).toContain("motion-reduce:animate-none");
+  cleanup();
 
   const appDir = join(import.meta.dirname);
   const violations: string[] = [];
