@@ -164,63 +164,69 @@ function SecretChipReadout({
 }) {
   return (
     <>
-      <button
-        type="button"
-        onClick={onStartEdit}
-        disabled={isSecuring}
-        title={`Rename ${secret.name}`}
-        className="flex min-w-0 items-center gap-1.5 rounded text-left font-mono font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 pointer-coarse:min-h-11"
-      >
-        <span className="truncate">{secret.name}</span>
-      </button>
-      {secret.provider ? (
-        <Badge variant="secondary" size="sm" className="shrink-0">
-          {secret.provider}
-        </Badge>
-      ) : null}
-      <code
-        data-t3-secret-preview=""
-        className="min-w-0 truncate rounded bg-surface-raised px-1.5 py-0.5 font-mono text-muted-foreground"
-        title={revealed ? "Revealed locally" : "Masked preview"}
-      >
-        {revealed ? secret.value : secret.masked}
-      </code>
-      <div className="ml-auto flex shrink-0 items-center gap-0.5">
-        <Button
+      <div className="flex min-w-0 max-w-full items-center gap-1.5 max-md:basis-full">
+        <button
           type="button"
-          variant="ghost"
-          size="icon"
-          className={TOUCH_ICON_BUTTON}
-          disabled={isSecuring}
-          onMouseDown={preventFocusLoss}
-          onClick={onToggleReveal}
-          aria-label={`${revealed ? "Hide" : "Reveal"} ${secret.name} value`}
-        >
-          <Icon name={revealed ? "EyeOff" : "Eye"} className="size-3.5" aria-hidden />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={TOUCH_ICON_BUTTON}
-          disabled={isSecuring}
           onClick={onStartEdit}
-          aria-label={`Rename ${secret.name}`}
-        >
-          <Icon name="Edit" className="size-3.5" aria-hidden />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={TOUCH_ICON_BUTTON}
           disabled={isSecuring}
-          onMouseDown={preventFocusLoss}
-          onClick={onRemove}
-          aria-label={`Remove ${secret.name}`}
+          title={`Rename ${secret.name}`}
+          className="flex min-w-0 items-center gap-1.5 rounded text-left font-mono font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 pointer-coarse:min-h-11"
         >
-          <Icon name="X" className="size-3.5" aria-hidden />
-        </Button>
+          <span className="truncate">{secret.name}</span>
+        </button>
+        {secret.provider ? (
+          <Badge variant="secondary" size="sm" className="shrink-0">
+            {secret.provider}
+          </Badge>
+        ) : null}
+      </div>
+      <div className="flex min-w-0 max-w-full grow items-center gap-1.5">
+        <code
+          data-t3-secret-preview=""
+          className="flex min-w-0 rounded bg-surface-raised px-1.5 py-0.5 font-mono text-muted-foreground"
+          title={revealed ? "Revealed locally" : "Masked preview"}
+        >
+          {/* A masked value's last four characters tell two of one kind apart, so they stay. */}
+          <span className="truncate">{revealed ? secret.value : secret.masked.slice(0, -4)}</span>
+          {revealed ? null : <span className="shrink-0">{secret.masked.slice(-4)}</span>}
+        </code>
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={TOUCH_ICON_BUTTON}
+            disabled={isSecuring}
+            onMouseDown={preventFocusLoss}
+            onClick={onToggleReveal}
+            aria-label={`${revealed ? "Hide" : "Reveal"} ${secret.name} value`}
+          >
+            <Icon name={revealed ? "EyeOff" : "Eye"} className="size-3.5" aria-hidden />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={TOUCH_ICON_BUTTON}
+            disabled={isSecuring}
+            onClick={onStartEdit}
+            aria-label={`Rename ${secret.name}`}
+          >
+            <Icon name="Edit" className="size-3.5" aria-hidden />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={TOUCH_ICON_BUTTON}
+            disabled={isSecuring}
+            onMouseDown={preventFocusLoss}
+            onClick={onRemove}
+            aria-label={`Remove ${secret.name}`}
+          >
+            <Icon name="X" className="size-3.5" aria-hidden />
+          </Button>
+        </div>
       </div>
     </>
   );
@@ -308,7 +314,7 @@ const SecretChip = memo(function SecretChip({
       data-secret-name={secret.name}
       className="flex min-w-0 max-w-full flex-col gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
     >
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5">
         {editing ? (
           <SecretChipEditor
             secretName={secret.name}
@@ -378,7 +384,7 @@ export function SecretPasteTray({ state }: SecretPasteTrayProps) {
           </span>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {state.confirmPasteRaw ? (
             <>
               <span className="truncate text-warning-text">
