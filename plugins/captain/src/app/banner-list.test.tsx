@@ -149,7 +149,7 @@ describe("shipping from a row", () => {
     await waitFor(() => expect(view.of("shipReady")).toHaveLength(1));
   });
 
-  // Rows that moved are in moved-rows.test.ts, where they have places.
+  // Rows that moved are in moved-buttons.test.ts, where they have places.
   test("the second click of a double click is dropped", async () => {
     const view = render([ship(1), ship(2)]);
     await waitFor(() => expect(U.btn(view.slot, "Ship BBP-2").disabled).toBe(false));

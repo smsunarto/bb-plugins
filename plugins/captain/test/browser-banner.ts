@@ -57,6 +57,8 @@ type Scene = {
   ready?: boolean;
   /** The first change comes only with `arrive`. */
   late?: boolean;
+  /** So does all there is: the banner is drawn with nothing. */
+  empty?: boolean;
 };
 
 /**
@@ -70,6 +72,7 @@ async function mount(scene: Scene = {}): Promise<void> {
     notes = 0,
     ready = false,
     late = false,
+    empty = false,
     plans: onlyPlans = false,
     steps = false,
   } = scene;
@@ -79,9 +82,10 @@ async function mount(scene: Scene = {}): Promise<void> {
     ? [...plans]
     : [...ships.map(({ item }) => item), ...questions.slice(0, ready ? 2 : 1)];
   if (steps) asks.push(guided);
-  let [refuses, unread] = [false, false];
+  let [refuses, unread, failing] = [false, false, false];
   const first = asks[0]!;
   if (late) asks.shift();
+  if (empty) asks.length = 0;
   const done: null[] = [null, null, null];
   let running = Array.from({ length: tasks }, (_, n) =>
     A.makeTaskItem({ key: `RUN-${n}`, title: `Under way ${n}` }),
@@ -104,7 +108,12 @@ async function mount(scene: Scene = {}): Promise<void> {
       },
       finishSteps: () => ({ state: "answered", warnings: [] }),
       shipReview: ({ askId }: { askId: string }) => ({
-        summary: ready ? ships[0]!.summary : ships.find(({ item }) => item.id === askId)!.summary,
+        summary:
+          failing && askId === "a2"
+            ? ships[2]!.summary
+            : ready
+              ? ships[0]!.summary
+              : ships.find(({ item }) => item.id === askId)!.summary,
         unavailableReason: null,
         liveHead: "matched",
       }),
@@ -137,7 +146,8 @@ async function mount(scene: Scene = {}): Promise<void> {
     arriveLast: change(() => asks.push(questions[1]!)),
     replace: change(() => asks.splice(0, 1, questions[1]!)),
     leave: change(() => asks.pop()),
-    refuse: () => (refuses = true),
+    refuse: (value: boolean) => (refuses = value),
+    fail: change(() => (failing = !failing)),
     unread: change(() => (unread = !unread)),
     finish: change(() => (running = [])),
   });
@@ -158,8 +168,10 @@ declare global {
       replace: () => void;
       /** Takes the last question away. */
       leave: () => void;
-      /** From now on the server refuses every answer. */
-      refuse: () => void;
+      /** From now on the server refuses every answer, or takes them again. */
+      refuse: (refuses: boolean) => void;
+      /** The second change's checks fail, or pass again. */
+      fail: () => void;
       /** The tasks can no longer be read, or can be again. */
       unread: () => void;
       /** Every task under way is done. */
