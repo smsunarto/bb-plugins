@@ -9,7 +9,7 @@
 // Wide and narrow layouts switch on the frame's own width (container
 // queries), so a row opens at its final height without measuring first.
 import { useContext, useId, useMemo, type KeyboardEvent, type ReactNode } from "react";
-import { Markdown, UrlLink } from "@get-bb/plugin-sdk/app";
+import { UrlLink } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription, AlertTitle } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -40,7 +40,7 @@ import { CardDepthContext, HalfWrittenContext, SectionTitleContext, useUiRuntime
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, TONE_TEXT, type Props } from "../values";
 import { CodeExcerpt, Disclosure, ReportPathsContext, Segmented, ShowAll, ShownPath, useFileOpener, useFileText, useWorkspaceRoot, type MarkTone } from "./kit";
-import { EmptyState, ErrorLine } from "./display";
+import { EmptyState, ErrorLine, Prose } from "./display";
 import { CAPTION, FOCUS_RING } from "./inputs";
 import { useImageUrl } from "./media";
 import { FADE, GROW_X, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
@@ -569,7 +569,7 @@ function EvidencePanel({ criterion, column, check, onClose, id }: { criterion: C
         )}
       </div>
       {criterion.detail !== null && column === null && criterion.cells === null ? <p className="m-0 text-xs leading-5 text-muted-foreground">{criterion.detail}</p> : null}
-      {check.note === null ? null : <Markdown content={check.note} className={SMALL_PROSE} />}
+      {check.note === null ? null : <Prose content={check.note} className={SMALL_PROSE} />}
       <Facts check={check} rowLevel={rowLevel} />
       {check.evidence.length > 0 ? (
         <ViewerGroup>

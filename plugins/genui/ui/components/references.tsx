@@ -14,7 +14,6 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { Markdown } from "@get-bb/plugin-sdk/app";
 import { Button as BaseButton } from "@bb-plugins/ui/button";
 import {
   Dialog,
@@ -371,7 +370,7 @@ export function Entity({ props }: { props: Props }) {
                 {note === null ? null : (
                   <DialogDescription asChild>
                     <div className="min-w-0 text-foreground">
-                      <Markdown content={note} className="min-w-0 text-sm [&>:first-child]:mt-0 [&>:last-child]:mb-0" />
+                      <Prose content={note} className="min-w-0 text-sm [&>:first-child]:mt-0 [&>:last-child]:mb-0" />
                     </div>
                   </DialogDescription>
                 )}
@@ -763,7 +762,7 @@ export function Hotspots({ props }: { props: Props }) {
                     {point.text === null ? null : (
                       <div id={bodyId} hidden={!open} className={cn("min-w-0 pb-2 pl-9 pr-2 pt-1", !open && "hidden")}>
                         {open ? (
-                          <Markdown
+                          <Prose
                             content={point.text}
                             className="min-w-0 text-sm text-foreground [&>:first-child]:mt-0 [&>:last-child]:mb-0"
                           />

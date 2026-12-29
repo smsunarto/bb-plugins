@@ -6,7 +6,6 @@ import { flushSync } from "react-dom";
 import {
   experimental_Diff as HostDiff,
   experimental_SourceCode as HostSourceCode,
-  Markdown,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -17,7 +16,7 @@ import { useSketchFont } from "../sketchFont";
 import { useBackdropColor, useDarkTheme } from "../theme";
 import { optionalText, text, type Props } from "../values";
 import { DIAGRAM_SVG, DiagramDetails, DiagramViewer } from "./diagram";
-import { ErrorLine } from "./display";
+import { ErrorLine, Prose } from "./display";
 import { parseDetails } from "./explain-logic";
 import { sketchMermaid } from "./sketch";
 import { usePanZoom } from "./viewer";
@@ -301,6 +300,9 @@ function hash(text: string): string {
   return (value >>> 0).toString(36);
 }
 
+/** Holds a drawing's place until its font and BB's Markdown are in. */
+const DRAWING = <Skeleton role="status" aria-label="Drawing diagram" className="h-40 rounded-lg" />;
+
 /**
  * Mermaid draws asynchronously, after the row holding the diagram is laid
  * out, and BB draws it only once it comes within 256 px of the screen. Until
@@ -445,12 +447,15 @@ export function Diagram({ props }: { props: Props }) {
       className="relative min-w-0"
     >
       {fontReady && backdrop !== null ? (
-        <Markdown
+        <Prose
           content={`${fence}mermaid\n${sketchMermaid(source, dark, backdrop)}\n${fence}`}
           className="genui-drawing min-w-0 text-sm"
+          // workaround:genui/lazy-markdown-height begin
+          placeholder={DRAWING}
+          // workaround:genui/lazy-markdown-height end
         />
       ) : (
-        <Skeleton role="status" aria-label="Drawing diagram" className="h-40 rounded-lg" />
+        DRAWING
       )}
       {zoom.zoomed ? (
         <Button

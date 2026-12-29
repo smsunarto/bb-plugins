@@ -6,7 +6,7 @@
 // opens the thread in BB, in its own project. It polls, with backoff, only while visible and while
 // a thread is running or waiting on running workers.
 import { useMemo, useState } from "react";
-import { experimental_ProviderIcon as ProviderIcon, Markdown, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { experimental_ProviderIcon as ProviderIcon, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
@@ -29,7 +29,7 @@ import type { rpcContract } from "../../server";
 import { useUiRuntime } from "../runtime";
 import { usePersistedState } from "../usePersistedState";
 import { formatNumber, TONE_DOT, TONE_TEXT, type Props, type Tone } from "../values";
-import { ErrorLine } from "./display";
+import { ErrorLine, Prose } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 import {
@@ -315,7 +315,7 @@ function LatestMessage({ threadId, message, onOpen }: { threadId: string; messag
       <div ref={inner} className="min-w-0 border-l-2 border-border pl-2">
         {expanded ? (
           <>
-            <Markdown
+            <Prose
               content={message.text}
               className="max-h-80 min-w-0 overflow-y-auto overscroll-contain text-[13px] [&>:first-child]:mt-0 [&>:last-child]:mb-0"
             />
