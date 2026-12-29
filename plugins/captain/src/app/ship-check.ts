@@ -103,8 +103,6 @@ export function useShipPress(
   const says = useRef<HTMLElement>(null);
   /** Since when the reason shows. */
   const since = useRef(Infinity);
-  /** What was brought into view after a refusal: Ship may be far from it. */
-  const brought = useRef<unknown>(null);
   const pressed = useRef(false);
   const readRef = useCallback(
     (node: HTMLElement | null) => {
@@ -128,16 +126,12 @@ export function useShipPress(
     if (step || !pressed.current || !node) return;
     pressed.current = false;
     if (!isInFront(node)) node.scrollIntoView({ block: "center" });
-    if (isInFront(node)) brought.current = hold;
-  }, [step, hold]);
+  }, [step]);
   const press = ({ timeStamp }: { timeStamp: number }) => {
     if (step) return;
     pressed.current = true;
     const read =
-      reason &&
-      !failed &&
-      timeStamp - since.current >= SETTLE_MS &&
-      (brought.current === hold || isInFront(says.current!));
+      reason && !failed && timeStamp - since.current >= SETTLE_MS && isInFront(says.current!);
     ship?.([ask!.id], ready, read ? reason : undefined);
   };
   return { press, readRef };

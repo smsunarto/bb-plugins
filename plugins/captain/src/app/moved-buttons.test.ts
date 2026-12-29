@@ -482,54 +482,53 @@ test.each(Object.entries(PLACES))(
   },
 );
 
-/** A question whose Ship and whose reason are never both in view. */
-const FAR: Record<string, { scene: Scene; width: number; height: number }> = {
-  "the Overview, on a phone": { scene: { overview: true, refused: 30 }, width: 390, height: 500 },
-  "the banner, in a low window": { scene: { refused: 30 }, width: 390, height: 495 },
-  "the banner, in a taller one": { scene: { refused: 30 }, width: 390, height: 667 },
+/** A long question: its reason not to ship can be far from Ship. */
+const LONG: Record<string, { overview?: boolean; height: number }> = {
+  "the Overview": { overview: true, height: 500 },
+  "the banner in a low window": { height: 445 },
+  "the banner in a taller one": { height: 667 },
 };
-test.each(Object.entries(FAR))(
+test.each(Object.entries(LONG))(
   "what the server found is brought into view, and the press after that ships: %s",
-  async (_, { scene, width, height }) => {
-    await everywhere(
-      async (page) => {
-        await drawBanner(page, scene);
-        if (scene.overview) await page.addStyleTag({ content: "body{height:auto;display:block}" });
-        const row = scene.overview
-          ? page.getByRole("button", { name: /Change 3/u })
-          : page.locator('[data-captain-item="ask:a3"] [data-captain-toggle]');
-        await until(page, () => document.body.textContent.includes("Change 3"), null, "it");
-        if ((await row.getAttribute("aria-expanded")) === "false")
-          await row.evaluate((toggle: HTMLElement) => toggle.click());
-        const ship = page.locator("[data-captain-ship-answers] button").first();
-        await until(
-          page,
-          () => document.querySelector("[data-captain-ship-answers]") !== null,
-          null,
-          "Ship",
-        );
-        const seen: unknown[] = [];
-        for (let press = 1; press <= 3 && (await ship.count()) > 0; press++) {
-          await ship.scrollIntoViewIfNeeded();
-          await sized(page);
-          await pass(page, 700);
-          const at = await middleOf(ship);
-          await page.mouse.click(at.x, at.y);
-          await pass(page, 20);
-          await until(page, () => !document.body.textContent.includes("Checking…"), null, "an end");
-          seen.push(await page.evaluate(() => window.captain.state().seen.at(-1)));
-          if (press > 1) break;
-          const inFront = await page.evaluate(() => {
-            const reason = document.querySelector("[data-testid=ship-hold]")!;
-            const { x, y, height: tall } = reason.getBoundingClientRect();
-            return reason.contains(document.elementFromPoint(x + 1, y + tall / 2));
-          });
-          expect(inFront, "it is in view").toBe(true);
-        }
-        expect(seen).toEqual([null, "2 checks failed"]);
-      },
-      [[width, height, 358]],
-    )();
+  async (_, { overview = false, height }) => {
+    const page = await pages.open(358, { viewport: { width: 390, height }, hasTouch: true });
+    await drawBanner(page, { overview, refused: 30 });
+    if (overview) await page.addStyleTag({ content: "body{height:auto;display:block}" });
+    const row = page.locator("button[aria-expanded]", { hasText: "Change 3" });
+    await until(page, () => document.body.textContent.includes("Change 3"), null, "the question");
+    if ((await row.getAttribute("aria-expanded")) === "false")
+      await row.evaluate((toggle: HTMLElement) => toggle.click());
+    await shows(page, "[data-captain-ship-answers]");
+    const ship = page.locator("[data-captain-ship-answers] button").first();
+    /** Presses Ship after it stood still for a while, and what the press took along. */
+    const press = async () => {
+      await ship.scrollIntoViewIfNeeded();
+      await sized(page);
+      await pass(page, 700);
+      const at = await middleOf(ship);
+      await page.mouse.click(at.x, at.y);
+      await until(page, () => !document.body.textContent.includes("Checking…"), null, "an end");
+      return page.evaluate(() => window.captain.state().seen.at(-1));
+    };
+    const reasonShows = () =>
+      page.evaluate(() => {
+        const reason = document.querySelector("[data-testid=ship-hold]")!;
+        const { x, y, height: tall } = reason.getBoundingClientRect();
+        return reason.contains(document.elementFromPoint(x + 1, y + tall / 2));
+      });
+    expect(await press()).toBeNull();
+    expect(await reasonShows()).toBe(true);
+    if (height === 667) {
+      // The user reads on, and the answers stay in view.
+      await page.locator("[data-captain-body]").evaluate((body) => {
+        body.scrollTop = body.scrollHeight;
+      });
+      expect(await reasonShows()).toBe(false);
+      expect(await press()).toBeNull();
+      expect(await reasonShows()).toBe(true);
+    }
+    expect(await press()).toBe("2 checks failed");
+    await page.context().close();
   },
 );
 

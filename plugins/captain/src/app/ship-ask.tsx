@@ -318,7 +318,8 @@ export function ShipTrouble(
       className={cn(
         "flex min-w-0",
         lines
-          ? "flex-col gap-1 text-sm"
+          ? // Right over the answers where these do not stay in view by themselves.
+            "flex-col gap-1 text-sm [@media(max-height:34rem)]:order-1"
           : "flex-wrap items-center gap-x-3 text-xs leading-5 max-md:items-start",
       )}
       data-testid="ship-trouble"
