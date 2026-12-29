@@ -33,7 +33,7 @@ export function LoadingStatus({ busy, label }: { busy: boolean; label: string })
 export const HELD = "relative invisible disabled:opacity-100";
 export const HeldFill = ({ held = false }: { held?: boolean | undefined }) =>
   useContext(LoadingShimmer) && held ? (
-    <StillSkeleton className="visible absolute inset-0 rounded-[inherit]" />
+    <StillSkeleton className="visible absolute inset-0" />
   ) : null;
 
 type Failure = { code: string; message: string } | null;

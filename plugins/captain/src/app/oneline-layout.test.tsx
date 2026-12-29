@@ -2892,6 +2892,60 @@ describe("a ship question holds its height while its review loads", () => {
   );
 });
 
+test.each(["banner", "Overview"] as const)(
+  "Ship, Don’t ship and View diff of the %s come up in the places kept for them",
+  async (where) => {
+    const queue = { asks: [ship, decision] };
+    const loading: Overrides = { shipReview: () => new Promise(() => {}) };
+    const loaded: Overrides = {
+      shipReview: () => ({ summary: F.shipSummary, liveHead: "matched", unavailableReason: null }),
+    };
+    const row = where === "banner" ? `[data-captain-item="${ship.key}"]` : "body";
+    const places: Record<string, number[]>[][] = [];
+    for (const rpc of [loading, loaded]) {
+      const slot = where === "banner" ? renderBanner(queue, rpc) : renderOverview(queue, rpc);
+      const body = await capture(slot, async (s) => {
+        await shows("Convex P0");
+        if (where === "banner") await open(ship.key)(s);
+        else {
+          const toggle = await s.findByRole("button", { name: /Convex P0/u });
+          // The Overview remembers the row left open.
+          if (U.expanded(toggle) === "false") fireEvent.click(toggle);
+        }
+        await U.findId(s, "captain-ship-ask");
+        if (rpc === loaded) await U.findBtn(s, "View diff");
+      });
+      const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+      const measured: Record<string, number[]>[] = [];
+      for (const size of [
+        [393, 852],
+        [1280, 900],
+      ] as const)
+        await inThread(body, style, size, async (page) => {
+          measured.push(
+            await page.locator(row).evaluate((root) =>
+              Object.fromEntries(
+                [...root.querySelectorAll("button")].flatMap((button) => {
+                  const name = /^(?:Ship(?=Recommended|$)|Don’t ship|View diff)/u.exec(
+                    button.textContent,
+                  );
+                  if (name === null) return [];
+                  const { x, y, width, height } = button.getBoundingClientRect();
+                  const top = root.getBoundingClientRect().y;
+                  return [[name[0], [x, y - top, width, height].map(Math.round)]];
+                }),
+              ),
+            ),
+          );
+        });
+      places.push(measured);
+    }
+    expect(Object.keys(places[0]![0]!).sort()).toEqual(["Don’t ship", "Ship", "View diff"]);
+    expect(places[0]).toEqual(places[1]!);
+  },
+  30_000,
+);
+
 test.each([390, 1280])(
   "maintenance decision headings and controls stay on one line at %ipx",
   async (width) => {

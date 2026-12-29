@@ -546,7 +546,7 @@ function actionButtonMeta(
   const own = cn(
     className,
     // As wide with the recommended mark as without it.
-    action.shipAnswer && action.primary && "min-w-19",
+    action.shipAnswer && action.primary && "min-w-19!",
     action.held && HELD,
   );
   return {
