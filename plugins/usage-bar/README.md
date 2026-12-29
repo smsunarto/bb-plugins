@@ -12,7 +12,7 @@ CodexBar-style macOS menu bar meters for your Codex, Claude, and Antigravity acc
 - **Extra usage** shows the Codex credit balance, or what is left of Claude's monthly extra usage cap.
 - **Refresh** (⌘R) re-reads every enabled account's usage and extras. **Open bb** (⌘O) brings bb forward. **Quit Usage Bar** (⌘Q) hides the items until bb restarts or the plugin reloads.
   Refresh waits for its fresh results even when a background read is already running. Account changes discard observations from the previous configuration. Disabled accounts do not fetch extras.
-- Until a provider's first reading, its item shows `–` and its card a still grey line. The item stays if that read fails, and goes only when there is no account. Limit resets and extra usage show the same line until each account's own read ends.
+- Until a provider's first reading, its item shows `–` and its card a still grey line. The item stays if that read fails, and goes only when there is no account. After a restart, a provider that last had no account gets no item until it has one. Limit resets and extra usage show the same line until each account's own read ends, or say they couldn't be read.
 - An open menu keeps updating: countdowns tick, and cards resize as new readings arrive.
 
 ## Where the data comes from

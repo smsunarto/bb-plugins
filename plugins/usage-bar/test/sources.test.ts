@@ -136,10 +136,7 @@ test("one failed resource does not hide a healthy built-in account", async () =>
     const result = await createSourceReader(bb)(signal, false);
     expect(
       result.providers[0]?.accounts.map((a) => ({ identity: a.identity, status: a.status })),
-    ).toEqual([
-      { identity: "Codex", status: "error" },
-      { identity: "healthy@example.com", status: "ready" },
-    ]);
+    ).toEqual([{ identity: "healthy@example.com", status: "ready" }]);
   } finally {
     await harness.lifecycle.dispose();
   }
@@ -167,10 +164,7 @@ test("all failed built-in sources report failure instead of an empty successful 
   });
   try {
     const read = createSourceReader(bb);
-    expect((await read(signal, false)).providers[0]?.accounts[0]).toMatchObject({
-      identity: "Codex",
-      error: "Usage unavailable. Check the provider in bb.",
-    });
+    await expect(read(signal, false)).rejects.toThrow("Usage sources unavailable");
     failed = false;
     expect((await read(signal, true)).providers[0]?.accounts[0]?.identity).toBe(
       "healthy@example.com",
@@ -253,7 +247,7 @@ test("a provider whose read fails keeps its last reading beside a healthy one", 
   const stale = {
     id: "codex" as const,
     error: undefined,
-    accounts: [["codex@example.com", "Couldn't refresh usage. Showing the last reading.", [40]]],
+    accounts: [["codex@example.com", "Couldn't refresh usage", [40]]],
   };
   try {
     await mac.shown();
@@ -277,20 +271,11 @@ test("a provider that was never read stays, and says it could not be read", asyn
   const mac = twoProviders();
   try {
     mac.codex.list = false;
-    expect(await mac.shown()).toEqual([
-      { id: "codex", error: "Couldn't read usage.", accounts: [] },
-      healthyClaude,
-    ]);
+    const unread = { id: "codex" as const, error: "Couldn't read usage.", accounts: [] };
+    expect(await mac.shown()).toEqual([unread, healthyClaude]);
     mac.codex.list = true;
     mac.codex.read = null;
-    expect(await mac.shown()).toEqual([
-      {
-        id: "codex",
-        error: undefined,
-        accounts: [["Codex", "Usage unavailable. Check the provider in bb.", []]],
-      },
-      healthyClaude,
-    ]);
+    expect(await mac.shown()).toEqual([unread, healthyClaude]);
     const empty = twoProviders();
     empty.codex.list = empty.claude.list = false;
     await expect(empty.shown()).rejects.toThrow("Usage sources unavailable");

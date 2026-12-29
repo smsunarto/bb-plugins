@@ -4,7 +4,7 @@ import { Data, Effect, FiberSet, Schedule } from "effect";
 import { z } from "zod";
 import { menuHostContract, menuHostSignals } from "../../shared/host-contract.ts";
 import { type AntigravityReader, createAntigravityReader } from "./antigravity.ts";
-import { createMenuState } from "./menu-state.ts";
+import { createMenuState, type LastHad } from "./menu-state.ts";
 import type { MenuProvider, MenuSnapshot } from "./pool.ts";
 import { POOL_PLUGIN_ID, createSourceReader } from "./sources.ts";
 
@@ -12,6 +12,28 @@ import { POOL_PLUGIN_ID, createSourceReader } from "./sources.ts";
 const POLL_MS = 15_000;
 /** The first render on a Mac compiles the helper, which can take a minute. */
 const RENDER_TIMEOUT_MS = 5 * 60_000;
+/** Remembers which providers last had an account, so a restart draws no item for the others. */
+const LAST_HAD_KEY = "last-had-account";
+const lastHadSchema = z.object({
+  codex: z.boolean().optional(),
+  claude: z.boolean().optional(),
+  antigravity: z.boolean().optional(),
+});
+/** What an earlier run learned, and a writer that keeps the changes in order. */
+async function providerMemory(bb: BbPluginApi) {
+  const stored: unknown = await bb.storage.kv.get(LAST_HAD_KEY).catch(() => null);
+  let saving = Promise.resolve();
+  return {
+    lastHad: lastHadSchema.safeParse(stored).data,
+    remember(next: LastHad) {
+      saving = saving
+        .then(() => bb.storage.kv.set(LAST_HAD_KEY, next))
+        .catch((error) =>
+          bb.log.debug(`usage-bar: remembering providers failed: ${String(error)}`),
+        );
+    },
+  };
+}
 /** Refresh asks Account Pooler about a few accounts at a time. */
 const REFRESH_CONCURRENCY = 4;
 
@@ -188,7 +210,8 @@ export const menuBar = Effect.fn("menuBar")(function* (
     }),
   );
 
-  const state = createMenuState(signal, render);
+  const { lastHad, remember } = yield* Effect.promise(() => providerMemory(bb));
+  const state = createMenuState(signal, render, undefined, lastHad, remember);
   const readSource = createSourceReader(bb);
   const pollRead = singleFlight(() => readSource(signal, false));
   const refreshRead = singleFlight(() => readSource(signal, true));

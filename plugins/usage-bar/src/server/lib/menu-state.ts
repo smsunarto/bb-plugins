@@ -1,5 +1,5 @@
-import { type AccountExtras, type ExtrasUpdate, NO_EXTRAS } from "./extras.ts";
-import type { MenuProvider, MenuSnapshot } from "./pool.ts";
+import { type AccountExtras, type ExtrasUpdate, NO_EXTRAS, REFUSED_EXTRAS } from "./extras.ts";
+import type { MenuAccount, MenuProvider, MenuSnapshot } from "./pool.ts";
 import { menuBarPick } from "./smallest-scope.ts";
 import type { Source } from "./sources.ts";
 
@@ -12,8 +12,29 @@ const UNREAD: MenuProvider[] = [
   { id: "claude", name: "Claude", accounts: [] },
 ];
 
-/** Own account-scoped observations and serialize background/manual extras refreshes. */
-export function createMenuState(signal: AbortSignal, changed: () => void, now = Date.now) {
+/** Whether each provider last had an account. A provider that never answered is missing. */
+export type LastHad = Partial<Record<MenuProvider["id"], boolean>>;
+
+/** Names what an ended read left unknown. Web resets stand in for Claude's own. */
+function extrasError(value: Partial<AccountExtras> | undefined): string | null {
+  const unread = [
+    ...(value?.resetCredits === undefined && !value?.webResetCredits ? ["limit resets"] : []),
+    ...(value?.extraUsage === undefined ? ["extra usage"] : []),
+  ];
+  return unread.length > 0 ? `Couldn't read ${unread.join(" or ")}` : null;
+}
+
+/**
+ * Own account-scoped observations and serialize background/manual extras refreshes.
+ * `lastHad` is what an earlier run learned, and `remember` hears each change to it.
+ */
+export function createMenuState(
+  signal: AbortSignal,
+  changed: () => void,
+  now = Date.now,
+  lastHad: LastHad = {},
+  remember: (lastHad: LastHad) => void = () => {},
+) {
   let source: Source | null = null;
   /** Read from its own CLI, so a Codex or Claude failure never hides or resets it. */
   let antigravity: MenuProvider | null = null;
@@ -26,9 +47,27 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
   let publication = 0;
   let forcedPublication: Promise<void> | null = null;
   /** `knownAt` is the last update with at least one known field. */
-  const extras = new Map<string, { value: AccountExtras; knownAt: number }>();
+  const extras = new Map<string, { value: Partial<AccountExtras>; knownAt: number }>();
   /** Accounts whose extras read has ended at least once, even if it learned nothing. */
   const extrasRead = new Set<string>();
+  /** A provider sent without accounts has not answered, so it changes nothing. */
+  const learn = (ids: MenuProvider["id"][], providers: MenuProvider[]) => {
+    const next = { ...lastHad };
+    for (const id of ids) {
+      const provider = providers.find((candidate) => candidate.id === id);
+      if (provider?.accounts.length !== 0) next[id] = provider !== undefined;
+    }
+    if (ids.every((id) => next[id] === lastHad[id])) return;
+    lastHad = next;
+    remember(next);
+  };
+  const accountExtras = (account: MenuAccount) => {
+    if (account.status === "disabled") return NO_EXTRAS;
+    if (!extrasRead.has(account.id)) return { ...NO_EXTRAS, extrasReading: true as const };
+    const value = extras.get(account.id)?.value;
+    const failure = extrasError(value);
+    return { ...NO_EXTRAS, ...value, ...(failure !== null && { extrasError: failure }) };
+  };
   const state = {
     publish(read: () => Promise<Source>, force = false): Promise<void> {
       // Opening a menu or polling cannot supersede an explicit Refresh.
@@ -57,6 +96,7 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
     },
     /** Antigravity has no extras, so it skips the account-scoped extras state. */
     setAntigravity(next: MenuProvider | null) {
+      learn(["antigravity"], next ? [next] : []);
       if (next === antigravity) return;
       antigravity = next;
       changed();
@@ -67,24 +107,21 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
         (error === null ? UNREAD.map((provider) => ({ ...provider, reading: true })) : UNREAD);
       return {
         error,
-        providers: [...providers, ...(antigravity ? [antigravity] : [])].map((provider) => {
-          // Extras are keyed by source account id, which an Antigravity id could collide with.
-          const own = provider === antigravity;
-          return Object.assign({}, provider, {
-            error: provider.error ?? (own ? null : error),
-            accounts: provider.accounts.map((account) =>
-              Object.assign(
-                {},
-                account,
-                (own ? undefined : extras.get(account.id)?.value) ?? NO_EXTRAS,
-                { menuBar: menuBarPick(provider.id, account.windows) },
-                !own &&
-                  account.status !== "disabled" &&
-                  !extrasRead.has(account.id) && { extrasReading: true as const },
+        providers: [...providers, ...(antigravity ? [antigravity] : [])]
+          // Without a reading, only a provider that may have an account gets an item.
+          .filter(({ id, accounts }) => accounts.length > 0 || lastHad[id] !== false)
+          .map((provider) => {
+            // Extras are keyed by source account id, which an Antigravity id could collide with.
+            const own = provider === antigravity;
+            return Object.assign({}, provider, {
+              error: provider.error ?? (own ? null : error),
+              accounts: provider.accounts.map((account) =>
+                Object.assign({}, account, own ? NO_EXTRAS : accountExtras(account), {
+                  menuBar: menuBarPick(provider.id, account.windows),
+                }),
               ),
-            ),
-          });
-        }),
+            });
+          }),
       };
     },
     setSource(next: Source) {
@@ -109,6 +146,7 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
       }
       source = next;
       error = null;
+      learn(["codex", "claude"], next.providers);
       changed();
     },
     failed() {
@@ -133,7 +171,7 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
             try {
               readExtras = current.extras(fresh);
             } catch {
-              readExtras = async () => NO_EXTRAS;
+              readExtras = async () => REFUSED_EXTRAS;
             }
             await Promise.all(
               current.providers.flatMap((provider) =>
@@ -144,16 +182,18 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
                     try {
                       result = await readExtras(provider.id, account.id);
                     } catch {
-                      result = NO_EXTRAS;
+                      result = REFUSED_EXTRAS;
                     }
                     if (signal.aborted || version !== generation) return;
                     // A missing field is unknown, so it keeps the last observation.
+                    const { refused = [], ...fields } = result;
                     const known = Object.fromEntries(
-                      Object.entries(result).filter(([, value]) => value !== undefined),
+                      Object.entries(fields).filter(([, value]) => value !== undefined),
                     );
                     const kept = extras.get(account.id);
                     if (Object.keys(known).length > 0) {
-                      const value = { ...(kept?.value ?? NO_EXTRAS), ...known };
+                      const value: Partial<AccountExtras> = { ...kept?.value, ...known };
+                      for (const field of refused) delete value[field];
                       extras.set(account.id, { value, knownAt: now() });
                     } else if (kept && now() - kept.knownAt >= KEPT_MS) {
                       extras.delete(account.id);

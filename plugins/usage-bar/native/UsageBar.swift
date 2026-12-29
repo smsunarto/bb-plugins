@@ -52,6 +52,8 @@ struct Account: Decodable {
     let webResetCredits: WebResetCredits?
     /// The first extras read has not answered, so nil extras are unknown rather than none.
     let extrasReading: Bool?
+    /// Which extras could not be read and have no earlier reading, in one line.
+    let extrasError: String?
     let menuBar: MenuBarPick
 
     var disabled: Bool { status == "disabled" }
@@ -658,8 +660,9 @@ struct AccountCard: View {
         let sections = windowSections(account.windows)
         let resets = account.resetCredits?.available(at: store.now) ?? []
         let webResets = resets.isEmpty && account.webResetCredits?.isFresh(at: store.now) == true ? account.webResetCredits : nil
-        let extrasReading = account.extrasReading == true
-        let hasExtras = extrasReading || !resets.isEmpty || webResets != nil || account.extraUsage != nil
+        // Refresh reads failed extras again, so they are on their way like unread ones.
+        let extrasReading = account.extrasReading == true || (account.extrasError != nil && store.refreshing)
+        let hasExtras = extrasReading || account.extrasError != nil || !resets.isEmpty || webResets != nil || account.extraUsage != nil
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -718,12 +721,14 @@ struct AccountCard: View {
             if hasExtras {
                 Divider().padding(.vertical, 12)
                 VStack(alignment: .leading, spacing: 8) {
-                    if extrasReading {
-                        PendingLine(standIn: "1 limit reset", label: "Limit resets and extra usage not read yet")
-                    }
                     if !resets.isEmpty { ResetCreditsRow(expiries: resets, now: store.now) }
                     if let webResets { WebResetCreditsRow(credits: webResets) }
                     if let extra = account.extraUsage { ExtraUsageRow(usage: extra, tint: tint) }
+                    if extrasReading {
+                        PendingLine(standIn: "1 limit reset", label: "Limit resets and extra usage not read yet")
+                    } else if let error = account.extrasError {
+                        Text(error).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
             }
         }

@@ -143,6 +143,8 @@ export type SnapshotAccount = MenuAccount &
     menuBar: MenuBarPick;
     /** The first extras read has not answered, so null extras mean unknown rather than none. */
     extrasReading?: true;
+    /** One line naming the extras that could not be read and have no earlier reading. */
+    extrasError?: string;
   };
 
 /**

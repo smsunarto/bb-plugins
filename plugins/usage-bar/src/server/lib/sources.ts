@@ -46,13 +46,13 @@ type Collected = {
 };
 
 function collectedAccount(
-  { key, provider, resource, last }: UsageEntry,
+  { key, provider, resource }: UsageEntry,
+  measurement: Measurement,
   failed: boolean,
 ): Collected | null {
-  const measurement = last ?? UNREAD;
   const account = builtinAccount(key, resource, measurement, 1);
   if (account === null) return null;
-  if (failed) account.error ??= "Couldn't refresh usage. Showing the last reading.";
+  if (failed) account.error ??= "Couldn't refresh usage";
   const accountKey = measurement.usage.status === "ok" ? measurement.accountKey : null;
   const email = measurement.usage.status === "ok" ? measurement.usage.accountEmail : null;
   return { provider, account, accountKey, email: accountKey ? (email ?? null) : null };
@@ -101,12 +101,6 @@ type UsageEntry = {
   last: Measurement | null;
 };
 type UsageCache = Map<string, UsageEntry>;
-/** Stands in for a resource whose reads have all failed. */
-const UNREAD: Measurement = {
-  accountKey: null,
-  observedAt: null,
-  usage: { status: "error", message: "" },
-};
 
 type PluginSources = Awaited<ReturnType<BbPluginApi["sdk"]["plugins"]["experimental_discoverRpc"]>>;
 
@@ -177,7 +171,8 @@ function usageEntry(
 
 /**
  * One built-in source's accounts on this Mac. A failed read keeps the account with its
- * last reading. `listed` learns which providers the source has an answer for.
+ * last reading, if there is one. `answered` learns which providers have had an answer, and
+ * `failed` which had a read fail.
  */
 async function collect(
   bb: BbPluginApi,
@@ -186,12 +181,15 @@ async function collect(
   signal: AbortSignal,
   refresh: boolean,
   cache: UsageCache,
-  listed: Set<SourceProviderId>,
+  answered: Set<SourceProviderId>,
+  failed: Set<SourceProviderId>,
 ): Promise<Collected[]> {
   const collected: Collected[] = [];
-  const add = (entry: UsageEntry, failed: boolean) => {
-    listed.add(entry.provider);
-    const account = collectedAccount(entry, failed);
+  const add = (entry: UsageEntry, stale: boolean) => {
+    if (stale) failed.add(entry.provider);
+    if (entry.last === null) return;
+    answered.add(entry.provider);
+    const account = collectedAccount(entry, entry.last, stale);
     if (account !== null) collected.push(account);
   };
   const known = [...cache.values()].filter((entry) => entry.pluginId === pluginId);
@@ -216,15 +214,15 @@ async function collect(
     const provider = builtinProvider(resource);
     if (provider === null || !onHost(resource, hostId)) continue;
     const entry = usageEntry(bb, cache, { pluginId, provider, resource }, signal, refresh);
-    let failed = false;
+    let stale = false;
     try {
       entry.last = await entry.measurement;
     } catch (error) {
       if (signal.aborted) throw error;
-      failed = true;
+      stale = true;
       bb.log.warn(`usage-bar: one ${pluginId} usage resource unavailable.`);
     }
-    add(entry, failed);
+    add(entry, stale);
   }
   return collected;
 }
@@ -255,21 +253,22 @@ async function builtinSource(
 ): Promise<Source> {
   const { primaryHostId } = await bb.sdk.system.config({ signal });
   const collected: Collected[] = [];
-  const listed = new Set<SourceProviderId>();
-  let failures = 0;
+  const answered = new Set<SourceProviderId>();
+  const failed = new Set<SourceProviderId>();
   for (const { pluginId } of sources) {
     if (pluginId === POOL_PLUGIN_ID) continue;
     try {
       collected.push(
-        ...(await collect(bb, pluginId, primaryHostId, signal, refresh, cache, listed)),
+        ...(await collect(bb, pluginId, primaryHostId, signal, refresh, cache, answered, failed)),
       );
     } catch (error) {
       if (signal.aborted) throw error;
-      failures++;
+      // It may be the one that lists either provider.
+      failed.add("codex").add("claude");
       bb.log.warn(`usage-bar: usage source ${pluginId} unavailable.`);
     }
   }
-  if (listed.size === 0 && failures) throw new Error("Usage sources unavailable");
+  if (answered.size === 0 && failed.size > 0) throw new Error("Usage sources unavailable");
   const providers = (["codex", "claude"] as const).flatMap((id): Source["providers"] => {
     const name = id === "codex" ? "Codex" : "Claude";
     const accounts = collected
@@ -279,8 +278,7 @@ async function builtinSource(
       account.current = index === 0;
     });
     if (accounts.length > 0) return [{ id, name, accounts }];
-    // The source that failed may be the one that lists this provider.
-    return failures > 0 && !listed.has(id)
+    return failed.has(id) && !answered.has(id)
       ? [{ id, name, accounts, error: "Couldn't read usage." }]
       : [];
   });

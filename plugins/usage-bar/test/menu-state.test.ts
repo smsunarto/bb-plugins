@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
-import { createMenuState } from "../src/server/lib/menu-state.ts";
+import { createMenuState, type LastHad } from "../src/server/lib/menu-state.ts";
 import type { Source } from "../src/server/lib/sources.ts";
 import type { MenuProvider } from "../src/server/lib/pool.ts";
-import { codexExtras, type ExtrasUpdate } from "../src/server/lib/extras.ts";
+import {
+  codexExtras,
+  type ExtrasUpdate,
+  NO_EXTRAS,
+  REFUSED_EXTRAS,
+} from "../src/server/lib/extras.ts";
 function defer<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   const promise = new Promise<T>((done) => {
@@ -198,6 +203,7 @@ test("a throttled reset-credit request still shows the fetched balance on first 
     expect(shown(state)).toMatchObject({
       resetCredits: null,
       extraUsage: { kind: "balance", balance: 7 },
+      extrasError: "Couldn't read limit resets",
     });
   } finally {
     globalThis.fetch = original;
@@ -245,6 +251,68 @@ test("each account's extras show as they land, and read as unknown until then", 
   slow.resolve(balance(2));
   await pending;
   expect(published[1]).toEqual(["slow", { kind: "balance", balance: 2 }]);
+});
+
+test("extras that failed with nothing kept say so, and a missing token does not", async () => {
+  let next: ExtrasUpdate = {};
+  const state = createMenuState(new AbortController().signal, () => {});
+  state.setSource(source("a@example.com", async () => next));
+  const errorAfter = async (update: ExtrasUpdate) => {
+    next = update;
+    await state.refresh(true);
+    return shown(state).extrasError ?? null;
+  };
+  const both = "Couldn't read limit resets or extra usage";
+  expect(await errorAfter({})).toBe(both);
+  // No token: nothing was asked, so the section hides.
+  expect(await errorAfter(NO_EXTRAS)).toBeNull();
+  // A kept reading outlives a network failure, but not a refusal.
+  expect(await errorAfter({ ...balance(7), refused: ["resetCredits"] })).toBe(
+    "Couldn't read limit resets",
+  );
+  expect(await errorAfter(balance(7))).toBeNull();
+  expect(await errorAfter({})).toBeNull();
+  expect(shown(state).extraUsage).toEqual({ kind: "balance", balance: 7 });
+  expect(await errorAfter(REFUSED_EXTRAS)).toBe(both);
+  expect(shown(state).extraUsage).toBeNull();
+  // Claude's web page can answer for the resets its own endpoint refused.
+  const webResetCredits = { count: 1, expiry: null, freshUntil: 1 };
+  expect(await errorAfter({ ...REFUSED_EXTRAS, webResetCredits })).toBe(
+    "Couldn't read extra usage",
+  );
+});
+
+test("a provider is remembered only when a definite answer changes it", () => {
+  const saved: LastHad[] = [];
+  const state = createMenuState(
+    new AbortController().signal,
+    () => {},
+    Date.now,
+    {},
+    (next) => saved.push(next),
+  );
+  const current = source("a@example.com", async () => balance(1));
+  state.setSource(current);
+  state.setSource(current);
+  state.setAntigravity(null);
+  state.setAntigravity(null);
+  // An unread provider answers nothing.
+  state.setSource({
+    ...current,
+    providers: [{ id: "codex", name: "Codex", accounts: [], error: "Couldn't read usage." }],
+  });
+  expect(saved).toEqual([
+    { codex: true, claude: false },
+    { codex: true, claude: false, antigravity: false },
+  ]);
+});
+
+test("a failed first read draws nothing for a provider last known absent", () => {
+  const lastHad = { codex: true, claude: false };
+  const state = createMenuState(new AbortController().signal, () => {}, Date.now, lastHad);
+  expect(state.snapshot().providers.map(({ id }) => id)).toEqual(["codex"]);
+  state.failed();
+  expect(state.snapshot().providers.map(({ id }) => id)).toEqual(["codex"]);
 });
 
 test("a source that was never read says so instead of showing no providers", async () => {

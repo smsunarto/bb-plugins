@@ -905,7 +905,25 @@ async function waitFor(condition: () => boolean) {
   for (let attempt = 0; attempt < 200 && !condition(); attempt += 1) await sleep(5);
 }
 
-const antigravityProvider: MenuProvider = { id: "antigravity", name: "Antigravity", accounts: [] };
+const antigravityProvider: MenuProvider = {
+  id: "antigravity",
+  name: "Antigravity",
+  accounts: [
+    {
+      id: "antigravity",
+      identity: "Antigravity CLI",
+      plan: null,
+      status: "ready",
+      current: true,
+      lastUsedAt: null,
+      observedAt: 1,
+      heldUntil: null,
+      error: null,
+      inFlight: 0,
+      windows: [],
+    },
+  ],
+};
 const drawsAntigravity = (harness: Awaited<ReturnType<typeof startMenu>>["harness"]) =>
   harness.inspection.experimental_hostRpcCalls.some(({ input }) =>
     (input as RenderInput).snapshot.providers.some((provider) => provider.id === "antigravity"),
@@ -1076,5 +1094,68 @@ test("with no Mac that can draw the menu, polls never run agy", async () => {
   } finally {
     await menu.stop();
     jest.useRealTimers();
+  }
+});
+
+test("a restart draws no item for a provider last known absent, even when its first read fails", async () => {
+  const reading: MenuProvider = {
+    id: "antigravity",
+    name: "Antigravity",
+    accounts: [],
+    reading: true,
+  };
+  const { reading: _, ...unread } = reading;
+  let answer: MenuProvider | null = null;
+  let land: (provider: MenuProvider | null) => void = () => {};
+  const { harness, service, stop } = await startMenu(
+    {
+      dataDir: "/srv/bb",
+      sdk: { hosts: { list: async () => [mac] }, plugins: pool(async () => null) },
+      experimental_callHostRpc: () => ({ status: "ok" }),
+    },
+    async (_signal, _refresh, onUpdate) => {
+      land = (provider) => onUpdate?.(provider);
+      return answer;
+    },
+  );
+  const calls = harness.inspection.experimental_hostRpcCalls;
+  let from = 0;
+  const sent = () =>
+    calls
+      .slice(from)
+      .map(({ input }) => (input as RenderInput).snapshot.providers.map(({ id }) => id));
+  const hasReading = () =>
+    (calls.slice(from).at(-1)?.input as RenderInput | undefined)?.snapshot.providers.some(
+      ({ id, accounts }) => id === "codex" && accounts.length > 0,
+    ) === true;
+  let run = service;
+  try {
+    // The first start knows nothing, so Claude is drawn until the pool says it has none.
+    await waitFor(hasReading);
+    expect(sent()[0]).toEqual(["codex", "claude"]);
+    run.controller.abort();
+    await run.done;
+
+    from = calls.length;
+    answer = reading;
+    run = harness.behavior.runService("menu-bar");
+    await waitFor(hasReading);
+    land({ ...unread, error: "Couldn't read Antigravity." });
+    await sleep(20);
+    expect(new Set(sent().flat())).toEqual(new Set(["codex"]));
+
+    // Once it has an account, the next restart draws it before its reading.
+    land(antigravityProvider);
+    await waitFor(() => sent().at(-1)?.includes("antigravity") === true);
+    run.controller.abort();
+    await run.done;
+    from = calls.length;
+    run = harness.behavior.runService("menu-bar");
+    await waitFor(() => sent().at(-1)?.includes("antigravity") === true);
+    expect(new Set(sent().flat())).toEqual(new Set(["codex", "antigravity"]));
+  } finally {
+    run.controller.abort();
+    await run.done;
+    await stop();
   }
 });
