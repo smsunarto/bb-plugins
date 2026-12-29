@@ -74,7 +74,9 @@ export async function readPool(bb: Pick<BbPluginApi, "sdk" | "log">): Promise<Po
       signal: AbortSignal.timeout(POOL_DEADLINE_MS),
     });
   } catch (error) {
-    bb.log.warn(`Account Pooler status not read: ${(error as Error).message}`);
+    bb.log.warn(
+      `Account Pooler status not read: ${(error as Error | null)?.message ?? "unavailable"}`,
+    );
     return null;
   }
 }
