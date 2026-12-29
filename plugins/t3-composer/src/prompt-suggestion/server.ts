@@ -12,6 +12,7 @@ import {
   buildPromptSuggestionTranscript,
   DEFAULT_MAX_ASSISTANT_CHARS,
   fetchPromptSuggestionTurn,
+  isFromAnotherPlugin,
   truncateHeadTail,
   type PromptSuggestionTurn,
 } from "./transcript";
@@ -73,7 +74,7 @@ export function isEligiblePromptSuggestionThread(thread: ThreadSummary): boolean
   return (
     thread.status === "idle" &&
     thread.parentThreadId === null &&
-    thread.originPluginId === null &&
+    !isFromAnotherPlugin(thread.originPluginId) &&
     thread.queuedMessageCount === 0 &&
     thread.archivedAt === null &&
     thread.deletedAt === null &&
