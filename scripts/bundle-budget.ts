@@ -29,6 +29,7 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   "source-control": 820,
   "t3-composer": { initial: 870, total: 1020 },
   "t3-inline-vis": 30,
+  "usage-bar": 30,
   vimium: 65,
 };
 
