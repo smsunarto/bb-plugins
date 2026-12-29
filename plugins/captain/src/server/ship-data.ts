@@ -284,6 +284,15 @@ export function readRepoLines(markdown: string | null | undefined, from: "drive"
   return { repos, unreadable };
 }
 
+/** The repo a `Repo:` line plainly names, though it is not written as one: in a list, code or URL. */
+function looseRepo(line: string): string[] {
+  const value = line.replace(/^[^:]*:[\s*_`<[(]*/u, "");
+  const url = /^(?:https?:\/\/(?:www\.)?|git@)?github\.com[/:]/iu.exec(value)?.[0] ?? "";
+  const [, name, next] = /^([\w.-]+\/[\w.-]+)(.?)/u.exec(value.slice(url.length)) ?? [];
+  const repo = name?.replace(/\.+$/u, "").replace(/\.git$/iu, "") ?? "";
+  return isSafeRepo(repo) && (url !== "" || next !== "/") ? [repo] : [];
+}
+
 /**
  * The GitHub repo of a task: the only one its project's Drive file lists, or with several the one
  * its brief names. Its first review round fixes it: on another repo, only `again` goes on, with a
@@ -296,7 +305,7 @@ export function resolveTaskRepo(input: {
   policy: string | null;
   round: { repo: string; branch: string; finalRound: boolean } | null;
   again?: boolean;
-  approved?: boolean;
+  approved?: () => boolean;
 }): { repo: string; moved: boolean } {
   const { task, driveFile, round } = input;
   const { repos, unreadable } = readRepoLines(input.policy, "drive");
@@ -325,14 +334,16 @@ export function resolveTaskRepo(input: {
   const [named] = brief.repos;
   if (several && !named)
     refuseWith(`${driveFile} lists several repos, and ${task.key}'s brief names none`, fix);
-  const repo = named ? repos.find((name) => sameRepo(name, named)) : repos[0];
-  if (!repo)
-    refuseWith(`${task.key}'s brief names ${named}, which ${driveFile} does not list`, fix);
+  const isListed = (name: string) => repos.some((other) => sameRepo(other, name));
+  const stray = [...brief.repos, ...brief.unreadable.flatMap(looseRepo)].find((n) => !isListed(n));
+  if (stray)
+    refuseWith(`${task.key}'s brief names ${stray}, which ${driveFile} does not list`, fix);
+  const repo = repos.find((name) => named && sameRepo(name, named)) ?? repos[0]!;
   // The first pass of a local round moves it to the one repo of its project.
   const promotes = !several && round?.repo.startsWith("local:");
   const moved = round !== null && !promotes && !sameRepo(round.repo, repo);
   if (!moved) return { repo, moved };
-  const gated = round.finalRound && !input.approved;
+  const gated = round.finalRound && !input.approved?.();
   const start = `start a new round there from nothing with bb captain dispatch ${task.key} --role Review --again --repo ${input.bbProjectId} --base-branch ${round.branch}`;
   if (!input.again || gated)
     refuseWith(

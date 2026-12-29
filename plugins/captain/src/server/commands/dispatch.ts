@@ -8,7 +8,6 @@ import {
 } from "./deps.ts";
 
 import { attachReviewer, checkTaskRepo, dispatchRound } from "../rounds.ts";
-import { supersedeShipAsksElsewhere } from "../asks.ts";
 import { repoPolicy } from "../repos.ts";
 import { readRepoLines, sameRepo } from "../ship-data.ts";
 import { roleSources } from "../role-settings.ts";
@@ -319,14 +318,13 @@ async function checkProjectExists(
       !(await reader.projectDeleted(repo.bbProjectId))
     )
       holders.push(repo.bbProjectId);
-  const target = holders.length === 1 ? holders[0]! : null;
+  const line = known.length === 1 ? `"Repo: ${known[0]}"` : "the task's Repo: line";
+  const elsewhere = holders.length
+    ? `dispatch again with --repo and one of ${holders.join(", ")}`
+    : `write ${line} in the Drive file of the bb project that holds the repo now (bb captain repo list shows both), then dispatch again with --repo and that project's ID`;
   unit.blockers.push({
     reason: `bb project ${id} of ${unit.task.key} is deleted`,
-    fix:
-      dispatchIn(target ?? "<project>", unit, flags) +
-      (target
-        ? ""
-        : ", with the project from bb captain repo list that holds its repo now and lists it in its Drive file"),
+    fix: holders.length === 1 ? dispatchIn(holders[0]!, unit, flags) : elsewhere,
   });
 }
 
@@ -711,10 +709,6 @@ async function dispatchUnit(
       listProjects: plan.listProjects,
     });
     notes.push(...started.notes);
-    const newReview = role === "review" && flags.again;
-    const round = newReview && deps.store.reviewRound(captain.threadId, unit.task.id);
-    if (round && !round.repo.startsWith("local:"))
-      notes.push(...(await supersedeShipAsksElsewhere(deps, captain, unit.task, round.targetRepo)));
     if (started.unfinished) deps.wakeCheck();
     return {
       item: runningItem(unit.task.key, role, "started", started.threadId, started.unfinished, {

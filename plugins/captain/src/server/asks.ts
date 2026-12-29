@@ -358,17 +358,6 @@ export function supersedeShipAsks(
 const isAskOnRepo = (ask: Ask, repo: string) =>
   sameRepo(parseStoredShipSummary(ask.shipData, ask.head)?.repo ?? repo, repo);
 
-/** Supersede the open ship asks on another repo than the one a task's review round is on now. */
-export const supersedeShipAsksElsewhere = (
-  deps: CommandDeps,
-  captain: Captain,
-  task: TasksTask,
-  repo: string,
-): Promise<string[]> =>
-  supersedeMatchingShipAsks(deps, captain, task, `review round on ${repo}`, (ask) =>
-    isAskOnRepo(ask, repo),
-  );
-
 /** Supersede every open ship ask on a task closed as `status`: there is nothing left to ship. */
 export const supersedeShipAsksOnClose = (
   deps: CommandDeps,

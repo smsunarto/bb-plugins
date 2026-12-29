@@ -107,7 +107,7 @@ export function checkTaskRepo(
   if (!project) return;
   const { rules, several, listed } = repoRules(deps, captain, project);
   if (several || listed > 0)
-    resolveTaskRepo({ ...rules, task, round, again, approved: hasApproval(deps, round) });
+    resolveTaskRepo({ ...rules, task, round, again, approved: () => hasApproval(deps, round) });
 }
 
 async function localScope(
@@ -206,10 +206,15 @@ async function resolveScope(
   if (!project || !isSafeRef(branch)) return fail("missing project or invalid review branch");
   const briefTarget = parseBriefTargetBranch(task.description);
 
-  const target = briefTarget ?? baseline ?? (await reads.implementBase(task));
-  if (target && !isSafeRef(target)) return fail("invalid review baseline");
+  /** On another repo, the old round's baseline and Implement's base say nothing. */
+  const targetOf = async (moved: boolean) => {
+    const kept = async () => saved?.standaloneBaseline ?? (await reads.implementBase(task));
+    const target = briefTarget ?? baseline ?? (moved ? null : await kept());
+    return target && !isSafeRef(target) ? fail("invalid review baseline") : target;
+  };
   if (isLocalReview(task)) {
     checkTaskRepo(deps, captain, project.bbProjectId, task, saved, again);
+    const target = await targetOf(false);
     return {
       ...(await localScope(deps, project.bbProjectId, branch, target, hostId)),
       repoInfo: undefined,
@@ -219,11 +224,11 @@ async function resolveScope(
   const provider = deps.ship.provider;
   const signal = AbortSignal.timeout(20000);
   const { rules } = repoRules(deps, captain, project);
-  const approved = hasApproval(deps, saved);
+  const approved = () => hasApproval(deps, saved);
   const { repo, moved } = resolveTaskRepo({ ...rules, task, round: saved, again, approved });
   const info = await reads.repo(repo, signal);
   if (info.nameWithOwner.toLowerCase() !== repo.toLowerCase()) return fail("mismatched repo");
-  const baseRef = target ?? info.defaultBranch;
+  const baseRef = (await targetOf(moved)) ?? info.defaultBranch;
   if (!baseRef) return fail("missing target branch");
   const targetRepo = info.isFork && info.parent ? info.parent : repo;
   const baseSha = commit(await reads.base(targetRepo, baseRef, signal), baseRef);
@@ -341,7 +346,7 @@ export async function dispatchRound(
     captain,
     task,
     branch,
-    baseline ?? old?.standaloneBaseline ?? null,
+    baseline,
     hostId,
     bbProjectId,
     old,
@@ -376,7 +381,8 @@ export async function dispatchRound(
     checkEvidence: [],
     finalRound: false,
     rescopeReason: null,
-    standaloneBaseline: baseline,
+    // Kept, so that a recheck does not go back to the base of the old repo.
+    standaloneBaseline: baseline ?? (moved ? scope.baseRef : null),
     updatedAt: deps.now(),
   };
 }

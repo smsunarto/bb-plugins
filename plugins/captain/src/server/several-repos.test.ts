@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { V2Fake, v2Session, task as makeTask } from "../../test/tasks-v2-fake.ts";
 import {
   crewSpawns,
@@ -27,7 +27,7 @@ const ENGINE_HEAD = "2".repeat(40);
 /** A brief that leaves the target to the repo's default branch. */
 const PLAIN = "Remote: yes";
 
-async function setup(policy = BOTH) {
+async function setup(policy = BOTH, spawnDeadlineMs?: number) {
   const v2 = new V2Fake();
   v2.links = [];
   v2.comments = [];
@@ -65,6 +65,7 @@ async function setup(policy = BOTH) {
   });
   const s = await v2Session({
     v2,
+    spawnDeadlineMs,
     shipData: makeShipProvider({
       readRepoInfo: async (repo) => ({
         nameWithOwner: named(repo),
@@ -288,22 +289,27 @@ test.each([
   await (await strayWork(`${PLAIN}\n${line}`)).refused(text, WRITE);
 });
 
-test.each(NAMES_ANOTHER)(
-  "with one repo listed, a brief naming %s is refused",
-  async (_, line, text) => {
-    const s = await strayWork(`${PLAIN}\n${line}`, `Repo: ${MONO}`);
-    await s.refused(text, `write "Repo: ${MONO}" in WORLD-1's brief`);
-  },
-);
+test.each([
+  ...NAMES_ANOTHER,
+  ...UNREADABLE.map(([name, line]) => [name, line, `names ${ENGINE}, which`] as const),
+  ["a .git URL", `Repo: https://github.com/${ENGINE}.git`, `names ${ENGINE}, which`] as const,
+  ["a sentence", `Repo: ${ENGINE}. Target branch: main.`, `names ${ENGINE}, which`] as const,
+])("with one repo listed, a brief naming another with %s is refused", async (_, line, text) => {
+  const s = await strayWork(`${PLAIN}\n${line}`, `Repo: ${MONO}`);
+  await s.refused(text, `write "Repo: ${MONO}" in WORLD-1's brief`);
+});
 
-test.each(["", ...UNREADABLE.map(([, line]) => line)])(
-  "with one repo listed, a brief without a plain Repo: line works as before: %s",
-  async (line) => {
-    const s = await strayWork(`${PLAIN}\n${line}`, `Repo: ${MONO}`);
-    await s.dispatch("WORLD-1", "Review");
-    expect(s.round(s.world.id)).toMatchObject({ repo: MONO, currentSha: MONO_HEAD });
-  },
-);
+test.each([
+  "",
+  `- Repo: \`${MONO}\` (its cli folder)`,
+  `Repo: https://github.com/${MONO.toLowerCase()}/tree/main`,
+  "Repo: monorepo. Target branch: main.",
+  "Repo: packages/cli/src of the monorepo",
+])("with one repo listed, a Repo: line that names no other works as before: %s", async (line) => {
+  const s = await strayWork(`${PLAIN}\n${line}`, `Repo: ${MONO}`);
+  await s.dispatch("WORLD-1", "Review");
+  expect(s.round(s.world.id)).toMatchObject({ repo: MONO, currentSha: MONO_HEAD });
+});
 
 test.each([
   ["fenced code", `\`\`\`\nRepo: ${MONO}\n\`\`\``],
@@ -411,6 +417,73 @@ test("a brief that names another repo needs a new round, which starts from nothi
   // The question on the old repo grants nothing any more, and the old report passes nothing.
   expect(s.store.asksOf(s.captainId)).toMatchObject([{ answer: "Superseded" }]);
   expect((await s.fail(s.pass("WORLD-1", ENGINE_HEAD, first.token))).stderr).toContain("stale");
+});
+
+/** A skipped review's open question on the monorepo, though the brief names the engine now. */
+async function movedBrief(key: "MONO-1" | "WORLD-1" = "WORLD-1", spawnDeadlineMs?: number) {
+  const s = await setup(BOTH, spawnDeadlineMs);
+  const task = key === "MONO-1" ? s.mono : s.world;
+  task.description = `${PLAIN}\nRepo: ${MONO}`;
+  await s.implement(key, "work");
+  s.pushed[MONO]!["work"] = MONO_HEAD;
+  s.pushed[ENGINE]!["work"] = ENGINE_HEAD;
+  await s.ok(s.skip(key, MONO_HEAD));
+  task.description = `${PLAIN}\nRepo: ${ENGINE}`;
+  const question = () => s.store.asksOf(s.captainId)[0]!;
+  expect(question()).toMatchObject({ answer: null });
+  return { ...s, question };
+}
+
+test("a first round on another repo closes the open ship question, and its Captain is told", async () => {
+  const s = await movedBrief();
+  await s.dispatch("WORLD-1", "Review");
+  expect(s.round(s.world.id)).toMatchObject({ round: 1, repo: ENGINE });
+  expect(s.question()).toMatchObject({ answer: "Superseded", answeredBy: "captain" });
+  await s.passes();
+  expect(s.question().answerDeliveredAt).not.toBeNull();
+});
+
+test("another Captain's round on another repo closes the open ship question too", async () => {
+  const s = await movedBrief("MONO-1");
+  const other = await newCaptain(s.host, ["--name", "Argus", "--repo", ARGUS]);
+  writeDrive(s.host, other, FILE, BOTH);
+  await s.ok("release MONO-1");
+  const dispatch = "dispatch MONO-1 --role Review --base-branch work".split(" ");
+  expect(await s.run(dispatch, other)).toMatchObject({ exitCode: 0 });
+  expect(s.store.reviewRound(other, s.mono.id)).toMatchObject({ repo: ENGINE });
+  expect(s.question()).toMatchObject({ answer: "Superseded" });
+});
+
+test("a Review thread that bb confirms late closes the question on the old repo", async () => {
+  const s = await movedBrief("WORLD-1", 1000);
+  const gate = Promise.withResolvers<void>();
+  s.host.spawn.beforeCreate = () => {
+    s.host.spawn.beforeCreate = undefined;
+    return gate.promise;
+  };
+  expect((await s.ok("dispatch WORLD-1 --role Review")).stdout).toContain("starting");
+  expect(s.question()).toMatchObject({ answer: null });
+  gate.resolve();
+  await vi.waitFor(() => expect(s.round(s.world.id)).toMatchObject({ repo: ENGINE }));
+  expect(s.question()).toMatchObject({ answer: "Superseded" });
+});
+
+test("a new round on another repo does not take the old baseline along", async () => {
+  const s = await setup();
+  s.world.description = `${PLAIN}\nRepo: ${MONO}`;
+  for (const repo of [MONO, ENGINE]) s.pushed[repo]!["parent"] = "9".repeat(40);
+  s.pushed[MONO]!["work"] = MONO_HEAD;
+  s.pushed[ENGINE]!["work"] = ENGINE_HEAD;
+  const first = "dispatch WORLD-1 --role Review --base-branch work --baseline parent --repo ";
+  await s.ok(first + ARGUS);
+  expect(s.round(s.world.id)).toMatchObject({ repo: MONO, baseRef: "parent" });
+  s.world.description = `${PLAIN}\nRepo: ${ENGINE}`;
+  await s.runFix(await s.fail("round rescope WORLD-1 --reason moved"));
+  const base = { repo: ENGINE, baseRef: "develop", baseSha: BASES[ENGINE] };
+  expect(s.round(s.world.id)).toMatchObject(base);
+  s.pushed[ENGINE]!["work"] = "8".repeat(40);
+  await s.ok("round rescope WORLD-1 --reason again");
+  expect(s.round(s.world.id)).toMatchObject({ ...base, currentSha: "8".repeat(40) });
 });
 
 test("a final round moves to another repo only with the user's Fix & check, once", async () => {
@@ -546,7 +619,7 @@ test("a task of a deleted project is refused with the command that starts it", a
   s.write(FILE, `Repo: ${MONO}`);
   s.host.updateThread(s.store.threadsOnIssue(s.world.id)[0]!.threadId, { archivedAt: 1 });
   expect((await s.fail("dispatch WORLD-1 --role Implement")).stdout).toContain(
-    "--repo <project>, with the project from bb captain repo list",
+    `write "Repo: ${ENGINE}" in the Drive file of the bb project that holds the repo now (bb captain repo list shows both), then dispatch again with --repo and that project's ID`,
   );
 });
 
