@@ -368,7 +368,8 @@ function StackCard({
   }, [branches]);
 
   const startBranch = branches.find((branch) => !isBranchReviewed(branch)) ?? branches[0];
-  const startUnread = loading && (startBranch?.files === null || totals.reviewed === 0);
+  // Which branch comes first can't be told until this is read: no button guesses it.
+  const startUnread = (loading || failed) && (startBranch?.files === null || totals.reviewed === 0);
   const count = (
     <>
       {plural(totals.commits, "commit")}
@@ -399,7 +400,7 @@ function StackCard({
             </span>
           </div>
           {startUnread ? (
-            <Skeleton className={cx("h-7 w-28 shrink-0", COARSE_TARGET_CLASS)} />
+            loading && <Skeleton className={cx("h-7 w-28 shrink-0", COARSE_TARGET_CLASS)} />
           ) : startBranch ? (
             <Button
               type="button"

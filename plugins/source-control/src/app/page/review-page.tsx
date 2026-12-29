@@ -70,9 +70,19 @@ import { FileRowsSkeleton, PatchesProblem } from "../file-cards.tsx";
 import { PrImagesContext } from "../pr-markdown.tsx";
 import { FileWorkspace } from "./file-navigation.tsx";
 import { FilesView, useFilesRead, WrapContext } from "./files-view.tsx";
-import { GuidedView, ViewedProgress } from "./guided-view.tsx";
+import { GuidedView, ProgressSkeleton, ViewedProgress } from "./guided-view.tsx";
 import { ReviewBar, ReviewScroller } from "./review-bar.tsx";
-import { DIFF_WRAP, PHONE, TWO_PANE, WIDE, useGo, useIsPage, useWidth, type Go } from "./hooks.ts";
+import {
+  DIFF_WRAP,
+  PHONE,
+  TWO_PANE,
+  WIDE,
+  useGo,
+  useIsPage,
+  useReadAgain,
+  useWidth,
+  type Go,
+} from "./hooks.ts";
 import { AskHost } from "./ask-panel.tsx";
 import { ArrowRight, StackIcon, StateIcon } from "./icons.tsx";
 import { ChangeDetails, ReviewSignals, type DetailsFold } from "./details.tsx";
@@ -342,13 +352,29 @@ const PILL_TARGET =
 /** The title's own type, which the pull request's number shares. */
 const TITLE = "font-semibold tracking-[-0.01em]";
 
+/** The viewed progress, its place held while GitHub has not said whether there is a revision to read. */
+function PageProgress({
+  detail: { row, revision },
+  pr,
+  compact,
+}: {
+  detail: Ready;
+  pr: PullRequestRead;
+  compact: boolean;
+}) {
+  if (revision) return <ViewedProgress changeKey={row.key} revision={revision} compact={compact} />;
+  return pr.state === "unread" ? <ProgressSkeleton compact={compact} /> : null;
+}
+
 /** The same header and controls survive a panel resize, including a pending confirmation. */
 function Header({
   detail,
+  pr,
   phone,
   fold,
 }: {
   detail: Ready;
+  pr: PullRequestRead;
   phone: boolean;
   fold: DetailsFold | null;
 }) {
@@ -428,9 +454,7 @@ function Header({
               </span>
             )}
             <span className="ms-auto flex min-w-0 items-center justify-end">{signals}</span>
-            {detail.revision ? (
-              <ViewedProgress changeKey={row.key} revision={detail.revision} compact />
-            ) : null}
+            <PageProgress detail={detail} pr={pr} compact />
             {row.number === null ? <HeaderGitHubLink row={row} compact /> : null}
             <PageMerge detail={detail} compact />
           </>
@@ -666,7 +690,8 @@ function descriptionOf(key: ChangeKey, pr: PullRequestRead): ReactNode {
 function TabBody({
   location,
   detail,
-  stack: { stackSummary, retryStack, retryingStack, lastContentTab },
+  pr,
+  stack: { stackSummary, again, lastContentTab },
   go,
   showNav,
   phone,
@@ -676,6 +701,7 @@ function TabBody({
 }: {
   location: Here;
   detail: Ready;
+  pr: PullRequestRead;
   stack: ReturnType<typeof useReviewStack>;
   go: Go;
   /** Wide enough to show the file tree or commit list alongside the diff column. */
@@ -697,7 +723,6 @@ function TabBody({
         {bar}
       </PhoneBar>
     ) : null;
-  const pr = usePullRequestRead(detail);
   const description = tab === "overview" ? descriptionOf(key, pr) : null;
   if (tab === "conversation") return <ConversationView changeKey={key} pr={pr} bar={floatingBar} />;
   const stackSelected = tab === "stack" && (hasStack || overviewPinned);
@@ -707,8 +732,7 @@ function TabBody({
       <StackOverview
         detail={detail}
         summary={stackSummary}
-        retry={retryStack}
-        retrying={retryingStack}
+        {...again}
         targetTab={lastContentTab}
         go={go}
         selectable={stackSelected}
@@ -774,22 +798,21 @@ function TabBody({
 function TabControls({
   location,
   detail,
+  pr,
   send,
   compact,
 }: {
   compact: boolean;
   location: Here;
   detail: Ready;
+  pr: PullRequestRead;
   send: ReactNode;
 }) {
-  const { revision } = detail;
-  const progress =
-    revision && (location.tab === "overview" || location.tab === "files") ? (
-      <ViewedProgress changeKey={location.key} revision={revision} compact={compact} />
-    ) : null;
   return (
     <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2 pb-1 @4xl:gap-3 @4xl:pb-0">
-      {progress}
+      {location.tab === "overview" || location.tab === "files" ? (
+        <PageProgress detail={detail} pr={pr} compact={compact} />
+      ) : null}
       <Separator orientation="vertical" className="h-4 self-center first:hidden" />
       {send}
     </div>
@@ -880,8 +903,10 @@ function useReviewStack(detail: Ready, tab: ReviewTab, onStack: StackHint["onSta
   return {
     hasStack,
     stackSummary,
-    retryStack: stackSummaryQuery.refetch,
-    retryingStack: stackSummaryQuery.isFetching,
+    again: useReadAgain(
+      useMemo(() => [key], [key]),
+      stackSummaryQuery.refetch,
+    ),
     stackCount,
     lastContentTab,
   };
@@ -928,6 +953,7 @@ function ReviewReady({
     location.tab === "files" || location.tab === "commits",
   );
   const fold = useDetailsFold();
+  const pr = usePullRequestRead(detail);
   const stack = useReviewStack(detail, location.tab, onStack);
   const { hasStack, stackSummary, stackCount, lastContentTab } = stack;
   const onOverview = useCallback(() => go({ key, tab: "stack" }, { inPlace: true }), [go, key]);
@@ -957,7 +983,7 @@ function ReviewReady({
             go={go}
           />
         ) : null}
-        <Header detail={detail} phone={phone} fold={fold} />
+        <Header detail={detail} pr={pr} phone={phone} fold={fold} />
         {fold?.open ? (
           <aside
             aria-label="Checks and review"
@@ -977,7 +1003,13 @@ function ReviewReady({
         ) : null}
         <ReviewTabs location={location} files={detail.files} stackCount={stackCount} go={go}>
           {phone ? null : (
-            <TabControls location={location} detail={detail} send={send} compact={compact} />
+            <TabControls
+              location={location}
+              detail={detail}
+              pr={pr}
+              send={send}
+              compact={compact}
+            />
           )}
         </ReviewTabs>
         <div className="flex min-h-0 min-w-0 flex-1">
@@ -985,6 +1017,7 @@ function ReviewReady({
             <TabBody
               location={location}
               detail={detail}
+              pr={pr}
               stack={stack}
               go={go}
               showNav={showNav}

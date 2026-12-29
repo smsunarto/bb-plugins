@@ -689,29 +689,118 @@ test("a selected change that could not be read says so; Retry keeps the menu ope
   expect(slot.getByTestId("sc-bulk-ready").textContent).toBe("Mark ready for review1");
 });
 
-test("a pull request GitHub never answered for is read again by Retry, and says so meanwhile", async () => {
-  const problem = { kind: "failed" as const, site: "GitHub", detail: "HTTP 502" };
-  const rows = [row("scott/one", 1), row("scott/two", 2)];
-  let forge: ReturnType<typeof makeChangeDetail>["forge"] = { state: "failed", at: null, problem };
+const BAD_GATEWAY = { kind: "failed" as const, site: "GitHub", detail: "HTTP 502" };
+const NEVER_ANSWERED = { state: "failed" as const, at: null, problem: BAD_GATEWAY };
+/** A branch whose pull request GitHub never told bb about: no number, no head, and it looks local. */
+const unknownTo = (r: ChangeRow) =>
+  detailOf(
+    { ...r, number: null, url: null, state: "local" },
+    { head: null, forge: NEVER_ANSWERED },
+  );
+
+test("a pull request GitHub never answered for turns every action off, until Retry has read it", async () => {
+  const rows = [row("scott/one", 1, { state: "draft" }), row("scott/two", 2, { state: "draft" })];
+  let known = false;
+  const read = detailsFor(
+    () => rows,
+    () => ({ canMarkReady: true }),
+  );
   const asked: string[] = [];
+  const again = deferred<{ ok: true }>();
   const slot = render({
     inbox: ({ keys }) => mapKeys(keys, makeSourceRows(rows)),
-    changeDetail: detailsFor(
-      () => rows,
-      (r) => (r.number === 2 ? { forge } : {}),
-    ),
+    changeDetail: ({ keys }) => {
+      const answer: Record<string, ChangeDetail> = read({ keys });
+      if (!known && keys.includes(rows[1]!.key)) answer[rows[1]!.key] = unknownTo(rows[1]!);
+      return answer;
+    },
     refreshChange: ({ key }) => {
       asked.push(key);
-      forge = { state: "read", at: 1 };
-      return { ok: true as const };
+      return again.promise;
     },
   });
   await waitFor(() => expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(2));
   for (const each of rows) fireEvent.click(checkbox(slot, each.key));
-  await choose(slot, "sc-bulk-retry");
-  await waitFor(() => expect(slot.queryByTestId("sc-bulk-retry")).toBeNull());
+  openActions(slot);
+  const retry = await slot.findByTestId("sc-bulk-retry", {}, { timeout: 4000 });
+  const all = (title: string | null, shimmers: boolean) => {
+    for (const id of ACTIONS) {
+      const item = slot.getByTestId(id);
+      expect(item.getAttribute("data-disabled")).not.toBeNull();
+      expect(item.getAttribute("title")).toBe(title);
+      expect(item.textContent).not.toMatch(/\d/);
+      expect(item.querySelector(".animate-pulse") !== null).toBe(shimmers);
+    }
+  };
+  all(null, false);
+  act(() => {
+    retry.focus();
+    fireEvent.keyDown(retry, { key: "Enter" });
+  });
+  await waitFor(() => expect(retry.textContent).toBe("Retrying…"));
+  all("Still reading the selected changes", true);
   expect(asked).toEqual([rows[1]!.key]);
-  expect(slot.getByTestId("sc-bulk-draft").textContent).toBe("Convert to draft2");
+  known = true;
+  await act(async () => again.resolve({ ok: true }));
+  await waitFor(() => expect(slot.queryByTestId("sc-bulk-retry")).toBeNull());
+  expect(slot.getByTestId("sc-bulk-ready").textContent).toBe("Mark ready for review2");
+});
+
+test("Retry reads many failed pull requests a few at a time", async () => {
+  const rows = [1, 2, 3, 4, 5, 6].map((n) => row(`scott/c${n}`, n));
+  let running = 0;
+  let most = 0;
+  const asked: string[] = [];
+  const slot = render({
+    inbox: ({ keys }) => mapKeys(keys, makeSourceRows(rows)),
+    changeDetail: ({ keys }) =>
+      Object.fromEntries(keys.map((k) => [k, unknownTo(rows.find((each) => each.key === k)!)])),
+    refreshChange: async ({ key }) => {
+      asked.push(key);
+      most = Math.max(most, ++running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+      return { ok: true as const };
+    },
+  });
+  await waitFor(() => expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(6));
+  for (const each of rows) fireEvent.click(checkbox(slot, each.key));
+  await choose(slot, "sc-bulk-retry");
+  await waitFor(() => expect(asked).toHaveLength(6));
+  expect(most).toBe(3);
+});
+
+test("a change that failed and was deselected is not the failure of one GitHub has yet to answer for", async () => {
+  const rows = [row("scott/one", 1), row("scott/two", 2)];
+  const slot = render({
+    inbox: ({ keys }) => mapKeys(keys, makeSourceRows(rows)),
+    changeDetail: ({ keys }) =>
+      keys.includes(rows[1]!.key)
+        ? Promise.reject(new Error("bb is away"))
+        : mapKeys(keys, detailOf(rows[0]!, { forge: { state: "unread" } })),
+  });
+  await waitFor(() => expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(2));
+  const close = () =>
+    act(() => {
+      fireEvent.keyDown(slot.getByRole("menu"), { key: "Escape" });
+    });
+  const copy = () => slot.findByTestId("sc-bulk-copy", {}, { timeout: 4000 });
+  fireEvent.click(checkbox(slot, rows[0]!.key));
+  openActions(slot);
+  await waitFor(async () =>
+    expect((await copy()).getAttribute("title")).toBe("Still reading the selected changes"),
+  );
+  close();
+  fireEvent.click(checkbox(slot, rows[1]!.key));
+  openActions(slot);
+  await slot.findByTestId("sc-bulk-retry", {}, { timeout: 4000 });
+  close();
+  fireEvent.click(checkbox(slot, rows[1]!.key));
+  openActions(slot);
+  await copy();
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+  expect(slot.queryByTestId("sc-bulk-retry")).toBeNull();
+  expect((await copy()).getAttribute("title")).toBe("Still reading the selected changes");
 });
 
 // Round 2, finding 11: the lift after a long press on the state glyph lands on the checkbox now

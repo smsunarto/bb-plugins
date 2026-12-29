@@ -233,7 +233,6 @@ export function useGuide(key: ChangeKey | null, enabled = true): GuideRead {
     [ownKey, read, pending],
   );
   const { refetch } = query;
-  const retry = useCallback(() => refetch(), [refetch]);
   const failure = useKeyedFailure(query, ownKey);
   const error = view === undefined ? failure : null;
   const settled = useSettled(ownKey, view !== undefined || error !== null);
@@ -242,9 +241,9 @@ export function useGuide(key: ChangeKey | null, enabled = true): GuideRead {
       view,
       error,
       settled,
-      refetch: retry,
+      refetch,
     }),
-    [view, error, settled, retry],
+    [view, error, settled, refetch],
   );
   return fromContext ? shared.read : own;
 }

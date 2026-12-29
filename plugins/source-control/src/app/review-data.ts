@@ -264,7 +264,8 @@ export type ReviewRead = {
   review: ChangeReview | undefined;
   stable: StableReview;
   error: string | null;
-  refetch(): void;
+  /** Reads the review again; resolves once the read settles, failed or not. */
+  refetch(): Promise<void>;
 };
 
 export type SharedReview = { key: ChangeKey; read: ReviewRead };
@@ -319,7 +320,6 @@ export function useChangeReview(key: ChangeKey | null, enabled = true): ReviewRe
     [interner, review],
   );
   const { refetch } = query;
-  const retry = useCallback(() => void refetch(), [refetch]);
   const failure = useKeyedFailure(query, ownKey);
   const error = review === undefined ? failure : null;
   const own = useMemo(
@@ -327,9 +327,9 @@ export function useChangeReview(key: ChangeKey | null, enabled = true): ReviewRe
       review,
       stable,
       error,
-      refetch: retry,
+      refetch,
     }),
-    [review, stable, error, retry],
+    [review, stable, error, refetch],
   );
   return fromContext ? shared.read : own;
 }

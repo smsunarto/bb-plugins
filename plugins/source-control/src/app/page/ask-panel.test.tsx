@@ -373,6 +373,10 @@ test("a failed read of the conversation says so and still takes a question, whic
   fireEvent.click(panel.getByRole("button", { name: "Retry" }));
   expect(await panel.findByRole("button", { name: "Retrying…" })).toBeTruthy();
   expect(panel.queryByText(/Couldn't read/)).toBeNull();
+  // Never an empty warning: the row says what it does, on one line.
+  const row = panel.getByRole("alert");
+  expect(row.dataset.variant).toBe("default");
+  expect(panel.getByText("Reading earlier questions…").className).toContain("truncate");
   expect(panel.getByRole("textbox", { name: "Question" }) === box).toBe(true);
   expect(box.value).toBe("Why the account?");
   await act(async () => again.resolve({ [KEY]: { threadId: null } }));

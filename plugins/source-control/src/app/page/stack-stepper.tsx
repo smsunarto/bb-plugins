@@ -15,7 +15,6 @@ import {
   isBranchReviewed,
   stackNeighborBranches,
   type StackBranchSummary,
-  type StackSummary,
   type StackWalkEntry,
 } from "../../core/stack-summary.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
@@ -25,6 +24,7 @@ import { COARSE_TARGET_CLASS, Hint } from "../ui.tsx";
 import { useFilesRead } from "./files-view.tsx";
 import type { Go } from "./hooks.ts";
 import { StackIcon } from "./icons.tsx";
+import type { StackRead } from "./rail.tsx";
 
 type Ready = Extract<ChangeDetail, { state: "change" }>;
 
@@ -198,8 +198,7 @@ export const StackStepper = memo(function StackStepper({
   go,
 }: {
   detail: Ready;
-  /** Undefined while it is read, and null when it can't be. */
-  summary: StackSummary | null | undefined;
+  summary: StackRead;
   activeTab: ReviewTab;
   lastContentTab: Exclude<ReviewTab, "stack">;
   go: Go;

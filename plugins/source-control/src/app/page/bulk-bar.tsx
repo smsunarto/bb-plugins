@@ -56,7 +56,7 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { surface } from "@bb-plugins/ui/surface";
-import { ReviewHostContext, useKeyedFailure } from "./hooks.ts";
+import { ReviewHostContext, useKeyedFailure, useReadAgain } from "./hooks.ts";
 import { Chevron } from "./icons.tsx";
 import { ScrollBox } from "./scroll-box.tsx";
 
@@ -593,18 +593,13 @@ function useBulkRead(keys: readonly ChangeKey[], wanted: boolean) {
     enabled: wanted && keys.length > 0,
   });
   const plan = useMemo(() => planBulk(keys, details.data), [keys, details.data]);
-  const refresh = useRpcMutation({ contract: sourceControlContract, method: "refreshChange" });
-  const [retrying, setRetrying] = useState(false);
+  // What failed is read again: a pull request on GitHub, then every Change's details.
+  const { retry, retrying } = useReadAgain(plan.failed, details.refetch);
   const reading = plan.reading || retrying;
-  const unread = useKeyedFailure(details, wanted ? keys.join() : null) !== null;
+  // An error is this selection's only while it leaves one of its Changes with no answer.
+  const missing = wanted && keys.some((key) => !details.data?.[key]);
+  const unread = useKeyedFailure(details, missing ? keys.join("\n") : null) !== null;
   const failed = !retrying && (plan.reading ? unread : plan.failed.length > 0);
-  /** Reads again what failed: a pull request on GitHub, then every Change's details. */
-  const retry = () => {
-    setRetrying(true);
-    void Promise.allSettled(plan.failed.map((key) => refresh.mutate({ key })))
-      .then(details.refetch)
-      .finally(() => setRetrying(false));
-  };
   return { plan, reading, failed, retrying, retry };
 }
 
@@ -778,22 +773,22 @@ function ActionItem({
     <DropdownMenuItem
       data-testid={testId}
       variant={destructive ? "destructive" : "default"}
-      disabled={reading || disabled}
+      disabled={reading || failed || disabled}
       title={
-        reading
-          ? failed
-            ? undefined
-            : "Still reading the selected changes"
-          : disabled
-            ? hint
-            : undefined
+        failed
+          ? undefined
+          : reading
+            ? "Still reading the selected changes"
+            : disabled
+              ? hint
+              : undefined
       }
       onSelect={onSelect}
       className="min-w-0 gap-3"
     >
       <span className="min-w-0 flex-1 truncate">{label}</span>
       <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-        {!reading ? count : failed ? null : <Skeleton className="h-3 w-4" />}
+        {failed ? null : reading ? <Skeleton className="h-3 w-4" /> : count}
       </span>
     </DropdownMenuItem>
   );

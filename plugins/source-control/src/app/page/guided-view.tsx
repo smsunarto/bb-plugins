@@ -304,28 +304,25 @@ function readMark(view: GuideView | undefined): string {
   return [view.phase, view.revision, view.threadId, why].join("\u0000");
 }
 
-type GuideStatusProps = {
+const isRunning = (phase?: GuideView["phase"]) => phase === "waiting" || phase === "writing";
+
+function GuideStatus({
+  read,
+  resolved,
+  rewrite,
+}: {
   read: GuideRead;
   resolved: ResolvedGuide;
   rewrite: Rewrite;
-};
-
-function GuideStatus(props: GuideStatusProps) {
-  const { view, error, settled } = props.read;
-  // The failed read runs again, under a page already drawn.
-  if (settled && !view && error === null) return <Skeleton className="h-4 w-64" />;
-  return <GuideRun {...props} />;
-}
-
-function GuideRun({ read, resolved, rewrite }: GuideStatusProps) {
+}) {
   const phase = read.view?.phase;
-  const running = phase === "waiting" || phase === "writing";
+  const running = isRunning(phase);
   const found = statusOf(read.view, read.error, resolved);
   // The callout a settled guide shows now; a run keeps the last one (adjusted while rendering).
   const [held, setHeld] = useState<Held | null>(null);
   const settled = found?.title ? found : null;
   if (!running && (held?.text !== settled?.text || held?.label !== settled?.label))
-    setHeld(settled ? { text: settled.text, label: settled.label } : null);
+    setHeld(settled);
   // A rewrite stays pending past its answer until the guide's read shows another run,
   // head or failure, or the first read after the answer settles, so the button never
   // flashes back in between and never sticks when the run fails before a read.
@@ -333,7 +330,8 @@ function GuideRun({ read, resolved, rewrite }: GuideStatusProps) {
   const [asked, setAsked] = useState<{ id: number; mark: string } | null>(null);
   const asks = useRef(0);
   if (asked !== null && asked.mark !== mark) setAsked(null);
-  if (!found) return null;
+  // With no view, the failed read runs again, under a page already drawn.
+  if (!found) return read.settled && !read.view ? <Skeleton className="h-4 w-64" /> : null;
   const status =
     running && held !== null ? framedRun(found, phase, Boolean(read.view?.guide), held) : found;
   const pending = rewrite.pending || asked !== null;
@@ -785,6 +783,11 @@ function countViewed(files: readonly ChangeFile[], viewed: ReadonlySet<string>):
   return count;
 }
 
+/** The progress's place, until the files and marks are read. */
+export function ProgressSkeleton({ compact }: { compact: boolean }) {
+  return <Skeleton className={cx("h-3 shrink-0", compact ? "w-10" : "w-37")} />;
+}
+
 export const ViewedProgress = memo(function ViewedProgress({
   changeKey,
   revision,
@@ -811,7 +814,7 @@ export const ViewedProgress = memo(function ViewedProgress({
     () => (files && hasFolded ? groupByCategory(files) : []),
     [files, hasFolded],
   );
-  if (loading) return <Skeleton className={cx("h-3 shrink-0", compact ? "w-10" : "w-37")} />;
+  if (loading) return <ProgressSkeleton compact={compact} />;
   if (!totalCount || !view) return null;
   const viewedTotal = viewedSet.size;
   const numerator = hasFolded ? countViewed(reviewable, viewedSet) : viewedTotal;

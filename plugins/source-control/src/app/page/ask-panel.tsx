@@ -32,7 +32,7 @@ import type { ChangeDetail } from "../../core/review.ts";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useEscapeLayer } from "../escape.ts";
 import { cx } from "../format.ts";
-import { Hint, RetryButton } from "../ui.tsx";
+import { Hint, RETRY_ROW_CLASS, RetryButton } from "../ui.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useIsPage, useKeyedFailure, useSettled } from "./hooks.ts";
@@ -436,9 +436,14 @@ function AskBody({
   return (
     <>
       {retry ? (
-        <Alert variant="warning" className="mx-3 mt-2 w-auto shrink-0">
-          <AlertDescription className="flex items-center gap-2">
-            {failed ? "Couldn't read earlier questions." : null}
+        <Alert
+          variant={failed ? "warning" : "default"}
+          className={cx("mx-3 mt-2 w-auto shrink-0", RETRY_ROW_CLASS)}
+        >
+          <AlertDescription className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 truncate">
+              {failed ? "Couldn't read earlier questions." : "Reading earlier questions…"}
+            </span>
             <RetryButton pending={!failed} onClick={retry} />
           </AlertDescription>
         </Alert>

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** What a review's Files, Overview, Stack, Commits and Ask show before their reads have answered, and after one failed. */
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, renderHook, waitFor, within } from "@testing-library/react";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { useLayoutEffect, useState } from "react";
@@ -25,6 +25,7 @@ import { changeTag, stackSummaryTag, type ChangeKey } from "../../core/ids.ts";
 import { reviewPath, type ChangeFile, type ReviewTab } from "../../core/review.ts";
 import type { StackBranchSummary, StackSummary } from "../../core/stack-summary.ts";
 import { ReviewPanel } from "../review-entry.tsx";
+import { useSettled } from "./hooks.ts";
 
 const KEY = makeKey("scott/route-gh");
 const FAILED = { kind: "failed" as const, site: "GitHub", detail: "HTTP 502" };
@@ -301,6 +302,69 @@ test("a file's header shimmers until GitHub's comments are in; a failure says so
   expect(slot.queryByText(/Couldn't read the comments/)).toBeNull();
 });
 
+test("Retry on the comments never shows the old failure while they are read again", async () => {
+  let read: Handlers["reviewForChange"] = ({ keys }) =>
+    mapKeys(keys, makeChangeReview({ forge: { at: null, problem: FAILED } }));
+  const slot = review(
+    { reviewForChange: (...input) => read(...input), refreshChange: () => ({ ok: true as const }) },
+    "files",
+  );
+  await slot.findByText(/Couldn't read the comments/);
+  const comments = deferred<Awaited<ReturnType<typeof read>>>();
+  read = () => comments.promise;
+  fireEvent.click(slot.getByRole("button", { name: "Try again" }));
+  // The Change's own read is back; the comments' is not.
+  await settle();
+  expect(slot.queryByText(/Couldn't read the comments/)).toBeNull();
+  expect(slot.getAllByLabelText("Reading comments")).toHaveLength(2);
+  await act(async () =>
+    comments.resolve(mapKeys([KEY], makeChangeReview({ forge: { at: 1, problem: null } }))),
+  );
+  await waitFor(() => expect(slot.queryByLabelText("Reading comments")).toBeNull());
+  expect(slot.queryByText(/Couldn't read the comments/)).toBeNull();
+});
+
+test.each([1280, 390])(
+  "with no revision yet, the viewed progress has its place while GitHub is asked, %ipx wide",
+  async (width) => {
+    const was = window.innerWidth;
+    window.innerWidth = width;
+    try {
+      let now = detail({ revision: null, forge: { state: "unread" } });
+      const slot = review({ changeDetail: ({ keys }) => mapKeys(keys, now) }, "files");
+      await slot.findByLabelText("Loading files…");
+      const place = () => slot.container.querySelector(width < 600 ? ".w-10" : ".w-37");
+      expect(place()?.className).toContain("animate-pulse");
+      now = detail({ revision: null, forge: { state: "read", at: 1 } });
+      await slot.experimental_invalidateRpc([changeTag(KEY)]);
+      await waitFor(() => expect(place() === null).toBe(true));
+    } finally {
+      window.innerWidth = was;
+    }
+  },
+);
+
+test("a read has settled for the key it is asked about, and each visit asks again", () => {
+  const hook = renderHook(
+    ({ key, done }: { key: string | null; done: boolean }) => useSettled(key, done),
+    { initialProps: { key: "a" as string | null, done: false } },
+  );
+  const at = (key: string | null, done: boolean) => {
+    hook.rerender({ key, done });
+    return hook.result.current;
+  };
+  expect(hook.result.current).toBe(false);
+  expect(at("a", true)).toBe(true);
+  // Its Retry keeps what was drawn.
+  expect(at("a", false)).toBe(true);
+  expect(at("b", false)).toBe(false);
+  expect(at("a", false)).toBe(false);
+  // With no key there is nothing to wait for, at first as later.
+  expect(at(null, false)).toBe(true);
+  expect(at("a", false)).toBe(false);
+  expect(renderHook(() => useSettled(null, false)).result.current).toBe(true);
+});
+
 // ── The stack ──────────────────────────────────────────────────────────
 
 const BRANCHES = [KEY, makeKey("scott/two"), makeKey("scott/three")];
@@ -390,8 +454,56 @@ test("a stack that can't be read says so with no count; Retry shimmers", async (
   expect(await slot.findByText(/Couldn't read every branch/, {}, { timeout: 5_000 })).toBeTruthy();
   expect(head(slot).textContent).not.toContain("reviewed");
   expect(head(slot).querySelector(".animate-pulse")).toBeNull();
+  expect(slot.queryByTestId("sc-stack-start")).toBeNull();
   await retry(slot.container);
   expect(head(slot).querySelector(".animate-pulse")).not.toBeNull();
+});
+
+test.each([
+  { name: "the first branch", viewed: [null, false, true] },
+  { name: "a branch, with none reviewed below it", viewed: [false, null, null] },
+])("when $name can't be measured, no button guesses where to start", async ({ viewed }) => {
+  const slot = review(
+    { changeDetail: stacked, stackSummary: () => summaryOf(viewed, false) },
+    "stack",
+  );
+  await slot.findByText(/Couldn't read every branch/);
+  expect(slot.queryByTestId("sc-stack-start")).toBeNull();
+  expect(head(slot).querySelector(".animate-pulse")).toBeNull();
+});
+
+test("a stack's Retry has the server read its branches again first; a refresh of its own shimmers nothing", async () => {
+  const again = deferred<{ ok: true }>();
+  const asked: unknown[] = [];
+  let answer: () => StackSummary | Promise<StackSummary> = () =>
+    summaryOf([true, false, null], false);
+  const slot = review(
+    {
+      changeDetail: stacked,
+      stackSummary: () => answer(),
+      refreshChange: (input) => {
+        asked.push(input);
+        return again.promise;
+      },
+    },
+    "stack",
+  );
+  await slot.findByText(/Couldn't read every branch/);
+  const shimmers = () => head(slot).querySelector(".animate-pulse") !== null;
+  const background = deferred<StackSummary>();
+  answer = () => background.promise;
+  const refreshed = slot.experimental_invalidateRpc([stackSummaryTag(BRANCHES[1]!)]);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(shimmers()).toBe(false);
+  background.resolve(summaryOf([true, false, null], false));
+  await refreshed;
+  answer = () => summaryOf([true, false, true], false);
+  fireEvent.click(slot.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(shimmers()).toBe(true));
+  expect(asked).toEqual([{ key: KEY }]);
+  await act(async () => again.resolve({ ok: true }));
+  await waitFor(() => expect(head(slot).textContent).toContain("2/3 reviewed"));
+  expect(shimmers()).toBe(false);
 });
 
 test("one branch that can't be measured says so, and Retry shows that it is trying", async () => {
