@@ -347,7 +347,7 @@ export function SidebarFailed({ children, onRetry }: { children: string; onRetry
           variant="ghost"
           size="sm"
           data-sidebar-stop=""
-          className="shrink-0 max-md:h-11 pointer-coarse:h-11"
+          className={cn("shrink-0", styles.retry)}
           onClick={onRetry}
         >
           Retry

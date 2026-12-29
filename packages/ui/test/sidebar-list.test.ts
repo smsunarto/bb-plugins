@@ -303,24 +303,27 @@ test("a long label stays on one line, fades, and says itself in a tooltip", () =
 
 test("a phone's targets are 44px: rows, chevrons, headers, actions and Retry", () =>
   open(PHONE, async (page) => {
+    // The controls' own boxes, inside their row or header: what scripts/phone-layout.ts reads.
     const hit = (role: "link" | "button", name: string) =>
       page.getByRole(role, { name, exact: true }).evaluate((element) => {
-        const before = getComputedStyle(element, "::before");
         const box = element.getBoundingClientRect();
-        const wider = before.content === "none" ? 0 : Number.parseFloat(before.width) - box.width;
-        return [Math.round(box.width + Math.max(0, wider)), Math.round(box.height)];
+        const row = element.closest("[data-sidebar-row]")?.getBoundingClientRect() ?? box;
+        return [box.width, box.height, box.left - row.left];
       });
+    await page.getByRole("button", { name: "Open Branch" }).click();
     for (const [role, name] of [
       ["link", "Top"],
-      ["button", "Open Branch"],
+      ["button", "Close Branch"],
+      ["button", "Folder"],
       ["button", "First"],
       ["button", "Add"],
       ["button", "4 more"],
       ["button", "Retry"],
     ] as const) {
-      const [width, height] = await hit(role, name);
+      const [width, height, inside] = await hit(role, name);
       expect(width, `${name} width`).toBeGreaterThanOrEqual(44);
       expect(height, `${name} height`).toBeGreaterThanOrEqual(44);
+      expect(inside, `${name} starts in its row`).toBeGreaterThanOrEqual(0);
     }
   }));
 
