@@ -68,7 +68,7 @@ A crew thread whose turn the user stopped reads **Stopped** in Overview, the ban
 
 The banner on a Captain's thread is up to three lists, each a tab that exists only while it has something in it:
 
-- **Needs you:** questions, blockers, paused crew and Captain problems. A row opens in place, one at a time, with its text and every way to answer. A lone item opens by itself, but not on a phone.
+- **Needs you:** questions, blockers, paused crew and Captain problems. A row opens in place, one at a time, with its text and every way to answer. A lone item opens by itself, but not on a phone. A lone change does only when a reason not to ship it is known as its row is first drawn: a review that comes later leaves the row closed, so that its Ship stays where it is.
 - **Running:** the Captain's active tasks, with what each waits for (the table below) beside four bars for Plan, Build, Review and Merge. Anywhere on a row opens its crew thread beside the Captain, and Ctrl- or middle-click opens it as any thread link in bb does; its pull request link opens the pull request. A row with no crew thread is text, or opens its change once it is ready. A task whose ship question is open shows there instead. Tasks whose thread the user stopped come last, marked Stopped and left out of the count.
 - **Updates:** answers and results that ask for nothing. Opening one marks it seen.
 
@@ -99,7 +99,7 @@ An opened item has one white button too: the answer the Captain recommends, or o
 **While it loads** the banner draws nothing it has not read, and no shimmer.
 
 - **The lists** come up as soon as the questions, the crew and the updates are read. Tasks that come later leave the list on show where it is. While the Tasks plugin still loads some, for up to a minute after bb starts, Running shows those it has, and the banner reads the rest again by itself.
-- **A change's row** has no button until its live review says Ship or Review. Opened, it shows its size, its path and its review; the checks, Ship and View diff come with the live review, or with the reason it could not be read. The Overview shimmers in their places.
+- **A change** has its button from the first draw: Ship, or on its row Review where the question itself knows that Ship can lead nowhere. Opened, it also shows its size, its path and its review; the checks and View diff come with the live review, or with the reason it could not be read. The Overview shimmers in their places. None of these moves Ship.
 
 In Running the lit bar and the word say what the task waits for:
 
@@ -127,8 +127,10 @@ An answered row has no button: it waits for nothing. An answer the server refuse
 
 **Approve** and **Ship** answer from the row, as they do in the opened item. Press the row anywhere else to read it first.
 
-- **A change is ready** when its review passed, its checks passed on the reviewed commit, and nothing blocks its task. A draft pull request counts; so does a direct ship with no CI. Its Ship sends `shipReady`: the server reads the change again from GitHub before it records Ship, and one that no longer passes stays open with the reason. Until the banner has read that itself, the row's Ship asks the server to check once more. With two or more changes ready, **Ship N ready** ships them all the same way.
-- **Any other change** says in its row why to look first ("2 checks failed", "Checks running", "Blocker"). Its Ship is the user's own call, so it is recorded as it is.
+- **Ship sends `shipReady`:** the server reads the change again from GitHub before it records Ship, and one that no longer passes stays open with the reason. This holds in the row, in the opened question and in the Overview.
+- **Pressed before the live review is in,** Ship says **Checking…** until the server answers, in the same place and size, and takes no second press. The other answers still count meanwhile, and the server keeps the first it gets.
+- **A change is ready** when its live review is in, its review passed, its checks passed on the reviewed commit, and nothing blocks its task. A draft pull request counts; so does a direct ship with no CI. With two or more changes ready, **Ship N ready** ships them all.
+- **Any other change** says why to look first ("2 checks failed", "Checks running", "Blocker"). Once the live review is in and the reason has shown for half a second, Ship is the user's own call, so it is recorded as it is. A press before that, by mouse or key, goes to `shipReady`.
 - **Where Ship can lead nowhere** the row has **Review** instead: Ship covers the reviewed commit alone, so not a change with a new one, nor a pull request already merged or closed.
 
 **Read plan** opens a plan question's whole text in the side panel, in a Plan tab beside the thread.

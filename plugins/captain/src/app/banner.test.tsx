@@ -957,7 +957,9 @@ test("an opened ship ask ignores implicit Enter, answers Hold on Don’t ship, a
   const legacy = A.renderShipBanner(banner, { ask: { options: ["Merge", "Hold"] } });
   await openItem(legacy.slot);
   await U.clickFound(legacy.slot, /^Ship ?Recommended$/u);
-  await expectResolve(legacy.inputsOf, { askId: "a1", answer: "Ship" });
+  await waitFor(() =>
+    expect(legacy.inputsOf("shipReady")).toEqual([{ captainId: CAPTAIN, askIds: ["a1"] }]),
+  );
 });
 
 test.each([
@@ -1008,6 +1010,7 @@ test.each([
 
 test("Ship is primary when its review is unavailable, and beside a leading link", async () => {
   const missing = A.renderShipBanner(banner, { summary: null }).slot;
+  await openItem(missing, "ask:a1");
   await U.findId(missing, "ship-error-reason");
   expectShipCautioned(missing);
   cleanup();

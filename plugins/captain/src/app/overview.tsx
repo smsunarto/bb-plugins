@@ -38,6 +38,7 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import type { CaptainTaskItem, DriveFileItem } from "../contract/rpc.ts";
+import { SHIP_ANSWER } from "../contract/ship.ts";
 import {
   ErrorAlert,
   StillSkeleton,
@@ -56,8 +57,9 @@ import {
   bannerKind,
   isPlanAsk,
   itemActions,
+  keepFocusIn,
   RelatedNotes,
-  useShipAskReview,
+  useOpenShip,
   type ShipLive,
   sendingText,
   useItemCommands,
@@ -72,6 +74,7 @@ import {
   writeStoredJson,
 } from "./collapsed-storage.ts";
 import { useCaptainQuery } from "./rpc-hooks.ts";
+import { useOneClickShip } from "./ship-check.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item } from "@bb-plugins/ui/item";
 import { cn } from "@bb-plugins/ui/utils";
@@ -822,7 +825,20 @@ function AskRow({
 }) {
   const open = openAskStore.use(captainId) === item.key;
   const panel = useId();
-  const sending = isSending(item);
+  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState(false);
+  const home = () => document.getElementById(panel);
+  const { send, shipping, checking, stops, said } = useOneClickShip(
+    captainId,
+    home,
+    () => {
+      keepFocusIn(home());
+      setSent(true);
+    },
+    setError,
+  );
+  const askId = item.kind === "ask" ? item.id : "";
+  const sending = isSending(item) || sent || shipping.has(askId);
   const ship = item.kind === "ask" && item.askKind === "ship";
   const title = ship ? shipAskTitle(item.text, item.task, item.ship?.taskTitle) : itemTitle(item);
   const sub = [
@@ -851,7 +867,10 @@ function AskRow({
           type="button"
           aria-expanded={open}
           aria-controls={panel}
-          onClick={() => openAskStore.set(captainId, open ? null : item.key)}
+          onClick={() => {
+            setError(null);
+            openAskStore.set(captainId, open ? null : item.key);
+          }}
         >
           <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
             <Icon name={icon.name} aria-hidden className={cn("size-4", icon.tone)} />
@@ -876,8 +895,19 @@ function AskRow({
       </Item>
       <RelatedNotes captainId={captainId} item={item} dismiss={dismiss} />
       {open ? (
-        <Answer dismiss={() => dismiss(item)} id={panel} captainId={captainId} item={item} />
+        <Answer
+          dismiss={() => dismiss(item)}
+          id={panel}
+          {...{ captainId, item, sending, error, setError }}
+          checking={checking.has(askId)}
+          stop={stops.get(askId)}
+          onShip={(ready) => {
+            setError(null);
+            void send([askId], ready);
+          }}
+        />
       ) : null}
+      {ship ? <output className="sr-only">{said}</output> : null}
     </li>
   );
 }
@@ -1005,19 +1035,36 @@ function Answer({
   captainId,
   item,
   dismiss,
+  sending,
+  error,
+  setError,
+  checking,
+  stop,
+  onShip,
 }: {
   dismiss: () => void;
   id: string;
   captainId: string;
   item: QueueItem;
+  sending: boolean;
+  /** Kept by the row, as an answer can fail after this was closed. */
+  error: string | null;
+  setError: (value: string | null) => void;
+  checking: boolean;
+  stop: string | undefined;
+  onShip: (ready: boolean) => void;
 }) {
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const commands = useItemCommands(captainId, item.key, root, setError);
-  const { review, ship } = useShipAskReview(captainId, item);
-  // A line that goes away over the answers brings Dismiss up to where Ship was.
+  const { review, ship } = useOpenShip(
+    captainId,
+    item,
+    { stop, checking },
+    onShip,
+    () => void (item.kind === "ask" && commands.answer(item.id, SHIP_ANSWER)),
+  );
+  // Dismiss is under the lines that come and go.
   const meant = useMeant(ship.lines);
-  const sending = isSending(item);
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   const closeLater = (until?: number) => {
     openAskStore.set(captainId, null);
@@ -1043,9 +1090,6 @@ function Answer({
           />
         </div>
       ) : null}
-      {item.kind === "ask" && item.askKind === "ship" ? (
-        <ShipTrouble item={item} review={review} />
-      ) : null}
       {isStepsAsk(item) && !sending ? (
         <GuidedSteps
           item={item}
@@ -1067,6 +1111,9 @@ function Answer({
           commands={commands}
         />
       )}
+      {item.kind === "ask" && item.askKind === "ship" ? (
+        <ShipTrouble item={item} review={review} stop={stop} />
+      ) : null}
       {item.kind !== "note" && !sending ? (
         <TapButton className="self-start" onClick={(press) => meant(press) && dismiss()}>
           Dismiss

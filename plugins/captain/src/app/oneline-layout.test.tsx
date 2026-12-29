@@ -2679,9 +2679,9 @@ test.each([
             // The banner's clock, an icon alone, is the row's last.
             buttons: [...el.querySelectorAll("button:not([data-captain-snooze])")].map((b) => {
               const r = b.getBoundingClientRect();
-              const texts = [...b.querySelectorAll<HTMLElement>("span:not(.sr-only)")].filter(
-                (span) => span.textContent !== "",
-              );
+              const texts = [
+                ...b.querySelectorAll<HTMLElement>("span:not(.sr-only, :has(*))"),
+              ].filter((span) => span.textContent !== "");
               const label = texts[0]!;
               const style = getComputedStyle(label);
               return {
@@ -2892,58 +2892,105 @@ describe("a ship question holds its height while its review loads", () => {
   );
 });
 
-test.each(["banner", "Overview"] as const)(
-  "Ship, Don’t ship and View diff of the %s come up in the places kept for them",
+const SHIP_PLACES = ["row", "lone row", "opened question", "Overview"] as const;
+test.each(SHIP_PLACES)(
+  "Ship of the %s has one place and size: before its review, whatever that says, and while it is checked",
   async (where) => {
-    const queue = { asks: [ship, decision] };
-    const loading: Overrides = { shipReview: () => new Promise(() => {}) };
-    const loaded: Overrides = {
-      shipReview: () => ({ summary: F.shipSummary, liveHead: "matched", unavailableReason: null }),
-    };
-    const row = where === "banner" ? `[data-captain-item="${ship.key}"]` : "body";
-    const places: Record<string, number[]>[][] = [];
-    for (const rpc of [loading, loaded]) {
-      const slot = where === "banner" ? renderBanner(queue, rpc) : renderOverview(queue, rpc);
+    const queue = { asks: where === "lone row" ? [ship] : [ship, decision] };
+    const never = () => new Promise<never>(() => {});
+    const says = (o: Partial<ShipSummary> = {}): Overrides => ({
+      shipReview: () => ({
+        summary: { ...F.shipSummary, ...o },
+        liveHead: "matched",
+        unavailableReason: null,
+      }),
+    });
+    const loading: Overrides = { shipReview: never, shipReady: never };
+    const shipOf = () =>
+      U.btn(
+        where === "Overview" ? U.byId(document.body, "captain-overview-answer") : U.row(ship.key),
+        /^(?:Ship|Checking…)(?! ask)/u,
+      );
+    const closed = where === "row" || where === "lone row";
+    const states: [string, Overrides, () => unknown][] = [
+      ["loading", loading, () => {}],
+      ["passed", says(), () => shows(closed ? /\+/u : "checks passed")],
+      [
+        "failed",
+        says({ checks: A.makeShipChecks({ status: "failed", failed: 2, items: [] }) }),
+        () => shows("checks failed"),
+      ],
+      [
+        "nothing passed",
+        says({
+          verdict: "skipped",
+          checks: A.makeShipChecks({ status: "none", total: 0, items: [] }),
+        }),
+        () => shows("Review skipped"),
+      ],
+      [
+        "unread",
+        { shipReview: () => Promise.reject(new Error("gh is not signed in. ".repeat(12))) },
+        () => shows(closed ? "Couldn’t load" : "gh is not signed in"),
+      ],
+      [
+        "checking",
+        loading,
+        () => {
+          fireEvent.click(shipOf());
+          return waitFor(() => U.hasText(shipOf(), "Checking…"));
+        },
+      ],
+    ];
+    const places: Record<string, unknown> = {};
+    for (const [state, rpc, then] of states) {
+      const slot = where === "Overview" ? renderOverview(queue, rpc) : renderBanner(queue, rpc);
       const body = await capture(slot, async (s) => {
         await shows("Convex P0");
-        if (where === "banner") await open(ship.key)(s);
-        else {
+        if (where === "opened question") await open(ship.key)(s);
+        if (where === "Overview") {
           const toggle = await s.findByRole("button", { name: /Convex P0/u });
           // The Overview remembers the row left open.
           if (U.expanded(toggle) === "false") fireEvent.click(toggle);
         }
-        await U.findId(s, "captain-ship-ask");
-        if (rpc === loaded) await U.findBtn(s, "View diff");
+        await waitFor(() => shipOf());
+        await then();
+        shipOf().dataset["measured"] = "";
       });
-      const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
-      const measured: Record<string, number[]>[] = [];
-      for (const size of [
-        [393, 852],
-        [1280, 900],
-      ] as const)
-        await inThread(body, style, size, async (page) => {
-          measured.push(
-            await page.locator(row).evaluate((root) =>
-              Object.fromEntries(
-                [...root.querySelectorAll("button")].flatMap((button) => {
-                  const name = /^(?:Ship(?=Recommended|$)|Don’t ship|View diff)/u.exec(
-                    button.textContent,
-                  );
-                  if (name === null) return [];
-                  const { x, y, width, height } = button.getBoundingClientRect();
-                  const top = root.getBoundingClientRect().y;
-                  return [[name[0], [x, y - top, width, height].map(Math.round)]];
-                }),
-              ),
-            ),
-          );
-        });
-      places.push(measured);
+      const live = "body { font-family: 'SF Pro Text', sans-serif !important }";
+      const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE + live;
+      places[state] = await Promise.all(
+        (
+          [
+            [390, 844],
+            [320, 844],
+            [1920, 1080],
+          ] as const
+        ).map((size) =>
+          inThread(body, style, size, (page) =>
+            page.locator("[data-measured]").evaluate((button) => {
+              const { left, right, top, bottom } = button.getBoundingClientRect();
+              // The banner grows upward from the message box, and the Overview down from its top.
+              const item = button.closest("[data-captain-item]")?.getBoundingClientRect();
+              return {
+                place: [
+                  left,
+                  right,
+                  ...(item ? [item.bottom - top, item.bottom - bottom] : [top, bottom]),
+                ].map(Math.round),
+                cut: [...button.querySelectorAll("span:not(.sr-only)")].some(
+                  (el) => el.scrollWidth > el.clientWidth + 1,
+                ),
+              };
+            }),
+          ),
+        ),
+      );
     }
-    expect(Object.keys(places[0]![0]!).sort()).toEqual(["Don’t ship", "Ship", "View diff"]);
-    expect(places[0]).toEqual(places[1]!);
+    for (const [state, at] of Object.entries(places)) expect(at, state).toEqual(places["loading"]);
+    expect(JSON.stringify(places)).not.toContain('"cut":true');
   },
-  30_000,
+  60_000,
 );
 
 test("the banner’s rows hold still when failed checks come in, and an open question when the tasks do", async () => {

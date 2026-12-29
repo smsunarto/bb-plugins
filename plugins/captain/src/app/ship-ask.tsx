@@ -198,18 +198,17 @@ export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
             className="h-5 shrink-0 gap-1 px-0 text-xs hover:text-foreground"
           />
         </div>
-        {unread || retry || passed.length > 0 ? (
-          <div
-            className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-3"
-            data-testid="ship-verification-strip"
-          >
-            {passed.map((status) => (
-              <Status key={status["data-testid"]} {...status} />
-            ))}
-            {unread ? <StillSkeleton className="h-3 w-24" /> : null}
-            {retry ? <RetryChecks review={review} className="h-5 shrink-0" /> : null}
-          </div>
-        ) : null}
+        {/* Always one line, whatever the review has for it, so that the answers under it stay. */}
+        <div
+          className="flex h-5 min-w-0 items-center gap-x-3"
+          data-testid="ship-verification-strip"
+        >
+          {passed.map((status) => (
+            <Status key={status["data-testid"]} {...status} />
+          ))}
+          {unread ? <StillSkeleton className="h-3 w-24" /> : null}
+          {retry ? <RetryChecks review={review} className="h-5 shrink-0" /> : null}
+        </div>
       </div>
     </div>
   );
@@ -260,16 +259,36 @@ function RetryChecks({ review, className }: { review: ShipReviewQueryState; clas
   );
 }
 
-/** What is not right with the change. It sits beside the answers, where nothing scrolls. */
-export function ShipTrouble({ item, review }: Omit<ShipFactsProps, "captainId">) {
+type ShipTroubleProps = Omit<ShipFactsProps, "captainId"> & {
+  /** Why the server just refused to ship it. */
+  stop: string | undefined;
+};
+
+/** What the server said, where nothing read since says it better. */
+const Stop = ({ reason }: { reason: string }) => (
+  <Status
+    tone="warning"
+    icon="AlertTriangle"
+    label={`Not shipped: ${reason}`}
+    data-testid="ship-stop"
+  />
+);
+
+/**
+ * What is not right with the change, for the Overview. It goes under the answers: it comes with the
+ * live review, and Ship must not move for it.
+ */
+export function ShipTrouble({ item, review, stop }: ShipTroubleProps) {
   const facts = readFacts(item, review);
   const { wrong } = readStatuses(facts);
-  if (facts.error === null && wrong.length === 0) return null;
+  const told = facts.error !== null || wrong.length > 0;
+  if (!told && stop === undefined) return null;
   return (
     <div
       className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs leading-5"
       data-testid="ship-trouble"
     >
+      {told ? null : <Stop reason={stop!} />}
       {wrong.map((status) => (
         <Status key={status["data-testid"]} {...status} />
       ))}
@@ -319,12 +338,14 @@ export function ShipFacts({ item, review }: Omit<ShipFactsProps, "captainId">) {
 }
 
 /** Everything that speaks against shipping, one line each, above the reason to ship. */
-export function ShipProblems({ item, review }: Omit<ShipFactsProps, "captainId">) {
+export function ShipProblems({ item, review, stop }: ShipTroubleProps) {
   const facts = readFacts(item, review);
   const { wrong, again } = readStatuses(facts);
-  if (facts.error === null && wrong.length === 0) return null;
+  const told = facts.error !== null || wrong.length > 0;
+  if (!told && stop === undefined) return null;
   return (
     <div className="flex min-w-0 flex-col gap-1 text-sm" data-testid="ship-trouble">
+      {told ? null : <Stop reason={stop!} />}
       {wrong.map((status) => (
         <Status key={status["data-testid"]} {...status} />
       ))}
@@ -439,12 +460,12 @@ function readStatuses({
   };
 }
 
-/** Which lines stand above the answers: they move when one comes or goes, not when its words change. */
+/** Which lines stand beside the answers: those move when one comes or goes, not when its words change. */
 export function shipLines(item: AskItem, review: ShipReviewQueryState): string {
   const facts = readFacts(item, review);
-  const { passed, wrong, retry, again } = readStatuses(facts);
+  const { wrong, again } = readStatuses(facts);
   const wrongOnes = [facts.error, ...wrong.map((status) => status["data-testid"])].join("");
-  return [facts.unread || retry || passed.length > 0, wrongOnes, wrongOnes && again].join();
+  return [wrongOnes, wrongOnes && again].join();
 }
 
 /** What ships and where. The branch gives way first; the row's tooltip holds it whole. */

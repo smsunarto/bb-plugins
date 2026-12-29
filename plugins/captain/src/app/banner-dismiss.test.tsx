@@ -161,8 +161,9 @@ const SETTLED = 550;
 describe("every item can be dismissed", () => {
   test.each(Object.entries(KINDS))("%s, open", async (_name, item) => {
     const view = await render([item]);
-    // A lone item that has to be read opens by itself; an update opens when pressed.
-    if (item.kind === "note" && item.noteKind !== "blocker") openItem(item.key);
+    // A lone item that has to be read opens by itself; an update or a change opens when pressed.
+    if (item === KINDS.ship || (item.kind === "note" && item.noteKind !== "blocker"))
+      openItem(item.key);
     await waitFor(() => expect(U.openKey()).toBe(item.key));
     const row = U.row(item.key);
     const button = U.dismissBtn(item.key);
@@ -286,14 +287,17 @@ describe("every closed row ends in a labelled button, then Dismiss", () => {
     expect(view.inputsOf("dismiss")).toEqual([]);
   });
 
-  test("a change: no button while its review loads, then Ship", async () => {
+  test("a change: Ship, before its review is in and after", async () => {
     const reply = A.deferred<unknown>();
     const view = await render([KINDS.ship, TWIN], { rpc: { shipReview: () => reply.promise } });
     const button = () => buttonsOf(KINDS.ship)[1]!;
-    // The title and Dismiss alone, with the button's lane between them.
-    expect(buttonsOf(KINDS.ship)).toHaveLength(2);
+    expect(buttonsOf(KINDS.ship)).toHaveLength(3);
+    const early = button();
+    expect(early.textContent).toBe("Ship");
+    expect(filled(early)).toBe(true);
     await act(async () => reply.resolve(await passed["shipReview"]!()));
-    await waitFor(() => expect(button().textContent).toBe("Ship"));
+    expect(button()).toBe(early);
+    expect(button().textContent).toBe("Ship");
     expect([...view.card.querySelectorAll("li button")].filter(filled)).toEqual([
       button(),
       buttonsOf(TWIN)[1]!,

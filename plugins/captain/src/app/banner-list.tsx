@@ -67,15 +67,17 @@ import {
   hasBlocker,
   itemActions,
   keepFocusIn,
+  ShipWord,
   useItemCommands,
   useShipHold,
   type BannerKind,
 } from "./item-controls.tsx";
 import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
-import { plural, useCaptainMutation } from "./rpc-hooks.ts";
+import { plural } from "./rpc-hooks.ts";
 import { SETTLE_MS, useMeant, useStill } from "./loading.tsx";
 import { isShipAsk } from "./ship-ask.tsx";
+import { useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
 import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
 import { isStopped } from "./stopped.tsx";
@@ -96,24 +98,10 @@ export type BannerListProps = {
   now: number;
 };
 
-/** How long a refusal stays: long enough to read, and past the refresh that shows the new facts. */
-const BRIEFLY_MS = 10_000;
 /** About a finger's width: two presses this near each other are aimed at one place. */
 const FINGER_PX = 44;
 const keyOf = ({ key }: QueueItem) => key;
 const NOTHING: ReadonlySet<string> = new Set();
-const NO_STOPS: ReadonlyMap<string, string> = new Map();
-
-/** A value that goes back to `rest` after a while. */
-function useBriefly<T>(rest: T): [T, (value: T) => void] {
-  const [value, setValue] = useState(rest);
-  useEffect(() => {
-    if (Object.is(value, rest)) return;
-    const timer = setTimeout(() => setValue(rest), BRIEFLY_MS);
-    return () => clearTimeout(timer);
-  }, [value, rest]);
-  return [value, setValue];
-}
 
 /**
  * What a phone's banner holds for each Captain as long as bb stays loaded, across a visit to
@@ -259,46 +247,6 @@ function useLists({ captainId, prepared, tasks, refetch }: BannerListProps) {
   return { needs, updates, running, dismissal, recorded, onAnswered };
 }
 
-/** Ships changes on one click: the server reads each again and leaves out any that no longer pass. */
-function useOneClickShip(
-  captainId: string,
-  root: HTMLElement | null,
-  onAnswered: (askId: string, answer: string) => void,
-  onFailed: (message: string) => void,
-) {
-  const { mutate } = useCaptainMutation("shipReady");
-  const [shipping, setShipping] = useState(NOTHING);
-  /** Why the server left one out, until its refreshed facts say so themselves. */
-  const [stops, setStops] = useBriefly(NO_STOPS);
-  const [said, say] = useState("");
-  const ship = async (askIds: readonly string[]) => {
-    keepFocusIn(root);
-    setShipping((cur) => new Set([...cur, ...askIds]));
-    try {
-      const { results } = await mutate({ captainId, askIds: [...askIds] });
-      const stopped = results.filter(({ state }) => state === "stopped");
-      for (const { askId, state } of results)
-        if (state !== "stopped") onAnswered(askId, SHIP_ANSWER);
-      setStops(new Map(stopped.map(({ askId, reason }) => [askId, reason ?? "Not shipped"])));
-      const sent = results.length - stopped.length;
-      say(
-        [
-          sent > 0 ? `${plural(sent, "change")} sent to ship` : "",
-          stopped.length > 0 ? `${plural(stopped.length, "change")} not shipped` : "",
-        ]
-          .filter(Boolean)
-          .join(", "),
-      );
-    } catch (error) {
-      onFailed(`Couldn’t ship: ${(error as Error).message}`);
-    } finally {
-      const done = new Set(askIds);
-      setShipping((cur) => new Set([...cur].filter((id) => !done.has(id))));
-    }
-  };
-  return { ship, shipping, stops, said };
-}
-
 const FRAME = cn(
   // A size container, so rows fold by the banner's width (`@2xl`), not the window's.
   "@container flex min-w-0 flex-col text-xs text-foreground",
@@ -439,8 +387,9 @@ function useDropSecondPress() {
 
 /**
  * The row that is open. Where there is room, a lone item that has to be read opens by itself, and
- * stays open when others join it; a change that passed stays one row. `auto` is the lone one,
- * which cannot close.
+ * stays open when others join it. A change does only if what speaks against it is known as its row
+ * is first drawn: opened by a review that comes later, its Ship would move from under the pointer.
+ * `auto` is the lone one, which cannot close.
  */
 function useOpenRow(
   captainId: string,
@@ -451,13 +400,15 @@ function useOpenRow(
   const [selected, select] = chosen;
   const lone = needs.length === 1 && !phone ? needs[0] : undefined;
   const { hold } = useShipHold(captainId, lone);
-  let auto: string | null = null;
-  if (shown && lone !== undefined && !isSending(lone)) {
-    const ship = lone.kind === "ask" && isShipAsk(lone);
-    // Reading a review again must not close what the last read opened.
-    const read = !ship || hold || (hold === undefined && selected === lone.key);
-    if (read) auto = lone.key;
-  }
+  const key = shown && lone !== undefined ? lone.key : null;
+  const [first, setFirst] = useState<{ key: string | null; opens: boolean }>({
+    key: null,
+    opens: false,
+  });
+  const opens =
+    first.key === key ? first.opens : lone !== undefined && (!isShipAsk(lone) || !!hold);
+  if (first.key !== key) setFirst({ key, opens });
+  const auto = opens && lone !== undefined && !isSending(lone) ? key : null;
   useLayoutEffect(() => {
     if (auto !== null) select(auto);
   }, [auto, select]);
@@ -472,7 +423,12 @@ export function BannerList(props: BannerListProps) {
   // A closed row's own button can open a crew thread's form too.
   useFormPollOwner();
   const [notice, setNotice] = useBriefly<string | null>(null);
-  const oneClick = useOneClickShip(captainId, root, onAnswered, setNotice);
+  const oneClick = useOneClickShip(
+    captainId,
+    () => root,
+    (id) => onAnswered(id, SHIP_ANSWER),
+    setNotice,
+  );
   const commands = useItemCommands(captainId, null, root, setNotice);
   const phone = useIsCompactViewport();
   const chosen = useSelectedKey(captainId, phone);
@@ -507,12 +463,13 @@ export function BannerList(props: BannerListProps) {
         open={open === item.key && sent === null}
         closable={item.key !== auto}
         sent={sent}
+        checking={item.kind === "ask" && oneClick.checking.has(item.id)}
         stop={item.kind === "ask" ? oneClick.stops.get(item.id) : undefined}
         onToggle={() => {
           if (open !== item.key) see(item);
           select(open === item.key ? null : item.key);
         }}
-        onShip={(askId) => void oneClick.ship([askId])}
+        onShip={(askId, ready) => void oneClick.send([askId], ready)}
         onAnswer={async (askId, answer) => {
           if (await commands.answer(askId, answer)) onAnswered(askId, answer);
         }}
@@ -556,7 +513,7 @@ export function BannerList(props: BannerListProps) {
       </section>
     );
   }
-  const shipIds = [...ready].filter((id) => !oneClick.shipping.has(id));
+  const shipIds = oneClick.idle(ready);
   const unsent = needs.filter((item) => !isSending(item));
   const counts: Record<TabId, number> = {
     needs: unsent.length,
@@ -586,7 +543,7 @@ export function BannerList(props: BannerListProps) {
               <ShipReadyButton
                 ready={shipIds.length}
                 shipping={oneClick.shipping.size}
-                onShip={() => void oneClick.ship(shipIds)}
+                onShip={() => void oneClick.send(shipIds, true)}
               />
             ) : null}
             <SnoozedChip
@@ -839,12 +796,10 @@ type RowProps = Omit<OpenItemProps, "item"> & {
   closable: boolean;
   /** Its answer is on the way to the Captain, or has reached the server. */
   sent: "sending" | "sent" | null;
-  /** Why the server just refused to ship it. */
-  stop: string | undefined;
+  checking: boolean;
+  onShip: NonNullable<OpenItemProps["onShip"]>;
   onToggle: () => void;
   onReady: (askId: string, ready: boolean) => void;
-  /** Ships it if the server finds that it still passes. */
-  onShip: (askId: string) => void;
   /** Sends an answer as it is. */
   onAnswer: (askId: string, answer: string) => void;
   onNotice: (message: string | null) => void;
@@ -1027,6 +982,8 @@ type RowAction = {
   answers?: boolean;
   /** What the row says beside it: a press just after that changed was not meant for this. */
   settles?: string | undefined;
+  /** Set on Ship: whether the server is looking at the change because of a press. */
+  checking?: boolean;
   run?: () => void;
 };
 
@@ -1052,17 +1009,16 @@ function OpeningRow(
     icon: ReactNode;
     fact: ReactNode;
     dim?: boolean;
-    /** Null while it is not known what the button does: its place stays empty. */
-    action?: RowAction | null;
+    action?: RowAction;
   },
 ) {
-  const { item, body, onToggle, icon, fact, dim, onDismiss } = props;
+  const { item, body, onToggle, icon, fact, dim, onDismiss, focusReturnRef } = props;
   const { action = { label: nextStep(item) } } = props;
-  const label = action?.label ?? "";
+  const { label, checking } = action;
   const [toggle, setToggle] = useState<HTMLButtonElement | null>(null);
   // A refresh can put another button in the place of one, as when a change no longer passes.
   const endRef = useFocusReturn(toggle);
-  const meant = useMeant(`${label} ${action?.settles}`);
+  const meant = useMeant(`${label} ${action.settles} ${checking}`);
   // An update has nothing to answer, so Dismiss is its one button.
   const asks = needsUser(item);
   const dismiss = (
@@ -1085,7 +1041,7 @@ function OpeningRow(
   // The space around a button is the row's own, so a press there opens it.
   const lane = "pointer-events-none relative row-start-1 [&>button]:pointer-events-auto";
   return (
-    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] pe-2">
+    <div ref={focusReturnRef} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] pe-2">
       <button
         ref={setToggle}
         type="button"
@@ -1114,7 +1070,7 @@ function OpeningRow(
       <span key={label} ref={endRef} className={cn(ROW_END, lane, "col-start-2")}>
         {!asks ? (
           dismiss
-        ) : action === null ? null : (
+        ) : (
           <BannerButton
             size="xs"
             variant="default"
@@ -1122,13 +1078,15 @@ function OpeningRow(
             title={action.title}
             aria-label={action.name ?? `${label} ${nameOf(item)}`}
             {...{ [action.run ? "data-captain-answer" : "data-captain-opens"]: "" }}
+            // Not `disabled`, which would drop the focus of whoever just pressed it.
+            aria-disabled={checking || undefined}
             onKeyDown={action.answers ? noEnter : undefined}
             onClick={(press) => {
               if (action.run === undefined) onToggle();
               else if (press.detail < 2 && meant(press)) action.run();
             }}
           >
-            {label}
+            {checking === undefined ? label : <ShipWord checking={checking}>{label}</ShipWord>}
           </BannerButton>
         )}
       </span>
@@ -1151,12 +1109,17 @@ const ROW_BUTTON = cn(
 const END_BUTTON = cn(ROW_BUTTON, "w-full px-0 max-md:px-0");
 
 function ShipRow(props: ShownRow & { item: AskItem }) {
-  const { captainId, item, stop, onReady, onShip, onAnswer } = props;
-  const { hold: read, preview, ship, over } = useShipHold(captainId, item);
+  const { captainId, item, stop, checking, onReady, onShip, onAnswer } = props;
+  const { hold: read, unread, preview, over } = useShipHold(captainId, item);
   const hold: ShipHold | null | undefined =
     stop === undefined ? read : (read ?? { reason: stop, failed: false });
   const ready = hold === null;
   const { id } = item;
+  const press = useShipPress(
+    { hold: read, unread, checking },
+    (known) => onShip(id, known),
+    () => onAnswer(id, SHIP_ANSWER),
+  );
   useEffect(() => {
     onReady(id, ready);
     return () => onReady(id, false);
@@ -1176,17 +1139,9 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
         )
       }
       action={
-        ship.caution === "unread"
-          ? null
-          : over || !item.options.some(isShipApproval)
-            ? undefined
-            : {
-                label: SHIP_ANSWER,
-                answers: true,
-                settles: hold?.reason,
-                // What the row does not speak against is read once more before it ships.
-                run: () => (read === null ? onShip(id) : onAnswer(id, SHIP_ANSWER)),
-              }
+        over || !item.options.some(isShipApproval)
+          ? undefined
+          : { label: SHIP_ANSWER, answers: true, settles: hold?.reason, checking, run: press }
       }
     />
   );

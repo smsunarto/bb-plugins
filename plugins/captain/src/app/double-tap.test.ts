@@ -248,6 +248,10 @@ describe.each([
         await mount(page);
         const ship = '[aria-label="Ship BBP-3"]';
         await page.locator(ship).scrollIntoViewIfNeeded();
+        // Ship is there before its review; it answers by itself once that has shown what is wrong.
+        await page
+          .locator('[data-captain-item="ask:a3"]', { hasText: "2 checks failed" })
+          .waitFor();
         await page.waitForTimeout(550);
         const sent = await tapTwice(
           page,

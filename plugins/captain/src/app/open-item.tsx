@@ -19,7 +19,7 @@ import {
 } from "react";
 import { beforeImages, hasImages } from "../contract/item-images.ts";
 import { age, isNote, type AskItem, type BlockedItem, type QueueItem } from "../contract/queue.ts";
-import { buildReviewLink } from "../contract/ship.ts";
+import { buildReviewLink, SHIP_ANSWER } from "../contract/ship.ts";
 import { openTitle, taskLink } from "../contract/task-url.ts";
 import {
   BrowserPreview,
@@ -45,6 +45,7 @@ import {
   ItemAnswerEditor,
   RelatedNotes,
   useItemCommands,
+  useOpenShip,
   useShipAskReview,
   type Action,
 } from "./item-controls.tsx";
@@ -103,6 +104,12 @@ export type OpenItemProps = {
   /** The server holds this answer; the refreshed list may still be on its way. */
   onAnswered: (askId: string, answer: string) => void;
   focusReturnRef: RefCallback<HTMLElement>;
+  /** Ships it if the server finds that it still passes; `ready` when that is known already. */
+  onShip?: (askId: string, ready: boolean) => void;
+  /** The server is looking at the change, after a press on Ship. */
+  checking?: boolean;
+  /** Why the server just refused to ship it. */
+  stop?: string | undefined;
 };
 
 /** Everything an opened item can do, and what came of it. */
@@ -114,7 +121,20 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
   const [draft, setDraft] = useOtherDraft(captainId, item.key);
   const setError = (error: string | null) => patch({ error });
   const commands = useItemCommands(captainId, item.key, root, setError, onNotice);
-  const { review, ship } = useShipAskReview(captainId, item);
+  const send = async (askId: string, text: string, feedback?: string) => {
+    if (!(await commands.answer(askId, text, feedback))) return;
+    onAnswered(askId, text);
+    setDraft(null);
+    patch({ editing: false });
+  };
+  const askId = item.kind === "ask" ? item.id : "";
+  const { review, ship } = useOpenShip(
+    captainId,
+    item,
+    { stop: props.stop, checking: props.checking },
+    (ready) => props.onShip?.(askId, ready),
+    () => void send(askId, SHIP_ANSWER),
+  );
   const browser = itemBrowser(item);
   const session = useSessionState(browser);
   const tell = (note: string) => patch({ note, error: null });
@@ -145,13 +165,7 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
       setDraft(null);
       patch({ editing: false });
     },
-    send: (askId: string, text: string, feedback?: string) =>
-      void (async () => {
-        if (!(await commands.answer(askId, text, feedback))) return;
-        onAnswered(askId, text);
-        setDraft(null);
-        patch({ editing: false });
-      })(),
+    send: (...answer: Parameters<typeof send>) => void send(...answer),
     actions: itemActions(item, {
       ...commands,
       navigate,
@@ -198,7 +212,7 @@ function OpenAny(props: BodyProps) {
       answers={isStepsAsk(item) ? null : <Answers {...props} model={model} ship={ship} />}
       links={ship ? <ShipLinks captainId={captainId} item={ship} review={review} /> : null}
     >
-      {ship ? <ShipProblems item={ship} review={review} /> : null}
+      {ship ? <ShipProblems item={ship} review={review} stop={props.stop} /> : null}
       {item.kind === "blocked" && (item.secret || item.sudo) ? <FormRequest item={item} /> : null}
       {text ? (
         <LongText

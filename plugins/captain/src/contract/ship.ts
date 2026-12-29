@@ -440,14 +440,18 @@ export function shipHold(review: ShipReviewResult): ShipHold | null {
 }
 
 /**
- * Whether Ship can lead nowhere: its answer covers the reviewed commit alone, which is no longer
- * the change's newest, or whose pull request is already merged or closed.
+ * Why Ship can lead nowhere, or null: its answer covers the reviewed commit alone, which is no
+ * longer the change's newest, or whose pull request is already merged or closed.
  */
-export const cannotShip = (
+export function shipOver(
   ship: Pick<ShipPreview, "headMoved" | "path" | "pr"> | null,
   liveHead?: ShipLiveHeadState,
-): boolean =>
-  liveHead === "moved" || (ship !== null && (ship.headMoved !== null || isPullRequestOver(ship)));
+): ShipHold | null {
+  if (liveHead === "moved" || (ship !== null && ship.headMoved !== null))
+    return holdFor("New commit");
+  return ship !== null && isPullRequestOver(ship) ? holdFor(`Already ${ship.pr!.state}`) : null;
+}
+export const cannotShip = (...of: Parameters<typeof shipOver>): boolean => shipOver(...of) !== null;
 
 const isPullRequestOver = ({ path, pr }: Pick<ShipPreview, "path" | "pr">) =>
   path !== "direct" && (pr?.state === "merged" || pr?.state === "closed");

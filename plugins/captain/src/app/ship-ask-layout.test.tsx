@@ -58,12 +58,12 @@ function renderShip(opts: RenderShipOpts = {}) {
   });
 }
 
-/** The banner with the question open. One that needs a look opens by itself. */
+/** The banner with the question open. One known to lead nowhere opens by itself. */
 async function openShip(opts: RenderShipOpts = {}) {
-  const { slot } = renderShip(opts);
+  const { slot, of } = renderShip(opts);
   await U.findId(slot, "captain-needs-you");
   if (U.openKey() === null) U.toggleRow(KEY);
-  return { slot, facts: await U.findId(slot, "captain-ship-ask"), row: U.row(KEY) };
+  return { slot, of, facts: await U.findId(slot, "captain-ship-ask"), row: U.row(KEY) };
 }
 
 /** A class token that makes a box: a border width, a background, or padding. */
@@ -222,10 +222,9 @@ describe("an opened ship question", () => {
     ["stale checks", { checksStale: true }, "ship-checks-badge", "3 checks passed (stale"],
     ["a moved head", MOVED, "ship-head-moved", "PR moved to eeeeeee after this review"],
     ["a skipped review", { verdict: "skipped" }, "ship-verdict", "Review skipped"],
-  ])("%s opens the row and comes before the reason to ship", async (_, trouble, id, says) => {
-    const { slot } = renderShip({ data: summary(trouble), detail: "Why it ships." });
+  ])("%s comes before the reason to ship", async (_, trouble, id, says) => {
+    const { slot } = await openShip({ data: summary(trouble), detail: "Why it ships." });
     const bad = await U.findId(slot, id);
-    expect(U.openKey()).toBe(KEY);
     U.hasText(bad, says);
     expect(U.byId(slot, "ship-trouble").contains(bad)).toBe(true);
     const reason = slot.container.querySelector("[data-captain-text]")!;
@@ -263,19 +262,20 @@ describe("an opened ship question", () => {
     U.follows(U.byId(slot, "ship-pr-link"), U.btn(slot, "View diff"));
   });
 
-  test("a question stored without a preview offers nothing while its review loads, and never shimmers", async () => {
+  test("a question stored without a preview offers Ship while its review loads, and never shimmers", async () => {
     const { slot } = renderShip({ legacy: true, review: () => new Promise<never>(() => {}) });
-    // The row waits for the review before it offers Ship.
-    await U.findId(slot, "captain-needs-you");
-    U.noBtns(slot, `Ship ${TASK}`, `Review ${TASK}`);
+    await U.findBtn(slot, `Ship ${TASK}`);
     U.toggleRow(KEY);
+    U.btn(slot, "Ship");
     expect(U.attr(U.byId(slot, "captain-ship-ask"), "aria-busy")).toBe("true");
     expect(slot.container.querySelector(".animate-pulse")).toBeNull();
   });
 });
 
-test("a lone question whose review cannot be read opens once, says so, and stops asking", async () => {
-  const { slot, of } = renderShip({ review: () => Promise.reject(new Error("gh auth expired")) });
+test("a lone question whose review cannot be read stays open, says so, and stops asking", async () => {
+  const { slot, of } = await openShip({
+    review: () => Promise.reject(new Error("gh auth expired")),
+  });
   U.hasText(await U.findId(slot, "ship-error-reason"), "gh auth expired");
   expect(U.openKey()).toBe(KEY);
   // Each reader that mounts may ask once. The row used to open and close without end, and ask

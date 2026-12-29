@@ -23,6 +23,8 @@ async function open(item: QueueItem) {
     [item.kind === "ask" ? "asks" : item.kind === "note" ? "notes" : "crew"]: [item],
   });
   const card = await U.findId(view.slot, "captain-needs-you");
+  // A change is a row until it is opened.
+  if (item === passedShip) U.toggleRow(item.key);
   await waitFor(() => expect(U.openKey()).toBe(item.key));
   return { ...view, card };
 }
@@ -104,7 +106,9 @@ test.each([
   expect(U.key(action, "Enter")).toBe(false);
   expect(inputsOf("resolveAsk")).toEqual([]);
   fireEvent.click(action);
-  await U.rpcInputs(inputsOf, "resolveAsk", [{ askId: "a1", answer }]);
+  if (item !== passedShip) return U.rpcInputs(inputsOf, "resolveAsk", [{ askId: "a1", answer }]);
+  // Its review is not in, so the server looks first.
+  await U.rpcInputs(inputsOf, "shipReady", [{ captainId: A.CAPTAIN, askIds: ["a1"] }]);
 });
 
 test.each([

@@ -34,12 +34,12 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import {
-  cannotShip,
   HOLD_ANSWER,
   isShipApproval,
   isShipCaution,
   SHIP_ANSWER,
   shipHold,
+  shipOver,
   type ShipHold,
 } from "../contract/ship.ts";
 import {
@@ -58,6 +58,7 @@ import { HELD, HeldFill, useMeant, useSteadyRead } from "./loading.tsx";
 import { prefillText } from "./other-drafts.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 import { isShipAsk, isUnread, shipAskTitle, shipLines } from "./ship-ask.tsx";
+import { useShipPress } from "./ship-check.ts";
 import { itemTitle, useDefer } from "./snooze.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
@@ -92,6 +93,8 @@ export type Action = {
   disabled?: boolean;
   /** Not known to be right yet: its place is kept, and nothing is offered. */
   held?: boolean;
+  /** Set on Ship: whether the server is looking at the change because of a press (see `ShipWord`). */
+  checking?: boolean;
   /**
    * What it goes by. When that changes the buttons may move, as under the checks that failed, so a
    * press just after is not meant for this one.
@@ -110,54 +113,73 @@ export type Action = {
   shipAnswer?: boolean;
 };
 
-/** What a ship question's live review says of its answers. */
+/** What an opened ship question's answers go by. */
 export type ShipLive = {
-  /**
-   * Whether something speaks against shipping: `unread` until the review first answers or fails, as
-   * what was stored with the question may no longer hold.
-   */
-  caution: boolean | "unread";
-  /** The lines above the answers, which move them as they come and go. */
+  /** Whether Ship goes without its mark: something speaks against it, or nothing is known yet. */
+  caution: boolean;
+  /** The lines beside the answers, which move them as they come and go. */
   lines: string;
+  checking: boolean;
+  press: () => void;
 };
-const UNREAD: ShipLive = { caution: "unread", lines: "" };
-
-/** A ship question's live review; for any other item, one that is never read. */
-export function useShipAskReview(captainId: string, item: QueueItem | undefined) {
-  const ask = item?.kind === "ask" && item.askKind === "ship" ? item : null;
-  const askId = ask?.id ?? "a0";
-  const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
-  const read = useCaptainQuery("shipReview", input, ask !== null);
-  const review = useSteadyRead(read, askId);
-  const errorReason = review.error?.message ?? review.data?.unavailableReason ?? null;
-  const ship: ShipLive =
-    ask === null
-      ? UNREAD
-      : {
-          caution: isUnread(review)
-            ? "unread"
-            : isShipCaution(review.data?.summary ?? ask.ship, errorReason),
-          lines: shipLines(ask, review),
-        };
-  return { review, ship };
-}
-
-/** How often a ship question whose checks still run is read again while it shows. */
-const CHECKS_POLL_MS = 60_000;
 
 /** A blocker the crew reported on the same task, folded into this item. */
 export const hasBlocker = (item: QueueItem): boolean =>
   item.related?.some((note) => note.noteKind === "blocker") === true;
 
 /**
- * How a ship question stands. `hold` is why it needs a look first, null when it does not, and
- * undefined while its live review loads; a blocker on the same task always needs one. `over` is
- * whether Ship can lead nowhere, whatever `hold` says, by what was stored with the question where
- * its live review cannot be read.
+ * A ship question's live review; for any other item, one that is never read. `hold` is why the
+ * change needs a look first, null when it does not, and undefined while the review is `unread` and
+ * the question itself knows of nothing: a blocker, or that Ship can lead nowhere.
+ */
+export function useShipAskReview(captainId: string, item: QueueItem | undefined) {
+  const ask = item?.kind === "ask" && item.askKind === "ship" ? item : null;
+  const askId = ask?.id ?? "a0";
+  const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
+  const read = useCaptainQuery("shipReview", input, ask !== null);
+  const review = useSteadyRead(read, askId);
+  const { data, error } = review;
+  const unread = isUnread(review);
+  const preview = data?.summary ?? ask?.ship ?? null;
+  let hold: ShipHold | null | undefined;
+  if (item !== undefined && hasBlocker(item)) hold = { reason: "Blocker", failed: false };
+  else if (data !== undefined) hold = shipHold(data);
+  else if (error !== null) hold = { reason: "Couldn’t load", failed: false };
+  else hold = shipOver(preview) ?? undefined;
+  return { review, unread, hold, preview, ask };
+}
+
+/** An opened ship question: its live review, and what its answers go by. */
+export function useOpenShip(
+  captainId: string,
+  item: QueueItem,
+  { stop, checking = false }: { stop: string | undefined; checking: boolean | undefined },
+  check: (ready: boolean) => void,
+  own: () => void,
+): { review: ReturnType<typeof useShipAskReview>["review"]; ship: ShipLive } {
+  const { review, unread, hold, preview, ask } = useShipAskReview(captainId, item);
+  const press = useShipPress({ hold, unread, checking }, check, own);
+  const reason = review.error?.message ?? review.data?.unavailableReason;
+  const ship = {
+    caution: unread || isShipCaution(preview, reason),
+    lines: ask === null ? "" : `${shipLines(ask, review)} ${stop} ${checking}`,
+    checking,
+    press,
+  };
+  return { review, ship };
+}
+
+/** How often a ship question whose checks still run is read again while it shows. */
+const CHECKS_POLL_MS = 60_000;
+
+/**
+ * How a ship question stands (see `useShipAskReview`), read again while its checks run. `over` is
+ * whether Ship can lead nowhere, whatever `hold` says, by what was stored with the question until
+ * its live review is read.
  */
 export function useShipHold(captainId: string, item: QueueItem | undefined) {
-  const { review, ship } = useShipAskReview(captainId, item);
-  const { data, error, refetch } = review;
+  const { review, unread, hold, preview } = useShipAskReview(captainId, item);
+  const { data, refetch } = review;
   const pending = data?.summary?.checks.status === "pending";
   const visible = usePageVisible();
   const reread = useRef(refetch);
@@ -169,12 +191,7 @@ export function useShipHold(captainId: string, item: QueueItem | undefined) {
     const timer = setInterval(() => void reread.current(), CHECKS_POLL_MS);
     return () => clearInterval(timer);
   }, [pending, visible]);
-  let hold: ShipHold | null | undefined;
-  if (item !== undefined && hasBlocker(item)) hold = { reason: "Blocker", failed: false };
-  else if (data !== undefined) hold = shipHold(data);
-  else if (error !== null) hold = { reason: "Couldn’t load", failed: false };
-  const preview = data?.summary ?? (item?.kind === "ask" ? item.ship : null) ?? null;
-  return { hold, preview, ship, over: cannotShip(preview, data?.liveHead) };
+  return { hold, unread, preview, over: shipOver(preview, data?.liveHead) !== null };
 }
 
 type RelatedNotesProps = {
@@ -563,19 +580,13 @@ function actionButtonMeta(
     action.tooltip && prefill !== undefined
       ? `${action.tooltip} · ${PREFILL_HINT}`
       : action.tooltip;
-  const own = cn(
-    className,
-    // As wide with the recommended mark as without it.
-    action.shipAnswer && action.primary && "min-w-19!",
-    action.held && HELD,
-  );
   return {
     classes: bannerKind
       ? cn(
           BANNER_CONTROL,
           action.primary && BANNER_PRIMARY,
           action.host !== undefined && "max-w-full min-w-0 @2xl:max-w-80 @2xl:shrink-0",
-          own,
+          className,
         )
       : cn(
           TAP,
@@ -583,7 +594,7 @@ function actionButtonMeta(
           action.shipAnswer && "min-w-0",
           // The theme greys a plain primary button; Ship keeps the banner's white fill.
           action.shipAnswer && action.primary && [surface.bannerHover, BANNER_PRIMARY],
-          own,
+          className,
         ),
     title: bannerKind ? tooltip : undefined,
     labelTitle: bannerKind && tooltip !== undefined ? undefined : action.label,
@@ -607,23 +618,32 @@ function usePress(
   };
 }
 
-export function ActionButton(props: {
+/**
+ * Ship's word, or what it says while the server looks at the change. The button is as wide as the
+ * longer of the two from the start, and holds its recommended mark within that.
+ */
+export const ShipWord = ({ checking, children }: { checking: boolean; children: ReactNode }) => (
+  <span className="grid min-w-0 justify-items-center after:invisible after:h-0 after:overflow-hidden after:tracking-tight after:content-['Checking…']">
+    <span
+      className={cn("flex max-w-full min-w-0 items-center gap-1.5", checking && "tracking-tight")}
+    >
+      {checking ? "Checking…" : children}
+    </span>
+  </span>
+);
+
+/** What a button says: its icon, its label, and where it leads or what it means. */
+function ActionWord(props: {
   action: Action;
-  bannerKind?: BannerKind;
-  className?: string;
-  onPrefill?: (text: string) => void;
-  controlRef?: (node: HTMLButtonElement | null) => void;
+  bannerKind: BannerKind | undefined;
+  title: string | undefined;
 }) {
-  const { action, bannerKind, className, onPrefill, controlRef } = props;
-  const Control = bannerKind ? CompactButton : Button;
-  const prefill = onPrefill === undefined ? undefined : action.prefill;
-  const meta = actionButtonMeta(action, bannerKind, prefill, className);
-  const onClick = usePress(action, prefill, onPrefill);
+  const { action, bannerKind } = props;
   // The banner writes the detail beside the button.
   const showDetail = action.detail !== undefined && bannerKind === undefined;
   const label = (
     <span
-      title={meta.labelTitle}
+      title={props.title}
       className={cn(
         showDetail ? "truncate" : "min-w-0 truncate text-start [unicode-bidi:plaintext]",
         !showDetail && action.host !== undefined && "shrink",
@@ -632,25 +652,8 @@ export function ActionButton(props: {
       {action.label}
     </span>
   );
-  return (
-    <Control
-      ref={controlRef}
-      type="button"
-      data-captain-answer=""
-      size="sm"
-      variant={action.primary ? "default" : "outline"}
-      className={meta.classes}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && !action.direct && approvalLabel(action.label))
-          event.preventDefault();
-      }}
-      title={meta.title}
-      aria-description={meta.description}
-      aria-hidden={action.held}
-      disabled={action.disabled || action.held}
-      onClick={onClick}
-    >
-      <HeldFill held={action.held} />
+  const inside = (
+    <>
       {action.icon !== undefined ? (
         <Icon
           name={action.icon}
@@ -703,6 +706,49 @@ export function ActionButton(props: {
           Recommended
         </span>
       ) : null}
+    </>
+  );
+  return action.checking === undefined ? (
+    inside
+  ) : (
+    <ShipWord checking={action.checking}>{inside}</ShipWord>
+  );
+}
+
+export function ActionButton(props: {
+  action: Action;
+  bannerKind?: BannerKind;
+  className?: string;
+  onPrefill?: (text: string) => void;
+  controlRef?: (node: HTMLButtonElement | null) => void;
+}) {
+  const { action, bannerKind, className, onPrefill, controlRef } = props;
+  const Control = bannerKind ? CompactButton : Button;
+  const prefill = onPrefill === undefined ? undefined : action.prefill;
+  const meta = actionButtonMeta(action, bannerKind, prefill, cn(className, action.held && HELD));
+  const onClick = usePress(action, prefill, onPrefill);
+  return (
+    <Control
+      ref={controlRef}
+      type="button"
+      data-captain-answer=""
+      size="sm"
+      variant={action.primary ? "default" : "outline"}
+      className={meta.classes}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && !action.direct && approvalLabel(action.label))
+          event.preventDefault();
+      }}
+      title={meta.title}
+      aria-description={meta.description}
+      aria-hidden={action.held}
+      disabled={action.disabled || action.held}
+      // Not `disabled`, which would drop the focus of whoever just pressed it.
+      aria-disabled={action.checking || undefined}
+      onClick={onClick}
+    >
+      <HeldFill held={action.held} />
+      <ActionWord {...{ action, bannerKind }} title={meta.labelTitle} />
     </Control>
   );
 }
@@ -727,7 +773,7 @@ type ActionContext = {
   navigate: ReturnType<typeof useBbNavigate>;
   sdk: ReturnType<typeof useSdk>;
   fail: (error: unknown) => void;
-  /** What the live review of a ship question says. */
+  /** What a ship question's answers go by; every surface that opens one has it. */
   ship?: ShipLive;
   /** Open a plan ask's feedback box; without it the ask offers no Request changes. */
   requestChanges?: () => void;
@@ -831,7 +877,7 @@ function askActions(
       },
     ];
   }
-  const { caution, lines } = ctx.ship ?? UNREAD;
+  const { caution = true, lines = "", checking = false } = ctx.ship ?? {};
   return item.options.map((option, index) => {
     const first = index === 0;
     const base = {
@@ -850,13 +896,11 @@ function askActions(
       return {
         ...base,
         label: SHIP_ANSWER,
-        run: () => ctx.answer(item.id, SHIP_ANSWER),
+        run: () => ctx.ship?.press(),
         // Always the filled button: caution only drops the recommendation.
         primary: true,
         recommended: first && !caution,
-        held: caution === "unread",
-        // It also comes up in a place that was empty.
-        settles: caution === "unread" ? "" : `ship ${lines}`,
+        checking,
         tooltip: `Ship — ${hint}`,
       };
     }

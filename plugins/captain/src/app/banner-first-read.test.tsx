@@ -183,28 +183,22 @@ test("captain-3: while one repo still loads, the tasks of the others show", asyn
 const FAILED = A.makeShipChecks({ status: "failed", passed: 1, failed: 2, items: [] });
 const PENDING = A.makeShipChecks({ status: "pending", passed: 2, pending: 3 });
 
-test("captain-12: a change's row has no button until it is known which, and none is pressed by mistake", async () => {
+test("captain-12: a change's row has its Ship from the start, and nothing guessed beside it", async () => {
   const review = A.deferred<ShipReviewResult>();
   const summary = A.makeShipSummary();
   // Two questions, so that neither opens by itself.
   const { slot, of } = A.renderCaptainBanner(banner, {
     asks: [A.makeShipAsk(summary), A.makeAsk({ id: "a2" })],
-    rpc: { shipReview: () => review.promise, shipReady: () => ({ results: [] }) },
+    rpc: { shipReview: () => review.promise, shipReady: () => new Promise(() => {}) },
   });
-  await U.findId(slot, "captain-needs-you");
-  await waitFor(() => expect(of("shipReview").length).toBeGreaterThan(0));
-  const names = () =>
-    [...U.row(KEY).querySelectorAll("button")].map((b) => b.ariaLabel ?? b.textContent);
-  expect(names().filter((name) => /^(?:Ship|Review) BBP/u.test(name ?? ""))).toEqual([]);
-  expect(shimmers(slot.container)).toBe(0);
-
-  review.resolve(answerOf(summary));
   const ship = await U.findBtn(slot, "Ship BBP-282");
-  // It came up under the pointer: that press was not for it. One from the keyboard is.
+  expect(shimmers(slot.container)).toBe(0);
+  U.noText(U.row(KEY), /check|review/iu);
+  expect(
+    U.row(KEY).querySelector(".text-success-foreground svg, svg.text-success-foreground"),
+  ).toBeNull();
+  // Drawn with the banner, so the first press on it counts.
   U.mouse(ship);
-  await U.settle(20);
-  expect(of("shipReady")).toHaveLength(0);
-  fireEvent.click(ship);
   await waitFor(() => expect(of("shipReady")).toHaveLength(1));
   cleanup();
 
@@ -213,10 +207,12 @@ test("captain-12: a change's row has no button until it is known which, and none
     rpc: { shipReview: () => answerOf({ ...summary, checks: FAILED }) },
   });
   const heldShip = await U.findBtn(held.slot, "Ship BBP-282");
+  await held.slot.findByText("2 checks failed");
   U.mouse(heldShip);
   await U.settle(20);
   const calls = () => ["resolveAsk", "shipReady"].map((method) => held.of(method).length);
   expect(calls()).toEqual([0, 0]);
+  await U.settle(500);
   fireEvent.click(heldShip);
   await waitFor(() => expect(calls()).toEqual([1, 0]));
 });
@@ -229,13 +225,18 @@ async function openRow(slot: Slot, name: RegExp) {
 /** The answer, with or without its mark: a row of the Overview starts with the word too. */
 const SHIP = /^Ship ?(?:Recommended)?$/u;
 /** An opened ship question, stored with `preview`, whose live review the test answers. */
-async function openShip(where: "banner" | "Overview", preview: ShipSummary) {
+async function openShip(
+  where: "banner" | "Overview",
+  preview: ShipSummary,
+  more: Record<string, () => unknown> = {},
+) {
   const reviews: ReturnType<typeof A.deferred<ShipReviewResult>>[] = [];
   const rpc = {
     shipReview: () => {
       reviews.push(A.deferred<ShipReviewResult>());
       return reviews.at(-1)!.promise;
     },
+    ...more,
   };
   const ask = A.makeShipAsk(preview);
   const slot =
@@ -256,19 +257,20 @@ async function openShip(where: "banner" | "Overview", preview: ShipSummary) {
 }
 
 test.each(["banner", "Overview"] as const)(
-  "captain-5, captain-20, captain-25: the %s offers no Ship, no checks and no diff on what was stored",
+  "captain-5, captain-20, captain-25: the %s offers Ship, but no checks and no diff on what was stored",
   async (where) => {
     for (const checks of [PENDING, FAILED, A.makeShipChecks()]) {
       const stored = A.makeShipSummary({ checks, checksStale: true });
       const { slot, root, reviews } = await openShip(where, stored);
-      U.noBtns(slot, SHIP, "View diff", "Retry checks");
+      const ship = U.btn(slot, "Ship");
+      U.noBtns(slot, "View diff", "Retry checks");
       U.noText(root(), /check|stale|Recommended/iu);
       U.hasText(root(), "Review passed", "1 file", "+40");
       U.btn(slot, "Don’t ship");
       expect(U.queryId(slot, "ship-trouble")).toBeNull();
-      // The places of the checks, Ship and View diff, still in the banner.
-      expect(shimmers(root())).toBe(where === "banner" ? 0 : 3);
-      expect(root().querySelectorAll("button[aria-hidden=true]:disabled")).toHaveLength(2);
+      // The places of the checks and View diff, still in the banner.
+      expect(shimmers(root())).toBe(where === "banner" ? 0 : 2);
+      expect(root().querySelectorAll("button[aria-hidden=true]:disabled")).toHaveLength(1);
       const said = () =>
         [...root().querySelectorAll("[data-captain-loading-status]")].map((el) => el.textContent);
       await waitFor(() => expect(said()).toEqual(["Loading ship review…"]));
@@ -277,7 +279,7 @@ test.each(["banner", "Overview"] as const)(
       expect(root().querySelector("[aria-busy=true] [data-captain-loading-status]")).toBeNull();
 
       reviews.at(-1)!.resolve(answerOf(A.makeShipSummary()));
-      await U.findBtn(slot, /^Ship ?Recommended$/u);
+      expect(await U.findBtn(slot, /^Ship ?Recommended$/u)).toBe(ship);
       U.btn(slot, "View diff");
       U.hasText(root(), "3 checks passed");
       expect(shimmers(root())).toBe(0);
@@ -319,10 +321,54 @@ test.each(["banner", "Overview"] as const)(
   },
 );
 
+test("captain-12: Ship pressed early in the Overview has the server look first, and stays with its reason", async () => {
+  const replies: ReturnType<typeof A.deferred<unknown>>[] = [];
+  const { slot, reviews } = await openShip("Overview", A.makeShipSummary(), {
+    shipReady: () => {
+      replies.push(A.deferred());
+      return replies.at(-1)!.promise;
+    },
+  });
+  const inputs = (method: string) =>
+    slot.inspection.rpcCalls.filter((call) => call.method === method).map((call) => call.input);
+  const button = () => U.btn(U.byId(slot, "captain-overview-answer"), /^(?:Ship|Checking…)/u);
+  const ship = button();
+  ship.focus();
+  U.mouse(ship);
+  await waitFor(() => U.hasText(ship, "Checking…"));
+  U.mouse(ship);
+  fireEvent.click(ship);
+  await U.settle(20);
+  expect(inputs("shipReady")).toEqual([{ captainId: CAPTAIN, askIds: ["a1"] }]);
+  U.focused(ship);
+  // Closed and opened again, it is still being looked at.
+  const row = slot.getByRole("button", { name: /Ship ask banner layout/u });
+  fireEvent.click(row);
+  fireEvent.click(row);
+  U.hasText(button(), "Checking…");
+
+  replies[0]!.resolve({ results: [{ askId: "a1", state: "stopped", reason: "Checks not read" }] });
+  await slot.findByText("Not shipped: Checks not read");
+  U.hasText(button(), "Ship");
+  U.follows(button(), U.byId(slot, "ship-trouble"));
+
+  await U.settle(500);
+  U.mouse(button());
+  await waitFor(() => expect(replies).toHaveLength(2));
+  button().focus();
+  replies[1]!.resolve({ results: [{ askId: "a1", state: "answered", reason: null }] });
+  await slot.findByText("Sending…");
+  U.noBtns(slot, SHIP, "Don’t ship");
+  U.focused(U.byId(slot, "captain-overview-answer"));
+  expect(inputs("resolveAsk")).toEqual([]);
+  expect(reviews.length).toBeGreaterThan(0);
+});
+
 const GOOD = A.makeShipChecks();
 /** How often an answer was sent. */
 const sent = (slot: Slot) =>
-  slot.inspection.rpcCalls.filter(({ method }) => method === "resolveAsk").length;
+  slot.inspection.rpcCalls.filter(({ method }) => ["resolveAsk", "shipReady"].includes(method))
+    .length;
 test.each([
   ["Dismiss", "dismiss"],
   ["Remind me later", "defer"],
@@ -392,17 +438,15 @@ test.each(
 );
 
 test.each(["banner", "Overview"] as const)(
-  "captain-25: where nothing moves in the %s, Don’t ship takes a press at once, and Ship one from the keyboard",
+  "captain-25: where nothing moves in the %s, Don’t ship and Ship take a press at once",
   async (where) => {
     for (const press of [
       (slot: Slot) => U.mouse(U.btn(slot, "Don’t ship")),
-      (slot: Slot) => fireEvent.click(U.btn(slot, SHIP)),
+      (slot: Slot) => U.mouse(U.btn(slot, SHIP)),
     ]) {
       const { slot, reviews } = await openShip(where, A.makeShipSummary());
       reviews.at(-1)!.resolve(answerOf(A.makeShipSummary()));
-      // Ship itself came up where there was nothing to press.
-      U.mouse(await U.findBtn(slot, SHIP));
-      await U.settle(20);
+      await U.findBtn(slot, /^Ship ?Recommended$/u);
       expect(sent(slot)).toBe(0);
       press(slot);
       await waitFor(() => expect(sent(slot)).toBe(1));
@@ -423,7 +467,7 @@ test.each(["banner", "Overview"] as const)(
     const { slot, root, reviews } = await openShip(where, none);
     U.noText(root(), "No file changes");
     reviews.at(-1)!.resolve(answerOf(none));
-    await U.findBtn(slot, SHIP);
+    await U.findBtn(slot, /^Ship ?Recommended$/u);
     U.hasText(root(), "No file changes");
   },
 );
