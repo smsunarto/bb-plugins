@@ -485,7 +485,14 @@ export function ModelPickerContent(props: {
           // A fixed height, so switching tabs never resizes the sheet under the thumb.
           sheet ? "h-[min(28rem,70dvh)] w-full" : "max-h-[344px] w-screen max-w-[360px]",
         )}
-        style={sheet ? undefined : { minHeight: `calc(${minHeightUnits} * 4px + 1px)` }}
+        // Never taller than the popover's own cap, which would hide the last rows.
+        style={
+          sheet
+            ? undefined
+            : {
+                minHeight: `min(${minHeightUnits * 4 + 1}px, var(--radix-popover-content-available-height, 100dvh))`,
+              }
+        }
       >
         {!isSearching && (catalog.providers.length > 0 || !catalog.providersKnown) ? (
           <ProviderRail
@@ -557,7 +564,7 @@ export function ModelPickerContent(props: {
             aria-label="Models"
             aria-busy={loading || undefined}
             className={cn(
-              "min-h-0 overflow-y-auto overscroll-y-contain py-1 pl-2 [scrollbar-gutter:stable]",
+              "min-h-0 overflow-y-auto overscroll-y-contain px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
               sheet && "pb-3",
               count || placeholders ? "flex-1" : "h-0",
             )}

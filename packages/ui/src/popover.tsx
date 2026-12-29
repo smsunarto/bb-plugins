@@ -17,6 +17,7 @@ import {
   preventOverlayTriggerSelection,
 } from "./overlay-trigger";
 import { useCloseWhenAnchorDetaches } from "./overlay-anchor";
+import { OVERLAY_COLLISION_PADDING, OVERLAY_SCROLL_CLASS } from "./overlay-scroll";
 import { usePointerCoarse } from "./hooks/use-pointer-coarse";
 
 const ResponsivePopoverContext = React.createContext<ResponsiveOverlayContextValue>({
@@ -165,6 +166,7 @@ const PopoverContent = React.forwardRef<
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Content
           ref={ref}
+          collisionPadding={OVERLAY_COLLISION_PADDING}
           {...scopeProps}
           align={align}
           sideOffset={sideOffset}
@@ -174,6 +176,7 @@ const PopoverContent = React.forwardRef<
           }}
           className={cn(
             "z-50 w-72 rounded-md bg-popover p-4 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
+            OVERLAY_SCROLL_CLASS,
             className,
           )}
           {...props}
