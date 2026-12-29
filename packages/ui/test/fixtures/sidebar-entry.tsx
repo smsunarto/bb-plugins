@@ -16,6 +16,12 @@ import {
 // oxlint-disable-next-line jsx-a11y/anchor-has-content, jsx-a11y/control-has-associated-label -- the row names its target.
 const page = (name: string) => <a href={`#${name}`} data-page={name} />;
 const icon = <svg viewBox="0 0 24 24" data-icon="" />;
+/** A plugin's own icon, in the box bb draws around it. */
+const pluginIcon = (
+  <span className="inline-flex size-6 shrink-0" data-icon="" data-icon-root="">
+    <svg viewBox="0 0 24 24" data-icon-root="" className="size-full" />
+  </span>
+);
 const LONG = "A name that is much longer than the sidebar is wide, at every size";
 
 function Fixture() {
@@ -39,7 +45,7 @@ function Fixture() {
           </SidebarAction>
         }
       >
-        <SidebarBranch icon={icon} label="Branch" target={page("branch")} {...fold("branch")}>
+        <SidebarBranch icon={pluginIcon} label="Branch" target={page("branch")} {...fold("branch")}>
           {() => (
             <>
               <SidebarItem label="Child" target={page("child")} selected />

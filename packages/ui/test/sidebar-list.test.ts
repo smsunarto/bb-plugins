@@ -58,7 +58,9 @@ beforeAll(async () => {
       return { path, base, content: readFileSync(path, "utf8") };
     },
   });
-  const source = readFileSync(new URL("../src/sidebar-list.tsx", import.meta.url), "utf8");
+  const source = ["../src/sidebar-list.tsx", "./fixtures/sidebar-entry.tsx"]
+    .map((file) => readFileSync(new URL(file, import.meta.url), "utf8"))
+    .join("\n");
   css = [
     tailwind.build(source.match(/[\w:[\]./-]+/g) ?? []),
     ...["controls.css", "sidebar-list.css"].map((file) =>
@@ -115,6 +117,7 @@ const measure = (page: Page, label: string) =>
       width: box.width,
       chevron: left('[data-icon="ChevronDown"]'),
       icon: left('[data-icon=""]'),
+      iconSize: row.querySelector('[data-icon=""]')?.getBoundingClientRect().width ?? null,
       title: text.getBoundingClientRect().left - box.left,
       size: getComputedStyle(row).fontSize,
     };
@@ -132,12 +135,13 @@ const press = async (page: Page, ...keys: string[]) => {
 const link = (page: Page, name: string) => page.getByRole("link", { name, exact: true });
 
 describe("columns", () => {
-  for (const { name, options, height, size, first, one, two } of [
+  for (const { name, options, height, size, iconSize, first, one, two } of [
     {
       name: "desktop",
       options: DESKTOP,
       height: 32,
       size: "13px",
+      iconSize: 12,
       first: { icon: 10, title: 32 },
       one: { chevron: 10, icon: 30, title: 48 },
       two: { chevron: 26, icon: 46, title: 64 },
@@ -147,6 +151,7 @@ describe("columns", () => {
       options: PHONE,
       height: 44,
       size: "12px",
+      iconSize: 16,
       first: { icon: 12, title: 40 },
       one: { chevron: 12, icon: 32, title: 56 },
       two: { chevron: 28, icon: 48, title: 72 },
@@ -155,8 +160,14 @@ describe("columns", () => {
     test(name, () =>
       open(options, async (page) => {
         await page.getByRole("button", { name: "Open Branch" }).click();
-        expect(await measure(page, "Top")).toMatchObject({ chevron: null, ...first, height, size });
-        expect(await measure(page, "Branch")).toMatchObject({ ...one, height, size });
+        expect(await measure(page, "Top")).toMatchObject({
+          chevron: null,
+          ...first,
+          height,
+          size,
+          iconSize,
+        });
+        expect(await measure(page, "Branch")).toMatchObject({ ...one, height, size, iconSize });
         expect(await measure(page, "Child")).toMatchObject({ icon: null, title: two.title });
         expect(await measure(page, "Folder")).toMatchObject({ ...two, height });
       }),
@@ -166,15 +177,17 @@ describe("columns", () => {
 
 test("labels start where the rail beside the list says", () =>
   open(DESKTOP, async (page) => {
-    const starts = async (content: string) => {
+    const starts = async (content: string, name = "--sidebar-content-start") => {
       await page.evaluate(
-        (value) => document.body.style.setProperty("--sidebar-content-start", value),
-        content,
+        ([key, value]) => document.body.style.setProperty(key!, value!),
+        [name, content],
       );
       const list = (await page.getByRole("navigation").boundingBox())!.x;
       const row = (await link(page, "Row 1").boundingBox())!.x - list;
       return { row, title: row + (await measure(page, "Row 1")).title };
     };
+    // GTD Sidebar's rail says so under its own name.
+    expect(await starts("9px", "--gtd-content-start")).toEqual({ row: 1, title: 49 });
     expect(await starts("8px")).toEqual({ row: 0, title: 48 });
     expect(await starts("14px")).toEqual({ row: 6, title: 54 });
     // bb's framed macOS window leaves a pixel less: the row stays inside the clip.

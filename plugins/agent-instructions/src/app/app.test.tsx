@@ -416,6 +416,19 @@ test("Preview shows each part in order and what is left out", async () => {
   expect(calls("preview")[0]).toMatchObject({ provider: "claude-code", hostId: HOST });
 });
 
+test("a form opens on its first field, and again after it was closed", async () => {
+  const { slot } = await open("skills");
+  const add = () => slot.getAllByRole("button", { name: "New" }).at(-1)!;
+  await waitFor(() => add());
+  for (const _ of ["first", "again"]) {
+    fireEvent.click(add());
+    const name = await slot.findByRole("textbox", { name: "Name" });
+    expect(document.activeElement === name).toBe(true);
+    fireEvent.click(slot.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(slot.queryByRole("dialog") === null).toBe(true));
+  }
+});
+
 test("deleting one skill file or rule never waits on the other pages", async () => {
   const { slot } = await open("rules");
   await slot.findByText("Release checks");
