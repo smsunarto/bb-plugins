@@ -662,15 +662,25 @@ test("a task of a deleted project is refused with the command that starts it", a
 
 test("the command for a deleted project is not guessed from several repos", async () => {
   const s = await setup();
-  s.write("repos/WORLD.md", BOTH);
   s.write(FILE, `Repo: ${MONO}`);
   s.deleteProject();
-  for (const named of ["", `\n${BOTH}`]) {
-    s.world.description = PLAIN + named;
+  const unclear = `Repo: ${MONO}\nRepo:${ENGINE}`;
+  for (const [file, named] of [
+    [BOTH, ""],
+    [BOTH, BOTH],
+    [unclear, ""],
+  ]) {
+    s.write("repos/WORLD.md", file!);
+    s.world.description = `${PLAIN}\n${named}`;
     const { stdout } = await s.fail("dispatch WORLD-1 --role Implement");
     expect(stdout).toContain(`line of its repo in WORLD-1's brief, then dispatch again`);
     expect(stdout).not.toContain(`--repo ${ARGUS}`);
   }
+  // Nor is a project named whose own file cannot be read.
+  s.write(FILE, unclear);
+  s.world.description = `${PLAIN}\nRepo: ${MONO}`;
+  const { stdout } = await s.fail("dispatch WORLD-1 --role Implement");
+  expect(stdout).toContain("dispatch again with --repo and the ID of the live bb project");
 });
 
 test("only a branch name is taken as one, and other values are printed quoted", async () => {

@@ -314,8 +314,10 @@ async function checkProjectExists(ctx: RungCtx, unit: Unit, id: string, flags: F
   const { deps, captain, reader } = ctx;
   if (!(await reader.projectDeleted(id))) return;
   const dir = deps.registry.driveDir(captain.threadId);
-  const reposOf = (repo: Captain["repos"][number]) =>
-    readRepoLines(repoPolicy(deps.drive, dir, repo).body).repos;
+  const reposOf = (repo: Captain["repos"][number]) => {
+    const { repos, unreadable } = readRepoLines(repoPolicy(deps.drive, dir, repo).body);
+    return unreadable.length > 0 ? [] : repos;
+  };
   const dead = captain.repos.find((r) => r.bbProjectId === id);
   const named = readRepoLines(unit.task.description).repos;
   const candidates = named.length > 0 || !dead ? named : reposOf(dead);
