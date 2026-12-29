@@ -1,7 +1,15 @@
 import { experimental_Icon as Icon, Markdown } from "@get-bb/plugin-sdk/app";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { cn } from "../../../lib/utils.ts";
 import type { DocumentMetadata } from "../../documents/model.ts";
 import type { Preview, PreviewItem, PreviewSection } from "../../preview/preview.ts";
@@ -298,42 +306,89 @@ interface View {
 const anchor = (section: PreviewSection, item?: PreviewItem) =>
   item === undefined ? section.id : `${section.id}\0${item.id}`;
 
-/** A wide screen: the outline on the left, the text itself on the right. */
-function Document({ preview, targets, models, stale }: View & { stale: boolean }) {
+/** Where a click puts the top of its part: `scroll-mt-4`, or `scroll-mt-2` for an item. */
+const TOP = 16;
+
+/**
+ * Ties the outline to the text. The marked part is the first one still showing below `TOP`, so the
+ * part a click brought there is always the marked one.
+ */
+function useOutline(preview: Preview) {
+  const outline = useRef<HTMLElement>(null);
   const text = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState<string | null>(null);
-  // Follows the scroll: the outline marks the part nearest the top.
-  useEffect(() => {
-    const root = text.current;
-    if (root === null || typeof IntersectionObserver === "undefined") return;
-    const seen = new Set<string>();
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const { isIntersecting, target } of entries) {
-          const key = (target as HTMLElement).dataset["part"]!;
-          if (isIntersecting) seen.add(key);
-          else seen.delete(key);
-        }
-        const first = [...root.querySelectorAll<HTMLElement>("[data-part]")].find((part) =>
-          seen.has(part.dataset["part"]!),
-        );
-        if (first !== undefined) setActive(first.dataset["part"]!);
-      },
-      { root, rootMargin: "0px 0px -70% 0px" },
-    );
-    for (const part of root.querySelectorAll("[data-part]")) observer.observe(part);
-    return () => observer.disconnect();
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- new text has new parts.
-  }, [preview]);
-  const show = (key: string) => {
-    setActive(key);
-    [...(text.current?.querySelectorAll<HTMLElement>("[data-part]") ?? [])]
-      .find((part) => part.dataset["part"] === key)
-      ?.scrollIntoView({ block: "start" });
+  /** The part a click brought to the top and where it stopped, until the reader scrolls. */
+  const held = useRef<{ part: HTMLElement; top: number } | null>(null);
+
+  const topOf = (part: HTMLElement) =>
+    part.getBoundingClientRect().top - text.current!.getBoundingClientRect().top;
+  const parts = () => [...(text.current?.querySelectorAll<HTMLElement>("[data-part]") ?? [])];
+  const mark = () => {
+    const all = parts();
+    const line = (text.current?.getBoundingClientRect().top ?? 0) + TOP;
+    const at = all.find((part) => part.getBoundingClientRect().bottom > line) ?? all.at(-1);
+    if (at !== undefined) setActive(at.dataset["part"]!);
   };
+  const bring = (part: HTMLElement) => {
+    part.scrollIntoView({ block: "start" });
+    held.current = { part, top: topOf(part) };
+  };
+  const show = (key: string) => {
+    const part = parts().find(({ dataset }) => dataset["part"] === key);
+    if (part === undefined) return;
+    setActive(key);
+    bring(part);
+  };
+  const onScroll = () => {
+    // The click's own scroll, or the browser keeping the text still, leaves the part where it was.
+    if (held.current !== null && Math.abs(topOf(held.current.part) - held.current.top) > 1)
+      held.current = null;
+    mark();
+  };
+
+  // Runs once at the start, then when text arrives late or the window changes size.
+  useEffect(() => {
+    const pane = text.current;
+    // Test DOMs have no ResizeObserver; every browser bb supports does.
+    if (pane === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      // oxlint-disable-next-line react/exhaustive-effect-dependencies -- new text has new parts; the rest reads only refs.
+      if (held.current?.part.isConnected === true) bring(held.current.part);
+      else held.current = null;
+      mark();
+    });
+    observer.observe(pane);
+    observer.observe(pane.firstElementChild!);
+    return () => observer.disconnect();
+  }, [preview]);
+
+  // The outline follows the text. A clicked row is in view already, and must not move under the pointer.
+  useEffect(() => {
+    const list = outline.current;
+    const row = list?.querySelector("[aria-current]");
+    if (!list || !row || held.current !== null) return;
+    const view = list.getBoundingClientRect();
+    const { top, bottom } = row.getBoundingClientRect();
+    if (top < view.top + TOP) list.scrollTop -= view.top + TOP - top;
+    else if (bottom > view.bottom - TOP) list.scrollTop += bottom - view.bottom + TOP;
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- another row may be out of view.
+  }, [active]);
+
+  return { outline, text, active, show, onScroll };
+}
+
+/** Room after the last part, from where it starts, so that it can reach the top like any other. */
+const EndRoom = () => (
+  <div aria-hidden className="pointer-events-none absolute h-[calc(100%-0.5rem)] w-px" />
+);
+
+/** A wide screen: the outline on the left, the text itself on the right. */
+function Document({ preview, targets, models, stale }: View & { stale: boolean }) {
+  const { outline, text, active, show, onScroll } = useOutline(preview);
   return (
     <div className="@container flex min-h-0 flex-1 border-t border-border">
       <nav
+        ref={outline}
         aria-label="Parts"
         className={cn(
           "w-[16.75rem] shrink-0 border-r border-border px-2.5 py-4 @max-2xl:hidden",
@@ -381,9 +436,10 @@ function Document({ preview, targets, models, stale }: View & { stale: boolean }
       </nav>
       <div
         ref={text}
+        onScroll={onScroll}
         aria-busy={stale}
         className={cn(
-          "min-w-0 flex-1 px-10 pt-4 pb-[40vh] @max-2xl:px-5",
+          "relative min-w-0 flex-1 px-10 pt-4 pb-10 @max-2xl:px-5",
           SCROLL,
           stale && "opacity-60",
         )}
@@ -395,6 +451,7 @@ function Document({ preview, targets, models, stale }: View & { stale: boolean }
               aria-label={section.title}
               className={cn("pt-3 pb-6", index > 0 && "border-t border-border pt-5")}
             >
+              {section === preview.sections.at(-1) && section.items.length === 0 && <EndRoom />}
               <h2
                 data-part={anchor(section)}
                 title={section.title}
@@ -403,18 +460,20 @@ function Document({ preview, targets, models, stale }: View & { stale: boolean }
                 {section.title}
               </h2>
               {section.items.map((item) => (
-                <Part
-                  key={item.id}
-                  part={anchor(section, item)}
-                  item={item}
-                  active={active === anchor(section, item)}
-                  chips={
-                    item.when !== null &&
-                    scoped(item.when) && (
-                      <ReadBy when={item.when} targets={targets} models={models} />
-                    )
-                  }
-                />
+                <Fragment key={item.id}>
+                  {item === preview.sections.at(-1)?.items.at(-1) && <EndRoom />}
+                  <Part
+                    part={anchor(section, item)}
+                    item={item}
+                    active={active === anchor(section, item)}
+                    chips={
+                      item.when !== null &&
+                      scoped(item.when) && (
+                        <ReadBy when={item.when} targets={targets} models={models} />
+                      )
+                    }
+                  />
+                </Fragment>
               ))}
               {section.note !== null && (
                 <p className="pt-3 text-muted-foreground">{section.note}</p>
