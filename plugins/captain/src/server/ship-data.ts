@@ -31,7 +31,7 @@ import { readRemoteBaseMove, type BaseMove, type BaseMoveResult } from "./base-m
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { repoPolicy } from "./repos.ts";
 import { crewOnTask, readCrew, findCaptainRepo, type CrewThread } from "./crew.ts";
-import { errorMessage } from "./deadline.ts";
+import { errorMessage, httpStatus, withDeadline } from "./deadline.ts";
 import { Refusal, type Blocker, refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { type ShipVerdict } from "./roles.ts";
@@ -253,6 +253,90 @@ export const parseRepoLinesFromDrive = (markdown: string | null): string[] =>
     const repo = /^Repo:\s*([^\s]+)\s*$/iu.exec(line.trim())?.[1];
     return repo && isSafeRepo(repo) ? [repo] : [];
   });
+
+const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** The repos a Drive file or brief names, each once. */
+export const reposNamedIn = (markdown: string | null | undefined): string[] =>
+  parseRepoLinesFromDrive(markdown ?? null).filter(
+    (repo, i, all) => all.findIndex((other) => sameRepo(other, repo)) === i,
+  );
+
+/**
+ * The GitHub repo of a task. One `Repo:` line in its project's Drive file is the repo. Several
+ * lines are the repos the project holds: the task's round or its brief says which, else the only
+ * one that has its branch or commit. A task that none or several of them fit is refused.
+ */
+export async function resolveTaskRepo(input: {
+  task: Pick<TasksTask, "key" | "description">;
+  driveFile: string;
+  policy: string | null;
+  /** The repo of the task's review round, which stays the task's repo. */
+  saved: string | null | undefined;
+  /** What the task's work is called, and whether a repo has it. */
+  work: { name: string; isIn: (repo: string) => Promise<boolean> };
+}): Promise<string> {
+  const { task, driveFile, saved, work } = input;
+  const repos = reposNamedIn(input.policy);
+  const [only] = repos;
+  if (only === undefined)
+    refuseWith(
+      `${driveFile} has no Repo: <owner>/<repo> line`,
+      `write one "Repo: <owner>/<repo>" line to ${driveFile} in the Captain's Drive`,
+    );
+  if (repos.length === 1) return only;
+  const listed = `one of ${repos.join(", ")} from ${driveFile}`;
+  const inBrief = `write one "Repo: <owner>/<repo>" line in ${task.key}'s brief, with ${listed}`;
+  const known = saved ? repos.find((repo) => sameRepo(repo, saved)) : undefined;
+  const named = reposNamedIn(task.description);
+  if (named.length > 1) refuseWith(`${task.key}'s brief names ${named.length} repos`, inBrief);
+  if (named[0] !== undefined) {
+    const stated = repos.find((repo) => sameRepo(repo, named[0]!));
+    if (stated === undefined)
+      refuseWith(
+        `${task.key}'s brief names ${named[0]}, which ${driveFile} does not list`,
+        inBrief,
+      );
+    if (known !== undefined && known !== stated)
+      refuseWith(
+        `${task.key}'s brief names ${stated}, but its review round is on ${known}`,
+        `correct the Repo: line in ${task.key}'s brief, or use a new task for ${stated}`,
+      );
+    return stated;
+  }
+  if (known !== undefined) return known;
+  const holds = await orRefuse(
+    () => Promise.all(repos.map(work.isIn)),
+    (msg) => `cannot tell which repo ${task.key} is in: could not look for ${work.name} (${msg})`,
+    `check gh auth and retry, or ${inBrief}`,
+  );
+  const found = repos.filter((_, i) => holds[i]);
+  if (found.length === 1) return found[0]!;
+  return refuseWith(
+    `cannot tell which repo ${task.key} is in: ${work.name} is in ${found.join(" and ") || "none of " + repos.join(", ")}`,
+    found.length ? inBrief : `push it, or ${inBrief}`,
+  );
+}
+
+/** The `<owner>/<repo>` of a bb project's main folder, null when its remote is not on GitHub. */
+export function repoOfRemote(url: string | null | undefined): string | null {
+  const repo = /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/iu.exec(url ?? "")?.[1];
+  return repo && isSafeRepo(repo) ? repo : null;
+}
+
+/** Whether bb no longer has a project. A read that fails for another reason throws. */
+export async function isProjectDeleted(deps: Pick<CommandDeps, "bb">, projectId: string) {
+  try {
+    await withDeadline(
+      (signal) => deps.bb.sdk.projects.get({ projectId, signal }),
+      CAPTURE_DEADLINE_MS,
+    );
+    return false;
+  } catch (error) {
+    if (httpStatus(error) === 404) return true;
+    throw error;
+  }
+}
 
 /** Extracts a standalone `<label>: <value>` line from a task brief, ignoring fenced code blocks. */
 function parseBriefFieldLine(description: string | null | undefined, label: string): string | null {
@@ -544,8 +628,14 @@ export function createShipDataProvider(): ShipDataProvider {
   return {
     async hasCommit(repo, head, signal) {
       assertSha(head);
-      const { sha } = await api(repo, `commits/${head}`, z.object({ sha: z.string() }), signal);
-      return sha.toLowerCase() === head;
+      try {
+        const { sha } = await api(repo, `commits/${head}`, z.object({ sha: z.string() }), signal);
+        return sha.toLowerCase() === head;
+      } catch (error) {
+        // GitHub's answer for a commit the repo does not have.
+        if (/\bHTTP 422\b/u.test(errorMessage(error))) return false;
+        throw error;
+      }
     },
     async readRepoInfo(repo, signal) {
       assertRepo(repo);
@@ -742,7 +832,7 @@ async function resolveAttachedOpenPrs(
     if (parsed.repo.toLowerCase() !== prRepo.toLowerCase())
       refuseClassify(
         `${taskKey} PR #${attached.number} belongs to ${parsed.repo}, not ${prRepo}`,
-        `detach the mismatched PR or fix Repo: in ${repoPath}`,
+        `detach the mismatched PR or fix Repo: in ${repoPath} or the brief`,
       );
     const normalized = attached.state.trim().toLowerCase();
     if (normalized === "merged" || normalized === "closed") continue;
@@ -872,6 +962,32 @@ function setLru<V>(map: Map<string, V>, key: string, value: V): void {
 
 export type ShipService = ReturnType<typeof createShipService>;
 
+/** The one bb project the task's crew worked in, undefined when it had no crew. */
+async function crewProject(
+  deps: ShipDeps,
+  captainId: string,
+  task: TasksTask,
+  crew: readonly CrewThread[],
+): Promise<string | undefined> {
+  const ids = new Set(crewOnTask(crew, task, "implement").map((m) => m.thread.projectId));
+  for (const row of deps.store.threadsOnIssue(task.id))
+    if (row.captainId === captainId && row.bbProjectId) ids.add(row.bbProjectId);
+  if (ids.size < 2) return [...ids][0];
+  // Crew of a project deleted since say nothing about where the task is now.
+  const gone = await orClassify(
+    () => Promise.all([...ids].map((id) => isProjectDeleted(deps, id))),
+    "could not read the checkout projects of " + task.key,
+    "retry once bb is reachable",
+  );
+  const live = [...ids].filter((_, i) => !gone[i]);
+  if (live.length > 1)
+    refuseClassify(
+      "multiple checkout projects for " + task.key,
+      "resolve conflicting attachments or dispatch Review",
+    );
+  return live[0];
+}
+
 async function shipPolicy(
   deps: ShipDeps,
   captain: Pick<Captain, "threadId">,
@@ -886,19 +1002,10 @@ async function shipPolicy(
     "could not read crew threads for " + task.key,
     "retry once Tasks and bb threads are reachable",
   );
-  let id = bbProjectId ?? deps.store.reviewRound(captain.threadId, task.id)?.bbProjectId;
-  if (id == null) {
-    const ids = new Set<string>();
-    for (const row of deps.store.threadsOnIssue(task.id))
-      if (row.captainId === captain.threadId && row.bbProjectId) ids.add(row.bbProjectId);
-    for (const member of crewOnTask(crew, task, "implement")) ids.add(member.thread.projectId);
-    if (ids.size > 1)
-      return refuseClassify(
-        "multiple checkout projects for " + task.key,
-        "resolve conflicting attachments or dispatch Review",
-      );
-    id = [...ids][0];
-  }
+  const id =
+    bbProjectId ??
+    deps.store.reviewRound(captain.threadId, task.id)?.bbProjectId ??
+    (await crewProject(deps, captain.threadId, task, crew));
   const project =
     id == null
       ? findCaptainRepo(owner, task.key, task.projectId)
@@ -948,18 +1055,16 @@ export function createShipService(provider: ShipDataProvider) {
     bbProjectId?: string,
   ): Promise<ClassifiedShip> {
     const { repoPath, policy, crew } = await shipPolicy(deps, captain, task, signal, bbProjectId);
-    const lines = parseRepoLinesFromDrive(policy);
-    if (lines.length === 0)
-      refuseClassify(
-        `${repoPath} has no Repo: <owner>/<repo> line`,
-        `write one "Repo: <owner>/<repo>" line to ${repoPath} in the Captain's Drive`,
-      );
-    if (lines.length > 1)
-      refuseClassify(
-        `${repoPath} has ${lines.length} Repo: lines`,
-        `keep a single "Repo: <owner>/<repo>" line in ${repoPath}`,
-      );
-    const configuredRepo = lines[0]!;
+    const configuredRepo = await resolveTaskRepo({
+      task,
+      driveFile: repoPath,
+      policy,
+      saved: knownRepo?.nameWithOwner ?? deps.store.reviewRound(captain.threadId, task.id)?.repo,
+      work: {
+        name: `commit ${head}`,
+        isIn: async (repo) => (await provider.hasCommit?.(repo, head, signal)) === true,
+      },
+    });
     if (knownRepo && knownRepo.nameWithOwner.toLowerCase() !== configuredRepo.toLowerCase())
       refuseClassify("mismatched repo", "check Drive");
     const repoInfo =

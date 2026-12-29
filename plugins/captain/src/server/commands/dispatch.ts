@@ -8,6 +8,8 @@ import {
 } from "./deps.ts";
 
 import { attachReviewer, dispatchRound } from "../rounds.ts";
+import { repoPolicy } from "../repos.ts";
+import { reposNamedIn } from "../ship-data.ts";
 import { roleSources } from "../role-settings.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { adoptThread, crewResultItem, pendingPart, runningItem } from "../adopt.ts";
@@ -278,15 +280,35 @@ type RungCtx = {
   now: number;
 };
 
+const startProject = (captain: Captain, { bbProjectId, task }: Unit) =>
+  bbProjectId ?? findCaptainRepo(captain, task.key, task.projectId)?.bbProjectId ?? null;
+
+/** Refuse a start in a project bb deleted, and name the project that holds the repo now. */
+async function checkProjectExists({ deps, captain, reader }: RungCtx, unit: Unit) {
+  const id = startProject(captain, unit);
+  if (id === null || !(await reader.projectDeleted(id))) return;
+  const dir = deps.registry.driveDir(captain.threadId);
+  const reposOf = (repo: Captain["repos"][number]) =>
+    reposNamedIn(repoPolicy(deps.drive, dir, repo).body).map((name) => name.toLowerCase());
+  const [wanted, ...others] = captain.repos.filter((r) => r.bbProjectId === id).flatMap(reposOf);
+  const holders = captain.repos.filter(
+    (r) => r.bbProjectId !== id && wanted && !others.length && reposOf(r).includes(wanted),
+  );
+  const target = holders.length === 1 ? holders[0]!.bbProjectId : null;
+  unit.blockers.push({
+    reason: `bb project ${id} of ${unit.task.key} is deleted`,
+    fix:
+      dispatchHint(unit.task, unit.role, target ?? "<project>") +
+      (target ? "" : ", with the project from bb captain repo list that holds its repo now"),
+  });
+}
+
 async function planUnitRung(
   { deps, captain, settings, pool, reader, forced, now }: RungCtx,
   unit: Unit,
 ) {
   const { role } = unit;
-  const bbProjectId =
-    unit.bbProjectId ??
-    findCaptainRepo(captain, unit.task.key, unit.task.projectId)?.bbProjectId ??
-    null;
+  const bbProjectId = startProject(captain, unit);
   const check = (_rung: number, spec: Rung) =>
     reader.rungCheck({
       role,
@@ -339,6 +361,7 @@ async function planUnit(
       });
   }
   const existing = checkCheckout(ctx.deps, ctx.captain, crew, unit, flags);
+  if (!existing && !unit.blockers.length) await checkProjectExists(ctx, unit);
   if (!existing && !unit.blockers.length) await planUnitRung(ctx, unit);
   return unit;
 }
@@ -514,6 +537,7 @@ function startingItem(deps: CommandDeps, unit: Unit, error: StartPendingError): 
 
 /** Nothing was started: every caller knows that no thread runs for the unit. */
 function failedItem(unit: Unit, error: unknown): Item {
+  if (error instanceof Refusal) return unitItem(unit, "failed", { blockers: error.blockers });
   const detail = errorMessage(error);
   const blocker =
     error instanceof TasksError

@@ -333,13 +333,19 @@ The thread is titled with the Captain's name alone. Its icon shows in the `Back 
 | Thread                                               | Gets                                                                                                                                              |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A Captain, by its metadata                           | `captain.md`, its Drive's skills index and `CAPTAIN.md`; the `captain-brief`, `captain-review-loop`, `captain-routines` and `captain-ship` skills |
-| A child of a Captain                                 | `crew.md`, its role's contract, the Drive's `CREW.md` and `repos/<KEY>.md`; Review also gets the `captain-review-lenses` skill                    |
+| A child of a Captain                                 | `crew.md`, its role's contract, the Drive's `CREW.md` and its project's `repos/` file; Review also gets the `captain-review-lenses` skill         |
 | A Ship or Dream thread, by `pluginMetadata { role }` | `crew.md` and `CREW.md`                                                                                                                           |
 | Anything else                                        | Nothing                                                                                                                                           |
 
 The output stays within bb's 32,768-character limit. Only Drive text is ever cut, and the cut ends with a marker.
 
-In a project with several repos, crew list them with `bb environment repos "$BB_ENVIRONMENT_ID" --json` and isolate work in any repo besides the main one in a separate Git worktree. Implement reports the branch, PR and head of each repo it changed, and Review checks every one. Dispatch and shipping are unchanged: Captain gives crew a worktree of the main repo and ships one GitHub repo per Linear team.
+In a project with several repos, crew list them with `bb environment repos "$BB_ENVIRONMENT_ID" --json` and isolate work in any repo besides the main one in a separate Git worktree. Implement reports the branch, PR and head of each repo it changed, and Review checks every one.
+
+To review and ship tasks of several repos in one bb project, list each repo once, on its own `Repo: <owner>/<repo>` line, in `repos/<bbProjectId>.md`. That file's other rules, such as `Target branch:`, then hold for all of them; a task's own go in its brief.
+
+- **Which repo a task is in:** the one its review round is on, else the one a `Repo:` line in its brief names, else the only listed one that has its branch (for Review) or its commit (for a skipped review). When none or several fit, Captain refuses and says what to write.
+- **One task, one repo:** a task that changes two repos ships only the one its brief names.
+- **When a team's bb project was deleted:** dispatch refuses and gives the command that starts the task in the project that holds the repo now.
 
 ## Requirements
 

@@ -487,6 +487,9 @@ function createFakeHostState(opt: FakeOptions, root: string) {
     },
     projectSources: new Map<string, { hostId: string; isDefault: boolean; path?: string }[]>(),
     createdProjects: new Map<string, { id: string; name: string; hostId: string }>(),
+    /** GitHub remotes of projects' main folders, by project id. */
+    projectRemotes: new Map<string, string>(),
+    deletedProjects: new Set<string>(),
     projectFolders: new Map<string, { id: string; path: string; sourceId: string }[]>(),
     goneSources: new Set<string>(),
     projectKinds: new Map<string, "standard" | "personal">(),
@@ -951,8 +954,11 @@ function createHostsAndProjectsSdk(s: FakeHostState): Pick<FakeSdk, "hosts" | "p
       get: async ({ projectId }) => {
         await s.projectRead.wait?.();
         failIf(s, "projects.get");
+        if (s.deletedProjects.has(projectId))
+          throw httpError("HTTP 404: Project not found", 404, "not_found");
+        const gitRemoteUrl = s.projectRemotes.get(projectId) ?? null;
         const hit = [...s.createdProjects].find(([, p]) => p.id === projectId);
-        if (hit) return createdProject(hit[0], hit[1]);
+        if (hit) return { ...createdProject(hit[0], hit[1]), gitRemoteUrl };
         const sources = s.projectSources.get(projectId) ?? [
           { hostId: SERVER_HOST, isDefault: true },
         ];
@@ -961,6 +967,7 @@ function createHostsAndProjectsSdk(s: FakeHostState): Pick<FakeSdk, "hosts" | "p
           name: projectId,
           kind: s.projectKinds.get(projectId) ?? "standard",
           sources,
+          gitRemoteUrl,
         };
       },
       sources: createFoldersSdk(s),

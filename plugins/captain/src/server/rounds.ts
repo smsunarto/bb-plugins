@@ -17,7 +17,10 @@ import {
   type ShipRepoInfo,
   parseBriefRemoteLine,
   parseBriefTargetBranch,
-  parseRepoLinesFromDrive,
+  isProjectDeleted,
+  repoOfRemote,
+  reposNamedIn,
+  resolveTaskRepo,
   parseRepoFromPrUrl,
   type ShipPrepared,
   type ShipClassification,
@@ -65,6 +68,47 @@ async function localCheckout(deps: Deps, projectId: string, hostId: string | nul
     path: source.path,
     hostId: source.hostId,
   };
+}
+
+/** The GitHub repo of a project's main folder, null when bb knows none. */
+async function mainRepo(deps: Pick<Deps, "bb">, projectId: string) {
+  const signal = AbortSignal.timeout(10000);
+  return repoOfRemote((await deps.bb.sdk.projects.get({ projectId, signal })).gitRemoteUrl);
+}
+
+/** `Remote: none` compares commits in the project's main folder, so the task must be there. */
+async function checkLocalRepo(
+  deps: Deps,
+  projectId: string,
+  task: TasksTask,
+  { body, driveFile }: ReturnType<typeof repoPolicy>,
+) {
+  if (reposNamedIn(body).length < 2) return;
+  const main = await mainRepo(deps, projectId);
+  const named = reposNamedIn(task.description);
+  if (named.length !== 1 || named[0]!.toLowerCase() !== main?.toLowerCase())
+    refuseWith(
+      `Remote: none reviews only the project's main repo, and ${driveFile} lists several`,
+      `write "Repo: ${main ?? "<owner>/<repo>"}" in ${task.key}'s brief if it is there, else push the work and change Remote:`,
+    );
+}
+
+/**
+ * Whether a round is on another repo than the main one of its project. Review's worktree is of
+ * the main repo, which does not have the round's branch.
+ */
+export async function isOutsideMainRepo(
+  deps: Pick<Deps, "bb" | "drive" | "registry">,
+  captain: Captain,
+  bbProjectId: string,
+  round: Round,
+) {
+  const project = captain.repos.find((r) => r.bbProjectId === bbProjectId);
+  if (!project || round.repo.startsWith("local:")) return false;
+  const { body } = repoPolicy(deps.drive, deps.registry.driveDir(captain.threadId), project);
+  if (reposNamedIn(body).length < 2) return false;
+  const main = await mainRepo(deps, bbProjectId);
+  return main !== null && main.toLowerCase() !== round.repo.toLowerCase();
 }
 
 async function localScope(
@@ -153,6 +197,7 @@ async function resolveScope(
   baseline: string | null,
   hostId: string | null,
   bbProjectId: string | null,
+  saved: Round | null,
   reads = scopeReads(deps, captain),
 ) {
   const project =
@@ -164,19 +209,28 @@ async function resolveScope(
 
   const target = briefTarget ?? baseline ?? (await reads.implementBase(task));
   if (target && !isSafeRef(target)) return fail("invalid review baseline");
-  if (isLocalReview(task))
+  const dir = deps.registry.driveDir(captain.threadId);
+  const policy = repoPolicy(deps.drive, dir, project);
+  if (isLocalReview(task)) {
+    if (!saved) await checkLocalRepo(deps, project.bbProjectId, task, policy);
     return {
       ...(await localScope(deps, project.bbProjectId, branch, target, hostId)),
       repoInfo: undefined,
     };
-  const dir = deps.registry.driveDir(captain.threadId);
-  const { body, driveFile } = repoPolicy(deps.drive, dir, project);
-  const repos = parseRepoLinesFromDrive(body);
-  const repo = repos[0];
-  if (repos.length !== 1 || !repo)
-    return fail("expected one Repo: owner/repo in the Captain Drive " + driveFile);
+  }
+  const { body, driveFile } = policy;
   const provider = deps.ship.provider;
   const signal = AbortSignal.timeout(20000);
+  const repo = await resolveTaskRepo({
+    task,
+    driveFile,
+    policy: body,
+    saved: saved?.repo,
+    work: {
+      name: `branch ${branch}`,
+      isIn: async (name) => (await provider.readBranchHead(name, branch, signal)) !== null,
+    },
+  });
   const info = await reads.repo(repo, signal);
   if (info.nameWithOwner.toLowerCase() !== repo.toLowerCase()) return fail("mismatched repo");
   const baseRef = target ?? info.defaultBranch;
@@ -184,6 +238,11 @@ async function resolveScope(
   const targetRepo = info.isFork && info.parent ? info.parent : repo;
   const baseSha = commit(await reads.base(targetRepo, baseRef, signal), baseRef);
   const head = await provider.readBranchHead(repo, branch, signal);
+  if (head === null)
+    refuseWith(
+      `missing or unpushed ${branch} on ${repo}`,
+      `push it to ${repo}, or list every repo the project holds as a Repo: line in ${driveFile}`,
+    );
   const currentSha = commit(head, branch);
   return {
     projectId: project.bbProjectId,
@@ -279,7 +338,7 @@ export async function dispatchRound(
   projectId?: string,
 ): Promise<Round> {
   const old = deps.store.reviewRound(captain.threadId, task.id);
-  const bbProjectId = roundProject(captain, task, old, projectId);
+  const bbProjectId = await roundProject(deps, captain, task, old, projectId);
   if (restart) {
     if (!old || old.reviewerThreadId !== restart)
       return fail("missing round or superseded reviewer");
@@ -297,6 +356,7 @@ export async function dispatchRound(
     baseline ?? old?.standaloneBaseline ?? null,
     hostId,
     bbProjectId,
+    old,
   );
   if (old) {
     checkBase(old, scope, task.key);
@@ -551,6 +611,7 @@ export async function advanceRound(
     standaloneBaseline,
     round.hostId,
     round.bbProjectId,
+    round,
     reads,
   );
   const { scope } = resolved;
@@ -715,6 +776,7 @@ export async function verifyRound(
     saved.standaloneBaseline,
     saved.hostId,
     saved.bbProjectId,
+    saved,
   );
   const round = await stagePromotion(deps, saved, scope, passed ? projectId : undefined);
   const promoting = round.repo !== saved.repo;
@@ -786,13 +848,24 @@ async function verifyLiveTips(
   }
 }
 
-function roundProject(captain: Captain, task: TasksTask, old: Round | null, projectId?: string) {
+/** The project of a round. It moves only when bb deleted the old one; the repo and head stay. */
+async function roundProject(
+  deps: Deps,
+  captain: Captain,
+  task: TasksTask,
+  old: Round | null,
+  projectId?: string,
+) {
   const bbProjectId =
     projectId ??
     old?.bbProjectId ??
     findCaptainRepo(captain, task.key, task.projectId)?.bbProjectId ??
     null;
-  if (old?.bbProjectId && old.bbProjectId !== bbProjectId)
+  if (
+    old?.bbProjectId &&
+    old.bbProjectId !== bbProjectId &&
+    !(await isProjectDeleted(deps, old.bbProjectId))
+  )
     fail("mismatched review checkout project");
   return bbProjectId;
 }

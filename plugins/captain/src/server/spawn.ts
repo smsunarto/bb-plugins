@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { dispatchRound, roundSeed } from "./rounds.ts";
+import { dispatchRound, isOutsideMainRepo, roundSeed } from "./rounds.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { LadderRole, Rung } from "../contract/ladder.ts";
 import type { CommandDeps } from "./commands/deps.ts";
@@ -816,7 +816,7 @@ export async function spawnCrew(
     if (contextResult.status === "rejected") throw contextResult.reason;
     if (envResult.status === "rejected") throw envResult.reason;
     const context = contextResult.value;
-    const environment = envResult.value;
+    let environment = envResult.value;
     const round =
       start.role === "review"
         ? await dispatchRound(
@@ -831,6 +831,16 @@ export async function spawnCrew(
             bbProjectId,
           )
         : null;
+    const outside = round && (await isOutsideMainRepo(deps, captain, bbProjectId, round));
+    if (outside)
+      environment = await presetSpawnEnvironment(
+        deps.bb,
+        { ...start.defaults, environmentKind: "new-worktree" },
+        bbProjectId,
+        undefined,
+        start.cache,
+        signal,
+      );
     signal?.throwIfAborted();
     const crew = {
       captainId: captain.threadId,
@@ -861,7 +871,7 @@ export async function spawnCrew(
           bbProjectId,
           role: start.role,
           neutralAttachmentIds: start.neutralAttachmentIds,
-          baseBranch: start.baseBranch ?? start.defaults.baseBranch ?? undefined,
+          baseBranch: (outside ? null : start.baseBranch) ?? start.defaults.baseBranch ?? undefined,
           presetInstructions: start.defaults.instructions,
           extraInstructions:
             deps.files.read("crew-recovery", { role: ROLE_SPECS[start.role].label }) +

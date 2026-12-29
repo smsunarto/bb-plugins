@@ -31,6 +31,7 @@ import type { Captain } from "./registry.ts";
 import { isShipVerdict, SHIP_READY_REVIEWS, type ShipVerdict } from "./roles.ts";
 import { actionFields, mergeAction, sameAction } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Answerer, type Ask, type AskKind } from "./store.ts";
+import { parseStoredShipSummary } from "./ship-data.ts";
 import { tasksFor, TasksError, type Evidence, type TasksTask } from "./tasks-client.ts";
 import { clip, displayWidth } from "./width.ts";
 
@@ -642,6 +643,7 @@ export function askItem(ask: Ask, state: string): Item {
       head: ask.head,
       verdict: ask.verdict,
       shipPath: ask.shipPath,
+      shipRepo: parseStoredShipSummary(ask.shipData, ask.head)?.repo ?? null,
       messageSeq: visibleMessageSeq(ask.messageSeq),
       text: ask.text,
       options: ask.options,
