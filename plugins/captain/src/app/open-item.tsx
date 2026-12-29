@@ -261,7 +261,7 @@ function BrowserSession(props: {
         <BrowserPreview key={browser.sessionId} session={browser} ended={ended} compact={compact} />
       ) : null}
       {ended ? (
-        <output className="block text-xs text-muted-foreground">
+        <output data-captain-prose="" className="block text-xs text-muted-foreground">
           The browser session ended{own ? "." : "; ask the crew to reopen it."}
         </output>
       ) : null}

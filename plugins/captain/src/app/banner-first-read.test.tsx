@@ -476,6 +476,9 @@ test("captain-9: Open browser is not offered until the session is known to be op
   list.resolve([session("closed")]);
   await U.findBtn(slot, "Ask crew to reopen");
   U.noBtns(slot, "Open browser");
+  // Its line may take two on a phone.
+  const ended = slot.getByText(/^The browser session ended/u);
+  expect(ended.closest("[data-captain-prose]")).not.toBeNull();
   A.cleanupBannerTest();
 
   const failed = overBrowser(() => Promise.reject(new Error("reloading")), never);
@@ -657,5 +660,8 @@ test("captain-22: a secret step whose crew read fails waits longer before each n
   // After 2 s and 5 s more; the next waits 15 s.
   expect(reads() - before).toBe(2);
   expect(Math.max(...held)).toBe(0);
+  // 15 s and 30 s, and then no more by itself.
+  for (let each = 0; each < 24; each += 1) await U.tick(5_000);
+  expect(reads() - before).toBe(4);
   U.btn(form(), "Retry");
 });
