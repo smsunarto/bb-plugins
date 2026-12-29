@@ -80,6 +80,16 @@ describe("a confirmed reset", () => {
     }
   });
 
+  test("ends the promise, which is open until then", () => {
+    expect(chipState(announced, target + HOUR).promise).toEqual(announced.promise);
+    const vague = { ...announced, promise: { ...announced.promise!, targetAt: null } };
+    expect(chipState(vague, saidAt + HOUR).promise).toEqual(vague.promise);
+    for (const later of [HOUR, 48 * HOUR]) {
+      expect(chipState(kept, landedAt + later).promise).toBeNull();
+      expect(chipState({ ...vague, lastResetAt: landedAt }, landedAt + later).promise).toBeNull();
+    }
+  });
+
   test("shows without a promise, and not for a time that has not come", () => {
     expect(says({ ...quiet, lastResetAt: saidAt }, saidAt + 2 * HOUR)).toBe("confirmed: 2h ago");
     expect(says({ ...quiet, lastResetAt: saidAt + HOUR }, saidAt)).toBe("chance: 43%");

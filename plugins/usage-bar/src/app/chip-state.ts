@@ -16,6 +16,8 @@ export interface ChipState {
   value: string;
   /** When `value` or `kind` next changes, if time alone changes it. */
   changesAt: number;
+  /** The promise while no reset has kept it. A kept one is history, and nothing shows it. */
+  promise: ResetReading["promise"];
 }
 
 /** The largest whole unit in `ms`: days from two days on, then hours, then minutes. */
@@ -27,24 +29,27 @@ function wholeUnits(ms: number): { count: number; size: number; text: string } {
 }
 
 export function chipState(reading: ResetReading, now: number): ChipState {
-  const { promise, lastResetAt } = reading;
+  const { lastResetAt } = reading;
   const landedAt = lastResetAt !== null && lastResetAt <= now + CLOCK_SKEW_MS ? lastResetAt : null;
   // Before the countdown: a promise "by" a time can be kept long before that time.
-  const isKept = promise !== null && landedAt !== null && landedAt > promise.saidAt;
+  const isKept = reading.promise !== null && landedAt !== null && landedAt > reading.promise.saidAt;
+  const promise = isKept ? null : reading.promise;
 
-  if (promise?.targetAt != null && !isKept) {
+  if (promise?.targetAt != null) {
     const left = promise.targetAt - now;
-    if (left <= 0) return { kind: "due", value: "due", changesAt: Infinity };
+    if (left <= 0) return { kind: "due", value: "due", changesAt: Infinity, promise };
     const { count, size, text } = wholeUnits(left);
     // The count holds while exactly `count` units are left, and changes just after.
     const changesAt = count === 0 ? promise.targetAt : promise.targetAt - count * size + 1;
-    return { kind: "countdown", value: text, changesAt };
+    return { kind: "countdown", value: text, changesAt, promise };
   }
   if (landedAt !== null && now - landedAt < CONFIRMED_FOR_MS) {
     const { count, size, text } = wholeUnits(Math.max(0, now - landedAt));
-    return { kind: "confirmed", value: `${text} ago`, changesAt: landedAt + (count + 1) * size };
+    const changesAt = landedAt + (count + 1) * size;
+    return { kind: "confirmed", value: `${text} ago`, changesAt, promise };
   }
-  return { kind: "chance", value: `${Math.round(reading.chance24h)}%`, changesAt: Infinity };
+  const value = `${Math.round(reading.chance24h)}%`;
+  return { kind: "chance", value, changesAt: Infinity, promise };
 }
 
 /** From when the reading counts as old: an hour after this read, or after the site's own update. */

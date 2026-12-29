@@ -1,13 +1,16 @@
 import type { ResetView } from "./reset-store.ts";
 
-/** The loading chip is as wide as its usual words, "Reset 21h". */
-export const LOADING_CHARACTERS = 9;
+/** The usual words. The loading chip takes their width, so nothing moves when they arrive. */
+export const USUAL_TEXT = { long: "Reset 21h", short: "21h" };
 
 /** The chip's words, and a short form for a theme that has room for a tile only. */
 export function chipText(view: ResetView): { long: string; short: string } | null {
   if (view.status === "unread") return { long: "Couldn’t read", short: "Unread" };
   if (view.status !== "ready") return null;
-  return { long: `Reset ${view.chip.value}`, short: view.chip.value };
+  const { kind, value } = view.chip;
+  // "59m ago" is wider than a 44px tile, so a tile counts whole hours from the start.
+  const short = kind === "confirmed" ? value.replace(/^\d+m/, "0h") : value;
+  return { long: `Reset ${value}`, short };
 }
 
 /** Whether the chip needs its glyph beside the words, to say that the reading is old or missing. */

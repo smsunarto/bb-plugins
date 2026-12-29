@@ -8,9 +8,10 @@ import { type ChipState, chipState, oldFrom } from "./chip-state.ts";
 
 /**
  * How often a visible window asks the bb server. The server decides when to read
- * the site, at most every 5 minutes; asking a little later finds a read due.
+ * the site, at most every 5 minutes from the end of a read. A read takes up to
+ * 10 seconds, so asking 15 seconds later always finds the next one due.
  */
-const ASK_EVERY_MS = 5 * 60_000 + 5_000;
+const ASK_EVERY_MS = 5 * 60_000 + 15_000;
 /** Sooner when the bb server itself did not answer, as during its restart. */
 const ASK_AGAIN_MS = 30_000;
 const ASK_TIMEOUT_MS = 30_000;
@@ -151,7 +152,8 @@ export function createResetStore({
       }
     } catch {
       if (!isCurrent()) return;
-      nextAskAt = now() + ASK_AGAIN_MS;
+      // Turned off, there is nothing on screen to bring back sooner.
+      nextAskAt = now() + (isOff ? ASK_EVERY_MS : ASK_AGAIN_MS);
       isAnswered = true;
       isFailed = true;
       show();
@@ -179,7 +181,10 @@ export function createResetStore({
     },
     /** Run while the window is visible, until `signal` aborts. */
     start(document: Document, signal: AbortSignal) {
+      if (signal.aborted) return;
       running = signal;
+      // An earlier run may have stopped before its answer came.
+      nextAskAt = 0;
       const onVisibility = () => {
         isVisible = document.visibilityState === "visible";
         if (!isVisible) {
@@ -191,10 +196,11 @@ export function createResetStore({
         if (now() >= nextAskAt) void refresh();
         else scheduleAsk();
       };
-      document.addEventListener("visibilitychange", onVisibility, { signal });
+      document.addEventListener("visibilitychange", onVisibility);
       signal.addEventListener(
         "abort",
         () => {
+          document.removeEventListener("visibilitychange", onVisibility);
           clearTimeout(askTimer);
           clearTimeout(tickTimer);
           isVisible = false;

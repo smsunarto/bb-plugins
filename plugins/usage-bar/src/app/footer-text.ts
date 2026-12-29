@@ -1,4 +1,4 @@
-import { chipText, isMarked, LOADING_CHARACTERS } from "./chip-text.ts";
+import { chipText, isMarked, USUAL_TEXT } from "./chip-text.ts";
 import type { ResetStore, ResetView } from "./reset-store.ts";
 
 /** The footer item and the icon it draws share this name. */
@@ -57,12 +57,16 @@ const shown = (chipRem: number) => `
 }
 `;
 
-/** Registration is fixed at load, so the setting hides the item wherever bb lists it. */
+/**
+ * Registration is fixed at load, so the setting hides the item wherever bb
+ * lists it: the row, the editor behind "Customize footer", and the More menu,
+ * which is a drawer on phones. Each `:has()` stays inside one of those.
+ */
 const HIDDEN = `
 [data-footer-item="${KEY}"],
 [data-footer-more-item="${KEY}"],
-li:has(> [data-footer-icon="${KEY}"]),
-[role="menuitem"]:has([data-icon="${RESET_ICON}"]) {
+[data-testid="sidebar-footer-customize-inline"] li:has(> [data-footer-icon="${KEY}"]),
+:is([role="menu"], [data-persistent-drawer-content]) [role="menuitem"]:has([data-icon="${RESET_ICON}"]) {
   display: none;
 }
 `;
@@ -70,13 +74,14 @@ li:has(> [data-footer-icon="${KEY}"]),
 /** The footer's styles for what the chip now shows. */
 export function footerCss(view: ResetView): string {
   if (view.status === "off") return HIDDEN;
-  const characters = chipText(view)?.long.length ?? LOADING_CHARACTERS;
+  const characters = (chipText(view) ?? USUAL_TEXT).long.length;
   const glyph = isMarked(view) ? GLYPH_REM : 0;
   return shown(2 * PADDING_REM + characters * CHARACTER_REM + glyph);
 }
 
 /** Keeps the footer's styles in step with the setting until `signal` aborts. */
 export function mountFooterText(document: Document, store: ResetStore, signal: AbortSignal): void {
+  if (signal.aborted) return;
   const style = document.createElement("style");
   style.setAttribute("data-usage-bar-footer", "");
   const update = () => {

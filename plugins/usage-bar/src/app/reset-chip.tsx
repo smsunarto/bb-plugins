@@ -1,7 +1,7 @@
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useSyncExternalStore } from "react";
-import { chipText, isMarked } from "./chip-text.ts";
+import { chipText, isMarked, USUAL_TEXT } from "./chip-text.ts";
 import type { ResetStore, ResetView } from "./reset-store.ts";
 
 /** The glyph carries what the words leave out: a reading that is old, or none. */
@@ -39,9 +39,15 @@ export function createResetChip(store: ResetStore) {
             key={form}
             data-usage-bar-text={form}
             style={{ display: `var(--usage-bar-reset-${form}, none)` }}
-            className={`min-w-0 truncate font-medium tabular-nums ${form === "long" ? "text-xs" : "text-2xs"} ${isOld ? "opacity-60" : ""}`}
+            className={`min-w-0 truncate font-medium tabular-nums ${form === "long" ? "text-xs" : "max-w-full text-2xs"} ${isOld ? "opacity-60" : ""}`}
           >
-            {text ? text[form] : <Skeleton className={form === "long" ? "h-3 w-13" : "h-2 w-6"} />}
+            {text ? (
+              text[form]
+            ) : (
+              <Skeleton className={`overflow-hidden ${form === "long" ? "h-3" : "h-2"}`}>
+                <span className="invisible">{USUAL_TEXT[form]}</span>
+              </Skeleton>
+            )}
           </span>
         ))}
       </span>

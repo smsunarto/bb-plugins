@@ -20,9 +20,12 @@ export default definePluginApp((app) => {
   app.contentScripts.register({
     id: "codex-reset",
     mount({ signal }) {
+      const disposed = new AbortController();
+      const stop = AbortSignal.any([signal, disposed.signal]);
       // workaround:usage-bar/footer-text
-      mountFooterText(document, store, signal);
-      store.start(document, signal);
+      mountFooterText(document, store, stop);
+      store.start(document, stop);
+      return () => disposed.abort();
     },
   });
   app.slots.settingsSection({

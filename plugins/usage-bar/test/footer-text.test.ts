@@ -9,7 +9,10 @@ import { readFile } from "node:fs/promises";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { chipText, isMarked } from "../src/app/chip-text.ts";
 import { footerCss } from "../src/app/footer-text.ts";
+import type { ChipState } from "../src/app/chip-state.ts";
 import type { ResetView } from "../src/app/reset-store.ts";
+
+type ChipKind = ChipState["kind"];
 
 const theme = await readFile(
   new URL("../../monokai/themes/bb-monokai.css", import.meta.url),
@@ -30,7 +33,7 @@ const CHIP_CSS = `
     .glyph { flex-shrink: 0; width: 16px; height: 16px; }
     .long, .short { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: monospace; }
     /* 7px a character on any machine, as wide as SF Pro's widest label at 12px. */
-    .long { font-size: 11.6px; line-height: 16px; } .short { font-size: 10px; line-height: 14px; }
+    .long { font-size: 11.6px; line-height: 16px; } .short { max-width: 100%; font-size: 10px; line-height: 14px; }
   }
 `;
 const plain = (key: string): BbFooterItem => ({ key, icon: "<svg></svg>" });
@@ -44,12 +47,12 @@ function items(view: ResetView): BbFooterItem[] {
     ...["b", "c", "d", "e", "f"].map((id) => plain(`plugin:${id}/x`)),
   ];
 }
-const saying = (value: string, isOld = false): ResetView => ({
+const saying = (value: string, isOld = false, kind: ChipKind = "countdown"): ResetView => ({
   status: "ready",
   reading: {} as never,
   readAt: 0,
   at: 0,
-  chip: { kind: "countdown", value, changesAt: Infinity },
+  chip: { kind, value, changesAt: Infinity, promise: null },
   isOld,
   isFailed: false,
 });
@@ -171,27 +174,47 @@ describe("in bb's footer row", () => {
 
 describe("in Monokai's phone column", () => {
   test("is a 44px tile with the short form, stacked with bb's icons", async () => {
-    const page = await footer(335, {
-      themed: true,
-      touch: true,
-      css: footerCss(saying("59m ago")),
-    });
-    const view = saying("59m ago");
+    const view = saying("59m ago", false, "confirmed");
+    const page = await footer(335, { themed: true, touch: true, css: footerCss(view) });
     const all = items(view);
     const shown = await page.evaluate(layOutBbFooter, all);
-    const { chip, icon, long, short } = await measure(page);
+    const { chip, icon, long: wide, short } = await measure(page);
     expect([chip!.width, chip!.height, chip!.left]).toEqual([44, 44, icon!.left]);
     expect(chip!.top).toBeGreaterThanOrEqual(icon!.bottom);
-    expect(long).toBe(0);
+    expect(wide).toBe(0);
     expect(short).toBeGreaterThan(20);
     const isInside = await page.evaluate(() => {
       const tile = document.querySelector(".chip")!.closest("button")!.getBoundingClientRect();
       return [".glyph", ".short"].every((part) => {
         const box = document.querySelector(`.chip ${part}`)!.getBoundingClientRect();
-        return box.top >= tile.top && box.bottom <= tile.bottom && box.left >= tile.left;
+        return (
+          box.top >= tile.top &&
+          box.bottom <= tile.bottom &&
+          box.left >= tile.left &&
+          box.right <= tile.right
+        );
       });
     });
     expect(isInside).toBe(true);
+    expect(
+      await page.evaluate(() => {
+        const text = document.querySelector(".chip .short")!;
+        return text.scrollWidth > text.clientWidth;
+      }),
+    ).toBe(false);
+    // A text longer than any the chip has ends in an ellipsis inside the tile.
+    const long = await page.evaluate(() => {
+      const text = document.querySelector<HTMLElement>(".chip .short")!;
+      const button = text.closest("button")!;
+      text.textContent = "1234567890 ago";
+      const [box, tile] = [text.getBoundingClientRect(), button.getBoundingClientRect()];
+      return {
+        isInside: box.left >= tile.left && box.right <= tile.right,
+        isCut: text.scrollWidth > text.clientWidth,
+        spills: button.scrollWidth > button.clientWidth,
+      };
+    });
+    expect(long).toEqual({ isInside: true, isCut: true, spills: false });
     // Monokai's column fits 8 items; the room this chip takes in a row must not shrink that.
     expect(shown).toHaveLength(all.length);
     await page.close();

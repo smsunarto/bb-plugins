@@ -131,8 +131,8 @@ describe("asking", () => {
   test("repeats just after each 5 minutes and stops with the plugin", async () => {
     const window = open();
     await pass(0);
-    await pass(5 * MINUTE + 5_000);
-    await pass(5 * MINUTE + 5_000);
+    await pass(5 * MINUTE + 15_000);
+    await pass(5 * MINUTE + 15_000);
     expect(window.server.questions).toHaveLength(3);
     window.stop.abort();
     expect(jest.getTimerCount()).toBe(0);
@@ -184,6 +184,19 @@ describe("loading and failure", () => {
     expect(window.says()).toBe("2h, failed");
     await pass(MINUTE + 10);
     expect(window.says()).toBe("2h, old, failed");
+  });
+
+  test("asks a bb server that does not answer every 30 seconds, but not when turned off", async () => {
+    const asked = async (off: boolean) => {
+      const window = open({ off, answer: () => Promise.reject(new Error("offline")) });
+      await pass(0);
+      for (let step = 0; step < 8; step++) await pass(30_000);
+      expect(window.says()).toBe(off ? "off" : "unread");
+      const count = window.server.questions.length;
+      window.stop.abort();
+      return count;
+    };
+    expect([await asked(false), await asked(true)]).toEqual([9, 1]);
   });
 
   test("with no reading at all says so, and Retry loads again", async () => {

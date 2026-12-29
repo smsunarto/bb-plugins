@@ -1,13 +1,9 @@
 import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { type ExperimentalSidebarFooterDisclosureProps, UrlLink } from "@get-bb/plugin-sdk/app";
+import type { ExperimentalSidebarFooterDisclosureProps } from "@get-bb/plugin-sdk/app";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { ResetLink, SourceCredit } from "./reset-link.tsx";
 import type { ResetStore, ResetView } from "./reset-store.ts";
-
-const SITE = "https://codex-reset.com/";
-/** On a touch phone a link is 44px tall on a line of its own, so it opens no gap inside a sentence. */
-const LINK =
-  "whitespace-nowrap rounded-sm text-sidebar-foreground underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring max-md:pointer-coarse:flex max-md:pointer-coarse:w-fit max-md:pointer-coarse:h-11 max-md:pointer-coarse:items-center";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -38,11 +34,11 @@ function Time({ at, now }: { at: number; now: number }) {
 
 type Ready = Extract<ResetView, { status: "ready" }>;
 
-function headline({ chip, reading }: Ready): string {
+function headline({ chip }: Ready): string {
   if (chip.kind === "due") return "Due, not confirmed yet";
   if (chip.kind === "confirmed") return `Codex reset ${chip.value}`;
   if (chip.kind === "chance") return "No reset time announced";
-  return `Promised ${reading.promise?.isDeadline ? "within" : "in"} ${chip.value}`;
+  return `Promised ${chip.promise?.isDeadline ? "within" : "in"} ${chip.value}`;
 }
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -60,7 +56,7 @@ function Retry({ store }: { store: ResetStore }) {
     <Button
       size="xs"
       variant="outline"
-      className="shrink-0 max-md:pointer-coarse:h-11"
+      className="shrink-0 max-md:h-11 pointer-coarse:h-11"
       disabled={isReading}
       onClick={() => {
         setReading(true);
@@ -84,7 +80,7 @@ function Notice(props: { children: ReactNode; store: ResetStore; canRetry: boole
 
 function Reading({ view, store }: { view: Ready; store: ResetStore }) {
   const { reading, readAt, isOld, isFailed, at: now } = view;
-  const { promise } = reading;
+  const { promise } = view.chip;
   return (
     <>
       <h3 className="truncate font-medium" title={headline(view)}>
@@ -92,12 +88,12 @@ function Reading({ view, store }: { view: Ready; store: ResetStore }) {
       </h3>
       {promise && (
         <p>
-          <q className="wrap-anywhere">{promise.summary}</q>{" "}
-          {promise.url && (
-            <UrlLink href={promise.url} className={LINK}>
-              View post
-            </UrlLink>
-          )}
+          {promise.summary && (
+            <q dir="auto" className="wrap-anywhere">
+              {promise.summary}
+            </q>
+          )}{" "}
+          {promise.url && <ResetLink href={promise.url}>View post</ResetLink>}
         </p>
       )}
       {(isOld || isFailed) && (
@@ -136,7 +132,7 @@ export function createResetDetails(store: ResetStore) {
     }, [isOff, dismiss]);
     if (isOff) return null;
     return (
-      <div className="flex flex-col gap-2 p-3 text-xs text-sidebar-foreground">
+      <div className="flex flex-col gap-2 p-3 text-xs text-popover-foreground">
         {view.status === "ready" ? (
           <Reading view={view} store={store} />
         ) : view.status === "unread" ? (
@@ -156,12 +152,7 @@ export function createResetDetails(store: ResetStore) {
         )}
         <p className="text-muted-foreground">
           A forecast by a third party for every Codex account, not your own weekly limit.{" "}
-          <span className="max-md:pointer-coarse:flex max-md:pointer-coarse:items-center max-md:pointer-coarse:gap-1">
-            Data:{" "}
-            <UrlLink href={SITE} className={LINK}>
-              codex-reset.com
-            </UrlLink>
-          </span>
+          <SourceCredit />
         </p>
       </div>
     );
