@@ -414,11 +414,15 @@ function useReady() {
   return { ready, onReady };
 }
 
+/** What goes on to another guided step, whose button then stands where the pressed one did. */
+const STEPS_ON = "[data-captain-steps] li > button, [data-captain-steps] li [data-captain-answer]";
+
 /**
  * Opening or closing a row slides the list, so the second press of a double tap lands on whatever
  * has come under the finger: same place, moments later. That one is dropped. A press meant for
  * another control lands somewhere else, and one from the keyboard is always meant. A phone's tabs
- * switch as the press starts, so there it is dropped from its start.
+ * switch as the press starts, so there it is dropped from its start. A finger's second press is
+ * dropped after a guided step too; a mouse may go through the steps as fast as it likes.
  */
 function useDropSecondPress() {
   const toggled = useRef({ x: 0, y: 0, at: Number.NEGATIVE_INFINITY });
@@ -431,7 +435,12 @@ function useDropSecondPress() {
     if (at - last.at < SETTLE_MS && Math.hypot(x - last.x, y - last.y) < FINGER_PX) {
       event.preventDefault();
       event.stopPropagation();
-    } else if (starts || pressed.closest("button[data-captain-toggle], [data-captain-opens]")) {
+    } else if (
+      starts ||
+      pressed.closest("button[data-captain-toggle], [data-captain-opens]") ||
+      // Not every browser says what a click was made with.
+      ((event.nativeEvent as PointerEvent).pointerType !== "mouse" && pressed.closest(STEPS_ON))
+    ) {
       toggled.current = { x, y, at };
     }
   }, []);

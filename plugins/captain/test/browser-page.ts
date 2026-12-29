@@ -42,8 +42,27 @@ const words = ["plugins/captain/src/app", "packages/ui/src"].flatMap((dir) =>
     .flatMap((name) => readFileSync(resolve(ROOT, dir, name), "utf8").split(/[\s"'`]+/u)),
 );
 
+/**
+ * Waits for the page's next frame, which the browser draws by its own clock: a `ResizeObserver`
+ * hears of a change only then, and this one, being the last made, hears of it after all others.
+ */
+export const drawn = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const frame = new ResizeObserver(() => {
+          frame.disconnect();
+          resolve();
+        });
+        frame.observe(document.documentElement);
+      }),
+  );
+/** How long a page may go without drawing. */
+const FRAME_MS = 17;
+
 /** Lets the page's clock go on for `ms`, and what slides arrive. */
 export async function pass(page: Page, ms: number) {
+  if (ms >= FRAME_MS) await drawn(page);
   await page.clock.runFor(ms);
   await page.evaluate(() => document.getAnimations().forEach((each) => each.finish()));
 }
