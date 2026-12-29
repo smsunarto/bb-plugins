@@ -109,16 +109,16 @@ describe("shipReady", () => {
     expect(await s.ship("a1", "a3")).toEqual([stopped("a1", "Blocker"), answered("a3")]);
   });
 
-  test("the same click sent twice answers once, and never overrides Don’t ship", async () => {
+  test("the same click sent twice answers once, and never overrides Request changes", async () => {
     const s = await threeShips();
-    await s.rpc("resolveAsk", { askId: "a2", answer: "Hold" });
+    await s.rpc("resolveAsk", { askId: "a2", answer: "Request changes", feedback: "Rename it" });
     expect(await s.ship("a1", "a1")).toEqual([answered("a1")]);
     expect(await s.ship("a1", "a2", "a9")).toEqual([
       answered("a1"),
       stopped("a2", "Already answered"),
       stopped("a9", "No longer waiting"),
     ]);
-    expect(s.answerOf("a2")).toBe("Hold");
+    expect(s.answerOf("a2")).toBe("Request changes");
   });
 
   test("only the user ships", async () => {

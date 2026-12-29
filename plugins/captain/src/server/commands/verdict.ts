@@ -256,7 +256,7 @@ export function verdictCommand(deps: CommandDeps) {
       ship: {
         type: "boolean",
         description:
-          "Also open the task's ship ask (Ship or Hold); needs review passed or skipped, the full --head, and a classifiable ship path",
+          "Also open the task's ship ask; the user answers it Ship or Request changes. On Request changes send the feedback to Implement, review the new head and open a new ship ask, without asking whether to go on. Needs review passed or skipped, the full --head, and a classifiable ship path",
       },
       ...CAPTAIN_JSON_OPTIONS,
     },

@@ -59,6 +59,8 @@ type Scene = {
   late?: boolean;
   /** So does all there is: the banner is drawn with nothing. */
   empty?: boolean;
+  /** A side panel's tab in place of the banner: `state` tells only what it has sent. */
+  tab?: "overview" | "plan";
 };
 
 /**
@@ -77,7 +79,7 @@ async function mount(scene: Scene = {}): Promise<void> {
     steps = false,
   } = scene;
   A.cleanupBannerTest();
-  const { banner } = await slots;
+  const { app, banner, overview } = await slots;
   const asks = onlyPlans
     ? plans.slice(0, onlyPlans === true ? 3 : onlyPlans)
     : [...ships.map(({ item }) => item), ...questions.slice(0, ready ? 2 : 1)];
@@ -90,7 +92,7 @@ async function mount(scene: Scene = {}): Promise<void> {
   let running = Array.from({ length: tasks }, (_, n) =>
     A.makeTaskItem({ key: `RUN-${n}`, title: `Under way ${n}` }),
   );
-  const { calls, slot } = A.renderCaptainBanner(banner, {
+  const fake = {
     asks: () => [...asks],
     notes: Array.from({ length: notes }, (_, n) => A.makeNote({ id: `n${n}`, text: `Told ${n}` })),
     tasks: () => {
@@ -121,7 +123,24 @@ async function mount(scene: Scene = {}): Promise<void> {
         results: askIds.map((askId) => ({ askId, state: "answered", reason: null })),
       }),
     },
-  });
+  };
+  // A tab is read from its top, where the banner stands on the composer.
+  document.body.style.justifyContent = scene.tab ? "start" : "";
+  const draw = {
+    overview: () =>
+      A.renderCaptainOverview(overview, {
+        rpc: { ...A.EMPTY_OVERVIEW_RPC, ...fake.rpc, asks: () => ({ items: fake.asks() }) },
+      }),
+    plan: () =>
+      A.renderCaptainSlot(
+        app.tabs.find(({ id }) => id === "plan")!,
+        { threadId: A.CAPTAIN, environment: null, params: { askId: "a1" } },
+        { pluginId: "captain", rpc: A.buildBannerRpc(fake) as never },
+      ),
+    banner: () => A.renderCaptainBanner(banner, fake).slot,
+  };
+  const slot = draw[scene.tab ?? "banner"]();
+  const calls = slot.inspection.rpcCalls;
   // A finger's taps are no test library's: React draws after them as it does in bb.
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
   const answers = new Set([
@@ -152,7 +171,7 @@ async function mount(scene: Scene = {}): Promise<void> {
     finish: change(() => (running = [])),
     close: () => A.cleanupBannerTest(),
   });
-  if (few || !matchMedia("(max-width: 767px)").matches) return;
+  if (few || scene.tab || !matchMedia("(max-width: 767px)").matches) return;
   while (A.ui.fold() === null) await A.ui.settle(10);
   A.ui.fold()!.click();
 }

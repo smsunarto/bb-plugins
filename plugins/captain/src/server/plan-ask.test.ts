@@ -234,7 +234,7 @@ describe("answering a plan ask", () => {
     const { decisionAsk, resolveAsUser } = await planHost();
     await decisionAsk("Pick an account", ["Studio", "Personal"], "--detail", "Seats.");
     const result = await resolveAsUser("a1", "Studio", "--feedback", "why not");
-    expect(result.stderr).toContain("a1 is a decision ask; only a plan ask takes feedback");
+    expect(result.stderr).toContain("a1 is a decision ask; only a plan or ship ask takes feedback");
   });
 
   test("a legacy decision named like a plan keeps its own options and answers", async () => {

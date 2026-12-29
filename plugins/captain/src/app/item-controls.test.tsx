@@ -110,7 +110,7 @@ test.each([
 test.each([
   ["Hold", plan, /^Hold/u],
   ["Request changes", plan, /^Request changes/u],
-  ["Don’t ship", passedShip, /^Don’t ship/u],
+  ["Request changes", passedShip, /^Request changes/u],
   ["an ordinary option", makeAsk(), /^Redis/u],
   ["Review in thread", A.makeBlocked({ plan: "Proposed changes" }), /^Review in thread/u],
 ] as const)("Enter presses %s, as on any button", async (_name, item, button) => {

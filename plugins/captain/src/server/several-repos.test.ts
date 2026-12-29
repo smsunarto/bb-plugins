@@ -567,6 +567,42 @@ test("a final round moves to another repo only with the user's Fix & check, once
   expect((await s.fail(approved)).stdout).toContain("invalid final round approval");
 });
 
+test("Request changes on the ship ask opens a round where it was, and moves none to another repo", async () => {
+  const s = await setup();
+  s.world.description = `${PLAIN}\nRepo: ${MONO}`;
+  await s.implement("WORLD-1", "work");
+  s.pushed[MONO]!["work"] = MONO_HEAD;
+  s.pushed[ENGINE]!["work"] = ENGINE_HEAD;
+  await s.dispatch("WORLD-1", "Review");
+  await s.ok(`round update WORLD-1 --head ${MONO_HEAD} --data {"finalRound":true}`);
+  const old = s.round(s.world.id)!;
+  const { id } = s.store.openAsk({
+    captainId: s.captainId,
+    taskKey: "WORLD-1",
+    issueId: s.world.id,
+    kind: "ship",
+    head: MONO_HEAD,
+    verdict: "passed",
+    text: "Ship it?",
+    detail: "Review passed",
+    options: ["Ship", "Hold"],
+    askedAt: old.updatedAt + 100,
+  });
+  const words = { feedback: "Move the button" };
+  s.store.answerAsk(id, "Request changes", "user", old.updatedAt + 500, words);
+  s.host.setNow(old.updatedAt + 1000);
+  s.world.description = `${PLAIN}\nRepo: ${ENGINE}`;
+  const move = `dispatch WORLD-1 --role Review --again --repo ${ARGUS} --base-branch work --after-ask ${id}`;
+  const refused = (await s.fail(move)).stdout;
+  expect(refused).toContain("invalid final round approval");
+  expect(refused).not.toContain("Request changes");
+  expect(s.round(s.world.id)).toEqual(old);
+  // The answer is still good for a round on the repo it was about.
+  s.world.description = `${PLAIN}\nRepo: ${MONO}`;
+  await s.ok(`round rescope WORLD-1 --after-ask ${id} --reason changes`);
+  expect(s.round(s.world.id)).toMatchObject({ round: 2, repo: MONO, finalRound: false });
+});
+
 test("a final round on the same repo still needs the user", async () => {
   const s = await setup();
   await s.implement("WORLD-1", "work");

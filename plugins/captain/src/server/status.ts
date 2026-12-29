@@ -1,5 +1,6 @@
-import { answerLine } from "../contract/ask-answer.ts";
+import { answerIs, answerLine, PLAN_CHANGES } from "../contract/ask-answer.ts";
 import { age } from "../contract/queue.ts";
+import { SUPERSEDED_ANSWER } from "../contract/ship.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import type { CrewThread, ListedThread } from "./crew.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
@@ -22,6 +23,7 @@ export const ROW_STATES = [
   "undeliverable",
   "stalled",
   "starting",
+  "changes",
   "ready",
   "stopped",
   "working",
@@ -41,6 +43,7 @@ const ACTION: ReadonlySet<RowState> = new Set([
   "undeliverable",
   "stalled",
   "starting",
+  "changes",
   "ready",
 ]);
 /** Rows that time passing or an interaction makes: `--since` always returns them. */
@@ -60,7 +63,7 @@ export type StatusRow = {
   thread: string | null;
   role: string | null;
   task: string | null;
-  /** Full commit id a ship ask or ready task names; null for other rows. */
+  /** Full commit id a ship ask, or a ready or changes task, names; null for other rows. */
   head: string | null;
   note: string;
   /** Epoch ms the row's age counts from. */
@@ -166,10 +169,19 @@ export function deriveStatus(input: StatusInput): Status {
     rows.push({ ...threadRow(member, input, reviewing), state: "archived" });
   }
 
-  rows.push(...readyRows(input.taskRows));
+  rows.push(...readyRows(input));
   return visibleRows(input, rows);
 }
-function readyRows(taskRows: StatusInput["taskRows"]) {
+/** The newest ship ask for a task's reviewed head: only its answer counts. */
+const lastShipAsk = (asks: StatusInput["asks"], taskId: string, head: string | null) =>
+  asks.findLast(
+    (ask) =>
+      ask.kind === "ship" &&
+      ask.issueId === taskId &&
+      ask.head === head &&
+      ask.answer !== SUPERSEDED_ANSWER,
+  );
+function readyRows({ taskRows, asks }: Pick<StatusInput, "taskRows" | "asks">) {
   const rows: StatusRow[] = [];
   // Ready to ship is a task's state, one row per task whatever its thread count.
   const tasks = new Map<string, CrewRow>();
@@ -183,16 +195,22 @@ function readyRows(taskRows: StatusInput["taskRows"]) {
     const review = row.fields.find((field) => field.key === "review");
     if (review === undefined || !SHIP_READY_REVIEWS.has(review.value)) continue;
     if (row.task.status === "done" || row.task.status === "canceled") continue;
+    const at = review.head === null ? "" : ` @${review.head}`;
+    const ask = lastShipAsk(asks, row.task.id, review.head);
+    const said = answerIs(ask?.answer, PLAN_CHANGES)
+      ? { state: "changes" as const, by: `changes requested in ${ask!.id}`, on: ask!.answeredAt }
+      : { state: "ready" as const, by: `review ${review.value}`, on: ms(review.writtenAt) };
     rows.push({
       id: row.task.key,
-      state: "ready",
+      state: said.state,
       thread: null,
       role: null,
       task: row.task.key,
       head: review.head,
-      note: `review ${review.value}${review.head === null ? "" : ` @${review.head}`} · ${row.task.status}`,
-      since: ms(review.writtenAt),
-      changedAt: rowChangedAt(row),
+      note: `${said.by}${at} · ${row.task.status}`,
+      since: said.on,
+      // A new ask makes a task ready again too.
+      changedAt: Math.max(rowChangedAt(row), said.on ?? 0, ask?.askedAt ?? 0),
     });
   }
 
@@ -412,7 +430,7 @@ export function rowLine(row: StatusRow, now: number): string {
       ? [row.task ?? "-"]
       : [row.thread ?? "-", row.role ?? "-"];
   const cells =
-    row.state === "ready" || row.state === "health"
+    row.state === "ready" || row.state === "changes" || row.state === "health"
       ? [row.id, row.state, row.note]
       : [row.id, row.state, ...middle, row.note];
   if (row.since !== null) cells.push(age(now, row.since));

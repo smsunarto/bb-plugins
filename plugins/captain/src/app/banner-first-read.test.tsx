@@ -264,7 +264,7 @@ test.each(["banner", "Overview"] as const)(
       U.noBtns(slot, SHIP, "View diff", "Retry checks");
       U.noText(root(), /check|stale|Recommended/iu);
       U.hasText(root(), "Review passed", "1 file", "+40");
-      U.btn(slot, "Don’t ship");
+      U.btn(slot, "Request changes");
       expect(U.queryId(slot, "ship-trouble")).toBeNull();
       // The places of the checks, Ship and View diff, still in the banner.
       expect(shimmers(root())).toBe(where === "banner" ? 0 : 3);
@@ -382,9 +382,10 @@ test.each(
     await come(after);
     const ship = U.btn(slot, SHIP);
     U.mouse(ship);
-    U.mouse(U.btn(slot, "Don’t ship"));
+    U.mouse(U.btn(slot, "Request changes"));
     await U.settle(20);
     expect(sent(slot)).toBe(0);
+    expect(slot.queryByRole("textbox")).toBeNull();
     await U.settle(500);
     U.mouse(ship);
     await waitFor(() => expect(sent(slot)).toBe(1));
@@ -392,10 +393,14 @@ test.each(
 );
 
 test.each(["banner", "Overview"] as const)(
-  "captain-25: where nothing moves in the %s, Don’t ship takes a press at once, and Ship one from the keyboard",
+  "captain-25: where nothing moves in the %s, Request changes takes a press at once, and Ship one from the keyboard",
   async (where) => {
     for (const press of [
-      (slot: Slot) => U.mouse(U.btn(slot, "Don’t ship")),
+      (slot: Slot) => (
+        U.mouse(U.btn(slot, "Request changes")),
+        fireEvent.change(slot.getByRole("textbox"), { target: { value: "Rename it" } }),
+        U.clickBtn(slot, "Send changes")
+      ),
       (slot: Slot) => fireEvent.click(U.btn(slot, SHIP)),
     ]) {
       const { slot, reviews } = await openShip(where, A.makeShipSummary());

@@ -50,6 +50,7 @@ import {
 } from "./item-controls.tsx";
 import { ItemText } from "./item-text.tsx";
 import { useOtherDraft } from "./other-drafts.ts";
+import { useDropEarly } from "./loading.tsx";
 import { usePlanTab } from "./plan-tab-id.ts";
 import { plural } from "./rpc-hooks.ts";
 import { isShipAsk, ShipFacts, ShipLinks, ShipProblems } from "./ship-ask.tsx";
@@ -142,7 +143,8 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
     write,
     cancelWriting: () => {
       returnFocus.current = true;
-      setDraft(null);
+      // What to change before a ship stays as typed; every other box starts afresh.
+      if (!isShipAsk(item)) setDraft(null);
       patch({ editing: false });
     },
     send: (askId: string, text: string, feedback?: string) =>
@@ -350,7 +352,7 @@ type FooterProps = ModelProps & {
 function Footer(props: FooterProps) {
   const { item, model, state, focusReturnRef, answers, links = null, className } = props;
   const { ui } = state;
-  const { commands, draft, setDraft, cancelWriting, setError, send } = model;
+  const { commands, draft, setDraft, cancelWriting, send } = model;
   const editing = ui.editing && item.kind === "ask";
   const feedback = ui.error ?? ui.note;
   if (answers === null && !editing && feedback === null) return null;
@@ -364,7 +366,6 @@ function Footer(props: FooterProps) {
             pending={commands.pending}
             onChange={setDraft}
             onCancel={cancelWriting}
-            onRefused={setError}
             onSend={(answer, feedback) => send(item.id, answer, feedback)}
           />
           {links === null ? null : (
@@ -388,7 +389,13 @@ export function PlanAnswers(
   props: Omit<OpenItemProps, "onDismiss"> & { item: AskItem; className?: string },
 ) {
   const model = useOpenItem(props);
-  return <Footer {...props} model={model} answers={<PlanButtons {...props} model={model} />} />;
+  // The banner looks at where its buttons stand; here the box moves them as it opens or closes.
+  const dropEarly = useDropEarly(String(props.state.ui.editing));
+  return (
+    <div className="contents" onClickCapture={dropEarly}>
+      <Footer {...props} model={model} answers={<PlanButtons {...props} model={model} />} />
+    </div>
+  );
 }
 
 /** The line under the title: the task, then what there is to know at a glance. */
@@ -650,8 +657,17 @@ function Answers(props: ModelProps & { ship: AskItem | null }) {
           data-captain-ship-answers=""
           className="flex min-w-0 items-center gap-1.5 max-sm:gap-2 @max-lg:w-full"
         >
-          {answers.map((action) =>
-            answerButton(props, model, action, "min-w-0 @max-lg:flex-1 @max-lg:justify-center"),
+          {answers.map((action, index) =>
+            answerButton(
+              props,
+              model,
+              action,
+              // Equal halves, until Request changes, the last, needs more for its words than Ship.
+              cn(
+                "min-w-0 @max-lg:flex-1 @max-lg:justify-center",
+                index === 1 && answers.length === 2 && "@max-xs:px-1.5 @max-lg:min-w-fit!",
+              ),
+            ),
           )}
           {later()}
         </div>

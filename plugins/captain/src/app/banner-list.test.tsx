@@ -230,7 +230,7 @@ describe("shipping from a row", () => {
     U.btn(view.slot, /^Ship 2 ?ready$/u);
   });
 
-  test("Don’t ship and Later wait in the opened row; the closed one has neither", async () => {
+  test("Request changes and Later wait in the opened row; the closed one has neither", async () => {
     const view = render([ship(1), ship(2)]);
     await waitFor(() => expect(U.btn(view.slot, "Ship BBP-1").disabled).toBe(false));
     const item = row(view, "ask:a1");
@@ -238,10 +238,7 @@ describe("shipping from a row", () => {
     expect(within(item).getAllByRole("button")).toHaveLength(3);
     U.toggleRow("ask:a1");
     U.btn(item, "Remind me later");
-    U.clickBtn(item, "Don’t ship");
-    await waitFor(() =>
-      expect(view.inputsOf("resolveAsk")).toEqual([{ askId: "a1", answer: "Hold" }]),
-    );
+    U.btn(item, "Request changes");
   });
 });
 
@@ -470,16 +467,15 @@ describe("the second press of a double tap", () => {
     U.mouse(toggleOf(item), 1, FIRST);
     expect(U.openKey()).toBe("ask:a1");
     const second = { x: FIRST.x + 10, at: FIRST.at + ms };
-    for (const name of [/^Change 1/u, /^Dismiss/u, /^Ship/u, "Don’t ship", "View diff"])
+    for (const name of [/^Change 1/u, /^Dismiss/u, /^Ship/u, "Request changes", "View diff"])
       U.mouse(U.btn(item, name), nth, second);
     await U.settle();
     expect(U.openKey()).toBe("ask:a1");
     nothingSent(view);
     U.openUrls(view.slot);
-    U.mouse(U.btn(item, "Don’t ship"), nth, { ...FIRST, at: FIRST.at + 600 });
-    await waitFor(() =>
-      expect(view.inputsOf("resolveAsk")).toEqual([{ askId: "a1", answer: "Hold" }]),
-    );
+    expect(within(item).queryByRole("textbox")).toBeNull();
+    U.mouse(U.btn(item, "Request changes"), nth, { ...FIRST, at: FIRST.at + 600 });
+    within(item).getByRole("textbox");
   });
 
   test.each(presses)("after closing a row, %i ms on, detail %i", async (ms, nth) => {
@@ -507,7 +503,7 @@ describe("the second press of a double tap", () => {
     U.mouse(review, 1, FIRST);
     expect(U.openKey()).toBe("ask:a1");
     const second = { x: FIRST.x + 10, at: FIRST.at + ms };
-    for (const name of [/^Change 1/u, /^Dismiss/u, /^Ship/u, "Don’t ship"])
+    for (const name of [/^Change 1/u, /^Dismiss/u, /^Ship/u, "Request changes"])
       U.mouse(U.btn(item, name), nth, second);
     await U.settle();
     expect(U.openKey()).toBe("ask:a1");
@@ -529,7 +525,7 @@ describe("a press the user means counts at once", () => {
 
   test.each<[string, RegExp, (view: View) => unknown]>([
     ["Ship", /^Ship/u, (view) => answered(view, "Ship")],
-    ["Don’t ship", /^Don’t ship/u, (view) => answered(view, "Hold")],
+    ["Request changes", /^Request changes/u, ({ slot }) => slot.getByRole("textbox")],
     ["Dismiss", /^Dismiss/u, (view) => waitFor(() => expect(view.of("dismiss")).toHaveLength(1))],
     [
       "View diff",

@@ -6,6 +6,7 @@ import {
   trimAnswer,
   isPlanAnswer,
   PLAN_ANSWERS,
+  PLAN_CHANGES,
   PLAN_MAX_BYTES,
   planFeedbackProblem,
 } from "../contract/ask-answer.ts";
@@ -778,7 +779,7 @@ export async function deliverAnswer(
           ? answerWake(deps.files, ask.id, ask.answer, subject)
           : deps.files.read("answer-feedback", {
               id: ask.id,
-              answer: ask.answer,
+              answer: answerLine(ask.answer).text,
               subject,
               feedback: ask.feedback,
             });
@@ -835,7 +836,7 @@ function answerer(ask: Ask, fromThread: string | null): Answerer {
   if (ask.answer === null && (ask.kind === "ship" || ask.kind === "plan"))
     refuseWith(
       ask.kind === "ship"
-        ? `${ask.id} is a ship ask; only the user answers Ship or Hold`
+        ? `${ask.id} is a ship ask; only the user ships a change or asks for changes`
         : `${ask.id} is a plan ask; only the user approves a plan or asks for changes`,
       "leave it in the user's banner",
     );
@@ -873,21 +874,21 @@ function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
 }
 
 /**
- * Feedback rules for a first answer: only a plan ask takes it, its answer is
- * one of the fixed three, and Request changes needs it. A rerun keeps the
- * stored feedback, so these hold only while the ask is open.
+ * Feedback rules for a first answer: only a plan or ship ask takes it, and
+ * Request changes needs it. A plan ask's answer is one of the fixed three. A
+ * rerun keeps the stored feedback, so these hold only while the ask is open.
  */
 function feedbackBlockers(ask: Ask, answer: string | null, feedback: string | null): Blocker[] {
   // No answer, or a recorded one, only sends the recorded answer again.
   if (answer === null || ask.answer !== null) return [];
-  if (ask.kind !== "plan")
+  if (ask.kind !== "plan" && ask.kind !== "ship")
     return feedback === null
       ? []
       : oneBlocker(
-          `${ask.id} is a ${ask.kind} ask; only a plan ask takes feedback`,
+          `${ask.id} is a ${ask.kind} ask; only a plan or ship ask takes feedback`,
           "drop --feedback",
         );
-  if (!isPlanAnswer(answer))
+  if (ask.kind === "plan" && !isPlanAnswer(answer))
     return oneBlocker(
       `${ask.id} is a plan ask; its answers are ${PLAN_ANSWERS.join(", ")}`,
       '--answer "Approve"',
@@ -937,10 +938,17 @@ function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | nul
   return blockers;
 }
 
+/** The answer as recorded. On a ship ask Request changes counts in any capitals, unlike Ship. */
+function givenAnswer(ask: Ask, raw: string): string {
+  const answer = normalizeAnswer(raw);
+  return ask.kind === "ship" && trimAnswer(answer).toLowerCase() === PLAN_CHANGES.toLowerCase()
+    ? PLAN_CHANGES
+    : answer;
+}
+
 function answerBody(ask: Ask, answer: string, feedback: string | null) {
-  const answered = answerLine(answer).full
-    ? `Answered: ${answer} (${ask.id})`
-    : `Answered (${ask.id}):\n\n${answer}`;
+  const { full, text } = answerLine(answer);
+  const answered = full ? `Answered: ${text} (${ask.id})` : `Answered (${ask.id}):\n\n${answer}`;
   return feedback === null ? answered : `${answered}\n\n${feedback}`;
 }
 export async function postAnsweredComment(
@@ -974,7 +982,7 @@ export async function postAnsweredComment(
  * `fromThread` is the calling thread, or null for the user (the banner or a
  * terminal). Only the ask's own Captain thread may answer from a thread, and
  * never a ship or plan ask's first answer: Ship and plan approval are the
- * user's alone. A plan ask's Request changes takes `feedback`, stored with the
+ * user's alone. Their Request changes takes `feedback`, stored with the
  * answer and sent with it; a rerun sends the stored feedback and ignores a new
  * one. Throws a `Refusal`.
  */
@@ -990,7 +998,7 @@ export async function resolveAsk(
   // The user's shell has no thread, so the ask itself names its Captain.
   const ask = askOrRefuse(deps.store, address);
   deps.store.requireNotArchiving(ask.captainId);
-  const answer = rawAnswer === null ? null : normalizeAnswer(rawAnswer);
+  const answer = rawAnswer === null ? null : givenAnswer(ask, rawAnswer);
   const feedback = rawFeedback?.trim() || null;
   const by = answerer(ask, fromThread);
   const captain = deps.registry.get(ask.captainId);
