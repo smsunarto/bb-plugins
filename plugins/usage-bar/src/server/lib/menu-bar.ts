@@ -1,6 +1,6 @@
 import { sep } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { Data, Effect, FiberSet, Schedule } from "effect";
+import { Data, Effect, FiberSet, Schedule, Semaphore } from "effect";
 import { z } from "zod";
 import { menuHostContract, menuHostSignals } from "../../shared/host-contract.ts";
 import { type AntigravityReader, createAntigravityReader } from "./antigravity.ts";
@@ -19,7 +19,7 @@ const lastHadSchema = z.object({
   claude: z.boolean().optional(),
   antigravity: z.boolean().optional(),
 });
-/** The stored value is a local read. Past this, the menu draws without it. */
+/** Storage is local. Past this, the menu draws without the stored value, or a write is given up. */
 const LAST_HAD_TIMEOUT_MS = 1_000;
 /** Refresh asks Account Pooler about a few accounts at a time. */
 const REFRESH_CONCURRENCY = 4;
@@ -207,8 +207,16 @@ export const menuBar = Effect.fn("menuBar")(function* (
   );
 
   const lastHad = yield* readLastHad(bb);
+  /** One write at a time, in order, so an older value never lands on a newer one. */
+  const writes = yield* Semaphore.make(1);
   const state = createMenuState(signal, render, undefined, lastHad, (next) =>
-    run(sdkCall(() => bb.storage.kv.set(LAST_HAD_KEY, next)).pipe(Effect.ignore)),
+    run(
+      sdkCall(() => bb.storage.kv.set(LAST_HAD_KEY, next)).pipe(
+        Effect.timeout(LAST_HAD_TIMEOUT_MS),
+        Effect.ignore,
+        writes.withPermit,
+      ),
+    ),
   );
   const readSource = createSourceReader(bb);
   const pollRead = singleFlight(() => readSource(signal, false));

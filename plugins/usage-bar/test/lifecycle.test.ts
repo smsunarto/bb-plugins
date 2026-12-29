@@ -1235,3 +1235,39 @@ test("a stored value that never answers neither holds back the menu nor the shut
     jest.useRealTimers();
   }
 });
+
+test("a slow write of what each provider had never replaces a newer one", async () => {
+  jest.useFakeTimers();
+  let land: (provider: MenuProvider | null) => void = () => {};
+  let writes = 0;
+  let stored: unknown;
+  const menu = await startMenu(
+    {
+      dataDir: "/srv/bb",
+      sdk: { hosts: { list: async () => [mac] }, plugins: pool(async () => null) },
+      experimental_callHostRpc: () => ({ status: "ok" }),
+    },
+    async (_signal, _refresh, onUpdate) => {
+      land = (provider) => onUpdate?.(provider);
+      return { id: "antigravity", name: "Antigravity", accounts: [], reading: true };
+    },
+    (bb) => {
+      bb.storage.kv.set = async (_key, value) => {
+        writes += 1;
+        if (writes === 1) await new Promise((resolve) => setTimeout(resolve, 500));
+        stored = value;
+      };
+    },
+  );
+  try {
+    await settle();
+    expect(writes).toBe(1);
+    land(antigravityProvider);
+    await advance(2_000);
+    expect(writes).toBe(2);
+    expect(stored).toEqual({ codex: true, claude: false, antigravity: true });
+  } finally {
+    await menu.stop();
+    jest.useRealTimers();
+  }
+});
