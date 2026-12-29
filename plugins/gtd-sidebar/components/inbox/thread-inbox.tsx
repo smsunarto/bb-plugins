@@ -1,6 +1,6 @@
 import { requestNewThread } from "../../lib/new-thread";
 import { SlidingDisclosure } from "./sliding-disclosure";
-import { familyPanelId, FamilyColumns } from "./thread-row-frame";
+import { familyPanelId, FamilyColumns, threadColumns, type RowColumns } from "./thread-row-frame";
 import {
   Fragment,
   useCallback,
@@ -514,7 +514,11 @@ function InboxList({
           start,
           rows,
           foldingThreads,
-          { grouped, onShelf: key === shelfKey(shelf), captainIds },
+          {
+            grouped,
+            besideFolders: key === shelfKey(shelf) && !THREAD_COLUMN_SHELVES.has(shelf),
+            captainIds,
+          },
           (row) => renderRow(shelf, row),
         );
   };
@@ -806,6 +810,8 @@ function InboxList({
                     status={status}
                     gate={gate}
                     count={shelvedTotal}
+                    // Which projects have threads is not known yet, so the setting decides.
+                    loadingColumns={threadColumns(repositoryGroupsEnabled)}
                     isCompactViewport={isCompactViewport}
                     onRetry={onRetry}
                   >
@@ -825,6 +831,7 @@ function InboxList({
                         >
                           {shelf === "captains" && !captainsPlaced ? (
                             <PlaceholderRows
+                              columns={threadColumns(grouped)}
                               count={shelves.captains.length}
                               isCompactViewport={isCompactViewport}
                             />
@@ -832,7 +839,11 @@ function InboxList({
                             renderGroups(shelf, groupedShelves[shelf])
                           )}
                           {shelf === "settled" && undecided.size > 0 ? (
-                            <PlaceholderRows count={1} isCompactViewport={isCompactViewport} />
+                            <PlaceholderRows
+                              columns={grouped ? "shelf" : "flat"}
+                              count={1}
+                              isCompactViewport={isCompactViewport}
+                            />
                           ) : null}
                         </Shelf>
                       ) : null,
@@ -1336,9 +1347,17 @@ function useShelfWindow(
   };
 }
 
+/** The live shelves: every root here starts in the thread column, under a folder or not. */
+const THREAD_COLUMN_SHELVES: ReadonlySet<InboxShelf> = new Set([
+  "captains",
+  "nextAction",
+  "waiting",
+]);
+
 interface FamilyLayout {
   grouped: boolean;
-  onShelf: boolean;
+  /** Outside any group on another shelf, where a root starts in the folders' column. */
+  besideFolders: boolean;
   captainIds: ReadonlySet<string>;
 }
 
@@ -1354,27 +1373,14 @@ function Family({
   children: React.ReactNode;
 }) {
   const remote = useRemoteMachine(root.thread.host);
-  const captain = layout.captainIds.has(root.thread.id);
-  // Shelved is a nested shelf. Its Captains still have no machine slot.
-  if (captain && !layout.onShelf) {
-    return (
-      <FamilyColumns value={layout.grouped ? "shelved" : "flat-shelved"}>{children}</FamilyColumns>
-    );
-  }
-  // Unknown keeps the machine's column, so its globe pushes nothing.
-  const hasMachine = remote !== false && !captain;
-  const needsBothSlots =
-    !layout.grouped || (layout.onShelf && hasMachine && root.children.length > 0);
-  const columns = needsBothSlots
-    ? layout.grouped
-      ? "shared"
-      : "flat"
-    : layout.onShelf
-      ? "shelf"
-      : "project";
-  // These columns hang on the machine alone, so the family's rows wait for it.
-  const waiting = columns === "shared" && remote === null;
-  return <FamilyColumns value={waiting ? "waiting" : columns}>{children}</FamilyColumns>;
+  const columns = () => {
+    if (!layout.grouped || !layout.besideFolders) return threadColumns(layout.grouped);
+    const captain = layout.captainIds.has(root.thread.id);
+    if (captain || remote === false || root.children.length === 0) return "shelf";
+    // These columns hang on the machine alone, so the family's rows wait for it.
+    return remote === null ? "waiting" : "shared";
+  };
+  return <FamilyColumns value={columns()}>{children}</FamilyColumns>;
 }
 
 /**
@@ -2051,6 +2057,7 @@ function InboxContent({
   status,
   gate,
   count,
+  loadingColumns,
   isCompactViewport,
   onRetry,
   children,
@@ -2058,6 +2065,7 @@ function InboxContent({
   status: ReturnType<typeof useSidebarThreads>["status"];
   gate: ListGate;
   count: number;
+  loadingColumns: RowColumns;
   isCompactViewport: boolean;
   onRetry: () => void;
   children: React.ReactNode;
@@ -2077,7 +2085,7 @@ function InboxContent({
     );
   }
   if (status === "loading" || !gate.open) {
-    return <InboxPlaceholder isCompactViewport={isCompactViewport} />;
+    return <InboxPlaceholder columns={loadingColumns} isCompactViewport={isCompactViewport} />;
   }
   const failed = gate.retrying || gate.failed;
   if (count === 0 && !failed) {
@@ -2112,7 +2120,13 @@ const PLACEHOLDER_TITLE_WIDTHS = ["w-3/4", "w-1/2", "w-2/3", "w-3/5", "w-4/5", "
  * The list's shape while the first reads land: a shelf header and rows at
  * the real rows' heights, inset to the title column.
  */
-function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean }) {
+function InboxPlaceholder({
+  columns,
+  isCompactViewport,
+}: {
+  columns: RowColumns;
+  isCompactViewport: boolean;
+}) {
   return (
     // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- polite live region for the load
     <div role="status" aria-label="Loading threads" className="flex flex-col">
@@ -2127,6 +2141,7 @@ function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean })
         <Shimmer className="h-2.5 w-16" />
       </div>
       <PlaceholderRows
+        columns={columns}
         count={PLACEHOLDER_TITLE_WIDTHS.length}
         isCompactViewport={isCompactViewport}
       />
@@ -2135,9 +2150,11 @@ function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean })
 }
 
 function PlaceholderRows({
+  columns,
   count,
   isCompactViewport,
 }: {
+  columns: RowColumns;
   count: number;
   isCompactViewport: boolean;
 }) {
@@ -2145,6 +2162,7 @@ function PlaceholderRows({
     // oxlint-disable-next-line react/no-array-index-key -- rows without identity
     <div key={index} className="mt-(--gtd-row-gap)">
       <RowShimmer
+        columns={columns}
         className={PLACEHOLDER_TITLE_WIDTHS[index % PLACEHOLDER_TITLE_WIDTHS.length]!}
         isCompactViewport={isCompactViewport}
       />

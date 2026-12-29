@@ -923,7 +923,7 @@ describe("rows that wait on their own", () => {
       rpc: { listExpandedThreads: () => ({ threadIds: ["parent"] }) },
       threads: [
         captainOf("two"),
-        thread("parent", { projectId: "two", host }),
+        thread("parent", { projectId: "two", host, isPinned: true }),
         thread("child", { projectId: "two", parentThreadId: "parent", host }),
         thread("c"),
         thread("d", { projectId: "three" }),
@@ -932,12 +932,12 @@ describe("rows that wait on their own", () => {
     });
     const columns = () =>
       slot.container
-        .querySelector('[data-gtd-row="parent"] [data-gtd-columns]')
+        .querySelector('[data-gtd-row="parent"] [data-sidebar-rename-row]')
         ?.getAttribute("data-gtd-columns");
     return { slot, columns };
   };
 
-  // Projects are grouped, so a remote family's rows carry the globe's column themselves.
+  // Beside the folders of a shelf such as Pinned, a remote family makes room for the globe.
   it.each([
     ["local", "shelf"],
     ["other", "shared"],
@@ -946,8 +946,8 @@ describe("rows that wait on their own", () => {
     const first = family(host, () => config.promise);
     await loaded(first.slot);
     // Only the family waits, in its own two rows; the rest of the list draws.
-    const waits = () => shimmers(first.slot.getByRole("region", { name: "Next Action" }));
-    assert.deepEqual(rows(first.slot), ["thr_captain", "parent", "child", "c", "d"]);
+    const waits = () => shimmers(first.slot.getByRole("region", { name: "Pinned" }));
+    assert.deepEqual(rows(first.slot), ["parent", "child", "thr_captain", "c", "d"]);
     assert.equal(waits(), 2);
     await act(async () => config.resolve({ primaryHostId: "local" }));
     assert.equal(waits(), 0);

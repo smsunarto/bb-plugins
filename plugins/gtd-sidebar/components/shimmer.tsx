@@ -1,6 +1,7 @@
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
+import type { RowColumns } from "./inbox/thread-row-frame";
 
 /** As tall as a menu row, on a phone too. */
 const LINE = "flex h-8 items-center max-md:h-11 pointer-coarse:h-11";
@@ -10,17 +11,20 @@ export function Shimmer({ className }: { className: string }) {
   return <Skeleton className={cn("motion-reduce:animate-none", className)} />;
 }
 
-/** A thread row still loading, as tall as a loaded one, so rows land where it stood. */
+/** A thread row still loading, sized and inset like a loaded one, so rows land where it stood. */
 export function RowShimmer({
+  columns,
   className,
   isCompactViewport,
 }: {
+  columns: RowColumns;
   className: string;
   isCompactViewport: boolean;
 }) {
   return (
     <div
       aria-hidden
+      data-gtd-columns={columns}
       className={cn("gtd-shimmer-row", isCompactViewport ? "h-11" : "gtd-placeholder-row")}
     >
       <Shimmer className={cn("h-3", className)} />

@@ -64,6 +64,9 @@
   in Safari, which sends that key after composition ends. Ported from bb
   desktop-v0.51.0 (get-bb/bb#7793).
 
+- The New thread button in the sidebar header is a little dimmer in dark themes.
+  Pointing at it brings back the full white. Light themes look as before.
+
 - The New thread button in the sidebar header is a white disc with a dark
   icon, sized and centered like Linear's compose button, so it reads as the
   header's main action. Its fill shifts slightly on hover, and its focus ring
@@ -101,6 +104,10 @@
   answer is checked against bb, and the row shows what bb reports. "Thread
   archived" offers Undo only when this window's request archived the
   thread, and Undo restores every thread bb archived with it.
+- With threads grouped by project, Captains now start at the same x as the
+  threads in Next Action and Waiting, one step further in than before. So do
+  the Shelved group, loading rows, and rows of those two sections that sit
+  outside a project.
 - Threads started from T3 Composer's New thread popup are now named by their
   agent too, as those from bb's New thread page are. Threads that plugins start
   for themselves still keep their titles.

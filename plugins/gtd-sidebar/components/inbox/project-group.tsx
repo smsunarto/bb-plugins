@@ -28,7 +28,7 @@ import { cn } from "@bb-plugins/ui/utils";
 import { haptic } from "@bb-plugins/ui/lib/native-shell";
 import { useIosLongPress } from "../../hooks/use-ios-long-press";
 import { FadingText } from "./thread-details";
-import { ShelvedRows } from "./thread-row-frame";
+import { ShelvedRows, threadColumns } from "./thread-row-frame";
 import { MenuSurface, openMenuFromKeyboard } from "./menu-surface";
 import { useNestProjectHeader } from "../../hooks/use-nest-drag";
 import { DRAG_KIND } from "../../lib/sidebar-drag";
@@ -165,10 +165,11 @@ export function ShelvedGroup({
 }: ShelvedGroupProps) {
   const panelId = useId();
   return (
-    <div className="gtd-project-group" data-gtd-shelved-group={grouped ? "" : "flat"}>
+    <div className="gtd-project-group" data-gtd-shelved-group="">
       <div
         ref={measureRef}
         data-index={measureIndex}
+        data-gtd-columns={threadColumns(grouped)}
         className={cn(
           "gtd-project-group-header",
           isCompactViewport && "gtd-project-group-header-touch",
@@ -201,7 +202,7 @@ export function ShelvedGroup({
 }
 
 export interface ShelvedGroupProps extends HeaderMeasureProps {
-  /** Whether the list groups by project; a flat list's titles start further in. */
+  /** Whether the list groups by project; the divider starts where the thread titles do. */
   grouped: boolean;
   families: number;
   expanded: boolean;
