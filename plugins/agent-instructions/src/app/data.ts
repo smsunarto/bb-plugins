@@ -211,15 +211,17 @@ export function useFreshHealth(connection: string, state: McpHealth["state"] | u
   const waits = state === "sign-in" || state === "approval";
   useEffect(() => {
     if (!waits) return;
-    void rpc.call("mcpHealth", { connection, fresh: true }).then(
-      (health) => {
-        client.setQueryData(queryKey("mcpHealth", { connection }), health);
-        if (health.state === "ok")
-          void client.invalidateQueries({ queryKey: queryKey("mcpServers") });
-        return undefined;
-      },
-      () => undefined,
-    );
+    // A refresh that starts meanwhile, as a finished sign-in does, cancels this older check.
+    void client
+      .fetchQuery({
+        queryKey: queryKey("mcpHealth", { connection }),
+        queryFn: () => rpc.call("mcpHealth", { connection, fresh: true }),
+      })
+      .then(
+        ({ state: now }) =>
+          now === "ok" ? client.invalidateQueries({ queryKey: queryKey("mcpServers") }) : undefined,
+        () => undefined,
+      );
   }, [client, connection, rpc, waits]);
 }
 

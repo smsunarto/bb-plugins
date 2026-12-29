@@ -13,7 +13,7 @@ export const mcpServerSchema = z.object({
    * server that runs a command.
    */
   address: z.string().nullable(),
-  /** The command line it runs, masked the same way. Absent for a server with an address. */
+  /** The program it runs, without its arguments. Absent for a server with an address. */
   command: z.string().optional(),
   enabled: z.boolean(),
   signedIn: z.boolean(),

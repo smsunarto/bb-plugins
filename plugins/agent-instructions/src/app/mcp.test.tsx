@@ -27,7 +27,7 @@ const COMMAND: McpServer = {
   slug: "blender",
   name: "Blender",
   address: null,
-  command: "/usr/bin/uvx blender-mcp",
+  command: "/usr/bin/uvx …",
 };
 const WHY = "Runs as a local command, which Move to bb can't move";
 const found = (name: string, more: Partial<LocalServer> = {}): LocalServer => ({
@@ -56,6 +56,8 @@ async function open(
     health = { state: "sign-in", message: null } as McpHealth,
     scan = [] as LocalServer[],
     signIn = { status: "signed-in" } as SignInStart | Error,
+    /** What a check that skips the cache answers instead, when it does. */
+    late = null as Promise<McpHealth> | null,
   } = {},
 ) {
   const state = { servers, health };
@@ -82,7 +84,13 @@ async function open(
     plugins: async () => ({ plugins: [] }),
     mcpServers: async () => ({ unavailable: null, servers: state.servers }),
     mcpMachines: async () => [{ id: HOST, name: "Desk", connected: true }],
-    mcpHealth: async () => state.health,
+    mcpHealth: async ({ fresh }: { fresh?: boolean }) =>
+      fresh === true && late !== null ? late : state.health,
+    mcpSignOut: async () => {
+      state.servers = [HTTP];
+      state.health = { state: "sign-in", message: null };
+      return null;
+    },
     mcpTools: async () => ({ tools: [] }),
     mcpScan: async () => ({ hostId: HOST, found: scan, unreadable: [] }),
     mcpAdd: async () => {
@@ -169,6 +177,25 @@ for (const [caller, start] of Object.entries(CALLERS)) {
   });
 }
 
+test("a check from before the sign-in can't sign the server page out again", async () => {
+  const late = Promise.withResolvers<McpHealth>();
+  const { slot, calls } = await open("mcp/con_docs", { late: late.promise });
+  const signIn = await slot.findByRole("button", { name: "Sign in" });
+  await waitFor(() => expect(calls("mcpHealth").length).toBeGreaterThan(1));
+  fireEvent.click(signIn);
+  await slot.findByRole("button", { name: "Sign out" });
+  late.resolve({ state: "sign-in", message: null });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(slot.getByRole("button", { name: "Sign out" })).toBeTruthy();
+});
+
+test("signing out offers the sign-in again", async () => {
+  const { slot } = await CALLERS["the server page"]({ status: "signed-in" });
+  fireEvent.click(await slot.findByRole("button", { name: "Sign out" }));
+  await slot.findByRole("button", { name: "Sign in" });
+  expect(slot.queryByRole("button", { name: "Signed in" }) === null).toBe(true);
+});
+
 test("a server that was added is not added again when its sign-in did not start", async () => {
   const page = await CALLERS["Add server"]({ status: "settings", message: "Choose." });
   await page.slot.findByText("Docs is in bb, but not signed in yet.");
@@ -211,7 +238,7 @@ test("a command that waits for approval shows what it runs and where to approve 
     health: { state: "approval", message },
   });
   const { slot, state } = page;
-  await slot.findByText("/usr/bin/uvx blender-mcp");
+  await slot.findByText("/usr/bin/uvx …");
   await slot.findByText("Needs approval");
   await slot.findByText(message);
   expect(slot.container.textContent).not.toMatch(/Address|Does not answer|Sign/);

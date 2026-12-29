@@ -126,7 +126,7 @@ function useSignIn(connection: string) {
       setProblem(begun);
     }
   };
-  return { start: () => void start(), phase, problem };
+  return { start: () => void start(), reset: () => setPhase("idle"), phase, problem };
 }
 type SignIn = ReturnType<typeof useSignIn>;
 
@@ -311,7 +311,10 @@ function Server({
                 icon="ai/sign-out"
                 variant="ghost"
                 disabled={signOut.isPending}
-                onClick={() => signOut.mutate({ connection: server.id })}
+                onClick={() => {
+                  signIn.reset();
+                  signOut.mutate({ connection: server.id });
+                }}
               >
                 Sign out
               </Act>

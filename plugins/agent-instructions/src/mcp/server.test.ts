@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { displayAddress, displayCommand, openMcp } from "./server.ts";
+import { displayAddress, openMcp } from "./server.ts";
 
 const HOST = "host_1";
 const SETTINGS = "/home/me/.claude.json";
@@ -103,7 +103,7 @@ function setup({
           outputSchema: { parse: (value: unknown) => unknown };
         }) => {
           calls.push({ method, input });
-          return outputSchema.parse(answer(method));
+          return outputSchema.parse(await answer(method));
         },
       },
       hosts: { directory: async () => ({ directory: "/home/me" }) },
@@ -318,7 +318,7 @@ test("a connection that runs a command shows it, and says when it waits for appr
             command: {
               hostId: HOST,
               command: "/usr/bin/uvx",
-              args: ["blender-mcp", "--api-key", "made-up"],
+              args: ["blender-mcp"],
               cwd: null,
               env: [],
             },
@@ -332,7 +332,7 @@ test("a connection that runs a command shows it, and says when it waits for appr
   expect(servers.map(({ address, command: runs }) => [address, runs])).toEqual([
     [URL_DOCS, undefined],
     [URL_DOCS, undefined],
-    [null, "/usr/bin/uvx blender-mcp --api-key …"],
+    [null, "/usr/bin/uvx …"],
   ]);
   expect(await mcp.mcpHealth({ connection: "local" })).toEqual({
     state: "approval",
@@ -340,27 +340,49 @@ test("a connection that runs a command shows it, and says when it waits for appr
   });
 });
 
-test("a command line is shown without anything that looks like a key", () => {
-  const show = (...args: string[]) => displayCommand({ command: "npx", args });
+test("no argument of a command reaches the page", async () => {
   for (const args of [
-    ["--api-key", "hunter2"],
-    ["--token=hunter2"],
-    ["--header", "Authorization: Bearer hunter2"],
-    ["API_KEY=hunter2"],
-    ["https://u:hunter2@mcp.example.com/mcp?key=hunter2"],
-    ["--url=https://mcp.example.com/mcp?key=hunter2"],
-    ["postgres://me:hunter2@db.example.com/app"],
-    ["sk-hunter2hunter2"],
-    ["Zm9vYmFyhunter2QmF6cXV4"],
-  ])
-    expect(show(...args)).not.toContain("hunter2");
-  const plain = [
-    "-y",
-    "@modelcontextprotocol/server-filesystem@2025.11.25",
-    "--port=4747",
-    "/home/me/.nvm/versions/node/v24.1.0/lib",
-    "http://localhost:4747/mcp",
-  ];
-  expect(show(...plain)).toBe(`npx ${plain.join(" ")}`);
-  expect(show("two words")).toBe('npx "two words"');
+    ["--header", "X-Session: made-up"],
+    ["--env", "DB_PASS=made-up"],
+    ["--token", "-made-up"],
+    ["made-up"],
+  ]) {
+    const { mcp } = setup({
+      answers: {
+        "connections.list": {
+          connections: [
+            {
+              id: "local",
+              slug: "local",
+              name: "Local",
+              url: "",
+              enabled: true,
+              homeProjectId: null,
+              signIn: null,
+              command: { command: "/usr/bin/npx", args },
+            },
+          ],
+        },
+      },
+    });
+    const { servers } = await mcp.mcpServers();
+    expect(servers[0]!.command).toBe("/usr/bin/npx …");
+    expect(JSON.stringify(servers)).not.toContain("made-up");
+  }
+});
+
+test("a check that answers after the sign-in it was overtaken by changes nothing", async () => {
+  const late = Promise.withResolvers<unknown>();
+  const answers: Record<string, unknown> = {
+    "connections.test": late.promise,
+    "connections.signIn": { status: "signed_in" },
+  };
+  const { mcp } = setup({ answers });
+  const overtaken = mcp.mcpHealth({ connection: "docs", fresh: true });
+  await mcp.mcpSignIn({ connection: "docs" });
+  answers["connections.test"] = { ok: true };
+  expect(await mcp.mcpHealth({ connection: "docs" })).toMatchObject({ state: "ok" });
+  late.resolve({ ok: false, reason: "needs_sign_in", error: "Sign in." });
+  expect(await overtaken).toMatchObject({ state: "ok" });
+  expect(await mcp.mcpHealth({ connection: "docs" })).toMatchObject({ state: "ok" });
 });

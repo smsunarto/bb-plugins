@@ -108,31 +108,9 @@ export function displayAddress(url: string): string {
   }
 }
 
-const SECRET_NAME = /token|key|secret|auth|passw|credential|bearer|cookie/i;
-const secretArgument = (value: string) =>
-  /^(?:(?:sk|rk|pk|gh[a-z]|github_pat|xox[a-z])[-_]|eyJ).{8}/.test(value) ||
-  /^[\da-f]{32,}$/i.test(value) ||
-  (/^[\w+=.-]{20,}$/.test(value) &&
-    [/[a-z]/, /[A-Z]/, /\d/].every((letters) => letters.test(value)));
-
-function displayArgument(argument: string): string {
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(argument)) return displayAddress(argument);
-  // `--token=…`, `API_KEY=…` and `Authorization: …`.
-  const [, name, value] = /^(-*[\w.-]+(?:=|:\s*))(.+)$/s.exec(argument) ?? [];
-  if (name !== undefined && value !== undefined)
-    return name + (SECRET_NAME.test(name) ? "…" : displayArgument(value));
-  return secretArgument(argument) ? "…" : argument;
-}
-
-/** A command line safe to show: what looks like a key is masked, wherever it is written. */
-export function displayCommand({ command, args }: { command: string; args: string[] }): string {
-  const shown = args.map((argument, index) => {
-    const flag = args[index - 1] ?? "";
-    const isValue = /^-[^=]*$/.test(flag) && SECRET_NAME.test(flag) && !argument.startsWith("-");
-    return isValue ? "…" : displayArgument(argument);
-  });
-  return [command, ...shown].map((part) => (/[\s'"]/.test(part) ? `"${part}"` : part)).join(" ");
-}
+/** The program alone: any argument can hold a key, and no rule tells which. */
+const displayCommand = ({ command, args }: { command: string; args: string[] }) =>
+  args.length === 0 ? command : `${command} …`;
 
 const toServer = (connection: Connection): McpServer => ({
   id: connection.id,
@@ -170,6 +148,12 @@ const cursorSchema = z.looseObject({
 
 export function openMcp(bb: BbPluginApi) {
   const health = new Map<string, { at: number; value: McpHealth }>();
+  /** How often each connection's sign-in changed. A check from before a change is out of date. */
+  const changes = new Map<string, number>();
+  const forgetHealth = (connection: string) => {
+    changes.set(connection, (changes.get(connection) ?? 0) + 1);
+    health.delete(connection);
+  };
   const scans = new Map<string, { at: number; value: Promise<Scan> }>();
   type Scan = { found: Found[]; unreadable: { path: string; error: string }[] };
 
@@ -191,7 +175,10 @@ export function openMcp(bb: BbPluginApi) {
     ).connections;
 
   async function test(connection: string): Promise<McpHealth> {
+    const before = changes.get(connection);
     const value = toHealth(await call("connections.test", { connection }, probeSchema));
+    if (changes.get(connection) !== before)
+      return health.get(connection)?.value ?? test(connection);
     health.set(connection, { at: Date.now(), value });
     return value;
   }
@@ -456,7 +443,7 @@ export function openMcp(bb: BbPluginApi) {
 
     async mcpRemove({ connection }: { connection: string }) {
       await call("connections.remove", { connection }, z.unknown());
-      health.delete(connection);
+      forgetHealth(connection);
       scans.clear();
       changed();
       return null;
@@ -469,7 +456,7 @@ export function openMcp(bb: BbPluginApi) {
       connection: string;
       origin?: string | undefined;
     }): Promise<SignInStart> {
-      health.delete(connection);
+      forgetHealth(connection);
       const begun = await call(
         "connections.signIn",
         { connection, ...(origin === undefined ? {} : { origin }) },
@@ -485,14 +472,14 @@ export function openMcp(bb: BbPluginApi) {
       if (begun.status === "open") return { status: "open", url: begun.authorizationUrl };
       if (begun.status !== "signed_in") return { status: "settings", message: begun.message };
       // A page may have checked it while bb was signing in.
-      health.delete(connection);
+      forgetHealth(connection);
       changed();
       return { status: "signed-in" };
     },
 
     async mcpSignOut({ connection }: { connection: string }) {
       await call("connections.signOut", { connection }, z.unknown());
-      health.delete(connection);
+      forgetHealth(connection);
       changed();
       return null;
     },
