@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { useProjectFolders } from "../../hooks/use-project-folders";
 import { gtdSidebarRpcContract, type ProjectFolder } from "../../lib/rpc-contract";
 import { MenuSeparator } from "./menu-surface";
-import { UnreadChoices } from "./thread-menu-actions";
+import { MENU_ICON_CLASS, UnreadChoices } from "./thread-menu-actions";
 
 const OPEN_LABELS = { finder: "Open in Finder", other: "Open folder" };
 
@@ -57,7 +57,9 @@ export function ProjectMenuItems({
         run();
       }}
     >
-      <RegistryIcon name={icon} aria-hidden className={className} />
+      <span className={MENU_ICON_CLASS}>
+        <RegistryIcon name={icon} aria-hidden className={className} />
+      </span>
       <span className="truncate">{label}</span>
     </MenuItem>
   );

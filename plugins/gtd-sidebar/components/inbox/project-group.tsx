@@ -358,7 +358,7 @@ function ProjectGroupTouchSheet({
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuContent mobileTitle={`${name} project actions`}>
-        <DropdownMenuLabel>{name}</DropdownMenuLabel>
+        <DropdownMenuLabel className="truncate">{name}</DropdownMenuLabel>
         <DropdownMenuItem
           onSelect={() => {
             haptic("selection");
