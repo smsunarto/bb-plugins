@@ -483,6 +483,8 @@ function readStatuses(
     again:
       error !== null ||
       stale ||
+      // The server refused for the checks: a line gone until they are read would move the reason.
+      (unread && about === "checks") ||
       (live !== null && !["passed", "none"].includes(live.checks.status)),
   };
 }
@@ -520,6 +522,17 @@ function ShipPath(props: { preview: ShipSummary | ShipPreview | null; direct: bo
   );
 }
 
+/** The lines a change adds and takes away. */
+export function ShipLines(props: { of: ShipSummary | ShipPreview; className?: string }) {
+  const [added, gone] = [`+${props.of.totalAdditions}`, `−${props.of.totalDeletions}`];
+  return (
+    <span className={cn("truncate font-mono", props.className)} title={`${added} ${gone}`}>
+      <span className="text-success-foreground">{added}</span>
+      <span className="ms-1.5 text-destructive-text">{gone}</span>
+    </span>
+  );
+}
+
 /** How big the change is. `known`: the review was read, so no files means none changed. */
 function ShipSize({ preview, known }: { preview: ShipSummary | ShipPreview; known: boolean }) {
   const files = "files" in preview ? preview.files.length : preview.fileCount;
@@ -531,10 +544,7 @@ function ShipSize({ preview, known }: { preview: ShipSummary | ShipPreview; know
         {files}
         {preview.filesTruncated ? "+" : ""} {files === 1 ? "file" : "files"}
       </span>
-      <span className="inline-flex items-center gap-1.5 font-mono">
-        <span className="text-success-foreground">+{preview.totalAdditions}</span>
-        <span className="text-destructive-text">−{preview.totalDeletions}</span>
-      </span>
+      <ShipLines of={preview} />
     </>
   );
 }

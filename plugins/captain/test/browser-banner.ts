@@ -64,6 +64,8 @@ type Scene = {
    * unless the press says the user had read that. Its question has so many lines of text.
    */
   refused?: number;
+  /** Its reviews do come: at once, and after each refusal only with `review`. */
+  reread?: boolean;
   /** The Overview is drawn, not the banner. */
   overview?: boolean;
   /** So does all there is: the banner is drawn with nothing. */
@@ -86,6 +88,7 @@ async function mount(scene: Scene = {}): Promise<void> {
     plans: onlyPlans = 0,
     steps = false,
     refused = 0,
+    reread = false,
     overview = false,
   } = scene;
   A.cleanupBannerTest();
@@ -102,8 +105,9 @@ async function mount(scene: Scene = {}): Promise<void> {
   const first = asks[0]!;
   if (late) asks.shift();
   if (empty) asks.length = 0;
-  const reviewed = A.deferred<void>();
-  if (!unreviewed && !refused) reviewed.resolve();
+  let reviewed = A.deferred<void>();
+  let readAt = 1;
+  if (reread || (!unreviewed && !refused)) reviewed.resolve();
   const done: null[] = [null, null, null];
   let running = Array.from({ length: tasks }, (_, n) =>
     A.makeTaskItem({ key: `RUN-${n}`, title: `Under way ${n}` }),
@@ -129,10 +133,15 @@ async function mount(scene: Scene = {}): Promise<void> {
               : ships.find(({ item }) => item.id === askId)!.summary,
         unavailableReason: null,
         liveHead: "matched",
+        readAt,
       }
     ),
-    shipReady: ({ askIds, seen }: { askIds: string[]; seen?: string }) =>
-      refused && seen !== "2 checks failed"
+    shipReady: ({ askIds, seen }: { askIds: string[]; seen?: string }) => {
+      if (reread) {
+        [reviewed, readAt] = [A.deferred<void>(), 5];
+        setTimeout(() => void slot.experimental_invalidateRpc(null));
+      }
+      return refused && seen !== "2 checks failed"
         ? {
             results: askIds.map((askId) => {
               return { askId, state: "stopped", reason: "2 checks failed", failed: true, at: 5 };
@@ -142,7 +151,8 @@ async function mount(scene: Scene = {}): Promise<void> {
           ? new Promise(() => {})
           : {
               results: askIds.map((askId) => ({ askId, state: "answered", reason: null, at: 1 })),
-            },
+            };
+    },
   };
   const { slot } = overview
     ? {

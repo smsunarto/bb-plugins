@@ -76,7 +76,7 @@ import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural } from "./rpc-hooks.ts";
 import { SETTLE_MS, useMeant } from "./loading.tsx";
 import { ANSWERS, useMovedButtons } from "./moved-buttons.ts";
-import { hasBlocker, isShipAsk } from "./ship-ask.tsx";
+import { hasBlocker, isShipAsk, ShipLines } from "./ship-ask.tsx";
 import { shipStore, useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
 import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
@@ -1143,10 +1143,7 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
             {reason}
           </Fact>
         ) : preview === null ? null : (
-          <span className="flex shrink-0 items-center gap-1.5 font-mono text-2xs tabular-nums">
-            <span className="text-success-foreground">+{preview.totalAdditions}</span>
-            <span className="text-destructive-text">−{preview.totalDeletions}</span>
-          </span>
+          <ShipLines of={preview} className="text-2xs tabular-nums" />
         )
       }
       action={

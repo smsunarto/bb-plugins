@@ -7,6 +7,9 @@ import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { SHIP_ANSWER, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 
+/** Ship leads the answers, in its row and opened. */
+const ANSWERS = "[data-captain-ship-answers] button, [data-captain-answer]";
+
 const U = A.ui;
 const { banner } = await A.loadCaptainSlots();
 afterEach(() => (A.cleanupBannerTest(), vi.useRealTimers(), vi.restoreAllMocks()));
@@ -525,7 +528,8 @@ describe("Ship asks the server, which alone decides", () => {
     });
     await U.findBtn(view.slot, "Ship BBP-1");
     if (o.open) U.toggleRow("ask:a1");
-    const button = () => U.btn(row(view, "ask:a1"), /^(?:Ship|Checking…)/u);
+    const shipOf = () => row(view, "ask:a1").querySelector<HTMLButtonElement>(ANSWERS);
+    const button = () => shipOf()!;
     /** Presses Ship, and what it sent. */
     const press = async () => {
       const n = replies.length;
@@ -538,7 +542,7 @@ describe("Ship asks the server, which alone decides", () => {
       replies.at(-1)!.resolve({
         results: [{ askId: "a1", state: "stopped", reason, at, ...(over && { over }) }],
       });
-      await waitFor(() => U.noText(row(view, "ask:a1"), "Checking…"));
+      await waitFor(() => U.noText(shipOf() ?? row(view, "ask:a1"), "Checking…"));
     };
     /** The page reads the review again. */
     const reread = async (next: ShipReviewResult) => {

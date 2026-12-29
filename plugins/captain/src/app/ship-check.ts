@@ -103,16 +103,17 @@ export function useShipPress(
   const says = useRef<HTMLElement>(null);
   /** Since when the reason shows. */
   const since = useRef(Infinity);
+  const shows = () => void (since.current = performance.now());
   const pressed = useRef(false);
   const readRef = useCallback(
     (node: HTMLElement | null) => {
       if (!node || !visible) return;
       says.current = node;
-      since.current = performance.now();
+      shows();
       // It has no width in a folded row or a hidden pane, and is new as it shows again.
       let width = 0;
       const observer = new ResizeObserver(([entry]) => {
-        if (width === 0) since.current = performance.now();
+        if (width === 0) shows();
         width = entry!.contentRect.width;
       });
       observer.observe(node);
@@ -125,7 +126,9 @@ export function useShipPress(
     const node = says.current;
     if (step || !pressed.current || !node) return;
     pressed.current = false;
-    if (!isInFront(node)) node.scrollIntoView({ block: "center" });
+    if (isInFront(node)) return;
+    node.scrollIntoView({ block: "center" });
+    shows();
   }, [step]);
   const press = ({ timeStamp }: { timeStamp: number }) => {
     if (step) return;

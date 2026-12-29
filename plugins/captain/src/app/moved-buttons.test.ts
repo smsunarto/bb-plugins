@@ -483,16 +483,17 @@ test.each(Object.entries(PLACES))(
 );
 
 /** A long question: its reason not to ship can be far from Ship. */
-const LONG: Record<string, { overview?: boolean; height: number }> = {
+const LONG: Record<string, { overview?: boolean; reread?: boolean; height: number }> = {
   "the Overview": { overview: true, height: 500 },
   "the banner in a low window": { height: 445 },
   "the banner in a taller one": { height: 667 },
+  "the banner, whose review is read again": { height: 1200, reread: true },
 };
 test.each(Object.entries(LONG))(
   "what the server found is brought into view, and the press after that ships: %s",
-  async (_, { overview = false, height }) => {
+  async (_, { overview = false, reread = false, height }) => {
     const page = await pages.open(358, { viewport: { width: 390, height }, hasTouch: true });
-    await drawBanner(page, { overview, refused: 30 });
+    await drawBanner(page, { overview, reread, refused: reread ? 8 : 30 });
     if (overview) await page.addStyleTag({ content: "body{height:auto;display:block}" });
     const row = page.locator("button[aria-expanded]", { hasText: "Change 3" });
     await until(page, () => document.body.textContent.includes("Change 3"), null, "the question");
@@ -501,23 +502,52 @@ test.each(Object.entries(LONG))(
     await shows(page, "[data-captain-ship-answers]");
     const ship = page.locator("[data-captain-ship-answers] button").first();
     /** Presses Ship after it stood still for a while, and what the press took along. */
-    const press = async () => {
+    const press = async (after = 700) => {
       // As far as the user has to scroll for it, and no further.
       await ship.evaluate((button) => button.scrollIntoView({ block: "nearest" }));
       await sized(page);
-      await pass(page, 700);
+      await pass(page, after);
       const at = await middleOf(ship);
       await page.mouse.click(at.x, at.y);
-      await until(page, () => !document.body.textContent.includes("Checking…"), null, "an end");
+      await until(
+        page,
+        () => {
+          const answers = document.querySelector("[data-captain-ship-answers]");
+          return !answers?.textContent.includes("Checking…");
+        },
+        null,
+        "an end",
+      );
       return page.evaluate(() => window.captain.state().seen.at(-1));
     };
     const reasonShows = () =>
       page.evaluate(() => {
-        const reason = document.querySelector("[data-testid=ship-hold]")!;
+        const reason = document.querySelector(
+          "[data-testid=ship-hold], [data-testid=ship-checks-badge]",
+        )!;
         const { x, y, height: tall } = reason.getBoundingClientRect();
         return reason.contains(document.elementFromPoint(x + 1, y + tall / 2));
       });
+    if (reread) {
+      const more = page.getByRole("button", { name: "Show more" });
+      if ((await more.count()) > 0) await more.evaluate((each: HTMLElement) => each.click());
+      // At the list's end the reason is just over its top edge.
+      await page.evaluate(() => {
+        const [body, reason] = ["[data-captain-body]", "[data-testid=ship-checks-badge]"].map(
+          (each) => document.querySelector<HTMLElement>(each)!,
+        );
+        const over = reason!.getBoundingClientRect().bottom - body!.getBoundingClientRect().top;
+        const height = body!.scrollHeight - body!.scrollTop - over + 8;
+        body!.style.height = body!.style.maxHeight = `${height}px`;
+        body!.scrollTop = body!.scrollHeight;
+      });
+      expect(await reasonShows()).toBe(false);
+    }
     expect(await press()).toBeNull();
+    if (reread) {
+      await page.evaluate(() => window.captain.review());
+      await pass(page, 100);
+    }
     expect(await reasonShows()).toBe(true);
     if (height === 667) {
       // The user reads on, and the answers stay in view.
@@ -527,6 +557,8 @@ test.each(Object.entries(LONG))(
       expect(await reasonShows()).toBe(false);
       expect(await press()).toBeNull();
       expect(await reasonShows()).toBe(true);
+      // Its half second starts as it is brought back, however long it stood out of view.
+      expect(await press(40)).toBeNull();
     }
     expect(await press()).toBe("2 checks failed");
     await page.context().close();

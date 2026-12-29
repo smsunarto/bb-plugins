@@ -3051,6 +3051,30 @@ test.each(["Couldn’t ship: no connection", "Commit not checked", "2 checks fai
   30_000,
 );
 
+test("on a phone's closed row the size of a change ends with its lane, clear of Ship", async () => {
+  const summary = { ...F.shipSummary, totalAdditions: 12_953, totalDeletions: 10_078 };
+  const slot = renderBanner(
+    { asks: [{ ...ship, task: "GAMESTUDIO-137" }, decision] },
+    { shipReview: () => ({ summary, liveHead: "matched", unavailableReason: null }) },
+  );
+  const body = await capture(slot, () => shows("+12953"));
+  const live = "body { font-family: 'SF Pro Text', sans-serif !important }";
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE + live;
+  await inThread(body, style, [320, 844], async (page) => {
+    const seen = await page.locator(`[data-captain-item="${ship.key}"]`).evaluate((row) => {
+      const lines = row.querySelector("[data-captain-fact] [title]")!;
+      const button = row.querySelector("[data-captain-answer]")!.getBoundingClientRect();
+      return {
+        clear: lines.getBoundingClientRect().right <= button.left,
+        cut: lines.scrollWidth > lines.clientWidth,
+        ends: getComputedStyle(lines).textOverflow,
+        title: lines.getAttribute("title"),
+      };
+    });
+    expect(seen).toEqual({ clear: true, cut: true, ends: "ellipsis", title: "+12953 −10078" });
+  });
+}, 30_000);
+
 test("Checking… has the room of any other button, and nothing about it answers a pointer", async () => {
   const never = () => new Promise<never>(() => {});
   const slot = renderBanner({ asks: [ship, decision] }, { shipReview: never, shipReady: never });

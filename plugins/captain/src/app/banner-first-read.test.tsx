@@ -318,7 +318,9 @@ test("captain-12: Ship pressed early in the Overview has the server look first, 
   });
   const inputs = (method: string) =>
     slot.inspection.rpcCalls.filter((call) => call.method === method).map((call) => call.input);
-  const button = () => U.btn(U.byId(slot, "captain-overview-answer"), /^(?:Ship|Checking…)/u);
+  // Retry checks says the same while it reads.
+  const button = () =>
+    slot.container.querySelector<HTMLButtonElement>("[data-captain-ship-answers] button")!;
   const ship = button();
   ship.focus();
   U.mouse(ship);
