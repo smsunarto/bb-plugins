@@ -259,9 +259,9 @@ export function readRepoLines(markdown: string | null | undefined) {
   const repos: string[] = [];
   const unreadable: string[] = [];
   for (const line of outsideFences(markdown)) {
-    const value = /^ {0,3}Repo:(.*)$/iu.exec(line)?.[1]?.trim();
-    if (value === undefined) continue;
-    if (!isSafeRepo(value)) unreadable.push(line.trim());
+    if (!/^ {0,3}Repo:/iu.test(line)) continue;
+    const value = /^Repo: (\S+)$/u.exec(line.trim())?.[1];
+    if (!value || !isSafeRepo(value)) unreadable.push(line.trim());
     else if (!repos.some((other) => sameRepo(other, value))) repos.push(value);
   }
   return { repos, unreadable };

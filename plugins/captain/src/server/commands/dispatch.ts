@@ -317,7 +317,9 @@ async function checkProjectExists(ctx: RungCtx, unit: Unit, id: string, flags: F
   const reposOf = (repo: Captain["repos"][number]) =>
     readRepoLines(repoPolicy(deps.drive, dir, repo).body).repos;
   const dead = captain.repos.find((r) => r.bbProjectId === id);
-  const wanted = readRepoLines(unit.task.description).repos[0] ?? (dead && reposOf(dead)[0]);
+  const named = readRepoLines(unit.task.description).repos;
+  const candidates = named.length > 0 || !dead ? named : reposOf(dead);
+  const wanted = candidates.length === 1 ? candidates[0] : undefined;
   const holders: string[] = [];
   for (const repo of captain.repos)
     if (
@@ -325,13 +327,13 @@ async function checkProjectExists(ctx: RungCtx, unit: Unit, id: string, flags: F
       !(await reader.projectDeleted(repo.bbProjectId))
     )
       holders.push(repo.bbProjectId);
-  const line = `"Repo: ${wanted ?? "<owner>/<repo>"}"`;
   unit.blockers.push({
     reason: `bb project ${id} of ${unit.task.key} is deleted`,
-    fix:
-      holders.length === 1
+    fix: !wanted
+      ? `write the one "Repo: <owner>/<repo>" line of its repo in ${unit.task.key}'s brief, then dispatch again`
+      : holders.length === 1
         ? dispatchIn(holders[0], unit, flags)
-        : `dispatch again with --repo and the ID of the live bb project that holds the repo now, whose Drive file needs the line ${line}; bb captain repo list shows both`,
+        : `dispatch again with --repo and the ID of the live bb project that holds the repo now, whose Drive file needs the line "Repo: ${wanted}"; bb captain repo list shows both`,
   });
 }
 
