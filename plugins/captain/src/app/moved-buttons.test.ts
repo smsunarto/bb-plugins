@@ -852,7 +852,7 @@ test.each([
   "nor does one in the Overview answer or dismiss a %s",
   async (_, scene, title) => {
     const row = `button[aria-controls]:has([title="${title}"])`;
-    const came = await tapCancelTwice({ ...scene, overview: true }, row, async (page) => {
+    const came = await tapCancelTwice({ ...scene, tab: "overview" }, row, async (page) => {
       const closed = page.locator(`${row}[aria-expanded="false"]`);
       if ((await closed.count()) > 0) await closed.tap();
     });
@@ -861,3 +861,16 @@ test.each([
   },
   120_000,
 );
+test("one in a plan's tab on a phone sends nothing, and leaves the box closed", async () => {
+  const came = await tapCancelTwice({ ...PLANS, tab: "plan" }, "button", async (page) => {
+    // As tall as the panel, with its answers at the end.
+    await page.addStyleTag({ content: "body { padding: 0 !important }" });
+    await page.locator("[data-testid=captain-plan-tab]").evaluate((tab) => {
+      tab.style.height = "100vh";
+    });
+  });
+  // It would open again: this button, and neither Approve nor Hold, comes back under Cancel.
+  expect(new Set(came)).toEqual(
+    new Set([320, 390, 430].map((width) => `${width} Request changes`)),
+  );
+}, 120_000);

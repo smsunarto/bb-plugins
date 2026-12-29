@@ -50,6 +50,7 @@ import {
 } from "./item-controls.tsx";
 import { ItemText } from "./item-text.tsx";
 import { useOtherDraft } from "./other-drafts.ts";
+import { useDropEarly } from "./loading.tsx";
 import { usePlanTab } from "./plan-tab-id.ts";
 import { plural } from "./rpc-hooks.ts";
 import { isShipAsk, ShipFacts, ShipLinks, ShipProblems } from "./ship-ask.tsx";
@@ -388,7 +389,13 @@ export function PlanAnswers(
   props: Omit<OpenItemProps, "onDismiss"> & { item: AskItem; className?: string },
 ) {
   const model = useOpenItem(props);
-  return <Footer {...props} model={model} answers={<PlanButtons {...props} model={model} />} />;
+  // The banner looks at where its buttons stand; here the box moves them as it opens or closes.
+  const dropEarly = useDropEarly(String(props.state.ui.editing));
+  return (
+    <div className="contents" onClickCapture={dropEarly}>
+      <Footer {...props} model={model} answers={<PlanButtons {...props} model={model} />} />
+    </div>
+  );
 }
 
 /** The line under the title: the task, then what there is to know at a glance. */

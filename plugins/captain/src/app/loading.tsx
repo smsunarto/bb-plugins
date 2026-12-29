@@ -3,7 +3,7 @@
  * screen reader hears once for the whole surface, and the rule that a later reload keeps what shows.
  * The banner above the message box is not one of them: it draws nothing until it has content.
  */
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { cn } from "@bb-plugins/ui/utils";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { LoadingShimmer } from "./item-text.tsx";
@@ -58,6 +58,16 @@ export function useMeant(value: string): (press: Press) => boolean {
     if (seen.current.value !== value) seen.current = { value, at: performance.now() };
   }, [value]);
   return (press) => !isEarly(press, seen.current.at);
+}
+
+/** For `onClickCapture`: drops a press on anything inside that is too soon after `value` changed. */
+export function useDropEarly(value: string): (press: MouseEvent) => void {
+  const meant = useMeant(value);
+  return (press) => {
+    if (meant(press)) return;
+    press.preventDefault();
+    press.stopPropagation();
+  };
 }
 
 type Failure = { code: string; message: string } | null;

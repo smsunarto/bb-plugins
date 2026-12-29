@@ -83,7 +83,14 @@ import { TASK_GROUPS, taskGroup, TaskRow, type TaskGroup } from "./task-status.t
 import { SurfaceLive } from "./elapsed.tsx";
 import { useIsCaptain } from "./header-hints.ts";
 import { ItemText, LoadingShimmer } from "./item-text.tsx";
-import { LoadingStatus, useLastLoaded, useMeant, useSettled, useSteadyRead } from "./loading.tsx";
+import {
+  LoadingStatus,
+  useDropEarly,
+  useLastLoaded,
+  useMeant,
+  useSettled,
+  useSteadyRead,
+} from "./loading.tsx";
 
 /**
  * Shown only on a live Captain's thread: one shared, cached read of the Captain ids. bb closes a
@@ -1024,7 +1031,8 @@ function Answer({
   // A line that goes away over the answers brings Dismiss up to where Ship was.
   const meant = useMeant(ship.lines);
   const [closed, setClosed] = useState(0);
-  const settled = useMeant(String(closed));
+  // The second tap on a box's Cancel was not meant for the answer that came up under it.
+  const dropEarly = useDropEarly(String(closed));
   const sending = isSending(item);
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   const closeLater = (until?: number) => {
@@ -1038,12 +1046,7 @@ function Answer({
       tabIndex={-1}
       className="flex min-w-0 flex-col gap-2 ps-8 pe-2 pb-2 text-xs outline-none"
       data-testid="captain-overview-answer"
-      // The second tap on a box's Cancel was not meant for the answer that came up under it.
-      onClickCapture={(press) => {
-        if (settled(press)) return;
-        press.preventDefault();
-        press.stopPropagation();
-      }}
+      onClickCapture={dropEarly}
     >
       {item.kind === "ask" && item.askKind === "ship" ? (
         <ShipAskBody item={item} captainId={captainId} review={review} />
