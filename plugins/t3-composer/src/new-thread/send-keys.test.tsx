@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
-import { useContext, useLayoutEffect, useMemo } from "react";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { useContext, useLayoutEffect, useMemo, useRef } from "react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
   ExperimentalComposerCommandSearch,
+  ExperimentalComposerMentionSearch,
   ExperimentalComposerEditor,
   ExperimentalComposerInput,
   ExperimentalComposerRootProps,
+  NewThreadComposerProps,
+  NewThreadRequest,
   PluginComposerApi,
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
@@ -15,13 +18,21 @@ import { stubMatchMedia } from "../../test-setup";
 import { editorIn, input as typeKey } from "../../test/typing";
 import { NewThreadPopupDispatchContext } from "../background-fire/context";
 import { clearAllDispatchToasts, getDispatchToastsSnapshot } from "../background-fire/toast-store";
-import { clearAllFanoutTargets, setFanoutTargets } from "../multi-model-fanout/store";
+import {
+  clearAllFanoutTargets,
+  getFanoutTargets,
+  setFanoutTargets,
+} from "../multi-model-fanout/store";
 import { PopupEditor } from "./overlay";
+import { PopupDraftContext, type PopupDraft } from "./popup-draft";
 
 const commands = vi.hoisted(() => ({ search: null as ExperimentalComposerCommandSearch | null }));
+const mentions = vi.hoisted(() => ({ search: null as ExperimentalComposerMentionSearch | null }));
 /** The key bb gives the composer, where the harness's own does not say what it edits. */
 const bbKey = vi.hoisted(() => ({ value: undefined as string | undefined }));
 const bbComposer = vi.hoisted(() => ({ current: null as PluginComposerApi | null }));
+/** What the popup on screen opened with. */
+const popupDraft = vi.hoisted(() => ({ current: null as PopupDraft | null }));
 /** The editor the composer hands bb. */
 const bbEditor = vi.hoisted(() => ({ current: null as ExperimentalComposerEditor | null }));
 vi.mock("@get-bb/plugin-sdk/app", async (original) => {
@@ -43,24 +54,46 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => {
         [composer, key],
       );
     },
-    /** The popup's composer, as far as it takes focus and keeps what is typed. */
-    experimental_NewThreadComposer: () => {
+    /** The popup's composer, as far as it takes focus, keeps what is typed and sends. */
+    experimental_NewThreadComposer: ({ onSubmit }: NewThreadComposerProps) => {
       const editor = useContext(PopupEditor);
+      const popup = useContext(NewThreadPopupDispatchContext);
+      popupDraft.current = useContext(PopupDraftContext);
+      const prompt = useRef<HTMLTextAreaElement>(null);
+      useLayoutEffect(() => {
+        if (editor && editor !== "passive") editor.current = prompt.current;
+        prompt.current!.focus();
+      }, [editor]);
       return (
         <textarea
           aria-label="Popup prompt"
-          ref={(node) => {
-            if (editor && editor !== "passive") editor.current = node;
-            node?.focus();
+          defaultValue={popupDraft.current?.restore?.text}
+          ref={prompt}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || !event.ctrlKey) return;
+            popup!.armSend("popup");
+            void onSubmit(popupRequest);
           }}
         />
       );
     },
+    experimental_useComposerMentionSearch: () =>
+      mentions.search ?? sdk.experimental_useComposerMentionSearch(),
     experimental_useComposerCommandSearch: () =>
       commands.search ?? sdk.experimental_useComposerCommandSearch(),
   };
 });
 
+const popupRequest: NewThreadRequest = {
+  projectId: "p1",
+  providerId: "claude-code",
+  model: "opus",
+  reasoningLevel: "high",
+  permissionMode: "auto",
+  environment: { type: "project-default" },
+  input: [{ type: "text", text: "Fix the build", mentions: [] }],
+  executionInputSources: { providerId: "explicit" },
+};
 const thread = { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null } as const;
 const newThread = { kind: "new-thread", projectId: "p1" } as const;
 type Place = { scope: PluginComposerScope; key?: string } & Pick<
@@ -99,6 +132,7 @@ afterEach(() => {
   clearAllDispatchToasts();
   clearAllFanoutTargets();
   commands.search = null;
+  mentions.search = null;
   localStorage.clear();
   vi.unstubAllGlobals();
 });
@@ -196,6 +230,43 @@ async function mount(
 const shift = { shiftKey: true };
 const alt = { altKey: true };
 
+/** Mounts what draws the popup and the toasts. */
+async function mountOverlay() {
+  const app = await loadPluginApp(() => import("../../app"));
+  const overlay = renderSlot(
+    app.appOverlays.find(({ id }) => id === "new-thread")!,
+    {},
+    { rpc: { startThread: () => ({ threadId: "thr_new" }) } },
+  );
+  onTestFinished(() => overlay.lifecycle.unmount());
+  const open = () =>
+    act(async () => {
+      const context = { projectId: "p1", navigate: { toCompose: vi.fn() } };
+      await app.commands.find(({ id }) => id === "new-thread")!.run(context as never);
+    });
+  return { overlay, open };
+}
+
+function goElsewhere() {
+  const { href } = location;
+  onTestFinished(() => history.replaceState(null, "", href));
+  history.pushState(null, "", "/settings/appearance");
+}
+type Mounted = Awaited<ReturnType<typeof mount>>;
+/** Every way to have moved on from a prompt sent on the New thread page, but typing the next. */
+const moves: { name: string; move: (mounted: Mounted) => unknown }[] = [
+  { name: "went to another page", move: goElsewhere },
+  { name: "left the page and came back", move: ({ slot }) => slot.lifecycle.unmount() },
+  {
+    name: "switched the project",
+    move: () => bbComposer.current!.setSelection!({ projectId: "p2" }),
+  },
+];
+const writesNext = {
+  name: "started the next prompt",
+  move: ({ editor }: Mounted) => typeKey(editor, "Next prompt"),
+};
+
 describe("the send keys of the New thread popup", () => {
   it.each([
     { name: "Enter shows the thread", keys: {}, calls: ["submit"] },
@@ -250,10 +321,15 @@ describe("the send keys of the New thread page", () => {
   });
 
   it.each([
-    { name: "opens the first on Enter", keys: {}, opens: ["thr_1"] },
-    { name: "opens none on Shift+Enter", keys: shift, opens: [] },
-    { name: "opens none for someone who left", keys: {}, leaves: true, opens: [] },
-  ])("with several models, $name", async ({ keys, leaves, opens }) => {
+    { name: "opens the first on Enter", keys: {}, move: null, opens: ["thr_1"] },
+    { name: "opens none on Shift+Enter", keys: shift, move: null, opens: [] },
+    ...[...moves, writesNext].map(({ name, move }) => ({
+      name: `opens none for someone who ${name}`,
+      keys: {},
+      move,
+      opens: [],
+    })),
+  ])("with several models, $name", async ({ keys, move, opens }) => {
     setFanoutTargets(
       pageKey,
       ["opus", "sonnet"].map((model) => ({
@@ -263,16 +339,13 @@ describe("the send keys of the New thread page", () => {
         label: model,
       })),
     );
-    const { slot, press, startThreads } = await mount(page);
+    const mounted = await mount(page);
+    const { slot, press, startThreads } = mounted;
     let settle!: (result: unknown) => void;
     startThreads.mockReturnValue(new Promise((resolve) => (settle = resolve)));
     await press(keys);
     await waitFor(() => expect(startThreads).toHaveBeenCalledOnce());
-    if (leaves) {
-      const { href } = location;
-      onTestFinished(() => history.replaceState(null, "", href));
-      history.pushState(null, "", "/settings/appearance");
-    }
+    if (move) await act(async () => void (await move(mounted)));
     const results = [
       { providerId: "claude-code", model: "opus", error: "No quota" },
       { providerId: "claude-code", model: "sonnet", threadId: "thr_1" },
@@ -286,6 +359,9 @@ describe("the send keys of the New thread page", () => {
     expect(
       slot.inspection.navigateCalls.map((call) => "threadId" in call && call.threadId),
     ).toEqual(opens);
+    // Shift+Enter and a next prompt keep the models; a prompt that is done with them does not.
+    const isKept = keys === shift || move === writesNext.move;
+    expect(getFanoutTargets(pageKey)).toHaveLength(isKept ? 2 : 0);
   });
 });
 
@@ -336,28 +412,44 @@ describe("a send from the New thread page that starts no thread", () => {
     expect(toast && "reopen" in toast && toast.reopen).toBeFalsy();
   });
 
+  /** Fails the send, and reopens its prompt from the toast. */
+  async function reopen(fail: () => Promise<void>, models: number) {
+    await mountOverlay();
+    await fail();
+    const toast = await screen.findByRole("alert");
+    expect(toast.textContent).toContain("Could not start thread");
+    expect(toast.textContent).toContain(draft.text);
+    expect(toast.textContent).toContain("Machine offline");
+    fireEvent.click(within(toast).getByRole("button", { name: "Reopen" }));
+    expect((await screen.findByLabelText<HTMLTextAreaElement>("Popup prompt")).value).toBe(
+      draft.text,
+    );
+    const reopened = popupDraft.current!;
+    expect(reopened.restore).toMatchObject(draft);
+    expect(reopened.selection).toMatchObject({ projectId: "p1", model: "opus" });
+    expect(getFanoutTargets(reopened.key).map(({ model }) => model)).toEqual(
+      models === 2 ? ["opus", "sonnet"] : [],
+    );
+    expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
+  }
+
   it.each(sends)(
     "is offered beside the next prompt, which it leaves alone ($name)",
     async (row) => {
-      const { slot, editor, fail } = await send(row);
-      const offered = vi.fn();
-      const stop = new AbortController();
-      window.addEventListener(
-        "t3-composer:failed-send",
-        (event) => offered((event as CustomEvent).detail),
-        stop,
-      );
-      onTestFinished(() => stop.abort());
-      await act(async () => typeKey(editor, "Next prompt"));
-      await fail();
-      await waitFor(() => expect(offered).toHaveBeenCalledOnce());
-      expect(slot.composer.draft).toMatchObject({ text: "Next prompt", attachments: [] });
-      expect(offered.mock.calls[0]![0]).toMatchObject({
-        prompt: draft,
-        selection: { projectId: "p1", model: "opus" },
-        targets: row.models === 2 ? [{ model: "opus" }, { model: "sonnet" }] : [],
-        error: expect.stringContaining("Machine offline"),
-      });
+      const mounted = await send(row);
+      await act(async () => writesNext.move(mounted));
+      await reopen(mounted.fail, row.models);
+      expect(mounted.slot.composer.draft).toMatchObject({ text: "Next prompt", attachments: [] });
+    },
+  );
+
+  it.each(moves.flatMap(({ name, move }) => sends.slice(0, 2).map((row) => ({ name, move, row }))))(
+    "is offered to someone who $name, not put in the composer ($row.name)",
+    async ({ move, row }) => {
+      const mounted = await send(row);
+      await act(async () => void (await move(mounted)));
+      await reopen(mounted.fail, row.models);
+      expect(mounted.slot.composer.draft).toMatchObject({ text: "", attachments: [] });
     },
   );
 });
@@ -466,6 +558,33 @@ describe.each([
     expect(slot.composer.draft.text.trim()).toBe(status === "ready" ? "/deploy" : "/dep");
   });
 
+  it("picks from an open @ menu first", async () => {
+    const mention = { kind: "path", source: "workspace", entryKind: "file", path: "src/a.ts" };
+    mentions.search = {
+      status: "ready",
+      refreshing: false,
+      groups: [
+        {
+          key: "files",
+          label: "Files",
+          suggestions: [
+            { kind: "path", key: "a", text: "src/a.ts", mention: { ...mention, label: "a.ts" } },
+          ],
+        },
+      ],
+      search: vi.fn(),
+    } as unknown as ExperimentalComposerMentionSearch;
+    const { slot, editor, press } = await mount(popup, { text: "" });
+    await act(async () => typeKey(editor, "See @a"));
+    await waitFor(() => slot.getByRole("option"));
+    await press(keys);
+    expect(calls).toEqual([]);
+    expect(editor.state.doc.childCount).toBe(1);
+    expect(slot.composer.draft.mentions).toMatchObject([{ path: "src/a.ts" }]);
+    await press(keys);
+    expect(calls).toContain("submit");
+  });
+
   it("leaves an input method's composition and an empty prompt alone", async () => {
     const composing = await mount(popup);
     await composing.press({ ...keys, keyCode: 229 });
@@ -494,12 +613,31 @@ describe.each([
 
   it("sends a # word as text and changes no setting", async () => {
     const { slot, editor, press } = await mount(popup, { text: "" });
-    await act(async () => typeKey(editor, "Fix it #max"));
+    await act(async () => typeKey(editor, "Fix it #full"));
     await press(keys);
     expect(calls).toContain("submit");
-    expect(slot.composer.draft.text).toBe("Fix it #max");
+    expect(slot.composer.draft.text).toBe("Fix it #full");
     expect(slot.composer.selections).toEqual([]);
+    // The same word does act once a space ends it.
+    await act(async () => typeKey(editor, " "));
+    await waitFor(() =>
+      expect(slot.composer.selections).toMatchObject([{ permissionMode: "full" }]),
+    );
+    expect(slot.composer.draft.text).not.toContain("#full");
   });
+});
+
+it("says all of why Send is disabled, over as many lines as it takes", async () => {
+  const { slot, input, component: Component } = await mount(page);
+  const disabledReason = "Pick a project first";
+  await act(async () => {
+    Object.assign(input.submission, { disabled: true, disabledReason });
+    slot.rerender(<Component />);
+  });
+  const wrapper = slot.container.querySelector("[data-promptbox-submit-tooltip]")!;
+  fireEvent.pointerMove(wrapper, { pointerType: "mouse" });
+  expect((await screen.findByRole("tooltip")).textContent).toBe(disabledReason);
+  expect(screen.queryByText(disabledReason, { selector: ".truncate" })).toBeNull();
 });
 
 it("names both keys on the Send button, in New thread composers only", async () => {
@@ -511,6 +649,8 @@ it("names both keys on the Send button, in New thread composers only", async () 
     fireEvent.pointerMove(send, { pointerType: "mouse" });
     // oxlint-disable-next-line no-await-in-loop -- as above.
     expect((await screen.findByRole("tooltip")).textContent).toBe(keys);
+    // On one line, whatever the window's width.
+    expect(screen.getByText(keys, { selector: ".truncate" })).toBeTruthy();
     slot.lifecycle.unmount();
   }
   const { slot } = await mount(others["a thread"]!);
@@ -524,16 +664,8 @@ it.each([
   const opener = document.body.appendChild(document.createElement("button"));
   onTestFinished(() => opener.remove());
   opener.focus();
-  const app = await loadPluginApp(() => import("../../app"));
-  const overlay = renderSlot(
-    app.appOverlays.find(({ id }) => id === "new-thread")!,
-    {},
-  );
-  onTestFinished(() => overlay.lifecycle.unmount());
-  await act(async () => {
-    const context = { projectId: "p1", navigate: { toCompose: vi.fn() } };
-    await app.commands.find(({ id }) => id === "new-thread")!.run(context as never);
-  });
+  const { open } = await mountOverlay();
+  await open();
   const prompt = await screen.findByLabelText<HTMLTextAreaElement>("Popup prompt");
   expect(document.activeElement).toBe(prompt);
   fireEvent.change(prompt, { target: { value: "Next prompt" } });
@@ -550,5 +682,42 @@ it.each([
   await waitFor(() => expect(prompt.isConnected).toBe(false));
   expect(document.activeElement).toBe(leaves ? editor.view.dom : opener);
   act(focusEnd);
+  expect(document.activeElement).toBe(editor.view.dom);
+});
+
+it("gives focus to the thread that Open on a toast shows", async () => {
+  const { overlay, open } = await mountOverlay();
+  await open();
+  const prompt = await screen.findByLabelText<HTMLTextAreaElement>("Popup prompt");
+  fireEvent.keyDown(prompt, { key: "Enter", ctrlKey: true });
+  const link = await screen.findByRole("button", { name: "Open" });
+  expect(prompt.isConnected).toBe(true);
+  // bb may draw the thread before the popup is off the screen.
+  const { editor, focusEnd } = await mount(others["a thread"]!, { text: "" });
+  act(() => prompt.focus());
+  act(() => {
+    link.click();
+    focusEnd();
+  });
+  expect(overlay.inspection.navigateCalls).toMatchObject([{ threadId: "thr_new" }]);
+  expect(prompt.isConnected).toBe(false);
+  expect(document.activeElement).toBe(editor.view.dom);
+});
+
+it("gives focus to a thread that opens while the popup slides out, and leaves it there", async () => {
+  vi.stubGlobal("CSS", { ...window.CSS, supports: () => true });
+  const opener = document.body.appendChild(document.createElement("button"));
+  onTestFinished(() => opener.remove());
+  opener.focus();
+  const { open } = await mountOverlay();
+  await open();
+  const prompt = await screen.findByLabelText("Popup prompt");
+  const { editor, focusEnd } = await mount(others["a thread"]!, { text: "" });
+  act(() => prompt.focus());
+  fireEvent.click(screen.getByLabelText("Close"));
+  expect(prompt.isConnected).toBe(true);
+  act(focusEnd);
+  expect(document.activeElement).toBe(editor.view.dom);
+  await waitFor(() => expect(prompt.isConnected).toBe(false));
   expect(document.activeElement).toBe(editor.view.dom);
 });

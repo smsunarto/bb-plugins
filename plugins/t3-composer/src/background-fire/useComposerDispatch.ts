@@ -1,4 +1,4 @@
-import { useCallback, useContext } from "react";
+import { useCallback, useContext, useLayoutEffect, useRef } from "react";
 import {
   experimental_useRpcMutation as useRpcMutation,
   useBbNavigate,
@@ -16,7 +16,7 @@ import {
   useFanoutScopeKey,
 } from "../multi-model-fanout/store";
 import { reportBatchResultToast, summarizeBatchResult } from "../multi-model-fanout/report-batch";
-import { offerFailedSend } from "../new-thread/overlay";
+import { isPopupOpen, offerFailedSend } from "../new-thread/overlay";
 import { hands, takePicks } from "../new-thread/pick-by-hand";
 import { buildNewThreadRequestFromComposer } from "./build-request";
 import { NewThreadPopupDispatchContext } from "./context";
@@ -80,6 +80,14 @@ export function useComposerDispatch({
   const startThreads = useRpcMutation({ contract: newThreadContract, method: "startThreads" });
   const isSideChat = isSideChatComposer(composer);
   const primaryRequiresModifier = doesPrimarySubmitRequireModifier(primaryShortcut);
+  /** The composer on screen: null once this one has left, even if its page has come back. */
+  const shown = useRef<PluginComposerApi>(null);
+  useLayoutEffect(() => {
+    shown.current = composer;
+    return () => {
+      shown.current = null;
+    };
+  }, [composer]);
 
   const fireStandaloneNewThread = useCallback(
     (background: boolean): boolean => {
@@ -100,6 +108,13 @@ export function useComposerDispatch({
       const picked = hand ? takePicks(hand) : {};
       const targets = [...fanoutTargets];
       const sentFrom = location.pathname;
+      /** Whether the person is still where they sent from, and has started nothing else there. */
+      const isWaiting = () =>
+        shown.current === composer &&
+        location.pathname === sentFrom &&
+        composer.selection?.projectId === selection.projectId &&
+        isDraftEmpty(composer.draft) &&
+        !isPopupOpen();
 
       async function launch(request: NewThreadRequest) {
         if (!isFanout) {
@@ -119,14 +134,14 @@ export function useComposerDispatch({
         if (summary.launched.length === 0) throw new Error(summary.errorSummary ?? "");
         reportBatchResultToast(summary, { background });
         if (background) return;
-        clearFanoutTargets(scopeKey);
-        // Someone who has gone elsewhere since has the toast.
-        if (location.pathname === sentFrom) navigate.toThread(summary.launched[0]!.threadId);
+        // A next prompt written meanwhile keeps the models it shows.
+        if (isDraftEmpty(composer.draft)) clearFanoutTargets(scopeKey);
+        // Someone who has moved on has the toast.
+        if (isWaiting()) navigate.toThread(summary.launched[0]!.threadId);
       }
       launch(request).catch((cause: unknown) => {
         const error = errorMessage(cause, "Could not start the thread.");
-        // The next prompt may be in the composer by now.
-        if (!isDraftEmpty(composer.draft)) {
+        if (!isWaiting()) {
           offerFailedSend({ prompt: previousDraft, selection, targets, picked, error });
           return;
         }

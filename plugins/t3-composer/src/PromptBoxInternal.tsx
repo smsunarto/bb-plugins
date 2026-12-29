@@ -2469,7 +2469,8 @@ export function PromptBoxInternal({
             canSubmit={canSubmit}
             submitIcon={queued ? "Clock" : submitIcon}
             submitLabel={submitLabel}
-            submitTooltip={submitDisabledTooltip ?? keysTooltip}
+            submitDisabledReason={submitDisabledTooltip}
+            submitKeys={keysTooltip}
             isBusy={isSubmitting || (isAttaching && !canQueue)}
             submitTitle={effectiveSubmitTitle}
             onSubmitPointerDown={handleSubmitPointerDown}

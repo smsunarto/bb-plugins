@@ -38,15 +38,21 @@ export function offerFailedSend(detail: FailedSend) {
   window.dispatchEvent(new CustomEvent(failedEvent, { detail }));
 }
 
-/** The page's editor that last asked for focus while the popup had it. */
+/** Where the window's popup is, for composers outside it. Null while there is none. */
+let shown: PopupPhase | null = null;
+/** The page's editor that last asked for focus while there was a popup. */
 let waiting: HTMLElement | null = null;
+
+/** Whether there is a popup that is not on its way out. */
+export function isPopupOpen() {
+  return shown !== null && shown !== "closing";
+}
 
 /** Whether an open popup keeps focus from `editor`, such as one of a thread that just opened. */
 export function popupKeepsFocusFrom(editor: HTMLElement) {
-  const popup = document.querySelector("[data-t3-new-thread]");
-  if (!popup || popup.contains(editor)) return false;
+  if (!shown || editor.closest("[data-t3-new-thread]")) return false;
   waiting = editor;
-  return true;
+  return isPopupOpen();
 }
 
 /** One opening of the popup, kept until it closes. */
@@ -188,10 +194,14 @@ export function NewThreadOverlay() {
       if (idle !== undefined) window.cancelIdleCallback(idle);
       invalidatePending();
       focus.stop();
+      shown = waiting = null;
       window.removeEventListener(eventName, open);
       window.removeEventListener(failedEvent, failed);
     };
   }, []);
+  useLayoutEffect(() => {
+    shown = request && phase;
+  }, [request, phase]);
   const draft = request?.draft;
   useLayoutEffect(() => {
     current.current = request;
@@ -210,13 +220,19 @@ export function NewThreadOverlay() {
     open.draft.error = null;
     unsent.current.push(open.draft);
   }
-  function close() {
+  /** Takes the popup away at once, so that what comes next can have focus. */
+  function leave() {
     setRequest(null);
+    shown = waiting = null;
+  }
+  function close() {
     const opener = current.current?.opener;
     // Opening a thread takes the old page's focused element away.
     const back = opener?.isConnected && opener !== document.body ? opener : waiting;
-    waiting = null;
-    back?.focus({ preventScroll: true });
+    // A thread that opened while the popup slid out has focus already.
+    const isTaken = waiting !== null && waiting === document.activeElement;
+    leave();
+    if (!isTaken && back?.isConnected) back.focus({ preventScroll: true });
   }
   /**
    * The send settles after its popup closed, and perhaps after another opened. Without a prompt,
@@ -251,7 +267,7 @@ export function NewThreadOverlay() {
       <BackgroundFireToastSlot
         onNavigateThread={() => {
           putAway();
-          setRequest(null);
+          leave();
         }}
       />
       {request && (
@@ -276,8 +292,7 @@ export function NewThreadOverlay() {
           }}
           onStarted={(threadId, sentFrom) => {
             // On another page, or writing the next prompt, they get the toast instead.
-            const open = current.current;
-            if (location.pathname !== sentFrom || (open && open !== request)) return false;
+            if (location.pathname !== sentFrom || isPopupOpen()) return false;
             navigate.toThread(threadId);
             return true;
           }}
