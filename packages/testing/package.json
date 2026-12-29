@@ -2,10 +2,11 @@
   "name": "@bb-plugins/testing",
   "version": "0.1.0",
   "private": true,
-  "description": "Test helpers shared by the plugins: jsdom setup, bb's toast markup, and a check for screens that guess before their data arrives.",
+  "description": "Test helpers shared by the plugins: jsdom setup, bb's toast and sidebar footer markup, and a check for screens that guess before their data arrives.",
   "type": "module",
   "exports": {
     ".": "./src/install-dom.ts",
+    "./bb-sidebar-footer": "./src/bb-sidebar-footer.ts",
     "./bb-toast": "./src/bb-toast.ts",
     "./unanswered": "./src/unanswered.ts"
   },

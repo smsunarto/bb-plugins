@@ -237,8 +237,8 @@ Nothing on a row appears or moves for Dismiss when the pointer comes, so a click
 In Needs you, a click meant for something else is dropped on every button that answers or dismisses:
 
 - **The second click of a double click**, on a closed row's button, on Dismiss and on Ship N ready.
-- **One within half a second of its row coming to where it is on the screen**, whatever moved it: another row, a line under the list, the message box, a row that opened or closed, your own scroll, or the list itself coming up. The banner watches each row's place, so this holds for causes nobody listed. Only what a row does after your own click in it is free: its answers, and one step after another, take a click at once.
-- **One within half a second of a change** in what the row says of the item, or of a refused answer.
+- **One made within half a second of the button coming to where it is on the screen**, whatever moved it: another row, a line under the list, the message box, a row that opened, closed or grew, your own scroll, or the list itself coming up. The banner looks at where these buttons stand ten times a second and once more at each click, so this holds for causes nobody listed. What it is first drawn with takes a click at once, as do the answers of a row you just opened, and one step after another.
+- **One made within half a second of a change** in what the row says of the item, or of a refused answer.
 
 On an opened ship question the last also holds for Ship and Don’t ship, and in the Overview for Remind me later and Dismiss, when the live review adds or takes away a line above them. A key press always counts, and so does any click on an update's Dismiss.
 

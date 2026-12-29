@@ -2,7 +2,7 @@ import { drainQueue, idleBlockers, requireIdle, unmovableQueueBlockers } from ".
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { cp, lstat, rm } from "node:fs/promises";
 import { CAPTAINS_TAG, HIDDEN_CAPTAINS_TAG, ICONS_TAG, crewTag } from "../../contract/rpc.ts";
-import { isNotFound, markPersonFacing } from "../audience.ts";
+import { markPersonFacing } from "../audience.ts";
 import { actingFor } from "../caller.ts";
 import { foldersArea } from "../captain-project.ts";
 import { listChildren, rawCrewMetadata } from "../crew.ts";
@@ -19,6 +19,7 @@ import {
   finishCommand,
   missedRuns,
   moveTarget,
+  moveThread,
   oldProjectNote,
   planHome,
   sharedPlace,
@@ -35,10 +36,10 @@ const DELIVER_FIX = "rerun switch-model with the same arguments to deliver the c
 const ONE_YEAR_MS = 365 * 86400000;
 const listAllChildren = async (bb: CommandDeps["bb"], threadId: string) =>
   (await Promise.all([listChildren(bb, threadId, false), listChildren(bb, threadId, true)])).flat();
-const recheckDispatch = (bb: CommandDeps["bb"]) => {
+export const recheckDispatch = (bb: CommandDeps["bb"]) => {
   void bb.experimental_hooks.recheck("message.dispatch").catch(() => {});
 };
-function invalidateSwitchUi(deps: CommandDeps, a: string, b: string) {
+export function invalidateSwitchUi(deps: CommandDeps, a: string, b: string) {
   deps.bb.rpc.experimental_invalidate([
     CAPTAINS_TAG,
     HIDDEN_CAPTAINS_TAG,
@@ -116,7 +117,8 @@ export function switchModelCommand(deps: CommandDeps) {
           );
         } catch (error) {
           if (error instanceof Refusal) {
-            appendAbortHint(deps.store, source, error.blockers);
+            if (!(error instanceof MissingSource))
+              appendAbortHint(deps.store, source, error.blockers);
             if (error instanceof MoveRefusal) return error.render(options.json);
             throw error;
           }
@@ -209,14 +211,17 @@ class MoveRefusal extends Refusal {
   }
 }
 
-async function sourceThread({ bb }: CommandDeps, source: string, name: string) {
-  return bb.sdk.threads.get({ threadId: source }).catch((error: unknown) => {
-    if (!isNotFound(error)) throw error;
-    return refuseWith(
-      `bb no longer has ${name}'s thread ${source}, so there is nothing to move`,
-      `take ${name} off the list with bb captain archive --captain ${source}`,
-    );
-  });
+class MissingSource extends Refusal {}
+
+async function sourceThread(deps: CommandDeps, source: string, name: string) {
+  const thread = await moveThread(deps, source);
+  if (thread) return thread;
+  throw new MissingSource([
+    {
+      reason: `bb no longer has the thread ${source} for ${name}, so there is nothing to move`,
+      fix: `take ${name} off the list with bb captain archive --captain ${source}`,
+    },
+  ]);
 }
 
 const modelLabel = ({ providerId, model, reasoningLevel }: Target) =>
@@ -231,10 +236,12 @@ async function moveToShared(
   dry: boolean,
 ) {
   const { store, bb, routines } = deps;
-  const pending = store.modelMove(source) ?? store.pendingDelivery(source);
+  const moving = store.modelMove(source);
+  const pending = moving ?? store.pendingDelivery(source);
   let target: MoveTarget;
   let blockers: Refusal["blockers"] = [];
   if (pending) {
+    if (moving) await sourceThread(deps, source, name);
     target = moveTarget(pending.settings);
     if (!target.home || (given && modelLabel(given) !== modelLabel(target)))
       refuseWith("Finish the pending switch first", finishCommand(source, pending.settings));
@@ -298,10 +305,10 @@ async function transfer(
   const { threads } = bb.sdk;
   const { home } = target;
   const pending = store.modelMove(source);
+  const old = await sourceThread(deps, source, name);
   if (store.moveStep(source, "aborting")) throw new Error("Abort in progress. Repeat --abort");
   if (pending && pending.settings !== settings)
     throw new Error(`Finish the pending switch to ${pending.settings} first`);
-  const old = await sourceThread(deps, source, name);
   const environmentId = old.environmentId;
   if (!environmentId) throw new Error("Source has no environment");
   await ensureStorageRoot(deps);
@@ -654,6 +661,23 @@ function findHeld(rows: QueueRow[], text: string, expected: string | undefined) 
   return candidates[0];
 }
 
+/** Remove just the move's scheduled first turn, never the user's queued messages. */
+export async function discardContinuation(
+  deps: CommandDeps,
+  source: string,
+  threadId: string,
+  name: string,
+  home: MoveTarget["home"],
+) {
+  const queue = deps.bb.sdk.threads.queuedMessages;
+  const rows = await queue.list({ threadId });
+  const expected = deps.store.heldMessage(source);
+  const held = expected
+    ? rows.find((row) => row.id === expected)
+    : findHeld(rows, continuation(deps, name, source, home), undefined);
+  if (held) await queue.delete({ threadId, queuedMessageId: held.id });
+}
+
 async function enqueueHeld(
   { bb, now }: CommandDeps,
   threadId: string,
@@ -775,7 +799,7 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
   const { successor } = pending;
   const { home } = moveTarget(pending.settings);
   const { threads } = bb.sdk;
-  const old = await threads.get({ threadId: source });
+  const old = await sourceThread(deps, source, name);
   await ensureStorageRoot(deps);
   const from = registry.driveDir(source);
   const to = registry.driveDir(successor);
@@ -792,7 +816,9 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
     await moveCrew(deps, crew, successor, source);
     const before = home && (await deps.routines.schedulesBefore(successor, old.projectId));
     store.bindMove(successor, source, null, from, () => {
-      if (before) store.rehome(source, old.projectId, home.ownProject, before);
+      if (!before) return;
+      store.rehome(source, old.projectId, home.ownProject, before.automations);
+      for (const warning of before.warnings) store.markMoveStep(source, "warning:" + warning);
     });
     registry.switched(successor, source);
   }
@@ -820,7 +846,9 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
   // A broken external schedule must not lock the restored Captain out of
   // the very routine commands needed to repair it. Report each failure.
   // A move between projects stays pending instead: its copies could fire too.
-  const warnings: string[] = home ? missedRuns(deps, home) : [];
+  const warnings: string[] = home
+    ? [...missedRuns(deps, home), ...store.abortWarnings(source)]
+    : [];
   if (home) await deps.routines.dropCopies(source, next.projectId);
   await deps.routines.switchSchedules(source, source, true, home ? undefined : warnings);
   store.finishMove(source, "abort");

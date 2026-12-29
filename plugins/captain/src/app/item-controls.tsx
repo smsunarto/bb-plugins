@@ -78,7 +78,7 @@ export const keepFocusIn = (root: HTMLElement | null): void => {
 
 export type Action = {
   label: string;
-  run: () => void;
+  run: (press: MouseEvent) => void;
   primary?: boolean;
   recommended?: boolean;
   /** Hover tooltip describing what the action does. */
@@ -120,7 +120,7 @@ export type ShipLive = {
   /** The lines beside the answers, which move them as they come and go. */
   lines: string;
   checking: boolean;
-  press: () => void;
+  press: (press: MouseEvent) => void;
 };
 
 /** A blocker the crew reported on the same task, folded into this item. */
@@ -614,7 +614,7 @@ function usePress(
   return (event: MouseEvent) => {
     if (prefill !== undefined && (event.altKey || event.shiftKey))
       onPrefill?.(prefillText(prefill));
-    else if (meant(event)) action.run();
+    else if (meant(event)) action.run(event);
   };
 }
 
@@ -864,7 +864,7 @@ function askActions(
         ? [
             {
               label: PLAN_CHANGES,
-              run: ctx.requestChanges,
+              run: () => ctx.requestChanges?.(),
               tooltip: "Request changes — say what should change",
               restoresFocus: true,
             },
@@ -896,7 +896,7 @@ function askActions(
       return {
         ...base,
         label: SHIP_ANSWER,
-        run: () => ctx.ship?.press(),
+        run: (press) => ctx.ship?.press(press),
         // Always the filled button: caution only drops the recommendation.
         primary: true,
         recommended: first && !caution,

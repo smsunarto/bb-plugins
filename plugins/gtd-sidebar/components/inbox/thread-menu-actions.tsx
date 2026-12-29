@@ -154,16 +154,19 @@ function RowLabel({ row }: { row: MenuRow }) {
 }
 
 /** Stands in for a choice list until its read answers; `retry` is the menu's own item. */
-function UnreadChoices({
+export function UnreadChoices({
   read,
   retry,
   inset = "px-2",
+  rows = 2,
 }: {
   read: ListRead;
   retry: ReactNode;
   inset?: string;
+  /** How many rows shimmer. */
+  rows?: 1 | 2;
 }) {
-  if (read.state === "loading") return <MenuShimmer inset={inset} />;
+  if (read.state === "loading") return <MenuShimmer inset={inset} rows={rows} />;
   const message = `Couldn’t load ${read.name}.`;
   return (
     <>
@@ -191,7 +194,8 @@ function ChoiceMarks({ choice }: { choice: PluginThreadActionChoices["items"][nu
 // Desktop: the right-click menu's items.
 
 const DESTRUCTIVE_TONE_CLASS = "text-destructive-text";
-const DESKTOP_ICON_CLASS = "flex size-4 shrink-0 items-center justify-center";
+/** The box every menu icon sits in, so labels line up from menu to menu. */
+export const MENU_ICON_CLASS = "flex size-4 shrink-0 items-center justify-center";
 // The kit's sub-trigger has no disabled state of its own.
 const SUB_TRIGGER_DISABLED_CLASS = "data-[disabled]:pointer-events-none data-[disabled]:opacity-50";
 
@@ -215,7 +219,7 @@ export function ThreadContextMenuItems({
           const tone = row.destructive ? DESTRUCTIVE_TONE_CLASS : undefined;
           const content = (
             <>
-              <span className={DESKTOP_ICON_CLASS}>{row.icon}</span>
+              <span className={MENU_ICON_CLASS}>{row.icon}</span>
               <RowLabel row={row} />
             </>
           );

@@ -79,23 +79,23 @@ export function useOneClickShip(
 
 /**
  * What a press on Ship does. It is the user's own call only once what speaks against the change has
- * been on show for long enough to be read: `own` then answers as it is. Any other press, and so one
- * before the live review is in or just as it lands, asks the server to look first: `check`, told
- * whether the change is known to be ready. While the server looks, a press does nothing.
+ * been on show for long enough to be read, as the press was made: `own` then answers as it is. Any
+ * other press, from the keyboard too, asks the server to look first: `check`, told whether the
+ * change is known to be ready. While the server looks, a press does nothing.
  */
 export function useShipPress(
   how: { hold: ShipHold | null | undefined; unread: boolean; checking: boolean },
   check: (ready: boolean) => void,
   own: () => void,
-): () => void {
+): (press: { timeStamp: number }) => void {
   const { hold, unread, checking } = how;
   const reason = unread ? undefined : hold?.reason;
   const since = useRef(0);
   // oxlint-disable-next-line react/exhaustive-effect-dependencies -- each change of these counts afresh.
   useLayoutEffect(() => void (since.current = performance.now()), [reason, checking]);
-  return () => {
+  return ({ timeStamp }) => {
     if (checking) return;
-    if (reason !== undefined && performance.now() - since.current >= SETTLE_MS) own();
+    if (reason !== undefined && timeStamp - since.current >= SETTLE_MS) own();
     else check(!unread && hold === null);
   };
 }

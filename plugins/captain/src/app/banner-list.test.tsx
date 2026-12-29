@@ -149,7 +149,7 @@ describe("shipping from a row", () => {
     await waitFor(() => expect(view.of("shipReady")).toHaveLength(1));
   });
 
-  // Rows that moved are in moved-rows.test.ts, where they have places.
+  // Rows that moved are in moved-buttons.test.ts, where they have places.
   test("the second click of a double click is dropped", async () => {
     const view = render([ship(1), ship(2)]);
     await waitFor(() => expect(U.btn(view.slot, "Ship BBP-2").disabled).toBe(false));
@@ -410,8 +410,14 @@ describe("answering from a row that says why to look first", () => {
     await refresh(view);
     await waitFor(() => U.hasText(row(view, "ask:a1"), "Blocker"));
     U.mouse(button);
+    // A busy page gets to a click late: this one was made as soon as the last.
+    const made = performance.now();
+    pass(700);
+    U.mouse(button, 1, { at: made });
     await U.settle();
     expect(view.inputsOf("resolveAsk")).toEqual([]);
+    U.mouse(button);
+    await waitFor(() => expect(view.of("resolveAsk")).toHaveLength(1));
   });
 
   test.each<[string, Row, string]>([
@@ -560,6 +566,16 @@ describe("Ship pressed before its live review is in", () => {
       expect(view.inputsOf("resolveAsk")).toEqual([]);
     },
   );
+
+  test("a key's press is judged by when it was made, not by when the page got to it", async () => {
+    const view = await early();
+    view.review.resolve(ship(1, { checks: FAILED }).review);
+    await waitFor(() => U.hasText(row(view, "ask:a1"), "2 checks failed"));
+    view.pass(550);
+    U.mouse(view.button(), 0, { at: performance.now() - 300 });
+    await waitFor(() => expect(checks(view)).toBe(1));
+    expect(view.inputsOf("resolveAsk")).toEqual([]);
+  });
 
   test("a press just as a clean review comes in does what the row said before", async () => {
     const view = await early();

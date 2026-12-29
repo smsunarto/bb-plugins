@@ -27,6 +27,12 @@ import { clearSessionNotes, stopFormPoll } from "../src/app/banner-actions.tsx";
 import { phoneChose, phoneExpanded } from "../src/app/banner-list.tsx";
 import { resetDraftCache } from "../src/app/other-drafts.ts";
 
+// jsdom times its events by a clock of its own. A browser does so by the page's.
+Object.defineProperty(Event.prototype, "timeStamp", {
+  configurable: true,
+  get: () => performance.now(),
+});
+
 // jsdom lacks scrollIntoView and pointer capture (used by Radix Select); guard for Node-env contract tests.
 if (typeof Element !== "undefined") {
   Element.prototype.scrollIntoView ??= () => {};
@@ -659,10 +665,10 @@ export const ui = {
   mouse: (
     button: HTMLElement,
     nth = 1,
-    { x = placeOf(button), at }: { x?: number; at?: number } = {},
+    { x = placeOf(button), at = performance.now() }: { x?: number; at?: number } = {},
   ) => {
     const click = createEvent.click(button, { detail: nth, clientX: x });
-    if (at !== undefined) Object.defineProperty(click, "timeStamp", { value: at });
+    Object.defineProperty(click, "timeStamp", { value: at });
     return fireEvent(button, click);
   },
   /** Shows one of the banner's lists. Radix's tabs listen for the press, not the click. */

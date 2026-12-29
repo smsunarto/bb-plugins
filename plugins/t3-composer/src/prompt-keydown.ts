@@ -49,11 +49,20 @@ export interface PromptKeyDownContext {
   hasModifierSubmit: boolean;
   onDispatchShortcut?: (event: KeyboardEvent) => boolean;
   submitModifierPrompt: () => void;
-  submitPrompt: () => void;
+  /** The New thread popup or page, where Shift+Enter sends and Alt+Enter breaks the line. */
+  startsNewThread: boolean;
+  /** `stay` starts the thread without opening it. */
+  submitPrompt: (stay?: boolean) => void;
 }
 
 function hasAnyModifier(event: KeyboardEvent): boolean {
   return event.shiftKey || event.altKey || event.metaKey || event.ctrlKey;
+}
+
+/** Enter held with this modifier and no other. */
+function isEnterWith(event: KeyboardEvent, modifier: "shiftKey" | "altKey"): boolean {
+  const held = [event.shiftKey, event.altKey, event.metaKey, event.ctrlKey].filter(Boolean);
+  return isNonImeKey(event, "Enter") && event[modifier] && held.length === 1;
 }
 
 function isCursorAtEnd(editor: Editor | null): boolean {
@@ -71,8 +80,12 @@ function canNavigatePromptHistory(ctx: PromptKeyDownContext, event: KeyboardEven
 }
 
 /** The command being typed may be one that is still loading, so it is not sent as text. */
-function holdsLoadingCommand(ctx: PromptKeyDownContext, event: KeyboardEvent): boolean {
-  if (!ctx.isLoadingCommands || hasAnyModifier(event)) return false;
+function holdsLoadingCommand(
+  ctx: PromptKeyDownContext,
+  event: KeyboardEvent,
+  staysOnPage: boolean,
+): boolean {
+  if (!ctx.isLoadingCommands || (hasAnyModifier(event) && !staysOnPage)) return false;
   if (event.key !== "Tab" && !isNonImeKey(event, "Enter")) return false;
   event.preventDefault();
   return true;
@@ -82,9 +95,10 @@ function handleTypeaheadKeyDown(
   ctx: PromptKeyDownContext,
   event: KeyboardEvent,
   canNavigateHistory: boolean,
+  staysOnPage: boolean,
 ): boolean {
   if (!ctx.showTypeaheadMenu) return false;
-  if (ctx.activeSuggestions.length === 0) return holdsLoadingCommand(ctx, event);
+  if (ctx.activeSuggestions.length === 0) return holdsLoadingCommand(ctx, event, staysOnPage);
   const canMove = !hasAnyModifier(event) && !canNavigateHistory;
   if (canMove && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
     event.preventDefault();
@@ -174,12 +188,13 @@ function handleEnterKeyDown(
   ctx: PromptKeyDownContext,
   event: KeyboardEvent,
   canSubmitWithEnterKey: boolean,
+  staysOnPage: boolean,
 ): boolean {
   if (!isNonImeKey(event, "Enter")) return false;
-  const noCtrlAltMeta = !event.metaKey && !event.altKey && !event.ctrlKey;
+  const isAltBreak = ctx.startsNewThread && isEnterWith(event, "altKey");
+  const isBreak = isAltBreak || (isEnterWith(event, "shiftKey") && !staysOnPage);
   if (
-    noCtrlAltMeta &&
-    event.shiftKey &&
+    isBreak &&
     ctx.editor &&
     (insertParagraphBeforeBlockquote(ctx.editor) || exitTrailingBlockquoteBreak(ctx.editor))
   ) {
@@ -187,17 +202,22 @@ function handleEnterKeyDown(
     return true;
   }
   if (
-    noCtrlAltMeta &&
-    (event.shiftKey || !canSubmitWithEnterKey) &&
+    (isBreak || (!canSubmitWithEnterKey && !hasAnyModifier(event))) &&
     ctx.editor &&
     applyPromptParagraphNewline(ctx.editor)
   ) {
     event.preventDefault();
     return true;
   }
-  if (!canSubmitWithEnterKey || event.shiftKey) return false;
+  if (isAltBreak) {
+    event.preventDefault();
+    // What the editor itself does for Shift+Enter.
+    ctx.editor?.commands.setHardBreak();
+    return true;
+  }
+  if (!canSubmitWithEnterKey || (event.shiftKey && !staysOnPage)) return false;
   event.preventDefault();
-  ctx.submitPrompt();
+  ctx.submitPrompt(staysOnPage);
   return true;
 }
 
@@ -212,8 +232,12 @@ export function handlePromptEditorKeyDown(
   if (ctx.dispatchAppCommandKey(event) || ctx.handleComposerMenuKeyDown(event)) {
     return true;
   }
+  const canSubmitWithEnterKey = !ctx.isPointerCoarse || isOriginalIPadHardwareEnter;
+  // Where Enter only breaks the line, so does Shift+Enter.
+  const staysOnPage =
+    ctx.startsNewThread && canSubmitWithEnterKey && isEnterWith(event, "shiftKey");
   const canNavigateHistory = canNavigatePromptHistory(ctx, event);
-  if (handleTypeaheadKeyDown(ctx, event, canNavigateHistory)) return true;
+  if (handleTypeaheadKeyDown(ctx, event, canNavigateHistory, staysOnPage)) return true;
   if (handleEscapeKeyDown(ctx, event)) return true;
   if (handlePromptSuggestionTab(ctx, event)) return true;
   if (handleHistoryKeyDown(ctx, event, canNavigateHistory)) return true;
@@ -224,5 +248,5 @@ export function handlePromptEditorKeyDown(
     else ctx.submitPrompt();
     return true;
   }
-  return handleEnterKeyDown(ctx, event, !ctx.isPointerCoarse || isOriginalIPadHardwareEnter);
+  return handleEnterKeyDown(ctx, event, canSubmitWithEnterKey, staysOnPage);
 }

@@ -57,6 +57,10 @@ type Scene = {
   ready?: boolean;
   /** The first change comes only with `arrive`. */
   late?: boolean;
+  /** No live review is in until `review`, and the server is still at every check it is asked for. */
+  unreviewed?: boolean;
+  /** So does all there is: the banner is drawn with nothing. */
+  empty?: boolean;
 };
 
 /**
@@ -70,6 +74,8 @@ async function mount(scene: Scene = {}): Promise<void> {
     notes = 0,
     ready = false,
     late = false,
+    empty = false,
+    unreviewed = false,
     plans: onlyPlans = false,
     steps = false,
   } = scene;
@@ -79,9 +85,12 @@ async function mount(scene: Scene = {}): Promise<void> {
     ? [...plans]
     : [...ships.map(({ item }) => item), ...questions.slice(0, ready ? 2 : 1)];
   if (steps) asks.push(guided);
-  let [refuses, unread] = [false, false];
+  let [refuses, unread, failing] = [false, false, false];
   const first = asks[0]!;
   if (late) asks.shift();
+  if (empty) asks.length = 0;
+  const reviewed = A.deferred<void>();
+  if (!unreviewed) reviewed.resolve();
   const done: null[] = [null, null, null];
   let running = Array.from({ length: tasks }, (_, n) =>
     A.makeTaskItem({ key: `RUN-${n}`, title: `Under way ${n}` }),
@@ -103,14 +112,23 @@ async function mount(scene: Scene = {}): Promise<void> {
         return { progress: { at, outcomes: [...done] } };
       },
       finishSteps: () => ({ state: "answered", warnings: [] }),
-      shipReview: ({ askId }: { askId: string }) => ({
-        summary: ready ? ships[0]!.summary : ships.find(({ item }) => item.id === askId)!.summary,
-        unavailableReason: null,
-        liveHead: "matched",
-      }),
-      shipReady: ({ askIds }: { askIds: string[] }) => ({
-        results: askIds.map((askId) => ({ askId, state: "answered", reason: null })),
-      }),
+      shipReview: async ({ askId }: { askId: string }) => (
+        await reviewed.promise,
+        {
+          summary:
+            failing && askId === "a2"
+              ? ships[2]!.summary
+              : ready
+                ? ships[0]!.summary
+                : ships.find(({ item }) => item.id === askId)!.summary,
+          unavailableReason: null,
+          liveHead: "matched",
+        }
+      ),
+      shipReady: ({ askIds }: { askIds: string[] }) =>
+        unreviewed
+          ? new Promise(() => {})
+          : { results: askIds.map((askId) => ({ askId, state: "answered", reason: null })) },
     },
   });
   // A finger's taps are no test library's: React draws after them as it does in bb.
@@ -137,9 +155,12 @@ async function mount(scene: Scene = {}): Promise<void> {
     arriveLast: change(() => asks.push(questions[1]!)),
     replace: change(() => asks.splice(0, 1, questions[1]!)),
     leave: change(() => asks.pop()),
-    refuse: () => (refuses = true),
+    refuse: (value: boolean) => (refuses = value),
+    fail: change(() => (failing = !failing)),
     unread: change(() => (unread = !unread)),
     finish: change(() => (running = [])),
+    review: () => reviewed.resolve(),
+    close: () => A.cleanupBannerTest(),
   });
   if (few || !matchMedia("(max-width: 767px)").matches) return;
   while (A.ui.fold() === null) await A.ui.settle(10);
@@ -158,12 +179,18 @@ declare global {
       replace: () => void;
       /** Takes the last question away. */
       leave: () => void;
-      /** From now on the server refuses every answer. */
-      refuse: () => void;
+      /** From now on the server refuses every answer, or takes them again. */
+      refuse: (refuses: boolean) => void;
+      /** The second change's checks fail, or pass again. */
+      fail: () => void;
       /** The tasks can no longer be read, or can be again. */
       unread: () => void;
       /** Every task under way is done. */
       finish: () => void;
+      /** The live reviews of an `unreviewed` banner come in. */
+      review: () => void;
+      /** Takes the banner off the page. */
+      close: () => void;
       /** The answers the banner has sent, the row that is open, and whether a phone shows all. */
       state: () => { sent: string[]; open: string | null; all: boolean };
     };

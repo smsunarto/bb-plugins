@@ -32,9 +32,9 @@ export function RowShimmer({
   );
 }
 
-/** Two rows' worth of space while a menu's or a form's choices load. */
-export function MenuShimmer({ inset = "px-2" }: { inset?: string }) {
-  return ["h-3 w-28", "h-3 w-20"].map((size) => (
+/** Two rows' worth of space, or `rows`, while a menu's or a form's choices load. */
+export function MenuShimmer({ inset = "px-2", rows = 2 }: { inset?: string; rows?: 1 | 2 }) {
+  return ["h-3 w-28", "h-3 w-20"].slice(-rows).map((size) => (
     <div key={size} aria-hidden className={cn(LINE, inset)}>
       <Shimmer className={size} />
     </div>

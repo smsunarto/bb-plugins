@@ -69,6 +69,12 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
     },
     recordForward: (source: string, entry: Forward | null) =>
       replacePrefix(source, "forward:", entry ? JSON.stringify(entry) : null),
+    // An abort can stop after restoring ownership, before it reports skipped schedules.
+    abortWarnings: (source: string) =>
+      all<{ warning: string }>(
+        "SELECT substr(step,9) AS warning FROM model_move_steps WHERE source=? AND step GLOB 'warning:*'",
+        [source],
+      ).map((row) => row.warning),
     mutedChildren: (source: string) =>
       all<{ id: string }>(
         "SELECT substr(step,6) AS id FROM model_move_steps WHERE source=? AND step GLOB 'auto:*'",

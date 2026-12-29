@@ -47,7 +47,7 @@ function FakeOverlayComposer(props: NewThreadComposerProps) {
   );
 
   const submit = async (background: boolean) => {
-    if (background) popupDispatch?.armBackgroundFire();
+    if (background) popupDispatch?.armSend("popup");
     const request: NewThreadRequest = {
       projectId: selection.projectId!,
       providerId: selection.providerId!,
@@ -217,7 +217,7 @@ describe("NewThreadOverlay background fire and fan-out flows", () => {
     await waitFor(() => expect(mutate).toHaveBeenCalledWith("startThreads", expect.anything()));
     expect(await screen.findByText("Started 1 of 2 threads")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(toThread).not.toHaveBeenCalled();
+    expect(toThread.mock.calls).toEqual([["thr_a"]]);
     expect(screen.getByText("Provider unavailable")).toBeTruthy();
   });
 });

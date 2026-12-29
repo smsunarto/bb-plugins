@@ -75,7 +75,8 @@ import {
 import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural } from "./rpc-hooks.ts";
-import { SETTLE_MS, useMeant, useStill } from "./loading.tsx";
+import { SETTLE_MS, useMeant } from "./loading.tsx";
+import { useMovedButtons } from "./moved-buttons.ts";
 import { isShipAsk } from "./ship-ask.tsx";
 import { useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
 import { revealSnoozed } from "./snooze.tsx";
@@ -369,7 +370,7 @@ function useReady() {
  */
 function useDropSecondPress() {
   const toggled = useRef({ x: 0, y: 0, at: Number.NEGATIVE_INFINITY });
-  const onPress = useCallback((event: MouseEvent) => {
+  return useCallback((event: MouseEvent) => {
     const { type, detail, clientX: x, clientY: y, timeStamp: at } = event;
     const pressed = event.target as Element;
     const starts = type === "mousedown";
@@ -382,7 +383,6 @@ function useDropSecondPress() {
       toggled.current = { x, y, at };
     }
   }, []);
-  return { onClickCapture: onPress, onMouseDownCapture: onPress };
 }
 
 /**
@@ -452,12 +452,27 @@ export function BannerList(props: BannerListProps) {
     if (recorded.has(item.id)) return "sent";
     return isSending(item) || oneClick.shipping.has(item.id) ? "sending" : null;
   };
+  // A row that is sent or folded has no button to look at.
+  const isAsking = (item: QueueItem, index: number) => !isFolded(index) && sentState(item) === null;
+  const asks = tab === "needs" && (ready.size > 1 || items.some(isAsking));
+  const dropOnMoved = useMovedButtons(root, asks);
   const row = (item: QueueItem, index: number) => {
     const sent = sentState(item);
     return (
       <Row
         key={item.key}
-        {...{ captainId, item, now, root, state, taskUrlOf, onAnswered, onReady, focusReturnRef }}
+        {...{
+          captainId,
+          item,
+          now,
+          root,
+          state,
+          taskUrlOf,
+          onAnswered,
+          onReady,
+          focusReturnRef,
+          commands,
+        }}
         first={index === 0}
         folded={isFolded(index)}
         open={open === item.key && sent === null}
@@ -529,7 +544,11 @@ export function BannerList(props: BannerListProps) {
       data-testid="captain-needs-you"
       data-captain-review={captainId}
       className={cn(FRAME, openAt < 0 && LIST_ROOM)}
-      {...dropSecondPress}
+      onMouseDownCapture={dropSecondPress}
+      onClickCapture={(press) => {
+        dropSecondPress(press);
+        if (!press.isPropagationStopped()) dropOnMoved(press);
+      }}
     >
       <Tabs
         value={tab}
@@ -687,18 +706,17 @@ const Notice = ({ children }: { children: string }) => (
 /** Ships every change that is ready, once there are two or more. */
 function ShipReadyButton(props: { ready: number; shipping: number; onShip: () => void }) {
   const { ready, shipping, onShip } = props;
-  const { ref, still } = useStill();
   if (ready < 2 && shipping < 2) return null;
   return (
     <BannerButton
-      ref={ref}
       action
+      data-captain-answer=""
       size="xs"
       variant="outline"
       className={cn(HEAD_BUTTON, "px-2.5 max-md:@max-xs:px-1.5")}
       disabled={shipping > 0}
       title="Ship every change that passed review and its checks. Each is checked once more first."
-      onClick={(press) => press.detail < 2 && still(press) && onShip()}
+      onClick={(press) => press.detail < 2 && onShip()}
     >
       {shipping > 0 ? (
         <span>
@@ -803,6 +821,8 @@ type RowProps = Omit<OpenItemProps, "item"> & {
   /** Sends an answer as it is. */
   onAnswer: (askId: string, answer: string) => void;
   onNotice: (message: string | null) => void;
+  /** The list's own, which one of its rows sends with. */
+  commands: ReturnType<typeof useItemCommands>;
 };
 
 /** One item: its row, or, opened, everything about it. */
@@ -828,15 +848,12 @@ function Row(props: RowProps) {
   // A refused answer brings its button back under the pointer.
   const settled = useMeant(String(sent));
   const shown = { ...props, onToggle, body };
-  const { ref: placeRef, still, pressed } = useStill();
-  const asks = needsUser(item);
   const ref = useCallback(
     (each: HTMLLIElement | null) => {
       node.current = each;
-      const undo = [focusReturnRef(each), asks ? placeRef(each) : undefined];
-      return () => undo.forEach((run) => run?.());
+      return focusReturnRef(each);
     },
-    [focusReturnRef, placeRef, asks],
+    [focusReturnRef],
   );
   return (
     <li
@@ -848,8 +865,7 @@ function Row(props: RowProps) {
       onClickCapture={(press) => {
         // Any other button of a row that was not meant costs nothing.
         const answers = "[data-captain-answer], [data-captain-dismiss]";
-        const free = !asks || !(press.target as Element).closest(answers);
-        if (free || (settled(press) && still(press))) return pressed();
+        if (settled(press) || !(press.target as Element).closest(answers)) return;
         press.preventDefault();
         press.stopPropagation();
       }}
@@ -984,7 +1000,7 @@ type RowAction = {
   settles?: string | undefined;
   /** Set on Ship: whether the server is looking at the change because of a press. */
   checking?: boolean;
-  run?: () => void;
+  run?: (press: MouseEvent) => void;
 };
 
 /** The word for what waits inside a row, where its button only opens it. */
@@ -1083,7 +1099,7 @@ function OpeningRow(
             onKeyDown={action.answers ? noEnter : undefined}
             onClick={(press) => {
               if (action.run === undefined) onToggle();
-              else if (press.detail < 2 && meant(press)) action.run();
+              else if (press.detail < 2 && meant(press)) action.run(press);
             }}
           >
             {checking === undefined ? label : <ShipWord checking={checking}>{label}</ShipWord>}
@@ -1163,11 +1179,10 @@ function blockedFact(item: BlockedItem): string {
 
 /** A paused crew thread, or a Captain problem: its one way forward is on the row. */
 function ActionRow(props: ShownRow & { item: BlockedItem | HealthItem }) {
-  const { captainId, item, root, onNotice } = props;
+  const { captainId, item, root, commands } = props;
   const navigate = useBbNavigate();
   const sdk = useSdk();
   const layout = useSplitLayoutReader();
-  const commands = useItemCommands(captainId, item.key, root, onNotice);
   const actions = itemActions(item, { ...commands, navigate, sdk, layout, captainId, root });
   // A crew thread's form, rather than a browser it also holds open.
   const action = actions.find((each) => !each.direct) ?? actions[0];

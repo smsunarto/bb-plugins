@@ -334,6 +334,24 @@ describe("registerPromptSuggestions", () => {
     expect(spawned).toEqual(["thr-a", "thr-b", "thr-c"]);
   });
 
+  it("suggests in threads the composer starts for the user", async () => {
+    const { harness, generate } = await setupServer({
+      threadsById: {
+        "thr-popup": makeThreadResponse({
+          id: "thr-popup",
+          status: "idle",
+          originPluginId: "t3-composer",
+        }),
+      },
+    });
+    await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
+
+    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-popup" });
+    await flushMicrotasks();
+
+    expect(generate).toHaveBeenCalledTimes(1);
+  });
+
   it("skips subthreads, plugin/automation threads, queued threads, first turns, and failed/stopped turns", async () => {
     const { harness, generate } = await setupServer({
       threadsById: {
