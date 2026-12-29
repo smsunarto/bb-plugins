@@ -9,6 +9,8 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@bb-plugi
 import { Input } from "@bb-plugins/ui/input";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Spinner } from "@bb-plugins/ui/spinner";
 import { isDraftEmpty } from "../composer-draft";
 import { currentPlatform } from "../model-picker/model-shortcuts";
 import { templateContract } from "./contract";
@@ -18,16 +20,21 @@ import { useTemplateChange } from "./useTemplateChange";
 
 const touch = "max-md:min-h-11 pointer-coarse:min-h-11 whitespace-nowrap";
 const scroll = "overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
+const PLACEHOLDER_WIDTHS = ["w-1/2", "w-2/3", "w-2/5", "w-3/5", "w-1/3"];
+
 export default function PromptStashDialog({
   open,
   composer,
   onOpenChange,
   retryMigration,
+  isMigrating,
 }: {
   open: boolean;
   composer: PluginComposerApi | null;
   onOpenChange: (open: boolean) => void;
+  /** Set while drafts saved on this device could not be imported. */
   retryMigration?: (() => void) | undefined;
+  isMigrating: boolean;
 }) {
   const active = useActiveComposer();
   const target = composer ?? active;
@@ -84,20 +91,24 @@ export default function PromptStashDialog({
               onChange={(e) => setSearch(e.target.value)}
             />
             {retryMigration && (
-              <Button variant="secondary" className={touch} onClick={retryMigration}>
-                Retry importing saved drafts
-              </Button>
+              <RetryButton
+                isTrying={isMigrating}
+                onRetry={retryMigration}
+                label="Retry importing saved drafts"
+                tryingLabel="Importing saved drafts…"
+              />
             )}
-            {query.error && (
-              <Button variant="secondary" className={touch} onClick={() => void query.refetch()}>
-                Refresh failed · Retry
-              </Button>
+            {query.data && query.error && (
+              <RetryButton
+                isTrying={query.isFetching}
+                onRetry={query.refetch}
+                label="Refresh failed · Retry"
+                tryingLabel="Refreshing…"
+              />
             )}
             <div className="relative min-h-0 flex-1">
               <div onScroll={showPosition} className={scroll + " h-full"}>
-                {!matches && !query.error && (
-                  <div className="h-10 animate-pulse rounded-md bg-muted" />
-                )}
+                {!matches && <MissingTemplates query={query} />}
                 {matches?.length === 0 && (
                   <p className="flex h-full items-center justify-center text-sm text-muted-foreground">
                     {search ? "No matching templates" : "No prompt templates yet"}
@@ -170,6 +181,60 @@ export default function PromptStashDialog({
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The list before its first answer. */
+function MissingTemplates({
+  query,
+}: {
+  query: { error: unknown; isFetching: boolean; refetch: () => void };
+}) {
+  if (query.error && !query.isFetching) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+        <p>Could not load templates</p>
+        <RetryButton onRetry={query.refetch} label="Retry" />
+      </div>
+    );
+  }
+  return PLACEHOLDER_WIDTHS.map((width) => (
+    <div
+      key={width}
+      className="flex h-9 items-center justify-between px-2.5 max-md:h-11 pointer-coarse:h-11"
+    >
+      <Skeleton className={"h-4 " + width} />
+      <Skeleton className="size-4" />
+    </div>
+  ));
+}
+
+function RetryButton({
+  isTrying = false,
+  onRetry,
+  label,
+  tryingLabel,
+}: {
+  isTrying?: boolean;
+  onRetry: () => void;
+  label: string;
+  tryingLabel?: string;
+}) {
+  const shown = (isTrying && tryingLabel) || label;
+  return (
+    <Button
+      variant="secondary"
+      className={touch}
+      aria-busy={isTrying}
+      onClick={() => {
+        if (!isTrying) onRetry();
+      }}
+    >
+      {isTrying && <Spinner className="size-3.5" />}
+      <span title={shown} className="truncate">
+        {shown}
+      </span>
+    </Button>
   );
 }
 

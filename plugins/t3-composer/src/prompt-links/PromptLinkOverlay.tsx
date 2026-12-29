@@ -1,89 +1,50 @@
-import { useCallback, useEffect, useState } from "react";
-import {
-  PROMPT_LINK_NOTICE_EVENT,
-  PROMPT_LINK_RECEIVED_EVENT,
-  takeBufferedPromptLink,
-  takeBufferedPromptLinkNotice,
-  type PromptLinkNotice,
-} from "./events";
-import type { ParsedPromptLink } from "./url";
+import { useEffect, useState } from "react";
+import { experimental_showErrorToast as showErrorToast } from "@get-bb/plugin-sdk/app";
+import { PROMPT_LINK_EVENT, hasPromptLinkNews, takePromptLinks } from "./events";
 
-type DialogComponent = typeof import("./PromptLinkDialog").default;
+type PromptLinks = typeof import("./PromptLinkDialog").default;
 
+async function loadPromptLinks(signal: AbortSignal, attemptsLeft = 2): Promise<PromptLinks> {
+  try {
+    return (await import("./PromptLinkDialog")).default;
+  } catch (error) {
+    if (attemptsLeft === 0) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    signal.throwIfAborted();
+    return loadPromptLinks(signal, attemptsLeft - 1);
+  }
+}
+
+/** Loads the prompt-link UI with the first link or notice, which wait for it in `events`. */
 export function PromptLinkOverlay() {
-  const [Dialog, setDialog] = useState<DialogComponent | null>(null);
-  const [incoming, setIncoming] = useState<ParsedPromptLink | null>(null);
-  const [notice, setNotice] = useState<PromptLinkNotice | null>(null);
+  const [Links, setLinks] = useState<PromptLinks | null>(null);
 
   useEffect(() => {
-    let active = true;
-    let loading = false;
-
-    const ensureDialog = () => {
-      if (Dialog || loading) return;
-      loading = true;
-      void import("./PromptLinkDialog").then(
-        (mod) => {
-          if (!active) return;
-          setDialog(() => mod.default);
-          return undefined;
-        },
+    const controller = new AbortController();
+    const { signal } = controller;
+    let isLoading = false;
+    const load = () => {
+      if (isLoading || !hasPromptLinkNews()) return;
+      isLoading = true;
+      loadPromptLinks(signal).then(
+        (loaded) => setLinks(() => loaded),
         () => {
-          loading = false;
-          return undefined;
+          isLoading = false;
+          if (signal.aborted) return;
+          for (const { prompt } of takePromptLinks()) {
+            const message = `Could not open the prompt link: ${prompt}`;
+            showErrorToast({ error: new Error(message), fallbackMessage: message });
+          }
         },
       );
     };
-
-    const handleLink = (link: ParsedPromptLink) => {
-      ensureDialog();
-      setIncoming(link);
-    };
-
-    const handleNotice = (nextNotice: PromptLinkNotice) => {
-      ensureDialog();
-      setNotice(nextNotice);
-    };
-
-    const onLinkEvent = (event: Event) => {
-      if (event instanceof CustomEvent && event.detail) {
-        handleLink(event.detail as ParsedPromptLink);
-      }
-    };
-
-    const onNoticeEvent = (event: Event) => {
-      if (event instanceof CustomEvent && event.detail) {
-        handleNotice(event.detail as PromptLinkNotice);
-      }
-    };
-
-    window.addEventListener(PROMPT_LINK_RECEIVED_EVENT, onLinkEvent);
-    window.addEventListener(PROMPT_LINK_NOTICE_EVENT, onNoticeEvent);
-
-    const bufferedLink = takeBufferedPromptLink();
-    if (bufferedLink) handleLink(bufferedLink);
-    const bufferedNotice = takeBufferedPromptLinkNotice();
-    if (bufferedNotice) handleNotice(bufferedNotice);
-
+    window.addEventListener(PROMPT_LINK_EVENT, load);
+    load();
     return () => {
-      active = false;
-      window.removeEventListener(PROMPT_LINK_RECEIVED_EVENT, onLinkEvent);
-      window.removeEventListener(PROMPT_LINK_NOTICE_EVENT, onNoticeEvent);
+      controller.abort();
+      window.removeEventListener(PROMPT_LINK_EVENT, load);
     };
-  }, [Dialog]);
+  }, []);
 
-  const handleIncomingHandled = useCallback(() => setIncoming(null), []);
-  const handleNoticeDismiss = useCallback(() => setNotice(null), []);
-
-  if (!Dialog) return null;
-
-  return (
-    <Dialog
-      incoming={incoming}
-      notice={notice}
-      onIncomingHandled={handleIncomingHandled}
-      onNoticeDismiss={handleNoticeDismiss}
-      onNoticeShow={setNotice}
-    />
-  );
+  return Links && <Links />;
 }

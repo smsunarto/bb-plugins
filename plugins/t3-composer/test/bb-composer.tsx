@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import type { ComposerSelection, NewThreadComposerProps } from "@get-bb/plugin-sdk/app";
+import type { noteEdit as NoteEdit } from "../src/composer-settings/useSettingKeywords";
 import type { EnvironmentProvider, Host, Project } from "../src/machine-picker/machine-options";
 
 /**
@@ -102,7 +103,9 @@ export function worldSdk(world: World) {
 }
 
 /** The plugin's editor, as far as it reports what the user typed. A test connects it. */
-export const editor = { noteTyped(_text: string) {} };
+export const editor = {
+  noteEdit(..._edit: Parameters<typeof NoteEdit>) {},
+};
 
 const STEPS = [
   "projectId",
@@ -217,7 +220,8 @@ export class BbComposer {
   }
   /** The user's typing, which the editor reports, against text that code puts in. */
   type(text: string) {
-    editor.noteTyped(text);
+    const start = text.startsWith(this.text) ? this.text.length : 0;
+    editor.noteEdit(this.key, this.text, text, { text: text.slice(start), start: () => start });
     this.put(text);
   }
   private put(text: string) {

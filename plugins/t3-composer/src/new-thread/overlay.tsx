@@ -70,6 +70,8 @@ export function NewThreadOverlay() {
     returnFocus.current = focus;
     let Popup: PopupComponent | undefined;
     let invocation = 0;
+    // The link of an opening still loading its chunk.
+    let loadingLink: PromptLinkSeed | undefined;
     async function loadPopup() {
       Popup = (await import("./popup")).default;
       return Popup;
@@ -85,19 +87,22 @@ export function NewThreadOverlay() {
         );
     function invalidatePending() {
       window.removeEventListener("keydown", escape, true);
+      loadingLink?.onFailed();
+      loadingLink = undefined;
       return ++invocation;
     }
     function escape(key: KeyboardEvent) {
-      if (key.key !== "Escape") return;
+      if (key.key !== "Escape" || loadingLink?.signal.aborted) return;
       key.preventDefault();
       key.stopImmediatePropagation();
       invalidatePending();
     }
     function open(event: Event) {
       if (!(event instanceof CustomEvent) || !event.detail) return;
+      const { projectId, promptLink, source } = event.detail;
       // Even a page fallback supersedes a desktop request still loading its chunk.
       const id = invalidatePending();
-      if (compact()) return;
+      if (compact()) return promptLink?.onFailed();
       event.preventDefault();
       // The SDK reports "new-thread" for both page and plugin editors.
       const page = document.getElementById("root-compose-main-panel");
@@ -107,11 +112,11 @@ export function NewThreadOverlay() {
         !editor.closest('[inert],[hidden],[aria-hidden="true"]') &&
         editor.checkVisibility?.() !== false
       ) {
-        editor.focus({ preventScroll: true });
+        if (promptLink) promptLink.onFailed();
+        else editor.focus({ preventScroll: true });
         return;
       }
       const sheet = getMediaQuerySnapshot(POINTER_COARSE_QUERY);
-      const { projectId, source, promptLink } = event.detail;
       const opener = focus.find(event.detail.opener ?? document.activeElement);
       const fresh = newDraft();
       function show(component: PopupComponent) {
@@ -119,33 +124,35 @@ export function NewThreadOverlay() {
           // A hardware keyboard can reopen a touch sheet mid-dismissal.
           setPhase(source === "command" || !sheet ? "focus" : "passive");
           setRequest((current) => {
-            if (current && !promptLink) return current;
+            // An open popup stays as it is until the link is in it.
+            if (current) return promptLink ? { ...current, promptLink } : current;
             return {
               // A link brings its own prompt, so it never opens on an unsent one.
               draft:
-                current?.draft ??
-                (promptLink ? undefined : [...unsent.current].reverse().find(isPutAway)) ??
-                fresh,
+                (promptLink ? undefined : [...unsent.current].reverse().find(isPutAway)) ?? fresh,
               Popup: component,
               saved: savedPicks(),
               sheet,
-              projectId: projectId ?? current?.projectId ?? null,
-              opener: current?.opener ?? opener,
+              projectId: projectId ?? null,
+              opener,
               promptLink,
             };
           });
         });
       }
       if (Popup) return show(Popup);
+      loadingLink = promptLink;
       window.addEventListener("keydown", escape, true);
       void loadPopup().then(
         (component) => {
           if (id !== invocation) return;
+          if (promptLink?.signal.aborted) return void invalidatePending();
+          loadingLink = undefined;
           window.removeEventListener("keydown", escape, true);
           return show(component);
         },
         () => {
-          if (id === invocation) window.removeEventListener("keydown", escape, true);
+          if (id === invocation) invalidatePending();
         },
       );
     }
@@ -221,6 +228,10 @@ export function NewThreadOverlay() {
           setPhase={setPhase}
           onClose={() => {
             putAway();
+            close();
+          }}
+          onCancel={() => {
+            clearFanoutTargets(request.draft.key);
             close();
           }}
           onSent={() => {

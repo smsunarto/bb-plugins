@@ -42,6 +42,7 @@ describe("MentionMenu", () => {
           selectedIndex={0}
           listboxId="menu"
           onApply={vi.fn()}
+          onRetry={vi.fn()}
         />,
       );
 
@@ -87,6 +88,7 @@ describe("MentionMenu", () => {
         selectedIndex={2}
         listboxId="menu"
         onApply={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
 
@@ -117,6 +119,7 @@ describe("MentionMenu", () => {
         selectedIndex={selectedIndex}
         listboxId="menu"
         onApply={vi.fn()}
+        onRetry={vi.fn()}
       />
     );
     const view = render(menu(["a.ts", "b.ts"], 0));
@@ -143,7 +146,15 @@ describe("MentionMenu", () => {
         groups: [{ key: "workspace", label: "Workspace", suggestions: [path("a"), path("b")] }],
       },
     };
-    render(<MentionMenu state={state} selectedIndex={1} listboxId="menu" onApply={vi.fn()} />);
+    render(
+      <MentionMenu
+        state={state}
+        selectedIndex={1}
+        listboxId="menu"
+        onApply={vi.fn()}
+        onRetry={vi.fn()}
+      />,
+    );
 
     const listbox = screen.getByRole("listbox", { name: "Mentions" });
     expect(listbox.id).toBe("menu");
