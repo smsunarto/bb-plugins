@@ -319,25 +319,31 @@ export function WorkCardShell({
   const unread = checkout && forgeState(checkout.key, checkout.forge).state === "unread";
   let body: ReactNode;
   if (row?.state === "none") body = <Quiet testId="sc-card-none">{noneReason(row.reason)}</Quiet>;
-  else if (summary) body = unread ? <CardSkeleton /> : renderSummary(summary, checkout);
-  else
-    body = (
-      <UnreadCard
-        threadId={threadId}
-        at={at}
-        row={checkout}
-        error={error}
-        errorPrefix={errorPrefix}
-        retry={retry}
-      />
+  else if (summary && !unread) body = renderSummary(summary, checkout);
+  const shell = "@container my-2 flex w-full min-w-0";
+  if (body)
+    return (
+      <div ref={root} data-bb-plugin="source-control" className={cx(shell, shellClassName)}>
+        {body}
+      </div>
     );
+  // Boxed as the ChangeCard above is, or its margins collapse and the messages below move when it loads.
   return (
-    <div
-      ref={root}
-      data-bb-plugin="source-control"
-      className={cx("@container my-2 flex w-full min-w-0", shellClassName)}
-    >
-      {body}
+    <div ref={root} data-bb-plugin="source-control" className="flex w-full min-w-0">
+      <div className={shell}>
+        {summary ? (
+          <CardSkeleton />
+        ) : (
+          <UnreadCard
+            threadId={threadId}
+            at={at}
+            row={checkout}
+            error={error}
+            errorPrefix={errorPrefix}
+            retry={retry}
+          />
+        )}
+      </div>
     </div>
   );
 }

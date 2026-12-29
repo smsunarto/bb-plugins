@@ -17,6 +17,8 @@ export const HOST_LOOKUP_TTL_MS = 5_000;
 const HOST_CACHE_MAX = 256;
 const PROJECT_REPO_MAX = 512;
 const THREAD_GONE = Symbol("thread gone");
+/** A new thread, before bb has made its environment. */
+const THREAD_STARTING = Symbol("thread starting");
 
 /** What bb keeps of a thread's environment after its worktree goes. */
 export type RecordedEnvironment = { branchName: string; hostId: string; projectId: string };
@@ -209,7 +211,11 @@ export function createPlacements(deps: {
 
   const threadEnvironment = (threadId: string) =>
     Effect.tryPromise(() => bb.sdk.threads.get({ threadId, include: "environment" })).pipe(
-      Effect.map((thread) => ("environment" in thread ? thread.environment : undefined)),
+      Effect.map(
+        (thread) =>
+          ("environment" in thread ? thread.environment : null) ??
+          (thread.status === "starting" ? THREAD_STARTING : null),
+      ),
       Effect.catch((error) =>
         isNotFound(error) ? Effect.succeed(THREAD_GONE) : Effect.fail(error),
       ),
@@ -221,6 +227,11 @@ export function createPlacements(deps: {
     if (environment === THREAD_GONE)
       return {
         where: { state: "none", reason: "This thread no longer exists." } as const,
+        environment: null,
+      };
+    if (environment === THREAD_STARTING)
+      return {
+        where: { state: "none", reason: "This thread is starting.", preparing: true } as const,
         environment: null,
       };
     if (!environment)
@@ -279,7 +290,7 @@ export function createPlacements(deps: {
     threadForgeHost: Effect.fnUntraced(
       function* (threadId: string) {
         const environment = yield* threadEnvironment(threadId);
-        if (!environment || environment === THREAD_GONE) return null;
+        if (!environment || typeof environment === "symbol") return null;
         const { hostId } = environment;
         const record = yield* lookup(hostId);
         if (record === GONE) return null;

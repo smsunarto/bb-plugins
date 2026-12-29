@@ -48,7 +48,10 @@ function statusOf(row: CheckoutChange): string | null {
 }
 
 /** Each header's thread: its checkout's status, if it has one. Loads only ids not loaded yet. */
-export function useHeaderActionData({ threadIds }: PluginThreadActionDataInput): HeaderAnswers {
+export function useHeaderActionData({
+  threadIds,
+  experimental_threads: threads,
+}: PluginThreadActionDataInput): HeaderAnswers {
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "changeForThread",
@@ -58,6 +61,11 @@ export function useHeaderActionData({ threadIds }: PluginThreadActionDataInput):
   const data = query.data;
   return useMemo(() => {
     const answers: Record<string, HeaderAnswer> = {};
+    // bb is making these a checkout, so the button is there before its first read. One already
+    // there may be a project's own folder the thread did nothing in, which gets no button.
+    for (const { id, environment } of threads)
+      if (environment?.status === "creating" || environment?.status === "provisioning")
+        lastKnown.set(id, { status: null });
     for (const threadId of threadIds) {
       const row = data?.[threadId];
       // A read not in yet says nothing; the last answer stands until it is.
@@ -67,7 +75,7 @@ export function useHeaderActionData({ threadIds }: PluginThreadActionDataInput):
       lastKnown.set(threadId, answer);
     }
     return answers;
-  }, [threadIds, data]);
+  }, [threadIds, threads, data]);
 }
 
 /**
@@ -87,10 +95,6 @@ function headerButtonLabel(status: string): string {
     .trimEnd()}…`;
 }
 
-type HeaderThread = PluginThreadActionItemInput<HeaderAnswers>["thread"];
-const hasCheckout = (environment: HeaderThread["environment"]): boolean =>
-  !!environment && environment.status !== "destroyed" && environment.status !== "error";
-
 /**
  * bb draws a header action as its icon and label, so the label is the status;
  * `detail` is the button's tooltip and, at compact width where the action is a
@@ -103,9 +107,7 @@ export function headerActionItem({
   panel,
 }: PluginThreadActionItemInput<HeaderAnswers>): PluginThreadAction | null {
   const fresh = data?.[thread.id];
-  let answer = fresh === undefined ? lastKnown.get(thread.id) : fresh;
-  // Nothing read yet: bb already knows whether the thread has somewhere to work.
-  if (answer === undefined && hasCheckout(thread.environment)) answer = { status: null };
+  const answer = fresh === undefined ? lastKnown.get(thread.id) : fresh;
   if (!answer) return null;
   const label = answer.status === null ? HEADER_LABEL : headerButtonLabel(answer.status);
   return {

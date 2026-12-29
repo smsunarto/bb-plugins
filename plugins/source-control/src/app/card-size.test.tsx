@@ -40,17 +40,22 @@ const ROWS = {
   "branch to ship": makeCheckoutChange(),
 };
 
-async function markup(row: ThreadChange, testId: string) {
+/** `own`: `::source-control` alone, the thread's own work, with nothing read yet while it loads. */
+async function markup(row: ThreadChange, testId: string, own = false) {
   const slot = renderSourceControl(
     ChangeDirective,
     {
-      attributes: { key: encodeURIComponent(KEY), revision: "c0ffee1" },
+      attributes: (own ? {} : { key: encodeURIComponent(KEY), revision: "c0ffee1" }) as Record<
+        string,
+        string
+      >,
       source: "",
       message: { id: "m1", threadId: "thread-a", turnId: null, projectId: null },
       openWorkspaceFile: null,
     },
     {
-      changeForThread: ({ keys }) => mapKeys(keys, row),
+      changeForThread: ({ keys }) =>
+        own && testId === "sc-card-loading" ? new Promise(() => {}) : mapKeys(keys, row),
       changeDetail: ({ keys }) =>
         mapKeys(keys, testId === "sc-card" ? detail : { state: "pending" as const }),
       checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
@@ -76,11 +81,14 @@ const detail = makeChangeDetail({
 let browser: Browser;
 let css = "";
 const cards: Record<string, string> = {};
+const OWN = "the thread's own work";
 beforeAll(async () => {
   for (const [name, row] of Object.entries(ROWS)) {
     cards[`${name} loading`] = await markup(row, "sc-card-loading");
     cards[name] = await markup(row, "sc-card");
   }
+  cards[`${OWN} loading`] = await markup(ROWS["pull request"], "sc-card-loading", true);
+  cards[OWN] = await markup(ROWS["pull request"], "sc-card", true);
   const controls = resolve(
     dirname(fileURLToPath(import.meta.url)),
     "../../../../packages/ui/src/controls.css",
@@ -93,22 +101,22 @@ afterAll(async () => {
 });
 
 test.each([576, 358])(
-  "the placeholder is as tall as the card that replaces it, at %i px",
+  "the placeholder takes the space of the card that replaces it, at %i px",
   async (width) => {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
     try {
       const heights: Record<string, number> = {};
       for (const [name, html] of Object.entries(cards)) {
         await page.setContent(
-          `<!doctype html><style>${css}</style><body style="margin:0;font-family:sans-serif"><div id="card">${html}</div>`,
+          `<!doctype html><style>${css}</style><body style="margin:0;font-family:sans-serif"><div id="card" style="display:flow-root"><p style="margin:12px 0">Above</p>${html}<p style="margin:12px 0">Below</p></div>`,
         );
         heights[name] = await page
           .locator("#card")
           .evaluate((element) => element.getBoundingClientRect().height);
       }
       console.info(width, heights);
-      for (const name of Object.keys(ROWS)) {
-        expect(heights[name]).toBeGreaterThan(100);
+      for (const name of [...Object.keys(ROWS), OWN]) {
+        expect(heights[name]).toBeGreaterThan(160);
         expect([name, heights[name]]).toEqual([name, heights[`${name} loading`]]);
       }
     } finally {

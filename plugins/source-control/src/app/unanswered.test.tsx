@@ -352,12 +352,13 @@ describe("the header button", () => {
   function button(id: string, row: ThreadChange | undefined, environment: unknown) {
     const shown: { current: ReturnType<typeof useHeaderActionData> } = { current: {} };
     function Probe() {
-      const data = useHeaderActionData({ threadIds: [id], experimental_threads: [] });
+      const data = useHeaderActionData({ threadIds: [id], experimental_threads: threads });
       useLayoutEffect(() => {
         shown.current = data;
       });
       return null;
     }
+    const threads = [{ id, environment }] as never;
     const slot = renderSourceControl(
       Probe,
       {},
@@ -376,13 +377,22 @@ describe("the header button", () => {
   const NEUTRAL = "View in Source Control";
   const ready = { id: "env", status: "ready" };
 
-  test("is there from the start for a thread with an environment, and only for one", async () => {
-    expect(button("cold", undefined, ready).item()).toBe(NEUTRAL);
-    expect(button("cold", undefined, null).item()).toBeNull();
-    expect(button("cold", undefined, { ...ready, status: "destroyed" }).item()).toBeNull();
-    const placing = button("placing", { state: "pending" }, { ...ready, status: "provisioning" });
+  test("is there while bb makes the thread a checkout, and stays; one already there waits for its read", async () => {
+    // A project's own folder may turn out to hold nothing of the thread's: no button to take back.
+    expect(button("folder", undefined, ready).item()).toBeNull();
+    expect(button("folder", undefined, null).item()).toBeNull();
+    const pending = { state: "pending" } as const;
+    const making = button("making", pending, { ...ready, status: "provisioning" });
     await act(async () => {});
-    expect(placing.item()).toBe(NEUTRAL);
+    expect(making.item()).toBe(NEUTRAL);
+    cleanup();
+    // Made, and not read yet.
+    const made = button("making", pending, ready);
+    await act(async () => {});
+    expect(made.item()).toBe(NEUTRAL);
+    cleanup();
+    const failed = button("making", { state: "none", reason: "Setup failed" }, ready);
+    await waitFor(() => expect(failed.item()).toBeNull());
   });
 
   test("says how a branch with nothing left stands only once GitHub answered", async () => {

@@ -636,6 +636,9 @@ function fakeSdk(world: World) {
         const visibility = world.hidden?.includes(threadId) ? "hidden" : "visible";
         if (!where)
           return makeThreadResponse({ id: threadId, status: "active", visibility } as never);
+        // Before bb has made its environment.
+        if (where.status === "starting")
+          return makeThreadResponse({ id: threadId, status: "starting" } as never);
         return {
           ...makeThreadResponse({ id: threadId, visibility } as never),
           environment: {
@@ -4730,7 +4733,7 @@ describe("before a surface's first read has ended", () => {
     stop();
   });
 
-  test.each(["creating", "provisioning"])(
+  test.each(["starting", "creating", "provisioning"])(
     "an environment still %s is pending, and shows its checkout within seconds of being ready",
     async (status) => {
       vi.useFakeTimers();
