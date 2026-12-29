@@ -228,7 +228,11 @@ async function resolveScope(
     saved: saved?.repo,
     work: {
       name: `branch ${branch}`,
-      isIn: async (name) => (await provider.readBranchHead(name, branch, signal)) !== null,
+      isIn: async (name) => {
+        // A repo that cannot be read has no branches either. It must fail, not count as a no.
+        await reads.repo(name, signal);
+        return (await provider.readBranchHead(name, branch, signal)) !== null;
+      },
     },
   });
   const info = await reads.repo(repo, signal);

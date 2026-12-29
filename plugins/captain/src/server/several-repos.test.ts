@@ -44,7 +44,7 @@ async function setup(policy = BOTH) {
   v2.tasks = [mono, world];
   /** What is pushed: branch heads by repo. */
   const pushed: Record<string, Record<string, string>> = { [MONO]: {}, [ENGINE]: {} };
-  const state = { down: false };
+  const state = { down: false, hidden: "" };
   const headIn = (repo: string, head: string) => Object.values(pushed[repo]!).includes(head);
   const pr = (repo: string, head: string) => ({
     number: repo === MONO ? 11 : 22,
@@ -57,6 +57,10 @@ async function setup(policy = BOTH) {
   const s = await v2Session({
     v2,
     shipData: makeShipProvider({
+      readRepoInfo: async (repo) => {
+        if (repo === state.hidden) throw new Error("no access to " + repo);
+        return { nameWithOwner: repo, isFork: false, parent: null, defaultBranch: "main" };
+      },
       readBranchHead: async (repo, branch) => {
         if (state.down) throw new Error("GitHub is down");
         return branch === "main" ? BASES[repo]! : (pushed[repo]![branch] ?? null);
@@ -201,6 +205,9 @@ test("a repo that is not certain is refused, and the brief's Repo: line settles 
   };
   await refused("branch work is in none of");
   s.pushed[MONO]!["work"] = MONO_HEAD;
+  s.state.hidden = ENGINE;
+  await refused(`could not look for branch work (no access to ${ENGINE})`);
+  s.state.hidden = "";
   s.pushed[ENGINE]!["work"] = ENGINE_HEAD;
   await refused(`branch work is in ${MONO} and ${ENGINE}`);
   s.state.down = true;
