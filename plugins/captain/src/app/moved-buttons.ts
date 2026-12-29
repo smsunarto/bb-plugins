@@ -6,9 +6,10 @@ export const ANSWERS = "[data-captain-answer], [data-captain-dismiss]";
 const ROW = "[data-captain-item]";
 /** What brings answers the user waits for: it opens a row, or goes to another guided step. */
 const LEADS = "[data-captain-toggle], [data-captain-opens], [data-captain-steps] li button";
-/** How often the buttons are looked at, and how often while none shows, as in a hidden pane. */
+/** How often the buttons are looked at, how often while none shows, and how often in a hidden pane. */
 const LOOK_MS = 100;
 const NONE_MS = 250;
+const HIDDEN_MS = 1_000;
 
 /** Where a button stands, on the screen and `inList`, scrolled or not, and since when. */
 type Stand = { box: DOMRect; inList: number; at: number };
@@ -27,7 +28,7 @@ const hasStayed = (was: Stand, { box, inList }: Stand, scrolled: boolean): boole
  * at ten times a second while `on`, so nothing here has to know what can move them, and once more
  * at each press. The user's own scroll is no such move, and a press from the keyboard always
  * counts. What the banner is first drawn with has not moved, nor has what shows as the user comes
- * back to the page.
+ * back to the page or the pane.
  */
 export function useMovedButtons(root: HTMLElement | null, on: boolean) {
   const seen = useRef(new Map<Element, Stand>());
@@ -35,7 +36,9 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
   const list = useRef({ place: "", scroll: 0 });
   /** When a press in a row led on, unless another button of it was pressed since. */
   const led = useRef(new WeakMap<Element, number>());
-  /** The next look is the first one, or the first since the page was hidden. */
+  /** When one last did in any row: the banner itself then scrolls to what comes. */
+  const ledAt = useRef(-Infinity);
+  /** The next look is the first one, or the first since the page or the pane was hidden. */
   const first = useRef(true);
   const visible = usePageVisible();
   const look = useCallback(() => {
@@ -47,14 +50,19 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
     const last = seen.current;
     seen.current = new Map();
     // A hidden pane has no width, and nothing in it is read.
-    const body = root?.offsetWidth ? root.querySelector("[data-captain-body]") : null;
+    if (!root?.offsetWidth) {
+      first.current = true;
+      return;
+    }
+    const body = root.querySelector("[data-captain-body]");
     const { x, y, width, height } = body?.getBoundingClientRect() ?? new DOMRect();
     const before = list.current;
     const place = [x, y, width, height, body?.scrollHeight].join(" ");
     const scroll = body?.scrollTop ?? 0;
-    const scrolled = before.place === place && before.scroll !== scroll;
+    const scrolled =
+      before.place === place && before.scroll !== scroll && now - ledAt.current >= SETTLE_MS;
     list.current = { place, scroll };
-    for (const button of body ? root!.querySelectorAll(ANSWERS) : []) {
+    for (const button of root.querySelectorAll(ANSWERS)) {
       const box = button.getBoundingClientRect();
       // In a folded row: it is new when it shows again.
       if (box.width === 0) continue;
@@ -84,7 +92,8 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
     let timer: ReturnType<typeof setTimeout>;
     const next = () => {
       look();
-      timer = setTimeout(next, seen.current.size > 0 ? LOOK_MS : NONE_MS);
+      const shown = seen.current.size > 0 ? LOOK_MS : NONE_MS;
+      timer = setTimeout(next, first.current ? HIDDEN_MS : shown);
     };
     // Not while the banner is being drawn.
     timer = setTimeout(next, 0);
@@ -105,7 +114,9 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
     }
     const row = target.closest("button") && target.closest(ROW);
     if (!row) return;
-    if (target.closest(LEADS)) led.current.set(row, performance.now());
-    else led.current.delete(row);
+    if (target.closest(LEADS)) {
+      ledAt.current = performance.now();
+      led.current.set(row, ledAt.current);
+    } else led.current.delete(row);
   };
 }
