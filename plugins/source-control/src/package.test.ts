@@ -45,6 +45,7 @@ test("the plugin imports only the public Plugin SDK, zod, Node, Pierre, sonner, 
     // The shared check of what a surface shows before its reads answer.
     "src/app/page/unanswered.test.tsx": ["@bb-plugins/testing/unanswered"],
     "src/app/unanswered.test.tsx": ["@bb-plugins/testing/unanswered"],
+    "src/app/page/unanswered-files.test.tsx": ["@bb-plugins/testing/unanswered"],
     // Root dev tools: measure layout in Chromium with compiled Tailwind.
     "test/compile-css.ts": ["tailwindcss"],
     "src/app/card-size.test.tsx": ["playwright-core"],

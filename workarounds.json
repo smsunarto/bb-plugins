@@ -132,6 +132,20 @@
       "verify": "Press + as soon as a Captain's Overview appears and while the Captain lookup is held. New Tab stays selected after the lookup. A delayed automatic click on + and a click on another pane's + both leave the Captain's generic open on Overview."
     },
     {
+      "id": "source-control/keyed-query-error",
+      "defect": "bb's keyed RPC query is one query for every key of a method. It keeps one error for all of them, and keeps it while it reads again, so one Change's failed read shows as the failure of the next one, and a Retry shows no sign that it runs.",
+      "verifiedOn": "0.52.1",
+      "manual": "In plugins/source-control/src/app/page/hooks.ts, delete the fenced useKeyedFailure. In its callers (guide-data.ts, review-data.ts, page/ask-panel.tsx and page/bulk-bar.tsx), read the key's own error from the query instead, and none while it is fetching.",
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": [
+        "cd plugins/source-control && bun run typecheck && bun run test src/app/page/unanswered-files.test.tsx src/app/page/ask-panel.test.tsx src/app/page/bulk-bar.test.tsx"
+      ],
+      "verify": "On a review's Files tab, make guideForChange fail for one Change, then open another while its own read is held: the second shimmers and never says that its viewed files couldn't be read. Try again on the first shows a shimmer until it answers."
+    },
+    {
       "id": "source-control/keyed-prediction-drop",
       "defect": "bb's keyed RPC prediction (cache.updateKey) loses an earlier accepted write to a key when a later write to the same key is predicted while the server's pushed invalidation read is in flight: the first check is unticked, the first new review comment disappears and the first dismissed finding comes back until a reload, though the server stored both.",
       "verifiedOn": "0.49.0",

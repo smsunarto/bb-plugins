@@ -10,6 +10,7 @@
 import { describeProblem, type ForgeResult, type Problem } from "../core/change.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import type { ChangeDetail } from "../core/review.ts";
+import { unansweredBy } from "../core/status.ts";
 
 type Ready = Extract<ChangeDetail, { state: "change" }>;
 
@@ -106,6 +107,8 @@ export type BulkPlan = {
   /** Selected keys bb has read; the rest are still loading or missing. */
   read: number;
   reading: boolean;
+  /** Selected Changes whose pull request GitHub never answered for; the last read failed. */
+  failed: ChangeKey[];
   ready: BulkTarget[];
   draft: BulkTarget[];
   close: BulkTarget[];
@@ -141,6 +144,7 @@ export function planBulk(
   const plan: BulkPlan = {
     read: 0,
     reading: false,
+    failed: [],
     ready: [],
     draft: [],
     close: [],
@@ -151,6 +155,9 @@ export function planBulk(
     const detail = details?.[key];
     if (!detail || detail.state === "pending") plan.reading = true;
     else if (detail.state === "change") {
+      const unanswered = unansweredBy(detail.forge);
+      if (unanswered === "unread") plan.reading = true;
+      if (unanswered === "failed") plan.failed.push(key);
       plan.read += 1;
       addTargets(plan, detail);
     }

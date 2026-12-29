@@ -21,6 +21,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { PrMarkdown } from "../pr-markdown.tsx";
 import { GitHubAvatar } from "../review-ui.tsx";
 import { RelativeAge, REVIEW_TARGET } from "../ui.tsx";
+import { answerOf } from "./hooks.ts";
 import type { PullRequestRead } from "./pull-request-read.ts";
 import { ReviewScroller } from "./review-bar.tsx";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
@@ -251,18 +252,13 @@ function Activity({ items }: { items: readonly TimelineItem[] }) {
 
 /** The conversation read, shared by the Conversation tab and the Overview's description. */
 function useConversation(changeKey: ChangeKey) {
-  const { data, error, isFetching, refetch } = useRpcQuery({
-    contract: sourceControlContract,
-    method: "changeConversation",
-    input: { key: changeKey },
-  });
-  const failure = data && !data.ok ? describeProblem(data.problem) : (error?.message ?? null);
-  return {
-    answer: data?.ok ? data : null,
-    /** Why there is none; null while it is read, a retry included. */
-    failure: isFetching ? null : failure,
-    retry: () => void refetch(),
-  };
+  return answerOf(
+    useRpcQuery({
+      contract: sourceControlContract,
+      method: "changeConversation",
+      input: { key: changeKey },
+    }),
+  );
 }
 
 /** Why the conversation shown is an earlier read, and how old it is. */

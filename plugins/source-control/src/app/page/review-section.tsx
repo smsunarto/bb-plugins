@@ -54,7 +54,7 @@ import {
   TEXT_LINK,
 } from "../ui.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import type { PullRequestRead } from "./pull-request-read.ts";
+import { commentsState, type PullRequestRead } from "./pull-request-read.ts";
 import { ReviewPager } from "./review-bar.tsx";
 import { FocusContext, useIsFocused, type Spot } from "./review-focus.ts";
 
@@ -461,10 +461,10 @@ function ForgeComments({
   hasRows: boolean;
   slopCopUnread: boolean;
 }) {
-  const unread = pr.state === "unread" || (pr.state === "read" && forge.at === null);
+  const state = commentsState(forge, pr);
   if (pr.retrying && forge.at === null) return <ReviewUnread error={null} refetch={pr.retry} />;
-  if (forge.problem && pr.state !== "unread")
-    return forge.at === null ? (
+  if (forge.problem && state !== "unread")
+    return state === "failed" ? (
       <ReviewUnread error={describeProblem(forge.problem)} refetch={pr.retry} />
     ) : (
       <p className={cx(NOTE, "pt-1")}>
@@ -472,7 +472,7 @@ function ForgeComments({
       </p>
     );
   if (hasRows) return null;
-  if (unread || slopCopUnread) return <ReviewUnread error={null} refetch={pr.retry} />;
+  if (state === "unread" || slopCopUnread) return <ReviewUnread error={null} refetch={pr.retry} />;
   return <p className={NOTE}>No comments yet.</p>;
 }
 

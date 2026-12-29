@@ -68,14 +68,25 @@ import {
 import { usePullRequestRead, type PullRequestRead } from "./pull-request-read.ts";
 import { FileRowsSkeleton, PatchesProblem } from "../file-cards.tsx";
 import { PrImagesContext } from "../pr-markdown.tsx";
-import { FilesView, WrapContext } from "./files-view.tsx";
-import { GuidedView, ViewedProgress } from "./guided-view.tsx";
+import { FileWorkspace } from "./file-navigation.tsx";
+import { FilesView, useFilesRead, WrapContext } from "./files-view.tsx";
+import { GuidedView, ProgressSkeleton, ViewedProgress } from "./guided-view.tsx";
 import { ReviewBar, ReviewScroller } from "./review-bar.tsx";
-import { DIFF_WRAP, PHONE, TWO_PANE, WIDE, useGo, useIsPage, useWidth, type Go } from "./hooks.ts";
+import {
+  DIFF_WRAP,
+  PHONE,
+  TWO_PANE,
+  WIDE,
+  useGo,
+  useIsPage,
+  useReadAgain,
+  useWidth,
+  type Go,
+} from "./hooks.ts";
 import { AskHost } from "./ask-panel.tsx";
 import { ArrowRight, StackIcon, StateIcon } from "./icons.tsx";
 import { ChangeDetails, ReviewSignals, type DetailsFold } from "./details.tsx";
-import { stackRead, type StackRead } from "./rail.tsx";
+import { stackRead } from "./rail.tsx";
 import { FocusContext, pageFocus, ReviewFocus } from "./review-focus.ts";
 import { StackOverview } from "./stack-overview.tsx";
 import { useScopePinned, useStackOverviewScope } from "./bulk-bar.tsx";
@@ -341,13 +352,29 @@ const PILL_TARGET =
 /** The title's own type, which the pull request's number shares. */
 const TITLE = "font-semibold tracking-[-0.01em]";
 
+/** The viewed progress, its place held while GitHub has not said whether there is a revision to read. */
+function PageProgress({
+  detail: { row, revision },
+  pr,
+  compact,
+}: {
+  detail: Ready;
+  pr: PullRequestRead;
+  compact: boolean;
+}) {
+  if (revision) return <ViewedProgress changeKey={row.key} revision={revision} compact={compact} />;
+  return pr.state === "unread" ? <ProgressSkeleton compact={compact} /> : null;
+}
+
 /** The same header and controls survive a panel resize, including a pending confirmation. */
 function Header({
   detail,
+  pr,
   phone,
   fold,
 }: {
   detail: Ready;
+  pr: PullRequestRead;
   phone: boolean;
   fold: DetailsFold | null;
 }) {
@@ -427,9 +454,7 @@ function Header({
               </span>
             )}
             <span className="ms-auto flex min-w-0 items-center justify-end">{signals}</span>
-            {detail.revision ? (
-              <ViewedProgress changeKey={row.key} revision={detail.revision} compact />
-            ) : null}
+            <PageProgress detail={detail} pr={pr} compact />
             {row.number === null ? <HeaderGitHubLink row={row} compact /> : null}
             <PageMerge detail={detail} compact />
           </>
@@ -637,27 +662,32 @@ function RevisionState({ detail, pr }: { detail: Ready; pr: PullRequestRead }) {
 }
 
 function MissingRevision({
+  tab,
   detail,
   pr,
   bar,
   description,
 }: {
+  tab: ReviewTab;
   detail: Ready;
   pr: PullRequestRead;
   bar: ReactNode;
   description: ReactNode;
 }) {
+  // The files' toolbar keeps its row, so what loads under it stays in place.
   return (
-    <ReviewScroller
-      bar={bar}
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      contentClassName={cx("flex flex-col gap-4 pt-4", PAD)}
-    >
-      {description}
-      <div data-testid="sc-no-revision">
-        <RevisionState detail={detail} pr={pr} />
-      </div>
-    </ReviewScroller>
+    <FileWorkspace navigation={pr.state === "unread" && tab !== "commits" ? "loading" : null}>
+      <ReviewScroller
+        bar={bar}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        contentClassName={cx("flex flex-col gap-4 pt-4", PAD)}
+      >
+        {description}
+        <div data-testid="sc-no-revision">
+          <RevisionState detail={detail} pr={pr} />
+        </div>
+      </ReviewScroller>
+    </FileWorkspace>
   );
 }
 
@@ -671,8 +701,8 @@ function descriptionOf(key: ChangeKey, pr: PullRequestRead): ReactNode {
 function TabBody({
   location,
   detail,
-  stackSummary,
-  lastContentTab,
+  pr,
+  stack: { stackSummary, again, lastContentTab },
   go,
   showNav,
   phone,
@@ -682,8 +712,8 @@ function TabBody({
 }: {
   location: Here;
   detail: Ready;
-  stackSummary: StackRead;
-  lastContentTab: Exclude<ReviewTab, "stack">;
+  pr: PullRequestRead;
+  stack: ReturnType<typeof useReviewStack>;
   go: Go;
   /** Wide enough to show the file tree or commit list alongside the diff column. */
   showNav: boolean;
@@ -704,7 +734,6 @@ function TabBody({
         {bar}
       </PhoneBar>
     ) : null;
-  const pr = usePullRequestRead(detail);
   const description = tab === "overview" ? descriptionOf(key, pr) : null;
   if (tab === "conversation") return <ConversationView changeKey={key} pr={pr} bar={floatingBar} />;
   const stackSelected = tab === "stack" && (hasStack || overviewPinned);
@@ -714,6 +743,7 @@ function TabBody({
       <StackOverview
         detail={detail}
         summary={stackSummary}
+        {...again}
         targetTab={lastContentTab}
         go={go}
         selectable={stackSelected}
@@ -721,7 +751,15 @@ function TabBody({
       />
     );
   if (!revision) {
-    return <MissingRevision detail={detail} pr={pr} bar={floatingBar} description={description} />;
+    return (
+      <MissingRevision
+        tab={tab}
+        detail={detail}
+        pr={pr}
+        bar={floatingBar}
+        description={description}
+      />
+    );
   }
   if (tab === "overview")
     return (
@@ -734,6 +772,7 @@ function TabBody({
         description={description}
         phone={phone}
         bar={bar}
+        pr={pr}
       />
     );
   if (tab === "commits")
@@ -761,6 +800,7 @@ function TabBody({
       bar={floatingBar}
       showTree={showNav}
       annotate
+      pr={pr}
     />
   );
 }
@@ -769,23 +809,22 @@ function TabBody({
 function TabControls({
   location,
   detail,
+  pr,
   send,
   compact,
 }: {
   compact: boolean;
   location: Here;
   detail: Ready;
+  pr: PullRequestRead;
   send: ReactNode;
 }) {
-  const { revision } = detail;
-  const progress =
-    revision && (location.tab === "overview" || location.tab === "files") ? (
-      <ViewedProgress changeKey={location.key} revision={revision} compact={compact} />
-    ) : null;
   return (
     <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2 pb-1 @4xl:gap-3 @4xl:pb-0">
-      {progress}
-      {progress ? <Separator orientation="vertical" className="h-4 self-center" /> : null}
+      {location.tab === "overview" || location.tab === "files" ? (
+        <PageProgress detail={detail} pr={pr} compact={compact} />
+      ) : null}
+      <Separator orientation="vertical" className="h-4 self-center first:hidden" />
       {send}
     </div>
   );
@@ -825,12 +864,7 @@ function OrderedBar({
   revision: NonNullable<Ready["revision"]>;
   children: ReactNode;
 }) {
-  const query = useRpcQuery({
-    contract: sourceControlContract,
-    method: "changeFiles",
-    input: { key: changeKey, revision },
-  });
-  const files = query.data?.ok ? query.data.files : null;
+  const files = useFilesRead(changeKey, revision, true).answer?.files;
   const order = useMemo(
     () =>
       files ? new Map(readingOrder(files).map((file, index) => [file.path, index])) : NO_ORDER,
@@ -877,7 +911,16 @@ function useReviewStack(detail: Ready, tab: ReviewTab, onStack: StackHint["onSta
   if (tab !== "stack" && tab !== lastContentTab) {
     setLastContentTab(tab);
   }
-  return { hasStack, stackSummary, stackCount, lastContentTab };
+  return {
+    hasStack,
+    stackSummary,
+    again: useReadAgain(
+      useMemo(() => [key], [key]),
+      stackSummaryQuery.refetch,
+    ),
+    stackCount,
+    lastContentTab,
+  };
 }
 
 function useReviewLayout(width: number, treeShows: boolean) {
@@ -921,11 +964,9 @@ function ReviewReady({
     location.tab === "files" || location.tab === "commits",
   );
   const fold = useDetailsFold();
-  const { hasStack, stackSummary, stackCount, lastContentTab } = useReviewStack(
-    detail,
-    location.tab,
-    onStack,
-  );
+  const pr = usePullRequestRead(detail);
+  const stack = useReviewStack(detail, location.tab, onStack);
+  const { hasStack, stackSummary, stackCount, lastContentTab } = stack;
   const onOverview = useCallback(() => go({ key, tab: "stack" }, { inPlace: true }), [go, key]);
   const onPath = useCallback(
     (path: string) =>
@@ -947,13 +988,13 @@ function ReviewReady({
         {hasStack ? (
           <StackStepper
             detail={detail}
-            summary={stackSummary ?? null}
+            summary={stackSummary}
             activeTab={location.tab}
             lastContentTab={lastContentTab}
             go={go}
           />
         ) : null}
-        <Header detail={detail} phone={phone} fold={fold} />
+        <Header detail={detail} pr={pr} phone={phone} fold={fold} />
         {fold?.open ? (
           <aside
             aria-label="Checks and review"
@@ -973,7 +1014,13 @@ function ReviewReady({
         ) : null}
         <ReviewTabs location={location} files={detail.files} stackCount={stackCount} go={go}>
           {phone ? null : (
-            <TabControls location={location} detail={detail} send={send} compact={compact} />
+            <TabControls
+              location={location}
+              detail={detail}
+              pr={pr}
+              send={send}
+              compact={compact}
+            />
           )}
         </ReviewTabs>
         <div className="flex min-h-0 min-w-0 flex-1">
@@ -981,8 +1028,8 @@ function ReviewReady({
             <TabBody
               location={location}
               detail={detail}
-              stackSummary={stackSummary}
-              lastContentTab={lastContentTab}
+              pr={pr}
+              stack={stack}
               go={go}
               showNav={showNav}
               phone={phone}

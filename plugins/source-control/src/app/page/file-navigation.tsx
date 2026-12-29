@@ -11,6 +11,7 @@ import {
 import { Icon } from "@bb-plugins/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
 import { Separator } from "@bb-plugins/ui/separator";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useMemo, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { viewedBlob, type ResolvedGroup } from "../../core/guide.ts";
 import type { ChangeFile } from "../../core/review.ts";
@@ -246,6 +247,9 @@ function DiffMenu({
   );
 }
 
+const TOOLBAR =
+  "flex min-h-11 min-w-0 shrink-0 items-center gap-1 border-b border-border-hairline px-1 py-1 @lg/diff:px-2 @3xl/diff:px-4";
+
 function FileToolbar({
   navigation,
   display,
@@ -260,11 +264,7 @@ function FileToolbar({
   const next = files[index + 1];
   const unviewed = nextUnviewed(files, index, filters.viewed);
   return (
-    <nav
-      aria-label="File navigation"
-      data-testid="sc-file-toolbar"
-      className="flex min-h-11 min-w-0 shrink-0 items-center gap-1 border-b border-border-hairline px-1 py-1 @lg/diff:px-2 @3xl/diff:px-4"
-    >
+    <nav aria-label="File navigation" data-testid="sc-file-toolbar" className={TOOLBAR}>
       {files.length > 0 ? (
         <>
           <FilePicker navigation={navigation} current={files[index]?.path ?? null} />
@@ -362,14 +362,16 @@ function FileToolbar({
 
 /** File shortcuts stay inside this diff. Portaled menus and comment editors own their own keys. */
 export function FileWorkspace({
-  navigation,
+  navigation: given,
   display,
   children,
 }: {
-  navigation: FileNavigation | null;
-  display: Presentation;
+  navigation: FileNavigation | "loading" | null;
+  /** The toolbar's switches, for a `navigation` with files. */
+  display?: Presentation;
   children: ReactNode;
 }) {
+  const navigation = given === "loading" ? null : given;
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (
       !navigation ||
@@ -401,7 +403,13 @@ export function FileWorkspace({
       className="@container/diff flex min-h-0 min-w-0 flex-1 flex-col"
       onKeyDown={onKeyDown}
     >
-      {navigation ? <FileToolbar navigation={navigation} display={display} /> : null}
+      {given === "loading" ? (
+        // As tall as the toolbar, whose buttons are 44px under a finger.
+        <div className={cx(TOOLBAR, "pointer-coarse:h-[53px]")}>
+          <Skeleton className="mx-2 h-4 w-32" />
+        </div>
+      ) : null}
+      {navigation && display ? <FileToolbar navigation={navigation} display={display} /> : null}
       {children}
     </section>
   );
