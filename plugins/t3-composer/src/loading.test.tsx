@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AttachmentPreview } from "./AttachmentPreview";
 import { clearAllDispatchToasts, pushDispatchToast } from "./background-fire/toast-store";
 import { ComposerHandleProvider } from "./composer-handle";
+import { emitIncomingPromptLink } from "./prompt-links/events";
+import { parsePromptLinkUrl } from "./prompt-links/url";
 import { OPEN_PROMPT_STASH_EVENT } from "./prompt-stash/events";
 import { PROMPT_STASH_STORAGE_KEY } from "./prompt-stash/store";
 import { SecretPasteTraySlot } from "./secret-paste/SecretPasteTraySlot";
@@ -104,6 +106,19 @@ describe("the name in a started-thread toast", () => {
   it.each(["error", "notFound"] as const)("leaves no empty line after %s", async (status) => {
     const text = await toastFor({ status, thread: null });
     expect(text.childElementCount).toBe(1);
+  });
+});
+
+describe("a prompt link opened before bb is ready", () => {
+  it("shimmers with the link's text, and claims nothing", async () => {
+    const link = "https://bb.local/plugins/docs#bb-prompt?prompt=Fix+it&repo=bb/bb&provider=codex";
+    emitIncomingPromptLink(parsePromptLinkUrl(link)!);
+    const app = await loadPluginApp(() => import("../app"));
+    const overlay = app.appOverlays.find(({ id }) => id === "prompt-links")!;
+    const until = "[data-t3-prompt-link-banner] .animate-pulse";
+    await mountUnanswered(renderWithPortals, overlay, {}, { until });
+    const banners = document.querySelectorAll("[data-t3-prompt-link-banner]");
+    expect([...banners].map((banner) => banner.textContent)).toEqual(["Opening prompt linkFix it"]);
   });
 });
 

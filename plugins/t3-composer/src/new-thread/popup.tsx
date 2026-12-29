@@ -7,7 +7,7 @@ import {
 } from "./overlay";
 import { PopupPicksContext, type PopupPicks } from "./saved-picks";
 import { usePresetPicker } from "./preset-picker";
-import { type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   experimental_NewThreadComposer as Composer,
@@ -24,7 +24,7 @@ import { usePrefersReducedMotion } from "@bb-plugins/ui/hooks/use-media-query";
 import { NewThreadPopupDispatchContext } from "../background-fire/context";
 import { useNewThreadDispatch, type FailedSend } from "../background-fire/useNewThreadDispatch";
 import { applySelection } from "../composer-settings/apply-selection";
-import type { PromptLinkSeed } from "../prompt-links/events";
+import { areDraftsEqual, isDraftEmpty } from "../composer-draft";
 import { PopupDraftContext, type PopupDraft } from "./popup-draft";
 
 // The context rows, attachments and toolbar all change height independently.
@@ -47,6 +47,7 @@ export default function PopupHost({
   phase,
   setPhase,
   onClose,
+  onCancel,
   onSent,
   onFailed,
 }: {
@@ -55,48 +56,71 @@ export default function PopupHost({
   phase: PopupPhase;
   setPhase: (phase: PopupPhase) => void;
   onClose: () => void;
+  /** Closes the popup and keeps nothing of it. */
+  onCancel: () => void;
   onSent: () => void;
   onFailed: (send: FailedSend) => void;
 }) {
   const editorRef = useRef<HTMLElement>(null);
-  const appliedPromptLinkRef = useRef<PromptLinkSeed | null>(null);
   const { draft, promptLink } = request;
+  // The link this popup opened for. One that comes later finds it open.
+  const [ownLink] = useState(promptLink);
+  // A link that names a model and a resumed draft open on their own selection.
+  const own: ComposerSelection | null = ownLink
+    ? ownLink.providerId || ownLink.model
+      ? {
+          projectId: request.projectId ?? undefined,
+          providerId: ownLink.providerId,
+          model: ownLink.model,
+        }
+      : null
+    : draft.selection;
+  const [following, setFollowing] = useState(own === null);
+  const cancel = useEffectEvent(onCancel);
   useEffect(() => {
-    if (!promptLink || appliedPromptLinkRef.current === promptLink) return;
+    if (!promptLink) return;
+    const { signal } = promptLink;
+    let hasEnded = false;
     // bb may mount the composer after its popup.
     const timer = window.setInterval(apply, 50);
-    function apply() {
-      if (!promptLink || promptLink.signal.aborted) return window.clearInterval(timer);
-      const handle = composer.current;
-      if (!handle) return;
+    function end() {
+      hasEnded = true;
       window.clearInterval(timer);
-      appliedPromptLinkRef.current = promptLink;
-      if (handle.draft.text !== promptLink.text) {
-        handle.replace({ text: promptLink.text, mentions: [] });
-      }
+      signal.removeEventListener("abort", abandon);
+    }
+    function abandon() {
+      end();
+      if (promptLink === ownLink) cancel();
+    }
+    function apply() {
+      const handle = composer.current;
+      if (!promptLink || !handle) return;
+      end();
+      const { text, replaces, projectId, providerId, model } = promptLink;
+      // bb may not have put a resumed draft back in the composer yet.
+      const present = draft.latest ?? handle.draft;
+      if (isDraftEmpty(present) || (replaces && areDraftsEqual(present, replaces))) {
+        handle.replace({ text, mentions: [] });
+      } else if (promptLink !== ownLink) return promptLink.onFailed();
       promptLink.onShown();
       const requested: ComposerSelection = {};
-      if (request.projectId) requested.projectId = request.projectId;
-      if (promptLink.providerId) requested.providerId = promptLink.providerId;
-      if (promptLink.model) requested.model = promptLink.model;
+      if (projectId) requested.projectId = projectId;
+      if (providerId) requested.providerId = providerId;
+      if (model) requested.model = model;
+      if (providerId || model) setFollowing(false);
       if (Object.keys(requested).length === 0) return;
       void applySelection(handle, requested).then(({ applied, error }) =>
         promptLink.onApplied?.(applied, error),
       );
     }
+    signal.addEventListener("abort", abandon);
     apply();
-    return () => window.clearInterval(timer);
-  }, [request, promptLink, composer]);
-  // A link that names a model and a resumed draft open on their own selection.
-  const own: ComposerSelection | null = promptLink
-    ? promptLink.providerId || promptLink.model
-      ? {
-          projectId: request.projectId ?? undefined,
-          providerId: promptLink.providerId,
-          model: promptLink.model,
-        }
-      : null
-    : draft.selection;
+    return () => {
+      const isLost = !hasEnded;
+      end();
+      if (isLost) promptLink.onFailed();
+    };
+  }, [promptLink, ownLink, draft, composer]);
   const seed = own ?? { ...request.saved, projectId: request.projectId ?? undefined };
   return (
     <PopupEditor.Provider value={phase === "focus" ? editorRef : "passive"}>
@@ -110,9 +134,9 @@ export default function PopupHost({
             editorRef={editorRef}
             closing={phase === "closing"}
             dismiss={() => setPhase("closing")}
-            initialPrompt={promptLink?.text}
+            initialPrompt={ownLink?.text}
             seed={seed}
-            following={own === null}
+            following={following}
             close={onClose}
             onSent={onSent}
             onFailed={onFailed}

@@ -184,16 +184,21 @@ function isThreadComposer(threadId: string) {
   return ({ scope }: PluginComposerApi) => scope.kind === "thread" && scope.threadId === threadId;
 }
 
-type Reconciled = (applied: ComposerSelection | null, error: string | null) => void;
+interface Progress {
+  /** The prompt is in the composer. */
+  onFilled: () => void;
+  onReconciled: (applied: ComposerSelection | null, error: string | null) => void;
+}
 
 // Security invariant: never auto-send, never alter/escalate permissionMode.
 async function fillComposer(
   composer: PluginComposerApi,
   { link, finalPrompt, matchedProjectId, providerId, model }: ResolvedPromptLink,
-  onReconciled: Reconciled,
+  { onFilled, onReconciled }: Progress,
 ): Promise<void> {
   composer.replace({ text: finalPrompt, mentions: [] });
   composer.focus();
+  onFilled();
   const selection: ComposerSelection = {};
   if (!link.targetThreadId) {
     if (matchedProjectId) selection.projectId = matchedProjectId;
@@ -214,20 +219,34 @@ async function fillComposer(
 /** Opens the popup on the link, and says whether it did. */
 function openInPopup(
   { finalPrompt, matchedProjectId, providerId, model }: ResolvedPromptLink,
-  onApplied: Reconciled,
+  replaces: ComposerDraftSnapshot | undefined,
+  { onFilled, onReconciled }: Progress,
   signal: AbortSignal,
 ): Promise<boolean> {
   return new Promise((resolve) => {
-    const onFailed = () => resolve(false);
-    setTimeout(onFailed, WAIT_LIMIT_MS);
+    const opening = new AbortController();
+    const end = (isOpen: boolean) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onFailed);
+      if (!isOpen) opening.abort();
+      resolve(isOpen);
+    };
+    const onFailed = () => end(false);
+    const timer = setTimeout(onFailed, WAIT_LIMIT_MS);
+    signal.addEventListener("abort", onFailed);
     const promptLink: PromptLinkSeed = {
       text: finalPrompt,
+      replaces,
+      projectId: matchedProjectId,
       providerId,
       model,
-      signal,
-      onShown: () => resolve(true),
+      signal: opening.signal,
+      onShown: () => {
+        onFilled();
+        end(true);
+      },
       onFailed,
-      onApplied,
+      onApplied: onReconciled,
     };
     const isUnheard = window.dispatchEvent(
       new CustomEvent("t3-composer:new-thread", {
@@ -538,16 +557,18 @@ async function openLink(link: ParsedPromptLink, context: LinkContext): Promise<s
     const notice = buildSafetyMessages(link, warnings, [...notices, ...more]);
     if (notice) setNotice(notice);
   };
-  showNotice([]);
-  const onReconciled: Reconciled = (applied, refusal) => {
-    const message = reconciledMessage(resolved, applied, refusal);
-    if (message) showNotice([message]);
+  const progress: Progress = {
+    onFilled: () => showNotice([]),
+    onReconciled: (applied, refusal) => {
+      const message = reconciledMessage(resolved, applied, refusal);
+      if (message) showNotice([message]);
+    },
   };
   if (target.composer && target.fills) {
-    await fillComposer(target.composer, resolved, onReconciled);
+    await fillComposer(target.composer, resolved, progress);
     return null;
   }
-  const isOpen = await openInPopup(resolved, onReconciled, signal);
+  const isOpen = await openInPopup(resolved, target.composer?.draft, progress, signal);
   return isOpen ? null : "Could not open the new thread window";
 }
 
@@ -640,7 +661,11 @@ export default function PromptLinkDialog() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  const endedTurn = useRef(-1);
   const endTurn = (error: string | null) => {
+    // A link can be cancelled just as it ends.
+    if (endedTurn.current === turn) return;
+    endedTurn.current = turn;
     setIsWaiting(false);
     if (error && incoming) setFailed((current) => [...current, { link: incoming, title: error }]);
     setQueue((queue) => ({ turn: queue.turn + 1, links: queue.links.slice(1) }));
@@ -649,7 +674,7 @@ export default function PromptLinkDialog() {
   const forgetFailure = () => setFailed((current) => current.slice(1));
   const retry = ({ link }: FailedPromptLink) => {
     forgetFailure();
-    setIsWaiting(true);
+    if (!incoming) setIsWaiting(true);
     emitIncomingPromptLink(link);
   };
 

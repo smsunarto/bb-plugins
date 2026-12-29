@@ -10,8 +10,6 @@ import type {
   PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
-import { mountUnanswered } from "@bb-plugins/testing/unanswered";
-import { renderWithPortals } from "../../test/portals";
 import { stubMatchMedia } from "../../test-setup";
 import { isDraftEmpty } from "../composer-draft";
 import { copyPromptLink } from "./copy";
@@ -234,6 +232,7 @@ describe("Safe Prompt Links", () => {
       if (event instanceof CustomEvent) {
         event.preventDefault();
         capturedEvents.push(event);
+        event.detail.promptLink.onShown();
       }
     };
     window.addEventListener("t3-composer:new-thread", onNewThread);
@@ -284,6 +283,7 @@ describe("Safe Prompt Links", () => {
       if (event instanceof CustomEvent) {
         event.preventDefault();
         capturedEvents.push(event);
+        event.detail.promptLink.onShown();
       }
     };
     window.addEventListener("t3-composer:new-thread", onNewThread);
@@ -467,19 +467,6 @@ const pass = (ms: number) => {
 };
 
 describe("a prompt link opened before BB is ready", () => {
-  it("shimmers with the link's text, and claims nothing", async () => {
-    projectsList.mockImplementationOnce(() => new Promise(() => {}));
-    emitIncomingPromptLink(
-      parsePromptLinkUrl("https://bb.local/plugins/docs#bb-prompt?prompt=Fix+it&repo=bb-plugins")!,
-    );
-    const app = await loadPluginApp(() => import("../../app"));
-    const overlay = app.appOverlays.find(({ id }) => id === "prompt-links")!;
-    const until = "[data-t3-prompt-link-banner] .animate-pulse";
-    await mountUnanswered(renderWithPortals, overlay, {}, { until });
-    const banners = document.querySelectorAll("[data-t3-prompt-link-banner]");
-    expect([...banners].map((banner) => banner.textContent)).toEqual(["Opening prompt linkFix it"]);
-  });
-
   it("opens once, whatever BB draws again while the projects load", async () => {
     let answer!: (projects: (typeof PROJECT)[]) => void;
     projectsList.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
@@ -634,7 +621,7 @@ describe("a prompt link opened before BB is ready", () => {
     expect(popups).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Replace draft" }));
     await waitFor(() => expect(popups).toHaveLength(1));
-    expect(linkIn(popups[0]!).text).toBe("Fix it");
+    expect(linkIn(popups[0]!)).toMatchObject({ text: "Fix it", replaces: { text: "My draft" } });
   });
 
   it("asks again when the draft changed while the question was open", async () => {
@@ -700,6 +687,62 @@ describe("a prompt link opened before BB is ready", () => {
     vi.useRealTimers();
     await screen.findByText("Could not open the new thread window");
     expect(signal.aborted).toBe(true);
+  });
+
+  it("leaves no timer behind once the popup shows it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    await openLink("/plugins/docs", "prompt=Fix+it");
+    for (let turn = 0; turn < 20 && popups.length === 0; turn++) await act(async () => {});
+    expect(popups).toHaveLength(1);
+    await act(async () => {});
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("says what it adjusted only once it is in a composer", async () => {
+    await openLink("/plugins/docs", "prompt=Fix+it&provider=unconfigured-provider");
+    doesPopupOpen = false;
+    await waitFor(() => expect(popups).toHaveLength(1));
+    await change();
+    expect(screen.queryByText("Prompt link applied with adjustments")).toBeNull();
+    act(() => linkIn(popups[0]!).onFailed());
+    await screen.findByText("Could not open the new thread window");
+    expect(screen.queryByText("Prompt link applied with adjustments")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(popups).toHaveLength(2));
+    act(() => linkIn(popups[1]!).onShown());
+    await screen.findByText("Prompt link applied with adjustments");
+  });
+
+  it("does not say another link is opening when Retry only puts one in line", async () => {
+    const target = makeComposer({ threadId: "thr_target", text: "My draft" });
+    composersRef.current = [target.composer];
+    await openLink("/plugins/docs", "prompt=First");
+    doesPopupOpen = false;
+    await waitFor(() => expect(popups).toHaveLength(1));
+    queue("/threads/thr_target#bb-prompt?prompt=Second");
+    act(() => linkIn(popups[0]!).onFailed());
+    await screen.findByText("Replace current draft?");
+    const retry = screen.getByText("Retry");
+    fireEvent.click(retry);
+    expect(screen.queryByText("Opening prompt link")).toBeNull();
+    expect(popups).toHaveLength(1);
+  });
+
+  it("keeps the next link when this one is cancelled as it ends", async () => {
+    await openLink("/plugins/docs", "prompt=First");
+    doesPopupOpen = false;
+    await waitFor(() => expect(popups).toHaveLength(1));
+    queue("/plugins/docs#bb-prompt?prompt=Second");
+    const cancel = await screen.findByRole("button", { name: "Cancel prompt link" });
+    await act(async () => {
+      linkIn(popups[0]!).onShown();
+      for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+      cancel.click();
+    });
+    await waitFor(() => expect(popups).toHaveLength(2));
+    expect(linkIn(popups[1]!).text).toBe("Second");
   });
 
   it("stops reading the projects when it is cancelled, and leaves nothing behind", async () => {

@@ -638,6 +638,7 @@ it.each(["open", "closed"])("sets nothing from a prompt link's words, popup %s",
   }
   const promptLink = {
     text: WORDS,
+    projectId: "proj_code",
     signal: new AbortController().signal,
     onShown() {},
     onFailed() {},

@@ -1,4 +1,4 @@
-import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
+import type { ComposerDraftSnapshot, ComposerSelection } from "@get-bb/plugin-sdk/app";
 import type { ParsedPromptLink } from "./url";
 
 /** Says that a link or a notice is waiting. */
@@ -7,9 +7,12 @@ export const PROMPT_LINK_EVENT = "t3-composer:prompt-link";
 /** A link the new-thread popup opens on. The opening ends with `onShown` or `onFailed`, once. */
 export interface PromptLinkSeed {
   text: string;
+  /** The draft the person let the link replace. The popup gives the link back over any other. */
+  replaces?: ComposerDraftSnapshot;
+  projectId: string | null;
   providerId?: string;
   model?: string;
-  /** Aborted when nobody waits for the opening any more, which ends one still loading. */
+  /** Aborted when nobody waits for the opening any more. A popup opened only for it closes. */
   signal: AbortSignal;
   /** The prompt is in the popup's composer. */
   onShown: () => void;

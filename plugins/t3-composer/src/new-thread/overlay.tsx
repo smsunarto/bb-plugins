@@ -92,7 +92,7 @@ export function NewThreadOverlay() {
       return ++invocation;
     }
     function escape(key: KeyboardEvent) {
-      if (key.key !== "Escape") return;
+      if (key.key !== "Escape" || loadingLink?.signal.aborted) return;
       key.preventDefault();
       key.stopImmediatePropagation();
       invalidatePending();
@@ -124,18 +124,17 @@ export function NewThreadOverlay() {
           // A hardware keyboard can reopen a touch sheet mid-dismissal.
           setPhase(source === "command" || !sheet ? "focus" : "passive");
           setRequest((current) => {
-            if (current && !promptLink) return current;
+            // An open popup stays as it is until the link is in it.
+            if (current) return promptLink ? { ...current, promptLink } : current;
             return {
               // A link brings its own prompt, so it never opens on an unsent one.
               draft:
-                current?.draft ??
-                (promptLink ? undefined : [...unsent.current].reverse().find(isPutAway)) ??
-                fresh,
+                (promptLink ? undefined : [...unsent.current].reverse().find(isPutAway)) ?? fresh,
               Popup: component,
               saved: savedPicks(),
               sheet,
-              projectId: projectId ?? current?.projectId ?? null,
-              opener: current?.opener ?? opener,
+              projectId: projectId ?? null,
+              opener,
               promptLink,
             };
           });
@@ -229,6 +228,10 @@ export function NewThreadOverlay() {
           setPhase={setPhase}
           onClose={() => {
             putAway();
+            close();
+          }}
+          onCancel={() => {
+            clearFanoutTargets(request.draft.key);
             close();
           }}
           onSent={() => {
