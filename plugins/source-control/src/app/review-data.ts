@@ -29,6 +29,7 @@ import type {
   Tray,
 } from "../core/items.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
+import { useKeyedFailure } from "./page/hooks.ts";
 import { EMPTY_STABLE, ReviewInterner, type StableReview } from "./review-model.ts";
 
 const NO_KEYS: readonly string[] = [];
@@ -263,7 +264,8 @@ export type ReviewRead = {
   review: ChangeReview | undefined;
   stable: StableReview;
   error: string | null;
-  refetch(): void;
+  /** Reads the review again; resolves once the read settles, failed or not. */
+  refetch(): Promise<void>;
 };
 
 export type SharedReview = { key: ChangeKey; read: ReviewRead };
@@ -318,16 +320,16 @@ export function useChangeReview(key: ChangeKey | null, enabled = true): ReviewRe
     [interner, review],
   );
   const { refetch } = query;
-  const retry = useCallback(() => void refetch(), [refetch]);
-  const error = review === undefined && query.error ? query.error.message : null;
+  const failure = useKeyedFailure(query, ownKey);
+  const error = review === undefined ? failure : null;
   const own = useMemo(
     () => ({
       review,
       stable,
       error,
-      refetch: retry,
+      refetch,
     }),
-    [review, stable, error, retry],
+    [review, stable, error, refetch],
   );
   return fromContext ? shared.read : own;
 }

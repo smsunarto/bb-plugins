@@ -629,7 +629,7 @@ function ChecksSection({
   );
 }
 
-export function RailSections({
+export const RailSections = memo(function RailSections({
   detail,
   pr,
   summary,
@@ -648,4 +648,4 @@ export function RailSections({
       <ChecksSection changeKey={detail.row.key} head={detail.head} pr={pr} />
     </>
   );
-}
+});

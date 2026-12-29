@@ -6,21 +6,23 @@
  */
 import { UrlLink, experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
 import { memo, useEffect, useMemo, useRef, type ReactNode } from "react";
-import { describeProblem, type Commit } from "../../core/change.ts";
+import type { Commit } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import type { ReviewRevision } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
-import { FileRowsSkeleton, PatchesProblem } from "../file-cards.tsx";
+import { PatchesProblem } from "../file-cards.tsx";
 import { absoluteTime, cx, shortAge, shortId } from "../format.ts";
 import { CopyValue } from "../copy-value.tsx";
 import { RelativeAge } from "../ui.tsx";
 import { Rail } from "../workspace-lane.tsx";
 import { FilesView } from "./files-view.tsx";
+import { answerOf } from "./hooks.ts";
 import { ReviewScroller } from "./review-bar.tsx";
 import { scrollParent } from "./use-window.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Card } from "@bb-plugins/ui/card";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 
@@ -105,36 +107,50 @@ const CommitRow = memo(function CommitRow({
   );
 });
 
-type CommitsAnswer = ReturnType<typeof useCommits>["data"];
+type CommitsRead = ReturnType<typeof useCommits>;
 
 function useCommits(changeKey: ChangeKey, revision: ReviewRevision) {
-  return useRpcQuery({
-    contract: sourceControlContract,
-    method: "changeCommits",
-    input: { key: changeKey, revision },
-  });
+  return answerOf(
+    useRpcQuery({
+      contract: sourceControlContract,
+      method: "changeCommits",
+      input: { key: changeKey, revision },
+    }),
+  );
+}
+
+/** Four commits' rows, each its subject over its id and age. */
+function CommitsSkeleton() {
+  return (
+    <div aria-busy="true" aria-label="Loading commits…">
+      {["w-2/3", "w-1/2", "w-3/5", "w-2/5"].map((width) => (
+        <div
+          key={width}
+          className="flex h-[61px] flex-col justify-center gap-2 border-b border-solid border-border-hairline ps-10 last:h-15 last:border-b-0"
+        >
+          <Skeleton className={cx("h-3", width)} />
+          <Skeleton className="h-3 w-24" />
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function CommitList({
-  answer,
-  error,
-  retry,
+  read: { answer, failure, retry },
   selected,
   onCommit,
 }: {
-  answer: CommitsAnswer;
-  error: string | null;
-  retry: () => void;
+  read: CommitsRead;
   selected: string | null;
   onCommit: (commitId: string) => void;
 }) {
-  if (answer === undefined)
-    return error ? (
-      <PatchesProblem text={error} onRetry={retry} />
+  if (!answer)
+    return failure === null ? (
+      <CommitsSkeleton />
     ) : (
-      <FileRowsSkeleton rows={4} label="Loading commits…" />
+      <PatchesProblem text={failure} onRetry={retry} />
     );
-  if (!answer.ok) return <PatchesProblem text={describeProblem(answer.problem)} onRetry={retry} />;
   if (answer.commits.length === 0)
     return <EmptyState className="mx-3 my-3" messageClassName="m-0" message="No commits yet." />;
   return (
@@ -182,23 +198,23 @@ function OnGitHub({ url, commit }: { url: string | null; commit: string }) {
 }
 
 function CommitCard({
-  answer,
+  read: { answer, failure },
   missing,
   children,
 }: {
-  answer: CommitsAnswer;
+  read: CommitsRead;
   missing: boolean;
   children: ReactNode;
 }) {
-  const commits = answer?.ok ? answer.commits : null;
   return (
     <div className="flex min-w-0 shrink-0 flex-col gap-3">
-      {commits?.length ? (
+      {!answer && failure === null ? <Skeleton className="h-5 w-36" /> : null}
+      {answer?.commits.length ? (
         <h2 className="m-0 flex items-center gap-2 text-sm font-semibold">
           Commit history{" "}
           <Badge variant="count">
-            {commits.length}
-            {answer?.ok && answer.more ? "+" : ""}
+            {answer.commits.length}
+            {answer.more ? "+" : ""}
           </Badge>
         </h2>
       ) : null}
@@ -238,28 +254,17 @@ export function CommitsView({
   onCommit: (commitId: string) => void;
   onPath: (path: string) => void;
 }) {
-  const query = useCommits(changeKey, revision);
-  const answer = query.data;
-  const commits = answer?.ok ? answer.commits : null;
+  const read = useCommits(changeKey, revision);
+  const commits = read.answer?.commits;
   const selected = commit && commits?.some((entry) => entry.id === commit) ? commit : null;
   const at = useMemo(
     () => (selected && revision.source.kind === "host" ? commitRevision(revision, selected) : null),
     [revision, selected],
   );
 
-  const list = (
-    <CommitList
-      answer={answer}
-      error={query.error?.message ?? null}
-      retry={() => void query.refetch()}
-      selected={selected}
-      onCommit={onCommit}
-    />
-  );
-
   const card = (
-    <CommitCard answer={answer} missing={Boolean(commits && commit && !selected)}>
-      {list}
+    <CommitCard read={read} missing={Boolean(commits && commit && !selected)}>
+      <CommitList read={read} selected={selected} onCommit={onCommit} />
     </CommitCard>
   );
   const elsewhere = selected && !at ? <OnGitHub url={url} commit={selected} /> : null;

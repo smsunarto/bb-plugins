@@ -158,10 +158,10 @@ export function createReview(deps: {
     readAt: deps.local.readAt,
     place: deps.placeThread,
   });
-  let stackSummaryApi: ReturnType<typeof createStackSummary> | null = null;
+  let stackSummaryApi!: ReturnType<typeof createStackSummary>;
   const revision = createRevisionReads({
     ...deps,
-    onSummaryReady: (key) => stackSummaryApi?.invalidateForKey(key),
+    onSummaryReady: (key) => stackSummaryApi.invalidateForKey(key),
   });
   stackSummaryApi = createStackSummary({
     store: deps.store,
@@ -283,9 +283,13 @@ export function createReview(deps: {
      * request. Failures keep the stored read.
      */
     refresh,
-    /** Try again from the page. */
+    /** Try again from the page. Its stack's failed branches don't wait for `again`, or for GitHub. */
     retry: (key: ChangeKey) =>
-      again(key, refresh(key).pipe(Effect.andThen(Effect.sync(() => items.settleAgain(key))))),
+      Effect.sync(() => stackSummaryApi.retry(key)).pipe(
+        Effect.andThen(
+          again(key, refresh(key).pipe(Effect.andThen(Effect.sync(() => items.settleAgain(key))))),
+        ),
+      ),
     /**
      * While the Change is open. A path Change reads its checkout, as no
      * listed checkout's watch covers it, and is told when another reader

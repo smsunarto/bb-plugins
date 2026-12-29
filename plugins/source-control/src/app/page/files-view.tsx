@@ -47,7 +47,7 @@ import {
 import { cx, plural } from "../format.ts";
 import { CopyValue } from "../copy-value.tsx";
 import { Badge } from "@bb-plugins/ui/badge";
-import { useGuide, useViewedActions } from "../guide-data.ts";
+import { useGuide, useViewedActions, type GuideRead } from "../guide-data.ts";
 import {
   newDraftId,
   useChangeReview,
@@ -94,7 +94,8 @@ import {
   type PatchEntry,
   type PatchStore,
 } from "./patches.ts";
-import { DIFF_WRAP, RevealRequestContext, useWidth } from "./hooks.ts";
+import { answerOf, DIFF_WRAP, RevealRequestContext, useWidth } from "./hooks.ts";
+import { commentsState, type PullRequestRead } from "./pull-request-read.ts";
 import { ReviewScroller } from "./review-bar.tsx";
 import { FocusContext, type Spot } from "./review-focus.ts";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -783,16 +784,20 @@ function collapsedReviewSummary(review: FileReview | undefined): string | null {
 function FileSummary({
   file,
   collapsedSummary,
+  commentsUnread,
   canComment,
 }: {
   file: ChangeFile;
   collapsedSummary: string | null;
+  commentsUnread: boolean;
   canComment: boolean;
 }) {
   const collapsedTag = collapsedReason(file);
   return (
     <>
-      {collapsedSummary ? (
+      {commentsUnread ? (
+        <Skeleton aria-label="Reading comments" className="h-4 w-16 shrink-0" />
+      ) : collapsedSummary ? (
         <Badge
           variant="count"
           data-testid="sc-file-collapsed-counts"
@@ -878,6 +883,7 @@ export const FileCard = memo(function FileCard({
   onToggle,
   eager,
   review,
+  commentsUnread = false,
   actions,
   head,
   note = null,
@@ -894,6 +900,8 @@ export const FileCard = memo(function FileCard({
   line: number | null;
   onToggle: (path: string) => void;
   review: FileReview | undefined;
+  /** The Change's comments are not all in yet, so the card has no count of them. */
+  commentsUnread?: boolean;
   actions: ReviewActions | null;
   head: string;
   /** The first cards draw at once; the rest wait for the observer to say they are near. */
@@ -981,6 +989,7 @@ export const FileCard = memo(function FileCard({
           <FileSummary
             file={file}
             collapsedSummary={collapsedSummary}
+            commentsUnread={commentsUnread}
             canComment={commentKey !== null}
           />
         </button>
@@ -1158,16 +1167,40 @@ function chaseAnnotation(
 }
 
 /** The Change's review by file, for the Files tab; none for a commit's files. */
-export function useFileReviews(annotate: boolean, changeKey: ChangeKey, head: string) {
-  const { stable } = useChangeReview(annotate ? changeKey : null);
+export function useFileReviews(
+  annotate: boolean,
+  changeKey: ChangeKey,
+  head: string,
+  pr?: PullRequestRead,
+) {
+  const { review, stable, error, refetch } = useChangeReview(annotate ? changeKey : null);
+  const state = !review ? "unread" : pr ? commentsState(review.forge, pr) : "read";
+  const problem = state === "failed" ? review?.forge.problem : null;
+  const failure = error ?? (problem ? describeProblem(problem) : null);
   const writes = useReviewActions(changeKey);
   const [fileReviews] = useState(() => new FileReviewInterner());
   const byPath = useMemo(
     () => (annotate ? fileReviews.build(stable, head) : null),
     [annotate, fileReviews, stable, head],
   );
-  return { byPath, actions: annotate ? writes : null, viewer: stable.viewer };
+  return {
+    byPath,
+    actions: annotate ? writes : null,
+    viewer: stable.viewer,
+    /** The comments are not all in yet. */
+    unread: annotate && state === "unread" && failure === null,
+    /** Above the cards: why the comments that belong between their lines are missing. */
+    note:
+      failure === null ? null : (
+        <PatchesProblem
+          text={`Couldn't read the comments. ${failure}`}
+          onRetry={error === null && pr ? pr.retry : refetch}
+        />
+      ),
+  };
 }
+
+export type FileReviews = ReturnType<typeof useFileReviews>;
 
 /** Answers the rail's picks while this column can show them: the card is picked, then its annotation chased. */
 export function useAttachReveal({
@@ -1352,17 +1385,37 @@ export function useRevealFile({
 const NOT_VIEWED: ReadonlySet<string> = new Set();
 
 /**
+ * The Change's files at a revision. There is no answer until the marks that fold and tick the
+ * cards are settled too, so a card never opens, then folds under the reader.
+ */
+export function useFilesRead(changeKey: ChangeKey, revision: ReviewRevision, settled: boolean) {
+  const read = answerOf(
+    useRpcQuery({
+      contract: sourceControlContract,
+      method: "changeFiles",
+      input: { key: changeKey, revision },
+    }),
+  );
+  const answer = settled ? read.answer : null;
+  const loading = !answer && read.failure === null;
+  /** `navigation` of a column with no files to go to yet. */
+  const noFiles = loading ? ("loading" as const) : null;
+  return { ...read, answer, loading, noFiles };
+}
+export type FilesRead = ReturnType<typeof useFilesRead>;
+
+/**
  * Viewed marks at this head for the cards: `of(file)` is the box's state, or
- * null when the file's blob is unknown and it cannot be marked. Marking a file
- * viewed collapses its card. A null key draws no boxes (a commit's files).
+ * null when it cannot be marked: its blob is unknown, or the marks are not `known`, as for
+ * a commit's files. Marking a file viewed collapses its card.
  */
 export function useViewed(
   key: ChangeKey | null,
+  { view }: GuideRead,
   files: readonly ChangeFile[] | null,
   setOpen: (path: string, open: boolean) => void,
-  setManyOpen?: (paths: readonly string[], open: boolean) => void,
+  setManyOpen: (paths: readonly string[], open: boolean) => void,
 ) {
-  const { view } = useGuide(key);
   const write = useViewedActions(key ?? ("" as ChangeKey));
   const marks = view?.viewed;
   const set = useMemo(
@@ -1388,18 +1441,20 @@ export function useViewed(
       if (batch.length === 0) return;
       write.setViewedBatch(batch, viewed);
       if (viewed) {
-        const paths = batch.map((mark) => mark.path);
-        if (setManyOpen) setManyOpen(paths, false);
-        else for (const path of paths) setOpen(path, false);
+        setManyOpen(
+          batch.map((mark) => mark.path),
+          false,
+        );
       }
     },
-    [write, setOpen, setManyOpen],
+    [write, setManyOpen],
   );
+  const known = marks !== undefined;
   const of = useCallback(
-    (file: ChangeFile) => (key === null || viewedBlob(file) === null ? null : set.has(file.path)),
-    [key, set],
+    (file: ChangeFile) => (known && viewedBlob(file) !== null ? set.has(file.path) : null),
+    [known, set],
   );
-  return { set, of, onViewed, onViewedGroup, view };
+  return { set, known, of, onViewed, onViewedGroup };
 }
 
 // ── The view ───────────────────────────────────────────────────────────
@@ -1436,8 +1491,8 @@ export function DiffColumn({
   children,
 }: {
   scroller: RefObject<HTMLDivElement | null>;
-  /** Absent for a patch file, null while waiting for a file list. */
-  navigation?: FileNavigation | null;
+  /** Absent for a patch file, null with no files to go to. */
+  navigation?: FileNavigation | "loading" | null;
   bar?: ReactNode;
   children: ReactNode;
 }) {
@@ -1512,27 +1567,10 @@ const ReadingFileTree = memo(function ReadingFileTree({
   return <FileTree files={files} viewed={viewed} current={current} onSelect={onSelect} />;
 });
 
-type FilesAnswer = ReturnType<
-  typeof useRpcQuery<typeof sourceControlContract, "changeFiles">
->["data"];
-
-function FilesEmptyOrError({
-  answer,
-  error,
-  onRetry,
-}: {
-  answer: FilesAnswer;
-  error: string | null;
-  onRetry: () => void;
-}) {
-  if (answer === undefined)
-    return error ? (
-      <PatchesProblem text={error} onRetry={onRetry} />
-    ) : (
-      <FileRowsSkeleton rows={6} label="Loading files…" />
-    );
-  if (!answer.ok)
-    return <PatchesProblem text={describeProblem(answer.problem)} onRetry={onRetry} />;
+/** Before there are cards: loading, a failed read, or a change with no files. */
+export function FilesState({ failure, loading, retry }: FilesRead) {
+  if (failure !== null) return <PatchesProblem text={failure} onRetry={retry} />;
+  if (loading) return <FileRowsSkeleton rows={6} label="Loading files…" />;
   return (
     <EmptyState
       className="my-6"
@@ -1544,11 +1582,13 @@ function FilesEmptyOrError({
 
 function FilesTreeSidebar({
   files,
+  loading,
   viewed,
   reading,
   onSelect,
 }: {
   files: readonly ChangeFile[] | null;
+  loading: boolean;
   viewed?: ReadonlySet<string>;
   reading: Reading;
   onSelect: (path: string) => void;
@@ -1560,12 +1600,29 @@ function FilesTreeSidebar({
     >
       {files ? (
         <ReadingFileTree files={files} viewed={viewed} reading={reading} onSelect={onSelect} />
-      ) : (
+      ) : loading ? (
         <FileRowsSkeleton rows={8} label="Loading files…" />
-      )}
+      ) : null}
     </aside>
   );
 }
+
+type CardListProps = {
+  files: readonly ChangeFile[];
+  grouped: boolean;
+  cardChangeKey: ChangeKey | null;
+  openState: Readonly<Record<string, boolean>>;
+  viewed: ReturnType<typeof useViewed>;
+  hasDraft: (filePath: string) => boolean;
+  store: PatchStore;
+  path: string | null;
+  line: number | null;
+  toggle: (path: string) => void;
+  onToggleGroupOpen: (groupFiles: readonly ChangeFile[], open: boolean) => void;
+  reviews: FileReviews;
+  head: string;
+  more: boolean;
+};
 
 function FilesCardList({
   files,
@@ -1579,27 +1636,10 @@ function FilesCardList({
   line,
   toggle,
   onToggleGroupOpen,
-  byPath,
-  actions,
+  reviews,
   head,
   more,
-}: {
-  files: readonly ChangeFile[];
-  grouped: boolean;
-  cardChangeKey: ChangeKey | null;
-  openState: Readonly<Record<string, boolean>>;
-  viewed: ReturnType<typeof useViewed>;
-  hasDraft: (filePath: string) => boolean;
-  store: PatchStore;
-  path: string | null;
-  line: number | null;
-  toggle: (path: string) => void;
-  onToggleGroupOpen: (groupFiles: readonly ChangeFile[], open: boolean) => void;
-  byPath: ReturnType<typeof useFileReviews>["byPath"];
-  actions: ReturnType<typeof useFileReviews>["actions"];
-  head: string;
-  more: boolean;
-}) {
+}: CardListProps) {
   const sections = useMemo(() => (grouped ? groupByCategory(files) : null), [grouped, files]);
   let cardIndex = 0;
   const renderCard = (file: ChangeFile) => {
@@ -1614,8 +1654,9 @@ function FilesCardList({
         store={store}
         line={file.path === path ? line : null}
         onToggle={toggle}
-        review={byPath?.get(file.path)}
-        actions={actions}
+        review={reviews.byPath?.get(file.path)}
+        commentsUnread={reviews.unread}
+        actions={reviews.actions}
         head={head}
         viewed={viewed.of(file)}
         onViewed={viewed.onViewed}
@@ -1636,7 +1677,7 @@ function FilesCardList({
                   files={section.files}
                   viewed={viewed.set}
                   allOpen={allOpen}
-                  canMarkViewed={cardChangeKey !== null}
+                  canMarkViewed={viewed.known}
                   onToggleOpen={onToggleGroupOpen}
                   onMarkViewed={viewed.onViewedGroup}
                 />
@@ -1655,65 +1696,28 @@ function FilesCardList({
 }
 
 function FilesColumnBody({
-  hasFiles,
   onReset,
-  visibleFiles,
-  grouped,
-  cardChangeKey,
-  openState,
-  viewed,
-  hasDraft,
-  store,
-  path,
-  line,
-  toggle,
-  onToggleGroupOpen,
-  byPath,
-  actions,
-  head,
-  answer,
-  error,
-  onRetry,
+  read,
+  files,
+  ...list
 }: {
-  hasFiles: boolean;
   onReset: () => void;
-  visibleFiles: readonly ChangeFile[] | null;
-  grouped: boolean;
-  cardChangeKey: ChangeKey | null;
-  openState: Readonly<Record<string, boolean>>;
-  viewed: ReturnType<typeof useViewed>;
-  hasDraft: (filePath: string) => boolean;
-  store: PatchStore;
-  path: string | null;
-  line: number | null;
-  toggle: (path: string) => void;
-  onToggleGroupOpen: (groupFiles: readonly ChangeFile[], open: boolean) => void;
-  byPath: ReturnType<typeof useFileReviews>["byPath"];
-  actions: ReturnType<typeof useFileReviews>["actions"];
-  head: string;
-  answer: FilesAnswer;
-  error: string | null;
-  onRetry: () => void;
-}) {
-  if (!hasFiles) return <FilesEmptyOrError answer={answer} error={error} onRetry={onRetry} />;
-  if (!visibleFiles?.length) return <FilteredOut onReset={onReset} />;
+  read: FilesRead;
+  files: readonly ChangeFile[] | null;
+} & Omit<CardListProps, "files" | "more">) {
+  if (!read.answer?.files.length) return <FilesState {...read} />;
+  if (!files?.length) return <FilteredOut onReset={onReset} />;
+  return <FilesCardList {...list} files={files} more={read.answer.more} />;
+}
+
+/** Why the files have no viewed boxes, with a shimmer in its place while Try again runs. */
+function MarksNotice({ guide: { view, error, refetch } }: { guide: GuideRead }) {
+  if (view) return null;
+  if (error === null) return <Skeleton className="m-2 h-14" />;
   return (
-    <FilesCardList
-      files={visibleFiles}
-      grouped={grouped}
-      cardChangeKey={cardChangeKey}
-      openState={openState}
-      viewed={viewed}
-      hasDraft={hasDraft}
-      store={store}
-      path={path}
-      line={line}
-      toggle={toggle}
-      onToggleGroupOpen={onToggleGroupOpen}
-      byPath={byPath}
-      actions={actions}
-      head={head}
-      more={Boolean(answer?.ok && answer.more)}
+    <PatchesProblem
+      text={`Couldn't read your viewed files. ${error}`}
+      onRetry={() => void refetch()}
     />
   );
 }
@@ -1728,6 +1732,7 @@ export function FilesView({
   bar,
   showTree,
   annotate = false,
+  pr,
 }: {
   changeKey: ChangeKey;
   revision: ReviewRevision;
@@ -1742,24 +1747,20 @@ export function FilesView({
   lead?: ReactNode;
   bar?: ReactNode;
   showTree: boolean;
+  /** The Change's pull request, whose comments `annotate` draws. */
+  pr?: PullRequestRead;
 }) {
-  const {
-    data: answer,
-    error: queryError,
-    refetch,
-  } = useRpcQuery({
-    contract: sourceControlContract,
-    method: "changeFiles",
-    input: { key: changeKey, revision },
-  });
-  const files = useMemo(() => (answer?.ok ? readingOrder(answer.files) : null), [answer]);
+  const guide = useGuide(annotate ? changeKey : null);
+  const read = useFilesRead(changeKey, revision, guide.settled);
+  const { answer, loading } = read;
+  const files = useMemo(() => (answer ? readingOrder(answer.files) : null), [answer]);
   const store = usePatchStore(changeKey, revision);
   const defaultsRef = useRef<OpenDefaults>({});
   const { openState, toggle, setOpen, setManyOpen } = useOpenState(defaultsRef);
-  const viewed = useViewed(annotate ? changeKey : null, files, setOpen, setManyOpen);
+  const viewed = useViewed(annotate ? changeKey : null, guide, files, setOpen, setManyOpen);
   const { filters, fileByPath, visibleFiles, grouped, ensureVisible } = useCategoryFilterState(
     files,
-    annotate ? viewed.set : null,
+    viewed.known ? viewed.set : null,
   );
   const [reading] = useState(() => new Reading(path));
   const scroller = useRef<HTMLDivElement>(null);
@@ -1791,14 +1792,11 @@ export function FilesView({
     [setManyOpen],
   );
 
-  const { byPath, actions, viewer } = useFileReviews(annotate, changeKey, revision.head);
+  const reviews = useFileReviews(annotate, changeKey, revision.head, pr);
   // A rail row scrolls the diff to its item: the card first, then the item once its patch draws.
   useAttachReveal({ annotate, files, pick, column, scroller, store });
   const cardChangeKey = annotate ? changeKey : null;
   const hasFiles = Boolean(files?.length);
-  const retry = useCallback(() => {
-    void refetch();
-  }, [refetch]);
 
   return (
     <ColumnContext.Provider value={column}>
@@ -1806,7 +1804,8 @@ export function FilesView({
         {showTree ? (
           <FilesTreeSidebar
             files={visibleFiles}
-            viewed={annotate ? viewed.set : undefined}
+            loading={loading}
+            viewed={viewed.set}
             reading={reading}
             onSelect={pick}
           />
@@ -1823,16 +1822,17 @@ export function FilesView({
                   onPick: pick,
                   setOpen: setManyOpen,
                 }
-              : null
+              : read.noFiles
           }
         >
           <div className="flex min-w-0 flex-col gap-3 p-3 @lg/diff:p-4 @3xl/diff:px-6">
             {lead}
-            <ViewerContext.Provider value={viewer}>
+            {hasFiles ? reviews.note : null}
+            {hasFiles && annotate ? <MarksNotice guide={guide} /> : null}
+            <ViewerContext.Provider value={reviews.viewer}>
               <FilesColumnBody
-                hasFiles={hasFiles}
                 onReset={filters.reset}
-                visibleFiles={visibleFiles}
+                files={visibleFiles}
                 grouped={grouped}
                 cardChangeKey={cardChangeKey}
                 openState={openState}
@@ -1843,12 +1843,9 @@ export function FilesView({
                 line={line}
                 toggle={toggle}
                 onToggleGroupOpen={onToggleGroupOpen}
-                byPath={byPath}
-                actions={actions}
+                reviews={reviews}
                 head={revision.head}
-                answer={answer}
-                error={queryError?.message ?? null}
-                onRetry={retry}
+                read={read}
               />
             </ViewerContext.Provider>
           </div>

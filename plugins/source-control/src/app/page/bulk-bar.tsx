@@ -54,8 +54,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@bb-plugins/ui/dropdown-menu";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { surface } from "@bb-plugins/ui/surface";
-import { ReviewHostContext } from "./hooks.ts";
+import { ReviewHostContext, useKeyedFailure, useReadAgain } from "./hooks.ts";
 import { Chevron } from "./icons.tsx";
 import { ScrollBox } from "./scroll-box.tsx";
 
@@ -583,6 +584,25 @@ const RUNNING: Record<BulkKind, string> = {
 const sameKeys = (asked: readonly ChangeKey[], selected: ReadonlySet<ChangeKey>) =>
   asked.length === selected.size && asked.every((key) => selected.has(key));
 
+/** What each action applies to, read while the Actions menu is open. */
+function useBulkRead(keys: readonly ChangeKey[], wanted: boolean) {
+  const details = useRpcKeyedQuery({
+    contract: sourceControlContract,
+    method: "changeDetail",
+    keys: keys as ChangeKey[],
+    enabled: wanted && keys.length > 0,
+  });
+  const plan = useMemo(() => planBulk(keys, details.data), [keys, details.data]);
+  // What failed is read again: a pull request on GitHub, then every Change's details.
+  const { retry, retrying } = useReadAgain(keys, details.refetch, plan.failed);
+  const reading = plan.reading || retrying;
+  // An error is this selection's only while it leaves one of its Changes with no answer.
+  const missing = wanted && keys.some((key) => !details.data?.[key]);
+  const unread = useKeyedFailure(details, missing ? keys.join("\n") : null) !== null;
+  const failed = !retrying && (plan.reading ? unread : plan.failed.length > 0);
+  return { plan, reading, failed, retrying, retry };
+}
+
 /**
  * What the selection can do, and the runs that do it. Each write is pinned to
  * the head the reader saw when they chose the action; Close asks once more
@@ -591,13 +611,7 @@ const sameKeys = (asked: readonly ChangeKey[], selected: ReadonlySet<ChangeKey>)
 function useBulkActions(selection: BulkSelection, scope: string) {
   const { keys, hold, pin } = selection;
   const [wanted, setWanted] = useState(false);
-  const details = useRpcKeyedQuery({
-    contract: sourceControlContract,
-    method: "changeDetail",
-    keys: keys as ChangeKey[],
-    enabled: wanted && keys.length > 0,
-  });
-  const plan = useMemo(() => planBulk(keys, details.data), [keys, details.data]);
+  const read = useBulkRead(keys, wanted);
   const forge = useRpcMutation({ contract: sourceControlContract, method: "changeForgeAction" });
   const navigate = useBbNavigate();
   const calls = useRef({ forge: forge.mutate });
@@ -716,8 +730,7 @@ function useBulkActions(selection: BulkSelection, scope: string) {
   );
 
   return {
-    plan,
-    details,
+    ...read,
     run,
     outcome,
     /** A question or its cancel note shows: both live only in this bar. */
@@ -733,20 +746,23 @@ function useBulkActions(selection: BulkSelection, scope: string) {
   };
 }
 
-/** One menu entry: its label, and how many selected pull requests it applies to. */
+/**
+ * One menu entry: its label, and how many selected pull requests it applies to. Until every
+ * selected Change is read it counts none and runs on none.
+ */
 function ActionItem({
+  bulk: { reading, failed },
   label,
   count,
-  reading,
   hint,
   disabled = count === 0,
   destructive = false,
   onSelect,
   testId,
 }: {
+  bulk: BulkActions;
   label: string;
   count: number;
-  reading: boolean;
   hint?: string;
   disabled?: boolean;
   destructive?: boolean;
@@ -757,14 +773,22 @@ function ActionItem({
     <DropdownMenuItem
       data-testid={testId}
       variant={destructive ? "destructive" : "default"}
-      disabled={disabled}
-      title={disabled ? hint : undefined}
+      disabled={reading || failed || disabled}
+      title={
+        failed
+          ? undefined
+          : reading
+            ? "Still reading the selected changes"
+            : disabled
+              ? hint
+              : undefined
+      }
       onSelect={onSelect}
       className="min-w-0 gap-3"
     >
       <span className="min-w-0 flex-1 truncate">{label}</span>
       <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-        {reading && count === 0 ? "…" : count}
+        {failed ? null : reading ? <Skeleton className="h-3 w-4" /> : count}
       </span>
     </DropdownMenuItem>
   );
@@ -895,30 +919,46 @@ function BulkMenu({
         </CompactButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="center" side="top" className="min-w-52">
+        {bulk.failed || bulk.retrying ? (
+          <>
+            <DropdownMenuItem
+              data-testid="sc-bulk-retry"
+              disabled={bulk.retrying}
+              onSelect={(event) => {
+                event.preventDefault();
+                bulk.retry();
+              }}
+            >
+              <span className="min-w-0 truncate">
+                {bulk.retrying ? "Retrying…" : "Couldn't read every change. Retry"}
+              </span>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         <ActionItem
+          bulk={bulk}
           testId="sc-bulk-ready"
           label="Mark ready for review"
           count={plan.ready.length}
-          reading={plan.reading}
           hint="None of these are drafts you can mark ready."
           onSelect={() => bulk.each("ready", plan.ready)}
         />
         <ActionItem
+          bulk={bulk}
           testId="sc-bulk-draft"
           label="Convert to draft"
           count={plan.draft.length}
-          reading={plan.reading}
           hint="Only your own open pull requests convert to draft."
           onSelect={() => bulk.each("draft", plan.draft)}
         />
         <DropdownMenuSeparator />
         <ActionItem
+          bulk={bulk}
           testId="sc-bulk-open"
           label="Open on GitHub"
           count={plan.links.length}
-          reading={plan.reading}
-          // In a web browser bb opens a link with window.open, and one click opens one tab. The
-          // selection decides, so a second Change still loading never leaves it briefly enabled.
+          // In a web browser bb opens a link with window.open, and one click opens one tab.
           disabled={keys.length !== 1 || plan.links.length !== 1}
           hint={
             keys.length > 1
@@ -928,19 +968,19 @@ function BulkMenu({
           onSelect={() => bulk.openLinks(plan.links.slice(0, 1))}
         />
         <ActionItem
+          bulk={bulk}
           testId="sc-bulk-copy"
           label="Copy links"
           count={plan.links.length}
-          reading={plan.reading}
           hint="None of these have a pull request yet."
           onSelect={() => bulk.copyLinks(plan.links)}
         />
         <DropdownMenuSeparator />
         <ActionItem
+          bulk={bulk}
           testId="sc-bulk-close"
           label="Close pull requests"
           count={plan.close.length}
-          reading={plan.reading}
           hint="Only your own open pull requests close from here."
           destructive
           onSelect={() => bulk.setAsk({ targets: plan.close, leftOut: plan.closeLeftOut })}

@@ -32,9 +32,10 @@ import type { ChangeDetail } from "../../core/review.ts";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useEscapeLayer } from "../escape.ts";
 import { cx } from "../format.ts";
-import { Hint } from "../ui.tsx";
+import { Hint, RETRY_ROW_CLASS, RetryButton } from "../ui.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
-import { useIsPage } from "./hooks.ts";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { useIsPage, useKeyedFailure, useSettled } from "./hooks.ts";
 import { BotIcon } from "./icons.tsx";
 
 export { BotIcon };
@@ -404,12 +405,60 @@ function AskHeader({
   );
 }
 
+type Asked = {
+  threadId: string | null;
+  reading: boolean;
+  failed: boolean;
+  /** Reads it again, after a read that failed. */
+  retry: (() => void) | null;
+};
+
+/** The body, once bb knows which one it is; over it, that it could not be read. */
+function AskBody({
+  asked: { reading, failed, retry },
+  children,
+}: {
+  asked: Asked;
+  children: ReactNode;
+}) {
+  if (reading)
+    return (
+      <div
+        aria-busy="true"
+        aria-label="Reading the conversation"
+        className="flex min-h-0 flex-1 flex-col justify-end gap-3 px-3 pb-3"
+      >
+        <Skeleton className="h-3 w-2/3" />
+        <Skeleton className="h-3 w-1/2" />
+        <Skeleton className="h-22 rounded-xl" />
+      </div>
+    );
+  return (
+    <>
+      {retry ? (
+        <Alert
+          variant={failed ? "warning" : "default"}
+          className={cx("mx-3 mt-2 w-auto shrink-0", RETRY_ROW_CLASS)}
+        >
+          <AlertDescription className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 truncate">
+              {failed ? "Couldn't read earlier questions." : "Reading earlier questions…"}
+            </span>
+            <RetryButton pending={!failed} onClick={retry} />
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {children}
+    </>
+  );
+}
+
 function AskPanel({
   changeKey,
   open,
   phone,
   opens,
-  threadId,
+  asked,
   sending,
   error,
   draft,
@@ -423,7 +472,7 @@ function AskPanel({
   /** Times the panel was opened: each asks ThreadChat to focus its composer. */
   opens: number;
   phone: boolean;
-  threadId: string | null;
+  asked: Asked;
   sending: boolean;
   error: string | null;
   draft: string;
@@ -432,6 +481,7 @@ function AskPanel({
   onClose(): void;
   panelRef: RefObject<HTMLDialogElement | null>;
 }) {
+  const { threadId, reading } = asked;
   const textarea = useRef<HTMLTextAreaElement>(null);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
@@ -452,9 +502,15 @@ function AskPanel({
   const popupOpen = usePanelPopupOpen(panelRef, open);
 
   // Opening moves focus to the composer: the thread's through `opens`, or the first question's.
+  // Until one is drawn the panel holds it, so Escape closes the panel. Only opening does this:
+  // a step to another Change leaves focus where the reader has it.
+  const focused = useRef(0);
   useLayoutEffect(() => {
-    if (open && !threadId) textarea.current?.focus();
-  }, [open, threadId]);
+    if (!open || focused.current === opens) return;
+    if (reading) return panelRef.current?.focus();
+    focused.current = opens;
+    if (!threadId) textarea.current?.focus();
+  }, [open, opens, threadId, reading, panelRef]);
 
   const onEscape = useCallback(() => {
     if (hasOpenPanelPopup(panelRef.current)) return;
@@ -493,10 +549,11 @@ function AskPanel({
     <dialog
       ref={panelRef}
       open={open}
+      tabIndex={-1}
       aria-label={title}
       data-testid="sc-ask-panel"
       className={cx(
-        "absolute inset-auto z-20 m-0 flex-col overflow-clip rounded-xl border border-solid border-border bg-popover p-0 text-foreground shadow-xl open:flex",
+        "absolute inset-auto z-20 m-0 flex-col overflow-clip rounded-xl border border-solid border-border bg-popover p-0 text-foreground shadow-xl outline-none open:flex",
         phone
           ? "inset-x-3 bottom-[max(1rem,var(--bb-panel-bottom-inset,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px))))] h-[min(560px,calc(100%-2rem))] w-auto max-w-none"
           : "right-6 bottom-6 h-[min(560px,calc(100%-48px))] w-[min(392px,calc(100%-32px))]",
@@ -525,26 +582,54 @@ function AskPanel({
           <AlertDescription>{problem}</AlertDescription>
         </Alert>
       ) : null}
-      {threadId ? (
-        <ThreadChat
-          threadId={threadId}
-          variant="compact"
-          focusRequest={opens}
-          className={cx("min-h-0 flex-1", phone && PHONE_CHAT)}
-        />
-      ) : (
-        <FirstQuestion
-          key={changeKey}
-          text={draft}
-          onText={onDraft}
-          onSend={onSend}
-          sending={sending}
-          blocked={blocked !== null}
-          focus={textarea}
-        />
-      )}
+      <AskBody asked={asked}>
+        {threadId ? (
+          <ThreadChat
+            threadId={threadId}
+            variant="compact"
+            focusRequest={opens}
+            className={cx("min-h-0 flex-1", phone && PHONE_CHAT)}
+          />
+        ) : (
+          <FirstQuestion
+            key={changeKey}
+            text={draft}
+            onText={onDraft}
+            onSend={onSend}
+            sending={sending}
+            blocked={blocked !== null}
+            focus={textarea}
+          />
+        )}
+      </AskBody>
     </dialog>
   );
+}
+
+/** The Change's conversation, read once the panel has been opened. */
+function useAsked(
+  key: ChangeKey | null,
+  enabled: boolean,
+  /** Threads a question made, by Change, before the stored read catches up. */
+  made: Readonly<Record<string, string>>,
+): Asked {
+  const query = useRpcKeyedQuery({
+    contract: sourceControlContract,
+    method: "askForChange",
+    keys: key ? [key] : [],
+    enabled,
+  });
+  const answer = key ? query.data?.[key] : undefined;
+  const threadId = answer?.threadId ?? (key && made[key]) ?? null;
+  const failed = useKeyedFailure(query, enabled ? key : null) !== null;
+  const settled = useSettled(key, answer !== undefined || failed);
+  return {
+    threadId,
+    reading: !settled && !threadId,
+    failed,
+    // A question still sends after a failure: the server adds it to any conversation there is.
+    retry: settled && !answer && !threadId ? () => void query.refetch() : null,
+  };
 }
 
 // ── Host ───────────────────────────────────────────────────────────────
@@ -658,13 +743,7 @@ export function AskHost({
     panelRef.current?.closest<HTMLElement>("[data-testid=sc-review-page]")?.focus();
   }, []);
 
-  const asks = useRpcKeyedQuery({
-    contract: sourceControlContract,
-    method: "askForChange",
-    keys: shown ? [shown] : [],
-    enabled: mounted && shown !== null,
-  });
-  const threadId = shown ? (asks.data?.[shown]?.threadId ?? made[shown] ?? null) : null;
+  const asked = useAsked(shown, mounted, made);
   const onDraft = useCallback(
     (text: string) => {
       if (!shown) return;
@@ -688,7 +767,7 @@ export function AskHost({
           open={open}
           opens={opens}
           phone={phone}
-          threadId={threadId}
+          asked={asked}
           sending={(sendingCounts[shown] ?? 0) > 0}
           error={errors[shown] ?? null}
           draft={drafts[shown] ?? ""}

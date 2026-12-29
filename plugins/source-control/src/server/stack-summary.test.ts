@@ -261,4 +261,58 @@ describe("store + createStackSummary", () => {
       ]),
     );
   });
+
+  test("a failed branch waits for its cooldown, unless a person asks: then it is read at once", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "source-control" });
+    onTestFinished(() => harness.lifecycle.dispose());
+    const store = openStore(bb);
+    store.setPlacement("thr_1", { state: "checkout", placement: PLACEMENT }, 100);
+    store.setLocal(PLACEMENT.hostId, PLACEMENT.path, {
+      read: { value: WORKSPACE, at: 100 },
+      problem: null,
+    });
+    let now = 1_000;
+    const warmed: string[] = [];
+    const told: string[] = [];
+    const jobs: Promise<void>[] = [];
+    const api = createStackSummary({
+      store,
+      paths: { state: () => null },
+      warmHostSummary: (key) =>
+        Effect.suspend(() => {
+          warmed.push(key);
+          return Effect.fail({ kind: "failed", site: "dev-pc", detail: "No answer." } as const);
+        }),
+      invalidate: (tags) => told.push(...tags),
+      fork: (work) => {
+        jobs.push(Effect.runPromise(work));
+      },
+      now: () => now,
+    });
+    const read = async () => {
+      const { loading } = api.summary(KEY_01)!;
+      await Promise.all(jobs);
+      return loading;
+    };
+    expect(await read()).toBe(true);
+    expect(warmed.toSorted()).toEqual([KEY_01, KEY_02].toSorted());
+    now += 1_000;
+    expect(await read()).toBe(false);
+    expect(warmed).toHaveLength(2);
+    // Asked from any of its branches, the whole stack's readers read again, and find it loading.
+    told.length = 0;
+    api.retry(KEY_02);
+    expect(told).toContain(stackSummaryTag(KEY_01));
+    expect(await read()).toBe(true);
+    expect(warmed).toHaveLength(4);
+    // Its two failed again. Once those are cleared, another Retry has nothing to tell anyone.
+    api.retry(KEY_01);
+    told.length = 0;
+    api.retry(KEY_01);
+    expect(told).toEqual([]);
+    expect(await read()).toBe(true);
+    expect(warmed).toHaveLength(6);
+    expect(await read()).toBe(false);
+    expect(warmed).toHaveLength(6);
+  });
 });
