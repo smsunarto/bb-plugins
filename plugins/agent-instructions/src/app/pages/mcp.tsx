@@ -85,8 +85,9 @@ function useBeginSignIn() {
       const started = await begin.mutateAsync({ connection, origin: window.location.origin });
       if (started.status === "settings") return { message: started.message, inSettings: true };
       const health = queryKey("mcpHealth", { connection });
+      // A check on its way is from before the click. Invalidating alone would keep a first one.
+      await client.cancelQueries({ queryKey: health });
       if (started.status === "open") {
-        // What is known from before the click is out of date, and so is a check on its way.
         client.setQueryData<McpHealth>(health, { state: "sign-in", message: null });
         void client.invalidateQueries({ queryKey: health });
         navigate.openUrl(started.url);
@@ -406,6 +407,7 @@ export function useRemoveCopies() {
   const [error, setError] = useState<string | null>(null);
   const mutation = useRpcMutation("mcpRemoveCopies");
   const run = async (connection: string, places: readonly LocalServer[]) => {
+    let refused = false;
     setError(null);
     try {
       const { failed } = await mutation.mutateAsync({
@@ -414,9 +416,11 @@ export function useRemoveCopies() {
       });
       if (failed.length > 0) setError(failed.join(" "));
     } catch (thrown) {
+      refused = true;
       setError(messageOf(thrown));
     } finally {
-      await refreshMcp(client);
+      // A refusal means bb's copy is not as its last check found it.
+      await refreshMcp(client, refused ? connection : undefined);
     }
   };
   return { run, error, busy: mutation.isPending };

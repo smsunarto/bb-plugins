@@ -57,10 +57,11 @@ async function open(
     scan = [] as LocalServer[],
     signIn = { status: "signed-in" } as SignInStart | Error | Promise<SignInStart>,
     sidebar = false,
+    next = null as Promise<McpHealth> | null,
   } = {},
 ) {
   /** `next` answers the next check instead of `health`. */
-  const state = { servers, health, next: null as Promise<McpHealth> | null };
+  const state = { servers, health, next };
   const panel = (await loaded).navPanels[0]!;
   const rpc = {
     rules: async () => ({ revision: 1, rules: [] }),
@@ -108,6 +109,10 @@ async function open(
         state.health = { state: "ok", message: null };
       }
       return begun;
+    },
+    mcpRemoveCopies: async () => {
+      state.health = OUT;
+      throw new Error("Sign in to bb's copy first.");
     },
     mcpMove: async () =>
       state.health.state === "sign-in" && state.servers.length > 0
@@ -295,6 +300,48 @@ test("a check from before a sign-in bb finished by itself can't undo it", async 
   before.resolve(OUT);
   await settled();
   await button(page, "Sign out");
+});
+
+test("a first check still on its way can't answer for a sign-in or a change after it", async () => {
+  const page = await open("mcp/move", { servers: [], scan: [found("docs")] });
+  const first = Promise.withResolvers<McpHealth>();
+  page.state.servers = [HTTP];
+  page.state.next = first.promise;
+  fireEvent.click(await button(page, "Move 1 to bb"));
+  fireEvent.click(await button(page, "Sign in"));
+  expect((await button(page, "Signed in")).disabled).toBe(true);
+  first.resolve(OUT);
+  await settled();
+  await button(page, "Signed in");
+  cleanup();
+  queryClient.clear();
+
+  // Another window hears of the change while its own first check is on its way.
+  const old = Promise.withResolvers<McpHealth>();
+  const again = await open("mcp/con_docs", {
+    servers: [{ ...HTTP, signedIn: true }],
+    health: OK,
+    next: old.promise,
+  });
+  await waitFor(() => expect(again.calls("mcpHealth")).toHaveLength(1));
+  await again.slot.emitRealtime("mcpChanged", "con_docs");
+  await button(again, "Sign out");
+  old.resolve(OUT);
+  await settled();
+  await button(again, "Sign out");
+});
+
+test("a refused removal checks that server again", async () => {
+  const page = await open("mcp/con_docs", {
+    servers: [{ ...HTTP, signedIn: true }],
+    health: OK,
+    scan: [found("docs", { connection: "docs" })],
+  });
+  fireEvent.click(await button(page, "Remove that copy"));
+  await page.slot.findByText("Sign in to bb's copy first.");
+  await button(page, "Sign in");
+  expect((await button(page, "Remove that copy")).disabled).toBe(true);
+  expect(page.slot.container.textContent).toContain("Signed out");
 });
 
 test("a server signed out elsewhere offers the sign-in again", async () => {

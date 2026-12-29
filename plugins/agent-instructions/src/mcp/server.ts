@@ -84,6 +84,9 @@ const NO_ADDRESS = "Not a complete HTTP or HTTPS address.";
 /** What bb says of a server it has and could otherwise take. `existing` says that here. */
 const HAS_IT = "Already connected.";
 
+const isWebAddress = (url: string): boolean =>
+  ["http:", "https:"].includes(URL.parse(url)?.protocol ?? "");
+
 /** One address for the same server however it is written. */
 function sameAddress(url: string): string {
   try {
@@ -145,6 +148,7 @@ const cursorSchema = z.looseObject({
       z.string(),
       z.looseObject({
         url: z.string().optional(),
+        command: z.unknown().optional(),
         headers: z.record(z.string(), z.unknown()).optional(),
       }),
     )
@@ -214,8 +218,10 @@ export function openMcp(bb: BbPluginApi) {
     } catch {
       return { found: [], unreadable: [{ path, error: "Malformed configuration." }] };
     }
-    const found = Object.entries(servers).map(([name, { url: written = "", headers }]): Found => {
-      const url = /^https?:\/\//i.test(written) ? written : null;
+    const found = Object.entries(servers).map(([name, entry]): Found => {
+      const { url: written = "", command, headers } = entry;
+      const local = command !== undefined || written === "";
+      const url = !local && isWebAddress(written) ? written : null;
       const same =
         url === null ? undefined : all.find((c) => sameAddress(c.url) === sameAddress(url));
       return {
@@ -228,7 +234,7 @@ export function openMcp(bb: BbPluginApi) {
         agent: "Cursor",
         path,
         needsValues: Object.keys(headers ?? {}),
-        reason: url !== null ? null : written === "" ? LOCAL_COMMAND : NO_ADDRESS,
+        reason: local ? LOCAL_COMMAND : url === null ? NO_ADDRESS : null,
         existing: same?.slug ?? null,
       };
     });
@@ -269,7 +275,12 @@ export function openMcp(bb: BbPluginApi) {
             agent,
             path,
             needsValues,
-            reason: transport === "stdio" ? LOCAL_COMMAND : reason === HAS_IT ? null : reason,
+            reason:
+              transport === "stdio"
+                ? LOCAL_COMMAND
+                : existing !== null && reason === HAS_IT
+                  ? null
+                  : reason,
             existing,
           }),
         ),
@@ -577,7 +588,7 @@ export function openMcp(bb: BbPluginApi) {
         throw refuse("Sign in to bb's copy first. Without it, no working copy would be left.");
       if (state === "approval")
         throw refuse("Approve bb's copy first. Without it, no working copy would be left.");
-      if (state === "unreachable")
+      if (state !== "ok")
         throw refuse(`bb's copy does not answer, so the other one stays. ${message ?? ""}`.trim());
       return removeCopies(places, (copy) => copy.existing === slug);
     },

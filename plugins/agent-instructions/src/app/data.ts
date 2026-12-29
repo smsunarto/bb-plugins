@@ -220,15 +220,15 @@ export function useOpenedServer(id: string): void {
 }
 
 /** Reads again which servers there are, and what is known of the one connection that changed. */
-export function refreshMcp(client: QueryClient, connection?: string): Promise<void> {
+export async function refreshMcp(client: QueryClient, connection?: string): Promise<void> {
   const lists = ["mcpServers", "mcpScan"].map((method) => [method]);
   const own =
     connection === undefined
       ? []
       : [queryKey("mcpHealth", { connection }), queryKey("mcpTools", { connection })];
-  return Promise.all(
-    [...lists, ...own].map((key) => client.invalidateQueries({ queryKey: key })),
-  ).then(() => undefined);
+  // Invalidating joins a first read on its way, which is from before the change.
+  await Promise.all(own.map((key) => client.cancelQueries({ queryKey: key })));
+  await Promise.all([...lists, ...own].map((key) => client.invalidateQueries({ queryKey: key })));
 }
 
 function revisionsOf(payload: unknown): { catalog: number | null; rules: number | null } {

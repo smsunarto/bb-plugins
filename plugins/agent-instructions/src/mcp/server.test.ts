@@ -75,7 +75,7 @@ function setup({
             transport: "http",
             url: URL_DOCS,
             needsValues,
-            reason: null,
+            reason: connections[0] === undefined ? null : "Already connected.",
             existing: connections[0]?.slug ?? null,
           })),
           unreadable: [],
@@ -437,7 +437,7 @@ test("removing a server never checks it again, nor asks a window to", async () =
   expect(published).toEqual([["mcpChanged", null]]);
 });
 
-test("a Cursor server without a web address is never taken for one bb has", async () => {
+test("a Cursor server that runs a command or has no web address is never taken for one bb has", async () => {
   const { mcp, files } = setup({
     answers: {
       "connections.list": {
@@ -452,6 +452,15 @@ test("a Cursor server without a web address is never taken for one bb has", asyn
             homeProjectId: null,
             signIn: null,
           },
+          {
+            id: "con_docs",
+            slug: "docs",
+            name: "Docs",
+            url: URL_DOCS,
+            enabled: true,
+            homeProjectId: null,
+            signIn: null,
+          },
         ],
       },
     },
@@ -460,14 +469,23 @@ test("a Cursor server without a web address is never taken for one bb has", asyn
   files.set(
     path,
     JSON.stringify({
-      mcpServers: { empty: { command: "node", url: "" }, socket: { url: "ws://127.0.0.1:1" } },
+      mcpServers: {
+        empty: { command: "node", url: "" },
+        both: { command: "npx", url: URL_DOCS },
+        socket: { url: "ws://127.0.0.1:1" },
+        hostless: { url: "https://" },
+        named: { url: "https://me:pass@wiki.example.com/mcp" },
+      },
     }),
   );
   const before = files.get(path);
   const found = (await mcp.mcpScan({ hostId: HOST })).found.filter(({ path: at }) => at === path);
   expect(found.map(({ name, reason, connection }) => [name, reason, connection])).toEqual([
     ["empty", "Can't be moved: runs a local command", null],
+    ["both", "Can't be moved: runs a local command", null],
     ["socket", "Not a complete HTTP or HTTPS address.", null],
+    ["hostless", "Not a complete HTTP or HTTPS address.", null],
+    ["named", null, null],
   ]);
   const places = found.map(({ key }) => ({ hostId: HOST, key }));
   expect(await mcp.mcpRemoveCopies({ connection: "con_local", places })).toMatchObject({
@@ -481,9 +499,12 @@ test("Move to bb refuses a server bb gives a reason for, and moves one bb alread
   const scanned = (more: object) => ({ found: [{ ...entry, ...more }], unreadable: [] });
   const places = [{ hostId: HOST, key: "k_blender" }];
   const reason = "The gateway cannot set these headers.";
-  const refused = setup({ answers: { "imports.scan": scanned({ reason }) } });
-  await expect(refused.mcp.mcpMove({ places })).rejects.toMatchObject({ message: reason });
-  expect(refused.calls.some(({ method }) => method === "imports.apply")).toBe(false);
+  // bb's words for a server it has are a reason like any other when it names none.
+  for (const why of [reason, "Already connected."]) {
+    const refused = setup({ answers: { "imports.scan": scanned({ reason: why }) } });
+    await expect(refused.mcp.mcpMove({ places })).rejects.toMatchObject({ message: why });
+    expect(refused.calls.some(({ method }) => method === "imports.apply")).toBe(false);
+  }
 
   const has = setup({
     state: "sign-in",
