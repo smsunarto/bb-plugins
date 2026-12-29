@@ -8,8 +8,9 @@ import { EditorFrame, useEditing, type SaveOutcome, type Stored } from "../editi
 import { readField, splitFrontmatter, writeField } from "../frontmatter.ts";
 import { ICON } from "../icons.tsx";
 import { Lines, LineSkeletons, sizeOf } from "../list.tsx";
-import { NewSkillDialog } from "../new-dialogs.tsx";
+import { NewSkillDialog } from "../dialogs.tsx";
 import {
+  AddButton,
   Banner,
   Column,
   Failed,
@@ -22,7 +23,6 @@ import {
 } from "../page.tsx";
 import { subPathOf } from "../routes.ts";
 import { queryKey, useRpcQuery } from "../rpc.ts";
-import { AddButton } from "../sidebar.tsx";
 import { SkillFiles } from "../skill-files.tsx";
 import { isMarkdown, TextBody, useSourceMode } from "../text.tsx";
 

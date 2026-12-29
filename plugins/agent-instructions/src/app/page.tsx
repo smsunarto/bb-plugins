@@ -15,6 +15,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  type ComponentProps,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -49,6 +50,29 @@ export function GoProvider({ page, children }: { page: string; children: ReactNo
 }
 
 /** A real link to a page of this plugin, so it opens in a new tab like any other. */
+export function RouteLink({
+  route,
+  children,
+  onClick,
+  ...props
+}: { route: Route } & ComponentProps<"a">) {
+  const go = useGo();
+  const follow = (event: MouseEvent<HTMLAnchorElement>) => {
+    onClick?.(event);
+    if (event.defaultPrevented) return;
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+      return;
+    event.preventDefault();
+    go(route);
+  };
+  return (
+    <a {...props} href={hrefOf(route)} onClick={follow}>
+      {children}
+    </a>
+  );
+}
+
+/** A `RouteLink` with a page's focus ring. */
 export function PageLink({
   route,
   label,
@@ -62,25 +86,24 @@ export function PageLink({
   className?: string;
   children?: ReactNode;
 }) {
-  const go = useGo();
-  const onClick = (event: MouseEvent) => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-      return;
-    event.preventDefault();
-    go(route);
-  };
   return (
-    <a
-      href={hrefOf(route)}
+    <RouteLink
+      route={route}
       aria-label={label}
       aria-current={current === true ? "page" : undefined}
-      onClick={onClick}
       className={cn("outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
     >
       {children}
-    </a>
+    </RouteLink>
   );
 }
+
+export const AddButton = ({ label, onClick }: { label: string; onClick: () => void }) => (
+  <Button type="button" size="sm" className={TOUCH} onClick={onClick}>
+    <Icon name="Plus" className="size-3.5" aria-hidden />
+    {label}
+  </Button>
+);
 
 /** The scroll area of a page that holds one item, with its text in a readable column. */
 export function Column({ children, className }: { children: ReactNode; className?: string }) {

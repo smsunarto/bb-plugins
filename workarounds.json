@@ -161,7 +161,7 @@
     },
     {
       "id": "source-control/sidebar-fill",
-      "defect": "bb mounts a navPanel's experimental_sidebar in an auto-height block inside the scrolling [data-sidebar=\"content\"] column and offers no fill layout, so a sidebar whose content sizes itself with flex-1 min-h-0 (Source Control's review list) renders 0px tall.",
+      "defect": "bb mounts a navPanel's experimental_sidebar in an auto-height block inside the scrolling [data-sidebar=\"content\"] column and offers no fill layout, so a sidebar whose content sizes itself with flex-1 min-h-0 (Source Control's review list, Agent Instructions' list) renders 0px tall.",
       "verifiedOn": "0.52.0",
       "files": ["packages/ui/src/sidebar-fill.ts", "packages/ui/test/sidebar-fill.test.ts"],
       "probe": {
@@ -170,10 +170,11 @@
       },
       "afterRemoval": [
         "cd plugins/source-control && bun run typecheck && bun run test",
+        "cd plugins/agent-instructions && bun run typecheck && bun run test",
         "cd packages/ui && bun run test"
       ],
-      "verify": "Open a review in Source Control, with its list in the left sidebar at viewport heights 400 and 1080: the list fills the space above its footer or the sidebar bottom, and the outer sidebar does not scroll.",
-      "manual": "Remove the useSidebarColumnFill call and its root ref in plugins/source-control/src/app/review-entry.tsx (ReviewSidebar, which then scrolls with bb's column again), then the ./sidebar-fill export in packages/ui/package.json."
+      "verify": "Open Agent Instructions: its list fills the left column under a pinned section header, with one scroll thumb and no scrolling column around it. Open a review in Source Control, with its list in the left sidebar at viewport heights 400 and 1080: the list fills the space above its footer or the sidebar bottom, and the outer sidebar does not scroll.",
+      "manual": "Remove the useSidebarColumnFill call and its root ref in plugins/source-control/src/app/review-entry.tsx (ReviewSidebar, which then scrolls with bb's column again) and from packages/ui/src/sidebar-slot.tsx (SidebarSlot then only gives the list the column's height and padding by bb's own layout option), then the ./sidebar-fill export in packages/ui/package.json."
     },
     {
       "id": "source-control/sidebar-starts-closed",

@@ -4,7 +4,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 /** Content-address the selectors so independently released plugins cannot restyle each other. */
 export function sharedStyles(source: string) {
   const canonical = source.replace(/bbui-[a-f0-9]{12}-/g, "bbui-");
-  const names = [...new Set(canonical.match(/bbui-[a-z][a-z-]*/g))].sort();
+  // Class names only: a keyframe takes the prefix too, but no component names it.
+  const names = [
+    ...new Set([...canonical.matchAll(/\.(bbui-[a-z][a-z-]*)/g)].map(([, name]) => name!)),
+  ].sort();
   const fingerprint = createHash("sha256")
     .update(canonical + names.join("\n"))
     .digest("hex")
@@ -19,17 +22,25 @@ export function sharedStyles(source: string) {
   return { css, classes };
 }
 
+/** Each stylesheet and the class names made from it. */
+export const SHEETS = [
+  ["controls.css", "styles.ts"],
+  ["sidebar-list.css", "sidebar-list-styles.ts"],
+] as const;
+
 if (import.meta.main) {
-  const path = "packages/ui/src/controls.css";
-  const result = sharedStyles(readFileSync(path, "utf8"));
-  if (process.argv.includes("--check")) {
-    if (
-      readFileSync(path, "utf8") !== result.css ||
-      readFileSync("packages/ui/src/styles.ts", "utf8") !== result.classes
-    )
-      throw new Error("Run bun scripts/shared-ui-styles.ts after changing shared control styles");
-  } else {
-    writeFileSync(path, result.css);
-    writeFileSync("packages/ui/src/styles.ts", result.classes);
+  for (const [css, classes] of SHEETS) {
+    const [cssPath, classesPath] = [`packages/ui/src/${css}`, `packages/ui/src/${classes}`];
+    const result = sharedStyles(readFileSync(cssPath, "utf8"));
+    if (process.argv.includes("--check")) {
+      if (
+        readFileSync(cssPath, "utf8") !== result.css ||
+        readFileSync(classesPath, "utf8") !== result.classes
+      )
+        throw new Error(`Run bun scripts/shared-ui-styles.ts after changing ${css}`);
+    } else {
+      writeFileSync(cssPath, result.css);
+      writeFileSync(classesPath, result.classes);
+    }
   }
 }
