@@ -4,8 +4,10 @@ import {
   useBbNavigate,
   type ExperimentalComposerInput,
   type ExperimentalShortcutPresentation,
+  type NewThreadRequest,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
+import { isDraftEmpty } from "../composer-draft";
 import { newThreadContract } from "../new-thread/contract";
 import { isSideChatComposer } from "../side-chat-composer";
 import {
@@ -14,6 +16,7 @@ import {
   useFanoutScopeKey,
 } from "../multi-model-fanout/store";
 import { reportBatchResultToast, summarizeBatchResult } from "../multi-model-fanout/report-batch";
+import { offerFailedSend } from "../new-thread/overlay";
 import { hands, takePicks } from "../new-thread/pick-by-hand";
 import { buildNewThreadRequestFromComposer } from "./build-request";
 import { NewThreadPopupDispatchContext } from "./context";
@@ -87,72 +90,50 @@ export function useComposerDispatch({
       if (!background && !isFanout) return false;
 
       const previousDraft = composer.draft;
-      const request = buildNewThreadRequestFromComposer(composer.selection, previousDraft);
-      if (!request) return false;
+      const { selection } = composer;
+      const request = buildNewThreadRequestFromComposer(selection, previousDraft);
+      if (!selection || !request) return false;
 
       // Clear draft immediately while preserving project, environment, branch, provider, and model.
       composer.replace({ text: "", mentions: [], attachments: [] });
       const hand = hands.get(composer);
-      const picked = hand && takePicks(hand);
-      /** A send that stays on the page and started nothing gives its prompt and picks back. */
-      const putBack = () => {
-        if (background) return;
-        composer.replace(previousDraft);
-        if (picked) hand.picked = { ...picked, ...hand.picked };
-      };
-
+      const picked = hand ? takePicks(hand) : {};
+      const targets = [...fanoutTargets];
       const sentFrom = location.pathname;
-      if (isFanout) {
-        const targetsSnapshot = [...fanoutTargets];
-        void (async () => {
-          try {
-            const result = await startThreads.mutate({
-              request,
-              targets: targetsSnapshot.map(({ providerId, model, reasoningLevel }) => ({
-                providerId,
-                model,
-                reasoningLevel,
-              })),
-            });
-            const summary = summarizeBatchResult(result, targetsSnapshot);
-            if (summary.launched.length === 0) {
-              putBack();
-              pushDispatchToast({
-                kind: "error",
-                message: summary.errorSummary ?? "Could not start threads.",
-              });
-              return;
-            }
-            reportBatchResultToast(summary, { background });
-            if (!background) {
-              clearFanoutTargets(scopeKey);
-              // Someone who has gone elsewhere since has the toast.
-              if (location.pathname === sentFrom) navigate.toThread(summary.launched[0]!.threadId);
-            }
-          } catch (cause) {
-            putBack();
-            pushDispatchToast({
-              kind: "error",
-              message: errorMessage(cause, "Could not start threads."),
-            });
-          }
-        })();
-      } else {
-        void (async () => {
-          try {
-            const result = await start.mutate(request);
-            pushDispatchToast({
-              kind: "single-success",
-              threadId: result.threadId,
-            });
-          } catch (cause) {
-            pushDispatchToast({
-              kind: "error",
-              message: errorMessage(cause, "Could not start the thread in background."),
-            });
-          }
-        })();
+
+      async function launch(request: NewThreadRequest) {
+        if (!isFanout) {
+          const { threadId } = await start.mutate(request);
+          pushDispatchToast({ kind: "single-success", threadId });
+          return;
+        }
+        const result = await startThreads.mutate({
+          request,
+          targets: targets.map(({ providerId, model, reasoningLevel }) => ({
+            providerId,
+            model,
+            reasoningLevel,
+          })),
+        });
+        const summary = summarizeBatchResult(result, targets);
+        if (summary.launched.length === 0) throw new Error(summary.errorSummary ?? "");
+        reportBatchResultToast(summary, { background });
+        if (background) return;
+        clearFanoutTargets(scopeKey);
+        // Someone who has gone elsewhere since has the toast.
+        if (location.pathname === sentFrom) navigate.toThread(summary.launched[0]!.threadId);
       }
+      launch(request).catch((cause: unknown) => {
+        const error = errorMessage(cause, "Could not start the thread.");
+        // The next prompt may be in the composer by now.
+        if (!isDraftEmpty(composer.draft)) {
+          offerFailedSend({ prompt: previousDraft, selection, targets, picked, error });
+          return;
+        }
+        composer.replace(previousDraft);
+        if (hand) hand.picked = { ...picked, ...hand.picked };
+        pushDispatchToast({ kind: "error", message: error });
+      });
 
       if (background) {
         requestAnimationFrame(focusEditor);

@@ -31,6 +31,12 @@ export const PopupComposer = createContext<RefObject<PluginComposerApi | null> |
 type PopupComponent = typeof import("./popup").default;
 export const PopupEditor = createContext<RefObject<HTMLElement | null> | "passive" | null>(null);
 const eventName = "t3-composer:new-thread";
+const failedEvent = "t3-composer:failed-send";
+
+/** Keeps a prompt that started no thread, behind a toast that reopens it in the popup. */
+export function offerFailedSend(detail: FailedSend) {
+  window.dispatchEvent(new CustomEvent(failedEvent, { detail }));
+}
 
 /** One opening of the popup, kept until it closes. */
 export interface PopupRequest {
@@ -65,11 +71,10 @@ export function NewThreadOverlay() {
   // The overlay lives for the tab, so unsent drafts outlive the popup, independent of other
   // windows. The next one to open is last.
   const unsent = useRef<PopupDraft[]>([]);
-  const returnFocus = useRef<ReturnType<typeof trackReturnFocus>>(null);
+  const current = useRef(request);
   useLayoutEffect(() => {
     const compact = () => getMediaQuerySnapshot(COMPACT_VIEWPORT_QUERY);
     const focus = trackReturnFocus();
-    returnFocus.current = focus;
     let Popup: PopupComponent | undefined;
     let invocation = 0;
     // The link of an opening still loading its chunk.
@@ -101,15 +106,17 @@ export function NewThreadOverlay() {
     }
     function open(event: Event) {
       if (!(event instanceof CustomEvent) || !event.detail) return;
-      const { projectId, promptLink, source } = event.detail;
+      // `draft` is a failed send to reopen, which only the popup can show.
+      const { projectId, promptLink, source, draft } = event.detail;
       // Even a page fallback supersedes a desktop request still loading its chunk.
       const id = invalidatePending();
-      if (compact()) return promptLink?.onFailed();
+      if (compact() && !draft) return promptLink?.onFailed();
       event.preventDefault();
       // The SDK reports "new-thread" for both page and plugin editors.
       const page = document.getElementById("root-compose-main-panel");
       const editor = page?.querySelector<HTMLElement>('[data-promptbox] [contenteditable="true"]');
       if (
+        !draft &&
         editor &&
         !editor.closest('[inert],[hidden],[aria-hidden="true"]') &&
         editor.checkVisibility?.() !== false
@@ -119,19 +126,24 @@ export function NewThreadOverlay() {
         return;
       }
       const sheet = getMediaQuerySnapshot(POINTER_COARSE_QUERY);
-      const opener = focus.find(event.detail.opener ?? document.activeElement);
+      const opener =
+        (draft && current.current?.opener) ??
+        focus.find(event.detail.opener ?? document.activeElement);
       const fresh = newDraft();
       function show(component: PopupComponent) {
+        if (draft) putAway();
         flushSync(() => {
           // A hardware keyboard can reopen a touch sheet mid-dismissal.
           setPhase(source === "command" || !sheet ? "focus" : "passive");
           setRequest((current) => {
             // An open popup stays as it is until the link is in it.
-            if (current) return promptLink ? { ...current, promptLink } : current;
+            if (current && !draft) return promptLink ? { ...current, promptLink } : current;
             return {
               // A link brings its own prompt, so it never opens on an unsent one.
               draft:
-                (promptLink ? undefined : [...unsent.current].reverse().find(isPutAway)) ?? fresh,
+                draft ??
+                (promptLink ? undefined : [...unsent.current].reverse().find(isPutAway)) ??
+                fresh,
               Popup: component,
               saved: savedPicks(),
               sheet,
@@ -158,15 +170,17 @@ export function NewThreadOverlay() {
         },
       );
     }
+    const failed = (event: Event) => keepFailed((event as CustomEvent<FailedSend>).detail);
     window.addEventListener(eventName, open);
+    window.addEventListener(failedEvent, failed);
     return () => {
       if (idle !== undefined) window.cancelIdleCallback(idle);
       invalidatePending();
       focus.stop();
       window.removeEventListener(eventName, open);
+      window.removeEventListener(failedEvent, failed);
     };
   }, []);
-  const current = useRef(request);
   const draft = request?.draft;
   useLayoutEffect(() => {
     current.current = request;
@@ -189,11 +203,17 @@ export function NewThreadOverlay() {
     setRequest(null);
     current.current?.opener?.focus({ preventScroll: true });
   }
-  // The send settles after its popup closed, and perhaps after another opened.
-  function keepFailed(popup: OpenPopup, { prompt, selection, targets, picked, error }: FailedSend) {
+  /**
+   * The send settles after its popup closed, and perhaps after another opened. Without a prompt,
+   * bb has put it back under the key of `sent`.
+   */
+  function keepFailed(
+    { prompt, selection, targets, picked, error }: FailedSend,
+    sent = newDraft(),
+  ) {
     const failed = prompt
       ? newDraft({ selection, restore: prompt, error })
-      : Object.assign(popup.draft, { selection, error });
+      : Object.assign(sent, { selection, error });
     failed.hand.picked = picked;
     setFanoutTargets(failed.key, targets);
     // Behind any draft the user has moved on to.
@@ -203,11 +223,9 @@ export function NewThreadOverlay() {
       message: error,
       prompt: prompt?.text.trim().split("\n")[0] || prompt?.attachments[0]?.name,
       reopen() {
-        const button = document.activeElement;
-        const opener = current.current?.opener ?? returnFocus.current?.find(button) ?? null;
-        putAway();
-        setPhase(popup.sheet ? "passive" : "focus");
-        setRequest({ ...popup, draft: failed, opener, promptLink: undefined });
+        window.dispatchEvent(
+          new CustomEvent(eventName, { cancelable: true, detail: { draft: failed } }),
+        );
       },
     });
   }
@@ -248,7 +266,7 @@ export function NewThreadOverlay() {
             navigate.toThread(threadId);
             return true;
           }}
-          onFailed={(send) => keepFailed(request, send)}
+          onFailed={(send) => keepFailed(send, request.draft)}
         />
       )}
     </>

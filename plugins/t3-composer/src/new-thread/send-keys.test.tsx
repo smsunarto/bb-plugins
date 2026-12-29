@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
   ExperimentalComposerCommandSearch,
   ExperimentalComposerInput,
+  PluginComposerApi,
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -17,6 +18,7 @@ import { clearAllFanoutTargets, setFanoutTargets } from "../multi-model-fanout/s
 const commands = vi.hoisted(() => ({ search: null as ExperimentalComposerCommandSearch | null }));
 /** The key bb gives the composer, where the harness's own does not say what it edits. */
 const bbKey = vi.hoisted(() => ({ value: undefined as string | undefined }));
+const bbComposer = vi.hoisted(() => ({ current: null as PluginComposerApi | null }));
 vi.mock("@get-bb/plugin-sdk/app", async (original) => {
   const sdk = await original<typeof import("@get-bb/plugin-sdk/app")>();
   return {
@@ -24,6 +26,9 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => {
     useComposer: () => {
       const composer = sdk.useComposer();
       const key = bbKey.value;
+      useLayoutEffect(() => {
+        bbComposer.current = composer;
+      }, [composer]);
       return useMemo(
         () => (key ? Object.create(composer, { key: { value: key } }) : composer),
         [composer, key],
@@ -253,6 +258,79 @@ describe("the send keys of the New thread page", () => {
       slot.inspection.navigateCalls.map((call) => "threadId" in call && call.threadId),
     ).toEqual(opens);
   });
+});
+
+describe("a send from the New thread page that starts no thread", () => {
+  const draft = {
+    text: "@notes Fix the build",
+    mentions: [{ kind: "thread", threadId: "t9", label: "notes", from: 0, to: 6 }],
+    attachments: [{ type: "localFile", path: "/up/spec.pdf", name: "spec.pdf" }],
+  } as const;
+  const sends = [
+    { name: "Shift+Enter", keys: shift, models: 1 },
+    { name: "Ctrl+Enter", keys: { ctrlKey: true }, models: 1 },
+    { name: "Shift+Enter with several models", keys: shift, models: 2 },
+    { name: "Enter with several models", keys: {}, models: 2 },
+  ];
+
+  /** Sends `draft` and leaves the send open. */
+  async function send({ keys, models }: (typeof sends)[number]) {
+    const mounted = await mount(page, { text: "" });
+    const { slot, press, startThread, startThreads } = mounted;
+    await act(async () => bbComposer.current!.replace(structuredClone(draft)));
+    setFanoutTargets(
+      pageKey,
+      ["opus", "sonnet"].slice(2 - models).map((model) => ({
+        providerId: "claude-code",
+        model,
+        reasoningLevel: "high",
+        label: model,
+      })),
+    );
+    let fail!: (cause: Error) => void;
+    const started = new Promise<never>((_, reject) => (fail = reject));
+    startThread.mockReturnValue(started);
+    startThreads.mockReturnValue(started);
+    await press(keys);
+    await waitFor(() => expect(slot.composer.draft.text).toBe(""));
+    return { ...mounted, fail: () => act(async () => fail(new Error("Machine offline"))) };
+  }
+
+  it.each(sends)("comes back to a composer still empty ($name)", async (row) => {
+    const { slot, fail } = await send(row);
+    await fail();
+    await waitFor(() => expect(slot.composer.draft).toMatchObject(draft));
+    const [toast, ...rest] = getDispatchToastsSnapshot();
+    expect(rest).toEqual([]);
+    expect(toast).toMatchObject({ kind: "error" });
+    expect(toast && "message" in toast && toast.message).toContain("Machine offline");
+    expect(toast && "reopen" in toast && toast.reopen).toBeFalsy();
+  });
+
+  it.each(sends)(
+    "is offered beside the next prompt, which it leaves alone ($name)",
+    async (row) => {
+      const { slot, editor, fail } = await send(row);
+      const offered = vi.fn();
+      const stop = new AbortController();
+      window.addEventListener(
+        "t3-composer:failed-send",
+        (event) => offered((event as CustomEvent).detail),
+        stop,
+      );
+      onTestFinished(() => stop.abort());
+      await act(async () => typeKey(editor, "Next prompt"));
+      await fail();
+      await waitFor(() => expect(offered).toHaveBeenCalledOnce());
+      expect(slot.composer.draft).toMatchObject({ text: "Next prompt", attachments: [] });
+      expect(offered.mock.calls[0]![0]).toMatchObject({
+        prompt: draft,
+        selection: { projectId: "p1", model: "opus" },
+        targets: row.models === 2 ? [{ model: "opus" }, { model: "sonnet" }] : [],
+        error: expect.stringContaining("Machine offline"),
+      });
+    },
+  );
 });
 
 describe("a new line in the New thread composers", () => {

@@ -32,7 +32,8 @@ import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
 import { savedPicks, savePicks } from "./saved-picks";
 import { NewThreadPopupDispatchContext, type AfterSend } from "../background-fire/context";
-import { PopupEditor } from "./overlay";
+import { offerFailedSend, PopupEditor } from "./overlay";
+import type { FailedSend } from "../background-fire/useNewThreadDispatch";
 import { defaults } from "./presets";
 import { ComposerModelControls } from "../model-picker/ComposerModelControls";
 import { measureSheet } from "./popup";
@@ -580,6 +581,40 @@ it.each(["Send", "Send and stay here"])(
     fireEvent.click(await screen.findByText("Reopen"));
     expect(await screen.findByDisplayValue("Not sent")).toBeTruthy();
     expect(toThread).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["the New thread page", "a phone-sized window"])(
+  "offers a prompt that %s could not send, with everything in it",
+  async (where) => {
+    await mount();
+    const panel = document.body.appendChild(document.createElement("div"));
+    onTestFinished(() => panel.remove());
+    panel.id = "root-compose-main-panel";
+    panel.innerHTML = '<div data-promptbox><div contenteditable="true" tabindex="0"></div></div>';
+    if (where !== "the New thread page") stubMatchMedia((q) => q === COMPACT_VIEWPORT_QUERY);
+    const failure: FailedSend = {
+      prompt: { text: "@notes Lost\nand found", ...extras },
+      selection: options,
+      targets: models,
+      picked: { reasoningLevel: "high" },
+      error: "Machine offline",
+    };
+    act(() => void offerFailedSend(failure));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const toast = await screen.findByRole("alert");
+    expect(toast.textContent).toContain("@notes Lost");
+    expect(toast.textContent).toContain("Machine offline");
+    fireEvent.click(within(toast).getByText("Reopen"));
+    const prompt = await waitFor(() => {
+      const found = screen.getByLabelText<HTMLTextAreaElement>("Prompt");
+      expect(found.value).toBe("@notes Lost\nand found");
+      return found;
+    });
+    expect(prompt.dataset.model).toBe("codex/chosen");
+    expect(screen.getByTestId("extras").textContent).toBe("notes,spec.pdf");
+    expect(getFanoutTargets(prompt.dataset.draftKey!)).toEqual(models);
+    expect(getDispatchToastsSnapshot()).toEqual([]);
   },
 );
 
