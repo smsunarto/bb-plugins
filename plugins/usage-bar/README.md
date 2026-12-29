@@ -16,7 +16,7 @@ OpenAI sometimes resets the limits of every Codex account outside the weekly win
 
 - **Details:** click the chip for the promise in the poster's words with a link to the post and its time in your time zone, until a reset keeps it. It also gives the chance in 24 and 48 hours, the last reset, and when the forecast was read.
 - **Old readings:** if the site can't be read, the last reading stays. Once it is over an hour old, the chip dims and shows a crossed-out cloud.
-- **Placement:** the chip is a bb sidebar footer item. Right-click it to hide it or to customize the footer. When the footer is full, bb moves the last items into its **More** menu, and a new item starts last. In bb Monokai's phone drawer the chip is a tile that shows only the time or percentage, with `0h ago` for the first hour after a reset.
+- **Placement:** the chip is a bb sidebar footer item. Right-click it to hide it or to customize the footer. When the footer is full, bb moves the last items into its **More** menu, and a new item starts last. In bb Monokai's phone drawer the chip is a tile that shows only the time or percentage, with `<1h` for the first hour after a reset.
 - **Setting:** turn off **Codex reset countdown** in Usage Bar's settings to remove the chip. Other open windows follow within 5 minutes.
 
 **What is sent:** the bb server requests `https://codex-reset.com/api/forecast` with the User-Agent `bb-usage-bar`. It sends nothing about you, the machine or your accounts, though the site sees the server's IP address, as any site does. One request serves every open window. It is made at most every 5 minutes, only while a bb window is visible, and never while the setting is off. **Retry** after a failed read can ask again after 10 seconds.

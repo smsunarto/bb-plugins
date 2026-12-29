@@ -8,8 +8,8 @@ export function chipText(view: ResetView): { long: string; short: string } | nul
   if (view.status === "unread") return { long: "Couldn’t read", short: "Unread" };
   if (view.status !== "ready") return null;
   const { kind, value } = view.chip;
-  // "59m ago" is wider than a 44px tile, so a tile counts whole hours from the start.
-  const short = kind === "confirmed" ? value.replace(/^\d+m/, "0h") : value;
+  // "59m ago" is wider than a 44px tile, so a tile says "<1h" for the first hour.
+  const short = kind === "confirmed" ? value.replace(/^\d+m ago$/, "<1h") : value;
   return { long: `Reset ${value}`, short };
 }
 

@@ -174,7 +174,8 @@ describe("in bb's footer row", () => {
 
 describe("in Monokai's phone column", () => {
   test("is a 44px tile with the short form, stacked with bb's icons", async () => {
-    const view = saying("59m ago", false, "confirmed");
+    // The widest a tile says of a reading.
+    const view = saying("5h ago", false, "confirmed");
     const page = await footer(335, { themed: true, touch: true, css: footerCss(view) });
     const all = items(view);
     const shown = await page.evaluate(layOutBbFooter, all);

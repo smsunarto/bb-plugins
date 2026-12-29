@@ -94,7 +94,7 @@ describe("the chip", () => {
       "a reset minutes ago",
       ready({ ...announced, lastResetAt: NOW - 59 * 60_000 }),
       "Reset 59m ago",
-      "0h ago",
+      "<1h",
     ],
     [
       "nothing announced",
