@@ -262,6 +262,8 @@ export const menuBar = Effect.fn("menuBar")(function* (
   );
 
   yield* listHosts;
+  // Draw the items before their first reading, which can take a while.
+  render();
   yield* publish(false);
   return yield* Effect.schedule(
     Effect.gen(function* () {

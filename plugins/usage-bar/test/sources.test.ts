@@ -136,7 +136,10 @@ test("one failed resource does not hide a healthy built-in account", async () =>
     const result = await createSourceReader(bb)(signal, false);
     expect(
       result.providers[0]?.accounts.map((a) => ({ identity: a.identity, status: a.status })),
-    ).toEqual([{ identity: "healthy@example.com", status: "ready" }]);
+    ).toEqual([
+      { identity: "Codex", status: "error" },
+      { identity: "healthy@example.com", status: "ready" },
+    ]);
   } finally {
     await harness.lifecycle.dispose();
   }
@@ -164,13 +167,136 @@ test("all failed built-in sources report failure instead of an empty successful 
   });
   try {
     const read = createSourceReader(bb);
-    await expect(read(signal, false)).rejects.toThrow("Usage sources unavailable");
+    expect((await read(signal, false)).providers[0]?.accounts[0]).toMatchObject({
+      identity: "Codex",
+      error: "Usage unavailable. Check the provider in bb.",
+    });
     failed = false;
     expect((await read(signal, true)).providers[0]?.accounts[0]?.identity).toBe(
       "healthy@example.com",
     );
   } finally {
     await harness.lifecycle.dispose();
+  }
+});
+
+/** Codex and Claude on this Mac; a test flips what each one answers. */
+function twoProviders() {
+  const usage = (email: string) => ({
+    accountKey: `key:${email}`,
+    observedAt: 12,
+    usage: {
+      status: "ok",
+      accountEmail: email,
+      windows: [{ kind: "weekly", label: "7d", usedPercent: 40, resetsAt: null, model: null }],
+    },
+  });
+  const answers: Record<string, { list: boolean; read: unknown }> = {
+    "provider-codex": { list: true, read: usage("codex@example.com") },
+    "provider-claude-code": { list: true, read: usage("claude@example.com") },
+  };
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "usage-bar",
+    sdk: {
+      system: { config: async () => ({ primaryHostId: "mac" }) },
+      plugins: {
+        experimental_discoverRpc: async () =>
+          Object.keys(answers).map((pluginId) => ({ pluginId })),
+        callRpc: async ({ pluginId, method }) => {
+          const { list, read } = answers[pluginId]!;
+          if (method.endsWith("listResources")) {
+            if (!list) throw new Error("private credential");
+            const codex = pluginId === "provider-codex";
+            return {
+              resources: [
+                {
+                  ...resource,
+                  providerId: codex ? "codex" : "claude-code",
+                  label: codex ? "Codex" : "Claude Code",
+                },
+              ],
+            };
+          }
+          if (read === null) throw new Error("private credential");
+          return read;
+        },
+      },
+    },
+  });
+  const read = createSourceReader(bb);
+  return {
+    codex: answers["provider-codex"]!,
+    claude: answers["provider-claude-code"]!,
+    dispose: () => harness.lifecycle.dispose(),
+    async shown() {
+      const { providers } = await read(signal, true);
+      return providers.map(({ id, error, accounts }) => ({
+        id,
+        error,
+        accounts: accounts.map(({ identity, error, windows }) => [
+          identity,
+          error,
+          windows.map((window) => window.usedPercent),
+        ]),
+      }));
+    },
+  };
+}
+const healthyClaude = {
+  id: "claude" as const,
+  error: undefined,
+  accounts: [["claude@example.com", null, [40]]],
+};
+
+test("a provider whose read fails keeps its last reading beside a healthy one", async () => {
+  const mac = twoProviders();
+  const stale = {
+    id: "codex" as const,
+    error: undefined,
+    accounts: [["codex@example.com", "Couldn't refresh usage. Showing the last reading.", [40]]],
+  };
+  try {
+    await mac.shown();
+    mac.codex.read = null;
+    expect(await mac.shown()).toEqual([stale, healthyClaude]);
+    // Failing again, or failing to list at all, changes nothing.
+    mac.codex.list = false;
+    expect(await mac.shown()).toEqual([stale, healthyClaude]);
+    // A definite answer still removes the item, and a later failure keeps it removed.
+    mac.codex.list = true;
+    mac.codex.read = { accountKey: null, observedAt: 1, usage: { status: "not_installed" } };
+    expect(await mac.shown()).toEqual([healthyClaude]);
+    mac.codex.read = null;
+    expect(await mac.shown()).toEqual([healthyClaude]);
+  } finally {
+    await mac.dispose();
+  }
+});
+
+test("a provider that was never read stays, and says it could not be read", async () => {
+  const mac = twoProviders();
+  try {
+    mac.codex.list = false;
+    expect(await mac.shown()).toEqual([
+      { id: "codex", error: "Couldn't read usage.", accounts: [] },
+      healthyClaude,
+    ]);
+    mac.codex.list = true;
+    mac.codex.read = null;
+    expect(await mac.shown()).toEqual([
+      {
+        id: "codex",
+        error: undefined,
+        accounts: [["Codex", "Usage unavailable. Check the provider in bb.", []]],
+      },
+      healthyClaude,
+    ]);
+    const empty = twoProviders();
+    empty.codex.list = empty.claude.list = false;
+    await expect(empty.shown()).rejects.toThrow("Usage sources unavailable");
+    await empty.dispose();
+  } finally {
+    await mac.dispose();
   }
 });
 

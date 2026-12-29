@@ -25,6 +25,8 @@ struct Provider: Decodable {
     let accounts: [Account]
     /// Why this provider's last read failed. Antigravity is read apart from Codex and Claude.
     let error: String?
+    /// The first read has not answered, so there are no accounts to show yet.
+    let reading: Bool?
 }
 
 struct Account: Decodable {
@@ -48,6 +50,8 @@ struct Account: Decodable {
     let extraUsage: ExtraUsage?
     let resetNotice: String?
     let webResetCredits: WebResetCredits?
+    /// The first extras read has not answered, so nil extras are unknown rather than none.
+    let extrasReading: Bool?
     let menuBar: MenuBarPick
 
     var disabled: Bool { status == "disabled" }
@@ -207,6 +211,9 @@ final class Store: ObservableObject {
     func provider(_ id: String) -> Provider? {
         snapshot?.providers.first { $0.id == id }
     }
+
+    /// The provider's failed read. A refresh in flight may yet lift it.
+    func error(_ provider: Provider) -> String? { refreshing ? nil : provider.error }
 
     func account(provider: String, id: String) -> (Provider, Account)? {
         guard let provider = self.provider(provider),
@@ -542,6 +549,46 @@ struct ExtraUsageRow: View {
     }
 }
 
+/// A still line where content will land. Redacting text sizes the line like the text it stands
+/// for and draws it in that text's own quiet grey.
+struct PendingLine: View {
+    let standIn: String
+    let label: String
+
+    var body: some View {
+        Text(standIn)
+            .font(.body)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .redacted(reason: .placeholder)
+            .accessibilityLabel(label)
+    }
+}
+
+/// A provider without a first reading, so its accounts are unknown.
+struct PendingCard: View {
+    @ObservedObject var store: Store
+    let provider: Provider
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(provider.name).font(.headline).fontWeight(.semibold).lineLimit(1)
+                Text(store.refreshing ? "Refreshing…" : "Reading usage…")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Divider().padding(.top, 6).padding(.bottom, 12)
+            PendingLine(standIn: "Weekly 100% left", label: "Limits not read yet")
+        }
+        .padding(.horizontal, cardInset)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .frame(width: menuWidth, alignment: .leading)
+    }
+}
+
 struct AccountCard: View {
     @ObservedObject var store: Store
     let providerId: String
@@ -554,8 +601,8 @@ struct AccountCard: View {
     }
 
     private func subtitle(_ account: Account) -> (String, Bool) {
-        if let error = account.error { return (Format.error(error), true) }
         if store.refreshing, !account.disabled { return ("Refreshing…", false) }
+        if let error = account.error { return (Format.error(error), true) }
         if let observed = date(account.observedAt) {
             return (Format.updated(observed, now: store.now), false)
         }
@@ -611,7 +658,8 @@ struct AccountCard: View {
         let sections = windowSections(account.windows)
         let resets = account.resetCredits?.available(at: store.now) ?? []
         let webResets = resets.isEmpty && account.webResetCredits?.isFresh(at: store.now) == true ? account.webResetCredits : nil
-        let hasExtras = !resets.isEmpty || webResets != nil || account.extraUsage != nil
+        let extrasReading = account.extrasReading == true
+        let hasExtras = extrasReading || !resets.isEmpty || webResets != nil || account.extraUsage != nil
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -670,6 +718,9 @@ struct AccountCard: View {
             if hasExtras {
                 Divider().padding(.vertical, 12)
                 VStack(alignment: .leading, spacing: 8) {
+                    if extrasReading {
+                        PendingLine(standIn: "1 limit reset", label: "Limit resets and extra usage not read yet")
+                    }
                     if !resets.isEmpty { ResetCreditsRow(expiries: resets, now: store.now) }
                     if let webResets { WebResetCreditsRow(credits: webResets) }
                     if let extra = account.extraUsage { ExtraUsageRow(usage: extra, tint: tint) }
@@ -690,7 +741,7 @@ struct ErrorBanner: View {
     let providerId: String
 
     var body: some View {
-        if let error = store.provider(providerId)?.error {
+        if let error = store.provider(providerId).flatMap(store.error) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(Color(nsColor: .systemOrange))
@@ -772,7 +823,7 @@ struct MenuBarText {
             detail = "\(name) \(reached)\(reset)"
         case nil:
             title = "–"
-            detail = "No usage reading"
+            detail = provider?.reading == true ? "Reading usage…" : "No usage reading"
         }
         let stale = provider?.error != nil || account?.error != nil
         // The fallback line explains a missing smallest scope, which a used-up window overrides.
@@ -781,7 +832,9 @@ struct MenuBarText {
         self.stale = stale
         exhausted = shown?.exhausted == true
         // A dimmed title says why in its tooltip too, not only to VoiceOver.
-        let staleNote = stale ? ["Not up to date: the last refresh failed. Showing the last reading."] : []
+        let staleNote = !stale ? [] : shown == nil
+            ? ["The last read failed."]
+            : ["Not up to date: the last refresh failed. Showing the last reading."]
         tooltip = ([account.map { "\(name) · \($0.identity)" } ?? name, detail] + fallback + staleNote).joined(separator: "\n")
         accessibilityLabel = ([name, detail] + fallback + (stale ? ["not up to date"] : [])).joined(separator: ", ")
     }
@@ -864,7 +917,7 @@ final class ProviderItem: NSObject, NSMenuDelegate {
 
     private func shape(_ provider: Provider?) -> [String] {
         guard let provider else { return [] }
-        return provider.accounts.map(\.id) + [provider.error == nil ? "" : "error", notice(provider) ?? ""]
+        return provider.accounts.map(\.id) + [store.error(provider) == nil ? "" : "error", notice(provider) ?? ""]
     }
 
     private func build(_ menu: NSMenu) {
@@ -874,9 +927,11 @@ final class ProviderItem: NSObject, NSMenuDelegate {
         shape = shape(provider)
         guard let provider else { return }
 
-        if provider.error != nil {
+        if store.error(provider) != nil {
             menu.addItem(row(ErrorBanner(store: store, providerId: providerId)))
-            menu.addItem(.separator())
+            if !provider.accounts.isEmpty { menu.addItem(.separator()) }
+        } else if provider.accounts.isEmpty {
+            menu.addItem(row(PendingCard(store: store, provider: provider)))
         }
         for (index, account) in provider.accounts.enumerated() {
             if index > 0 { menu.addItem(.separator()) }
@@ -980,7 +1035,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sync(snapshot)
         case "refreshing":
             store.refreshing = envelope.value ?? false
-            for item in items.values { item.render() }
+            for item in items.values {
+                item.render()
+                item.update()
+            }
         default:
             break
         }

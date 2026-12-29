@@ -6,6 +6,12 @@ import type { Source } from "./sources.ts";
 /** Kept extras expire after six 5-minute passes in a row that learned nothing. */
 const KEPT_MS = 30 * 60_000;
 
+/** The providers a source covers, before the first one answers which have accounts. */
+const UNREAD: MenuProvider[] = [
+  { id: "codex", name: "Codex", accounts: [] },
+  { id: "claude", name: "Claude", accounts: [] },
+];
+
 /** Own account-scoped observations and serialize background/manual extras refreshes. */
 export function createMenuState(signal: AbortSignal, changed: () => void, now = Date.now) {
   let source: Source | null = null;
@@ -21,6 +27,8 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
   let forcedPublication: Promise<void> | null = null;
   /** `knownAt` is the last update with at least one known field. */
   const extras = new Map<string, { value: AccountExtras; knownAt: number }>();
+  /** Accounts whose extras read has ended at least once, even if it learned nothing. */
+  const extrasRead = new Set<string>();
   const state = {
     publish(read: () => Promise<Source>, force = false): Promise<void> {
       // Opening a menu or polling cannot supersede an explicit Refresh.
@@ -54,22 +62,25 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
       changed();
     },
     snapshot(): MenuSnapshot {
-      const providers = antigravity
-        ? [...(source?.providers ?? []), antigravity]
-        : source?.providers;
+      const providers: MenuProvider[] =
+        source?.providers ??
+        (error === null ? UNREAD.map((provider) => ({ ...provider, reading: true })) : UNREAD);
       return {
         error,
-        providers: (providers ?? []).map((provider) => {
+        providers: [...providers, ...(antigravity ? [antigravity] : [])].map((provider) => {
           // Extras are keyed by source account id, which an Antigravity id could collide with.
           const own = provider === antigravity;
           return Object.assign({}, provider, {
-            error: own ? (provider.error ?? null) : error,
+            error: provider.error ?? (own ? null : error),
             accounts: provider.accounts.map((account) =>
               Object.assign(
                 {},
                 account,
                 (own ? undefined : extras.get(account.id)?.value) ?? NO_EXTRAS,
                 { menuBar: menuBarPick(provider.id, account.windows) },
+                !own &&
+                  account.status !== "disabled" &&
+                  !extrasRead.has(account.id) && { extrasReading: true as const },
               ),
             ),
           });
@@ -92,6 +103,7 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
         identity = key;
         generation++;
         extras.clear();
+        extrasRead.clear();
         at = null;
         if (running) queued = true;
       }
@@ -100,7 +112,7 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
       changed();
     },
     failed() {
-      error = "Couldn't refresh usage. Showing the last reading.";
+      error = source ? "Couldn't refresh usage. Showing the last reading." : "Couldn't read usage.";
       changed();
     },
     refresh(force = false): Promise<void> {
@@ -146,6 +158,9 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
                     } else if (kept && now() - kept.knownAt >= KEPT_MS) {
                       extras.delete(account.id);
                     }
+                    extrasRead.add(account.id);
+                    // A slow account must not hold back this one.
+                    changed();
                   }),
               ),
             );

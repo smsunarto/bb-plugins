@@ -128,16 +128,27 @@ export interface MenuProvider<
   id: Id;
   name: string;
   accounts: MenuAccount[];
-  /** Antigravity's own read failure, since it is read apart from the Codex and Claude source. */
+  /**
+   * This provider's own read failure: Antigravity, which is read apart, or a built-in
+   * source that could not be listed. With no accounts, it was never read.
+   */
   error?: string | null;
+  /** Its first read has not answered, so whether it has an account is unknown. */
+  reading?: true;
 }
 
 /** A menu account joined with its observed extras and menu bar pick: what the helper decodes. */
-export type SnapshotAccount = MenuAccount & AccountExtras & { menuBar: MenuBarPick };
+export type SnapshotAccount = MenuAccount &
+  AccountExtras & {
+    menuBar: MenuBarPick;
+    /** The first extras read has not answered, so null extras mean unknown rather than none. */
+    extrasReading?: true;
+  };
 
 /**
  * Everything the native helper renders. Mirrored by `struct Snapshot` in
- * native/UsageBar.swift, which requires every non-optional field.
+ * native/UsageBar.swift, which requires every non-optional field. A Mac can run an older
+ * or newer helper than this server, so only add optional fields.
  * test/wire.test.ts decodes real snapshots with the helper.
  */
 export interface MenuSnapshot {
@@ -145,7 +156,7 @@ export interface MenuSnapshot {
     accounts: SnapshotAccount[];
     /**
      * Why this provider's last read failed, shown dimmed like CodexBar's stale state:
-     * the source's error for Codex and Claude, Antigravity's own for Antigravity.
+     * the provider's own error, else the source's for Codex and Claude.
      */
     error: string | null;
   })[];

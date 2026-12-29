@@ -259,15 +259,17 @@ test("the menu goes to each connected host until it answers that it cannot draw 
       refreshing: (input as { refreshing: boolean }).refreshing,
     }));
   try {
-    await waitFor(() => calls().length >= 2);
+    await waitFor(() => calls().length >= 3);
+    // The unread menu, then the first reading, which only the Mac still gets.
     expect(calls()).toEqual([
       { method: "render", hostId: "mac", refreshing: false },
       { method: "render", hostId: "linux", refreshing: false },
+      { method: "render", hostId: "mac", refreshing: false },
     ]);
     await harness.behavior.experimental_emitHostSignal("mac", "menu", { type: "refresh" });
-    await waitFor(() => calls().length >= 4 && calls().at(-1)?.refreshing === false);
+    await waitFor(() => calls().length >= 5 && calls().at(-1)?.refreshing === false);
     // Menu-state changes during the refresh may add renders; only the shape matters.
-    const refresh = calls().slice(2);
+    const refresh = calls().slice(3);
     expect(new Set(refresh.map(({ hostId }) => hostId))).toEqual(new Set(["mac"]));
     expect(refresh[0]?.refreshing).toBe(true);
     expect(refresh.at(-1)?.refreshing).toBe(false);
@@ -423,7 +425,16 @@ const pool = (refreshUsage: () => Promise<unknown>) => ({
 });
 type RenderInput = {
   refreshing: boolean;
-  snapshot: { error: string | null; providers: { id: string }[] };
+  snapshot: {
+    error: string | null;
+    providers: {
+      id: string;
+      name: string;
+      error: string | null;
+      reading?: true;
+      accounts: unknown[];
+    }[];
+  };
 };
 const renders = (harness: Awaited<ReturnType<typeof startMenu>>["harness"], hostId: string) =>
   harness.inspection.experimental_hostRpcCalls
@@ -454,13 +465,50 @@ test("Antigravity is drawn even when every Codex and Claude source fails", async
       .filter((call) => call.hostId === "mac")
       .map(({ input }) => (input as RenderInput).snapshot);
   try {
-    await waitFor(() => drawn().some((snapshot) => snapshot.providers.length > 0));
-    expect(
+    const last = () =>
       drawn()
         .at(-1)
-        ?.providers.map((provider) => provider.id),
-    ).toEqual(["antigravity"]);
+        ?.providers.map(({ id, error }) => ({ id, error }));
+    await waitFor(() => last()?.length === 3 && last()?.[0]?.error !== null);
+    // Codex and Claude stay, and say why they have no reading.
+    expect(last()).toEqual([
+      { id: "codex", error: "Couldn't read usage." },
+      { id: "claude", error: "Couldn't read usage." },
+      { id: "antigravity", error: null },
+    ]);
   } finally {
+    await stop();
+  }
+});
+
+test("a Mac gets unread Codex and Claude items at once, and a definite answer removes them", async () => {
+  let answer!: (sources: { pluginId: string }[]) => void;
+  const sources = new Promise<{ pluginId: string }[]>((resolve) => {
+    answer = resolve;
+  });
+  const { harness, stop } = await startMenu({
+    dataDir: "/srv/bb",
+    sdk: {
+      hosts: { list: async () => [mac] },
+      plugins: { experimental_discoverRpc: () => sources },
+      system: { config: async () => ({ primaryHostId: null }) },
+    },
+    experimental_callHostRpc: () => ({ status: "ok" }),
+  });
+  const last = () =>
+    (harness.inspection.experimental_hostRpcCalls.at(-1)?.input as RenderInput | undefined)
+      ?.snapshot.providers;
+  try {
+    await waitFor(() => last() !== undefined);
+    expect(last()).toEqual([
+      { id: "codex", name: "Codex", accounts: [], error: null, reading: true },
+      { id: "claude", name: "Claude", accounts: [], error: null, reading: true },
+    ]);
+    answer([]);
+    await waitFor(() => last()?.length === 0);
+    expect(last()).toEqual([]);
+  } finally {
+    answer([]);
     await stop();
   }
 });
@@ -661,15 +709,18 @@ test("unchanged reads only redraw on the heartbeat and Refresh boundaries", asyn
   const calls = harness.inspection.experimental_hostRpcCalls;
   try {
     await settle();
-    expect(calls).toHaveLength(1);
+    // Unread, then the quota, then the extras.
+    expect(calls).toHaveLength(3);
     await send("menuOpened");
     expect(reads).toBe(2);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(3);
     await advance(15_000);
     expect(reads).toBe(3);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(4);
     await send("refresh");
     expect(renders(harness, "mac").map((call) => call.refreshing)).toEqual([
+      false,
+      false,
       false,
       false,
       true,
@@ -688,7 +739,7 @@ test("unchanged reads only redraw on the heartbeat and Refresh boundaries", asyn
     await send("menuOpened");
     expect(
       renders(harness, "mac")
-        .slice(5)
+        .slice(7)
         .map((call) => call.error),
     ).toEqual(["Couldn't refresh usage. Showing the last reading.", null]);
   } finally {
@@ -712,14 +763,14 @@ test("a duplicate publication retries a failed host without redrawing its health
     },
   });
   try {
-    // The initial quota and empty extras publish the same menu twice.
+    // The initial quota and empty extras publish the same menu twice, after the unread one.
     await settle();
     expect(attempts).toBe(2);
-    expect(renders(harness, "mac")).toHaveLength(1);
+    expect(renders(harness, "mac")).toHaveLength(2);
     await harness.behavior.experimental_emitHostSignal("mini", "menu", { type: "menuOpened" });
     await settle();
     expect(attempts).toBe(2);
-    expect(renders(harness, "mac")).toHaveLength(1);
+    expect(renders(harness, "mac")).toHaveLength(2);
   } finally {
     await stop();
   }
@@ -754,7 +805,7 @@ test("a late render drops queued work after disconnect and reconnect gets the cu
     release();
     await settle();
     expect(renders(harness, "mini")).toHaveLength(1);
-    expect(renders(harness, "mac")).toHaveLength(4);
+    expect(renders(harness, "mac")).toHaveLength(5);
     connected = [mac, mini];
     await advance(15_000);
     expect(renders(harness, "mini")).toHaveLength(2);
@@ -811,10 +862,10 @@ test("a source read that never answers neither stops polling nor piles up", asyn
   try {
     await advance(60_000);
     expect(lists).toBeGreaterThan(1);
-    // The Mac that connected later gets a menu that says the reading is stale.
+    // The Mac that connected later gets a menu that says there is no reading.
     expect(renders(menu.harness, "mac").at(-1)).toEqual({
       refreshing: false,
-      error: "Couldn't refresh usage. Showing the last reading.",
+      error: "Couldn't read usage.",
     });
     expect(discoveries).toBe(1);
   } finally {

@@ -204,6 +204,68 @@ test("a throttled reset-credit request still shows the fetched balance on first 
   }
 });
 
+test("each account's extras show as they land, and read as unknown until then", async () => {
+  const slow = defer<ExtrasUpdate>();
+  const current = source("a@example.com", (_provider, id) =>
+    id === "slow" ? slow.promise : Promise.resolve(id === "same-id" ? balance(7) : {}),
+  );
+  const [first] = current.providers[0]!.accounts;
+  current.providers[0]!.accounts.push(
+    { ...first!, id: "slow" },
+    { ...first!, id: "throttled" },
+    { ...first!, id: "off", status: "disabled" },
+  );
+  const state = createMenuState(new AbortController().signal, () => {
+    published = extras();
+  });
+  const extras = () =>
+    state
+      .snapshot()
+      .providers[0]!.accounts.map(({ id, extraUsage, extrasReading }) => [
+        id,
+        extrasReading === true ? "reading" : extraUsage,
+      ]);
+  let published: ReturnType<typeof extras> = [];
+  state.setSource(current);
+  const pending = state.refresh();
+  // A disabled account's extras are never read, so nothing is on its way.
+  expect(extras()).toEqual([
+    ["same-id", "reading"],
+    ["slow", "reading"],
+    ["throttled", "reading"],
+    ["off", null],
+  ]);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(published).toEqual([
+    ["same-id", { kind: "balance", balance: 7 }],
+    ["slow", "reading"],
+    ["throttled", null],
+    ["off", null],
+  ]);
+  slow.resolve(balance(2));
+  await pending;
+  expect(published[1]).toEqual(["slow", { kind: "balance", balance: 2 }]);
+});
+
+test("a source that was never read says so instead of showing no providers", async () => {
+  const state = createMenuState(new AbortController().signal, () => {});
+  const providers = () =>
+    state
+      .snapshot()
+      .providers.map(({ id, reading, error }) => ({ id, reading: reading === true, error }));
+  expect(providers()).toEqual([
+    { id: "codex", reading: true, error: null },
+    { id: "claude", reading: true, error: null },
+  ]);
+  state.failed();
+  expect(providers()).toEqual([
+    { id: "codex", reading: false, error: "Couldn't read usage." },
+    { id: "claude", reading: false, error: "Couldn't read usage." },
+  ]);
+  state.setSource(source("a@example.com", async () => balance(1)));
+  expect(providers()).toEqual([{ id: "codex", reading: false, error: null }]);
+});
+
 test("shutdown does not publish a late extras result", async () => {
   const abort = new AbortController();
   const deferred = defer<ExtrasUpdate>();

@@ -485,8 +485,14 @@ test("a poll answers from the last reading while the CLI is still running", asyn
     undefined,
     noIdentity,
   );
-  expect(await read(signal, false)).toBeNull();
-  expect(await read(signal, false)).toBeNull();
+  const reading = {
+    id: "antigravity" as const,
+    name: "Antigravity",
+    accounts: [],
+    reading: true as const,
+  };
+  expect(await read(signal, false)).toEqual(reading);
+  expect(await read(signal, false)).toEqual(reading);
   expect(calls).toBe(1);
   finish({ status: "ok", body: recorded });
   await tick();
@@ -505,11 +511,39 @@ test("a background read publishes when it lands, not at the next poll", async ()
     undefined,
     noIdentity,
   );
-  expect(await read(signal, false, (provider) => updates.push(provider?.id ?? null))).toBeNull();
+  await read(signal, false, (provider) => updates.push(provider?.id ?? null));
   expect(updates).toStrictEqual([]);
   finish({ status: "ok", body: recorded });
   await tick();
   expect(updates).toStrictEqual(["antigravity"]);
+});
+
+test("a first read that fails says so until one answers", async () => {
+  const fake = scripted([
+    { status: "failed" },
+    { status: "failed" },
+    { status: "ok", body: recorded },
+    { status: "failed" },
+    { status: "absent" },
+    { status: "failed" },
+  ]);
+  const read = createAntigravityReader(fake.probe, fake.now, undefined, noIdentity);
+  const unread = {
+    id: "antigravity" as const,
+    name: "Antigravity",
+    accounts: [],
+    error: "Couldn't read Antigravity.",
+  };
+  expect(await read(signal, true)).toStrictEqual(unread);
+  expect(await read(signal, true)).toStrictEqual(unread);
+  expect((await read(signal, true))?.error).toBeUndefined();
+  expect(await read(signal, true)).toMatchObject({
+    error: "Couldn't refresh Antigravity. Showing the last reading.",
+    accounts: [{ id: "antigravity" }],
+  });
+  // A definite answer removes the item, and a later failure does not bring it back.
+  expect(await read(signal, true)).toBeNull();
+  expect(await read(signal, true)).toBeNull();
 });
 
 test("absent or signed-out answers back off background checks; Refresh still checks", async () => {
@@ -629,16 +663,6 @@ test("without Antigravity, the Codex and Claude snapshot is unchanged", async ()
     state.setAntigravity(await read(signal, true));
     expect(state.snapshot()).toStrictEqual(before);
   }
-  const broken = createAntigravityReader(
-    async () => {
-      throw new Error("agy crashed");
-    },
-    undefined,
-    undefined,
-    noIdentity,
-  );
-  state.setAntigravity(await broken(signal, true));
-  expect(state.snapshot()).toStrictEqual(before);
 });
 
 test("Antigravity follows Codex and Claude, survives their failure, and never resets extras", async () => {
@@ -656,7 +680,13 @@ test("Antigravity follows Codex and Claude, survives their failure, and never re
   const antigravity = await read(signal, true);
   // Before Codex or Claude has ever been read, Antigravity still shows.
   state.setAntigravity(antigravity);
-  expect(state.snapshot().providers.map((provider) => provider.id)).toStrictEqual(["antigravity"]);
+  expect(
+    state.snapshot().providers.map(({ id, reading }) => ({ id, reading: reading === true })),
+  ).toStrictEqual([
+    { id: "codex", reading: true },
+    { id: "claude", reading: true },
+    { id: "antigravity", reading: false },
+  ]);
 
   state.setSource(codexSource(asked));
   await state.refresh(true);

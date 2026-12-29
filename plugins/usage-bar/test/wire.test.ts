@@ -512,3 +512,38 @@ test.skipIf(process.platform !== "darwin")(
   },
   120_000,
 );
+
+test.skipIf(process.platform !== "darwin")(
+  "an unread provider's item shows a dash, says it is being read, then that it could not be",
+  async () => {
+    const state = createMenuState(new AbortController().signal, () => {});
+    const items = async () =>
+      (await menuBar(state.snapshot(), NOW)).map(({ title, tooltip }) => [title, tooltip]);
+    expect(await items()).toEqual([
+      ["–", "Codex\nReading usage…"],
+      ["–", "Claude\nReading usage…"],
+    ]);
+    state.failed();
+    expect(await items()).toEqual([
+      ["–", "Codex\nNo usage reading\nThe last read failed."],
+      ["–", "Claude\nNo usage reading\nThe last read failed."],
+    ]);
+  },
+  120_000,
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "the helper decodes a snapshot from a server without the reading fields",
+  async () => {
+    const snapshot = await liveSnapshot();
+    const accounts = snapshot.providers.flatMap((provider) => provider.accounts);
+    expect(accounts.some((account) => account.extrasReading === true)).toBe(true);
+    const older = structuredClone(snapshot);
+    for (const provider of older.providers) {
+      delete provider.reading;
+      for (const account of provider.accounts) delete account.extrasReading;
+    }
+    expect(await menuBar(older, LIVE_AT)).toEqual(await menuBar(snapshot, LIVE_AT));
+  },
+  120_000,
+);
