@@ -36,7 +36,7 @@ Done when the routine is listed in `bb captain routine list`, the user has its s
 
 Weekdays at 09:00, `--cron "0 9 * * 1-5"`, named **Stalled crew sweep**:
 
-> In a background subagent, run `bb captain status --all`. Nudge each crew thread stalled over two hours with `bb captain tell <eligible-thread-id>... --if-stalled --message-file <path>`. For a thread blocked on an interaction for over an hour, check that it is in Needs you. For any task whose review passed at a full recorded head and that has no ship ask for that head, open or answered Ship or Hold, open one with `bb captain verdict <task> review passed --head <recorded sha> --report <token> --ship`; a Superseded ask does not count. Reply with one line only if something needs the user or a step failed; otherwise end the turn with no text.
+> In a background subagent, run `bb captain status --all`. Nudge each crew thread stalled over two hours with `bb captain tell <eligible-thread-id>... --if-stalled --message-file <path>`. For a thread blocked on an interaction for over an hour, check that it is in Needs you. For any task whose review passed at a full recorded head and that has no ship ask for that head, open or answered Ship, Request changes or Hold, open one with `bb captain verdict <task> review passed --head <recorded sha> --report <token> --ship`; a Superseded ask does not count. Reply with one line only if something needs the user or a step failed; otherwise end the turn with no text.
 
 Mondays at 10:00, `--cron "0 10 * * 1"`, named **Stale PR check**:
 

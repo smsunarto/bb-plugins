@@ -59,7 +59,85 @@ test("the answer and its words reach the Captain, the task and ask show, and nev
   const { tasks } = (await s.host.callRpc("activeTasks", { captainId: s.captainId })) as {
     tasks: { key: string; review?: string }[];
   };
-  expect(tasks.find((task) => task.key === key)?.review).not.toBe("approved");
+  const row = tasks.find((task) => task.key === key);
+  expect(row).toMatchObject({ status: "in_review", ready: true });
+  expect(row?.review).not.toBe("approved");
+});
+
+test("Request changes in any capitals, with space around it, is Request changes", async () => {
+  for (const typed of ["request changes", " REQUEST Changes\n"]) {
+    const s = await shipAsked();
+    expectCliRefused(await s.resolve(typed), "say what to change");
+    expect(s.ask().answer).toBeNull();
+    s.host.sent.length = 0;
+    expectCliOk(await s.resolve(typed, "--feedback", WORDS));
+    expect(s.ask()).toMatchObject({ answer: CHANGES, feedback: WORDS });
+    expect(s.host.sent[0]?.text).toContain(`${s.id} answered "Request changes" · `);
+    // Said again, it is the same answer.
+    expectCliOk(await s.resolve(typed, "--feedback", WORDS));
+    later(s);
+    expectCliOk(await s.rescope());
+  }
+  // Ship is still only Ship, and other words are the user's own.
+  const s = await shipAsked();
+  expectCliOk(await s.resolve("ship"));
+  expect(s.ask().answer).toBe("ship");
+  expect(isShipApproval(s.ask().answer)).toBe(false);
+});
+
+test("space around an answer stays out of the wake and the task comment", async () => {
+  const s = await shipAsked();
+  s.host.sent.length = 0;
+  expectCliOk(await s.resolve(" Hold\n"));
+  expect(s.host.tasks.comments.at(-1)?.body).toBe(`Answered: Hold (${s.id})`);
+  // One recorded with its space, before Request changes was tidied.
+  const { id } = s.store().openAsk({ ...s.ask(), issueId: s.task.id });
+  s.store().answerAsk(id, ` ${CHANGES}\n`, "user", s.host.now(), { feedback: WORDS });
+  expectCliOk(await s.host.runCli(["ask", "resolve", id]));
+  expect(s.host.sent.at(-1)?.text).toMatch(
+    /^\[captain\] a2 answered "Request changes" · [^\n]+\n\nFeedback:\nRename the button\./u,
+  );
+});
+
+test("status says that changes were requested, until a new ship ask or a reviewed new head", async () => {
+  const s = await shipAsked();
+  const status = async (...args: string[]) => {
+    const { rows, cursor } = parseCliJson((await s.as(["status", "--json", ...args])).stdout) as {
+      rows: { id: string; state: string; note: string; head: string | null }[];
+      cursor: string;
+    };
+    return { rows: rows.filter((each) => each.id === key && each.head !== null), cursor };
+  };
+  const ready = [{ state: "ready", head: H1, note: `review passed @${H1} · in_review` }];
+  const before = await status();
+  expect(before.rows).toMatchObject(ready);
+  expectCliOk(await s.resolve(CHANGES, "--feedback", WORDS));
+  const changes = [
+    { state: "changes", head: H1, note: `changes requested in ${s.id} @${H1} · in_review` },
+  ];
+  expect((await status()).rows).toMatchObject(changes);
+  expect((await status("--since", before.cursor)).rows).toMatchObject(changes);
+  expect((await s.as(["status"])).stdout).toMatch(
+    new RegExp(`^1 changes · [^]*\\n${key}  changes  changes requested in ${s.id} @${H1}`, "u"),
+  );
+  later(s);
+  // The same head can be asked about again, and then that question counts.
+  expectCliOk(await s.pass(await s.report(), true));
+  const [again] = s.store().asksOf(s.captainId, { open: true });
+  expect(again).toMatchObject({ kind: "ship", head: H1 });
+  expect((await status()).rows).toMatchObject(ready);
+  expectCliOk(
+    await s.host.runCli(["ask", "resolve", again!.id, "--answer", CHANGES, "--feedback", WORDS]),
+  );
+  expect((await status()).rows).toMatchObject([{ state: "changes" }]);
+  // Changes to an older head say nothing of a newer one.
+  later(s);
+  s.live.head = H2;
+  expectCliOk(await s.rescope(again!.id));
+  await s.updateOk({ ...checks, finalRound: true });
+  expectCliOk(await s.tell());
+  expectCliOk(await s.pass(await s.report()));
+  expect((await status()).rows).toMatchObject([{ state: "ready", head: H2 }]);
 });
 
 test("Request changes needs words, no other ship answer takes any, and Hold still does what it did", async () => {
@@ -209,6 +287,14 @@ test("help and skills give the Captain the whole way from the user's words to a 
     );
   expect(await help("ask", "resolve")).toContain("a ship ask Ship or Request changes");
   expect(await help("round", "rescope")).toMatch(/ship ask.*Request changes/u);
+
+  // The skill is found by that answer, and a sweep opens no second question for the same head.
+  expect(read("skills/captain-ship/SKILL.md").split(" --- ")[0]).toContain(
+    "answered Ship or Request changes",
+  );
+  expect(read("skills/captain-routines/SKILL.md")).toContain(
+    "no ship ask for that head, open or answered Ship, Request changes or Hold",
+  );
 
   const heading = "When the user requests changes";
   const ship = read("skills/captain-ship/SKILL.md");

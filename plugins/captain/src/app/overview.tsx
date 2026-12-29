@@ -899,6 +899,9 @@ const OverviewOtherButton = ({ hasDraft, onClick }: { hasDraft: boolean; onClick
   </TapButton>
 );
 
+/** Whether a kept draft opens the box. A ship question's waits in it until the user opens it. */
+const opensWith = (item: QueueItem, draft: string | null) => draft !== null && !isShipAsk(item);
+
 function StandardAnswer(p: {
   dismiss: () => void;
   ship: ShipLive;
@@ -907,14 +910,15 @@ function StandardAnswer(p: {
   root: HTMLDivElement | null;
   sending: boolean;
   onLater: () => void;
-  onError: (value: string | null) => void;
+  /** The answer box closed, so the answers moved up to where its buttons were. */
+  onClosed: () => void;
   commands: Pick<ReturnType<typeof useItemCommands>, "answer" | "fail" | "pending" | "retryWake">;
 }) {
   const { captainId, item, root, sending, commands } = p;
   const navigate = useBbNavigate();
   const sdk = useSdk();
   const [draft, setDraft] = useOtherDraft(captainId, item.key);
-  const [editing, setEditing] = useState(draft !== null);
+  const [editing, setEditing] = useState(opensWith(item, draft));
   const other = editing ? (draft ?? "") : null;
   const setOther = (value: string | null) => {
     setDraft(value);
@@ -948,11 +952,13 @@ function StandardAnswer(p: {
           onCancel={() => {
             if (isShipAsk(item)) setEditing(false);
             else setOther(null);
+            p.onClosed();
             root?.focus();
           }}
           onSend={(text, feedback) => {
             root?.focus();
             setEditing(false);
+            p.onClosed();
             void commands.answer(item.id, text, feedback).then((ok) => {
               if (ok) setDraft(null);
               return ok;
@@ -1017,6 +1023,8 @@ function Answer({
   const { review, ship } = useShipAskReview(captainId, item);
   // A line that goes away over the answers brings Dismiss up to where Ship was.
   const meant = useMeant(ship.lines);
+  const [closed, setClosed] = useState(0);
+  const settled = useMeant(String(closed));
   const sending = isSending(item);
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   const closeLater = (until?: number) => {
@@ -1030,6 +1038,12 @@ function Answer({
       tabIndex={-1}
       className="flex min-w-0 flex-col gap-2 ps-8 pe-2 pb-2 text-xs outline-none"
       data-testid="captain-overview-answer"
+      // The second tap on a box's Cancel was not meant for the answer that came up under it.
+      onClickCapture={(press) => {
+        if (settled(press)) return;
+        press.preventDefault();
+        press.stopPropagation();
+      }}
     >
       {item.kind === "ask" && item.askKind === "ship" ? (
         <ShipAskBody item={item} captainId={captainId} review={review} />
@@ -1063,7 +1077,7 @@ function Answer({
           root={root}
           sending={sending}
           onLater={closeLater}
-          onError={setError}
+          onClosed={() => setClosed((times) => times + 1)}
           commands={commands}
         />
       )}

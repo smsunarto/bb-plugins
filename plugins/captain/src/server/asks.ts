@@ -6,6 +6,7 @@ import {
   trimAnswer,
   isPlanAnswer,
   PLAN_ANSWERS,
+  PLAN_CHANGES,
   PLAN_MAX_BYTES,
   planFeedbackProblem,
 } from "../contract/ask-answer.ts";
@@ -763,7 +764,7 @@ export async function deliverAnswer(
           ? answerWake(deps.files, ask.id, ask.answer, subject)
           : deps.files.read("answer-feedback", {
               id: ask.id,
-              answer: ask.answer,
+              answer: answerLine(ask.answer).text,
               subject,
               feedback: ask.feedback,
             });
@@ -922,10 +923,17 @@ function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | nul
   return blockers;
 }
 
+/** The answer as recorded. On a ship ask Request changes counts in any capitals, unlike Ship. */
+function givenAnswer(ask: Ask, raw: string): string {
+  const answer = normalizeAnswer(raw);
+  return ask.kind === "ship" && trimAnswer(answer).toLowerCase() === PLAN_CHANGES.toLowerCase()
+    ? PLAN_CHANGES
+    : answer;
+}
+
 function answerBody(ask: Ask, answer: string, feedback: string | null) {
-  const answered = answerLine(answer).full
-    ? `Answered: ${answer} (${ask.id})`
-    : `Answered (${ask.id}):\n\n${answer}`;
+  const { full, text } = answerLine(answer);
+  const answered = full ? `Answered: ${text} (${ask.id})` : `Answered (${ask.id}):\n\n${answer}`;
   return feedback === null ? answered : `${answered}\n\n${feedback}`;
 }
 export async function postAnsweredComment(
@@ -975,7 +983,7 @@ export async function resolveAsk(
   // The user's shell has no thread, so the ask itself names its Captain.
   const ask = askOrRefuse(deps.store, address);
   deps.store.requireNotArchiving(ask.captainId);
-  const answer = rawAnswer === null ? null : normalizeAnswer(rawAnswer);
+  const answer = rawAnswer === null ? null : givenAnswer(ask, rawAnswer);
   const feedback = rawFeedback?.trim() || null;
   const by = answerer(ask, fromThread);
   const captain = deps.registry.get(ask.captainId);

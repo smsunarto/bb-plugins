@@ -796,3 +796,68 @@ test.each([1000, 150])(
     await page.context().close();
   },
 );
+
+/** A finger taps Cancel of an open question's box twice, at each of some places and paces. */
+async function tapCancelTwice(scene: Scene, from: string, open: (page: Page) => Promise<unknown>) {
+  const came: string[] = [];
+  await Promise.all(
+    [320, 390, 430].map(async (width) => {
+      const page = await pages.open(width - 32, {
+        viewport: { width, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+      });
+      for (const across of [0.1, 0.5, 0.9])
+        for (const gap of [40, 150, 300, 480]) {
+          const what = `${width} px, at ${across}, ${gap} ms`;
+          await draw(page, scene, from);
+          await pass(page, 1000);
+          await open(page);
+          await pass(page, 1000);
+          await page.locator('button:has-text("Request changes")').tap();
+          await pass(page, 1000);
+          const cancel = page.locator('button:has-text("Cancel")');
+          await cancel.scrollIntoViewIfNeeded();
+          const box = (await cancel.boundingBox())!;
+          const at = { x: box.x + box.width * across, y: box.y + box.height / 2 };
+          expect(await under(page, at), what).toBe("Cancel");
+          await page.touchscreen.tap(at.x, at.y);
+          await pass(page, gap);
+          const there = await under(page, at);
+          came.push(`${width} ${there}`);
+          await page.touchscreen.tap(at.x, at.y);
+          await pass(page, SETTLE_MS);
+          expect(await sent(page), `${what}, on ${there}`).toEqual([]);
+          expect(await cancel.count(), what).toBe(0);
+          // The answer there still takes the next tap.
+          if (gap < 480 || !/^(?:Ship|Approve|Hold|Dismiss)/u.test(there)) continue;
+          await page.touchscreen.tap(at.x, at.y);
+          await pass(page, 20);
+          expect(await sent(page), `${what}, later`).toHaveLength(1);
+        }
+      await page.context().close();
+    }),
+  );
+  return came;
+}
+test("a double tap on Cancel of a change's box, where Ship comes back, ships nothing", async () => {
+  const came = await tapCancelTwice({}, named("Ship BBP-1"), (page) => toggle(page, "ask:a1"));
+  for (const width of [320, 390, 430])
+    expect(came).toContainEqual(expect.stringMatching(new RegExp(`^${width} Ship`, "u")));
+}, 120_000);
+test.each([
+  ["change", {}, "Change 1"],
+  ["plan", PLANS, "Approve plan 1"],
+] as const)(
+  "nor does one in the Overview answer or dismiss a %s",
+  async (_, scene, title) => {
+    const row = `button[aria-controls]:has([title="${title}"])`;
+    const came = await tapCancelTwice({ ...scene, overview: true }, row, async (page) => {
+      const closed = page.locator(`${row}[aria-expanded="false"]`);
+      if ((await closed.count()) > 0) await closed.tap();
+    });
+    // Dismiss, or an answer, was there to be tapped.
+    expect(came).toContainEqual(expect.stringMatching(/ (?:Ship|Approve|Hold|Dismiss)/u));
+  },
+  120_000,
+);

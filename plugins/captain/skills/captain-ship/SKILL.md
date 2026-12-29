@@ -1,6 +1,6 @@
 ---
 name: captain-ship
-description: Ship crew work after the user approved it, by merging its PR or, for a direct-ship repo, fast-forwarding the target branch to the reviewed head, and go live after landing. Use when a ship ask was answered Ship, when reloading or deploying after landing or incident repair, when ordering several approved changes, or when deciding whether a repo ships direct.
+description: Ship crew work after the user approved it, by merging its PR or, for a direct-ship repo, fast-forwarding the target branch to the reviewed head, and go live after landing. Use when a ship ask was answered Ship or Request changes, when reloading or deploying after landing or incident repair, when ordering several approved changes, or when deciding whether a repo ships direct.
 ---
 
 # Captain ship
@@ -43,7 +43,7 @@ The grant covers one change at one full head, once. Before shipping, confirm the
 
 ### When the user requests changes
 
-The user pressed **Request changes** on the ship ask and wrote what to change. The words follow the answer under `Feedback:`, and `bb captain ask show <id> --json` has them as `feedback`. Check there that `answeredBy` is `user`. That answer is the go-ahead for the fix and its review, so never ask whether to go on.
+The user pressed **Request changes** on the ship ask and wrote what to change. The words follow the answer under `Feedback:`, and `bb captain ask show <id> --json` has them as `feedback`. Check there that `answeredBy` is `user`. That answer is the go-ahead for the fix and its review, so never ask whether to go on. The task's row in `bb captain status` reads `changes` until a new head is reviewed or a new ship ask opens.
 
 1. Send the feedback to the task's Implement thread in the user's own words: `bb captain tell <task> --role Implement --message-file <file>`. Add only what it needs to act on them. Ask the user only when the words can be read in ways that lead to different work.
 2. Save nothing on the review round until step 3.
