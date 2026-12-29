@@ -26,7 +26,7 @@ import { clearAllDispatchToasts } from "../background-fire/toast-store";
 import { setFanoutTargets } from "../multi-model-fanout/store";
 import { inTurn } from "./hand-picks";
 import { noHandPicks } from "./pick-by-hand";
-import { noteTyped } from "../composer-settings/useSettingKeywords";
+import { noteEdit } from "../composer-settings/useSettingKeywords";
 import { applyPick, PopupPicksContext, savedPicks, savePicks } from "./saved-picks";
 import { watchPicks } from "./watch-picks";
 
@@ -199,7 +199,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
 beforeAll(() => Promise.all([import("./popup"), import("./preset-picker"), import("../../app")]));
 beforeEach(() => {
   world = bbWorld();
-  editor.noteTyped = noteTyped;
+  editor.noteEdit = noteEdit;
   sdk = worldSdk(world);
   started = async () => ({ threadId: "thr_new" });
   const pc = { hostId: "host_pc", environmentProviderId: "project-checkout" };

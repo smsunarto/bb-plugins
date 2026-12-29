@@ -273,6 +273,16 @@ function changedSpan(previous: string, next: string) {
 }
 
 /**
+ * Which characters of `next` the person typed, as `1` or `0` for each, after the edit from
+ * `previous`. `typed` is the same for `previous`.
+ */
+export function spliceTyped(typed: string, previous: string, next: string, byHand: boolean) {
+  const { start, previousEnd, end } = changedSpan(previous, next);
+  const inserted = (byHand ? "1" : "0").repeat(end - start);
+  return typed.slice(0, start) + inserted + typed.slice(previousEnd);
+}
+
+/**
  * Where one occurrence of a token is after the edit from `previous` to `next`: moved along when
  * the edit was before it, unchanged when after it, and null when the edit touched it. A pure
  * insertion or deletion may line up in several places, as deleting `#web ` before `#dev-pc`
@@ -340,13 +350,16 @@ export function cutKeywords(
   const removed = (position: number) =>
     cuts.reduce((total, cut) => total + (cut.to <= position ? cut.to - cut.from : 0), 0);
 
-  let text = "";
-  let position = 0;
-  for (const cut of cuts) {
-    text += draft.text.slice(position, cut.from);
-    position = cut.to;
+  /** The same cuts in a string as long as the draft's text. */
+  function cut(text: string) {
+    let kept = "";
+    let position = 0;
+    for (const { from, to } of cuts) {
+      kept += text.slice(position, from);
+      position = to;
+    }
+    return kept + text.slice(position);
   }
-  text += draft.text.slice(position);
   const mentions: ComposerMention[] = draft.mentions.map((mention) => {
     const shift = removed(mention.from);
     return shift === 0
@@ -357,5 +370,5 @@ export function cutKeywords(
     const by = removed(match.from);
     return { ...match, from: match.from - by, to: match.to - by };
   }
-  return { next: { text, mentions }, move };
+  return { next: { text: cut(draft.text), mentions }, move, cut };
 }

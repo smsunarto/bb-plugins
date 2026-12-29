@@ -102,7 +102,9 @@ export function worldSdk(world: World) {
 }
 
 /** The plugin's editor, as far as it reports what the user typed. A test connects it. */
-export const editor = { noteTyped(_text: string) {} };
+export const editor = {
+  noteEdit(_key: string, _previous: string, _text: string, _byHand: boolean) {},
+};
 
 const STEPS = [
   "projectId",
@@ -217,7 +219,7 @@ export class BbComposer {
   }
   /** The user's typing, which the editor reports, against text that code puts in. */
   type(text: string) {
-    editor.noteTyped(text);
+    editor.noteEdit(this.key, this.text, text, true);
     this.put(text);
   }
   private put(text: string) {

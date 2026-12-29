@@ -1,4 +1,4 @@
-import { noteTyped } from "./composer-settings/useSettingKeywords";
+import { noteEdit } from "./composer-settings/useSettingKeywords";
 import { PopupEditor } from "./new-thread/overlay";
 import {
   experimental_ComposerRoot as ComposerRoot,
@@ -506,7 +506,8 @@ export function PromptBoxInternal({
   const attachmentNamesRef = useRef<ReadonlySet<string>>(new Set());
   const attachmentItemsRef = useRef<readonly ComposerAttachment[]>([]);
   const onUpdateAttachmentsRef = useRef(onUpdateAttachments);
-  const attachmentDraftKeyRef = useRef<string | null>(null);
+  const composerKeyRef = useRef(composer.key);
+  const isTypingRef = useRef(false);
   const attachmentHistoryRef = useRef(new Map<string, AttachmentHistoryEntry>());
   const setAttachmentPresenceRef = useRef<(id: string, present: boolean) => void>(() => {});
   const attachFilesWithHistoryRef = useRef<
@@ -658,7 +659,7 @@ export function PromptBoxInternal({
   }, [onUpdateAttachments]);
 
   useEffect(() => {
-    attachmentDraftKeyRef.current = composerKey;
+    composerKeyRef.current = composerKey;
   }, [composerKey]);
 
   const removeHistoryAttachments = useCallback(
@@ -700,8 +701,7 @@ export function PromptBoxInternal({
   const setAttachmentPresence = useCallback(
     (id: string, present: boolean) => {
       const entry = attachmentHistoryRef.current.get(id);
-      if (!entry || entry.present === present || entry.draftKey !== attachmentDraftKeyRef.current)
-        return;
+      if (!entry || entry.present === present || entry.draftKey !== composerKeyRef.current) return;
       cancel();
       entry.present = present;
       if (entry.attachments === null) return;
@@ -718,7 +718,7 @@ export function PromptBoxInternal({
       const id = nanoid();
       const entry: AttachmentHistoryEntry = {
         attachments: null,
-        draftKey: attachmentDraftKeyRef.current,
+        draftKey: composerKeyRef.current,
         positions: [],
         present: true,
       };
@@ -746,7 +746,7 @@ export function PromptBoxInternal({
       const id = nanoid();
       const entry: AttachmentHistoryEntry = {
         attachments: [attachment],
-        draftKey: attachmentDraftKeyRef.current,
+        draftKey: composerKeyRef.current,
         positions: [],
         present: false,
       };
@@ -1011,6 +1011,12 @@ export function PromptBoxInternal({
         handleKeyDown: (_view, event) => {
           return handleEditorKeyDownRef.current(event);
         },
+        // Only the keyboard gets here. Its edit follows at once, or never.
+        handleTextInput: () => {
+          isTypingRef.current = true;
+          queueMicrotask(() => (isTypingRef.current = false));
+          return false;
+        },
         handlePaste: (view, event, slice) => {
           if (
             secretPasteRef.current.handlePaste(event, {
@@ -1068,8 +1074,9 @@ export function PromptBoxInternal({
               };
         }
         const nextValue = promptEditorValueFromDoc(updatedEditor.state.doc);
+        const previous = lastSyncedEditorValueRef.current?.text ?? "";
         lastSyncedEditorValueRef.current = nextValue;
-        if (transaction.docChanged) noteTyped(nextValue.text);
+        noteEdit(composerKeyRef.current, previous, nextValue.text, isTypingRef.current);
         onChangeRef.current(nextValue.text, nextValue.mentions);
         syncTriggerStateRef.current(updatedEditor);
         if (transaction.getMeta("uiEvent") !== undefined) {

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // What the pill shows while the machine's answer, or a settle to a mode it allows, is on its way.
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { Profiler } from "react";
+import { Profiler, useLayoutEffect } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   bb,
@@ -170,6 +171,128 @@ it("shows the first composer's mode on return, whatever became of the next one's
   await settle();
   expect(frames).toEqual([FULL]);
   expect(bb.calls).toHaveLength(2);
+});
+
+it("settles again once the mode and the limit have moved away from the refused ones", async () => {
+  bb.ceiling = "auto";
+  bb.refuses.add("auto");
+  open(null);
+  await screen.findByText(REFUSED);
+  bb.refuses.clear();
+  await pick(/Accept Edits/);
+  await settle();
+  setCeiling("full");
+  await pick(/Full Access/);
+  await settle();
+  setCeiling("auto");
+  await waitFor(() => expect(trigger().textContent).toContain(AUTO));
+  expect(bb.calls.map((call) => call.permissionMode)).toEqual([
+    "auto",
+    "accept-edits",
+    "full",
+    "auto",
+  ]);
+});
+
+it("settles again once the limit alone went up and came back", async () => {
+  bb.ceiling = "auto";
+  bb.refuses.add("auto");
+  open(null);
+  await screen.findByText(REFUSED);
+  bb.refuses.clear();
+  setCeiling("full");
+  await settle();
+  setCeiling("auto");
+  await waitFor(() => expect(trigger().textContent).toContain(AUTO));
+});
+
+it("keeps a composer's refusal when another composer's late settle is refused too", async () => {
+  bb.ceiling = "auto";
+  bb.refuses.add("auto");
+  bb.newThreadKey = "a";
+  open(null);
+  await screen.findByText(REFUSED);
+  bb.hold = { release() {} };
+  openNext("b");
+  await waitFor(() => expect(bb.calls).toHaveLength(2));
+  await settle();
+  const next = bb.hold;
+  openNext("a");
+  await act(async () => next.release());
+  await settle();
+  // The machine is read again and answers the same.
+  for (const known of [false, true]) {
+    act(() => {
+      bb.machineKnown = known;
+      publish();
+    });
+    await settle();
+  }
+  expect(trigger().textContent).toContain(FULL);
+  expect(bb.calls).toHaveLength(2);
+});
+
+it("shimmers until the later of two overlapping settles ends, not the first", async () => {
+  bb.ceiling = "auto";
+  bb.newThreadKey = "a";
+  bb.hold = { release() {} };
+  open(null);
+  await waitFor(() => expect(bb.calls).toHaveLength(1));
+  await settle();
+  const first = bb.hold;
+  openNext("b");
+  await waitFor(() => expect(bb.calls).toHaveLength(2));
+  await settle();
+  const second = bb.hold;
+  expect(second).not.toBe(first);
+  await act(async () => first.release());
+  await settle();
+  expect(frames).toEqual(["shimmer"]);
+  await act(async () => second.release());
+  await settle();
+  expect(frames).toEqual(["shimmer", AUTO]);
+});
+
+it("never paints the mode about to change", async () => {
+  bb.threadId = null;
+  bb.mode = "full";
+  // One mode draws no menu, whose own layout effects would run every waiting effect.
+  bb.modes = ["auto"];
+  bb.hold = { release() {} };
+  publish();
+  const host = document.body.appendChild(document.createElement("div"));
+  // The observer runs once React's task is over, which is when a browser could paint. A slow
+  // commit ends that task before ordinary effects run; `act` would run them all first.
+  const SlowCommit = () => {
+    useLayoutEffect(() => {
+      const end = performance.now() + 30;
+      while (performance.now() < end);
+    }, []);
+    return null;
+  };
+  const painted: string[] = [];
+  new MutationObserver(() => {
+    painted.push(host.querySelector("button") ? "mode" : "shimmer");
+  }).observe(host, { childList: true, subtree: true });
+  const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  environment.IS_REACT_ACT_ENVIRONMENT = false;
+  const root = createRoot(host);
+  try {
+    root.render(
+      <>
+        <ComposerPermissionControl />
+        <SlowCommit />
+      </>,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(bb.calls).toHaveLength(1);
+    expect(painted[0]).toBe("shimmer");
+    expect(painted).not.toContain("mode");
+  } finally {
+    root.unmount();
+    host.remove();
+    environment.IS_REACT_ACT_ENVIRONMENT = true;
+  }
 });
 
 it("does not settle again after a pick by hand that BB refuses, and keeps its message", async () => {
