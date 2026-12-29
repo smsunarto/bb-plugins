@@ -1,18 +1,21 @@
 import { useTemplateChange } from "./useTemplateChange";
 import { migrateTemplates } from "./store";
 import { useEffect, useState } from "react";
-import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_showErrorToast as showErrorToast,
+  type PluginComposerApi,
+} from "@get-bb/plugin-sdk/app";
 import { OPEN_PROMPT_STASH_EVENT, type OpenPromptStashDetail } from "./events";
 
 type DialogComponent = typeof import("./PromptStashDialog").default;
 
 export function PromptStashOverlay() {
   const { mutate } = useTemplateChange();
-  const [migrationFailed, setMigrationFailed] = useState(false);
+  const [migration, setMigration] = useState<"failed" | "retrying" | null>(null);
   function migrate() {
     void migrateTemplates((entries) => mutate({ type: "add", entries })).then(
-      () => setMigrationFailed(false),
-      () => setMigrationFailed(true),
+      () => setMigration(null),
+      () => setMigration("failed"),
     );
   }
   useEffect(migrate, [mutate]);
@@ -39,7 +42,8 @@ export function PromptStashOverlay() {
           setState({ open: true, composer });
           return undefined;
         },
-        () => undefined,
+        (error: unknown) =>
+          showErrorToast({ error, fallbackMessage: "Could not open prompt templates" }),
       );
     };
     window.addEventListener(OPEN_PROMPT_STASH_EVENT, onOpen);
@@ -52,7 +56,15 @@ export function PromptStashOverlay() {
   if (!Dialog || !state.open) return null;
   return (
     <Dialog
-      retryMigration={migrationFailed ? migrate : undefined}
+      retryMigration={
+        migration
+          ? () => {
+              setMigration("retrying");
+              migrate();
+            }
+          : undefined
+      }
+      isMigrating={migration === "retrying"}
       open={state.open}
       composer={state.composer}
       onOpenChange={(open) => setState((prev) => (open ? prev : { ...prev, open: false }))}

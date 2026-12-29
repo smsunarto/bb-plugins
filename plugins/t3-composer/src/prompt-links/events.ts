@@ -1,8 +1,8 @@
 import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
 import type { ParsedPromptLink } from "./url";
 
-export const PROMPT_LINK_RECEIVED_EVENT = "t3-composer:prompt-link";
-export const PROMPT_LINK_NOTICE_EVENT = "t3-composer:prompt-link-notice";
+/** Says that a link or a notice is waiting. */
+export const PROMPT_LINK_EVENT = "t3-composer:prompt-link";
 
 export interface PromptLinkSeed {
   text: string;
@@ -21,13 +21,22 @@ export interface PromptLinkNotice {
   autoDismissMs?: number;
 }
 
-// Links and notices wait here until the overlay takes them, each link once.
+// Links and notices wait here until the prompt-link UI takes them, each once.
 let waitingLinks: readonly ParsedPromptLink[] = [];
-let bufferedNotice: PromptLinkNotice | null = null;
+let waitingNotice: PromptLinkNotice | null = null;
 
 export function emitIncomingPromptLink(link: ParsedPromptLink): void {
   waitingLinks = [...waitingLinks, link];
-  if (typeof window !== "undefined") window.dispatchEvent(new Event(PROMPT_LINK_RECEIVED_EVENT));
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(PROMPT_LINK_EVENT));
+}
+
+export function emitPromptLinkNotice(notice: PromptLinkNotice): void {
+  waitingNotice = notice;
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(PROMPT_LINK_EVENT));
+}
+
+export function hasPromptLinkNews(): boolean {
+  return waitingLinks.length > 0 || waitingNotice !== null;
 }
 
 export function takePromptLinks(): readonly ParsedPromptLink[] {
@@ -36,18 +45,13 @@ export function takePromptLinks(): readonly ParsedPromptLink[] {
   return links;
 }
 
-export function emitPromptLinkNotice(notice: PromptLinkNotice): void {
-  bufferedNotice = notice;
-  if (typeof window !== "undefined") window.dispatchEvent(new Event(PROMPT_LINK_NOTICE_EVENT));
-}
-
 export function takePromptLinkNotice(): PromptLinkNotice | null {
-  const notice = bufferedNotice;
-  bufferedNotice = null;
+  const notice = waitingNotice;
+  waitingNotice = null;
   return notice;
 }
 
 export function resetPromptLinkBuffersForTest(): void {
   waitingLinks = [];
-  bufferedNotice = null;
+  waitingNotice = null;
 }

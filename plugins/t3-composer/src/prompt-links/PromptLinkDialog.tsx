@@ -34,7 +34,14 @@ import { applySelection } from "../composer-settings/apply-selection";
 import { currentPlaces } from "../machine-picker/machine-data";
 import { stashComposerDraft } from "../prompt-stash/events";
 import { isSideChatComposer } from "../side-chat-composer";
-import { emitIncomingPromptLink, type PromptLinkNotice, type PromptLinkSeed } from "./events";
+import {
+  PROMPT_LINK_EVENT,
+  emitIncomingPromptLink,
+  takePromptLinkNotice,
+  takePromptLinks,
+  type PromptLinkNotice,
+  type PromptLinkSeed,
+} from "./events";
 import {
   formatPromptWithPr,
   matchProjectByRepo,
@@ -47,13 +54,27 @@ const WAIT_LIMIT_MS = 8_000;
 /** A link that opens sooner says nothing about waiting. */
 const WAIT_NOTICE_DELAY_MS = 300;
 
-export interface PromptLinkDialogProps {
-  /** The link to open. The next one follows once `onIncomingHandled` has been called for it. */
-  incoming: ParsedPromptLink | null;
-  notice: PromptLinkNotice | null;
-  onIncomingHandled: () => void;
-  onNoticeDismiss: () => void;
-  onNoticeShow: (notice: PromptLinkNotice) => void;
+/** One link opens at a time. The others wait behind it until it is handled. */
+function useIncomingLinks() {
+  const [links, setLinks] = useState<readonly ParsedPromptLink[]>([]);
+  const [notice, setNotice] = useState<PromptLinkNotice | null>(null);
+  useEffect(() => {
+    const receive = () => {
+      const received = takePromptLinks();
+      if (received.length > 0) setLinks((current) => [...current, ...received]);
+      const nextNotice = takePromptLinkNotice();
+      if (nextNotice) setNotice(nextNotice);
+    };
+    window.addEventListener(PROMPT_LINK_EVENT, receive);
+    receive();
+    return () => window.removeEventListener(PROMPT_LINK_EVENT, receive);
+  }, []);
+  return {
+    incoming: links[0] ?? null,
+    finishIncoming: () => setLinks((current) => current.slice(1)),
+    notice,
+    setNotice,
+  };
 }
 
 interface ResolvedPromptLink {
@@ -363,13 +384,8 @@ function PromptLinkBanner({
 
 const NOTICE_ICONS = { warning: "AlertTriangle", success: "Check", default: "Copy" } as const;
 
-export default function PromptLinkDialog({
-  incoming,
-  notice,
-  onIncomingHandled,
-  onNoticeDismiss,
-  onNoticeShow,
-}: PromptLinkDialogProps) {
+export default function PromptLinkDialog() {
+  const { incoming, finishIncoming, notice, setNotice } = useIncomingLinks();
   const scopeProps = usePortalScopeProps();
   const sdk = useSdk();
   const navigate = useBbNavigate();
@@ -404,9 +420,9 @@ export default function PromptLinkDialog({
         ...resolved.notices,
         ...extraNotices,
       ]);
-      if (merged) onNoticeShow(merged);
+      if (merged) setNotice(merged);
     },
-    [onNoticeShow],
+    [setNotice],
   );
 
   const { mutate } = useTemplateChange();
@@ -422,7 +438,7 @@ export default function PromptLinkDialog({
       }
     }
     const initialBanner = buildSafetyMessages(link, resolved.warnings, resolved.notices);
-    if (initialBanner) onNoticeShow(initialBanner);
+    if (initialBanner) setNotice(initialBanner);
 
     const onReconciled: Reconciled = (applied, error) =>
       reportReconciledSelection(resolved, applied, error);
@@ -481,7 +497,7 @@ export default function PromptLinkDialog({
     const isTargetMissing = target.fills && !target.composer;
     if (!projectMatch || isTargetMissing) {
       fail(link, (projectMatch && target.error) || "Could not load projects");
-      onIncomingHandled();
+      finishIncoming();
       return;
     }
 
@@ -516,7 +532,7 @@ export default function PromptLinkDialog({
       setPendingConfirm(resolved);
       return;
     }
-    onIncomingHandled();
+    finishIncoming();
     await applyResolvedLink(resolved, false);
   });
 
@@ -537,14 +553,14 @@ export default function PromptLinkDialog({
 
   useEffect(() => {
     if (!notice?.autoDismissMs) return;
-    const timer = window.setTimeout(onNoticeDismiss, notice.autoDismissMs);
+    const timer = window.setTimeout(() => setNotice(null), notice.autoDismissMs);
     return () => window.clearTimeout(timer);
-  }, [notice, onNoticeDismiss]);
+  }, [notice, setNotice]);
 
   const confirmAndApply = (stashCurrentFirst: boolean) => {
     if (!pendingConfirm) return;
     setPendingConfirm(null);
-    onIncomingHandled();
+    finishIncoming();
     void applyResolvedLink(pendingConfirm, stashCurrentFirst);
   };
 
@@ -563,7 +579,7 @@ export default function PromptLinkDialog({
           pending={pendingConfirm}
           onCancel={() => {
             setPendingConfirm(null);
-            onIncomingHandled();
+            finishIncoming();
           }}
           onConfirm={confirmAndApply}
         />
@@ -579,7 +595,7 @@ export default function PromptLinkDialog({
               icon={<Icon name={NOTICE_ICONS[notice.variant]} className="size-4" aria-hidden />}
               title={notice.title}
               dismissLabel="Dismiss notice"
-              onDismiss={onNoticeDismiss}
+              onDismiss={() => setNotice(null)}
             >
               {notice.messages.length > 0 ? (
                 <AlertDescription className="text-xs">{notice.messages.join(" ")}</AlertDescription>
@@ -594,7 +610,7 @@ export default function PromptLinkDialog({
               dismissLabel="Cancel prompt link"
               onDismiss={() => {
                 setIsWaiting(false);
-                onIncomingHandled();
+                finishIncoming();
               }}
             >
               <AlertDescription className="flex flex-col gap-2 text-xs">
