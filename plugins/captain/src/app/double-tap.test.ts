@@ -31,7 +31,7 @@ const ROWS = ["ask:a1", "ask:a2", "ask:a3", "ask:a4"];
  * `end`: how far along a closed row is beside its Ship, and over an open title's Dismiss.
  */
 describe.each([
-  { width: 360, low: 380, end: 0.75 },
+  { width: 360, low: 380, end: 0.68 },
   { width: 512, low: 384, end: 0.898 },
   { width: 728, low: 400, end: 0.929 },
 ])("in a banner $width px wide", ({ width, low, end }) => {

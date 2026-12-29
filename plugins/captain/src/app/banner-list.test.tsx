@@ -332,6 +332,7 @@ describe("answering from a row that says why to look first", () => {
     // Enter does nothing, on a row just reached; nor does the second click of a double one.
     expect(U.key(button, "Enter")).toBe(false);
     pass(550);
+    fireEvent.pointerDown(button);
     U.mouse(button, 2);
     expect(view.inputsOf("resolveAsk")).toEqual([]);
     U.mouse(button);
