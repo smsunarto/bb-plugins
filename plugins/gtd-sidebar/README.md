@@ -93,8 +93,8 @@ background work is also live, because the user can act now.
 
 ### Project groups
 
-Once threads from two or more projects are in view, every shelf but Captains
-and Settled splits into project groups: a header naming the project, then that project's threads. Use **Settings → Plugins → GTD Sidebar → Group threads by project**
+Once threads from two or more projects are in view, every shelf but Captains,
+Settled and Archived splits into project groups: a header naming the project, then that project's threads. Use **Settings → Plugins → GTD Sidebar → Group threads by project**
 to hide or restore project groups. The choice persists across reloads. The
 header folds the group; a folded header shows `needs-you / total` while
 something inside asks for you, and the total alone otherwise. The header's

@@ -101,7 +101,11 @@ export function useArchivePages(
   });
   const readAgain = useCommittedEvent(() => {
     stopReading();
-    void read(0, Math.max(entries.length, ARCHIVE_PAGE_SIZE));
+    // A finished list asks for more than it holds, to see that it still ends.
+    const limit = end
+      ? (Math.floor(entries.length / ARCHIVE_PAGE_SIZE) + 1) * ARCHIVE_PAGE_SIZE
+      : Math.max(entries.length, ARCHIVE_PAGE_SIZE);
+    void read(0, limit);
   });
   const retry = useCommittedEvent(() => {
     if (failedMore.current) readMore();

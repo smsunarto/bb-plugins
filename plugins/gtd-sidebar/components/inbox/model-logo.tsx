@@ -33,6 +33,7 @@ export function ModelLogo({
     >
       <svg
         aria-hidden
+        className="size-full"
         viewBox={mark === null ? "-8 -39 507 507" : "0 0 24 24"}
         fill="currentColor"
         fillRule="evenodd"

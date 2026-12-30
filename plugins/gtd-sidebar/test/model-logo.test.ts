@@ -193,9 +193,9 @@ describe("the backend", () => {
       } as never,
     });
     onTestFinished(() => host.harness.lifecycle.dispose());
-    const turn = (id: string, providerId = "bb-harness") =>
+    const turn = (id: string, providerId = "bb-harness", visibility = "visible") =>
       host.harness.behavior.emitThreadEvent("thread.active", {
-        thread: makeThreadResponse({ id, providerId, status: "active" }),
+        thread: makeThreadResponse({ id, providerId, visibility, status: "active" } as never),
       } as never);
     return {
       ask: createThreadModels(host.bb),
@@ -234,6 +234,7 @@ describe("the backend", () => {
     models.a = "x-ai/grok-4";
     await turn("a");
     await turn("codex", "codex");
+    await turn("worker", "bb-harness", "hidden");
     assert.deepEqual(read, ["a"], "a turn alone reads nothing");
     assert.deepEqual(invalidated(), [[modelTag("a")]]);
     assert.deepEqual(await ask(["a"]), { a: "x-ai/grok-4" });

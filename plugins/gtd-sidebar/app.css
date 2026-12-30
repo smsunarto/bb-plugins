@@ -382,10 +382,6 @@
     justify-content: flex-end;
   }
 }
-.gtd-model-logo svg {
-  width: 100%;
-  height: 100%;
-}
 /* Hidden Captains sit behind a labelled divider, not a heading: smaller than a
    project or a Captain, and run out to the edge by a hairline no shelf has. */
 [data-gtd-shelved-group] .gtd-project-group-toggle {

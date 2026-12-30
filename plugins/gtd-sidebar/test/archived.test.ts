@@ -361,6 +361,35 @@ describe("failed", () => {
     assert.equal(rows().length, 12);
   });
 
+  for (const total of [50, 70, 80, 100]) {
+    it(`stays finished through a refresh of ${total} threads, and finds an added one`, async () => {
+      archive = ids(total).map((id, index) => entry(id, 3 + index));
+      await mount();
+      open();
+      await waitFor(() => assert.equal(rows().length, 50));
+      while (more()) {
+        const done = reads.length;
+        fireEvent.click(more()!);
+        await waitFor(() => assert.ok(reads.length > done && loader() === null));
+      }
+      assert.equal(rows().length, total);
+      const page = deferred<Entry[]>();
+      answers = [() => page.promise];
+      const done = reads.length;
+      change("t0");
+      await waitFor(() => assert.equal(reads.length, done + 1));
+      assert.equal(loader(), null);
+      archive = [entry("added", 2), ...archive];
+      await act(async () => page.resolve(archive.slice(0, reads[done]!.limit)));
+      assert.equal(rows().length, total + 1);
+      assert.equal(rows()[0], "added");
+      assert.equal(loader(), null);
+      assert.equal(more(), null);
+      await settle();
+      assert.equal(reads.length, done + 1, "nothing is left to read");
+    });
+  }
+
   it("reads loaded rows again without a sign of it", async () => {
     archive = ids(12).map((id, index) => entry(id, 3 + index));
     await mount();

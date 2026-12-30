@@ -45,7 +45,8 @@ export function createThreadModels(bb: BbPluginApi) {
   // not the thread is remembered: a row can hold the null of a failed read, or an
   // answer from before the backend restarted.
   bb.events.on("thread.active", ({ thread }) => {
-    if (thread.providerId !== HARNESS_PROVIDER_ID) return;
+    // The sidebar never draws a hidden thread.
+    if (thread.providerId !== HARNESS_PROVIDER_ID || thread.visibility === "hidden") return;
     models.delete(thread.id);
     bb.rpc.experimental_invalidate([modelTag(thread.id)]);
   });
