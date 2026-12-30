@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ExperimentalComposerCommandSuggestion } from "@get-bb/plugin-sdk/app";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { MentionMenu } from "./MentionMenu";
 
 afterEach(() => {

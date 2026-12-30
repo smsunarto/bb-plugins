@@ -1,4 +1,4 @@
-import { mock, test } from "bun:test";
+import { test, vi } from "vite-plus/test";
 import assert from "node:assert/strict";
 
 import { createFakeContext } from "../fake-context.ts";
@@ -10,7 +10,7 @@ function args(path: string) {
 }
 
 test("cat prints the file content", async () => {
-  const readFile = mock<DotfilesGit["readFile"]>(async () => ({
+  const readFile = vi.fn<DotfilesGit["readFile"]>(async () => ({
     content: "alias ls=eza\n",
     sha256: "sha",
   }));

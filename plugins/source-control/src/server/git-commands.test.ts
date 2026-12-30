@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { madeByCommand } from "./git-commands.ts";
 import { DID_NOTHING, withEvents } from "./thread-did.ts";
 

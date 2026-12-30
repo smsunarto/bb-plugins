@@ -7,7 +7,7 @@ import {
 } from "@bb-plugins/header-bar";
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test } from "vite-plus/test";
 import type { ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
 import type { CrewRoster, CrewRosterMember, CrewState } from "../contract/rpc.ts";
 import type { AdoptData } from "./adopt.tsx";

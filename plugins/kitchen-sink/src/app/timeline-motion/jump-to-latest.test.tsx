@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { renderToStaticMarkup } from "react-dom/server";
 import { jumpToLatestEvent } from "./jump-to-latest.ts";
@@ -55,7 +55,7 @@ describe("jump to latest event", () => {
     const other = pane("thr_b", 50);
     const button = document.createElement("button");
     button.setAttribute("aria-label", "Scroll to latest event");
-    const clicked = mock(() => {});
+    const clicked = vi.fn(() => {});
     button.addEventListener("click", clicked);
     root.append(button);
     expect(jumpToLatestEvent(document, "thr_a")).toBe(true);

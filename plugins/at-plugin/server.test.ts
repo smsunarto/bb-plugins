@@ -1,6 +1,6 @@
 import type { PluginMentionSearchContext } from "@get-bb/plugin-sdk";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import type { InstalledPluginRecord } from "./installed-catalog";
 import plugin, { SDK_READ_TIMEOUT_MS } from "./server";
 

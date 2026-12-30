@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
 import type { EnvironmentProvider, Project } from "../machine-picker/machine-options";
 import { applyMachine } from "./apply-machine";

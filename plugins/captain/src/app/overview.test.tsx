@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import { asksTag, crewTag, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
 import { resetDraftCache } from "./other-drafts.ts";

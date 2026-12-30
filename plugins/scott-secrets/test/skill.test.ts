@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { expect, it } from "bun:test";
+import { expect, it } from "vite-plus/test";
 
 const root = new URL("../", import.meta.url);
 const skill = readFileSync(new URL("skills/secrets/SKILL.md", root), "utf8");

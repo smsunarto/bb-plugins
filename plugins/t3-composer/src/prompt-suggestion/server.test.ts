@@ -3,7 +3,7 @@ import {
   makeThreadResponse,
   type FakeSdkOverrides,
 } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import {
   PROMPT_SUGGESTIONS_SETTING_KEY,
   PROMPT_SUGGESTIONS_TAG,

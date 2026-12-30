@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
  * exception, archived by its Captain after the final report. Source Control's
  * server test checks the same of its tools as they are registered.
  */
-const root = resolve(import.meta.dir, "..");
+const root = resolve(import.meta.dirname, "..");
 const read = (file: string) => readFileSync(join(root, file), "utf8");
 const listed = (...paths: string[]) =>
   execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", ...paths], {

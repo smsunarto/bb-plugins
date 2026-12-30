@@ -1,5 +1,5 @@
 import { readdir } from "node:fs/promises";
-import { expect, onTestFinished, test } from "bun:test";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import type { AntigravityAutoSwitch } from "./antigravity-auto-switch.ts";
 import {

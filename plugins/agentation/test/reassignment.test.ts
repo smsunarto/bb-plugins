@@ -3,7 +3,7 @@
 // startup recovery.
 
 import assert from "node:assert/strict";
-import { test } from "bun:test";
+import { test } from "vite-plus/test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
 import {

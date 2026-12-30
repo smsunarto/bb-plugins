@@ -2,7 +2,7 @@
 import type { ExperimentalImageLightboxProps } from "@get-bb/plugin-sdk/app";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { StrictMode, useState } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import * as A from "../../test/app-fixtures.ts";
 
 // The SDK test lightbox renders only an image. Exercise its callbacks across a portal.
@@ -47,6 +47,9 @@ beforeEach(() => {
 afterEach(() => {
   A.cleanupBannerTest();
   forgetImages();
+  // jsdom schedules rendering on setTimeout. Flush the frame queued by unmount
+  // before discarding the fake clock or later focus callbacks never run.
+  vi.advanceTimersByTime(34);
   vi.useRealTimers();
   vi.restoreAllMocks();
 });

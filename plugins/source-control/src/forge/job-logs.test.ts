@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { jobIdOf, logTail, readJobLogs } from "./job-logs.ts";
 
 test("logTail strips timestamps and colour, and ends at the last error", () => {

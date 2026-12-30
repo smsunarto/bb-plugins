@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { compose, MAX_INSTRUCTIONS_LENGTH, overflowingProviders, type Rule } from "./rules.ts";
 
 const rule = (instructions: string, providers: string[] = [], enabled = true): Rule => ({

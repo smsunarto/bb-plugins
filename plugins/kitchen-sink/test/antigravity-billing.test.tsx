@@ -1,6 +1,6 @@
 import { installDom } from "@bb-plugins/testing";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
-import { afterEach, beforeEach, expect, onTestFinished, test } from "bun:test";
+import { afterEach, beforeEach, expect, onTestFinished, test } from "vite-plus/test";
 import type { AntigravityBilling } from "../src/shared/antigravity-billing.ts";
 
 installDom();

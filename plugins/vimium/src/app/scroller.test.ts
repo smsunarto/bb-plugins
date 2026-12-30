@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { calibrate, createScroller, frameDelta, scrollDuration } from "./scroller.ts";
 
 interface FakeArea {

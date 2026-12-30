@@ -1,7 +1,7 @@
 import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import * as fs from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { captainCli } from "./cli.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { parseDuration } from "./commands/routine.ts";

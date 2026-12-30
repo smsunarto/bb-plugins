@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import type { BatchView, ReviewItem } from "../core/items.ts";
 import { batchLabel, itemTitle } from "./review-model.ts";
 

@@ -2,7 +2,7 @@
 // What each surface GenUI registers shows before bb has answered anything.
 import { useLayoutEffect, useState, type FunctionComponent } from "react";
 import { act, waitFor } from "@testing-library/react";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
 import { mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { rememberHeight } from "./ui/reservedHeight";

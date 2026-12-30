@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import type { PluginCommandContext } from "@get-bb/plugin-sdk/app";
 
@@ -108,10 +108,10 @@ async function renderThreadDetails({
   href = "/projects/proj_1/threads/thr_1",
   scripts = [] as Array<{ id: string; name: string; command: string }> | Error,
   displayTitle = "Fix flaky test",
-  onSave = mock(async () => ({
+  onSave = vi.fn(async () => ({
     scripts: [] as Array<{ id: string; name: string; command: string }>,
   })),
-  onScriptsRead = mock(() => {
+  onScriptsRead = vi.fn(() => {
     if (scripts instanceof Error) throw scripts;
     return { scripts };
   }),
@@ -160,7 +160,7 @@ async function renderThreadDetails({
         threads: [thread] as never,
         projects: [{ id: projectId, name: "bb-plugins" }] as never,
       },
-      sdk: { terminals: { create: mock(async () => ({ id: "term_1" })) as never } },
+      sdk: { terminals: { create: vi.fn(async () => ({ id: "term_1" })) as never } },
       rpc: {
         projectScripts: onScriptsRead,
         saveProjectScript: onSave,
@@ -223,7 +223,7 @@ describe("kitchen-sink share thread link", () => {
 
   test("says so when the browser refuses a share, but not when the user dismisses it", async () => {
     const { toast } = await import("sonner");
-    const failure = spyOn(toast, "error");
+    const failure = vi.spyOn(toast, "error");
     let refusal = new window.DOMException("Share blocked", "NotAllowedError");
     setNavigatorShare(async () => {
       throw refusal;
@@ -446,7 +446,7 @@ describe("kitchen-sink touch UI", () => {
 
   test("ScriptDialog presents as a compact bottom sheet and saves a new script cleanly", async () => {
     setMedia({ compact: true, coarse: true });
-    const onSave = mock(async () => ({
+    const onSave = vi.fn(async () => ({
       scripts: [{ id: "s1", name: "Test", command: "bun test" }],
     }));
     const { slot } = await renderThreadDetails({ onSave });

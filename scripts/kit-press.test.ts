@@ -6,7 +6,7 @@
  * the pixels: a phone press and its release look like rest, and a desktop
  * press looks like the hover under it.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import type { Browser, CDPSession, Page } from "playwright-core";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";

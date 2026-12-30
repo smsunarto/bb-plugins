@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { chromium, type Browser, type Page } from "playwright-core";
 
 import { NEW_TAB_LAUNCHER_CSS } from "../app/new-tab-launcher.ts";

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { reconcileDotenv } from "../src/shared/dotenv.ts";
 
 test("rewrites in place, keeps export and trailing comments, appends new names", () => {

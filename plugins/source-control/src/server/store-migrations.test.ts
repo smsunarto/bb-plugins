@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { ChangeKey } from "../core/ids.ts";
 import type { ChangeRow, SourceRows } from "../core/review.ts";

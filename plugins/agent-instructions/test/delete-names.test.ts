@@ -1,9 +1,9 @@
-/// <reference types="bun-types" />
+import { browserScript } from "@bb-plugins/testing/browser";
 /**
  * What a question calls the thing it is about to delete, in Chromium at a phone's width: a finger
  * cannot hover for a cut name's tooltip, and jsdom cuts nothing.
  */
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -16,13 +16,10 @@ let browser: Browser;
 let script: string;
 
 beforeAll(async () => {
-  const built = await Bun.build({
-    entrypoints: [join(import.meta.dir, "delete-names.page.tsx")],
-    target: "browser",
-    // The SDK's test page needs React's development build.
+  script = await browserScript(join(import.meta.dirname, "delete-names.page.tsx"), {
+    format: "es",
     define: { "process.env.NODE_ENV": '"development"' },
   });
-  script = await built.outputs[0]!.text();
   browser = await chromium.launch();
 });
 afterAll(() => browser?.close());
@@ -35,7 +32,7 @@ async function style(page: Page): Promise<void> {
   const file = createRequire(import.meta.url).resolve("tailwindcss/index.css");
   const loadStylesheet = async () => ({
     path: file,
-    base: import.meta.dir,
+    base: import.meta.dirname,
     content: readFileSync(file, "utf8"),
   });
   const compiled = await compile('@import "tailwindcss";', { loadStylesheet });

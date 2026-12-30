@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "bun:test";
+import { afterEach, beforeEach, describe, it } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { CAPTAIN_RUNNING_PLUGINS, installReactDom, makeSidebarThread } from "./helpers.ts";
 

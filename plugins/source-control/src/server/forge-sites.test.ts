@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import type { Placement } from "../core/change.ts";
 import type { Exec } from "../forge/github.ts";
 import {

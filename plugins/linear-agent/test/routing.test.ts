@@ -5,7 +5,7 @@
  * session through the webhook listener and the scheduler.
  */
 import { Effect } from "effect";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { planEntries, readPage } from "../src/server/activities.ts";
 import { Linear } from "../src/server/linear.ts";
 import { PLAN_INTERVAL_MS } from "../src/server/mirror.ts";

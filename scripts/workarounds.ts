@@ -41,7 +41,7 @@ export interface Workaround {
 }
 export type Status = "fixed" | "needed" | "unknown";
 
-const root = resolve(import.meta.dir, "..");
+const root = resolve(import.meta.dirname, "..");
 const registryPath = join(root, "workarounds.json");
 const MARKER = /workaround:([\w./-]+)(?:\s+(begin|end))?/;
 
@@ -166,7 +166,7 @@ function remove(args: string[]) {
   for (const file of owned) rmSync(join(root, file), { force: true });
   for (const { file, text } of edits) writeFileSync(join(root, file), text);
   if (edits.length > 0)
-    execFileSync("bunx", ["oxfmt", ...edits.map(({ file }) => file)], {
+    execFileSync("bunx", ["--no-install", "vp", "fmt", ...edits.map(({ file }) => file)], {
       cwd: root,
       stdio: "ignore",
     });

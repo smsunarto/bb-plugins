@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { checks, finding, H1, H2, key, setup } from "../../test/review-round.ts";
 import { expectCliOk, sentTexts } from "../../test/test-host.ts";
 import { attachReviewer } from "./rounds.ts";

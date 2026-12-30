@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { parseGitHubImage } from "../core/pr-images.ts";
 import type { Exec } from "./github.ts";
 import { resolveImage, type Fetch } from "./images.ts";

@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { Profiler, useState } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { stubMatchMedia } from "../../test-setup";
 import { TraitsPicker } from "./TraitsPicker";
 

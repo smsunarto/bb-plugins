@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, renderHook } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 import { usePublishNewThreadShortcut } from "./shortcut";
 
 let bound: { label: string; ariaKeyshortcuts: string } | null;

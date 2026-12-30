@@ -11,13 +11,13 @@
     "react": "^19.0.0"
   },
   "devDependencies": {
-    "@types/react": "^19.0.0",
-    "bun-types": "1.5.0",
-    "react": "19.2.8"
+    "@types/react": "catalog:",
+    "react": "catalog:",
+    "vite-plus": "catalog:"
   },
   "scripts": {
-    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-header-bar.tsbuildinfo",
-    "test": "bun test src",
-    "lint": "bun run --bun oxlint"
+    "typecheck": "vp check --no-fmt --no-lint",
+    "test": "vp test run",
+    "lint": "vp lint"
   }
 }

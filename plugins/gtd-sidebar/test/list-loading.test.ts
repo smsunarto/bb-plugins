@@ -2,7 +2,7 @@
 // fails. The gate is hooks/use-list-gate.ts; the suites about the loaded list
 // open it by hand (`withOpenGate`).
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, jest, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import {
@@ -132,8 +132,8 @@ const loaded = (slot: { container: Element }) =>
   waitFor(() => assert.ok(rows(slot).length > 0, "no thread row was drawn"));
 
 const advance = async (ms: number) => {
-  for (let round = 0; round < 3; round++) await act(async () => jest.advanceTimersByTime(0));
-  await act(async () => jest.advanceTimersByTime(ms));
+  for (let round = 0; round < 3; round++) await act(async () => vi.advanceTimersByTime(0));
+  await act(async () => vi.advanceTimersByTime(ms));
 };
 
 /** The deadlines running, each cut to `ms`. A plain swap: a spy reads as fake timers. */
@@ -174,7 +174,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   disposeCaptainAvailability();
-  jest.useRealTimers();
+  vi.useRealTimers();
 });
 
 describe("before anything answers", () => {
@@ -484,7 +484,7 @@ it("puts shelves in place on the first draw, and slides in one that joins later"
 
 describe("a read that never answers", () => {
   it("counts as failed after the deadline", async () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     const slot = mount({ rpc: { listLifecycle: held } });
     await advance(READ_DEADLINE_MS - 100);
     assert.deepEqual(rows(slot), []);
@@ -494,7 +494,7 @@ describe("a read that never answers", () => {
   });
 
   it("goes on loading while bb is away", async () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     const slot = mount({ rpc: { listLifecycle: held }, connection: "reconnecting" });
     await advance(READ_DEADLINE_MS * 3);
     assert.deepEqual(rows(slot), []);
@@ -502,7 +502,7 @@ describe("a read that never answers", () => {
   });
 
   it("starts a hung worker lookup over on Retry, and shimmers until that one ends", async () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     const signals: AbortSignal[] = [];
     const second = deferred<object[]>();
     const slot = mount({
@@ -531,7 +531,7 @@ describe("a read that never answers", () => {
   });
 
   it("shimmers through a worker lookup already under way when Retry is pressed", async () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     let calls = 0;
     const again = deferred<object[]>();
     const slot = mount({
@@ -552,7 +552,7 @@ describe("a read that never answers", () => {
   describe("gets one deadline for each Retry", () => {
     const { runtime } = sdkRuntime();
     const original = runtime.useSettings;
-    beforeEach(() => jest.useFakeTimers());
+    beforeEach(() => vi.useFakeTimers());
     afterEach(() => {
       runtime.useSettings = original;
     });
@@ -574,7 +574,7 @@ describe("a read that never answers", () => {
       // React draws the press a moment after it, as in a browser.
       act(() => {
         slot.getByRole("button", { name: "Retry" }).click();
-        jest.advanceTimersByTime(1);
+        vi.advanceTimersByTime(1);
       });
       return slot;
     };
@@ -593,7 +593,7 @@ describe("a read that never answers", () => {
       const slot = await pressed(name, options(held));
       await advance(READ_DEADLINE_MS - 100);
       assert.equal(shimmers(slot.container), 1);
-      for (let ms = 0; ms < 200; ms++) await act(async () => jest.advanceTimersByTime(1));
+      for (let ms = 0; ms < 200; ms++) await act(async () => vi.advanceTimersByTime(1));
       assert.ok(slot.getByText(`Couldn’t load ${name}.`));
       assert.equal(shimmers(slot.container), 0);
     });
@@ -782,7 +782,7 @@ describe("Captains", () => {
   });
 
   it("waits for Captain, whatever another read does", async () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     const starting = { plugins: [{ id: "captain", enabled: true, status: "starting" }] };
     const slot = mount({
       threads: [thread("a"), captain("thr_one")],
@@ -834,7 +834,7 @@ describe("Captains", () => {
   });
 
   it("does not call Captains failed while bb is still starting it", async () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     const starting = { plugins: [{ id: "captain", enabled: true, status: "starting" }] };
     const slot = mount({
       threads: [thread("a"), captain("thr_one")],
@@ -842,7 +842,7 @@ describe("Captains", () => {
     });
     const wait = async (seconds: number) => {
       for (let second = 0; second < seconds; second++) {
-        await act(async () => jest.advanceTimersByTime(1_000));
+        await act(async () => vi.advanceTimersByTime(1_000));
       }
     };
     await wait(40);
@@ -856,7 +856,7 @@ describe("Captains", () => {
   });
 
   it("names Captains, and stops trying, when bb's plugin list keeps failing", async () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     let tries = 0;
     let changed!: (event: object) => void;
     const slot = mount({
@@ -876,7 +876,7 @@ describe("Captains", () => {
     });
     const wait = async (seconds: number) => {
       for (let second = 0; second < seconds; second++) {
-        await act(async () => jest.advanceTimersByTime(1_000));
+        await act(async () => vi.advanceTimersByTime(1_000));
       }
     };
     await wait(20);
@@ -982,11 +982,11 @@ describe("rows that wait on their own", () => {
     // No globe is drawn, so the titles make no room for one.
     await waitFor(() => assert.equal(failed.columns(), "shelf"));
     cleanup();
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     const silent = family("other", held);
     await act(async () => {});
     assert.equal(silent.columns(), undefined);
-    await act(async () => jest.advanceTimersByTime(READ_DEADLINE_MS + 200));
+    await act(async () => vi.advanceTimersByTime(READ_DEADLINE_MS + 200));
     assert.equal(silent.columns(), "shelf");
   });
 
@@ -1050,7 +1050,7 @@ describe("rows that wait on their own", () => {
     });
 
     it("stays usable when the connection drops before the answer", async () => {
-      jest.useFakeTimers();
+      vi.useFakeTimers();
       let answers = false;
       const { slot, globe, usable } = parents(() =>
         answers ? Promise.resolve({ primaryHostId: "local" }) : held(),
@@ -1099,7 +1099,7 @@ describe("rows that wait on their own", () => {
   });
 
   it("lists a settled thread whose parent never could be read", async () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     const slot = mount({
       threads: [
         thread("a"),
@@ -1113,10 +1113,10 @@ describe("rows that wait on their own", () => {
         },
       },
     });
-    for (let round = 0; round < 4; round++) await act(async () => jest.advanceTimersByTime(0));
+    for (let round = 0; round < 4; round++) await act(async () => vi.advanceTimersByTime(0));
     assert.ok(slot.getByRole("button", { name: "Settled (1)" }));
     for (const delay of [1_000, 2_000, 4_000, 8_000]) {
-      await act(async () => jest.advanceTimersByTime(delay));
+      await act(async () => vi.advanceTimersByTime(delay));
     }
     assert.ok(slot.getByRole("button", { name: "Settled (2)" }));
   });
@@ -1227,7 +1227,7 @@ describe("New Captain's projects", () => {
       asked.push(options);
       return { status: reader };
     };
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     try {
       const { update } = await render("error");
       const shows = () =>
@@ -1273,7 +1273,7 @@ describe("New Captain's projects", () => {
       }, []);
       return { status };
     };
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     try {
       const { update } = await render("error");
       const retry = () => fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -1386,7 +1386,7 @@ describe("the rail's menu", () => {
         subscribe: () => () => {},
       },
     });
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     const retry = () => fireEvent.click(screen.getByRole("menuitem", { name: "Retry" }));
     retry();
     await advance(READ_DEADLINE_MS + 100);
@@ -1475,7 +1475,7 @@ describe("a warm open", () => {
 
   it("stores only what changed", async () => {
     const { saveAnswer } = await import("../lib/saved-answer.ts");
-    const writes = spyOn(Storage.prototype, "setItem");
+    const writes = vi.spyOn(Storage.prototype, "setItem");
     try {
       saveAnswer("x", { one: 1 });
       saveAnswer("x", { one: 1 });

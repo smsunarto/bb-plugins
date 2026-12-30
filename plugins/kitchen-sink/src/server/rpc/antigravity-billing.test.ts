@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -118,7 +118,9 @@ test("the ADC path follows CLOUDSDK_CONFIG when set", () => {
   expect(defaultAdcPath({ CLOUDSDK_CONFIG: "/x/gcloud" })).toBe(
     "/x/gcloud/application_default_credentials.json",
   );
-  expect(defaultAdcPath({})).toEndWith(".config/gcloud/application_default_credentials.json");
+  expect(defaultAdcPath({}).endsWith(".config/gcloud/application_default_credentials.json")).toBe(
+    true,
+  );
 });
 
 /** The handlers on a made-up keyring and `agy login`, with switching as the plugin wires it. */

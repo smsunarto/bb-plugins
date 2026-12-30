@@ -7,7 +7,7 @@
  * makes its cache-only reads say nothing, and `asks` holds each question put
  * to it, so a test can wait for one instead of sleeping.
  */
-import { afterAll, describe, expect, test, vi } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vite-plus/test";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { stubForge, type Parents } from "../../test/forge.ts";
 import { plainFork } from "../../test/fork-layouts.ts";

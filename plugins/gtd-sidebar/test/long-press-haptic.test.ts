@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, it } from "bun:test";
+import { afterEach, it } from "vite-plus/test";
 import { createElement } from "react";
 import { installFakeNativeBridge, installReactDom } from "./helpers.ts";
 

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { join } from "node:path";
 import { agyEnv } from "./antigravity-cli.ts";
 import { expectEnded, fakeBinary, written } from "./antigravity-cli.fixture.ts";

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, jest, test } from "bun:test";
+import { afterAll, beforeAll, expect, test, vi } from "vite-plus/test";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -167,15 +167,17 @@ test("tasks run in the checkout through the login shell, output merged for displ
 test("a timed-out task stops every process it started", async () => {
   const pidFile = join(scratch, "timeout.pid");
   let pids: number[] = [];
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   try {
     const call = host.experimental_call("run", {
       repoPath: repo,
       command: `sleep 30 & echo $! > '${pidFile}'; wait`,
     });
     pids = await pidsIn(pidFile);
-    jest.advanceTimersByTime(300_000);
-    jest.useRealTimers();
+    vi.advanceTimersByTime(300_000);
+    vi.useRealTimers();
 
     expect(await within(2_000, call)).toEqual({
       exitCode: 1,
@@ -183,7 +185,7 @@ test("a timed-out task stops every process it started", async () => {
     });
     expect(await eventually(() => !pids.some(running))).toBe(true);
   } finally {
-    jest.useRealTimers();
+    vi.useRealTimers();
     killQuietly(pids);
   }
 }, 15_000);

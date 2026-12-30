@@ -4,7 +4,7 @@
  * plugin that uses them gets that for free; this fails when a kit change drops
  * it. Rendered layout on a phone is checked by scripts/phone-layout.ts.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "vite-plus/test";
 import { readFileSync } from "node:fs";
 import { installDom } from "@bb-plugins/testing";
 

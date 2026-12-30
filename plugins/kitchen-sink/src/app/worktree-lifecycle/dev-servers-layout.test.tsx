@@ -2,7 +2,7 @@
  * Lays the dev server rows out in Chromium, where jsdom has no layout: a server's port is always
  * in view, beside a long command, on a phone and in bb's context card.
  */
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { pageCss } from "@bb-plugins/testing/page-css";
 import { chromium, type Browser } from "playwright-core";

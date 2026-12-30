@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import type { ComponentType } from "react";
 import { changeKeySchema, type ChangeKey } from "../core/ids.ts";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import {
   loadPluginApp,
   renderSlot,

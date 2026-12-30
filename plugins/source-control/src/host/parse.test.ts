@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { readPatchFile } from "../core/patch-file.ts";
 import { isoTime, parseGitLog, patchesFromGit } from "./parse.ts";
 test("patchesFromGit reads each file's kind, paths, and hunks from `git show`", () => {

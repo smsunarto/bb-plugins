@@ -1,4 +1,4 @@
-import { vi } from "vitest";
+import { vi } from "vite-plus/test";
 
 // In particular, a model-created "Remote: none" brief must never reach
 // rounds.ts's local Git fallback. Keep process launches in the driver.

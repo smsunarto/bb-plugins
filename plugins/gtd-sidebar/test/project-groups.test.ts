@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "bun:test";
+import { describe, it } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { buildInboxTree, visibleInboxRows } from "../lib/inbox-tree.ts";
 import { isLongLivedThread } from "../lib/long-lived.ts";

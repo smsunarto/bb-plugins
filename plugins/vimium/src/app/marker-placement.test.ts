@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { placeMarkers, type MarkerBox } from "./marker-placement.ts";
 
 const bounds = { left: 0, top: 0, right: 400, bottom: 300 };

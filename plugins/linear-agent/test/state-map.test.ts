@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { stateMap } from "../src/server/state-map.ts";
 
 const teamId = crypto.randomUUID();

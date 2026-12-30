@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { pickSource, worktreeSource } from "./worktree-host.ts";
 
 const source = (hostId: string, isDefault = false) => ({

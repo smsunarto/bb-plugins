@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { expect, test, vi } from "vite-plus/test";
 import { captainHost, newCaptain, writeDrive } from "../../test/test-host.ts";
 import { bound, uuid, V2Fake, v2Session } from "../../test/tasks-v2-fake.ts";
 import { bindings, VALIDATE_TTL_MS } from "./native-bindings.ts";

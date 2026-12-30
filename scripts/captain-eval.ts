@@ -20,19 +20,10 @@ Only Claude accepts xhigh, max or an omitted effort. Neon and Astra require medi
 
 function invoke(action: "check" | "list" | "run", options: object = {}) {
   const result = spawnSync(
-    resolve(import.meta.dir, "../node_modules/.bin/bun"),
-    [
-      "test",
-      "--isolate",
-      "--dots",
-      "--define",
-      '__BB_PLUGIN_ID__:"captain"',
-      "--preload",
-      "./scripts/captain-eval/isolate.ts",
-      action === "check" ? "./scripts/captain-eval" : "./scripts/captain-eval/driver.ts",
-    ],
+    resolve(import.meta.dirname, "../node_modules/.bin/vp"),
+    ["test", "run", "--config", "scripts/captain-eval/vite.config.ts"],
     {
-      cwd: resolve(import.meta.dir, ".."),
+      cwd: resolve(import.meta.dirname, ".."),
       stdio: "inherit",
       env: { ...process.env, CAPTAIN_EVAL: JSON.stringify({ action, ...options }) },
     },

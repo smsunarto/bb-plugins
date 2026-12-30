@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import type { QueueItem } from "../contract/queue.ts";
 import { activeTasksTag, asksTag, type CaptainTaskItem } from "../contract/rpc.ts";
 import { takePullRequestReviews, type PullRequestReviewRequest } from "@bb-plugins/review-request";

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import MarkdownIt from "markdown-it";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import {
   deferred,
   makeChangeDetail,
@@ -862,15 +862,15 @@ test.each(["are read", "still load", "are all filtered out"])(
     }
     const scroller = description.closest<HTMLElement>(".overflow-y-auto")!;
     // jsdom lays nothing out: the summary is 100px tall, and the cards start 300px under the text.
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: HTMLElement) {
-        if (this === scroller) return new DOMRect(0, 0, 800, 600);
-        const summary = slot.queryByTestId("sc-guide-summary");
-        const under = summary && !summary.contains(this) && !this.contains(summary) ? 100 : 0;
-        const cards = this === description.parentElement?.lastElementChild ? 300 : 0;
-        return new DOMRect(0, under + cards - scroller.scrollTop, 800, 200);
-      },
-    );
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === scroller) return new DOMRect(0, 0, 800, 600);
+      const summary = slot.queryByTestId("sc-guide-summary");
+      const under = summary && !summary.contains(this) && !this.contains(summary) ? 100 : 0;
+      const cards = this === description.parentElement?.lastElementChild ? 300 : 0;
+      return new DOMRect(0, under + cards - scroller.scrollTop, 800, 200);
+    });
     scroller.scrollTop = 40;
     const top = description.getBoundingClientRect().top;
     state.guide = doneGuide(HEAD, { viewed });

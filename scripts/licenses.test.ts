@@ -1,13 +1,13 @@
 // Each plugin is published as its own npm package, so each one has to carry the
 // license itself — a LICENSE at the repo root is not in a leaf tarball. The
 // copies are only safe if nothing lets them drift, hence this suite.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ALLOWED_LICENSES } from "./package-check";
 import { workspacePlugins } from "./plugin-package";
 
-const ROOT = join(import.meta.dir, "..");
+const ROOT = join(import.meta.dirname, "..");
 
 const plugins = workspacePlugins(ROOT);
 

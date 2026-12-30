@@ -1,5 +1,5 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 import { reviewWorktree } from "./review-environment";
 
 const target = { number: 1125, headRefOid: "3".repeat(40), baseRefName: "main" };

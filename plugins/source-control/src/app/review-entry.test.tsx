@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test/jsdom.ts";
 import { cleanup } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { renderSourceControl, resetReviewStores } from "../../test/review-harness.ts";
 import { ReviewPanel, STARTED_CLOSED } from "./review-entry.tsx";
 

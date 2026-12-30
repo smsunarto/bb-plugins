@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect, useState, type ComponentProps } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { DESKTOP_MEDIA, PHONE_MEDIA, TABLET_MEDIA, stubMatchMedia } from "../test-setup";
 import { LongPressHint, TooltipHint } from "./LongPressHint";
 import {

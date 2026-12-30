@@ -1,5 +1,5 @@
 import { makePluginAgentConfigurationContext } from "@get-bb/plugin-sdk/testing";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { ownsPullRequests } from "./moved.ts";
 
 test("an answering reviewer child is not an author; its parent is", () => {

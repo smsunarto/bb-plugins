@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { expect, test, vi } from "vite-plus/test";
 import { deferred, newCaptain, seedTaskOwner } from "../../test/test-host.ts";
 import { uuid, V2Fake, v2Session } from "../../test/tasks-v2-fake.ts";
 

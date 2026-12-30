@@ -3,7 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { fireEvent } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { Action, Value } from "../../core/types";
 import { useBlockAnswerTarget, type AnswerTarget } from "../LiveUi";
 import { AnswersContext, UiRuntimeContext, type UiRuntime } from "../runtime";

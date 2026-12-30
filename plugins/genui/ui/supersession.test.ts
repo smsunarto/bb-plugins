@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { affectsConversation, ReplyIndex, type OutlineItem } from "./supersession";
 
 // Ids as BB's conversation outline and timeline rows write them.

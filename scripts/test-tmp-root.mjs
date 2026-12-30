@@ -6,15 +6,10 @@
 // user-quota /tmp. Pointing TMPDIR at a per-run root collects every such dir,
 // whoever creates it, and one rm at the end removes them all.
 //
-// Configure the preload in each workspace's bunfig.toml. A child process
-// inherits the parent's root. Only the process that claimed it may delete it.
-//
-// Limits:
-// - bun removes the root in `afterAll`, which does not run after `bun test
-//   --bail` stops on a failure or after `process.exit()` in a test. Those runs,
-//   and killed ones, leave one bbt-* root behind. Each new claim removes such
-//   a root from the same temp dir once it is older than STALE_MS and the pid
-//   in its OWNER_FILE has exited; a dir without that file is never removed.
+// Vitest calls global setup for every project. The SDK isolates the Git config
+// and process temp paths inside one owned directory. If a run dies before
+// teardown, reclaim that directory after STALE_MS when its owner no longer runs.
+import { experimental_sandboxTempDir } from "@get-bb/plugin-sdk/testing/vitest-global-setup";
 import {
   chmodSync,
   existsSync,
@@ -127,4 +122,24 @@ function isRunning(pid) {
 function restoreEnv(name, value) {
   if (value === undefined) delete process.env[name];
   else process.env[name] = value;
+}
+
+// Setup modules can be loaded separately by each project in the same process.
+const RUN = Symbol.for("bb-plugins.test-run");
+export default function setup() {
+  if (!globalThis[RUN]) {
+    const release = claimTestTmpRoot();
+    globalThis[RUN] = { projects: 0, release, teardown: experimental_sandboxTempDir() };
+  }
+  const run = globalThis[RUN];
+  run.projects++;
+  return async () => {
+    if (--run.projects !== 0) return;
+    delete globalThis[RUN];
+    try {
+      await run.teardown();
+    } finally {
+      run.release?.();
+    }
+  };
 }

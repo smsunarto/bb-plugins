@@ -1,7 +1,7 @@
 // The Blocked marks: who can make one, what ends it, and what outlives a restart.
 // Where a marked thread is drawn is in blocked-list.test.ts.
 import assert from "node:assert/strict";
-import { afterEach, describe, it, jest } from "bun:test";
+import { afterEach, describe, it, vi } from "vite-plus/test";
 import {
   createFakePluginHost,
   makePluginAgentConfigurationContext,
@@ -83,7 +83,7 @@ const withWorld = (world: World, run: (harness: Harness) => Promise<void>) =>
     ({ harness }) => run(harness),
   );
 
-afterEach(() => void jest.useRealTimers());
+afterEach(() => void vi.useRealTimers());
 /** Lets every promise already under way finish, under fake timers too. */
 const settle = async () => {
   for (let round = 0; round < 200; round++) await Promise.resolve();
@@ -493,11 +493,11 @@ describe("a mark", () => {
       world.duringEvents = async () => {
         if (failures++ === 0) throw new Error("offline");
       };
-      jest.useFakeTimers();
+      vi.useFakeTimers();
       const service = harness.behavior.runService("blocked-marks");
       await settle();
       assert.equal((await marks(harness)).length, 2);
-      jest.advanceTimersByTime(30_000);
+      vi.advanceTimersByTime(30_000);
       await settle();
       assert.deepEqual(Object.keys(await reasons(harness)), ["thr_c"]);
 
@@ -508,7 +508,7 @@ describe("a mark", () => {
       await settle();
       assert.deepEqual(Object.keys(await reasons(harness)), ["thr_c"]);
       world.offline = false;
-      jest.advanceTimersByTime(30_000);
+      vi.advanceTimersByTime(30_000);
       await settle();
       assert.deepEqual(await reasons(harness), {});
       service.controller.abort();

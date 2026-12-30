@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, test } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { cleanup, fireEvent } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { TaskLinkSettings } from "./settings.tsx";
 import { linearDeepLink, setLinearApp, TaskUrlLink } from "./task-url-link.tsx";
 

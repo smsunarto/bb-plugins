@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { ChangesView } from "../core/project";
 import { createSnapshots, fitChanges, snapshotKey } from "./snapshots";

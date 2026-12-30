@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 import { prepareCheckout, resolveSource } from "../host";
 
 it("fetches a retained PR ref and verifies its SHA before adding the worktree", async () => {
@@ -50,7 +50,6 @@ it("removes a checkout that git did not finish, so a retry starts clean", async 
     ref: "refs/slopcop/thr_test",
     number: 1125,
     head: "3".repeat(40),
-    base: null,
   };
   const calls: string[][] = [];
   await expect(

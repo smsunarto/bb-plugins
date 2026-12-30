@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test } from "vite-plus/test";
 import type { ComponentType } from "react";
 import { installDom } from "@bb-plugins/testing";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";

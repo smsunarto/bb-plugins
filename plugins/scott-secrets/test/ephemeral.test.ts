@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vite-plus/test";
 import {
   existsSync,
   mkdirSync,

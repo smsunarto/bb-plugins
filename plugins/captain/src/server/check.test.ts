@@ -1,4 +1,4 @@
-import { vi, describe, expect, onTestFinished, test } from "vitest";
+import { vi, describe, expect, onTestFinished, test } from "vite-plus/test";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import { REFUSED_MAX_ATTEMPTS, STALL_WAKE_AFTER_MS } from "./check.ts";
 import { fingerprint } from "./served.ts";

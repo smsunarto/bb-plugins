@@ -3,14 +3,17 @@
  * changes, plus every package that depends on them. Outside the workspaces,
  * repository docs need only the root checks. Other changes check everything.
  *
- * lefthook passes git's pre-push stdin through: one
+ * Git passes pre-push stdin through: one
  * `<local ref> <local sha> <remote ref> <remote sha>` line per pushed ref.
  * With no lines, as when the hook runs by hand, everything is checked.
  *
- * Use the same Moon targets as CI. Keep git's pushed range independent of
+ * Use the same Vite+ projects as CI. Keep git's pushed range independent of
  * working-tree changes, and always include the repository checks.
  */
-import { basename } from "node:path";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { affected, readWorkspaces, type Workspace } from "./workspace-dependencies";
 
 const NO_COMMIT = /^0+$/;
@@ -30,8 +33,8 @@ function isRepositoryDoc(file: string): boolean {
 }
 
 function git(args: string[]): string | undefined {
-  const result = Bun.spawnSync(["git", ...args], { stderr: "ignore" });
-  return result.exitCode === 0 ? result.stdout.toString() : undefined;
+  const result = spawnSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return result.status === 0 ? result.stdout : undefined;
 }
 
 /** --no-renames gives one status and one path per record. A deletion may
@@ -69,28 +72,67 @@ export function pushedFiles(stdin: string): string[] | "all" {
   return [...files];
 }
 
-export function checkTargets(files: string[] | "all", workspaces: readonly Workspace[]): string[] {
+/** With a head, inspect the committed range. Otherwise include the working tree. */
+function branchFiles(base: string, head?: string): string[] | "all" {
+  const mergeBase = git(["merge-base", base, head ?? "HEAD"])?.trim();
+  if (!mergeBase) return "all";
+  const diff = git([
+    "diff",
+    "--name-status",
+    "-z",
+    "--no-renames",
+    mergeBase,
+    ...(head ? [head] : []),
+  ]);
+  if (diff === undefined) return "all";
+  const files = changedFiles(diff);
+  if (files === "all" || head) return files;
+  const extra = git(["ls-files", "-z", "--others", "--exclude-standard"]);
+  return extra === undefined ? "all" : [...files, ...extra.split("\0").filter(Boolean)];
+}
+
+export function checkTargets(
+  files: string[] | "all",
+  workspaces: readonly Workspace[],
+  checkDocs = false,
+) {
   const inputs = files === "all" ? "all" : files.filter((file) => !isRepositoryDoc(file));
   const scope = inputs === "all" ? "all" : affected(inputs, workspaces);
-  if (scope === "all") return [":typecheck", ":test"];
-  const targets = ["root:typecheck", "root:test"];
-  for (const workspace of workspaces) {
-    if (!scope.has(workspace.name)) continue;
-    for (const script of ["typecheck", "test"]) {
-      if (script in workspace.scripts) targets.push(`${basename(workspace.dir)}:${script}`);
+  const paths: string[] = [];
+  const projects: string[] = [];
+  if (scope !== "all") {
+    paths.push("scripts", "vite.config.ts", "vite.package.config.ts");
+    projects.push("repository");
+    // Affected checks format existing docs. Pre-push only checks types and runs tests.
+    if (checkDocs && files !== "all") {
+      for (const file of files) {
+        if (isRepositoryDoc(file) && file.endsWith(".md") && existsSync(file))
+          paths.push("./" + file);
+      }
+    }
+    for (const workspace of workspaces) {
+      if (!scope.has(workspace.name)) continue;
+      if ("typecheck" in workspace.scripts) paths.push(workspace.dir);
+      if ("test" in workspace.scripts) projects.push(basename(workspace.dir));
     }
   }
-  return targets;
+  return { paths, projects };
 }
 
 if (import.meta.main) {
-  // From a terminal, as when run by hand, there is no range to read.
-  const files = pushedFiles(process.stdin.isTTY ? "" : await Bun.stdin.text());
-  const targets = checkTargets(files, readWorkspaces(process.cwd()));
-  const concurrency = process.env.MOON_CONCURRENCY || "3";
-  const { exitCode } = Bun.spawnSync(
-    ["bun", "run", "moon", "run", "--concurrency", concurrency, ...targets],
-    { stdio: ["inherit", "inherit", "inherit"] },
-  );
-  process.exitCode = exitCode ?? 1;
+  const { values } = parseArgs({
+    options: { affected: { type: "boolean" }, base: { type: "string" }, head: { type: "string" } },
+  });
+  const files = values.affected
+    ? branchFiles(values.base ?? "origin/main", values.head)
+    : pushedFiles(process.stdin.isTTY ? "" : readFileSync(0, "utf8"));
+  const { paths, projects } = checkTargets(files, readWorkspaces(process.cwd()), values.affected);
+  for (const args of [
+    ["check", ...(values.affected ? ["--quiet"] : ["--no-fmt", "--no-lint"]), ...paths],
+    ["test", "run", ...projects.flatMap((name) => ["--project", name])],
+  ]) {
+    const result = spawnSync(resolve("node_modules/.bin/vp"), args, { stdio: "inherit" });
+    if (result.error) throw result.error;
+    if (result.status !== 0) process.exit(result.status ?? 1);
+  }
 }

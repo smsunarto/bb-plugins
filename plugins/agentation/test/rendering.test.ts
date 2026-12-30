@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "bun:test";
+import { test } from "vite-plus/test";
 
 import { sanitizeJson, type StoredAnnotation } from "../lib/afs.ts";
 import {

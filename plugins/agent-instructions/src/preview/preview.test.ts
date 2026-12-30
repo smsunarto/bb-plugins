@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { splitHeadings } from "./preview.ts";
 
 const names = (text: string) => splitHeadings(text).map(({ name }) => name);

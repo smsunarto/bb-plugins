@@ -2,7 +2,7 @@
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { fireEvent, waitFor } from "@testing-library/react";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { failedRead } from "@bb-plugins/testing/unanswered";
 import { SelectionStatus } from "./SelectionStatus";
 import { selectionInput, Selections } from "../selections";

@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { mountToastTags } from "../app/toast-tags.ts";
 
@@ -22,8 +22,8 @@ test("streaming text and leaf nodes leave existing siblings alone, while nested 
   const controller = new AbortController();
   const dispose = mountToastTags({ signal: controller.signal });
   try {
-    const parentScans = spyOn(stream, "querySelectorAll");
-    const leafScans = spyOn(leaf, "querySelectorAll");
+    const parentScans = vi.spyOn(stream, "querySelectorAll");
+    const leafScans = vi.spyOn(leaf, "querySelectorAll");
     stream.append("new text", leaf);
     const list = document.createElement("ol");
     const archived = toast();

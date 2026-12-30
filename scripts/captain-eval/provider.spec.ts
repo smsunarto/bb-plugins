@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { plan } from "./benchmark.ts";
 import { checkSettings } from "./claude.ts";
 import { codexConfig, codexConversation, startParams } from "./codex.ts";

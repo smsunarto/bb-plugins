@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test } from "vite-plus/test";
 import { crewTag, type CrewRosterMember } from "../contract/rpc.ts";
 import * as A from "../../test/app-fixtures.ts";
 

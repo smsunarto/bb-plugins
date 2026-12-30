@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AGY_SERVICE, createAntigravityAccounts, signInInfo } from "./antigravity-accounts.ts";
 import { createAntigravityAutoSwitch } from "./antigravity-auto-switch.ts";

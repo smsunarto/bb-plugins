@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { fireEvent } from "@testing-library/react";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vite-plus/test";
 import type { AskItem, NoteItem } from "../contract/queue.ts";
 import type { ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";

@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { writeGuideTool } from "./guides.ts";
 
 // Antigravity serves tools it does not list behind bb_search_tools; a guide run exists to call its one tool.

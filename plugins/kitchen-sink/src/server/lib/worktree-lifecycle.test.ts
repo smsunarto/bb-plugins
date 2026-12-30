@@ -1,4 +1,4 @@
-import { beforeEach, expect, onTestFinished, test } from "bun:test";
+import { beforeEach, expect, onTestFinished, test } from "vite-plus/test";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { migrateStorage } from "./storage-migrations.ts";

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 import { emitIncomingPromptLink, takePromptLinks } from "./events";
 import { PromptLinkOverlay } from "./PromptLinkOverlay";
 import { parsePromptLinkUrl } from "./url";

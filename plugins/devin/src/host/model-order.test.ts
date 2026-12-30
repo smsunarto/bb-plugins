@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { test } from "vite-plus/test";
 import assert from "node:assert/strict";
 import type { AvailableModel } from "@get-bb/plugin-sdk/provider-bridge";
 import { createModelListRewriter, orderModelCatalog } from "./model-order.ts";

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    ".": {
+      "project": ["*.{ts,mjs,css}", "scripts/**/*.{ts,tsx,mjs,css}"],
+      "entry": [
+        "scripts/*.test.ts",
+        "scripts/{advisor-eval,captain-eval,bundle-budget,phone-layout,phone-shot,plugin-frontend-check,plugin-stress,pre-push,release-npm-paths,shared-ui-css-check,style-contract,test-instance,ui-font,unnamed-plugin-root,webkit-shot,workarounds}.ts",
+        "scripts/captain-eval/{*.spec,driver,isolate,vite.config}.ts",
+      ],
+    },
+    "packages/*": {
+      // A bytes import resolves to the Brotli asset. TypeScript reads its adjacent declaration.
+      "entry": ["src/**/*.test.{ts,tsx}", "test/**/*.test.{ts,tsx}", "src/**/*.br.d.ts"],
+      "project": ["**/*.{ts,tsx,js,mjs}", "!dist/**"],
+    },
+    "plugins/*": {
+      "entry": [
+        "{server,app,host}.{ts,tsx}",
+        "src/{server/server,host/host,app/app}.{ts,tsx}",
+        "**/*.test.{ts,tsx,js,mjs}",
+        // Playwright, subprocess and test-instance fixtures are started by path.
+        "test/*.page.tsx",
+        "test/full-screen-page.tsx",
+        "test/fixtures/{footer-page,sdk-app}.tsx",
+        "test/*-entry.tsx",
+        "test/*.browser.ts",
+        "test/{browser-banner,conformance}.ts",
+        "test/nanocode.mjs",
+        // A syntax highlighting sample and standalone CLI scripts.
+        "docs/preview.ts",
+        "scripts/{fake-agent,fake-linear,send-test-webhook,audit-control-surfaces,audit-theme-surfaces,gallery-shot,measure-gallery,readme-media,scroll-jitter}.{ts,mjs}",
+      ],
+      "project": ["**/*.{ts,tsx,js,mjs}", "!dist/**", "!vendor/**", "!gallery/data/**"],
+    },
+  },
+}

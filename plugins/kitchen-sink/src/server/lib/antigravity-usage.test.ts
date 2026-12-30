@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expectEnded, fakeBinary, written } from "./antigravity-cli.fixture.ts";

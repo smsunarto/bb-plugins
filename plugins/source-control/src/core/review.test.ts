@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { makeBranch, makeChangeRow, makeWorkspace } from "../../test/builders.ts";
 import type { ChangeKey } from "./ids.ts";
 import {

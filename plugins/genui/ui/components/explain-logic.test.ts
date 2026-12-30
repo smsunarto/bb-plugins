@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { ComponentName } from "../../core/catalog";
 import type { ComponentNode, PropsOf } from "../../core/types";
 import {

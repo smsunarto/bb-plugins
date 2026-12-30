@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import type { CheckoutChange, ThreadChange } from "../core/change.ts";
 import { makeCheckoutChange } from "../../test/builders.ts";
 import { readSnapshot, writeSnapshot } from "./snapshot.ts";

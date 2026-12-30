@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import {
   deferred,
   makeChangeDetail,

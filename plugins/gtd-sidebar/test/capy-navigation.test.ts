@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, jest, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 import type { ExperimentalSidebarNavigationItem } from "@get-bb/plugin-sdk/app";
 import { installReactDom, makeNavItem as item, setWindowMatchMedia } from "./helpers.ts";
 
@@ -332,7 +332,7 @@ describe("CapyNavigation", () => {
         assert.equal(calls, 1);
 
         // Make plugins.list hang on refresh: its deadline says nothing about Captain.
-        jest.useFakeTimers();
+        vi.useFakeTimers();
         mode = "hang";
         act(() =>
           emit("system:changed", {
@@ -343,10 +343,10 @@ describe("CapyNavigation", () => {
         );
         assert.equal(calls, 2);
         // It ends there and the next try follows, though nothing ever answered.
-        for (const ms of [5_000, 1_000]) await act(async () => jest.advanceTimersByTime(ms));
+        for (const ms of [5_000, 1_000]) await act(async () => vi.advanceTimersByTime(ms));
         assert.equal(calls, 3);
         assert.ok(slot.getByRole("button", { name: "New Captain" }));
-        jest.useRealTimers();
+        vi.useRealTimers();
 
         // plugins-changed reads it again.
         mode = "running";
@@ -389,7 +389,7 @@ describe("CapyNavigation", () => {
         );
         await slot.findByRole("button", { name: "New Captain" });
       } finally {
-        jest.useRealTimers();
+        vi.useRealTimers();
         forgetSidebarActions(published);
       }
     });
@@ -553,11 +553,13 @@ describe("CapyNavigation", () => {
     const frames = new Map<number, FrameRequestCallback>();
     beforeEach(() => {
       let id = 0;
-      const request = spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
-        frames.set(++id, callback);
-        return id;
-      });
-      const cancel = spyOn(globalThis, "cancelAnimationFrame").mockImplementation((handle) => {
+      const request = vi
+        .spyOn(globalThis, "requestAnimationFrame")
+        .mockImplementation((callback) => {
+          frames.set(++id, callback);
+          return id;
+        });
+      const cancel = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((handle) => {
         frames.delete(handle);
       });
       return () => {
@@ -696,8 +698,9 @@ describe("Linear rail", () => {
     assert.equal(slot.queryByRole("button", { name: "Source Control" }), null);
     // A server without the plugin must not retain a permanently empty tile.
     resolve();
-    await waitFor(() => assert.equal(placeholder(), null));
-    assert.equal(slot.getByRole("button", { name: "Search threads" }), search);
+    // Avoid formatting the React fiber tree while polling for removal.
+    await waitFor(() => assert.ok(placeholder() === null));
+    assert.ok(slot.getByRole("button", { name: "Search threads" }) === search);
   });
 
   it("does not reserve a hidden or already registered destination", async () => {
@@ -946,7 +949,7 @@ describe("Linear rail", () => {
   });
   it("keeps Home and provider settings after a rail child crashes", async () => {
     const { LinearRail } = await import("../components/nav/linear-rail.tsx");
-    const log = spyOn(console, "error").mockImplementation(() => {});
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const slot = renderSlot(
         { component: LinearRail },

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { lastMessage, MESSAGE_CHARS, pendingAsk, previewText, threadActivityLabel, workersByParent } from "./thread-activity";
 
 /** A provider interaction as BB's threads.interactions.list returns it (SDK `ProviderPendingInteraction`). */

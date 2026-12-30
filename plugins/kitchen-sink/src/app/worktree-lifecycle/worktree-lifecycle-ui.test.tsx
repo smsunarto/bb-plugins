@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
@@ -34,7 +34,7 @@ test("ScriptDialog lets users configure lifecycle hooks and previewUrl and valid
   const editorOverlay = app.appOverlays.find((entry) => entry.id === "script-editor");
   if (!workspaceRow || !editorOverlay) throw new Error("Missing workspace row or script editor");
 
-  const save = mock(async (input: unknown) => ({
+  const save = vi.fn(async (input: unknown) => ({
     scripts: [(input as { edit: { script: unknown } }).edit.script],
   }));
 
@@ -126,8 +126,8 @@ test("DevServers rows show live ports in context card and mobile info row, open 
   const serversInfoRow = app.threadInfoRows.find((row) => row.id === "dev-servers");
   if (!workspaceRow || !serversInfoRow) throw new Error("Missing workspace or dev-servers row");
 
-  const openUrl = mock((_url: string) => true);
-  const stopDevServer = mock(async (_input: unknown) => ({ stopped: true, port: 3000 }));
+  const openUrl = vi.fn((_url: string) => true);
+  const stopDevServer = vi.fn(async (_input: unknown) => ({ stopped: true, port: 3000 }));
   let probeCalls = 0;
 
   const props = {
@@ -231,8 +231,8 @@ async function renderDevServers() {
   let servers = listed;
   let refresh: ReturnType<typeof deferred<void>> | null = null;
   const stops = new Map<number, ReturnType<typeof deferred<StopResult>>>();
-  const openUrl = mock((_url: string) => true);
-  const stopDevServer = mock((input: unknown) => {
+  const openUrl = vi.fn((_url: string) => true);
+  const stopDevServer = vi.fn((input: unknown) => {
     const { port } = input as { port: number };
     const stop = deferred<StopResult>();
     stops.set(port, stop);
@@ -392,10 +392,10 @@ for (const outcome of ["active", "settled", "failed"] as const) {
     const workspaceRow = app.threadContextCardRows.find((row) => row.id === "workspace");
     if (!workspaceRow) throw new Error("Missing workspace row");
 
-    const openUrl = mock((_url: string) => true);
-    const openTerminal = mock(() => true);
-    const close = mock(async (_input: unknown) => ({}) as never);
-    const recordScriptTerminal = mock(async (_input: unknown) => {
+    const openUrl = vi.fn((_url: string) => true);
+    const openTerminal = vi.fn(() => true);
+    const close = vi.fn(async (_input: unknown) => ({}) as never);
+    const recordScriptTerminal = vi.fn(async (_input: unknown) => {
       if (outcome === "failed") throw new Error("offline");
       return { recorded: true as const, settled: outcome === "settled" };
     });

@@ -6,7 +6,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { GalleryPanel } from "./GalleryPanel";
 import {
   GALLERY_BLOCK_PREFIX,
@@ -176,21 +176,21 @@ beforeEach(() => {
   );
   // jsdom lays nothing out and cannot scroll: the body is COLUMN wide, entries ENTRY_PITCH apart.
   HTMLElement.prototype.scrollTo = () => {};
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
-    function (this: HTMLElement) {
-      return this.hasAttribute("data-gallery-body") ? COLUMN : 0;
-    },
-  );
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.hasAttribute("data-gallery-body") ? COLUMN : 0;
+  });
   entryReads = [];
   scrolled = 0;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: HTMLElement) {
-      if (!this.hasAttribute("data-gallery-entry")) return VIEW;
-      const index = entries().indexOf(this);
-      entryReads.push(index);
-      return new DOMRect(0, index * ENTRY_PITCH - scrolled, COLUMN, ENTRY_PITCH);
-    },
-  );
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    if (!this.hasAttribute("data-gallery-entry")) return VIEW;
+    const index = entries().indexOf(this);
+    entryReads.push(index);
+    return new DOMRect(0, index * ENTRY_PITCH - scrolled, COLUMN, ENTRY_PITCH);
+  });
   rpc.call.mockClear();
   listing.resolve = null;
   listing.reject = null;

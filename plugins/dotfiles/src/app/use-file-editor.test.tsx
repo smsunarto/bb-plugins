@@ -1,4 +1,4 @@
-import { afterEach, test } from "bun:test";
+import { afterEach, test } from "vite-plus/test";
 import assert from "node:assert/strict";
 import { installDom } from "@bb-plugins/testing";
 

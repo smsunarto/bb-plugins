@@ -2,7 +2,7 @@
 // What makes and ends a mark is in blocked.test.ts; the shelf rules are in inbox.test.ts.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { afterEach, beforeEach, describe, it } from "bun:test";
+import { afterEach, beforeEach, describe, it } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { pageCss } from "@bb-plugins/testing/page-css";
 import { chromium } from "playwright-core";

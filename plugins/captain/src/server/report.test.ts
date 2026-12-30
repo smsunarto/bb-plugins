@@ -2,7 +2,7 @@ import { setup as reviewPair, key as reviewKey } from "../../test/review-round.t
 import { NOTICE } from "./store.ts";
 import { join } from "node:path";
 import { issuesTables } from "./store/issues.ts";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vite-plus/test";
 import { crewTag } from "../contract/rpc.ts";
 import { REPORT_BACKOFF_MS, REPORT_MAX_ATTEMPTS, retryReports } from "./reports.ts";
 import {

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { builtinAccount, measurementSchema } from "../src/server/lib/builtin.ts";
 import {
   type AccountExtras,

@@ -1,7 +1,3 @@
-import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-
 import { installDom } from "@bb-plugins/testing";
 
 import type { Annotation, StoredAnnotation } from "../lib/afs.ts";
@@ -25,20 +21,6 @@ export function installAgentationDom(): void {
       removeListener() {},
       dispatchEvent: () => false,
     }) as MediaQueryList;
-}
-
-/** Run a test file in an isolated bun child process when its module mocks must not leak. */
-export function runIsolatedChildTest(envVar: string, metaUrl: string, label: string): boolean {
-  if (process.env[envVar]) return false;
-  test(label, () => {
-    const child = spawnSync(process.execPath, ["test", fileURLToPath(metaUrl)], {
-      env: { ...process.env, [envVar]: "1" },
-      encoding: "utf8",
-      timeout: 20_000,
-    });
-    expect(child.status, child.stderr).toBe(0);
-  });
-  return true;
 }
 
 export function makeAnnotation(overrides: Partial<Annotation> = {}): Annotation {

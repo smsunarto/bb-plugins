@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 import { createGhClient, type GhComment } from "./gh";
 import { buildMarker } from "./marker";
 import { verifyLive } from "./verify";

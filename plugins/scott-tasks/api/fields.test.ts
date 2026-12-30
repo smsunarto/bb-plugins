@@ -1,5 +1,5 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { crewRpcContract } from "../shared/crew-contract";
 import { registerCrewApi } from "./crew";
 import { createStore } from ".";

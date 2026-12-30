@@ -1,10 +1,11 @@
+import { setTimeout as sleep } from "node:timers/promises";
 /**
  * A press on a button that has just come under the pointer, in Chromium: whatever moved it, the
  * press was aimed at what stood there before, so nothing is answered. The page's clock stands still but
  * for `pass`, so it makes no difference how fast the test talks to the browser.
  */
 import type { Page } from "playwright-core";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import {
   bannerPages,
   drawBanner,
@@ -1163,7 +1164,7 @@ async function scroll(page: Page, down: boolean) {
   let last = before;
   for (let still = 0, tries = 0; still < 5; tries++) {
     if (tries > 100) throw new Error(`The list did not scroll from ${before}`);
-    await Bun.sleep(30);
+    await sleep(30);
     await pass(page, 20);
     const now = await top();
     still = now === last && now !== before ? still + 1 : 0;

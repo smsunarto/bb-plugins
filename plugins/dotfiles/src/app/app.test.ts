@@ -1,6 +1,6 @@
 import { createElement, useState } from "react";
 import type { ReadyOverview } from "./host-picker.tsx";
-import { afterEach, test } from "bun:test";
+import { afterEach, test } from "vite-plus/test";
 import assert from "node:assert/strict";
 import { installDom } from "@bb-plugins/testing";
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";

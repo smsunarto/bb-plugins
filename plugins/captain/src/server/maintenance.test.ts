@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { captainSession } from "../../test/test-host.ts";
 import { commandPolicies } from "./cli.ts";
 import { rpcPolicies } from "./rpc.ts";

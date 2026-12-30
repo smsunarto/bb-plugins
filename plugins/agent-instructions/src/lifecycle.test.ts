@@ -1,7 +1,7 @@
 // Dispose and reload with a publish held part way through. The hold sits in
 // `store.skillFiles`, which only publishing calls, so a store's load and sync
 // run normally while its publish waits.
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -28,7 +28,7 @@ let stuckIdle = false;
 
 const realOpen = storeModule.openSourceStore;
 // A pass-through unless a test arms `hold`; bun may share module mocks across files.
-mock.module("./source/store.ts", () => ({
+vi.doMock("./source/store.ts", () => ({
   ...storeModule,
   openSourceStore(...args: Parameters<typeof realOpen>) {
     const store = realOpen(...args);

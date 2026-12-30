@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { makeShipChecks, makeShipSummary } from "../../test/app-fixtures.ts";
 import { shipHold, shipOver, type ShipReviewResult, type ShipSummary } from "./ship.ts";
 

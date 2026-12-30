@@ -82,10 +82,10 @@
     "./video-thumbnail": "./src/video-thumbnail.tsx"
   },
   "dependencies": {
-    "@radix-ui/react-slot": "^1.3.0",
-    "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
-    "tailwind-merge": "^3.4.0"
+    "@radix-ui/react-slot": "catalog:",
+    "class-variance-authority": "catalog:",
+    "clsx": "catalog:",
+    "tailwind-merge": "catalog:"
   },
   "peerDependencies": {
     "@get-bb/plugin-sdk": ">=0.6.0",
@@ -170,16 +170,17 @@
   },
   "devDependencies": {
     "@bb-plugins/testing": "workspace:*",
-    "@testing-library/react": "16.3.3",
-    "@types/node": "^22.0.0",
-    "@types/react": "^19.0.0",
-    "jsdom": "31.3.0",
-    "react": "19.2.8",
-    "react-dom": "19.2.8"
+    "@testing-library/react": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "jsdom": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "vite-plus": "catalog:"
   },
   "scripts": {
-    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-ui.tsbuildinfo",
-    "test": "bun test test",
-    "lint": "bun run --bun oxlint"
+    "typecheck": "vp check --no-fmt --no-lint",
+    "test": "vp test run",
+    "lint": "vp lint"
   }
 }

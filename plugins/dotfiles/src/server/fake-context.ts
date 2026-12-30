@@ -1,5 +1,5 @@
 import { createFakePluginHost, type FakePluginHarness } from "@get-bb/plugin-sdk/testing";
-import { onTestFinished } from "bun:test";
+import { onTestFinished } from "vite-plus/test";
 import { createFakeGit, type FakeDotfilesGit } from "./fake-git.ts";
 import type { DotfilesGit, GitContext } from "./git.ts";
 

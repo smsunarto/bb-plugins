@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, it } from "bun:test";
+import { afterEach, it } from "vite-plus/test";
 import { createElement, useState } from "react";
 import { gtdSidebarRpcContract, type ThreadGroupRecord } from "../lib/rpc-contract.ts";
 import { installInboxDomShims } from "./helpers.ts";

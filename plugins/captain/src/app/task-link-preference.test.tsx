@@ -2,7 +2,7 @@
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, cleanup, fireEvent } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { makeTaskItem } from "../../test/app-fixtures.ts";
 import { TaskLinkSettings } from "./settings.tsx";
 import { TaskRow } from "./task-status.tsx";

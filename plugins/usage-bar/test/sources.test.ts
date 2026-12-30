@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { parseCodexCredential } from "../src/server/lib/credentials.ts";
 import { claudeExtras } from "../src/server/lib/extras.ts";

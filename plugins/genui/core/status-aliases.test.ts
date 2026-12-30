@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 import { statusWord } from "./acceptance";
 import { health, boardStatus, readRoadmap } from "./tracking";
 import { stepStatus } from "./fields";

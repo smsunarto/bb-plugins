@@ -9,7 +9,7 @@ import { BURST } from "../src/server/rate-gate.ts";
  */
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { Effect } from "effect";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { createActivity } from "../src/server/agent-api.ts";
 import { decodePrompted, followUpMarker, questionNotice } from "../src/server/conversation.ts";
 import { HEARTBEAT_MS } from "../src/server/mirror.ts";

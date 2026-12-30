@@ -1,4 +1,4 @@
-import { onTestFinished, spyOn, test } from "bun:test";
+import { onTestFinished, test, vi } from "vite-plus/test";
 import assert from "node:assert/strict";
 import { experimental_assembleCapturedThreadEvents as assemble } from "@get-bb/plugin-sdk/provider-bridge/testing";
 import { createTurnSettler } from "./turn-settle.ts";
@@ -78,7 +78,7 @@ const LOCAL = ["acp"];
 test("streaming text passes without decoding until a Cloud turn end needs settling", () => {
   const { settler, out, advance } = harness();
   settler.beforeInbound(start("thr_l", LOCAL));
-  const parse = spyOn(JSON, "parse");
+  const parse = vi.spyOn(JSON, "parse");
   onTestFinished(() => parse.mockRestore());
   settler.write(text("thr_l", "hello"));
   settler.write(end("thr_l"));

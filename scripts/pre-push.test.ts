@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { changedFiles, checkTargets, pushedFiles } from "./pre-push";
 import { affected, readWorkspaces, type Workspace } from "./workspace-dependencies";
 
@@ -6,7 +6,7 @@ const workspace = (name: string, dir: string, deps: string[] = []): Workspace =>
   name,
   dir,
   deps,
-  scripts: { test: "bun test", typecheck: "tsc --noEmit" },
+  scripts: { test: "vp test run", typecheck: "vp check --no-fmt --no-lint" },
 });
 
 const ui = workspace("@bb-plugins/ui", "packages/ui");
@@ -42,7 +42,10 @@ test("the shared dependency graph stays conservative about paths outside package
 });
 
 test("repository documentation keeps the root checks, even on deletion", () => {
-  const root = ["root:typecheck", "root:test"];
+  const root = {
+    paths: ["scripts", "vite.config.ts", "vite.package.config.ts"],
+    projects: ["repository"],
+  };
   for (const file of [
     "README.md",
     "AGENTS.md",
@@ -61,14 +64,21 @@ test("repository documentation keeps the root checks, even on deletion", () => {
   }
 });
 
+test("affected checks also format existing Markdown but never pass removed paths or images", () => {
+  const docs = ["README.md", "docs/deleted-repository-guide.md", "docs/media/hero.png"];
+  expect(checkTargets(docs, all, true)).toEqual({
+    paths: ["scripts", "vite.config.ts", "vite.package.config.ts", "./README.md"],
+    projects: ["repository"],
+  });
+  expect(checkTargets([...docs, "bun.lock"], all, true)).toEqual({ paths: [], projects: [] });
+});
+
 test("renaming a document alongside a plugin change keeps checks scoped to that plugin", () => {
   const docs = "D\0docs/old guide.md\0A\0docs/new guide.md\0M\0AGENTS.md\0";
-  expect(checkTargets(changedFiles(docs + "M\0plugins/genui/core/streaming.ts\0"), all)).toEqual([
-    "root:typecheck",
-    "root:test",
-    "genui:typecheck",
-    "genui:test",
-  ]);
+  expect(checkTargets(changedFiles(docs + "M\0plugins/genui/core/streaming.ts\0"), all)).toEqual({
+    paths: ["scripts", "vite.config.ts", "vite.package.config.ts", "plugins/genui"],
+    projects: ["repository", "genui"],
+  });
 });
 
 test("workspace Markdown can be a runtime or test input", () => {
@@ -79,8 +89,8 @@ test("workspace Markdown can be a runtime or test input", () => {
     "plugins/captain/skills/captain-ship/SKILL.md",
   ]) {
     const targets = checkTargets(["README.md", file], workspaces);
-    expect(targets, file).toContain("captain:test");
-    expect(targets, file).toContain("scott-tasks:test");
+    expect(targets.projects, file).toContain("captain");
+    expect(targets.projects, file).toContain("scott-tasks");
     expect(changedFiles(`M\0README.md\0D\0${file}\0`), file).toBe("all");
   }
 });
@@ -93,7 +103,7 @@ test("documentation never narrows other repository inputs", () => {
     "docs/example.ts",
     "bun.lock",
   ]) {
-    expect(checkTargets(["README.md", file], all), file).toEqual([":typecheck", ":test"]);
+    expect(checkTargets(["README.md", file], all), file).toEqual({ paths: [], projects: [] });
   }
 });
 
@@ -112,28 +122,38 @@ test("a hook run without git's ref lines checks everything", () => {
 
 test("a mixed push checks transitive consumers even through a source-only package", () => {
   const source = { ...ui, scripts: {} };
-  const files = [".agents/skills/shadcn/SKILL.md", "packages/ui/src/button.tsx"];
-  expect(checkTargets(files, [source, editor, tasks])).toEqual([
-    "root:typecheck",
-    "root:test",
-    "markdown-editor:typecheck",
-    "markdown-editor:test",
-    "scott-tasks:typecheck",
-    "scott-tasks:test",
-  ]);
+  expect(
+    checkTargets(
+      [".agents/skills/shadcn/SKILL.md", "packages/ui/src/button.tsx"],
+      [source, editor, tasks],
+    ),
+  ).toEqual({
+    paths: [
+      "scripts",
+      "vite.config.ts",
+      "vite.package.config.ts",
+      "packages/markdown-editor",
+      "plugins/scott-tasks",
+    ],
+    projects: ["repository", "markdown-editor", "scott-tasks"],
+  });
 });
 
 test("a push checks integration consumers and widens if the graph itself could have changed", () => {
   const workspaces = readWorkspaces(process.cwd());
   const targets = checkTargets(["packages/video-player/src/player.ts"], workspaces);
-  expect(targets).toContain("genui:typecheck");
-  expect(targets).toContain("gtd-sidebar:test");
-  expect(targets).not.toContain("video-player:test");
-  expect(targets).not.toContain("captain:test");
-  for (const path of ["plugins/captain/moon.yml", "bun.lock", "packages/missing/src/index.ts"]) {
-    expect(checkTargets([path], workspaces)).toEqual([":typecheck", ":test"]);
+  expect(targets.projects).toContain("genui");
+  expect(targets.projects).toContain("gtd-sidebar");
+  expect(targets.projects).not.toContain("video-player");
+  expect(targets.projects).not.toContain("captain");
+  for (const path of [
+    "plugins/captain/vite.config.ts",
+    "bun.lock",
+    "packages/missing/src/index.ts",
+  ]) {
+    expect(checkTargets([path], workspaces)).toEqual({ paths: [], projects: [] });
   }
-  expect(checkTargets("all", workspaces)).toEqual([":typecheck", ":test"]);
+  expect(checkTargets("all", workspaces)).toEqual({ paths: [], projects: [] });
 });
 
 test("a removed input widens checks even when another file changed", () => {

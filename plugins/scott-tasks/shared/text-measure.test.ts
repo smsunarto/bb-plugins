@@ -1,4 +1,4 @@
-import { expect, it } from "bun:test";
+import { expect, it } from "vite-plus/test";
 import { truncateToWidth } from "./text-measure";
 
 it("clips task-key prefixes without splitting a grapheme at the width limit", () => {

@@ -13,7 +13,7 @@ import type {
   PluginComposerApi,
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { stubMatchMedia } from "../../test-setup";
 import { editorIn, input as typeKey } from "../../test/typing";
 import { NewThreadPopupDispatchContext } from "../background-fire/context";

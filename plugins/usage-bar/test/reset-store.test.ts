@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import { createResetStore, type ResetView } from "../src/app/reset-store.ts";
 import { parseForecast } from "../src/server/lib/codex-reset.ts";
 import type { ResetAnswer } from "../src/shared/codex-reset-contract.ts";
@@ -11,15 +11,15 @@ const TARGET = Date.parse("2026-12-30T07:59:59.999Z");
 const reading = { ...parseForecast(feed), updatedAt: START };
 
 beforeEach(() => {
-  jest.useFakeTimers({ now: START });
+  vi.useFakeTimers({ now: START });
 });
 afterEach(() => {
-  jest.useRealTimers();
+  vi.useRealTimers();
 });
 
 /** Runs what is due in the next `ms`, and what the answers it brings set off. */
 async function pass(ms: number): Promise<void> {
-  jest.advanceTimersByTime(ms);
+  vi.advanceTimersByTime(ms);
   for (let turn = 0; turn < 20; turn++) await Promise.resolve();
 }
 
@@ -92,7 +92,7 @@ describe("the countdown", () => {
     await pass(0);
     expect(window.says()).toBe("3h");
     // Within one asking interval, across the change from hours to minutes.
-    jest.setSystemTime(TARGET - HOUR - MINUTE);
+    vi.setSystemTime(TARGET - HOUR - MINUTE);
     window.document.show("visible");
     await pass(0);
     const asked = window.server.questions.length;
@@ -106,7 +106,7 @@ describe("the countdown", () => {
     const window = open();
     await pass(0);
     window.document.show("hidden");
-    expect(jest.getTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
     await pass(3 * HOUR);
     expect(window.server.questions).toHaveLength(1);
     expect(window.says()).toBe("3h");
@@ -129,13 +129,13 @@ describe("the countdown", () => {
     };
     await end(async (says) => {
       await pass(TARGET - 1 - Date.now());
-      expect(says()).toStartWith("1m");
+      expect(says()).toMatch(/^1m/);
       await pass(1);
     });
-    jest.setSystemTime(START);
+    vi.setSystemTime(START);
     // The clock jumps while timers stand still, and nobody hides or shows the window.
     await end(async () => {
-      jest.setSystemTime(TARGET + HOUR);
+      vi.setSystemTime(TARGET + HOUR);
       await pass(MINUTE);
     });
   });
@@ -169,7 +169,7 @@ describe("asking", () => {
     await pass(5 * MINUTE + 15_000);
     expect(window.server.questions).toHaveLength(3);
     window.stop.abort();
-    expect(jest.getTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   test("shows the kept reading, then waits for the read that has started", async () => {

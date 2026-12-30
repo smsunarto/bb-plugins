@@ -11,7 +11,7 @@
  */
 import { readFileSync } from "node:fs";
 import { chromium, type Browser, type BrowserContextOptions } from "playwright-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 const APP_CSS = readFileSync(new URL("../app.css", import.meta.url), "utf8");
 

@@ -1,7 +1,7 @@
 import { createServer, request as httpRequest, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { brotliCompressSync, gzipSync } from "node:zlib";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { safeGet } from "./net";
 
 /** Where the requests go: a server on this machine, which safeGet itself refuses to reach. */

@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { browserScript } from "@bb-plugins/testing/browser";
+import { describe, expect, test } from "vite-plus/test";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -637,18 +638,8 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
 
 async function bundlePromptStackTagger(): Promise<string> {
   const entry = resolve("plugins/t3-composer/src/prompt-stack-banner-style.ts");
-  const result = await Bun.build({
-    entrypoints: [entry],
-    target: "browser",
-    format: "esm",
-  });
-  if (!result.success) {
-    throw new Error(
-      `Failed to bundle prompt-stack-banner-style.ts: ${result.logs.map((l) => l.message).join("; ")}`,
-    );
-  }
-  const code = await result.outputs[0]!.text();
-  return `${code.replace(/export\s*\{[^}]*\};?\s*$/, "")}\nwindow.__mountPromptStackBannerStyle = mountPromptStackBannerStyle;`;
+  const code = await browserScript(entry);
+  return `${code}\nwindow.__mountPromptStackBannerStyle = Fixture.mountPromptStackBannerStyle;`;
 }
 
 async function compileRealTailwindCss(html: string): Promise<string> {

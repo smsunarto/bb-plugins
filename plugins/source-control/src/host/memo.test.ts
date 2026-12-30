@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { forget, LINGER_MS, share } from "./memo.ts";
 
 afterEach(() => {

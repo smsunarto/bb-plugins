@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vite-plus/test";
 import { tasksBlocker } from "./crew.ts";
 import type { TasksError } from "./tasks-client.ts";
 import type { Failure } from "./tasks-v2-contract.ts";

@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import type { JsonValue } from "@get-bb/plugin-sdk/app";
 
@@ -101,7 +101,7 @@ test("Paste fills the field from the clipboard on one line", async () => {
 });
 
 test("editing and bulk paste render only the affected input groups", async () => {
-  const renders = spyOn(inputGroup, "InputGroup");
+  const renders = vi.spyOn(inputGroup, "InputGroup");
   try {
     const slot = form(SECRET_REQUEST_RENDERER, {
       ...secretPayload,

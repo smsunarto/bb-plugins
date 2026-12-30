@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { createHash } from "node:crypto";
 import { displayAddress, openMcp } from "./server.ts";
 

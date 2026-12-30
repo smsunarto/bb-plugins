@@ -1,6 +1,3 @@
-import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import type {
   ExperimentalSidebarNavigationItem,
   PluginSidebarThread,
@@ -13,8 +10,6 @@ import type { ListGate } from "../hooks/use-list-gate.ts";
 
 /**
  * Shared test factories, DOM shims, and plugin harnesses for `gtd-sidebar`.
- * Kept free of top-level `bun:test` imports so both Bun and plain Node
- * (`--experimental-strip-types --test`) suites can share one module.
  */
 
 export const CAPTAIN_RUNNING_PLUGINS = [
@@ -346,7 +341,7 @@ function installInboxLayoutBoxes(
 /**
  * Installs jsdom plus the browser APIs (`matchMedia`, `ResizeObserver`,
  * `IntersectionObserver`, `requestAnimationFrame`, `animate`, layout boxes)
- * needed to mount `ThreadInbox` and `CapyNavigation` in Bun tests.
+ * needed to mount `ThreadInbox` and `CapyNavigation` in Node tests.
  */
 export function installInboxDomShims(options: InboxDomShimsOptions = {}): InboxDomShims {
   const { window: domWindow, document: domDocument } = installReactDom();
@@ -400,19 +395,6 @@ export function installInboxDomShims(options: InboxDomShimsOptions = {}): InboxD
     layout,
     ...media,
   };
-}
-
-/**
- * Runs a Bun test file in a child process so module-level `mock.module()` calls
- * cannot leak into sibling test files in the same `bun test` invocation.
- */
-export function runIsolatedBunSuite(metaUrl: string, envKey: string): void {
-  const child = spawnSync(process.execPath, ["test", "--timeout=30000", fileURLToPath(metaUrl)], {
-    cwd: fileURLToPath(new URL("..", metaUrl)),
-    env: { ...process.env, [envKey]: "1" },
-    encoding: "utf8",
-  });
-  assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
 }
 
 export interface FakeNativeBridge {

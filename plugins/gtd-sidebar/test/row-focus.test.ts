@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "bun:test";
+import { afterEach, beforeEach, describe, it } from "vite-plus/test";
 import { focusRowWhenBack, handOffRowFocus, neighbourFocusTarget } from "../lib/row-focus.ts";
 import { installReactDom } from "./helpers.ts";
 

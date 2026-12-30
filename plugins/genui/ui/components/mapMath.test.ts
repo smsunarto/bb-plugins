@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { clampView, fitView, MAX_ZOOM, MIN_ZOOM, pan, project, separatedPinZoom, toScreen, TOUR_MS, tourStep, visibleTiles, zoomAround } from "./mapMath";
 
 const size = { width: 600, height: 400 };

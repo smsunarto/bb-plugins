@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type ServerResponse } from "node:http";
 import { text } from "node:stream/consumers";
 import { setTimeout as wait } from "node:timers/promises";
-import { onTestFinished, test } from "bun:test";
+import { onTestFinished, test } from "vite-plus/test";
 import { connections } from "./connections.ts";
 
 const limits = { first: 100, late: 20 };

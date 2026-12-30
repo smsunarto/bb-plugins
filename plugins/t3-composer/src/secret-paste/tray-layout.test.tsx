@@ -6,7 +6,7 @@
 import { pageCss } from "@bb-plugins/testing/page-css";
 import { cleanup, render } from "@testing-library/react";
 import { chromium, type Browser, type Page } from "playwright-core";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 import { maskSecretValue } from "./secret-detect";
 import { SecretPasteTray } from "./SecretPasteTray";
 import { SecretPasteTraySlot } from "./SecretPasteTraySlot";

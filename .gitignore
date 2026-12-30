@@ -1,6 +1,4 @@
 node_modules/
-/.moon/cache/
-/.moon/docker/
 .pnpm-store/
 dist/
 # The vendored agentation build is source, not output: bb's install-time build
@@ -26,3 +24,9 @@ __pycache__/
 
 # One-off verification screenshots belong in .scratch/ or thread storage.
 /final-*.png
+
+.vite-plus/
+.vite-hooks/_/
+
+# Task caches left by older checkouts
+/.moon/

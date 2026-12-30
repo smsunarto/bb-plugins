@@ -1,6 +1,6 @@
 // The phone drawer's top row beside the rail, in Chromium: every plugin's list starts at one height.
 import assert from "node:assert/strict";
-import { afterAll, beforeAll, it } from "bun:test";
+import { afterAll, beforeAll, it } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { chromium, type Browser } from "playwright-core";
 

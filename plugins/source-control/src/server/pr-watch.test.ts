@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { WatchRead } from "../core/watch.ts";
 import { baseline, createPrWatcher, failed, observe } from "./pr-watch.ts";

@@ -1,6 +1,6 @@
 import "./helpers/dom.ts";
 import "./helpers/bb-keybindings.ts";
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { mountLinkHints } from "../src/app/link-hints.ts";
 
 const cleanup: Array<() => void> = [];
@@ -39,8 +39,8 @@ function toast(title = "Thread archived", threadTitle = "Archived thread") {
   // A DOM listener's thrown assertion can be reported by jsdom without
   // failing the test. Check the order of click attempts in the test body.
   const clicks: string[] = [];
-  const restore = mock(() => clicks.push("undo"));
-  const navigate = mock(() => clicks.push("open"));
+  const restore = vi.fn(() => clicks.push("undo"));
+  const navigate = vi.fn(() => clicks.push("open"));
   undo.addEventListener("click", restore);
   open.addEventListener("click", navigate);
   document.body.prepend(element);

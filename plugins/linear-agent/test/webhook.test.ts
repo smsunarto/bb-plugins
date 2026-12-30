@@ -1,6 +1,6 @@
 import { dataFeed } from "../src/server/data-feed.ts";
 import { dataContract } from "../src/server/data-contract.ts";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vite-plus/test";
 import {
   agentSessionEvent,
   DAY_MS,
@@ -379,14 +379,23 @@ test("plugin-only subscription coalesces verified events, tolerates a failed sub
   expect((await post(issue, { "linear-signature": "bad", "linear-delivery": "1" })).status).toBe(
     401,
   );
-  for (const [n, s] of [
-    issue,
-    event("Issue", { id: "i", teamId: "t" }, "update"),
-    event("Comment", { id: "c", issue: { id: "i", teamId: "t" } }),
-    event("Attachment", { id: "a", issueId: "i" }),
-    event("IssueLabel", { id: "l" }),
-  ].entries())
-    expect((await deliver(s, String(n + 1))).status).toBe(200);
+  // This is one burst, even when the local HTTP requests take longer than
+  // the feed's 50 ms window on a busy runner. Keep the real listener and IO.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    for (const [n, s] of [
+      issue,
+      event("Issue", { id: "i", teamId: "t" }, "update"),
+      event("Comment", { id: "c", issue: { id: "i", teamId: "t" } }),
+      event("Attachment", { id: "a", issueId: "i" }),
+      event("IssueLabel", { id: "l" }),
+    ].entries())
+      expect((await deliver(s, String(n + 1))).status).toBe(200);
+    expect(received).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(50);
+  } finally {
+    vi.useRealTimers();
+  }
   await vi.waitFor(() => expect(received).toHaveLength(1));
   expect(received[0]).toMatchObject({
     pluginId: "consumer",

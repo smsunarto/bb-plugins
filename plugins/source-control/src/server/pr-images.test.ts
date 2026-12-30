@@ -1,5 +1,5 @@
 import { Deferred, Effect, ManagedRuntime } from "effect";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import type { ChangeKey } from "../core/ids.ts";
 import { reviewAnswerSchema, reviewReadSchema } from "../contract/host.ts";
 import type { ReviewRead } from "../forge/review.ts";

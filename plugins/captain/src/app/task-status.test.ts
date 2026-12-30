@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { formatActiveTaskState } from "./task-status.tsx";
 import { makeCrew, makeTaskItem } from "../../test/app-fixtures.ts";

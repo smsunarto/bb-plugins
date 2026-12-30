@@ -4,7 +4,7 @@
  * through the data RPC and deliver signed webhooks, so each event keeps the
  * times Linear gave it while bb's clock moves on.
  */
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vite-plus/test";
 import { sign } from "./fixtures.ts";
 import {
   agentLinear,

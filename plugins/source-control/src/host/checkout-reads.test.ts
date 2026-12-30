@@ -4,7 +4,7 @@
  */
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeEach, expect, test } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, test } from "vite-plus/test";
 import { isolate } from "../../test/isolate.ts";
 import { git } from "../../test/repos.ts";
 import { checkoutFilesSchema, MAX_CHECKOUT_FILES } from "../core/checkout-reads.ts";

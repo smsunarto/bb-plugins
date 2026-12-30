@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { TOOL_INSTRUCTIONS_MAX_CHARS } from "@bb-plugins/instructions";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { start } from "./fake-bb.ts";
 
 const read = (name: string) =>

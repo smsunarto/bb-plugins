@@ -6,7 +6,7 @@ vi.mock(import("./rounds.ts"), async (original) => ({
 import { readFileSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vite-plus/test";
 import {
   type ShipCheckItem,
   type ShipChecks,

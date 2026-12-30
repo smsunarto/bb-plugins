@@ -4,7 +4,7 @@ import type { experimental_ProviderModelPicker } from "@get-bb/plugin-sdk/app";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { useEffect, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createPortal } from "react-dom";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import type { LadderRole, Rung } from "../contract/ladder.ts";
 import * as A from "../../test/app-fixtures.ts";
 

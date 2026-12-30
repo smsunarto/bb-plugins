@@ -1,7 +1,7 @@
 /** A Change's range on a real repository: files with sizes, a rename and a binary, patches and commits. */
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { beforeAll, expect, test } from "vitest";
+import { beforeAll, expect, test } from "vite-plus/test";
 import { isolate } from "../../test/isolate.ts";
 import { git } from "../../test/repos.ts";
 import {

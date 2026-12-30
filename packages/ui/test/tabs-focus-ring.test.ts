@@ -1,3 +1,4 @@
+import { browserScript } from "@bb-plugins/testing/browser";
 /**
  * A kit tab rings only after keyboard input (tabs.tsx). Real browsers, real Tailwind CSS compiled
  * from the rendered classes: in Chromium and Firefox a click shows no ring, though Radix's own
@@ -5,8 +6,7 @@
  */
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
-import { build } from "bun";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { compile } from "tailwindcss";
 import {
   chromium,
@@ -23,13 +23,9 @@ const browsers: Record<string, Browser> = {};
 let script: string;
 
 beforeAll(async () => {
-  const built = await build({
-    entrypoints: [new URL("./fixtures/tabs-focus-entry.tsx", import.meta.url).pathname],
-    target: "browser",
-    define: { "process.env.NODE_ENV": '"production"' },
-  });
-  if (!built.success) throw new AggregateError(built.logs, "tabs fixture build failed");
-  script = await built.outputs.find((output) => output.path.endsWith(".js"))!.text();
+  script = await browserScript(
+    new URL("./fixtures/tabs-focus-entry.tsx", import.meta.url).pathname,
+  );
   for (const [name, type] of [
     ["chromium", chromium],
     ["firefox", firefox],

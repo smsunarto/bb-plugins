@@ -8,7 +8,7 @@ import type {
   NewThreadRequest,
   PluginCommandContext,
 } from "@get-bb/plugin-sdk/app";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { clearAllFanoutTargets, setFanoutTargets } from "../multi-model-fanout/store";
 import { NewThreadPopupDispatchContext } from "./context";
 import { clearAllDispatchToasts } from "./toast-store";

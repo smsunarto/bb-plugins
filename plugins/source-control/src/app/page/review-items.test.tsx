@@ -2,7 +2,7 @@
 import { pathChangeKey, reviewedByThreadIn } from "../../core/checkout-work.ts";
 import { EMPTY_GUIDE_VIEW } from "../../core/guide.ts";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import {
   makeChangeDetail,
   makeChangeFile,

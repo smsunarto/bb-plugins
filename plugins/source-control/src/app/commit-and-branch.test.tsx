@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, fireEvent, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
 import { makeBranch, makePullRequest } from "../../test/builders.ts";
 import type { Branch, FileChange, PullRequest, Stack, VcsResult } from "../core/change.ts";

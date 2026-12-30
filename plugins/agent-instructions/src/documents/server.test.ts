@@ -1,5 +1,5 @@
 import { relativeDocumentQuery } from "./server.ts";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test } from "vite-plus/test";
 import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from "node:fs/promises";

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { fireEvent, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { useColumn } from "./files-view.tsx";
 
 let resized: ((entries?: ResizeObserverEntry[]) => void) | null = null;

@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { newCaptain } from "../../test/test-host.ts";
 import { refusal, v2Session } from "../../test/tasks-v2-fake.ts";
 

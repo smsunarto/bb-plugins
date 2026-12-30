@@ -1,16 +1,17 @@
-// @vitest-environment jsdom
 /**
  * What opens full screen in a real browser: the picture fills the screen, and the chat behind it
  * is as it was after. The recordings are plain green, so what was painted can be measured.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { build } from "esbuild";
+import { installDom } from "@bb-plugins/testing";
+import { browserFixture } from "@bb-plugins/testing/browser";
 import { chromium, type Browser, type Page } from "playwright-core";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it } from "vite-plus/test";
 import { pageCss } from "@bb-plugins/testing/page-css";
 import { videoPlayerResponse } from "@bb-plugins/video-player";
 
+installDom();
 const ROOT = resolve(import.meta.dirname, "../../..");
 const RECORDINGS = { wide: [640, 360], square: [360, 360], tall: [360, 640] } as const;
 type Recording = keyof typeof RECORDINGS;
@@ -35,17 +36,10 @@ let player: string;
 beforeAll(async () => {
   const response = await videoPlayerResponse(new Request("http://genui.test/video-player.js"));
   player = await response.text();
-  const { outputFiles } = await build({
-    entryPoints: [resolve(import.meta.dirname, "full-screen-page.tsx")],
-    bundle: true,
-    write: false,
-    outdir: "out",
-    format: "iife",
-    jsx: "automatic",
+  const fixture = await browserFixture(resolve(import.meta.dirname, "full-screen-page.tsx"), {
     define: { __BB_PLUGIN_ID__: '"genui"', "process.env.NODE_ENV": '"test"' },
   });
-  const text = (kind: string) => outputFiles.find(({ path }) => path.endsWith(kind))?.text ?? "";
-  script = text(".js");
+  script = fixture.script;
   // The classes a block takes in full screen are in its source, not in what it first draws.
   const classes = document.createElement("i");
   classes.className = ["plugins/genui/ui", "plugins/genui/ui/components", "packages/ui/src"]
@@ -55,7 +49,7 @@ beforeAll(async () => {
     .join(" ");
   css = `@layer theme, base, components, utilities;
     @layer utilities { .bg-surface-recessed { background-color: #555 } .bg-background { background-color: #222 } }
-    ${await pageCss(classes.outerHTML)} ${text(".css")} body { margin: 0; background: #222 }`;
+    ${await pageCss(classes.outerHTML)} ${fixture.css} body { margin: 0; background: #222 }`;
   browser = await chromium.launch();
 }, 60_000);
 afterEach(() => page?.close());

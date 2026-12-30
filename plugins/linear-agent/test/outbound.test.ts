@@ -7,7 +7,7 @@
  * webhook first, no webhook, and a lost answer whose webhook comes later.
  */
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { readStatusJson } from "./fixtures.ts";
 import {
   agentLinear,

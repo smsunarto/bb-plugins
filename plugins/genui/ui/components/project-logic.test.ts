@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { answerSignature, pollDelay, POLL_MAX_MS, POLL_START_MS, ratioBlocks, SETTING_UP_MAX_MS, settingUpDelay } from "./project-logic";
 
 describe("polling", () => {

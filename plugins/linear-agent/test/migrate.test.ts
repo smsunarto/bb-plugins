@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test } from "vite-plus/test";
 import { randomUUID, createHash } from "node:crypto";
 import {
   existsSync,

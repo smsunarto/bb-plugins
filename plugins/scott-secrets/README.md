@@ -48,16 +48,13 @@ stricter `--host` rules kept.
   and caching the password only in host-worker memory for a configurable window
   (`sudoCacheMinutes`, default 15 minutes). `--host` applies to `request` only.
 - Adds `bb secret forget-sudo` to drop the cached password for the current thread.
-- Tests run on `bun test`, not upstream's vitest.
+- Run `vp test run --project scott-secrets` from the repository root.
 
 ## Upstream changes skipped
 
 - Dependency bumps in upstream's `package.json` (#8817, #8847, #8858, #8863, #8868):
-  this package does not depend on those packages; it uses its own dotenv parser and
-  `bun test`.
-- [#7882](https://github.com/get-bb/bb/pull/7882) vitest global setup and the
-  [#8910](https://github.com/get-bb/bb/pull/8910) test deletions: upstream's vitest
-  suite only.
+  this package uses its own dotenv parser and the workspace test runner.
+- [#8910](https://github.com/get-bb/bb/pull/8910) removes upstream tests. This suite has its own cases.
 - [#9223](https://github.com/get-bb/bb/pull/9223) (`ec9b087e`) swaps the request
   form's `animate-spin` loader for bb's `ActivityMotion`, and
   [#10555](https://github.com/get-bb/bb/pull/10555) (`cc338235`) steps it. The fork draws no loader.

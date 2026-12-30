@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import type { ExperimentalPanelTabs } from "@get-bb/plugin-sdk/app";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { installDom } from "@bb-plugins/testing";
@@ -225,7 +225,7 @@ test("opening a specific tab consumes the toggle even when no redirect is needed
 
 test("a toggle click expires and a fresh press redirects only once", () => {
   mountWith(TOGGLE);
-  const clock = spyOn(performance, "now").mockReturnValue(100);
+  const clock = vi.spyOn(performance, "now").mockReturnValue(100);
   try {
     const toggle = document.querySelector("button")!;
     toggle.click();

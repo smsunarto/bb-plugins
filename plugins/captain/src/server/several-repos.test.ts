@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { expect, test, vi } from "vite-plus/test";
 import { V2Fake, v2Session, task as makeTask } from "../../test/tasks-v2-fake.ts";
 import {
   crewSpawns,

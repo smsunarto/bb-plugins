@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { createTasksStore, type CreatePresetInput, TasksPageCursorError } from "./db";
 
 function setup() {

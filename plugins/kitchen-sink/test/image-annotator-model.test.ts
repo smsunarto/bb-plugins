@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import type { ComposerAttachment, ComposerDraftSnapshot } from "@get-bb/plugin-sdk/app";
 import {
   clampShape,
@@ -274,19 +274,19 @@ test("SVG is refused however it arrives, before any object URL", async () => {
     attachments: { read: async () => ({ bytes: SVG, mimeType: "image/png" }) },
     origin: "http://bb.test",
   });
-  expect(svgAttachment).rejects.toThrow("Can't annotate SVG images");
+  await expect(svgAttachment).rejects.toThrow("Can't annotate SVG images");
   const dataUrl = loadImageBlob("data:image/svg+xml;base64,PHN2Zy8+", {
     attachments: { read: () => Promise.reject(new Error("unused")) },
     origin: "http://bb.test",
     fetch: () => Promise.reject(new Error("must not fetch")),
   });
-  expect(dataUrl).rejects.toThrow("Can't annotate SVG images");
+  await expect(dataUrl).rejects.toThrow("Can't annotate SVG images");
   const untyped = loadImageBlob("/api/files/chart", {
     attachments: { read: () => Promise.reject(new Error("unused")) },
     origin: "http://bb.test",
     fetch: (async () => new Response(new Blob([SVG]))) as never,
   });
-  expect(untyped).rejects.toThrow("Can't annotate SVG images");
+  await expect(untyped).rejects.toThrow("Can't annotate SVG images");
   expect(() => rasterBlob(new TextEncoder().encode("hello"))).toThrow(ImageSourceError);
 });
 
@@ -296,7 +296,7 @@ test("a web image without cross-origin access names its host", async () => {
     origin: "http://bb.test",
     fetch: (() => Promise.reject(new TypeError("Failed to fetch"))) as never,
   });
-  expect(attempt).rejects.toThrow(
+  await expect(attempt).rejects.toThrow(
     new ImageSourceError("Can't edit images from images.example.com"),
   );
 });

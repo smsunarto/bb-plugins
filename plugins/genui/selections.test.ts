@@ -3,7 +3,7 @@ import {
   makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { compile, evaluate, initialState } from "./core";
 import { isModelState, modelSelection } from "./core/modelState";
 import { parseAppMessage } from "./ui/appBridge";

@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { queuedRow } from "../../test/test-host.ts";
 import { beforeBinding, releasedFor, switchSession } from "../../test/tasks-v2-fake.ts";
 

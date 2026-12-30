@@ -1,6 +1,6 @@
 // Regression tests for the Sauce tool bug hunt of 2026-11-13 (findings SB-01..SB-15).
 // Each test states the behaviour the tool should have; each one failed on c63f34b6.
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -176,7 +176,7 @@ test("SB-04a sign_in that strands the tab on Google's sign-in page is not report
   const { tools } = toolsFor(page);
   const result = await outcome(tools.status(A, { sign_in: true }));
   // Either a signed_out error or state: "signed_out" is fine; "ready" is a lie.
-  expect(model.url).toStartWith("https://accounts.google.com/");
+  expect(model.url?.startsWith("https://accounts.google.com/")).toBe(true);
   expect(result.ok ? (result.value as { state: string }).state : "error").not.toBe("ready");
 });
 

@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import type {
   ComposerSelection,
   NewThreadComposerProps,
@@ -295,12 +295,12 @@ test("SideChatsTab lists chats, creates a new one, promotes answer to parent com
   await slot.findByRole("button", { name: "Delete side chat" });
 
   // Delete the newly created side chat. It leaves the list at once, and the server after Undo.
-  jest.useFakeTimers();
+  vi.useFakeTimers();
   fireEvent.click(slot.getByRole("button", { name: "Delete side chat" }));
   expect(slot.queryAllByText("How does caching work?")).toHaveLength(0);
   expect(deletedInput).toBeNull();
-  await act(async () => jest.advanceTimersByTime(UNDO_MS));
-  jest.useRealTimers();
+  await act(async () => vi.advanceTimersByTime(UNDO_MS));
+  vi.useRealTimers();
   await waitFor(() => {
     expect(deletedInput).toEqual({ sideChatThreadId: "thr_side_2" });
   });
@@ -625,9 +625,9 @@ async function deleteFirstChat(remove: () => unknown = () => ({ deleted: true })
   setSideComposer(null);
   const server = [SIDE_1, SIDE_2];
   const removed: unknown[] = [];
-  const success = spyOn(toast, "success");
-  const failure = spyOn(toast, "error");
-  const dismiss = spyOn(toast, "dismiss");
+  const success = vi.spyOn(toast, "success");
+  const failure = vi.spyOn(toast, "error");
+  const dismiss = vi.spyOn(toast, "dismiss");
   const mount = () =>
     renderSlot(
       { component: SideChatsTab },
@@ -656,7 +656,7 @@ async function deleteFirstChat(remove: () => unknown = () => ({ deleted: true })
     within(view.getByRole("navigation", { name: "Side chats list" }))
       .queryAllByRole("button")
       .map((button) => button.textContent);
-  jest.useFakeTimers();
+  vi.useFakeTimers();
   fireEvent.click(slot.getByRole("button", { name: "Delete side chat" }));
   const options = success.mock.calls.at(-1)![1] as {
     duration: number;
@@ -672,12 +672,12 @@ async function deleteFirstChat(remove: () => unknown = () => ({ deleted: true })
     toastTitle: success.mock.calls.at(-1)![0],
     undo: () => act(async () => options.action.onClick()),
     wait: async (ms: number) => {
-      await act(async () => jest.advanceTimersByTime(ms));
+      await act(async () => vi.advanceTimersByTime(ms));
       await act(async () => {});
     },
     shown: (view = slot) => view.getByTestId("bb-thread-chat").dataset["threadId"],
     done() {
-      jest.useRealTimers();
+      vi.useRealTimers();
       for (const spy of [success, failure, dismiss]) spy.mockRestore();
     },
   };

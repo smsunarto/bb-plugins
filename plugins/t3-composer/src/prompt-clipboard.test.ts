@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { Editor } from "@tiptap/core";
 import { Slice } from "@tiptap/pm/model";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "vite-plus/test";
 import { promptEditorExtensions } from "./editor/prompt-editor-extensions";
 import {
   handlePromptEditorPaste,

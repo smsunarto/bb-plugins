@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -106,9 +106,9 @@ test("reads month, today, top models, and tokens the export has not priced", asy
   ]);
   expect(body.maximumBytesBilled).toBe("2000000000");
   const params = new URL(monitoring?.url ?? "").searchParams;
-  expect(monitoring?.url).toStartWith(
-    "https://monitoring.googleapis.com/v3/projects/proj-1/timeSeries?",
-  );
+  expect(
+    monitoring?.url.startsWith("https://monitoring.googleapis.com/v3/projects/proj-1/timeSeries?"),
+  ).toBe(true);
   expect(params.get("interval.startTime")).toBe("2026-12-18T15:00:00.000Z");
   expect(params.get("aggregation.alignmentPeriod")).toBe(`${8 * 3600}s`);
 });

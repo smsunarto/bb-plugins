@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { ASK_OPTION_COLUMNS, askBlockers, optionLabelBlockers } from "./asks.ts";
 import { clip, displayWidth } from "./width.ts";
 
