@@ -77,7 +77,7 @@
     "@bb-plugins/instructions": "workspace:*",
     "@bb-plugins/testing": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
-    "@get-bb/plugin-sdk": "0.6.255",
+    "@get-bb/plugin-sdk": "0.6.343",
     "@napi-rs/canvas": "1.2.1",
     "@radix-ui/react-dialog": "^1.1.19",
     "@radix-ui/react-dropdown-menu": "^2.1.20",

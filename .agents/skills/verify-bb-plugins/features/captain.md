@@ -15,7 +15,7 @@ Started and kept:
 Needs the user:
 
 - `captain-banner` shows up to three tabs, each only while it has items, or `All clear`. A closed row reads icon, title, task, how it stands, button, X. One row opens at a time, in place, and a lone item opens by itself.
-- `captain-row-buttons` names the next step on each Needs you row: `Ship`, `Review`, `Answer`, `Start` or `Resume`, `View`, `Open`, `Retry`.
+- `captain-row-buttons` puts one white button on each Needs you row. `Ship` and `Approve` answer from the row, `Open` goes to the thread, `Retry` tries again, and `Review`, `Answer`, `Start` or `Resume`, and `View` open the row. [Captain's README](../../../../plugins/captain/README.md) **The banner** says which row gets which.
 - `captain-answer` answers from the banner, the Overview or `ask resolve`, and tells the Captain.
 - `captain-plan` shows a plan in a `Plan` side-panel tab and takes Approve, Request changes with feedback, or Hold.
 - `captain-steps` walks guided steps one at a time and answers with their outcomes.
@@ -36,7 +36,7 @@ Kept in the background:
 
 - `captain-drive` lists Drive files as cards and reads and writes them from the CLI.
 - `captain-routines` runs scheduled messages, from Overview or the CLI. A new Captain starts with four default ones.
-- `captain-settings` edits each role's model ladder and each Captain's icon.
+- `captain-settings` edits each role's model ladder.
 - `captain-maintenance` freezes task writes on the whole server, and recovers after.
 - `captain-instructions` gives Captains and crew their text and skills, and sends live threads a diff when a plugin update changes it.
 - `captain-check` wakes a Captain for crew stalled 15 minutes and restarts rate-limited crew on the next rung. <!-- unverified: needs a 15-minute wait or a real rate limit -->
@@ -48,7 +48,7 @@ Kept in the background:
 - **Overview:** choose the `Overview` icon in the banner, `Overview` under the thread header while the side panel is closed, or the side panel's `Show overview panel` button. On a phone, where the banner has no icon, use the header.
 - **Crew:** choose `<n> crew` under the Captain's header, or the clock or arrow on a Running or Overview row. A crew thread's `Back to <Captain>` returns.
 - **Adopt, Hide:** right-click a row, focus it and press `Shift+F10`, or open the header's `Thread actions`. `Adopt into Captain…` is on ordinary threads while a Captain is live; `Hide` and `Unhide` are on Captains.
-- **Settings:** `/settings/plugins/captain`, sections `Task links` (not on a phone or in the native apps), `Crew models` and `Captain icons`.
+- **Settings:** `/settings/plugins/captain`, sections `Task links` (not on a phone or in the native apps) and `Crew models`.
 - **CLI:** `bb captain --help` lists every command, and `bb captain <command> --help` its options. Add `--json` for `{ ok, results }`, or `{ ok: false, error, blockers }` with exit 1.
 
 ## Driving it with agent-browser
@@ -148,12 +148,12 @@ Drive, in this order. Asks are `a1` to `a5` on a fresh instance; after an earlie
   ab open "$URL/threads/$C"; ab wait --text "The fixture is blocked"; ab snapshot -i -c -s "$B"
   ```
 
-  - Tabs read `Needs you 5` and `Updates 1`. The buttons are `Review OPS-1`, `Start Set up the fixture`, `Answer OPS-2`, `Answer Pick a fixture shape` and `View The fixture is blocked`, each followed by its `Dismiss …` X at the edge.
+  - Tabs read `Needs you 5` and `Updates 1`. The buttons are `Approve OPS-1`, `Start Set up the fixture`, `Answer OPS-2`, `Answer Pick a fixture shape` and `View The fixture is blocked`, each followed by its `Dismiss …` X at the edge.
   - Check the order on screen with a screenshot at 1920 px, where a row is one line. The list folds under a chevron, `Show all <n>`, past 7 rows, or past 5 where rows take two lines.
   - A decision or plan ask without `--task`, any ask but a plan without detail, and `--kind ship` are refused; a ship ask opens only through `verdict --ship`.
 
 - **Typed answer.** `ab find role button click --name "Answer OPS-2"`, `ab find role button click --name "Other…"`, `ab find role textbox fill "Sqlite" --name "Your answer"`, `ab find role button click --name "Send" --exact`: `ask a4` prints `Sqlite`.
-- **Plan (`captain-plan`).** `ab find role button click --name "Review OPS-1"`, then `Read plan`: a `Plan` tab opens in the side panel and the button reads `Close plan`. Choose `Request changes`: `Send changes` stays disabled until `What should change in the plan` has text. Send it: `ask a2` prints `Request changes` and the feedback.
+- **Plan (`captain-plan`).** Leave `Approve OPS-1` alone: it answers from the row. Open the row by its title, `ab find role button click --name "Approve the plan"`, then choose `Read plan`: a `Plan` tab opens in the side panel and the button reads `Close plan`. Choose `Request changes`: `Send changes` stays disabled until `What should change in the plan` has text. Send it: `ask a2` prints `Request changes` and the feedback.
 - **Guided steps (`captain-steps`).** `ab find role button click --name "Start Set up the fixture"` shows `Now: Create it`. `"$TB" captain ask resolve a3 --answer x` refuses and lists the open steps. Click `Done`, reload, and close the row with its title: its button is now `Resume`. Open it, choose `EU`, then `Finish`: `ask a3` prints `Finished 2 steps: 1 done · 2 chose EU`. Use `--exact` for `Done`, `EU` and `Finish`.
   - A `secret` step hands a value to a bound `bb secret request`. <!-- unverified: covered by src/app/banner-steps.test.tsx and src/server/steps.test.ts -->
 - **Snooze (`captain-snooze`).** Open `Pick a fixture shape`, then `ab find role button click --name "Remind me later"` and `ab find role menuitem click --name "In 1 hour"`. The menu holds only times. The row leaves and `1 snoozed: open the list` stays, also after a reload. Click it: Overview opens on `Snoozed 1`. `Unsnooze Pick a fixture shape` brings the row back.
@@ -202,7 +202,6 @@ Drive, in this order. Asks are `a1` to `a5` on a fresh instance; after an earlie
   - `Edit` renames it with `Save`. `Delete` asks, then `Delete routine` removes it. Read each back with `cap routine list`.
   - CLI: `cap routine add --name verify-cli --in 2h --prompt-file "$FX/plan.md" --paused --json`, then `show verify-cli --runs`, `resume`, `pause`, `update … --name verify-cli-2` and `remove`. `--cron "*/5 * * * *"`, a name in use, and no schedule are refused.
 - **Crew models (`captain-settings`).** Open `"$URL/settings/plugins/captain"` and scope to `section[aria-label="Review ladder"]`. `Add rung` turns its label `custom` and shows `Affected Captains`, `Apply` and `Cancel` below it. Nothing is stored before `Apply`: reload and it is gone. Apply, wait for the button to leave, reload, and it stays. `Reset to default` and `Apply` restore it. Each role has its own `Apply`; Review's is `ab click 'section[aria-label="Review ladder"] ~ div button'`.
-- **Icons (`captain-settings`).** Fill `Icon name for verify-captain` with `Star` and choose `Set icon`: `cap icon --json` prints it, and a crew thread's `Back to verify-captain` shows it. `NotAnIcon` is refused with `Unknown icon`. `ab upload 'input[aria-label="Image for verify-captain"]' <png>` sets a picture. `cap icon --clear` restores the default.
 - **Maintenance (`captain-maintenance`).** Stop crew first: `cap tell OPS-2 --message "[slow 60]"; sleep 2; "$TB" thread stop "$A2"`. `"$TB" captain maintenance on --reason verify`: the banner says `Captain maintenance is on` and `cap tell …` is refused. `"$TB" captain maintenance off --reason done` and then `"$TB" captain maintenance recover --json` list the crew reminded in `sent` and the stopped ones in `stopped`.
 - **Instructions (`captain-instructions`).** `"$URL/plugins/agent-instructions/instructions/prompts"` lists `Captain` with the files of `plugins/captain/instructions/` and `plugins/captain/skills/`. `grep -c captain-brief "$EV/script-agent.jsonl"` proves they reached the Captain's session. After `switch-model`, the Captain's thread gets one `[captain] Captain changed your instructions` message with a diff of the Drive path.
 - **Ship and stray presses (`captain-ship`, `captain-stray-press`).** <!-- unverified in the app: needs a pull request --> Run the plugin's own Chromium and server tests:
@@ -224,7 +223,7 @@ Drive, in this order. Asks are `a1` to `a5` on a fresh instance; after an earlie
   - Run `bun scripts/phone-shot.ts shot --session "$RUN" --out <path>` and `bun scripts/phone-layout.ts --session "$RUN" --plugin captain` on each of these: the banner; `Pick the cache` opened; Overview, reached by choosing `Remind me later`, `In 1 hour`, then the `1 snoozed: open the list` chip; `"$URL/threads/$A2"` with its Stopped strip; and Captain settings.
   - A closed Needs you row has its button and no X; open the row to dismiss it. The task and fact go under the title, which ends in an ellipsis.
 
-- **Archive (`captain-archive`).** `"$TB" captain archive --captain verify-captain --json` prints each crew thread `released` and the Captain `archived`. `"$TB" thread show "$A1" --json` has no `parentThreadId`, the thread shows no banner or Overview, and settings reads `No live Captains yet.`
+- **Archive (`captain-archive`).** `"$TB" captain archive --captain verify-captain --json` prints each crew thread `released` and the Captain `archived`. `"$TB" thread show "$A1" --json` has no `parentThreadId`, and the thread shows no banner or Overview.
 - **Proof.** Save a screenshot and the matching `ab snapshot -i -c -s "$B"` (or `"$O"`) under `$EV` before and after each change.
 - **Cleanup.** Archive the Captain, then:
 

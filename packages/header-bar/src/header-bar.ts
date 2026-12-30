@@ -33,7 +33,6 @@ export type HeaderBarTaskPriority = "urgent" | "high" | "medium" | "low";
 
 export type HeaderBarGlyph =
   | { readonly kind: "icon"; readonly name: string; readonly tone?: HeaderBarTone }
-  | { readonly kind: "image"; readonly src: string; readonly alt?: string }
   | { readonly kind: "dot"; readonly tone: HeaderBarTone; readonly pulse?: boolean }
   | { readonly kind: "task-status"; readonly status: HeaderBarTaskStatus }
   | { readonly kind: "task-priority"; readonly priority: HeaderBarTaskPriority };
@@ -76,7 +75,7 @@ export interface HeaderBarSegment {
   readonly priority: number;
   /** Optional leading directional/context icon (e.g. `"ArrowLeft"`, `"GitBranch"`). */
   readonly prefixIcon?: string;
-  /** Optional leading glyph (icon, Captain PNG, status dot, task status/priority SVG). */
+  /** Optional leading glyph (icon, status dot, task status/priority SVG). */
   readonly glyph?: HeaderBarGlyph;
   /** Optional monospace prefix before `label` (e.g. `"BBP-42"`). */
   readonly keyText?: string;
@@ -168,8 +167,6 @@ function areGlyphsEqual(a: HeaderBarGlyph | undefined, b: HeaderBarGlyph | undef
   switch (a.kind) {
     case "icon":
       return b.kind === "icon" && a.name === b.name && a.tone === b.tone;
-    case "image":
-      return b.kind === "image" && a.src === b.src && a.alt === b.alt;
     case "dot":
       return b.kind === "dot" && a.tone === b.tone && a.pulse === b.pulse;
     case "task-status":

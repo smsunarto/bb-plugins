@@ -81,13 +81,10 @@ function openInstrumentedStore() {
       },
     });
   }) as typeof db.prepare;
-  const instrumentedBb = {
-    ...bb,
-    storage: {
-      ...bb.storage,
-      database: () => db,
-    },
-  };
+  // Inherits instead of copying: a copy reads every getter, and one throws for outside plugins.
+  const instrumentedBb: typeof bb = Object.create(bb, {
+    storage: { value: { ...bb.storage, database: () => db } },
+  });
   const store = openStore(instrumentedBb);
   const resetCounts = () => {
     for (const k of Object.keys(counts)) delete counts[k];

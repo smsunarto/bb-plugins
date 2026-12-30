@@ -11,7 +11,7 @@
     "effect": "4.1.0"
   },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.255",
+    "@get-bb/plugin-sdk": "0.6.343",
     "@types/node": "^22.0.0",
     "bun-types": "1.5.0"
   },

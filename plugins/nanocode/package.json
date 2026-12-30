@@ -36,7 +36,7 @@
   ],
   "dependencies": {
     "@bb-plugins/instructions": "workspace:*",
-    "@get-bb/plugin-sdk": "0.6.255",
+    "@get-bb/plugin-sdk": "0.6.343",
     "zod": "^4.4.3"
   },
   "devDependencies": {

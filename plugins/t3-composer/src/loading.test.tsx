@@ -71,8 +71,8 @@ describe("an attached image", () => {
           <ComposerHandleProvider>
             <AttachmentPreview
               attachments={[image]}
-              expandedImageIndex={null}
-              onExpandedImageIndexChange={() => {}}
+              expandedImagePath={null}
+              onExpandedImagePathChange={() => {}}
             />
           </ComposerHandleProvider>
         ),

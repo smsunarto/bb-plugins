@@ -118,6 +118,34 @@ describe("the footer machine label pill", () => {
   });
 });
 
+describe("the new-thread rows on a phone", () => {
+  // bb 0.52.1 puts this button where the branch picker goes when the machine has no checkout
+  // (NewThreadComposer.tsx:2243 at desktop-v0.52.1). It opens a dialog, so it has no data-state.
+  const footer = `
+    <div data-app-composer="" data-t3-composer-host="">
+      <div data-new-thread-footer="">
+        <div>
+          <button aria-label="Machine" data-state="closed">Dev Mac</button>
+          <button aria-label="No checkout · Set up on Dev Mac">No checkout · Set up</button>
+        </div>
+      </div>
+    </div>`;
+
+  it("sizes No checkout · Set up like the row above it, with no picker chevron", async () => {
+    const { result } = await measure(PHONE, footer, () =>
+      [...document.querySelectorAll("button")].map((button) => {
+        const { height, paddingLeft, fontSize, color, borderRadius } = getComputedStyle(button);
+        const chevron = getComputedStyle(button, "::after").content;
+        return { look: { height, paddingLeft, fontSize, color, borderRadius }, chevron };
+      }),
+    );
+    const [machine, setUp] = result;
+    expect(machine!.look).toMatchObject({ height: "44px", paddingLeft: "16px" });
+    expect(setUp!.look).toEqual(machine!.look);
+    expect([machine!.chevron, setUp!.chevron]).toEqual(['""', "none"]);
+  });
+});
+
 describe("the editor's min-height under bb's composer pane cap", () => {
   const composer = (cap: string | null) => `
     <div data-follow-up-composer="">
