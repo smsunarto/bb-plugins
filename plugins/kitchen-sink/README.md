@@ -35,6 +35,72 @@ prompt just above or below the top of the view, loading older history as
 needed; messages other threads sent are skipped. They show with the outline
 (three or more user messages, wide panes only) and have no keyboard shortcut.
 
+## Antigravity account
+
+A cloud button in BB's sidebar footer opens **Antigravity**. Pick what new
+Antigravity (`agy`) sessions use:
+
+- **A Google account** (one row per saved account): that account's Google AI
+  plan quota.
+- **Google Cloud:** gcloud Application Default Credentials, billed to the ADC
+  quota project (`quota_project_id` in the BB server host's
+  `application_default_credentials.json`, shown under the option).
+
+**Add Google account** runs `agy login --no-browser` on the bb server's
+machine. Open **Sign in with Google**, sign in, and paste the code Google shows.
+The new account is saved and selected.
+
+- **How switching works:** agy keeps its sign-in in the keyring item
+  `gemini`/`antigravity-unified` (and reads only that item once
+  `~/.gemini/antigravity-unified-session` exists). Switching writes the chosen
+  account's saved sign-in there and reads it back. Saved sign-ins are 0600
+  files in the plugin's own directory (`<dataDir>/plugins/kitchen-sink/files/antigravity-sign-ins/`),
+  not the keyring: on Dev PC's gnome-keyring, items written with `secret-tool`
+  lost their secrets when other items were written. The outgoing account is
+  saved before every switch, and agy's items are never deleted. Google refresh
+  tokens don't rotate, so saved copies stay valid.
+- **Running sessions:** they keep their account until they restart. A session
+  that started under another account writes its refreshed token back to agy's
+  item about hourly. Every minute, the plugin saves that token under its own
+  account and puts the selected account back. A session that starts within that
+  minute can still sign in as the old account.
+- **Outside bb:** an `agy login` for a new account is adopted and selected. An
+  `agy login` for an already saved, unselected account is undone within a
+  minute; switch in the menu instead.
+- **Where:** only on the bb server's machine, and only on Linux with a Secret
+  Service keyring. Elsewhere the menu shows the plan as agy is signed in, with
+  no account rows.
+
+Picking Google Cloud sets the `AGY_ADC_AUTH` machine environment variable (the
+same as `bb machine env set AGY_ADC_AUTH`); picking an account removes it. BB
+passes machine variables to agents on every machine, so each host that runs
+Antigravity threads needs ADC (`gcloud auth application-default login`) before
+you pick Google Cloud.
+
+### Google Cloud spend
+
+Below the switch, the menu shows the ADC quota project's Google Cloud spend:
+today, this month (with its top four models), and the total after credits, in
+US dollars. It reads the
+[Cloud Billing export to BigQuery](https://cloud.google.com/billing/docs/how-to/export-data-bigquery).
+Set the export table once:
+
+```sh
+bb plugin config kitchen-sink set googleCloudBillingTable <project>.<dataset>.<table>
+```
+
+- **Lag:** the export prices usage hours later. The menu shows the last billed
+  hour and the Vertex AI tokens used since then (from Cloud Monitoring), without
+  guessing their price.
+- **Scope:** it is the whole project's spend, including other Vertex AI use.
+- **Access:** the BB server signs in as the ADC user (`authorized_user` only),
+  who needs BigQuery job and table read access on the export and Monitoring read
+  access on the project. Results are cached for five minutes; the refresh
+  button skips the cache.
+- **Currency:** a billing account in another currency is converted back with
+  each export row's `currency_conversion_rate`, the rate Google billed at.
+- **Days and months:** Pacific time, matching Cloud Billing's invoices.
+
 ## RPIV task list
 
 Kitchen Sink includes the [RPIV Todo renderer](https://github.com/ZhenHuangLab/bb-rpiv-todo-renderer)
