@@ -1,4 +1,4 @@
-## ```app: a self-contained HTML page
+## Apps: a self-contained HTML page
 Apps run offline. Inline CSS and JavaScript. Use SVG, canvas or data URLs for images. No remote URLs or CDN scripts.
 
 ## Local libraries

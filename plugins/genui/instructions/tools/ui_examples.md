@@ -1,1 +1,1 @@
-Look up one to six component signatures with working gallery examples before writing a spec for render_ui. Also takes "syntax" for the reference, "recipes" for patterns, "code-work" for reports and handoffs, and "app" for the sandbox, offline libraries and examples.
+Look up one to six component signatures with working examples before writing a spec. Also takes the topics "syntax", "recipes", "code-work" and "app".
