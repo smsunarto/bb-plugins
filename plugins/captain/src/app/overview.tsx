@@ -4,7 +4,13 @@
  * read, so an answer in either place updates both. Reads run only while the
  * tab shows; bb keeps a hidden tab mounted.
  */
-import { GuidedSteps, isStepsAsk, StepRequestsProvider, useStepRequests } from "./banner-steps.tsx";
+import {
+  goesToStep,
+  GuidedSteps,
+  isStepsAsk,
+  StepRequestsProvider,
+  useStepRequests,
+} from "./banner-steps.tsx";
 import {
   experimental_Icon as Icon,
   useRealtimeConnectionState,
@@ -92,6 +98,7 @@ import { ItemText, LoadingShimmer } from "./item-text.tsx";
 import {
   LoadingStatus,
   useDropEarly,
+  useDropSecondPress,
   useLastLoaded,
   useMeant,
   useSettled,
@@ -139,6 +146,8 @@ function overflowLabel(
 
 export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   const visible = useTabVisible();
+  // What is under the steps of an open question moves with them, down to the last heading.
+  const dropSecondPress = useDropSecondPress(goesToStep);
   const input = useMemo(() => ({ captainId: threadId }), [threadId]);
   const { grouped, snoozed, dismissal, now, stepRequests, needs } = useNeedsYou(
     threadId,
@@ -193,6 +202,7 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
       data-bb-plugin="captain"
       data-bb-plugin-scope-captain=""
       data-testid="captain-overview"
+      onClickCapture={dropSecondPress}
       className="relative h-full min-h-0 overflow-y-auto overscroll-contain"
     >
       <LoadingStatus

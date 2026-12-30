@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { build } from "bun";
 import { chromium, type Browser, type Page } from "playwright-core";
+import { CAPTAIN_EMPTY_HIDE_CSS } from "../src/app/overview-default.ts";
 import { compileClasses, CONTROLS_CSS, ROOT, TOUCH_TYPE } from "./browser-css.ts";
 
 const CAPTAIN = resolve(ROOT, "plugins/captain");
@@ -43,8 +44,27 @@ const words = ["plugins/captain/src/app", "packages/ui/src"].flatMap((dir) =>
     .flatMap((name) => readFileSync(resolve(ROOT, dir, name), "utf8").split(/[\s"`]+/u)),
 );
 
+/**
+ * Waits for the page's next frame, which the browser draws by its own clock: an observer hears of
+ * a change only then, a `ResizeObserver` before an `IntersectionObserver` such as this one.
+ */
+export const nextFrame = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const frame = new IntersectionObserver(() => {
+          frame.disconnect();
+          resolve();
+        });
+        frame.observe(document.documentElement);
+      }),
+  );
+/** How long a page may go without drawing. */
+const FRAME_MS = 17;
+
 /** Lets the page's clock go on for `ms`, and what slides arrive. */
 export async function pass(page: Page, ms: number) {
+  if (ms >= FRAME_MS) await nextFrame(page);
   await page.clock.runFor(ms);
   await page.evaluate(() => {
     for (const each of document.getAnimations())
@@ -77,7 +97,9 @@ export async function bannerPages() {
   const [browser, script, css] = await Promise.all([
     chromium.launch(),
     bundle(),
-    compileClasses(words).then((classes) => classes + CONTROLS_CSS + TOUCH_TYPE),
+    compileClasses(words).then(
+      (classes) => classes + CONTROLS_CSS + TOUCH_TYPE + CAPTAIN_EMPTY_HIDE_CSS,
+    ),
   ]);
   /** A taller banner grows upward until it has to scroll. */
   async function open(

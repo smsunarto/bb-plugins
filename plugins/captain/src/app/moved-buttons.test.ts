@@ -8,6 +8,7 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import {
   bannerPages,
   drawBanner,
+  nextFrame,
   pass,
   until,
   type BannerPages,
@@ -19,6 +20,10 @@ declare global {
   interface Window {
     /** Ends a count of the frames and timers the page asks for. */
     counted: () => { frames: number; timers: number };
+    /** Tells what a page's `IntersectionObserver` has kept back. */
+    tell: () => void;
+    /** What `countLooks` has counted. */
+    looks: { reads: number; timers: number };
   }
 }
 
@@ -62,14 +67,6 @@ const shows = (page: Page, selector: string, wanted = true) =>
     },
     [selector, wanted] as const,
     `${selector} ${wanted ? "shown" : "gone"}`,
-  );
-/** The browser has told of what has a size, which it does by its own frames. */
-const sized = (page: Page) =>
-  page.evaluate(
-    () =>
-      new Promise<void>((done) => {
-        new ResizeObserver((_, own) => (own.disconnect(), done())).observe(document.body);
-      }),
   );
 const named = (name: string) => `button[aria-label="${name}"]`;
 
@@ -227,15 +224,69 @@ test.each(COMES)("%s", async (what, scene, come, target) => {
   )();
 });
 
+/** Draws a banner with no items in bb's card, which goes while the tasks are still being read. */
+async function drawEmpty(page: Page, reading: boolean) {
+  await drawBanner(page, { ...PLANS, card: true, reading, empty: true, few: true });
+  await until(
+    page,
+    (gone) => {
+      const card = document.querySelector("section:has(> [data-captain-empty])");
+      return card !== null && (getComputedStyle(card).display === "none") === gone;
+    },
+    reading,
+    "the empty banner",
+  );
+}
+test.each([
+  ["", false],
+  [" and still reads the tasks", true],
+])(
+  "the first question, in a banner that had nothing%s",
+  async (_, reading) => {
+    await everywhere(async (page, size) => {
+      await drawEmpty(page, reading);
+      await pass(page, 5000);
+      await page.evaluate(() => window.captain.arrive());
+      await shows(page, "[data-captain-item]");
+      const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
+      await dropped(page, await middleOf(answer), size);
+    })();
+  },
+  60_000,
+);
+
 test(
-  "the first question, in a banner that had nothing",
+  "before the browser tells whether the pane shows: what was drawn counts, what comes is held",
   everywhere(async (page, size) => {
-    await draw(page, { ...PLANS, empty: true, few: true }, "[data-captain-empty]");
-    await pass(page, 5000);
+    await page.evaluate(() => {
+      const kept: (() => void)[] = [];
+      const Own = window.IntersectionObserver;
+      window.IntersectionObserver = class extends Own {
+        constructor(tell: IntersectionObserverCallback) {
+          super((entries, observer) => {
+            // `nextFrame` still hears of its frame.
+            if (entries[0]!.target === document.documentElement) tell(entries, observer);
+            else kept.push(() => tell(entries, observer));
+          });
+        }
+      };
+      window.tell = () => kept.splice(0).forEach((each) => each());
+    });
+    await drawBanner(page, { ...PLANS, card: true, few: true });
+    await shows(page, named("Approve BBP-1"));
+    await counts(page, await middleOf(button(page, "Approve BBP-1")), `drawn, ${size}`);
+
+    await drawEmpty(page, true);
+    await pass(page, 1000);
     await page.evaluate(() => window.captain.arrive());
     await shows(page, "[data-captain-item]");
-    const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
-    await dropped(page, await middleOf(answer), size);
+    const at = await middleOf(page.locator('[data-captain-answer]:has-text("Approve")').first());
+    await page.mouse.click(at.x, at.y);
+    await pass(page, 20);
+    expect(await sent(page), size).toEqual([]);
+    await page.evaluate(() => window.tell());
+    await pass(page, SETTLE_MS);
+    await counts(page, at, `told, ${size}`);
   }),
 );
 
@@ -431,7 +482,7 @@ test(
       await page.evaluate(() => window.captain.review());
       await until(page, () => document.body.textContent.includes("2 checks failed"), null, "it");
       expect(await places(), size).toEqual(before);
-      await sized(page);
+      await nextFrame(page);
       await pass(page, wait);
       await counts(page, await middleOf(button(page, "Ship BBP-3")), size);
       expect(await page.evaluate(() => window.captain.state().seen), `${size}, ${wait} ms`).toEqual(
@@ -488,7 +539,7 @@ test.each(Object.entries(PLACES))(
           return badge.contains(document.elementFromPoint(x + width / 2, y + tall / 2));
         });
         expect(front, size).toBe(seen || leaves);
-        await sized(page);
+        await nextFrame(page);
         await pass(page, 900);
         await page.evaluate((left) => {
           if (left) document.querySelector("[data-captain-body]")!.scrollTop = 0;
@@ -529,7 +580,7 @@ test.each(Object.entries(LONG))(
     const press = async (after = 700) => {
       // As far as the user has to scroll for it, and no further.
       await ship.evaluate((button) => button.scrollIntoView({ block: "nearest" }));
-      await sized(page);
+      await nextFrame(page);
       await pass(page, after);
       const at = await middleOf(ship);
       const before = await page.evaluate(() => window.captain.state().seen.length);
@@ -668,11 +719,16 @@ test(
   }),
 );
 
-/** Shows or hides all there is, as bb does with a pane it keeps. */
-const paneShows = (page: Page, shown: boolean) =>
-  page.evaluate((value) => {
-    document.body.style.display = value ? "" : "none";
-  }, shown);
+/** How bb hides a pane it keeps: one beside a maximized pane keeps its size. */
+const HIDES = { display: "none", contentVisibility: "hidden" } as const;
+type Hides = keyof typeof HIDES;
+const BY = Object.keys(HIDES) as Hides[];
+/** Shows or hides all there is. */
+const paneShows = (page: Page, shown: boolean, by: Hides = "display") =>
+  page.evaluate(([how, value]) => void (document.body.style[how] = value), [
+    by,
+    shown ? "" : HIDES[by],
+  ] as const);
 /** Hides a row's reason, by what `away` does, and shows it again. */
 const AWAY: Record<
   string,
@@ -706,7 +762,7 @@ test.each(Object.entries(AWAY))(
           await pass(page, 1200);
           await away(page, false);
           await shows(page, named("Ship BBP-3"));
-          await sized(page);
+          await nextFrame(page);
           await pass(page, wait);
           await button(page, "Ship BBP-3").focus();
           await page.keyboard.press("Space");
@@ -723,35 +779,33 @@ test.each(Object.entries(AWAY))(
   },
 );
 
-test(
-  "a pane that is shown again, or for the first time",
-  everywhere(async (page, size) => {
+test.each(BY)("a pane that is shown again, or for the first time: %s", async (by) => {
+  await everywhere(async (page, size) => {
     for (const shown of [0, 100]) {
       await mount(page, PLANS, "Approve BBP-1");
-      await paneShows(page, false);
+      await paneShows(page, false, by);
       await pass(page, 1300);
-      await paneShows(page, true);
+      await paneShows(page, true, by);
       await pass(page, shown);
       const what = `${shown} ms, ${size}`;
       await counts(page, await middleOf(button(page, "Approve BBP-1")), `again, ${what}`);
 
-      await paneShows(page, false);
+      await paneShows(page, false, by);
       await drawBanner(page, { ...PLANS, few: true });
       await pass(page, 50);
-      await paneShows(page, true);
+      await paneShows(page, true, by);
       await pass(page, shown);
       await counts(page, await middleOf(button(page, "Approve BBP-1")), `first, ${what}`);
     }
-  }),
-);
+  })();
+});
 
-test(
-  "rows that move just after their pane is shown again",
-  everywhere(async (page, size) => {
+test.each(BY)("rows that move just after their pane is shown again: %s", async (by) => {
+  await everywhere(async (page, size) => {
     await mount(page, PLANS, "Approve BBP-1");
-    await paneShows(page, false);
+    await paneShows(page, false, by);
     await pass(page, 1300);
-    await paneShows(page, true);
+    await paneShows(page, true, by);
     await pass(page, 100);
     const at = await middleOf(button(page, "Approve BBP-2"));
     await page.evaluate(() => window.captain.leave());
@@ -759,26 +813,64 @@ test(
     await pass(page, 100);
     expect(await under(page, at), size).toBe("Approve BBP-1");
     await dropped(page, at, size);
-  }),
+  })();
+});
+test.each(BY)(
+  "a press long after the first one in a pane shown again, which moved the rows: %s",
+  async (by) => {
+    await everywhere(async (page, size) => {
+      await mount(page, PLANS, "Approve BBP-1");
+      await paneShows(page, false, by);
+      await pass(page, 150);
+      await paneShows(page, true, by);
+      const { y } = await middleOf(button(page, "Approve BBP-2"));
+      // A narrow row has no X, so there the last row goes just after an answer.
+      const wide = page.viewportSize()!.width >= 768;
+      const first = button(page, wide ? "Dismiss BBP-3" : "Approve BBP-1");
+      await counts(page, await middleOf(first), size);
+      if (!wide) await page.evaluate(() => window.captain.leave());
+      await pass(page, 750);
+      const now = await middleOf(button(page, "Approve BBP-2"));
+      expect(now.y, size).toBeGreaterThan(y);
+      await counts(page, now, `the second, ${size}`);
+    })();
+  },
 );
+
 test(
-  "a press long after the first one in a pane shown again, which moved the rows",
+  "Dismiss under guided steps, as the next step brings it under a mouse",
   everywhere(async (page, size) => {
-    await mount(page, PLANS, "Approve BBP-1");
-    await paneShows(page, false);
-    await pass(page, 150);
-    await paneShows(page, true);
-    const { y } = await middleOf(button(page, "Approve BBP-2"));
-    // A narrow row has no X, so there the last row goes just after an answer.
-    const wide = page.viewportSize()!.width >= 768;
-    const first = button(page, wide ? "Dismiss BBP-3" : "Approve BBP-1");
-    await counts(page, await middleOf(first), size);
-    if (!wide) await page.evaluate(() => window.captain.leave());
-    await pass(page, 750);
-    const now = await middleOf(button(page, "Approve BBP-2"));
-    expect(now.y, size).toBeGreaterThan(y);
-    await counts(page, now, `the second, ${size}`);
-  }),
+    const open = async () => {
+      await mount(page, { plans: 1, steps: "long", few: true }, "Approve BBP-1");
+      await toggle(page, "ask:a6");
+      await pass(page, 1000);
+      await press("One");
+      await pass(page, 1000);
+      await step("Two").evaluate((each) => each.scrollIntoView({ block: "nearest" }));
+      await pass(page, 1000);
+    };
+    const step = (name: string) =>
+      page.locator(`[data-captain-steps] li [data-captain-answer]:has-text("${name}")`);
+    const press = (name: string) => step(name).evaluate((each: HTMLElement) => each.click());
+    const dismiss = page.locator("[data-captain-step-nav] [data-captain-dismiss]");
+
+    await open();
+    const was = (await step("Two").boundingBox())!;
+    await press("Two");
+    await pass(page, 1000);
+    const now = (await dismiss.boundingBox())!;
+    const [top, bottom] = [
+      Math.max(was.y, now.y),
+      Math.min(was.y + was.height, now.y + now.height),
+    ];
+    expect(bottom - top, size).toBeGreaterThan(4);
+    const at = { x: now.x + now.width / 2, y: (top + bottom) / 2 };
+
+    await open();
+    await page.mouse.click(at.x, at.y);
+    await shows(page, "[data-captain-steps] li:nth-child(3)[data-step=now]");
+    await dropped(page, at, size);
+  }, WINDOWS.slice(1)),
 );
 
 test(
@@ -874,7 +966,7 @@ test(
     expect(await looks(), size).toBeLessThanOrEqual(10);
     await paneShows(page, false);
     await pass(page, 300);
-    expect(await looks(), `a hidden pane, ${size}`).toBeLessThanOrEqual(10);
+    expect(await looks(), `a hidden pane, ${size}`).toBe(0);
     await paneShows(page, true);
     await hide(page, true);
     expect(await looks(), `hidden, ${size}`).toBe(0);
@@ -903,6 +995,119 @@ test(
     await pass(page, 100);
     expect(await looks(), `gone, ${size}`).toBe(0);
   }),
+);
+
+/** Counts from now on what is read of where the banner and its buttons are, and the timers set. */
+const countLooks = (page: Page) =>
+  page.evaluate(() => {
+    const [width, box, wait] = [
+      Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth")!,
+      Element.prototype.getBoundingClientRect,
+      window.setTimeout,
+    ];
+    window.looks = { reads: 0, timers: 0 };
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.dataset["captainReview"] !== undefined) window.looks.reads++;
+        return width.get!.call(this);
+      },
+    });
+    Element.prototype.getBoundingClientRect = function () {
+      if (this.closest("[data-captain-review]")) window.looks.reads++;
+      return box.call(this);
+    };
+    window.setTimeout = ((...of: Parameters<typeof wait>) => (
+      window.looks.timers++,
+      wait(...of)
+    )) as typeof wait;
+  });
+/** What was counted while `ms` went by, or while `run` did, and starts anew. */
+const looksIn = async (page: Page, time: number | (() => Promise<unknown>)) => {
+  await page.evaluate(() => void (window.looks = { reads: 0, timers: 0 }));
+  await (typeof time === "number" ? pass(page, time) : time());
+  return page.evaluate(() => window.looks);
+};
+const NONE = { reads: 0, timers: 0 };
+test.each(BY)(
+  "nothing is looked at in a hidden pane, and all is at once as it shows again: %s",
+  async (by) => {
+    await everywhere(async (page, size) => {
+      await countLooks(page);
+      await mount(page, PLANS, "Approve BBP-1");
+      expect((await looksIn(page, 1000)).reads, size).toBeGreaterThan(0);
+      for (const round of [1, 2]) {
+        // The browser tells of it, and nothing is read then either: the first look is the timer's.
+        const told = (shown: boolean) => async () => {
+          await paneShows(page, shown, by);
+          await nextFrame(page);
+        };
+        expect(await looksIn(page, told(false)), `hides ${round}, ${size}`).toEqual(NONE);
+        expect(await looksIn(page, 3000), `hidden ${round}, ${size}`).toEqual(NONE);
+        const shows = await looksIn(page, told(true));
+        expect(shows, `shows ${round}, ${size}`).toEqual({ reads: 0, timers: 1 });
+        expect((await looksIn(page, 0)).reads, `shown ${round}, ${size}`).toBeGreaterThan(0);
+        expect((await looksIn(page, 1000)).timers, `on, ${size}`).toBeGreaterThanOrEqual(9);
+      }
+
+      // Nor as the page is left and come back to while the pane is hidden.
+      await paneShows(page, false, by);
+      await nextFrame(page);
+      await hide(page, true);
+      await pass(page, 100);
+      await hide(page, false);
+      expect(await looksIn(page, 3000), `the page back, ${size}`).toEqual(NONE);
+      await paneShows(page, true, by);
+      await counts(page, await middleOf(button(page, "Approve BBP-1")), `then shown, ${size}`);
+    })();
+  },
+);
+
+test(
+  "a banner that is covered or out of view in part is looked at as before",
+  everywhere(async (page, size) => {
+    await countLooks(page);
+    await mount(page, PLANS, "Approve BBP-1");
+    await page.evaluate(() => {
+      const cover = document.createElement("div");
+      cover.style.cssText = "position: fixed; inset: 0 50% 0 0; background: black; z-index: 9";
+      document.body.append(cover);
+      // Down until its first row is at the window's end.
+      const row = document.querySelector("[data-captain-item]")!.getBoundingClientRect();
+      const by = window.innerHeight - row.bottom;
+      document.querySelector<HTMLElement>("body > div")!.style.transform = `translateY(${by}px)`;
+    });
+    await pass(page, 100);
+    expect((await looksIn(page, 1000)).timers, size).toBeGreaterThanOrEqual(9);
+  }),
+);
+
+test.each(BY)(
+  "nor in a pane that is hidden as its banner is drawn, or as its first question comes: %s",
+  async (by) => {
+    await everywhere(async (page, size) => {
+      await countLooks(page);
+      await paneShows(page, false, by);
+      await drawBanner(page, { ...PLANS, few: true });
+      await pass(page, 1000);
+      expect(await looksIn(page, 3000), `drawn hidden, ${size}`).toEqual(NONE);
+      await paneShows(page, true, by);
+      await counts(page, await middleOf(button(page, "Approve BBP-1")), `drawn hidden, ${size}`);
+
+      for (const reading of [false, true]) {
+        await drawEmpty(page, reading);
+        await pass(page, 1000);
+        await paneShows(page, false, by);
+        await pass(page, 100);
+        await page.evaluate(() => window.captain.arrive());
+        await pass(page, 1000);
+        expect(await looksIn(page, 3000), `came hidden, ${reading}, ${size}`).toEqual(NONE);
+        await paneShows(page, true, by);
+        const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
+        await counts(page, await middleOf(answer), `came hidden, ${reading}, ${size}`);
+      }
+    })();
+  },
 );
 
 /** Shorter than a press is held back. */
