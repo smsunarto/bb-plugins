@@ -205,6 +205,16 @@ describe("everything else", () => {
     expect(loads["a"]!.processes).toBe(2);
   });
 
+  test("counts short-lived children of the user's own programs, but not what a service manager took in", () => {
+    const { scan } = machine();
+    scan([50, 1, "systemd"], [60, 50, "make"]);
+    const loads = scan(
+      [50, 1, "systemd", 0, { endedMs: 9000 }],
+      [60, 50, "make", 0, { endedMs: 4000 }],
+    );
+    expect([loads["make"]!.cpu, loads["systemd"]!.cpu]).toEqual([share(4000), 0]);
+  });
+
   test("a terminal opened in bb is the user's, a plugin's worker is bb's", () => {
     const { scan } = machine();
     const loads = scan(

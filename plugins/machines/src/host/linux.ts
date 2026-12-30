@@ -171,9 +171,9 @@ export class LinuxReader implements SystemReader {
     return found;
   }
 
-  /** The kernel cuts names at 15 letters, and Node calls itself after its main thread. */
+  /** The kernel cuts names at 15 letters, and Node and Unity call themselves after their main thread. */
   private nameOf({ pid, name }: Proc): string {
-    const isRenamed = name.endsWith("MainThread");
+    const isRenamed = /Main ?Thre/.test(name);
     if (name.length < 15 && !isRenamed) return name;
     const program = programName(this.proc, pid);
     return program && (isRenamed || program.startsWith(name)) ? program : name;

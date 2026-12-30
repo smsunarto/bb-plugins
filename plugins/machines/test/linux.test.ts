@@ -170,17 +170,20 @@ describe("processes", () => {
         11: { ppid: 1, name: "a-very-long-nam" },
         12: { ppid: 1, name: "renamed-by-hand" },
         13: { ppid: 1, name: "MainThread" },
+        14: { ppid: 1, name: "Unity Main Thre" },
       }),
       {
         "10/exe": "/usr/bin/node",
         "11/exe": "/opt/a-very-long-name-indeed (deleted)",
         "12/exe": "/usr/bin/python3",
+        "14/exe": "/opt/unity/Editor/Unity",
       },
     );
     const loads = await new LinuxReader(folder, tree({}).folder, 999, uid).top(0);
     const names = loads.map(({ owner }) => owner.kind === "other" && owner.name);
     expect(names.toSorted()).toEqual([
       "MainThread",
+      "Unity",
       "a-very-long-name-indeed",
       "node",
       "renamed-by-hand",

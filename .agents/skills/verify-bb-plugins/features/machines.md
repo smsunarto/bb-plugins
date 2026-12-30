@@ -33,6 +33,7 @@ Preconditions:
 
 ## Gotchas
 
+- Live has the plugin only once it is installed there. Until then, install it on the test bb with `"$TB" plugin install "$INST/src/plugins/machines" --yes`.
 - The first reading of a machine takes a second, and its GPU number comes with the second one.
-- Live and the test bb run on the same machine. Live's threads are `Unknown threads` on the test bb.
+- Live and the test bb run on the same machine. Live's agents count as other processes on the test bb, and what they left behind as `Unknown threads`.
 - A new footer item starts last, so it can be in the More menu.

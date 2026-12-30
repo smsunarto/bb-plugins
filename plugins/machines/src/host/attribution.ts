@@ -53,6 +53,8 @@ interface Group {
 const MAX_CLAIMED = 40;
 const MAX_OTHERS = 12;
 
+/** Takes in what its parent left behind: pid 1, and the user's own service manager on Linux. */
+const isManager = ({ pid, ppid, name }: Proc) => pid === 1 || (ppid === 1 && name === "systemd");
 const identity = (proc: Proc) => `${proc.pid}:${proc.start}`;
 /** A program that starts another in its own place keeps its pid and start, not its name. */
 const program = (proc: Proc) => `${identity(proc)}:${proc.name}`;
@@ -153,8 +155,8 @@ export class Attribution {
       if (this.scannedAt !== null) {
         const before = this.seen.get(identity(proc));
         group.usedMs += Math.max(0, proc.ownMs - (before?.ownMs ?? 0));
-        // The system hands the time of what was left behind to a service manager. That did not use it.
-        if (owner !== OUTSIDE) {
+        // What was left behind ends as a child of a service manager. That did not use its time.
+        if (!isManager(proc)) {
           const ended = proc.endedMs - (before?.endedMs ?? 0);
           group.usedMs += Math.max(0, ended - (known.get(proc.pid) ?? 0));
         }
@@ -215,8 +217,7 @@ export class Attribution {
     const owners = new Map<number, Owner>();
     const isOrphan = (proc: Proc) => {
       const parent = byPid.get(proc.ppid);
-      // A service manager of the user's own takes in orphans the way pid 1 does.
-      return !parent || parent.pid === 1 || (parent.ppid === 1 && parent.name === "systemd");
+      return !parent || isManager(parent);
     };
     const ownerOf = (proc: Proc): Owner => {
       const found = owners.get(proc.pid);

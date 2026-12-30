@@ -245,6 +245,19 @@ describe("the footer's panel", () => {
     expect(JSON.stringify(inspection.navigateCalls)).toContain("host_mac");
   });
 
+  test("closes the phone's drawer it is in, so the page is not left behind it", async () => {
+    const { container } = await renderPanel(await showing(devPc));
+    const keys: string[] = [];
+    const onKey = (event: Event) => keys.push((event as KeyboardEvent).key);
+    container.addEventListener("keydown", onKey);
+    fireEvent.click(within(container as HTMLElement).getByRole("button", { name: "Details" }));
+    expect(keys).toEqual([]);
+    container.setAttribute("role", "dialog");
+    container.setAttribute("data-sidebar", "panel");
+    fireEvent.click(within(container as HTMLElement).getByRole("button", { name: "Details" }));
+    expect(keys).toEqual(["Escape"]);
+  });
+
   test("makes only the short number amber", async () => {
     const { container } = await renderPanel(await showing(devPc, personalMac));
     const amber = [...container.querySelectorAll(".text-warning")];
