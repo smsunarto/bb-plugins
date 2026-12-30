@@ -969,11 +969,18 @@ export function toMarkdownWithImages(
 
 /** Explicit local images shown by components, deduplicated for preflight. Web lookups stay separate. */
 export function localImages(roots: readonly UiNode[]): string[] {
+  return shownImages(roots).filter((src) => !/^[a-z][a-z0-9+.-]*:/i.test(src) || /^[a-z]:[\\/]/i.test(src));
+}
+
+/** Explicit images shown by components that are links to the web, https or not. */
+export function linkedImages(roots: readonly UiNode[]): string[] {
+  return shownImages(roots).filter((src) => /^https?:\/\//i.test(src));
+}
+
+function shownImages(roots: readonly UiNode[]): string[] {
   const paths = new Set<string>();
   const add = (value: Value | undefined) => {
-    if (typeof value !== "string") return;
-    const src = value.trim();
-    if (src !== "" && (!/^[a-z][a-z0-9+.-]*:/i.test(src) || /^[a-z]:[\\/]/i.test(src))) paths.add(src);
+    if (typeof value === "string" && value.trim() !== "") paths.add(value.trim());
   };
   walkNodes(roots, (node) => {
     switch (node.type) {

@@ -113,12 +113,8 @@ export const HtmlBlock = Node.create({
           setup(markdown) {
             markdown.renderer.rules.html_block = (tokens, index) => {
               const source = tokens[index]!.content;
-              if (
-                /^<div data-simple-html-embed="true" data-src="[^"]*" data-height="\d+"><\/div>\s*$/.test(
-                  source,
-                )
-              )
-                return source;
+              if (/^<br\s*\/?>\s*$/i.test(source))
+                return tokens[index - 1]?.type === "list_item_open" ? "<br>" : "<p><br></p>";
               const escaped = markdown.utils.escapeHtml(source.replace(/\n$/, ""));
               return tokens[index - 1]?.type === "list_item_open"
                 ? `<span data-html-source>${escaped}</span>`

@@ -1,5 +1,6 @@
 // A port of Vimium's smooth scroller (philc/vimium, content_scripts/scroller.js,
 // `CoreScroller.scroll`), trimmed to the one element this plugin scrolls.
+// Compared with upstream e66c09c2 (2026-11-27): nothing newer to port.
 //
 // Each distinct key press starts its own animator, so several may run at once
 // and two quick taps land where two slow taps would. An animator scrolls its

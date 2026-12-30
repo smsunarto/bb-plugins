@@ -6,7 +6,6 @@ describe("parseMarkdownDocument", () => {
     expect(parseMarkdownDocument("---\ntitle: Wiki page\ntags: [a]\n---\n\n# Wiki")).toEqual({
       frontmatter: "---\ntitle: Wiki page\ntags: [a]\n---\n",
       body: "\n# Wiki",
-      title: "Wiki page",
     });
   });
 
@@ -15,7 +14,6 @@ describe("parseMarkdownDocument", () => {
     expect(parseMarkdownDocument(content)).toEqual({
       frontmatter: "",
       body: content,
-      title: null,
     });
   });
 
@@ -24,7 +22,6 @@ describe("parseMarkdownDocument", () => {
     expect(parseMarkdownDocument(content)).toEqual({
       frontmatter: "",
       body: content,
-      title: null,
     });
   });
 
@@ -33,7 +30,6 @@ describe("parseMarkdownDocument", () => {
     expect(parseMarkdownDocument(content)).toEqual({
       frontmatter: "",
       body: content,
-      title: null,
     });
   });
 
@@ -41,14 +37,12 @@ describe("parseMarkdownDocument", () => {
     expect(parseMarkdownDocument("---\n---\nbody\n")).toEqual({
       frontmatter: "---\n---\n",
       body: "body\n",
-      title: null,
     });
   });
 
-  it("reports no title when frontmatter omits one", () => {
+  it("splits a block without a title", () => {
     expect(parseMarkdownDocument("---\ntags: [a]\n---\n# H1\n")).toMatchObject({
       frontmatter: "---\ntags: [a]\n---\n",
-      title: null,
     });
   });
 
@@ -65,23 +59,15 @@ describe("parseMarkdownDocument", () => {
     }
   });
 
-  it("handles quoted, commented, non-string, and block-scalar titles", () => {
-    expect(parseMarkdownDocument('---\ntitle: "Hello: world" # note\n---\nbody\n').title).toBe(
-      "Hello: world",
-    );
-    expect(parseMarkdownDocument("---\ntitle: 'It''s fine'\n---\nbody\n").title).toBe("It's fine");
-    expect(
-      parseMarkdownDocument("---\ntitle: Plain title # trailing comment\n---\nbody\n").title,
-    ).toBe("Plain title");
-    expect(parseMarkdownDocument("---\ntitle: 42\n---\nbody\n").title).toBeNull();
-    expect(parseMarkdownDocument("---\ntitle: true\n---\nbody\n").title).toBeNull();
-    expect(parseMarkdownDocument("---\ntitle: >\n  Folded\n  title\n---\nbody\n").title).toBe(
-      "Folded title",
-    );
-    expect(parseMarkdownDocument('---\ntitle: "unclosed\n---\nbody\n')).toEqual({
-      frontmatter: "",
-      body: '---\ntitle: "unclosed\n---\nbody\n',
-      title: null,
-    });
+  it("accepts quoted, commented and block-scalar values, and refuses an unclosed quote", () => {
+    for (const value of [
+      '"Hello: world" # note',
+      "'It''s fine'",
+      "42 # note",
+      ">\n  Folded\n  title",
+    ])
+      expect(parseMarkdownDocument(`---\ntitle: ${value}\n---\nbody\n`).body).toBe("body\n");
+    const unclosed = '---\ntitle: "unclosed\n---\nbody\n';
+    expect(parseMarkdownDocument(unclosed)).toEqual({ frontmatter: "", body: unclosed });
   });
 });

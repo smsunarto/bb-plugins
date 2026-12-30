@@ -163,10 +163,20 @@ function signature(name: string, spec: ComponentSpec): string {
   return `${name}(${params.join(", ")})`;
 }
 
+/** The number `expr` spells out, a negative one included. */
+function literalNumber(expr: Expr | undefined): number | undefined {
+  if (expr?.type === "unary" && expr.op === "-") {
+    const value = literalNumber(expr.operand);
+    return value === undefined ? undefined : -value;
+  }
+  return expr?.type === "literal" && typeof expr.value === "number" ? expr.value : undefined;
+}
+
 /** The source text of a synthesized state's initial, as shown in diagnostics. */
 function formatInitial(value: Expr): string {
   if (value.type === "list") return "[]";
   if (value.type === "literal") return JSON.stringify(value.value) ?? "null";
+  if (value.type === "unary") return String(literalNumber(value));
   return "…";
 }
 
@@ -308,6 +318,8 @@ class Validator {
   /** Top-level `Watch($state, Set(...))` rules in source order. */
   private readonly watches: WatchRule[] = [];
   private sharesSelection = false;
+  /** `$state` references with no declaration yet: an input further on may still declare one. */
+  private readonly undeclared: Extract<Expr, { type: "state" }>[] = [];
 
   constructor(private readonly diagnostics: DiagnosticList) {}
 
@@ -400,6 +412,7 @@ class Validator {
       }
     });
 
+    this.reportUndeclared();
     for (const [name, decl] of this.named) {
       if (!used.has(name)) this.diagnostics.report(decl.pos, `\`${name}\` is never used`, "warning");
     }
@@ -411,6 +424,18 @@ class Validator {
       ...(this.sharesSelection ? { sharesSelection: true } : {}),
       questions: this.questions,
     };
+  }
+
+  /** Reports each `$state` reference that neither a declaration nor an input's binding declares. */
+  private reportUndeclared(): void {
+    for (const { name, pos } of this.undeclared) {
+      if (this.states.has(name)) continue;
+      const hint = this.named.has(name)
+        ? ` \`${name}\` is a named value; write it without \`$\`.`
+        : didYouMean(name, this.states.keys(), (candidate) => `$${candidate}`) ||
+          ` Declare it first, as in \`$${name} = 0\`.`;
+      this.diagnostics.report(pos, `unknown state \`$${name}\`.${hint}`);
+    }
   }
 
   /** Validates a top-level `Watch($state | [$a, $b], Set(...) | [Set(...)])` statement. */
@@ -571,13 +596,7 @@ class Validator {
         for (const part of expr.parts) this.check(part, params, refs);
         return;
       case "state":
-        if (!this.states.has(expr.name)) {
-          const hint = this.named.has(expr.name)
-            ? ` \`${expr.name}\` is a named value; write it without \`$\`.`
-            : didYouMean(expr.name, this.states.keys(), (name) => `$${name}`) ||
-              ` Declare it first, as in \`$${expr.name} = 0\`.`;
-          this.diagnostics.report(expr.pos, `unknown state \`$${expr.name}\`.${hint}`);
-        }
+        if (!this.states.has(expr.name)) this.undeclared.push(expr);
         refs.states.push(expr);
         return;
       case "ident":
@@ -1221,7 +1240,10 @@ class Validator {
       if (slot === undefined) return;
       const name = slot.type === "state" || slot.type === "ident" ? slot.name : undefined;
       if (name === undefined || this.states.has(name) || this.named.has(name)) return;
-      const value = this.initialFor(param.holds, slot.pos);
+      const min = param.holds === "number" ? slots[spec.params.findIndex(({ name }) => name === "min")] : undefined;
+      const value = literalNumber(min) === undefined ? this.initialFor(param.holds, slot.pos) : { ...min!, pos: slot.pos };
+      // A name close to a declared one may be a typo for it: the block still renders, and the warning says so.
+      const typo = didYouMean(name, this.states.keys(), (candidate) => `$${candidate}`);
       this.registerState(name, value, slot.pos);
       if (slot.type === "ident") {
         // A bare spelling must become a real `$state` reference everywhere it
@@ -1234,7 +1256,7 @@ class Validator {
       }
       this.diagnostics.report(
         slot.pos,
-        `\`${expr.name}\` binds \`$${name}\`, which is never declared; declared \`$${name} = ${formatInitial(value)}\` for you (declare states yourself at the top to keep control): ${sig}`,
+        `\`${expr.name}\` binds \`$${name}\`, which is never declared; declared \`$${name} = ${formatInitial(value)}\` for you (declare states yourself at the top to keep control).${typo} ${sig}`,
         "warning",
       );
     });

@@ -13,14 +13,17 @@ this one, and neither replaces a licence that travels with a dependency.
 
 ## bb — `get-bb/bb`
 
-Four separate bodies of code arrive from bb, all under the MIT licence:
+These bodies of code arrive from bb, all under the MIT licence:
 
-| What                                                                                                                                                   | Where                                       |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
-| The whole **GTD Sidebar** plugin, forked from `examples/plugins/t3sidebar` at commit `f13c2d35f96540012b305f3b555839b30e1b6163` (2026-08-07)           | `plugins/gtd-sidebar/`                      |
-| Provider brand-mark **geometry**, lifted from bb's own icon components                                                                                 | `plugins/gtd-sidebar/lib/provider-marks.ts` |
-| shadcn/ui-derived components, vendored through bb's own plugin component registry and marked `/* shadcn/ui-derived */`                                 | `plugins/**/components/ui/`                 |
-| Markdown editing and block preservation, adapted from the built-in **Docs** plugin `plugins/docs` at commit `3bacfac9ed69d42392076e5b3da2815bec822cd8` | `packages/markdown-editor/`                 |
+| What                                                                                                                                                                                          | Where                                                                                              |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| The whole **GTD Sidebar** plugin, forked from `examples/plugins/t3sidebar` at commit `f13c2d35f96540012b305f3b555839b30e1b6163` (2026-08-07)                                                  | `plugins/gtd-sidebar/`                                                                             |
+| Provider brand-mark **geometry**, lifted from bb's own icon components                                                                                                                        | `plugins/gtd-sidebar/lib/provider-marks.ts`                                                        |
+| shadcn/ui-derived components, vendored through bb's own plugin component registry and marked `/* shadcn/ui-derived */`                                                                        | `plugins/**/components/ui/`                                                                        |
+| Markdown editing and block preservation, adapted from the built-in **Docs** plugin `plugins/docs` at commit `3bacfac9ed69d42392076e5b3da2815bec822cd8`, with later fixes up to `c037f344bd33` | `packages/markdown-editor/`                                                                        |
+| Shared components and hooks from `packages/shared-ui`, restyled, compared with bb `main` at `c037f344bd33` (2026-12-29)                                                                       | `packages/ui/`                                                                                     |
+| Icon names from `packages/shared-ui` at `desktop-v0.52.1`                                                                                                                                     | `plugins/genui/ui/icons.ts`                                                                        |
+| Whole forks of the built-in **Composer**, **Inline vis**, **Secrets** and **Tasks** plugins; each README names its sync point                                                                 | `plugins/t3-composer/`, `plugins/t3-inline-vis/`, `plugins/scott-secrets/`, `plugins/scott-tasks/` |
 
 ```
 MIT License
@@ -71,7 +74,8 @@ geometry and is rendered as a muted silhouette.
 `plugins/usage-bar/native/UsageBar.swift` ports CodexBar's menu card layout,
 progress bar, reset and pace text, and menu bar metric rules. The provider marks
 in `plugins/usage-bar/native/*.svg` are copied from CodexBar's
-`Sources/CodexBar/Resources/ProviderIcon-*.svg`. CodexBar is under the MIT licence:
+`Sources/CodexBar/Resources/ProviderIcon-*.svg`. Compared with CodexBar's `main` at
+`4fe80b9893` on 2026-12-29. CodexBar is under the MIT licence:
 
 ```
 MIT License
@@ -101,6 +105,40 @@ Source: <https://github.com/steipete/CodexBar>
 
 ---
 
+## Vimium — `philc/vimium`
+
+`plugins/vimium/src/app/scroller.ts` ports Vimium's smooth scroller,
+`content_scripts/scroller.js`, under the MIT licence:
+
+```
+Copyright (c) 2010 Phil Crosby, Ilya Sukhar.
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+```
+
+Source: <https://github.com/philc/vimium>
+
+---
+
 ## `agentation`
 
 `plugins/agentation` bundles `agentation` into `dist/app.js`, from a **modified
@@ -120,8 +158,9 @@ Source: <https://github.com/benjitaylor/agentation>
 
 ## GenUI — `ComicBit/bb-plugin-genui`
 
-`plugins/genui/` forks version 0.3.1 at commit
-`c9700a34a9cc24961d17771590274e0703dc481c`. Local integration changes are
+`plugins/genui/` forks version 0.3.2 at commit
+`d8cac8d1781bac336214cc38981aba4a58d9c1c0`, with changes ported up to 0.4.0
+(`f39bc20e6c33fa3ce3488529e3a8cff191324d52`). Local integration changes are
 recorded in `plugins/genui/README.md`. The upstream code remains Apache-2.0.
 
 Source: <https://github.com/ComicBit/bb-plugin-genui>
@@ -479,3 +518,7 @@ taken from the npm package `@hugeicons/core-free-icons` 4.2.3 (<https://hugeicon
 the stroke-rounded set bb draws its own `Eye` and `EyeOff` icons from, so the Secrets
 form's Paste icon matches them. The package's `package.json` declares the MIT licence;
 the published package ships no licence file of its own.
+
+The outlines of eleven glyphs in `plugins/agent-instructions/src/app/icons.tsx` come from
+4.3.5 of the same package, which ships its MIT licence, Copyright (c) 2025 Hugeicons. The
+text is in `plugins/agent-instructions/THIRD_PARTY_NOTICES.md`.

@@ -153,6 +153,17 @@ Check that `t3-inline-vis` is running and `inline-vis` is disabled. If installat
 fails, re-enable the built-in. To undo a successful switch, run
 `bb plugin disable t3-inline-vis` followed by `bb plugin enable inline-vis`.
 
+## Upstream sync
+
+Forked from `plugins/inline-vis` in get-bb/bb at bb 0.52.0. Checked on 2026-12-29 through
+`c037f344bd337225497b08148dec2e0e00b0f008`:
+
+- Ported: #10439 (`7159c57217`), the shorter skill with file details in `references/files.md`. The
+  text keeps this fork's differences: HTML has no button that opens it in the sidebar, and a fence
+  still being written shows a shimmer.
+- Skipped: #10577 (`cd50556ff5`) and the other changes in the range move the built-in to the preview
+  `@get-bb/plugin` API.
+
 ## Tests
 
 ```bash

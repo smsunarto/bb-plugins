@@ -959,7 +959,9 @@ test("an opened ship ask ignores implicit Enter, sends nothing on Request change
   const legacy = A.renderShipBanner(banner, { ask: { options: ["Merge", "Hold"] } });
   await openItem(legacy.slot);
   await U.clickFound(legacy.slot, /^Ship ?Recommended$/u);
-  await expectResolve(legacy.inputsOf, { askId: "a1", answer: "Ship" });
+  await waitFor(() =>
+    expect(legacy.inputsOf("shipReady")).toEqual([{ captainId: CAPTAIN, askIds: ["a1"] }]),
+  );
 });
 
 test.each([
@@ -1010,6 +1012,7 @@ test.each([
 
 test("Ship is primary when its review is unavailable, and beside a leading link", async () => {
   const missing = A.renderShipBanner(banner, { summary: null }).slot;
+  await openItem(missing, "ask:a1");
   await U.findId(missing, "ship-error-reason");
   expectShipCautioned(missing);
   cleanup();
@@ -1030,7 +1033,7 @@ test("Ship is primary when its review is unavailable, and beside a leading link"
 
 test.each([
   [
-    "ship ask labels stale snapshot checks and keeps Ship primary when head moved",
+    "ship ask labels stale snapshot checks, and offers Review when head moved",
     directShipSummary({
       head: "1".repeat(40),
       checks: A.makeShipChecks({ passed: 2 }),
@@ -1060,7 +1063,12 @@ test.each([
   expect(U.queryId(slot, "ship-head-moved")?.textContent ?? null).toBe(moved);
   expect(slot.getByText("Direct to main").title).toBe(where);
   expect(U.btn(slot, "Retry checks")).toBeDefined();
-  expectShipCautioned(slot);
+  if (moved === null) expectShipCautioned(slot);
+  else {
+    // A new commit leaves this Ship nothing to ship.
+    U.noBtns(slot, "Ship");
+    U.tokens(U.btn(slot, "Review"), "bg-(--foreground)");
+  }
 });
 
 test("M7/L2/M3: shipReview error marks preview checks stale with visible reason, hides free-text note, and View diff opens direct-ship compare", async () => {

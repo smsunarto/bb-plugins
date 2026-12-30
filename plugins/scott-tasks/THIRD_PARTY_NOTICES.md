@@ -2,7 +2,8 @@
 
 This plugin is forked from the built-in BB Tasks plugin, last synced with
 upstream `main` at `400594e4b85e080ba1ba49e3cc44e24fde9eeec9`
-(2026-12-06). `README.md` lists the upstream changes the fork skipped, including
+(2026-12-06) and checked through `c037f344bd337225497b08148dec2e0e00b0f008`
+(2026-12-29). `README.md` lists the upstream changes the fork skipped, including
 #8711's bare URLs (link-boundary round-trip issues; upstream has the same
 patterns) and `<br>` hard breaks.
 

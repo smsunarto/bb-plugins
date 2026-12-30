@@ -794,6 +794,23 @@ describe("T3 Code model picker", () => {
     }
   });
 
+  it("keeps the current model on Enter in a freshly opened picker", async () => {
+    const sonnet = { ...OPUS_HIGH, model: "claude-sonnet-5-5" };
+    const { slot } = await mountComposer({}, undefined, pickerOptions(sonnet));
+    try {
+      const trigger = await slot.findByRole("button", { name: "Sonnet 5.5" });
+      fireEvent.click(trigger);
+      const search = await slot.findByPlaceholderText("Search models...");
+      const current = await slot.findByRole("option", { name: /Sonnet 5\.5/ });
+      expect(search.getAttribute("aria-activedescendant")).toBe(current.id);
+      expect(current).not.toBe(slot.getAllByRole("option")[0]);
+      fireEvent.keyDown(search, { key: "Enter" });
+      expect(slot.composer.selections.map(({ model }) => model)).not.toContain("claude-opus-5-5");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
   it("searches every provider's models and picks the highlighted one with Enter", async () => {
     const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
     try {
@@ -1067,6 +1084,23 @@ describe("T3 Code model picker", () => {
     } finally {
       slot.lifecycle.unmount();
       window.matchMedia = original;
+    }
+  });
+
+  it("leaves the keyboard down on a tablet when a provider is tapped", async () => {
+    stubMatchMedia(TABLET_MEDIA);
+    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
+    try {
+      fireEvent.click(await slot.findByRole("button", { name: "Opus 5.5" }));
+      const search = await slot.findByPlaceholderText("Search models...");
+      expect(slot.getByRole("dialog", { name: "Model" })).toBeTruthy();
+      fireEvent.click(slot.getByRole("button", { name: "Codex" }));
+      expect(await slot.findByRole("option", { name: /GPT 6 Luna/ })).toBeTruthy();
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(document.activeElement).not.toBe(search);
+    } finally {
+      slot.lifecycle.unmount();
+      vi.unstubAllGlobals();
     }
   });
 

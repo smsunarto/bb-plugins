@@ -44,20 +44,16 @@ export function createKeyedStore<V>(fallback: V) {
     };
   };
   const get = (key: string): V => map.get(key) ?? fallback;
+  const set = (key: string, next: V): void => {
+    if (Object.is(get(key), next)) return;
+    if (Object.is(next, fallback)) map.delete(key);
+    else map.set(key, next);
+    notify();
+  };
   return {
     get,
-    set(key: string, next: V): void {
-      if (Object.is(get(key), next)) return;
-      if (Object.is(next, fallback)) map.delete(key);
-      else map.set(key, next);
-      notify();
-    },
-    update(key: string, change: (current: V) => V): void {
-      const next = change(get(key));
-      if (Object.is(next, fallback)) map.delete(key);
-      else map.set(key, next);
-      notify();
-    },
+    set,
+    update: (key: string, change: (current: V) => V): void => set(key, change(get(key))),
     clear(): void {
       map.clear();
       notify();

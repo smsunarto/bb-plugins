@@ -26,12 +26,23 @@ import type { Step } from "../src/contract/steps.ts";
 import { clearSessionNotes, stopFormPoll } from "../src/app/banner-actions.tsx";
 import { phoneChose, phoneExpanded } from "../src/app/banner-list.tsx";
 import { resetDraftCache } from "../src/app/other-drafts.ts";
+import { shipStore } from "../src/app/ship-check.ts";
 
 // jsdom lacks scrollIntoView and pointer capture (used by Radix Select); guard for Node-env contract tests.
 if (typeof Element !== "undefined") {
   Element.prototype.scrollIntoView ??= () => {};
   Element.prototype.hasPointerCapture ??= () => false;
   Element.prototype.releasePointerCapture ??= () => {};
+  // jsdom times its events by a clock of its own, a browser by the page's: when each was made, or
+  // here first asked, as React does on its way in.
+  const made = new WeakMap<Event, number>();
+  Object.defineProperty(Event.prototype, "timeStamp", {
+    configurable: true,
+    get(this: Event) {
+      if (!made.has(this)) made.set(this, performance.now());
+      return made.get(this);
+    },
+  });
 }
 
 export const CAPTAIN = "thr_captain";
@@ -298,7 +309,32 @@ export function cleanupBannerTest(): void {
   resetDraftCache();
   phoneExpanded.clear();
   phoneChose.clear();
+  shipStore.clear();
 }
+
+// jsdom lays nothing out: what was measured last is in front. A real browser keeps its own.
+if (typeof document !== "undefined" && !("elementFromPoint" in document)) {
+  const last: Element[] = [];
+  const measure = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function () {
+    last[0] = this;
+    return measure.call(this);
+  };
+  Object.assign(document, { elementFromPoint: () => last[0] ?? null });
+  // Nor does anything there change its size.
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+
+/** Stops the clock the click guards read, so a slow machine never runs it out; call to move it on. */
+export const stopClock = () => {
+  let now = performance.now();
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  return (ms: number) => void (now += ms);
+};
 
 type ListOf<T> = T[] | (() => T[]);
 type RenderBannerOptions = {
@@ -422,7 +458,11 @@ export function renderShipBanner(banner: CaptainSlots["banner"], o: RenderShipBa
   const defaultReview = () =>
     pendingReview
       ? new Promise<never>(() => {})
-      : { summary, unavailableReason: summary === null ? "ship snapshot unavailable" : null };
+      : {
+          summary,
+          unavailableReason: summary === null ? "ship snapshot unavailable" : null,
+          liveHead: "matched" as const,
+        };
   return renderCaptainBanner(banner, {
     asks: [item],
     context: context ?? { projectId: "proj_home", threadId: rest.threadId ?? CAPTAIN },
@@ -661,7 +701,6 @@ export const ui = {
     { x = placeOf(button), at = performance.now() }: { x?: number; at?: number } = {},
   ) => {
     const click = createEvent.click(button, { detail: nth, clientX: x });
-    // jsdom times its events by a clock of its own.
     Object.defineProperty(click, "timeStamp", { value: at });
     return fireEvent(button, click);
   },

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { PermissionPicker } from "./ComposerPermissionControl";
@@ -68,5 +68,50 @@ describe("PermissionPicker on a phone", () => {
     const trigger = screen.getByRole("button", { name: /^Permission mode: / });
     expect(trigger.hasAttribute("disabled")).toBe(true);
     expect(trigger.textContent).toContain("Full Access");
+  });
+});
+
+describe("PermissionPicker on a desktop", () => {
+  afterEach(cleanup);
+
+  it("leaves the page scrollable and clickable while open, and gives focus back on Escape", async () => {
+    render(
+      <CompactViewportOverrideProvider isCompactViewport={false}>
+        <PermissionPicker
+          value="full"
+          providerName="Claude Code"
+          options={permissionModeOptions(ALL, "full")}
+          onChange={vi.fn()}
+        />
+      </CompactViewportOverrideProvider>,
+    );
+    const trigger = screen.getByRole("button", { name: /^Permission mode: / });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const menu = await screen.findByRole("menu");
+    expect(document.body.hasAttribute("data-scroll-locked")).toBe(false);
+    expect(document.body.style.pointerEvents).not.toBe("none");
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("closes on a press outside", async () => {
+    render(
+      <CompactViewportOverrideProvider isCompactViewport={false}>
+        <button type="button">Outside</button>
+        <PermissionPicker
+          value="full"
+          providerName="Claude Code"
+          options={permissionModeOptions(ALL, "full")}
+          onChange={vi.fn()}
+        />
+      </CompactViewportOverrideProvider>,
+    );
+    fireEvent.keyDown(screen.getByRole("button", { name: /^Permission mode: / }), { key: "Enter" });
+    await screen.findByRole("menu");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Outside" }), { button: 0 });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
 });

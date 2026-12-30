@@ -19,6 +19,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Button } from "@bb-plugins/ui/button";
 import { isImeComposing, isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { Icon } from "@bb-plugins/ui/icon";
 import { useCloseWhenAnchorDetaches } from "@bb-plugins/ui/overlay-anchor";
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
@@ -250,6 +251,7 @@ export function ModelPicker(props: {
       </Tooltip>
       <PopoverContent
         data-t3-model-picker-popover=""
+        aria-label="Model"
         align="start"
         sideOffset={6}
         collisionPadding={8}
@@ -278,6 +280,7 @@ export function ModelPickerContent(props: {
   onSelect(providerId: string, model: string): void;
 }) {
   const { catalog, sheet, fanout } = props;
+  const coarsePointer = usePointerCoarse();
   const stars = useStarredModels();
   const { keys: favorites, toggle } = stars;
   const [query, setQuery] = useState("");
@@ -338,11 +341,18 @@ export function ModelPickerContent(props: {
   const [views, setViews] = useState<Record<string, Shown>>({});
   const { keys: order, highlight } = views[view] ?? NOT_SHOWN;
   const late = ranked.filter((item) => !order.has(item.key));
-  if (late.length)
+  if (late.length) {
+    // A tab opens on the current model, so Enter there changes nothing. One that does not list
+    // it, like a search, opens on its first row.
+    const opening = isSearching ? undefined : late.find((item) => item.key === activeKey);
     setViews({
       ...views,
-      [view]: { keys: new Set([...order, ...late.map((item) => item.key)]), highlight },
+      [view]: {
+        keys: new Set([...order, ...late.map((item) => item.key)]),
+        highlight: highlight ?? (opening ?? late[0]!).key,
+      },
     });
+  }
   const setHighlightedKey = useCallback(
     (key: string) =>
       setViews((current) => {
@@ -357,7 +367,7 @@ export function ModelPickerContent(props: {
     return [...order].flatMap((key) => listed.get(key) ?? []);
   }, [order, ranked]);
   const slots = [...order].slice(0, JUMP_KEY_COUNT);
-  const highlightIndex = visibleItems.findIndex((item) => item.key === (highlight ?? slots[0]));
+  const highlightIndex = visibleItems.findIndex((item) => item.key === highlight);
   // The sheet's Tab stop: the chosen model, or the first row.
   const tabStopIndex = Math.max(
     0,
@@ -447,6 +457,8 @@ export function ModelPickerContent(props: {
   const selectTab = (next: Tab) => {
     setTab(next);
     setQuery("");
+    // Focusing the search on touch raises the keyboard on every provider tap.
+    if (coarsePointer) return;
     requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
   };
 

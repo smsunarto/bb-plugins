@@ -17,10 +17,19 @@ on 2026-12-06, whose latest Tasks change is
 [#8979](https://github.com/get-bb/bb/pull/8979) (`5f489995f6e84c7ff15f05fac09d735b43f297b4`).
 bb `0.51.0` ships no Tasks change after the previous base (`b0ddaad7`,
 2026-11-26). bb `desktop-v0.52.0` (`d7a3c5d7`, 2026-12-10) ships two Tasks
-changes after this sync point, both under "Not yet adopted" below:
+changes after this sync point, both under "Does not apply" below:
 [#9262](https://github.com/get-bb/bb/pull/9262) and
 [#9223](https://github.com/get-bb/bb/pull/9223). Every upstream Tasks change
 since that base is ported or covered, except the ones listed below.
+
+Checked again on 2026-12-29 through `c037f344bd337225497b08148dec2e0e00b0f008`,
+which includes bb `desktop-v0.52.1`. Ported:
+[#9855](https://github.com/get-bb/bb/pull/9855) (`3d166b33`), which skips the
+grapheme pass for plain ASCII titles, and
+[#10439](https://github.com/get-bb/bb/pull/10439) (`7159c572`), the shorter
+skill, without upstream's `::task` card and with this fork's `--notify-parent`.
+[#10403](https://github.com/get-bb/bb/pull/10403) changes only the UI, and the
+rest moves the built-in to the preview `@get-bb/plugin` API.
 
 Covered by the fork's own code:
 
@@ -88,17 +97,14 @@ what they need: [#7786](https://github.com/get-bb/bb/pull/7786) (`cb14a40d`,
 [#7956](https://github.com/get-bb/bb/pull/7956) (`29173ce7`,
 `experimental_keyScope: "pluginPage"`, `>=0.6.183`).
 
-Not yet adopted, and needing bb 0.52:
+Does not apply:
 
 - [#9262](https://github.com/get-bb/bb/pull/9262) (`1e3c4437`) finds a task
-  thread's pull requests through the environments it worked in, a thread's
-  `workEnvironmentIds`, which needs `bbPluginSdk >=0.6.233`. It also dedupes the
-  thread IDs a task-thread link merges.
-- [#9223](https://github.com/get-bb/bb/pull/9223) (`ec9b087e`) swaps
-  `animate-spin` and `animate-pulse` for bb's `ActivityMotion`, which stops
-  drawing while off screen. bb publishes it as the `@bb/activity-motion`
-  registry item, not through the plugin SDK, so the port needs an
-  `@bb-plugins/ui` copy first.
+  thread's pull requests through the environments it worked in. This fork asks
+  the Source Control plugin, by thread, and lists each thread once.
+- [#9223](https://github.com/get-bb/bb/pull/9223) (`ec9b087e`) and
+  [#10555](https://github.com/get-bb/bb/pull/10555) (`cc338235`) change
+  spinners. The fork has no UI.
 
 The fork also fixes three bugs from upstream's incremental loading
 ([#4442](https://github.com/get-bb/bb/pull/4442)):
