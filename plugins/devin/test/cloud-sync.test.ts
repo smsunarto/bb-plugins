@@ -320,3 +320,35 @@ test("real foreground work with a retained archive flag restores the same thread
   expect(f.get(ref.threadId).archived).toBe(true);
   expect(service.writes).toEqual([]);
 });
+
+test("when ACP discovery fails, an unavailable REST history cannot hold up another personal job or enable actions", async () => {
+  const { service, sync } = f;
+  const first = service.add("slow", { lifecycle: "suspended" });
+  const other = service.add("second", { lifecycle: "suspended" });
+  const assigned = service.add("assigned", {
+    creator: "other",
+    assignees: [who.user],
+    lifecycle: "suspended",
+  });
+  await sync.start();
+  const checkpoint = f.store.connection()?.through_ms;
+  for (const job of [first, other, assigned]) {
+    service.change(job.id, { lastTurn: "new" });
+    service.history.get(job.id)?.push(chat("new", "devin", "update", job.updatedAt));
+  }
+  service.errors.set("GET /v3/organizations/org-test/sessions/devin-slow/messages", 503);
+  service.failList = true;
+  await sync.sync(true);
+  expect(sync.connected).toBe(false);
+  expect(f.current(first.id).history.size).toBe(2);
+  expect(f.current(assigned.id).history.size).toBe(2);
+  expect(f.current(other.id).history.size).toBe(3);
+  expect(f.store.connection()?.through_ms).toBe(checkpoint);
+  await expect(sync.send(turn(f.ref(other.id)))).rejects.toThrow();
+  expect(service.count("session/prompt")).toBe(0);
+  service.errors.clear();
+  service.failList = false;
+  await sync.sync(true);
+  expect(sync.connected).toBe(true);
+  for (const job of [first, other, assigned]) expect(f.current(job.id).history.size).toBe(3);
+});

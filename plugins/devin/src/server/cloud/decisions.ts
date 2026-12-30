@@ -145,6 +145,7 @@ function formDecision(params: Notification["params"]): Decision | null {
     )
   )
     return null;
+  const required = new Set(schema.required);
   const questions = fields.map(([id, p]) => {
     const values =
       p.type === "boolean" ? ["true", "false"] : p.type === "array" ? p.items?.enum : p.enum;
@@ -154,7 +155,7 @@ function formDecision(params: Notification["params"]): Decision | null {
     return {
       id,
       prompt: [message, p.title ?? id, p.description].filter(Boolean).join("\n"),
-      required: schema.required?.includes(id) ?? false,
+      required: required.has(id),
       multiSelect: p.type === "array",
       allowFreeText: !options,
       options,

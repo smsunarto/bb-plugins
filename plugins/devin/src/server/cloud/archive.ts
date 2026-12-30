@@ -143,7 +143,8 @@ export class Archives {
         row.childCount !== (detail.child_session_ids?.length ?? 0)
       )
         throw new CloudError("The session tree changed. Refresh and settle again.");
-      const childOperations = this.roots().filter((a) => children.includes(a.root));
+      const descendants = new Set(children);
+      const childOperations = this.roots().filter((a) => descendants.has(a.root));
       if (childOperations.some((a) => a.phase !== "waiting"))
         throw new CloudError("A child archive is still in progress.");
       const action: Archive = {
@@ -304,7 +305,8 @@ export class Archives {
     const latest = await this.owner.verify(identity(row));
     this.guard();
     if (!this.read(action.id)) return false;
-    const childWoke = action.awake && awake.some((id) => !action.awake?.includes(id));
+    const awakeBefore = new Set(action.awake);
+    const childWoke = awake.some((id) => !awakeBefore.has(id));
     if (
       childWoke ||
       JSON.stringify(children) !== JSON.stringify(action.children) ||

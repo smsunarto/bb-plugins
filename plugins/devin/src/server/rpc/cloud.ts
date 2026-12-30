@@ -2,7 +2,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 import { cloudStatusTags, sessionTags } from "../../shared/cloud.ts";
-const thread = z.object({ threadId: z.string().min(1) }).strict();
+const thread = z.strictObject({ threadId: z.string().min(1) });
 const notice = z.object({
   operationId: z.string(),
   deadline: z.number(),
@@ -42,9 +42,10 @@ export const cloudContract = defineRpcContract({
   synchronized: { input: thread, output: session.nullable(), tags: sessionTags },
   refreshCloud: { input: z.null(), output: status },
   resolveArchive: {
-    input: z
-      .object({ action: z.enum(["undo", "dismiss", "retry"]), operationId: z.string().min(1) })
-      .strict(),
+    input: z.strictObject({
+      action: z.enum(["undo", "dismiss", "retry"]),
+      operationId: z.string().min(1),
+    }),
     output: z.null(),
   },
   acknowledgeDelivery: { input: thread, output: z.null() },

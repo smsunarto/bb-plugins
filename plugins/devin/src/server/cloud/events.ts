@@ -29,7 +29,7 @@ function textOf(input: unknown) {
     })
     .join("");
 }
-const rawEvent = z.object({ sessionUpdate: z.string(), _meta: field.optional() }).passthrough();
+const rawEvent = z.looseObject({ sessionUpdate: z.string(), _meta: field.optional() });
 const state = z.object({
   state: z.enum(["idle", "running", "requires_action", "unknown"]),
   stopReason: z.string().nullish(),

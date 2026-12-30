@@ -296,19 +296,18 @@ export class CloudSync {
             }
           });
       }
-    let cursor = 0;
-    await Promise.all(
-      Array.from({ length: Math.min(queue.length, 4) }, async () => {
-        for (;;) {
-          this.guard();
-          const next = queue[cursor++];
-          if (!next) break;
-          await next();
-        }
-      }),
-    );
-    this.guard();
+    await this.runQueue(queue);
     return complete && !this.partial;
+  }
+  private async runQueue(queue: (() => Promise<void>)[]) {
+    const jobs = queue.values();
+    const take = (): Promise<void> => {
+      this.guard();
+      const job = jobs.next();
+      return job.done ? Promise.resolve() : job.value().then(take);
+    };
+    await Promise.all(Array.from({ length: Math.min(queue.length, 4) }, take));
+    this.guard();
   }
   private async discover(force: boolean) {
     this.guard();
@@ -356,24 +355,29 @@ export class CloudSync {
   }
   private async passiveFallback(records: Map<string, Details>) {
     const { who, store } = this.opts;
-    for (const info of records.values()) {
-      this.guard();
+    const queue = Array.from(records.values(), (info) => async () => {
       const row = store.get(info.session_id);
       if (
         !row ||
         row.access !== "eligible" ||
         info.org_id !== who.org ||
-        info.updated_at < row.updatedAt
+        info.updated_at < row.updatedAt ||
+        this.live.get(row.id)?.working
       )
-        continue;
+        return;
       if (
         info.user_id !== who.user &&
         !(info.automation_id && this.catalog?.has(info.automation_id))
       )
-        continue;
-      if (!this.live.get(row.id)?.working)
+        return;
+      try {
         await this.hydrate({ ...row, updatedAt: info.updated_at }, info);
-    }
+      } catch (error) {
+        if (!this.stopped && store.get(row.id)?.access === "eligible")
+          this.warn(row.id, describeError(error));
+      }
+    });
+    await this.runQueue(queue);
   }
   private async detail(id: string) {
     try {
