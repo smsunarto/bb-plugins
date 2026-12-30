@@ -190,7 +190,7 @@
     },
     {
       "id": "source-control/shadow-code-sidebar-swipe",
-      "defect": "bb's mobile swipe-to-open-sidebar skips a touch that starts in a horizontally scrollable element by walking parentElement from the event target, which is retargeted to a shadow host. Code scrolling inside a diff's shadow root (@pierre/diffs) is invisible to it, so the gesture takes the swipe: the code cannot scroll sideways and a right swipe opens the sidebar.",
+      "defect": "bb's mobile swipe-to-open-sidebar skips a touch that starts in a horizontally scrollable element by walking parentElement from the event target, which is retargeted to a shadow host. Code scrolling inside a diff's shadow root (@pierre/diffs) is invisible to it, so the gesture takes the swipe: the code cannot scroll sideways and a right swipe opens the sidebar. The swipe that closes the right panel had the same fault until 0.52.1, which reads the event's composed path. So on 0.52.1 the marker is needed only where the open swipe reaches a diff, such as the Files page, and not on cards inside the panel.",
       "verifiedOn": "0.52.0",
       "files": [
         "plugins/source-control/src/app/code-swipe.ts",
@@ -243,20 +243,8 @@
       "verify": "Open an expanded Captain ask banner in bb Monokai dark, default dark, and default light: its popover panel corners clip cleanly to the 8px card radius."
     },
     {
-      "id": "t3-composer/codex-persistent-effort",
-      "defect": "bb's Codex provider (plugins/provider-codex/server.ts) declares reasoningLevels none to ultra and leaves out persistent, which GPT-6.3-Astra lists in its supportedReasoningEfforts. The # effort tags match the declared levels, so #persistent would stay as text.",
-      "verifiedOn": "0.52.0",
-      "files": [],
-      "probe": {
-        "needed": null,
-        "fixed": null
-      },
-      "afterRemoval": ["cd plugins/t3-composer && bun run typecheck && bun run test"],
-      "verify": "Remove once bb's Codex provider declares the level: `bb provider list --json | jq '.[] | select(.id == \"codex\") | any(.reasoningLevels[]; .id == \"persistent\")'` prints true (the probe reads only web assets, and this list is in the server). Also remove it if `bb provider models codex --json` no longer lists persistent for any model. Then, with GPT-6.3-Astra selected, type `#persistent ` in a new thread: the pill reads Persistent and the word leaves the draft. Do not send."
-    },
-    {
       "id": "t3-composer/prompt-stack-banner-chrome",
-      "defect": "bb's PromptStackCard renders 1px border-border hairlines beneath child fills, applies activityRowClass('active') wash/ring on core rows (Plan/Goal, background agents, child threads, to-do), darkens headers on hover (hover:bg-background/80) without a light-mode lift token, sets minHeight: 35 on ThreadPromptContextBanner, reserves a 1px transparent border-top on collapsed disclosure bodies, renders Active child threads and Queue labels at font-normal, inverts background-agent label/value colors and shines its value, and applies .bb-motion-shine masking on ActivityRowIcon/ActivityRowText to running banner icons and row text.",
+      "defect": "bb's PromptStackCard renders 1px border-border hairlines beneath child fills, applies activityRowClass('active') wash/ring on core rows (Plan/Goal, background agents, to-do) and, since 0.52.1, the same bg-background/70 wash without the ring on Active child threads, darkens headers on hover (hover:bg-background/80) without a light-mode lift token, sets minHeight: 35 on ThreadPromptContextBanner, reserves a 1px transparent border-top on collapsed disclosure bodies, renders Active child threads and Queue labels at font-normal, inverts background-agent label/value colors and shines its value, and applies .bb-motion-shine masking on ActivityRowIcon/ActivityRowText to running banner icons and row text.",
       "verifiedOn": "0.50.1",
       "files": [
         "plugins/t3-composer/src/prompt-stack-banner-style.ts",

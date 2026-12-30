@@ -58,7 +58,7 @@
   "devDependencies": {
     "@bb-plugins/testing": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
-    "@get-bb/plugin-sdk": "0.6.255",
+    "@get-bb/plugin-sdk": "0.6.343",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

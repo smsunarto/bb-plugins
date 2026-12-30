@@ -619,7 +619,7 @@ export function PromptBoxInternal({
     [matchingCommands, inlinePrompts.names],
   );
   const lacksSkills = commandGroups !== matchingCommands;
-  const [expandedImageIndex, setExpandedImageIndex] = useState<number | null>(null);
+  const [expandedImagePath, setExpandedImagePath] = useState<string | null>(null);
   const [historySession, setHistorySession] = useState<PromptHistorySession | null>(null);
   const failedVoiceRecordings = voice?.failedRecordings ?? [];
   const {
@@ -2375,8 +2375,8 @@ export function PromptBoxInternal({
               attachments={attachments}
               pendingUploads={pendingUploads}
               attachmentProjectId={attachmentProjectId}
-              expandedImageIndex={expandedImageIndex}
-              onExpandedImageIndexChange={setExpandedImageIndex}
+              expandedImagePath={expandedImagePath}
+              onExpandedImagePathChange={setExpandedImagePath}
               onRemoveAttachment={onUpdateAttachments ? removeAttachment : undefined}
             />
             {attachmentError ? (
