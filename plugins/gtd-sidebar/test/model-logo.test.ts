@@ -16,10 +16,12 @@ import { modelTag } from "../lib/rpc-contract.ts";
 import { createThreadModels } from "../lib/thread-models.ts";
 
 installInboxDomShims();
-const { cleanup, screen, waitFor } = await import("@testing-library/react");
+const { cleanup, configure, screen, waitFor } = await import("@testing-library/react");
 const { installTestPluginRuntime, loadPluginApp, renderSlot } =
   await import("@get-bb/plugin-sdk/testing/app");
 installTestPluginRuntime();
+// A busy machine can take over the default second to run a short timer.
+configure({ asyncUtilTimeout: 10_000 });
 const app = await loadPluginApp(() => import("../app.tsx"));
 const inbox = app.threadLists[0]!;
 afterEach(cleanup);

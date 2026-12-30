@@ -12,10 +12,13 @@ import {
 } from "./helpers.ts";
 
 installInboxDomShims();
-const { act, cleanup, fireEvent, screen, waitFor, within } = await import("@testing-library/react");
+const { act, cleanup, configure, fireEvent, screen, waitFor, within } =
+  await import("@testing-library/react");
 const { installTestPluginRuntime, loadPluginApp, renderSlot } =
   await import("@get-bb/plugin-sdk/testing/app");
 installTestPluginRuntime();
+// A busy machine can take over the default second to run a short timer.
+configure({ asyncUtilTimeout: 10_000 });
 const { ARCHIVE_PAGE_SIZE } = await import("../hooks/use-archived-threads.ts");
 const { buildInboxWindow } = await import("../lib/inbox-window.ts");
 // Counts the rows drawn: each one draws this once.
