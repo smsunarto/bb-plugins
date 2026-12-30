@@ -13,7 +13,11 @@ export function appBundle(dist: string) {
   if (entry.some((file) => !chunks.includes(file))) {
     throw new Error(`${path} lists an entry chunk outside the app bundle`);
   }
-  return { all: ["app.js", ...chunks], initial: ["app.js", ...entry] };
+  return {
+    all: ["app.js", ...chunks],
+    initial: ["app.js", ...entry],
+    split: meta.artifactFormatVersion === 2 || chunks.length > 0,
+  };
 }
 
 function chunkNames(value: unknown = []): string[] {

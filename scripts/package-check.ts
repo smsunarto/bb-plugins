@@ -4,6 +4,7 @@ import { existsSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { appBundle } from "./app-bundle";
 import { publishableWorkspacePlugins, type PluginManifest } from "./plugin-package";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -17,7 +18,7 @@ export const ALLOWED_LICENSES: ReadonlySet<string> = new Set([
   "MIT",
   // GenUI retains its upstream Apache license.
   "Apache-2.0",
-  // agentation bundles the upstream `agentation` package into dist/app.js.
+  // Agentation bundles the upstream `agentation` package in its frontend.
   "MIT AND PolyForm-Shield-1.0.0",
 ]);
 
@@ -349,6 +350,30 @@ export function pluginPackageProblems(
   return problems;
 }
 
+/** Check the shipped bundle before an SDK-stale rebuild can mask missing chunks. */
+export function packedFrontendProblems(dir: string, manifest: PluginManifest): string[] {
+  if (!manifest.bb?.app) return [];
+  const dist = join(dir, "dist");
+  const { all, split } = appBundle(dist);
+  if (!split) return [];
+  const problems: string[] = [];
+  // pluginPackageProblems already checks the fixed app.js and metadata paths.
+  for (const chunk of all.slice(1)) {
+    if (!existsSync(join(dist, chunk))) {
+      problems.push(`dist/app.meta.json lists dist/${chunk}, which the tarball does not carry`);
+    }
+  }
+  // BB first accepted v2 artifacts in 0.51. Require the explicit lower bound
+  // used by workspace plugins in every alternative of the advertised range.
+  const supported = manifest.engines?.bb?.split("||").every((range) => {
+    const floor = /(?:^|\s)>=\s*(\d+\.\d+\.\d+)(?:\s|$)/.exec(range)?.[1];
+    return floor && Bun.semver.order(floor, "0.51.0") >= 0;
+  });
+  if (!supported)
+    problems.push("a split frontend requires engines.bb to specify >=0.51.0 or newer");
+  return problems;
+}
+
 /** Resolve only dependency packages actually carried by the generated tarball. */
 export function bundledDependencyRoots(dir: string, manifest: PluginManifest): string[] {
   const roots = new Set<string>();
@@ -447,6 +472,7 @@ function main(): void {
       const roots = bundledDependencyRoots(packedDir, packedManifest);
       const problems = [
         ...pluginPackageProblems(packedManifest, paths, roots),
+        ...packedFrontendProblems(packedDir, packedManifest),
         ...sourceClosureProblems(packedDir, packedManifest, paths),
       ];
       if (problems.length) throw new Error(`${id} cannot be published:\n${problems.join("\n")}`);

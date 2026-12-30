@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { packedFrontendProblems } from "./package-check";
 import { publishableWorkspacePlugins, type PluginManifest } from "./plugin-package";
 
 function run(command: string, args: string[], cwd: string): string {
@@ -55,6 +56,8 @@ export function rebuildPackedFrontend(pluginDir: string): string {
     const installedManifest = JSON.parse(
       readFileSync(join(installed, "package.json"), "utf8"),
     ) as PluginManifest;
+    const problems = packedFrontendProblems(installed, installedManifest);
+    if (problems.length > 0) throw new Error(problems.join("\n"));
     installedManifest.bb = { ...installedManifest.bb, server: "./dist/server.js" };
     delete installedManifest.bb.host;
     writeFileSync(join(installed, "package.json"), JSON.stringify(installedManifest));

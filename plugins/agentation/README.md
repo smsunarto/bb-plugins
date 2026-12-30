@@ -9,7 +9,7 @@
 
 **Point at the problem instead of describing it.**
 
-![bb 0.47+](https://img.shields.io/badge/bb-0.47%2B-88C0D0?style=flat-square)
+![bb 0.51+](https://img.shields.io/badge/bb-0.51%2B-88C0D0?style=flat-square)
 ![any platform](https://img.shields.io/badge/platform-any-3FA266?style=flat-square)
 ![no setup](https://img.shields.io/badge/setup-none-F1B467?style=flat-square)
 
