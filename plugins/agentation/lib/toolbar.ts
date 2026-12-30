@@ -409,8 +409,10 @@ class ToolbarController {
           continue;
         }
         try {
+          // Only the subsequent pull can reconcile edits made during this write.
           await this.rpc.call("pushAnnotations", {
             sessionId: id,
+            includeAnnotations: false,
             upserts: group.upserts.map((item) => ({
               annotation: item.annotation,
               bb: item.bb,

@@ -1,34 +1,56 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
-
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { subscribeRouteChange } from "../lib/route.ts";
-import { hasLocalAnnotations, startAnnotationToolbar, type ToolbarView } from "../lib/toolbar.ts";
-import { keepToolbarClear } from "../lib/toolbar-clearance.ts";
-import { Agentation } from "../vendor/agentation/dist/index.mjs";
 import {
   activateFeedbackMode,
   feedbackModeSnapshot,
-  feedbackModeLauncher,
   setFeedbackModeActive,
   subscribeFeedbackMode,
 } from "../lib/feedback-mode.ts";
 
-function currentRouteHasAnnotations(): boolean {
-  if (typeof window === "undefined") return false;
-  return hasLocalAnnotations(window.location.pathname);
+// Importing even getStorageKey from the vendored bundle makes the toolbar
+// eager. This is only a hint. The vendor still owns parsing and expiration.
+function mayHaveAnnotations(route: string): boolean {
+  try {
+    const raw = localStorage.getItem(`feedback-annotations-${route}`);
+    return !!raw && raw !== "[]";
+  } catch {
+    return false;
+  }
 }
 
-export function AnnotationToolbarOverlay() {
-  const [view, setView] = useState<ToolbarView>(null);
-  const active = useSyncExternalStore(subscribeFeedbackMode, feedbackModeSnapshot);
-  const [engaged, setEngaged] = useState(() => active || currentRouteHasAnnotations());
-  const shouldRun = engaged || active;
+type Toolbar = typeof import("./active-toolbar.tsx").ActiveToolbar;
 
-  // While idle (feedback mode off and no local annotations), avoid starting the
-  // toolbar, opening sessions, or holding an EventSource. Still listen for the
-  // keyboard shortcut, feedback-mode activation, and route changes to a page
-  // that has local annotations.
+/** Stay idle until a person starts annotating or visits a route with markers. */
+export function AnnotationToolbarOverlay() {
+  const [Toolbar, setToolbar] = useState<Toolbar>();
   useEffect(() => {
-    if (shouldRun) return;
+    if (Toolbar) return;
+    let live = true;
+    let loading = false;
+    const engage = async () => {
+      if (loading || (!feedbackModeSnapshot() && !mayHaveAnnotations(window.location.pathname)))
+        return;
+      loading = true;
+      try {
+        const module = await import("./active-toolbar.tsx");
+        // A route change, dismissal or plugin reload may have overtaken the import.
+        if (
+          !live ||
+          (!feedbackModeSnapshot() && !module.hasLocalAnnotations(window.location.pathname))
+        )
+          return;
+        setToolbar(() => module.ActiveToolbar);
+      } catch {
+        if (!live || !feedbackModeSnapshot()) return;
+        setFeedbackModeActive(false);
+        toast.error("Could not load the annotation toolbar", {
+          action: { label: "Retry", onClick: activateFeedbackMode },
+        });
+      } finally {
+        loading = false;
+      }
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         (event.metaKey || event.ctrlKey) &&
@@ -37,42 +59,23 @@ export function AnnotationToolbarOverlay() {
       ) {
         event.preventDefault();
         activateFeedbackMode();
+      } else if (event.key === "Escape" && feedbackModeSnapshot()) {
+        event.preventDefault();
+        event.stopPropagation();
+        setFeedbackModeActive(false);
       }
     };
     document.addEventListener("keydown", onKeyDown);
-    const stopFeedback = subscribeFeedbackMode(() => {
-      if (feedbackModeSnapshot()) setEngaged(true);
-    });
-    const stopRoute = subscribeRouteChange(() => {
-      if (currentRouteHasAnnotations()) setEngaged(true);
-    });
+    const stopFeedback = subscribeFeedbackMode(() => void engage());
+    const stopRoute = subscribeRouteChange(() => void engage());
+    void engage();
     return () => {
+      live = false;
       document.removeEventListener("keydown", onKeyDown);
       stopFeedback();
       stopRoute();
     };
-  }, [shouldRun]);
+  }, [Toolbar]);
 
-  useEffect(() => {
-    if (!shouldRun) return;
-    return startAnnotationToolbar("agentation", (next) => {
-      setView(next);
-      // The toolbar is turned off, so there is nothing to annotate with.
-      if (next === null) setFeedbackModeActive(false);
-    });
-  }, [shouldRun]);
-
-  const open = active && view !== null;
-  useEffect(() => (open ? keepToolbarClear() : undefined), [open]);
-
-  return view === null ? null : (
-    <Agentation
-      key={view.key}
-      {...view.props}
-      active={active}
-      onActiveChange={setFeedbackModeActive}
-      getLauncherElement={feedbackModeLauncher}
-      hideLauncher
-    />
-  );
+  return Toolbar ? <Toolbar /> : null;
 }

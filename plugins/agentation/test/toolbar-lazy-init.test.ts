@@ -43,7 +43,8 @@ if (
     value: FakeEventSource,
   });
 
-  const storedByRoute = new Map<string, unknown[]>();
+  const { getStorageKey, loadAnnotations, saveAnnotations } =
+    await import("../vendor/agentation/dist/index.mjs");
   mock.module("../vendor/agentation/dist/index.mjs", () => ({
     Agentation: (props: { active?: boolean }) => {
       agentationRenderCount += 1;
@@ -53,10 +54,8 @@ if (
         "data-active": String(props.active),
       });
     },
-    loadAnnotations: (route: string) => storedByRoute.get(route) ?? [],
-    saveAnnotations: (route: string, items: unknown[]) => {
-      storedByRoute.set(route, items);
-    },
+    loadAnnotations,
+    saveAnnotations,
   }));
 
   mock.module("../lib/plugin-rpc.ts", () => ({
@@ -90,7 +89,7 @@ if (
   afterEach(() => {
     cleanup();
     setFeedbackModeActive(false);
-    storedByRoute.clear();
+    localStorage.clear();
     openSessionCalls.length = 0;
     agentationRenderCount = 0;
     lastAgentationActive = undefined;
@@ -132,8 +131,36 @@ if (
     expect(lastAgentationActive).toBe(true);
   });
 
+  test("checks for live annotations again when a pending import is overtaken by navigation", async () => {
+    saveAnnotations("/old", [{ id: "ann_old", timestamp: 1 }]);
+    saveAnnotations("/notes", [{ id: "ann_here", timestamp: Date.now() }]);
+    expect(localStorage.getItem(getStorageKey("/notes"))).toContain("ann_here");
+    render(createElement(AnnotationToolbarOverlay));
+    await act(async () => {
+      window.history.pushState(null, "", "/notes");
+      window.history.pushState(null, "", "/old");
+      await import("../components/active-toolbar.tsx");
+    });
+    expect(openSessionCalls).toEqual([]);
+    expect(openedStreams).toBe(0);
+    window.history.pushState(null, "", "/notes");
+    await waitFor(() => expect(openSessionCalls).toEqual(["/notes"]));
+    expect(lastAgentationActive).toBe(false);
+  });
+
+  test("an activation cancelled before the module arrives starts no session", async () => {
+    render(createElement(AnnotationToolbarOverlay));
+    await act(async () => {
+      activateFeedbackMode();
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+    expect(openSessionCalls).toEqual([]);
+    expect(openedStreams).toBe(0);
+    expect(agentationRenderCount).toBe(0);
+  });
+
   test("local annotations on the current route engage the toolbar even while inactive", async () => {
-    storedByRoute.set("/", [{ id: "ann_local", comment: "existing" }]);
+    saveAnnotations("/", [{ id: "ann_local", comment: "existing" }]);
     render(createElement(AnnotationToolbarOverlay));
 
     await waitFor(() => expect(openSessionCalls).toEqual(["/"]));

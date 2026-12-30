@@ -8,7 +8,7 @@ import { workspacePlugins } from "./plugin-package";
 const limits: Record<string, number | { initial: number; total: number }> = {
   // The rule editor uses plain helpers. Its validation schemas stay on the server.
   "agent-instructions": { initial: 250, total: 870 },
-  agentation: 590,
+  agentation: { initial: 105, total: 575 },
   captain: 520,
   devin: 90,
   dotfiles: { initial: 180, total: 860 },

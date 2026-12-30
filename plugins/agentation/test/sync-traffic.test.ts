@@ -26,7 +26,7 @@ async function loaded() {
 test("a pull that finds nothing new carries no annotation list", async () => {
   const { harness, sessionId, cursor } = await loaded();
   try {
-    await harness.callRpc("pushAnnotations", {
+    const pushed = await harness.callRpc("pushAnnotations", {
       sessionId,
       deletedIds: [],
       upserts: [
@@ -51,6 +51,15 @@ test("a pull that finds nothing new carries no annotation list", async () => {
         },
       ],
     });
+    // Existing callers receive the session. The toolbar already reconciles via pull.
+    assert.equal((pushed as { annotations: unknown[] }).annotations.length, 1);
+    const ack = await harness.callRpc("pushAnnotations", {
+      sessionId,
+      upserts: [],
+      deletedIds: [],
+      includeAnnotations: false,
+    });
+    assert.deepEqual(ack, { cursor: (pushed as { cursor: number }).cursor });
     const changed = (await harness.callRpc("pullSession", { sessionId, cursor })) as {
       cursor: number;
       changed: boolean;
