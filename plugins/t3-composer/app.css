@@ -1101,6 +1101,7 @@
   [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu],
   [data-t3-composer][data-promptbox] [data-promptbox-standard-actions] [data-t3-composer-voice],
   [data-t3-composer][data-promptbox] [data-t3-composer-save-draft],
+  [data-t3-composer][data-promptbox] [data-t3-prompt-stash-trigger],
   [data-t3-composer][data-promptbox] [data-promptbox-submit-action],
   [data-t3-composer][data-promptbox] [data-t3-composer-controls] button,
   [data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve],
@@ -1145,6 +1146,7 @@
   [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu],
   [data-t3-composer][data-promptbox] [data-promptbox-standard-actions] [data-t3-composer-voice],
   [data-t3-composer][data-promptbox] [data-t3-composer-save-draft],
+  [data-t3-composer][data-promptbox] [data-t3-prompt-stash-trigger],
   [data-t3-composer][data-promptbox] [data-promptbox-submit-action] {
     flex-shrink: 0;
     width: 44px;
@@ -1211,9 +1213,9 @@
     min-width: 44px;
   }
 
-  /* Touch has four 44px targets outside the picker and no column gaps. */
+  /* + and the permission mode share its line; the send cluster keeps its own room (below). */
   [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
-    max-width: clamp(96px, 100cqi - 176px, 12rem);
+    max-width: clamp(96px, 100cqi - 88px, 13rem);
   }
 
   [data-t3-composer][data-promptbox]
@@ -1246,6 +1248,43 @@
     [data-promptbox-action-row]
     > [data-promptbox-standard-actions]:not([data-promptbox-expanded-only]) {
     min-width: 88px;
+  }
+
+  /* The left cluster takes no less than its controls do at their narrowest: +, permission and
+     effort at 44px each, the model name at its floor. When that leaves no room for the send
+     cluster, as Save draft and Prompt templates beside the mic do on a phone, the send cluster
+     takes a line of its own instead of pushing the effort label over the permission mode. */
+  [data-t3-composer][data-promptbox] [data-promptbox-action-row] {
+    --t3-row-model: 64px;
+    --t3-row-voice: 0px;
+    --t3-row-plugin: 0px;
+    row-gap: 0;
+  }
+
+  [data-t3-composer][data-promptbox]
+    [data-promptbox-action-row]
+    > [data-promptbox-expanded-only][data-promptbox-standard-actions] {
+    min-width: calc(132px + var(--t3-row-model) + var(--t3-row-voice) + var(--t3-row-plugin));
+  }
+
+  /* A draft adds the mic beside Send. With Prompt templates there too, that is more than the
+     88px held above, so an empty composer counts the mic here already: typing never moves the
+     send cluster to another line. */
+  [data-t3-composer][data-promptbox]
+    [data-promptbox-action-row]:has([data-t3-prompt-stash-trigger]):not(
+      :has(
+        [data-t3-composer-voice]:not([data-promptbox-submit-action]),
+        [data-prompt-suggestion-accept]
+      )
+    ) {
+    --t3-row-voice: 44px;
+  }
+
+  [data-t3-composer][data-promptbox]
+    [data-promptbox-action-row]:has(
+      [data-plugin-composer-action] > [data-bb-plugin-root] > :not([hidden])
+    ) {
+    --t3-row-plugin: 44px;
   }
 
   /* BB's own picker, shown for models this composer cannot set: its muted detail after
@@ -1315,6 +1354,10 @@
       button[data-t3-model-picker-trigger],
     [data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve="model"] {
       min-width: 48px;
+    }
+
+    [data-t3-composer][data-promptbox] [data-promptbox-action-row] {
+      --t3-row-model: 48px;
     }
   }
 

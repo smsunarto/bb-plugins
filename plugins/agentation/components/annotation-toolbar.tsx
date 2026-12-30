@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { subscribeRouteChange } from "../lib/route.ts";
 import { hasLocalAnnotations, startAnnotationToolbar, type ToolbarView } from "../lib/toolbar.ts";
+import { keepToolbarClear } from "../lib/toolbar-clearance.ts";
 import { Agentation } from "../vendor/agentation/dist/index.mjs";
 import {
   activateFeedbackMode,
@@ -60,6 +61,9 @@ export function AnnotationToolbarOverlay() {
       if (next === null) setFeedbackModeActive(false);
     });
   }, [shouldRun]);
+
+  const open = active && view !== null;
+  useEffect(() => (open ? keepToolbarClear() : undefined), [open]);
 
   return view === null ? null : (
     <Agentation

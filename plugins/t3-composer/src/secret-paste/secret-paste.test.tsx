@@ -110,6 +110,9 @@ function dispatchPaste(target: HTMLElement, plainText: string) {
   return event;
 }
 
+const maskedPreviews = (container: HTMLElement) =>
+  [...container.querySelectorAll("[data-t3-secret-preview]")].map((value) => value.textContent);
+
 function localStorageSnapshot(): string {
   const entries: string[] = [];
   for (let i = 0; i < localStorage.length; i += 1) {
@@ -148,7 +151,7 @@ describe("t3-composer paste-secret interception", () => {
     // Chip is visible with masked preview; raw secret is NOT in draft or localStorage.
     expect(await slot.findByText("1 secret intercepted")).toBeTruthy();
     expect(slot.getByText("ANTHROPIC_API_KEY")).toBeTruthy();
-    expect(slot.getByText("sk-ant-•••1234")).toBeTruthy();
+    expect(maskedPreviews(slot.container)).toContain("sk-ant-•••1234");
     expect(editorEl.textContent).toContain("Please wire up Anthropic:");
     expect(editorEl.textContent).toContain("VITE_PUBLIC_URL=https://example.com");
     expect(editorEl.textContent).not.toContain(ANTHROPIC_KEY);
@@ -160,7 +163,7 @@ describe("t3-composer paste-secret interception", () => {
     expect(editorEl.textContent).not.toContain(ANTHROPIC_KEY);
 
     fireEvent.click(slot.getByRole("button", { name: "Hide ANTHROPIC_API_KEY value" }));
-    expect(slot.getByText("sk-ant-•••1234")).toBeTruthy();
+    expect(maskedPreviews(slot.container)).toContain("sk-ant-•••1234");
 
     // Accidental submission is blocked while secrets are pending.
     fireEvent.keyDown(editorEl, { key: "Enter" });
@@ -252,7 +255,7 @@ describe("t3-composer paste-secret interception", () => {
     fireEvent.click(slot.getByRole("button", { name: "Replace existing" }));
 
     expect(slot.getByText("1 secret intercepted")).toBeTruthy();
-    expect(slot.getByText("sk-proj-•••5678")).toBeTruthy();
+    expect(maskedPreviews(slot.container)).toContain("sk-proj-•••5678");
 
     // Remove the remaining chip.
     fireEvent.click(slot.getByRole("button", { name: "Remove API_KEY" }));

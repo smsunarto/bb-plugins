@@ -402,7 +402,7 @@ test("rows are held for as many dev servers as the thread last had, below everyt
 test("the Info tab holds its Servers row only for a thread that had servers", async () => {
   const servers = info("dev-servers");
   const first = mount(servers, { rpc: { threadDevServers: () => ({ servers: [SERVER] }) } });
-  await first.findByText("localhost:3000");
+  await first.findByText(":3000");
   first.unmount();
   queryClient.clear();
   host.sidebar = LOADING;
