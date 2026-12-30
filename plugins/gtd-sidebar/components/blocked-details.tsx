@@ -9,6 +9,14 @@ import { Icon } from "./hugeicon";
 
 const NO_INPUT = {};
 
+/** The row's mark as one of bb's named icons, which is all its Info rows take. */
+export const BLOCKED_ICON = {
+  name: "gtd-sidebar/blocked",
+  component: ({ className }: { className?: string }) => (
+    <Icon name="Blocked" className={className} aria-hidden />
+  ),
+};
+
 /** Why the thread is blocked; undefined when it is not, or not known yet. */
 function useBlockedReason(threadId: string): string | undefined {
   const { data } = useRpcQuery({
@@ -24,8 +32,8 @@ export function BlockedInfoRow({ threadId }: { threadId: string }) {
   const reason = useBlockedReason(threadId);
   if (reason === undefined) return null;
   return (
-    <DetailRow label="Blocked on" align="start">
-      <span className="min-w-0 text-right wrap-anywhere">{reason}</span>
+    <DetailRow icon={BLOCKED_ICON.name} label="Blocked on" align="start">
+      <span className="wrap-anywhere">{reason}</span>
     </DetailRow>
   );
 }

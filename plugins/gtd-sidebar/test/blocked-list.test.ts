@@ -298,6 +298,18 @@ describe("a thread's details", () => {
     });
   }
 
+  it("start the Info row with the mark, as the rows beside it start with an icon", async () => {
+    stored = [blockedOn("a")];
+    const slot = renderSlot(
+      infoRow as never,
+      { threadId: "a" } as never,
+      { rpc, pluginId: "gtd-sidebar" } as never,
+    );
+    await waitFor(() => assert.ok(slot.container.textContent!.includes(REASON)));
+    const icon = slot.container.querySelector("[data-icon]")!.getAttribute("data-icon");
+    assert.ok(app.icons.some(({ name }) => name === icon));
+  });
+
   it("claim nothing until the marks are known", async () => {
     const slot = renderSlot(
       cardRow as never,
