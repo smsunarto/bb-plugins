@@ -85,10 +85,10 @@ export const PromptMentionExtension = Mention.extend({
     };
   },
   addProseMirrorPlugins() {
-    const parentPlugins = this.parent?.() ?? [];
+    // T3 owns typeahead with a bounded cursor window. The parent Suggestion
+    // plugin scans the whole text node even when its items array is empty.
     const mentionName = this.name;
     return [
-      ...parentPlugins,
       new Plugin({
         props: {
           decorations(state) {
@@ -139,14 +139,5 @@ export const PromptMentionExtension = Mention.extend({
       }),
       presentation.text,
     ];
-  },
-  suggestion: {
-    char: "@",
-    items: () => [],
-    render: () => ({
-      onStart: () => undefined,
-      onUpdate: () => undefined,
-      onExit: () => undefined,
-    }),
   },
 });

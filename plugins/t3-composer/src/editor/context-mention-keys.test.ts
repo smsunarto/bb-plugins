@@ -4,6 +4,8 @@ import { Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import { afterEach, describe, expect, it } from "vitest";
 import { promptEditorExtensions } from "./prompt-editor-extensions";
+import { PromptMentionExtension } from "./prompt-mention-extension";
+import { findActiveTrigger } from "../mentions/find-active-trigger";
 import {
   promptEditorContentFromValue,
   promptEditorValueFromDoc,
@@ -39,6 +41,36 @@ function press(editor: Editor, key: string) {
   const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
   editor.view.someProp("handleKeyDown", (handle) => handle(editor.view, event));
 }
+
+it("uses only the bounded composer trigger scan on long drafts", () => {
+  let redundantScans = 0;
+  const mention = PromptMentionExtension.configure({
+    suggestion: {
+      findSuggestionMatch: () => {
+        redundantScans++;
+        return null;
+      },
+    },
+  });
+  const text = "@p ".repeat(4095) + "@p";
+  const editor = new Editor({
+    extensions: promptEditorExtensions({ getPlaceholder: () => "" }).map((extension) =>
+      extension.name === mention.name ? mention : extension,
+    ),
+    content: promptEditorContentFromValue({ text, mentions: [] }),
+  });
+  editors.push(editor);
+  editor.commands.setTextSelection(text.length + 1);
+  for (let i = 0; i < 10; i++) {
+    editor.view.dispatch(editor.state.tr.setMeta("tick", i));
+    editor.commands.insertContent("a");
+  }
+  expect(findActiveTrigger(editor, [{ char: "@", kind: "mention" }])).toMatchObject({
+    query: "p" + "a".repeat(10),
+    to: text.length + 11,
+  });
+  expect(redundantScans).toBe(0);
+});
 
 // ProseMirror leaves plain character deletion to the browser, so these check
 // that the cursor steps past the annotation and the annotation survives.
