@@ -90,6 +90,7 @@ export function createStore({
     for (const listener of listeners) listener();
   };
 
+  /** Numbers from before must not pass for current ones until bb answers. */
   const growOlder = () => {
     if (running && visible && answer) show();
   };
@@ -122,7 +123,10 @@ export function createStore({
     watch(detail: boolean) {
       watchers++;
       if (detail) lookers++;
-      if (isPolling() && (watchers === 1 || (detail && lookers === 1))) void refresh();
+      if (isPolling() && (watchers === 1 || (detail && lookers === 1))) {
+        growOlder();
+        void refresh();
+      }
       let done = false;
       return () => {
         if (done) return;
@@ -135,7 +139,7 @@ export function createStore({
     /** Ask nothing, as while bb is away, but let the numbers grow old, until the returned function is called. */
     age() {
       growOlder();
-      if (agers++ === 0) aging = setInterval(growOlder, GLANCE_MS);
+      if (agers++ === 0 && running) aging = setInterval(growOlder, GLANCE_MS);
       let done = false;
       return () => {
         if (done) return;
@@ -168,8 +172,8 @@ export function createStore({
       const onVisibility = () => {
         visible = document.visibilityState === "visible";
         clearTimeout(timer);
+        growOlder();
         if (isPolling()) void refresh();
-        else growOlder();
       };
       document.addEventListener("visibilitychange", onVisibility);
       signal.addEventListener(
@@ -177,6 +181,7 @@ export function createStore({
         () => {
           document.removeEventListener("visibilitychange", onVisibility);
           clearTimeout(timer);
+          clearInterval(aging);
           running = null;
           retrying.clear();
         },

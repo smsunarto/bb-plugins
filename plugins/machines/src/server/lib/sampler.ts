@@ -191,6 +191,10 @@ export function createSampler(bb: BbPluginApi, now: () => number = Date.now) {
       for (const [hostId] of watching) {
         if (!online.has(hostId)) yield* FiberMap.remove(watching, hostId);
       }
+      // Nothing asked of a machine that is away waits for its return.
+      if (fleet.isKnown)
+        for (const ids of [wanted, retried])
+          for (const id of ids) if (id !== HOSTS && !online.has(id)) ids.delete(id);
       for (const hostId of online)
         yield* FiberMap.run(watching, hostId, watchMachine(hostId), { onlyIfMissing: true });
     });
@@ -225,7 +229,7 @@ export function createSampler(bb: BbPluginApi, now: () => number = Date.now) {
       lookedAt = from;
       if (!fleet.isKnown) wake(HOSTS);
       if (machineId === undefined) wakeAll();
-      else {
+      else if (!fleet.isKnown || fleet.onlineIds().includes(machineId)) {
         if (retry) retried.add(machineId);
         wake(machineId);
         if (retry) cutters.get(machineId)?.();

@@ -317,6 +317,27 @@ describe("the machines", () => {
     expect((await machine("h1", () => true)).reading?.cpu).toBe(0.25);
   });
 
+  test.each(["before", "after"])(
+    "Retry for a machine that is away is forgotten, pressed %s bb has listed it",
+    async (when) => {
+      const away = [host("h1", "Mac", { status: "disconnected" })];
+      const first = Promise.withResolvers<Host[]>();
+      const world: World = { hosts: away, listHosts: () => first.promise, answers: { h1: sample } };
+      const { harness, overview, machine, inputs } = await start(world);
+      if (when === "after") first.resolve(away);
+      if (when === "after") await overview();
+      const retry = harness.callRpc("retry", { machineId: "h1" });
+      first.resolve(away);
+      await retry;
+      await overview();
+      delete world.listHosts;
+      world.hosts = [host("h1", "Mac")];
+      await harness.behavior.runCli([]);
+      await machine("h1", ({ reading }) => reading !== null);
+      expect(inputs.map(({ fresh }) => fresh)).toEqual([false]);
+    },
+  );
+
   test("a caller that leaves is not waited for", async () => {
     const { harness } = await start({ hosts: [host("h1", "Mac")], answers: { h1: never } });
     await sleep(20);

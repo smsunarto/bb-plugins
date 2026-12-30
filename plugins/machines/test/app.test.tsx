@@ -636,6 +636,42 @@ describe("asking", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  test("numbers are old at once on what opens or comes back, before bb has answered", async () => {
+    vi.useFakeTimers();
+    const answers: ((overview: Overview) => void)[] = [];
+    const store = createStore({ ask: () => new Promise((resolve) => answers.push(resolve)) });
+    const stop = new AbortController();
+    stops.push(() => stop.abort());
+    const { page, turn } = fakeWindow();
+    store.start(page, stop.signal);
+    const close = store.watch(false);
+    answers.shift()!(overview([devPc]));
+    await vi.advanceTimersByTimeAsync(0);
+    const read = store.getView().now;
+    close();
+    vi.advanceTimersByTime(600_000);
+    store.watch(true);
+    expect([store.getView().now - read, answers.length]).toEqual([600_000, 1]);
+    turn("hidden");
+    vi.advanceTimersByTime(600_000);
+    turn("visible");
+    expect([store.getView().now - read, answers.length]).toEqual([1_200_000, 2]);
+  });
+
+  test("no timer is left once its window ends while bb is disconnected", async () => {
+    vi.useFakeTimers();
+    const store = createStore({ ask: async () => overview([devPc]) });
+    const stop = new AbortController();
+    store.start(fakeWindow().page, stop.signal);
+    const close = store.age();
+    expect(vi.getTimerCount()).toBe(1);
+    stop.abort();
+    expect(vi.getTimerCount()).toBe(0);
+    close();
+    store.age();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   test("ends for good with its window: no late answer, Retry or reload changes anything", async () => {
     const answers: ((overview: Overview) => void)[] = [];
     const store = createStore({
