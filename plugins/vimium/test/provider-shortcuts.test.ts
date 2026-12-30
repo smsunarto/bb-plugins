@@ -235,6 +235,9 @@ test("effort steps up and down and stops at the ends", () => {
   expect(step("reasoning-down", "low")).toBeNull();
   // No level chosen yet: start from the model's default, high.
   expect(step("reasoning-down")).toEqual({ reasoningLevel: "medium" });
+  // Codex's Persistent steps down to the top level; stepping up never picks it.
+  expect(step("reasoning-down", "persistent")).toEqual({ reasoningLevel: "high" });
+  expect(step("reasoning-up", "persistent")).toBeNull();
 });
 
 test("reasoning and speed cycle with wrap and omit unsupported tiers", () => {

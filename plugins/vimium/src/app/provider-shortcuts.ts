@@ -169,9 +169,10 @@ function steppedReasoning(
   const levels = REASONING.filter((level) =>
     model.supportedReasoningEfforts.some(({ reasoningEffort }) => reasoningEffort === level),
   );
-  const current = levels.indexOf(
-    (reasoningLevel ?? model.defaultReasoningEffort) as (typeof REASONING)[number],
-  );
+  const level: string | undefined = reasoningLevel ?? model.defaultReasoningEffort;
+  // Codex's Persistent sits above every level here. Stepping leaves it but never enters it.
+  const current =
+    level === "persistent" ? levels.length : levels.findIndex((known) => known === level);
   const next = levels[current + step];
   return current === -1 || !next ? null : { reasoningLevel: next };
 }
