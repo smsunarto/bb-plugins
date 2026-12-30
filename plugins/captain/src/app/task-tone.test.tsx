@@ -194,6 +194,8 @@ test.each(Object.entries(SHIP_CASES))(
     }
     await waitFor(() => expect(inks(), how).toEqual(both(colour)));
     expect([A.ui.openKey(), row.getAttribute("aria-expanded")]).toEqual([null, "false"]);
+    if (colour === "red")
+      expect(inkOf(within(A.ui.row(ship.key)).getByText(/^Couldn’t ship/u))).toEqual([COLOUR.red]);
     // The icon goes by the read its line had already.
     expect(A.ui.inputsOf(inOverview, "shipReview")).toHaveLength(1);
 

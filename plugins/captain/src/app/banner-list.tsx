@@ -1136,7 +1136,7 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
       icon={glyph(item, shipTone(stands))}
       fact={
         reason ? (
-          <Fact ref={readRef} tone={!failed && hold?.failed ? "bad" : "warn"}>
+          <Fact ref={readRef} tone={failed || hold?.failed ? "bad" : "warn"}>
             {reason}
           </Fact>
         ) : preview === null ? null : (
