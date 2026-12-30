@@ -14,7 +14,8 @@ import {
 
 type ModelsResult = Awaited<ReturnType<PluginBrowserBbSdk["providers"]["models"]>>;
 export type CatalogModel = ModelsResult["models"][number];
-export type CatalogProvider = ModelsResult["providers"][number];
+// SDK releases before picker variants omit this optional field from their types.
+export type CatalogProvider = ModelsResult["providers"][number] & { pickerParentId?: string };
 
 /** Where a provider's model list is read: the thread's environment, a chosen machine, or bb's primary one. */
 export type CatalogRouting =
@@ -40,6 +41,38 @@ export type ProviderCatalog =
       /** Consecutive failed loads, which space out the automatic retries. */
       failures: number;
     };
+
+/** As in BB's picker, the selected variant takes the parent's place in Settings order. */
+export function visibleProviderChoices<
+  T extends Pick<CatalogProvider, "id" | "pickerParentId"> & { available?: boolean },
+>(
+  providers: readonly T[],
+  selected: string | null,
+  hasModels: (id: string) => boolean = () => true,
+): readonly T[] {
+  if (!providers.some((provider) => provider.pickerParentId)) return providers;
+  const variants = new Map<string, T>();
+  for (const provider of providers) {
+    const parent = provider.pickerParentId;
+    if (parent && (provider.id === selected || (provider.available && !variants.has(parent))))
+      variants.set(parent, provider);
+  }
+  return providers.flatMap((provider) => {
+    const parent = provider.pickerParentId;
+    if (parent)
+      return variants.get(parent) === provider && !providers.some((p) => p.id === parent)
+        ? [provider]
+        : [];
+    const variant = variants.get(provider.id);
+    if (
+      variant &&
+      (variant.id === selected ||
+        (provider.id !== selected && (provider.available === false || !hasModels(provider.id))))
+    )
+      return [variant];
+    return [provider];
+  });
+}
 
 const PICKER_READ = { preferCached: true, retryErrors: true };
 const LOADING: ProviderCatalog = { status: "loading", models: [] };
@@ -111,6 +144,18 @@ interface RouteEligibility {
 const MAX_ROUTES = 32;
 /** Insertion order is recency: `touchRoute` moves a record to the end. */
 const eligibility = new Map<string, RouteEligibility>();
+
+/** Group membership belongs to the provider, independent of which machine listed it. */
+export function pickerParentId(providerId: string | undefined): string | undefined {
+  if (!providerId) return undefined;
+  for (const record of eligibility.values()) {
+    const provider = record.providers.find((entry) => entry.id === providerId);
+    if (provider) return provider.pickerParentId;
+  }
+  // The popup reads saved preferences synchronously, even on a cold start with no catalog.
+  return providerId === "devin-cloud" ? "devin" : undefined;
+}
+
 /**
  * The read under way for each key. `superseded` marks one its machine's checkout host
  * connected again during, so what it lists may no longer hold (see `supersedeReads`).
@@ -132,6 +177,14 @@ function notify() {
 }
 
 function publish(key: string, catalog: ProviderCatalog) {
+  const read = inFlight.get(key);
+  const route = read && eligibility.get(routingKey(read.routing));
+  if (
+    route?.providers.some(
+      (p) => p.pickerParentId && catalogKey(route.routing, p.pickerParentId) === key,
+    )
+  )
+    route.views.clear();
   catalogs.set(key, catalog);
   notify();
 }
@@ -538,8 +591,14 @@ function lastProviders(
       : shared.length === record.providers.length
         ? record.providers
         : shared;
-  record.views.set(view, offered);
-  return offered;
+  // T3 commits a provider only through a model. Keep the server model
+  // reachable on a new draft even when the checkout has no local models.
+  const visible = visibleProviderChoices(offered, selectedProviderId, (id) => {
+    const local = catalogs.get(catalogKey(routing, id));
+    return !local || local.status === "loading" || local.models.length > 0;
+  });
+  record.views.set(view, visible);
+  return visible;
 }
 
 /**

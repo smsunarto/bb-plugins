@@ -1,3 +1,4 @@
+import { cloudMigration } from "../cloud/store.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { DevinTarget } from "../../shared/devin.ts";
 
@@ -16,6 +17,7 @@ export const TARGET_MIGRATIONS = [
     id INTEGER PRIMARY KEY CHECK (id = 1),
     armed_at INTEGER NOT NULL
   )`,
+  cloudMigration,
 ];
 
 /**

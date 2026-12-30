@@ -3,7 +3,11 @@ import type { TargetsContext } from "../lib/targets.ts";
 
 /** `expiresInMs` is relative, so a client whose clock differs from the server's still counts down right. */
 export const cloudIntentSchema = z
-  .object({ armed: z.boolean(), expiresInMs: z.number().int().nonnegative().nullable() })
+  .object({
+    armed: z.boolean(),
+    expiresInMs: z.number().int().nonnegative().nullable(),
+    native: z.literal(true).optional(),
+  })
   .strict();
 
 export const cloudIntentContract = {

@@ -1,4 +1,6 @@
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { cloudContract } from "./rpc/cloud.ts";
+import { cloudProvider } from "./cloud/provider.ts";
 import { DEVIN_PROVIDER_ID } from "../shared/devin.ts";
 import { cloudProjectInstructions } from "./lib/cloud-context.ts";
 import { devinProviderDeclaration } from "./lib/declaration.ts";
@@ -8,6 +10,7 @@ import { cloudSession, cloudSessionContract } from "./rpc/cloud-session.ts";
 import { setCloudIntent, setCloudIntentContract } from "./rpc/set-cloud-intent.ts";
 
 export const contract = defineRpcContract({
+  ...cloudContract,
   cloudIntent: cloudIntentContract,
   setCloudIntent: setCloudIntentContract,
   cloudSession: cloudSessionContract,
@@ -16,15 +19,26 @@ export const contract = defineRpcContract({
 export default async function plugin(bb: BbPluginApi): Promise<void> {
   const ctx: TargetsContext = Object.freeze({ bb, targets: openTargetStore(bb) });
   const { targets: store } = ctx;
+  const cloud = cloudProvider(bb);
+  if (cloud.supported) store.setCloudArmed(false);
+  bb.cli.register(cloud.cli);
   bb.rpc.register(contract, {
-    cloudIntent: () => cloudIntent(ctx),
-    setCloudIntent: (input) => setCloudIntent(ctx, input),
+    ...cloud.rpc,
+    cloudIntent: async () =>
+      cloud.supported
+        ? { armed: false, expiresInMs: null, native: true as const }
+        : cloudIntent(ctx),
+    setCloudIntent: (input) => {
+      if (cloud.supported) throw new Error("Choose Cloud on the individual composer draft.");
+      return setCloudIntent(ctx, input);
+    },
     cloudSession: (input) => cloudSession(ctx, input),
   });
 
   // A missing Devin CLI does not stop registration: the bridge reports it
   // as not installed and bb shows the provider as unavailable.
   bb.providers.register(devinProviderDeclaration(store));
+  if (cloud.supported) bb.providers.register(cloud.declaration);
   // Cloud threads open with a note naming the project's repository, because
   // the VM only sees what Devin's org defaults to. Claiming here pins the
   // thread the same way deriveProviderOptions does.
@@ -35,5 +49,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     const instructions = cloudProjectInstructions(session.project.gitRemoteUrl);
     return instructions === undefined ? none : { ...none, instructions };
   });
-  bb.events.on("thread.deleted", ({ thread }) => store.forget(thread.id));
+  bb.events.on("thread.deleted", ({ thread }) => {
+    store.forget(thread.id);
+    cloud.forget(thread.id);
+  });
 }

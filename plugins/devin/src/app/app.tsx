@@ -25,6 +25,15 @@ import { Toggle } from "@bb-plugins/ui/toggle";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { queryClient } from "./query.ts";
 import { queryKey, useRpcMutation, useRpcQuery } from "./rpc.ts";
+import { ArchiveNotices } from "./archive-notices.tsx";
+import {
+  CLOUD_PILL,
+  DraftCloud,
+  SyncedBanner,
+  useCloudStatus,
+  useSyncedSession,
+} from "./cloud.tsx";
+import { CLOUD_PROVIDER_ID } from "../shared/cloud.ts";
 import "./devin.css";
 
 /** Only this toggle and a thread's first command change the armed intent, and
@@ -113,6 +122,40 @@ export function DevinIcon({ className = "devin-cloud-logo" }: { className?: stri
   );
 }
 
+function CloudMark() {
+  return (
+    <span className="inline-flex shrink-0 items-center text-muted-foreground" title="Devin Cloud">
+      <span className="sr-only">Devin Cloud</span>
+      <DevinIcon />
+    </span>
+  );
+}
+
+export function CloudRowMark({ thread }: { thread: { providerId: string } }) {
+  return thread.providerId === CLOUD_PROVIDER_ID ? <CloudMark /> : null;
+}
+
+export function CloudThreadMark({ threadId }: { threadId: string }) {
+  const { data } = useSyncedSession(threadId);
+  if (data?.access !== "assigned-away") return <CloudMark />;
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-muted-foreground"
+      title="Saved history only. Sync resumes if this session is assigned to you again."
+    >
+      <DevinIcon />
+      Reassigned
+    </span>
+  );
+}
+
+const cloudIcon = {
+  providerKind: "agent",
+  providerId: CLOUD_PROVIDER_ID,
+  icon: DevinIcon,
+  threadHeader: CloudThreadMark,
+} as const;
+
 /** A press, or the new thread's first command consuming an armed intent,
  *  outdates the cached read, so the toggle's next appearance asks again. */
 function markIntentStale(queryClient: QueryClient): void {
@@ -125,8 +168,6 @@ function minutesLeft(deadline: number, now: number): number {
 }
 
 const CLOUD_ROW = "mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1";
-const CLOUD_PILL =
-  "h-6 gap-1 rounded-full px-2 text-xs max-md:h-11 pointer-coarse:h-11 max-md:px-3 pointer-coarse:px-3";
 
 const PRESS_FAILURE = {
   arm: "Couldn't turn on Devin Cloud. The next thread will run locally.",
@@ -170,21 +211,32 @@ function UnknownCloudToggle({ failed, onRetry }: { failed: boolean; onRetry: () 
   );
 }
 
-/** New-thread banner, shown while Devin is selected. It is a banner rather
- *  than an action so that, while hidden, it does not hold one of bb's three
- *  inline action slots. Pressing it arms Devin
- *  Cloud for the next thread on the server; the thread's first command claims
- *  it. The server owns the armed state; a reappearance re-reads it once the
- *  last read is stale or a submit may have consumed it. While armed, the row
- *  says so in words, with the time left, because the intent is server-wide. */
-function CloudToggle() {
-  // The composer reports its picker's provider, so split panes each gate on
-  // their own composer. Unmounting the switch while another provider is picked
-  // drops what it last showed, which may no longer be true on return.
-  return useComposer().selection?.providerId === DEVIN_PROVIDER_ID ? <CloudSwitch /> : null;
+/** Do not read or arm a server-wide intent unless the server explicitly
+ * reports that it lacks native Cloud support. Both native picks keep the
+ * same control mounted while the composer reconciles its selection. */
+function CloudToggle({ selected }: { selected: boolean }) {
+  const status = useCloudStatus();
+  if (selected || status.data?.supported) {
+    return <DraftCloud logo={<DevinIcon />} selected={selected} status={status} />;
+  }
+  if (!status.data) {
+    return (
+      <UnknownCloudToggle
+        failed={status.error !== null && !status.isFetching}
+        onRetry={() => void status.refetch()}
+      />
+    );
+  }
+  return (
+    <QueryClientProvider client={queryClient}>
+      <LegacyCloudSwitch />
+    </QueryClientProvider>
+  );
 }
 
-function CloudSwitch() {
+/** On older hosts the first command of the next Devin thread on this server
+ * claims the armed intent. Show its scope and expiry until then. */
+function LegacyCloudSwitch() {
   const composer = useComposer();
   const queryClient = useQueryClient();
   const intent = useRpcQuery("cloudIntent", null, { staleTime: CLOUD_INTENT_STALE_MS });
@@ -390,11 +442,10 @@ function CloudBanner({ threadId }: { threadId: string }) {
 }
 
 function CloudToggleBanner() {
-  return (
-    <QueryClientProvider client={queryClient}>
-      <CloudToggle />
-    </QueryClientProvider>
-  );
+  const composer = useComposer();
+  const provider = composer.selection?.providerId;
+  if (provider !== DEVIN_PROVIDER_ID && provider !== CLOUD_PROVIDER_ID) return null;
+  return <CloudToggle key={composer.key} selected={provider === CLOUD_PROVIDER_ID} />;
 }
 
 function CloudSessionBanner() {
@@ -402,8 +453,12 @@ function CloudSessionBanner() {
   const threadId = scope.kind === "thread" ? scope.threadId : "";
   // A handoff can change the picker without changing the thread's provider.
   // Use bb's thread snapshot when available, otherwise let the RPC decide.
-  const { thread } = useThread(threadId);
-  if (!threadId || (thread !== null && thread.providerId !== DEVIN_PROVIDER_ID)) return null;
+  const { thread, status } = useThread(threadId);
+  if (!threadId || status === "loading") return null;
+  if (thread?.providerId === CLOUD_PROVIDER_ID) {
+    return <SyncedBanner key={threadId} threadId={threadId} logo={<DevinIcon />} />;
+  }
+  if (thread !== null && thread.providerId !== DEVIN_PROVIDER_ID) return null;
   return (
     <QueryClientProvider client={queryClient}>
       <CloudBanner threadId={threadId} />
@@ -412,11 +467,14 @@ function CloudSessionBanner() {
 }
 
 export default definePluginApp((app) => {
+  app.slots.experimental_appOverlay({ id: "archive-notices", component: ArchiveNotices });
   app.slots.experimental_providerIcon({
     providerKind: "agent",
     providerId: "acp-devin",
     icon: DevinIcon,
   });
+  app.slots.experimental_providerIcon(cloudIcon);
+  app.slots.experimental_threadRowMetadata?.({ id: "cloud", component: CloudRowMark });
   // Cloud is chosen at thread creation, so the toggle lives on the new-thread
   // composer only; the banner covers the thread after that.
   app.composer.customize({

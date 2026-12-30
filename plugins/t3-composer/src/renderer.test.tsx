@@ -642,6 +642,7 @@ function catalogModel(model: string, displayName: string, extra: object = {}) {
 }
 
 const MODELS: Record<string, object[]> = {
+  "devin-cloud": [catalogModel("devin-default", "Devin Cloud")],
   "claude-code": [
     catalogModel("claude-opus-5-5", "Opus 5.5"),
     catalogModel("claude-sonnet-5-5", "Sonnet 5.5"),
@@ -3319,6 +3320,140 @@ describe("providers the model picker offers", () => {
       .map((tab) => tab.dataset.t3RailTab)
       .filter((tab) => tab !== "favorites");
   }
+
+  it("keeps a selected variant when only its siblings and unrelated providers are listed", () => {
+    const direct = { id: "direct" };
+    const first = { id: "first", pickerParentId: "direct" };
+    const second = { id: "second", pickerParentId: "direct" };
+    const other = { id: "other" };
+    expect(catalogStore.visibleProviderChoices([first, other, second], "second")).toEqual([
+      other,
+      second,
+    ]);
+    expect(catalogStore.visibleProviderChoices([first, direct, other, second], "second")).toEqual([
+      second,
+      other,
+    ]);
+    expect(catalogStore.visibleProviderChoices([first, direct, other, second], "other")).toEqual([
+      direct,
+      other,
+    ]);
+  });
+
+  function devinMachine(selection: ComposerSelection, local = true) {
+    const cloud = {
+      ...PROVIDERS[2]!,
+      id: "devin-cloud",
+      pickerParentId: "devin",
+      placement: "server",
+    };
+    const host = machine(selection, () => [
+      { id: "claude-code" },
+      { id: "devin", available: local },
+      { id: "codex" },
+      cloud,
+    ]);
+    const providers = (host.options.sdk as { providers: { models: Models } }).providers;
+    const reads = vi.spyOn(providers, "models");
+    return { ...host, reads };
+  }
+
+  it.each(["new-thread", "thread"] as const)(
+    "shows one Devin in its original position for a Cloud %s without a machine",
+    async (kind) => {
+      const host = devinMachine({
+        providerId: "devin-cloud",
+        model: "devin-default",
+        ...(kind === "new-thread"
+          ? { projectId: "p1", environment: { type: "project-default" as const } }
+          : {}),
+      });
+      const { slot } = await mountComposer(
+        { surface: kind },
+        kind === "thread"
+          ? { kind, threadId: "cloud", projectId: "p1", environmentId: null }
+          : undefined,
+        host.options,
+      );
+      try {
+        const trigger = await slot.findByRole("button", { name: "Devin Cloud" });
+        await autofocused.get(slot.container);
+        fireEvent.click(trigger);
+        const search = await slot.findByPlaceholderText("Search models...");
+        await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin-cloud", "codex"]));
+        expect(host.reads.mock.calls[0]?.[0]).toMatchObject({ providerId: "devin-cloud" });
+        expect(host.reads.mock.calls[0]?.[0]).not.toHaveProperty("hostId");
+        expect(host.reads.mock.calls[0]?.[0]).not.toHaveProperty("environmentId");
+        fireEvent.change(search, { target: { value: "Agent default" } });
+        await slot.findByText("No models found");
+        expect(host.reads.mock.calls.map(([args]) => args.providerId)).not.toContain("devin");
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    },
+  );
+
+  it.each(["unavailable", "no models"])(
+    "offers an explicit Cloud model when local Devin has %s, without changing the draft on its own",
+    async (failure) => {
+      const host = devinMachine(OPUS_HIGH, failure !== "unavailable");
+      const read = host.reads.getMockImplementation();
+      if (!read) throw new Error("Expected the machine to list providers");
+      host.reads.mockImplementation(async (args) => {
+        const result = await read(args);
+        return args.providerId === "devin" ? { ...result, models: [] } : result;
+      });
+      const { slot } = await mountComposer({}, undefined, host.options);
+      try {
+        const search = await openModelPicker(slot);
+        await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin-cloud", "codex"]));
+        expect(slot.composer.selections).toEqual([]);
+        fireEvent.change(search, { target: { value: "Devin Cloud" } });
+        fireEvent.click(await slot.findByText("Devin Cloud"));
+        await waitFor(() =>
+          expect(slot.composer.selections.at(-1)).toMatchObject({
+            providerId: "devin-cloud",
+            model: "devin-default",
+          }),
+        );
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    },
+  );
+
+  it("hides Cloud in the rail and search of a regular draft", async () => {
+    const host = devinMachine(OPUS_HIGH);
+    const { slot } = await mountComposer({}, undefined, host.options);
+    try {
+      const search = await openModelPicker(slot);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin", "codex"]));
+      fireEvent.change(search, { target: { value: "Devin Cloud" } });
+      await slot.findByText("No models found");
+      expect(host.reads.mock.calls.map(([args]) => args.providerId)).not.toContain("devin-cloud");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("cycles from Cloud to the provider after Devin without switching to its host counterpart", async () => {
+    const host = devinMachine({ providerId: "devin-cloud", model: "devin-default" });
+    const { slot } = await mountComposer({}, undefined, host.options);
+    try {
+      await slot.findByRole("button", { name: "Devin Cloud" });
+      await autofocused.get(slot.container);
+      fireEvent.keyDown(document.activeElement!, {
+        key: "ArrowRight",
+        ctrlKey: true,
+        altKey: true,
+      });
+      await waitFor(() =>
+        expect(slot.composer.selections.at(-1)).toMatchObject({ providerId: "codex" }),
+      );
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
 
   function openCodeMachine(selection: ComposerSelection = OPUS_HIGH, withDevin = false) {
     const host = machine(

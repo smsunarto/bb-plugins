@@ -203,6 +203,18 @@ async function cloudToggleBanner() {
 }
 
 const TOGGLE_RPC = {
+  // BB 0.52.1 has the status RPC but no external-session provider.
+  cloudStatus: () => ({
+    supported: false,
+    configured: false,
+    online: false,
+    partial: false,
+    lastSync: 0,
+    projectId: null,
+    issue: "Update BB to enable native Devin Cloud sync.",
+    notices: [],
+    serverTime: 1,
+  }),
   cloudIntent: () => ({ armed: false, expiresInMs: null }),
   setCloudIntent: (input: unknown) => {
     const { armed } = input as { armed: boolean };
@@ -495,7 +507,7 @@ test("coming back after a press waits for the new answer instead of showing the 
       answer = resolve;
     });
   const back = mount();
-  await act(async () => {});
+  await waitFor(() => expect(typeof answer).toBe("function"));
   expect(back.queryByRole("button", { name: "Cloud" })).toBeNull();
   expect(back.container.querySelector("[data-devin-cloud-unknown]")).not.toBeNull();
   await act(async () => answer({ armed: true, expiresInMs: 60_000 }));
@@ -525,7 +537,8 @@ test.each([
     }
     const { read, retry } = failedRead();
     const slot = mount(read);
-    await retry(slot.container);
+    await slot.findByRole("button", { name: "Retry" }, { timeout: 4_000 });
+    await act(() => retry(slot.container));
     expect(
       slot.container.querySelector('[data-devin-cloud-unknown][aria-busy="true"]'),
     ).not.toBeNull();

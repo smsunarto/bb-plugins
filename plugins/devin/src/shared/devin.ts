@@ -22,7 +22,9 @@ export function cloudSessionSettled(view: CloudSessionView): boolean {
 
 /** `devin acp --cloud` names sessions `devin-<hex>`; the web app keys them by
  *  the bare hex. */
-export function cloudSessionView(sessionId: string): CloudSessionView {
+export function cloudSessionView(
+  sessionId: string,
+): Extract<CloudSessionView, { state: "active" }> {
   return {
     state: "active",
     sessionId,
