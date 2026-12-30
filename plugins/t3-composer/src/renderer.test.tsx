@@ -2017,42 +2017,40 @@ describe("setting keywords in a draft", () => {
     }
   });
 
-  it.each([
-    "ultra",
-    // workaround:t3-composer/codex-persistent-effort begin
-    "persistent",
-    // workaround:t3-composer/codex-persistent-effort end
-  ])("says so when the model lacks #%s, and shows the effort bb applied", async (effort) => {
-    const codex = { ...PROVIDERS[1], reasoningLevels: [{ id: "ultra", label: "Ultra" }] };
-    const handles = vi.spyOn(composerHandle, "useComposerHandle");
-    const { slot, renderer } = await mountComposer(
-      {},
-      { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
-      {
-        ...pickerOptions(OPUS_HIGH),
-        providers: { status: "ready", providers: [PROVIDERS[0], codex] as never },
-      },
-    );
-    const sdkComposer: PluginComposerApi = handles.mock.results[0]!.value;
-    const accept = sdkComposer.setSelection;
-    // bb answers with a level the model has, here Low.
-    const setSelection = vi
-      .spyOn(sdkComposer, "setSelection")
-      .mockImplementation((selection) => accept({ ...selection, reasoningLevel: "low" }));
-    try {
-      await slot.findByRole("button", { name: "Effort: High" });
-      await typeText(slot, `#${effort} hello`);
-      await slot.findByRole("button", { name: "Effort: Low" });
-      expect(setSelection.mock.calls).toEqual([[{ reasoningLevel: effort }]]);
-      expect(renderer.showError).toHaveBeenCalledExactlyOnceWith(
-        "This model does not support that effort.",
+  it.each(["ultra", "persistent"])(
+    "says so when the model lacks #%s, and shows the effort bb applied",
+    async (effort) => {
+      const codex = { ...PROVIDERS[1], reasoningLevels: [{ id: effort, label: effort }] };
+      const handles = vi.spyOn(composerHandle, "useComposerHandle");
+      const { slot, renderer } = await mountComposer(
+        {},
+        { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
+        {
+          ...pickerOptions(OPUS_HIGH),
+          providers: { status: "ready", providers: [PROVIDERS[0], codex] as never },
+        },
       );
-      expect(slot.composer.draft.text).toBe("hello");
-    } finally {
-      slot.lifecycle.unmount();
-      handles.mockRestore();
-    }
-  });
+      const sdkComposer: PluginComposerApi = handles.mock.results[0]!.value;
+      const accept = sdkComposer.setSelection;
+      // bb answers with a level the model has, here Low.
+      const setSelection = vi
+        .spyOn(sdkComposer, "setSelection")
+        .mockImplementation((selection) => accept({ ...selection, reasoningLevel: "low" }));
+      try {
+        await slot.findByRole("button", { name: "Effort: High" });
+        await typeText(slot, `#${effort} hello`);
+        await slot.findByRole("button", { name: "Effort: Low" });
+        expect(setSelection.mock.calls).toEqual([[{ reasoningLevel: effort }]]);
+        expect(renderer.showError).toHaveBeenCalledExactlyOnceWith(
+          "This model does not support that effort.",
+        );
+        expect(slot.composer.draft.text).toBe("hello");
+      } finally {
+        slot.lifecycle.unmount();
+        handles.mockRestore();
+      }
+    },
+  );
 
   it("applies a repeated keyword each time it was typed, so the last one wins", async () => {
     const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));

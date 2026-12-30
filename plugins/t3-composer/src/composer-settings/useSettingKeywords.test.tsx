@@ -357,9 +357,13 @@ describe("a machine's short form", () => {
   });
 });
 
-// workaround:t3-composer/codex-persistent-effort begin
-describe("#persistent, which bb's Codex provider does not declare", () => {
-  const CODEX = { ...PROVIDERS[0], id: "codex", displayName: "Codex" };
+describe("#persistent, which only bb's Codex provider declares", () => {
+  const CODEX = {
+    ...PROVIDERS[0],
+    id: "codex",
+    displayName: "Codex",
+    reasoningLevels: [{ id: "persistent", label: "Persistent" }],
+  };
   const ASTRA = { providerId: "codex", model: "gpt-6.3-astra" };
   const NEW_THREAD: PluginComposerScope = { kind: "new-thread", projectId: "p1" };
   const THREAD: PluginComposerScope = {
@@ -415,4 +419,3 @@ describe("#persistent, which bb's Codex provider does not declare", () => {
     }
   });
 });
-// workaround:t3-composer/codex-persistent-effort end
