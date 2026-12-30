@@ -24,7 +24,8 @@ export function MenuSurface({
       // material's shadow draws outside the content box, so nothing clips it.
       className={cn(
         MENU_CONTENT_CLASS,
-        "flex max-h-[var(--radix-context-menu-content-available-height)] flex-col overflow-visible",
+        // A long detail line, such as a blocked thread's reason, is cut here.
+        "flex max-w-72 max-h-[var(--radix-context-menu-content-available-height)] flex-col overflow-visible",
       )}
       style={MENU_CONTENT_RESET_STYLE}
     >

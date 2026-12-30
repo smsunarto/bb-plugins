@@ -57,24 +57,36 @@ export function createBlockedMarks(bb: BbPluginApi, db: Database, onChange: () =
     for (const threadId of threadIds) changes += deleteMark.run(threadId).changes;
     return changes > 0;
   });
-  /** Takes the threads' marks back, in one transaction with the caller's own writes. */
-  const clear = (threadIds: readonly string[], alongside?: () => void): boolean => {
-    const removed = removeAll(threadIds, alongside);
+  const remove = (threadIds: readonly string[], alongside?: () => void): boolean => {
+    // Every archive and delete comes through here, and few of those threads have a mark.
+    const marked = threadIds.filter((threadId) => selectSeq.get(threadId) !== undefined);
+    const removed = (marked.length > 0 || alongside !== undefined) && removeAll(marked, alongside);
     // Only now: a removal that failed must not stop a mark still on its way.
     for (const write of pending) if (threadIds.includes(write.threadId)) write.superseded = true;
+    return removed;
+  };
+  /** Takes the threads' marks back, in one transaction with the caller's own writes. */
+  const clear = (threadIds: readonly string[], alongside?: () => void): boolean => {
+    const removed = remove(threadIds, alongside);
     if (removed) onChange();
     return removed;
   };
 
   /** Whether a turn of the thread's own began after event `seq`. A provider's subagents start turns too. */
-  async function turnStartedAfter(threadId: string, seq: number): Promise<boolean> {
+  async function turnStartedAfter(
+    threadId: string,
+    seq: number,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
     for (let afterSeq = seq; ;) {
       const page = await bb.sdk.threads.events.list({
         threadId,
         types: ["turn/started"],
         afterSeq,
         limit: EVENTS_PAGE,
+        ...(signal && { signal }),
       });
+      signal?.throwIfAborted();
       if (page.some(({ type, data }) => type === "turn/started" && !data.parentToolCallId))
         return true;
       if (page.length < EVENTS_PAGE) return false;
@@ -82,30 +94,44 @@ export function createBlockedMarks(bb: BbPluginApi, db: Database, onChange: () =
     }
   }
 
-  /** Drops the thread's mark when a later turn has begun. */
-  async function dropSpent(threadId: string): Promise<void> {
+  /** Drops the thread's mark when a later turn has begun. The caller tells of it. */
+  async function dropSpent(threadId: string, signal?: AbortSignal): Promise<boolean> {
     const mark = selectSeq.get(threadId) as { seq: number } | undefined;
-    if (mark === undefined || !(await turnStartedAfter(threadId, mark.seq))) return;
+    if (mark === undefined || !(await turnStartedAfter(threadId, mark.seq, signal))) return false;
     // Only the mark that was checked: the new turn may have made its own.
-    if (deleteMarkAt.run(threadId, mark.seq).changes > 0) onChange();
+    return deleteMarkAt.run(threadId, mark.seq).changes > 0;
   }
 
   /** Checks every mark against what bb has now. One that can't be checked stays, and fails the run. */
-  async function reconcile(): Promise<void> {
+  async function reconcile(signal: AbortSignal): Promise<void> {
     const failures: unknown[] = [];
+    let changed = false;
     const ids = list().map(({ threadId }) => threadId);
-    for (let start = 0; start < ids.length; start += THREADS_PAGE) {
-      const threadIds = ids.slice(start, start + THREADS_PAGE);
-      const open = await bb.sdk.threads.list({
-        threadIds,
-        archived: false,
-        includeHidden: true,
-        limit: THREADS_PAGE,
-      });
-      const openIds = new Set(open.map(({ id }) => id));
-      clear(threadIds.filter((id) => !openIds.has(id)));
-      for (const threadId of openIds)
-        await dropSpent(threadId).catch((error: unknown) => failures.push(error));
+    try {
+      for (let start = 0; start < ids.length; start += THREADS_PAGE) {
+        const threadIds = ids.slice(start, start + THREADS_PAGE);
+        const open = await bb.sdk.threads.list({
+          threadIds,
+          archived: false,
+          includeHidden: true,
+          limit: THREADS_PAGE,
+          signal,
+        });
+        signal.throwIfAborted();
+        const openIds = new Set(open.map(({ id }) => id));
+        const gone = threadIds.filter((id) => !openIds.has(id));
+        if (remove(gone)) changed = true;
+        for (const threadId of openIds) {
+          try {
+            if (await dropSpent(threadId, signal)) changed = true;
+          } catch (error) {
+            signal.throwIfAborted();
+            failures.push(error);
+          }
+        }
+      }
+    } finally {
+      if (changed) onChange();
     }
     if (failures.length > 0) throw failures[0];
   }
@@ -119,12 +145,14 @@ export function createBlockedMarks(bb: BbPluginApi, db: Database, onChange: () =
   };
 
   for (const event of ["thread.active", "thread.idle", "thread.failed"] as const)
-    bb.events.on(event, ({ thread }) =>
-      dropSpent(thread.id).catch((error: unknown) => {
+    bb.events.on(event, async ({ thread }) => {
+      try {
+        if (await dropSpent(thread.id)) onChange();
+      } catch (error) {
         failed(error);
         wake();
-      }),
-    );
+      }
+    });
   bb.events.on("thread.archived", ({ thread }) => void clear([thread.id]));
   bb.events.on("thread.deleted", ({ thread }) => void clear([thread.id]));
   bb.background.service("blocked-marks", {
@@ -147,7 +175,10 @@ export function createBlockedMarks(bb: BbPluginApi, db: Database, onChange: () =
           continue;
         }
         unchecked = false;
-        await reconcile().catch(failed);
+        await reconcile(signal).catch((error: unknown) => {
+          if (signal.aborted) unchecked = true;
+          else failed(error);
+        });
         if (unchecked) await pause(RECONCILE_RETRY_MS);
       }
     },

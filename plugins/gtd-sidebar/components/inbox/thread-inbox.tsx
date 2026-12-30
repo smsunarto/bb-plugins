@@ -1261,7 +1261,12 @@ function menuTargetFor(
         detail: mark.reason,
         icon: "Blocked",
         run: () => {
-          handOffRowFocus(document, threadId);
+          // A subthread stays under its parent and a member in its group.
+          const leaving =
+            shelf === "blocked" &&
+            row.depth === 0 &&
+            threadGroups.groupForThread(threadId) === undefined;
+          handOffRowFocus(document, threadId, leaving);
           blocked.clear(threadId);
         },
       });

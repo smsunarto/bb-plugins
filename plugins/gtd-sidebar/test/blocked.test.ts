@@ -3,11 +3,14 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it, jest } from "bun:test";
 import {
+  createFakePluginHost,
   makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import plugin from "../server.ts";
-import type { BlockedMark } from "../lib/blocked-line.ts";
+import { registerMarkBlocked } from "../lib/blocked-agent.ts";
+import { BLOCKED_MIGRATIONS, createBlockedMarks } from "../lib/blocked-marks.ts";
+import { plainLine, type BlockedMark } from "../lib/blocked-line.ts";
 import { deferred, type GtdPluginHost, withGtdPlugin } from "./helpers.ts";
 
 type Harness = GtdPluginHost["harness"];
@@ -22,6 +25,7 @@ interface EventsArgs {
   afterSeq?: number;
   order?: "asc" | "desc";
   limit: number;
+  signal?: AbortSignal;
 }
 
 /** bb as the marks read it: its threads, and each one's stored events. */
@@ -33,7 +37,7 @@ function makeWorld(...ids: string[]) {
     threads,
     offline: false,
     /** Runs while a read of the events is out. */
-    duringEvents: async () => {},
+    duringEvents: async (_args: EventsArgs) => {},
     thread: (id: string) => threads.find((thread) => thread.id === id)!,
     record(threadId: string, type: string, data: StoredEvent["data"] = {}) {
       events.set(threadId, [...(events.get(threadId) ?? []), { seq: ++seq, type, data }]);
@@ -56,12 +60,13 @@ function makeWorld(...ids: string[]) {
           );
         },
         events: {
-          list: async ({ threadId, types, afterSeq = 0, order, limit }: EventsArgs) => {
+          list: async (args: EventsArgs) => {
+            const { threadId, types, afterSeq = 0, order, limit } = args;
             if (world.offline) throw new Error("offline");
             const found = (events.get(threadId) ?? []).filter(
               (event) => event.seq > afterSeq && (types?.includes(event.type) ?? true),
             );
-            await world.duringEvents();
+            await world.duringEvents(args);
             return (order === "desc" ? found.reverse() : found).slice(0, limit);
           },
         },
@@ -120,6 +125,32 @@ async function block(world: World, harness: Harness, threadId = "thr_a", reason 
 }
 
 describe("mark_blocked", () => {
+  it("is always listed, for agents that defer tools behind a search", () => {
+    let tool: { experimental_alwaysListed?: boolean } | undefined;
+    registerMarkBlocked(
+      { agents: { registerTool: (registered: typeof tool) => (tool = registered) } } as never,
+      {} as never,
+    );
+    assert.equal(tool?.experimental_alwaysListed, true);
+  });
+
+  it("is left out of a hidden thread, which the sidebar never lists", async () => {
+    const world = makeWorld("thr_hidden", "thr_a");
+    world.thread("thr_hidden").visibility = "hidden";
+    await withWorld(world, async (harness) => {
+      const offered = async (id: string) => {
+        const { tools } = await harness.behavior.resolveAgentConfiguration(
+          makePluginAgentConfigurationContext({ thread: { id } }),
+        );
+        return tools.map(({ name }) => name);
+      };
+      for (const thread of world.threads)
+        await harness.behavior.emitThreadEvent("thread.created", { thread });
+      assert.deepEqual(await offered("thr_hidden"), []);
+      assert.deepEqual(await offered("thr_a"), ["mark_blocked"]);
+    });
+  });
+
   it("is offered to every thread, root or not, on every provider", async () => {
     await withWorld(makeWorld(), async (harness) => {
       for (const parentThreadId of [null, "thr_parent"]) {
@@ -184,6 +215,16 @@ describe("mark_blocked", () => {
       );
       assert.deepEqual(await reasons(harness), { thr_a: "**A** <b>review</b> of #12" });
     });
+  });
+});
+
+describe("a reason", () => {
+  it("has no character nobody sees, and keeps the joiner inside an emoji", () => {
+    for (const blank of ["\u200b", " \u2060\ufeff ", "\u200d", "\u00ad\u200c\n"])
+      assert.equal(plainLine(blank), "");
+    assert.equal(plainLine("re\u200bview\u200d of\u2028#12"), "review of #12");
+    for (const emoji of ["👩‍👩‍👧", "🧑🏽‍💻", "❤️‍🔥"])
+      assert.equal(plainLine(`Ask ${emoji}\u200d`), `Ask ${emoji}`);
   });
 });
 
@@ -369,6 +410,47 @@ describe("a mark", () => {
     });
   }
 
+  it("costs an unmarked thread's archive no write", () => {
+    const wrote: string[] = [];
+    const { bb } = createFakePluginHost({ pluginId: "gtd-sidebar" });
+    const db = bb.storage.database();
+    db.exec(BLOCKED_MIGRATIONS[0]!);
+    const counted = {
+      prepare(sql: string) {
+        const statement = db.prepare(sql);
+        return {
+          all: (...args: unknown[]) => statement.all(...args),
+          get: (...args: unknown[]) => statement.get(...args),
+          run(...args: unknown[]) {
+            wrote.push(sql.trim().split(" ")[0]!);
+            return statement.run(...args);
+          },
+        };
+      },
+      transaction(work: () => void) {
+        const run = db.transaction(work);
+        return (...args: []) => {
+          wrote.push("transaction");
+          return run(...args);
+        };
+      },
+    };
+    const marks = createBlockedMarks(bb, counted as never, () => {});
+    assert.equal(marks.clear(["thr_a", "thr_b"]), false);
+    assert.deepEqual(wrote, []);
+    let snoozed = false;
+    assert.equal(
+      marks.clear(["thr_a"], () => (snoozed = true)),
+      false,
+    );
+    assert.ok(snoozed);
+    assert.deepEqual(wrote, ["transaction"]);
+    db.exec("INSERT INTO thread_blocked VALUES ('thr_b', 'A review', 1, 1)");
+    wrote.length = 0;
+    assert.equal(marks.clear(["thr_a", "thr_b"]), true);
+    assert.deepEqual(wrote, ["transaction", "DELETE"]);
+  });
+
   it("keeps its reason, time and order across a restart", async () => {
     const world = makeWorld("thr_a", "thr_b", "thr_c");
     await withWorld(world, async (first) => {
@@ -434,6 +516,53 @@ describe("a mark", () => {
     });
   });
 
+  it("is checked with one word to the windows a round, and none when nothing changed", async () => {
+    const world = makeWorld("thr_a", "thr_b", "thr_archived", "thr_c");
+    await withWorld(world, async (harness) => {
+      for (const { id } of world.threads) await block(world, harness, id);
+      world.record("thr_a", "turn/started");
+      world.record("thr_b", "turn/started");
+      world.thread("thr_archived").archivedAt = 5;
+      const told = harness.inspection.experimental_rpcInvalidations.length;
+      await checkOnce(harness);
+      assert.deepEqual(Object.keys(await reasons(harness)), ["thr_c"]);
+      assert.equal(harness.inspection.experimental_rpcInvalidations.length, told + 1);
+
+      const { harness: next } = await harness.lifecycle.reload(plugin);
+      await checkOnce(next);
+      assert.deepEqual(Object.keys(await reasons(next)), ["thr_c"]);
+      assert.equal(next.inspection.experimental_rpcInvalidations.length, 0);
+    });
+  });
+
+  it("is left unchecked, without a warning, once the plugin stops", async () => {
+    const world = makeWorld("thr_a", "thr_b");
+    await withWorld(world, async (harness) => {
+      for (const { id } of world.threads) await block(world, harness, id);
+      for (const { id } of world.threads) world.record(id, "turn/started");
+      const read: string[] = [];
+      const service = harness.behavior.runService("blocked-marks");
+      const done = deferred();
+      // bb's own client rejects a call whose signal ends; `signal` must reach it.
+      world.duringEvents = async ({ threadId, signal }) => {
+        read.push(threadId);
+        await new Promise((_, reject) => {
+          signal!.addEventListener("abort", () => reject(signal!.reason));
+          done.resolve();
+        });
+      };
+      await done.promise;
+      service.controller.abort();
+      await service.done;
+      assert.equal(read.length, 1);
+      assert.equal((await marks(harness)).length, 2);
+      assert.deepEqual(
+        harness.inspection.logEntries.filter(({ level }) => level === "warn"),
+        [],
+      );
+    });
+  });
+
   it("stops being checked at once when the plugin stops during an outage", async () => {
     const world = makeWorld("thr_a");
     await withWorld(world, async (harness) => {
@@ -457,6 +586,8 @@ describe("bb gtd-sidebar blocked", () => {
       const { exitCode, stdout } = await run();
       assert.equal(exitCode, 0);
       assert.equal(stdout, "thr_b  Title of thr_b: The deploy\nthr_a  Title of thr_a: A review\n");
+      world.thread("thr_b").title = "  ";
+      assert.match((await run()).stdout!, /^thr_b {2}Untitled: The deploy\n/);
     });
   });
 });

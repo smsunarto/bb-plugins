@@ -98,6 +98,8 @@ An agent that can't go on until something outside its thread changes, such as a 
 deploy, access or another thread's work, calls this plugin's `mark_blocked` tool with one
 line saying what. Once its turn ends, the thread moves to **Blocked**, above Next Action.
 Every agent bb runs has the tool, and a thread can mark only itself.
+Hidden threads, which the sidebar never lists, start without it; one that was open when the
+plugin loaded still has it.
 
 The row's status slot shows a blocked mark. The reason is in the row's tooltip, in the
 thread's details and in the row's menu, where a phone shows it too. Screen readers hear it with the row.

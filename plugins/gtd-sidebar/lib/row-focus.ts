@@ -88,15 +88,17 @@ function focusLost(document: Document): boolean {
  * sits in that row, or in a menu opened from it, focus follows to the row's
  * neighbour once the row has gone. Focus anywhere else is left alone, so a
  * pointer click on a hover button never steals focus from the composer.
+ *
+ * A row that isn't `leaving` its place keeps the focus itself.
  */
-export function handOffRowFocus(document: Document, threadId: string): void {
+export function handOffRowFocus(document: Document, threadId: string, leaving = true): void {
   const row = byAttribute(document, "[data-gtd-row]", "data-gtd-row", threadId);
   const active = document.activeElement;
   if (row === null || active === null) return;
   const fromRow = row.contains(active);
   const fromMenu = active.closest('[role="menu"]') !== null;
   if (!fromRow && !fromMenu) return;
-  const target = neighbourFocusTarget(row);
+  const target = leaving ? neighbourFocusTarget(row) : { threadId };
   if (target === null) return;
   const nextFrame = frameScheduler(document);
   if (nextFrame === null) return;

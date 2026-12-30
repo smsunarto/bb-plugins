@@ -9,7 +9,7 @@ import { Icon } from "./hugeicon";
 
 const NO_INPUT = {};
 
-/** The row's mark as one of bb's named icons, which is all its Info rows take. */
+/** The row's mark as one of bb's named icons, for the rows bb draws. */
 export const BLOCKED_ICON = {
   name: "gtd-sidebar/blocked",
   component: ({ className }: { className?: string }) => (
@@ -43,10 +43,6 @@ export function BlockedCardRow({ threadId }: { threadId: string }) {
   const reason = useBlockedReason(threadId);
   if (reason === undefined) return null;
   return (
-    <CardRow
-      leading={<Icon name="Blocked" className="size-4" aria-hidden />}
-      label={blockedLine(reason)}
-      title={blockedLine(reason)}
-    />
+    <CardRow icon={BLOCKED_ICON.name} label={blockedLine(reason)} title={blockedLine(reason)} />
   );
 }

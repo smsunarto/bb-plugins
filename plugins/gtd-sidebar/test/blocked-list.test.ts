@@ -1,13 +1,18 @@
 // Where the list draws a thread that marked itself blocked, and how it says why.
 // What makes and ends a mark is in blocked.test.ts; the shelf rules are in inbox.test.ts.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, it } from "bun:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
-import type { BlockedMark } from "../lib/blocked-line.ts";
+import { chromium } from "playwright-core";
+import { compile } from "tailwindcss";
+import { BLOCKED_REASON_MAX, type BlockedMark } from "../lib/blocked-line.ts";
 import {
   CAPTAIN_RUNNING_PLUGINS,
   installInboxDomShims,
   makeSidebarProjects,
+  deferred,
   makeSidebarThread as thread,
 } from "./helpers.ts";
 
@@ -34,13 +39,27 @@ const { installTestPluginRuntime, loadPluginApp, renderSlot } =
   await import("@get-bb/plugin-sdk/testing/app");
 installTestPluginRuntime();
 const { disposeCaptainAvailability } = await import("../hooks/use-captain.ts");
+const { toast } = await import("sonner");
 const app = await loadPluginApp(() => import("../app.tsx"));
 const inbox = app.threadLists[0]!;
 
 const REASON = "The security review of #412, which Ops picks up on Monday";
 /** What the plugin's database holds. */
 let stored: BlockedMark[] = [];
-let clearFails = false;
+/** What the next `clearBlocked` waits for; a rejection is a write that failed. */
+let clearing: Promise<void> = Promise.resolve();
+/** The user's groups. */
+let groups: ReturnType<typeof groupOf>[] = [];
+const groupOf = (...threadIds: string[]) => ({
+  id: "group",
+  name: "Group",
+  icon: "Layers",
+  threadIds,
+  createdAt: 1,
+  updatedAt: 1,
+});
+const toastError = toast.error;
+let errors: unknown[] = [];
 const blockedOn = (threadId: string, reason = REASON, markedAt = 1_000): BlockedMark => ({
   threadId,
   reason,
@@ -48,16 +67,16 @@ const blockedOn = (threadId: string, reason = REASON, markedAt = 1_000): Blocked
 });
 const rpc = {
   listLifecycle: () => ({ rows: [] }),
-  listExpandedThreads: () => ({ threadIds: ["parent"] }),
+  listExpandedThreads: () => ({ threadIds: ["parent", "root"] }),
   listAutomationThreads: () => ({ threadIds: [] }),
   listAutoSettle: () => ({ overrides: {} }),
   listBlocked: () => ({ marks: stored }),
-  clearBlocked: ({ threadId }: { threadId: string }) => {
-    if (clearFails) throw new Error("The write failed.");
+  clearBlocked: async ({ threadId }: { threadId: string }) => {
+    await clearing;
     stored = stored.filter((mark) => mark.threadId !== threadId);
     return { marks: stored };
   },
-  listGroups: () => ({ groups: [] }),
+  listGroups: () => ({ groups }),
   captains: () => ({ ids: ["cap"] }),
   hiddenCaptains: () => ({ ids: [] }),
   needsYou: () => ({}),
@@ -65,12 +84,16 @@ const rpc = {
 
 beforeEach(() => {
   stored = [];
-  clearFails = false;
+  clearing = Promise.resolve();
+  groups = [];
+  errors = [];
+  toast.error = (message) => errors.push(message);
   localStorage.clear();
 });
 afterEach(() => {
   cleanup();
   disposeCaptainAvailability();
+  toast.error = toastError;
 });
 
 async function draw(threads: readonly PluginSidebarThread[], phone = false) {
@@ -252,6 +275,9 @@ describe("a blocked row", () => {
 });
 
 describe("Not blocked", () => {
+  const notBlocked = async (id: string) =>
+    fireEvent.click(within(await openMenu(id)).getByRole("menuitem", { name: /Not blocked/ }));
+
   it("is in a blocked thread's menu only, with the reason, and moves it at once", async () => {
     stored = [blockedOn("a")];
     await draw([thread("a"), thread("b")]);
@@ -268,14 +294,117 @@ describe("Not blocked", () => {
     assert.ok(!hasMark("a"));
   });
 
+  it("cuts the longest reason to the menu's width, with all of it in the tooltip", async () => {
+    const reason = "A long wait ".repeat(20).slice(0, BLOCKED_REASON_MAX);
+    stored = [blockedOn("a", reason)];
+    await draw([thread("a")]);
+    const menu = (await openMenu("a")).outerHTML;
+    const { resolve } = createRequire(import.meta.url);
+    const tailwind = await compile(
+      '@import "tailwindcss/theme"; @import "tailwindcss/preflight"; @import "tailwindcss/utilities";',
+      {
+        loadStylesheet: async (id, base) => {
+          const path = resolve(`${id}.css`);
+          return { path, base, content: readFileSync(path, "utf8") };
+        },
+      },
+    );
+    const classes = [...menu.matchAll(/class="([^"]*)"/g)].flatMap(([, names]) =>
+      names!.replaceAll("&amp;", "&").split(/\s+/),
+    );
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      await page.setContent(
+        `<style>${tailwind.build(classes)}</style><div style="width:max-content">${menu}</div>`,
+      );
+      const drawn = await page.evaluate(() => {
+        const line = document.querySelector<HTMLElement>("[title]")!;
+        return {
+          menu: document.querySelector("[role=menu]")!.getBoundingClientRect().width,
+          cut: line.scrollWidth > line.clientWidth,
+          ellipsis: getComputedStyle(line).textOverflow,
+          tooltip: line.title,
+        };
+      });
+      assert.deepEqual(drawn, {
+        menu: 288,
+        cut: true,
+        ellipsis: "ellipsis",
+        tooltip: reason.trim(),
+      });
+    } finally {
+      await browser.close();
+    }
+  });
+
   it("puts the thread back when the write fails", async () => {
     stored = [blockedOn("a")];
-    clearFails = true;
+    const write = deferred();
+    clearing = write.promise;
     await draw([thread("a"), thread("b")]);
-    fireEvent.click(within(await openMenu("a")).getByRole("menuitem", { name: /Not blocked/ }));
-    await act(async () => {});
-    await waitFor(() => assert.equal(sections()[0]![0], "Blocked"));
+    await notBlocked("a");
+    await waitFor(() =>
+      assert.deepEqual(
+        sections().map(([name]) => name),
+        ["Next Action"],
+      ),
+    );
+    assert.ok(!hasMark("a"));
+    assert.deepEqual(errors, []);
+    await act(async () => write.reject(new Error("The write failed.")));
+    await waitFor(() =>
+      assert.deepEqual(sections(), [
+        ["Blocked", ["a"]],
+        ["Next Action", ["b"]],
+      ]),
+    );
     assert.ok(hasMark("a"));
+    assert.deepEqual(errors, ["The write failed."]);
+  });
+
+  /** The row that has the focus once the menu has closed and the mark is gone. */
+  const focusedAfter = async (id: string) => {
+    // As after a right-click in Safari, which focuses no link: Radix then has nothing to return to.
+    act(() => (document.activeElement as HTMLElement).blur());
+    await notBlocked(id);
+    await waitFor(() => assert.ok(!hasMark(id)));
+    await waitFor(() => assert.notEqual(document.activeElement?.tagName, "BODY"));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    return document.activeElement!.getAttribute("data-sidebar-thread-id");
+  };
+
+  it("hands the focus to the next row when the thread leaves Blocked", async () => {
+    stored = [blockedOn("a", REASON, 3_000), blockedOn("b", REASON, 2_000)];
+    await draw([thread("a"), thread("b"), thread("c")]);
+    assert.equal(await focusedAfter("a"), "b");
+  });
+
+  it("gives the focus back to a row that stays where it is", async () => {
+    groups = [groupOf("member", "mate")];
+    const ids = ["pin", "cap", "child", "under", "member"];
+    stored = [...ids, "root"].map((id) => blockedOn(id));
+    await draw([
+      thread("pin", { isPinned: true }),
+      thread("cap", { projectId: "two", originPluginId: "captain" }),
+      thread("parent"),
+      thread("child", { parentThreadId: "parent" }),
+      thread("root"),
+      thread("under", { parentThreadId: "root" }),
+      thread("member"),
+      thread("mate"),
+      thread("other"),
+    ]);
+    await waitFor(() => assert.ok(ids.every((id) => row(id) !== null && hasMark(id))));
+    for (const id of ids) assert.equal(await focusedAfter(id), id);
+  });
+
+  it("keeps the focus on a row whose whole group leaves Blocked with it", async () => {
+    groups = [groupOf("a", "b")];
+    stored = [blockedOn("a", REASON, 3_000), blockedOn("b", REASON, 2_000)];
+    await draw([thread("a"), thread("b"), thread("c")]);
+    await waitFor(() => assert.deepEqual(sections()[0], ["Blocked", ["a", "b"]]));
+    assert.equal(await focusedAfter("a"), "a");
   });
 });
 
@@ -298,16 +427,18 @@ describe("a thread's details", () => {
     });
   }
 
-  it("start the Info row with the mark, as the rows beside it start with an icon", async () => {
+  it("start each row with the mark, drawn by bb as the rows beside it", async () => {
     stored = [blockedOn("a")];
-    const slot = renderSlot(
-      infoRow as never,
-      { threadId: "a" } as never,
-      { rpc, pluginId: "gtd-sidebar" } as never,
-    );
-    await waitFor(() => assert.ok(slot.container.textContent!.includes(REASON)));
-    const icon = slot.container.querySelector("[data-icon]")!.getAttribute("data-icon");
-    assert.ok(app.icons.some(({ name }) => name === icon));
+    for (const row of [infoRow, cardRow]) {
+      const slot = renderSlot(
+        row as never,
+        { threadId: "a" } as never,
+        { rpc, pluginId: "gtd-sidebar" } as never,
+      );
+      await waitFor(() => assert.ok(slot.container.textContent!.includes(REASON)));
+      const icon = slot.container.querySelector("[data-icon]")!.getAttribute("data-icon");
+      assert.ok(app.icons.some(({ name }) => name === icon));
+    }
   });
 
   it("claim nothing until the marks are known", async () => {

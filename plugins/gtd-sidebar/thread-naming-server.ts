@@ -49,8 +49,16 @@ export function registerThreadNaming(
   });
   const agentRenames = createAgentRenameGuard(bb);
   // Selecting nothing would drop the manifest skill and the tools from every thread.
-  const agentSelection = { tools, skills: ["configure-gtd-naming"] };
+  const skills = ["configure-gtd-naming"];
+  // The sidebar never lists a hidden thread, so its tools do nothing there. bb configures a
+  // session without saying whether its thread is hidden; one from before this load keeps them.
+  const hidden = new Set<string>();
+  bb.events.on("thread.created", ({ thread }) => {
+    if (thread.visibility === "hidden") hidden.add(thread.id);
+  });
+  bb.events.on("thread.deleted", ({ thread }) => void hidden.delete(thread.id));
   bb.agents.configure((session) => {
+    const agentSelection = { tools: hidden.has(session.thread.id) ? [] : tools, skills };
     // A child thread is named by its parent, a plugin's own thread by that plugin.
     if (
       !namingEnabled ||

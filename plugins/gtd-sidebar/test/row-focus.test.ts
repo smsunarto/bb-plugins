@@ -81,6 +81,18 @@ describe("handOffRowFocus", () => {
     assert.equal(document.activeElement?.getAttribute("data-sidebar-thread-id"), "s");
   });
 
+  it("returns focus to a row that stays", async () => {
+    const item = document.createElement("div");
+    item.setAttribute("role", "menu");
+    item.tabIndex = -1;
+    document.body.append(item);
+    item.focus();
+    handOffRowFocus(document, "a", false);
+    item.remove();
+    await frames(2);
+    assert.equal(document.activeElement?.getAttribute("data-sidebar-thread-id"), "a");
+  });
+
   it("leaves focus alone when it was elsewhere, as after a pointer click", async () => {
     document.getElementById("composer")!.focus();
     handOffRowFocus(document, "a");

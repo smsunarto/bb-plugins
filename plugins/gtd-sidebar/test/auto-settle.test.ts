@@ -137,6 +137,28 @@ describe("auto-settle row rule", () => {
     );
   });
 
+  it("passes over a blocked thread's whole family for Next Action, as the sidebar draws it", () => {
+    const context = {
+      now: 3000,
+      snoozeByThreadId: new Map(),
+      automationIds: new Set<string>(),
+      blockedIds: new Set(["top"]),
+    };
+    const family = (leaf: Partial<SweepThread> = {}, top: Partial<SweepThread> = {}) => [
+      makeSweepThread("top", top),
+      makeSweepThread("child", { parentThreadId: "top" }),
+      makeSweepThread("leaf", { parentThreadId: "child", ...leaf }),
+    ];
+    assert.equal(selectNextActionThread(family(), context), null);
+    assert.equal(selectNextActionThread(family({ hasPendingInteraction: true }), context), "leaf");
+    // A fork is a family of its own.
+    assert.equal(selectNextActionThread(family({ originKind: "fork" }), context), "leaf");
+    // A blocked subthread holds back no one else, and a loop of parents ends.
+    const child = { ...context, blockedIds: new Set(["child"]) };
+    assert.equal(selectNextActionThread(family(), { ...child, excludeThreadId: "top" }), "leaf");
+    assert.equal(selectNextActionThread(family({}, { parentThreadId: "leaf" }), child), "leaf");
+  });
+
   it("parses idle days from strings and numbers, treating 0 or invalid as disabled", () => {
     assert.equal(parseAutoSettleIdleDays("7"), 7);
     assert.equal(parseAutoSettleIdleDays(14), 14);

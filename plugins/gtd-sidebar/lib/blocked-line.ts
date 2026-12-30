@@ -9,12 +9,17 @@ export interface BlockedMark {
   markedAt: number;
 }
 
-// Control characters, and the marks that reorder the text around them.
-const UNPRINTED = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+// Characters nobody sees, such as a zero-width space or a mark that reorders the
+// text around it. The first group is the joiner that makes one emoji of two.
+const INVISIBLE =
+  /(\p{Extended_Pictographic}[\ufe0f\p{Emoji_Modifier}]?\u200d(?=\p{Extended_Pictographic}))|\p{Cf}/gu;
 
 /** An agent's reason as one plain line; empty when it says nothing. */
 export const plainLine = (text: string): string =>
-  text.replace(UNPRINTED, " ").replace(/\s+/g, " ").trim();
+  text
+    .replace(INVISIBLE, "$1")
+    .replace(/[\p{Cc}\s]+/gu, " ")
+    .trim();
 
 /** The reason wherever a row says it: its tooltip and its description. */
 export const blockedLine = (reason: string): string => `Blocked: ${reason}`;

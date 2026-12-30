@@ -238,6 +238,21 @@ export function selectNextActionThread(
     excludeThreadId?: string;
   },
 ): string | null {
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  const isBlocked = (thread: SweepThread) =>
+    context.blockedIds.has(thread.id) && thread.hasPendingInteraction !== true;
+  /** The sidebar draws a whole family under Blocked when its top thread is. */
+  const inBlockedFamily = (thread: SweepThread) => {
+    const seen = new Set<string>();
+    let top = thread;
+    while (top.originKind !== "fork" && top.parentThreadId !== null && !seen.has(top.id)) {
+      seen.add(top.id);
+      const parent = byId.get(top.parentThreadId);
+      if (parent === undefined) break;
+      top = parent;
+    }
+    return isBlocked(top);
+  };
   const nextActionThreads = threads.filter((thread) => {
     if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
     if (thread.visibility === "hidden") return false;
@@ -265,7 +280,7 @@ export function selectNextActionThread(
     ) {
       return false;
     }
-    if (!needsUser && (isWorking || context.blockedIds.has(thread.id))) return false;
+    if (!needsUser && (isWorking || isBlocked(thread) || inBlockedFamily(thread))) return false;
     return true;
   });
 

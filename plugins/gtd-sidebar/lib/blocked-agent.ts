@@ -18,7 +18,7 @@ export function registerMarkBlocked(bb: BbPluginApi, marks: BlockedMarks): void 
       reason: z
         .string()
         .max(BLOCKED_REASON_MAX)
-        .describe("What you are blocked on, in one plain line. Empty takes the mark back."),
+        .describe("What you are blocked on, in one plain line."),
     }),
     // Antigravity lists unmarked tools only behind a search, which an agent about to stop won't run.
     experimental_alwaysListed: true,
@@ -51,7 +51,9 @@ export const blockedCommand = (bb: BbPluginApi, marks: BlockedMarks) =>
         });
         const titles = new Map(threads.map((thread) => [thread.id, thread.title]));
         for (const { threadId, reason } of page)
-          lines.push(`${threadId}  ${plainLine(titles.get(threadId) ?? "Untitled")}: ${reason}`);
+          lines.push(
+            `${threadId}  ${plainLine(titles.get(threadId) ?? "") || "Untitled"}: ${reason}`,
+          );
       }
       return { exitCode: 0, stdout: `${lines.join("\n") || "No blocked threads."}\n` };
     },
