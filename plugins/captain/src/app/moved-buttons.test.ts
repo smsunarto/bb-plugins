@@ -222,14 +222,27 @@ test.each(COMES)("%s", async (what, scene, come, target) => {
   )();
 });
 
+/** Draws a banner with no items in bb's card, which goes while the tasks are still being read. */
+async function drawEmpty(page: Page, reading: boolean) {
+  await drawBanner(page, { ...PLANS, card: true, reading, empty: true, few: true });
+  await until(
+    page,
+    (gone) => {
+      const card = document.querySelector("section:has(> [data-captain-empty])");
+      return card !== null && (getComputedStyle(card).display === "none") === gone;
+    },
+    reading,
+    "the empty banner",
+  );
+}
 test.each([
-  ["", {}],
-  [" and still reads the tasks", { reading: true }],
+  ["", false],
+  [" and still reads the tasks", true],
 ])(
   "the first question, in a banner that had nothing%s",
-  async (_, scene) => {
+  async (_, reading) => {
     await everywhere(async (page, size) => {
-      await draw(page, { ...PLANS, ...scene, empty: true, few: true }, "[data-captain-empty]");
+      await drawEmpty(page, reading);
       await pass(page, 5000);
       await page.evaluate(() => window.captain.arrive());
       await shows(page, "[data-captain-item]");
@@ -715,7 +728,7 @@ test(
     await counts(page, await middleOf(button(page, "Approve BBP-1")), `drawn hidden, ${size}`);
 
     for (const reading of [false, true]) {
-      await draw(page, { ...PLANS, reading, empty: true, few: true }, "[data-captain-empty]");
+      await drawEmpty(page, reading);
       await pass(page, 1000);
       await paneShows(page, false);
       await pass(page, 100);

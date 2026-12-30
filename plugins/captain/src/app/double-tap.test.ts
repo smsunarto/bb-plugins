@@ -118,6 +118,21 @@ describe.each([
       : tapTwice(page, tap, () => window.captain.state().open === null);
   }
 
+  /** Where on `target` a key's click on it brings `over`, if anywhere. */
+  async function overlap(page: Page, target: string, over: string) {
+    const a = (await page.locator(target).boundingBox())!;
+    await page.locator(target).evaluate((each: HTMLElement) => each.click());
+    await pass(page, 1000);
+    const b = (await page.locator(over).boundingBox())!;
+    const [top, bottom] = [Math.max(a.y, b.y), Math.min(a.y + a.height, b.y + b.height)];
+    const [left, right] = [Math.max(a.x, b.x), Math.min(a.x + a.width, b.x + b.width)];
+    if (bottom - top < 2 || right - left < 2) return null;
+    return {
+      across: ((left + right) / 2 - a.x) / a.width,
+      down: ((top + bottom) / 2 - a.y) / a.height,
+    };
+  }
+
   /** The button of each step, and Finish after the last one. */
   const STEPS = ["One", "Two", "Three", "Finish"];
   test.each([
@@ -153,23 +168,8 @@ describe.each([
         if (index === 0) continue;
         const name = STEPS[index - 1]!;
         await goTo(name);
-        const box = (await page.locator(answer(name)).boundingBox())!;
-        await click(answer(name));
-        const over = (await page.locator(answer(next)).boundingBox())!;
-        // Where the two buttons are over each other, if they are.
-        const [top, bottom] = [
-          Math.max(box.y, over.y),
-          Math.min(box.y + box.height, over.y + over.height),
-        ];
-        const [left, right] = [
-          Math.max(box.x, over.x),
-          Math.min(box.x + box.width, over.x + over.width),
-        ];
-        if (bottom - top < 2) continue;
-        const at = {
-          across: ((left + right) / 2 - box.x) / box.width,
-          down: ((top + bottom) / 2 - box.y) / box.height,
-        };
+        const at = await overlap(page, answer(name), answer(next));
+        if (at === null) continue;
         for (const gap of [100, 300, 450, 500]) {
           const what = `${name}, ${gap} ms`;
           await goTo(name);
@@ -195,6 +195,64 @@ describe.each([
   );
 
   if (width < 500) {
+    // A step of many lines closes, and what is around the steps comes to where it was.
+    test.each([
+      {
+        what: "Dismiss, under the steps of the Overview",
+        scene: { tab: "overview" },
+        target: '[data-captain-steps] [data-captain-answer]:has-text("Two")',
+        over: '[data-testid="captain-overview-answer"] > button:has-text("Dismiss")',
+        came: { sent: ["moveSteps", "moveSteps"] },
+        late: { sent: ["moveSteps", "moveSteps", "dismiss"] },
+      },
+      {
+        what: "the row's title, over the steps of the banner",
+        scene: {},
+        target: "[data-captain-steps] li:first-child > button",
+        over: '[data-captain-item="ask:a6"] [data-captain-toggle]',
+        came: { sent: ["moveSteps", "moveSteps"], open: "ask:a6" },
+        late: { sent: ["moveSteps", "moveSteps"], open: null },
+      },
+    ] as const)(
+      "the second tap on a guided step does not press $what",
+      async ({ scene, target, over, came, late }) => {
+        const page = await openPage(844);
+        /** Draws the steps with the first one done, and no other row: that would take their room. */
+        const open = async () => {
+          const alone = { plans: 1, late: true, few: true };
+          await drawBanner(page, { steps: "long", ...alone, ...scene });
+          await pass(page, 1000);
+          for (const each of [
+            // The Overview remembers which row was open.
+            'button[aria-expanded="false"]:has-text("Set up the project")',
+            '[data-captain-steps] [data-captain-answer]:has-text("One")',
+          ]) {
+            if ((await page.locator(each).count()) === 0) continue;
+            await page.locator(each).evaluate((button: HTMLElement) => button.click());
+            await pass(page, 1000);
+          }
+        };
+        await open();
+        const at = await overlap(page, target, over);
+        expect(at).not.toBeNull();
+        for (const gap of [150, 450, 500]) {
+          await open();
+          const name = await page
+            .locator(over)
+            .evaluate((each) => each.ariaLabel || each.textContent || "");
+          const { under, ...state } = await tapTwice(
+            page,
+            { target, ...at!, gap },
+            () => window.captain.state().sent.length === 2,
+          );
+          expect(under, `${gap} ms`).toBe(name);
+          expect(state, `${gap} ms`).toMatchObject(gap < 500 ? came : late);
+        }
+        await page.context().close();
+      },
+      120_000,
+    );
+
     // The line moves up from under the finger as more rows show, and a row or its Ship is there next.
     test("the second tap on More, or on a tab whose list is taller, does nothing", async () => {
       const page = await openPage(844);

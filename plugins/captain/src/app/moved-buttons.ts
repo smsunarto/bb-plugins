@@ -81,6 +81,9 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
   useEffect(() => {
     if (root === null || typeof ResizeObserver === "undefined") return;
     const now = pane.current;
+    // Not `root` in bb, which hides the banner's card while there is nothing in it: what the card
+    // stands in, past the plugin's root, which has no box.
+    const around = root.closest("[data-bb-plugin-root]")?.parentElement ?? root;
     // It tells only whether the pane shows: where the buttons are is for the timer below to read.
     const size = new ResizeObserver((entries) => {
       const shows = entries.at(-1)!.contentRect.width > 0;
@@ -88,7 +91,7 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
       now.shows = shows;
       now.changed();
     });
-    size.observe(root);
+    size.observe(around);
     return () => {
       size.disconnect();
       now.shows = false;

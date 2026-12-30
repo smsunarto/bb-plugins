@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { build } from "bun";
 import { chromium, type Browser, type Page } from "playwright-core";
+import { CAPTAIN_EMPTY_HIDE_CSS } from "../src/app/overview-default.ts";
 import { compileClasses, CONTROLS_CSS, ROOT, TOUCH_TYPE } from "./browser-css.ts";
 
 const CAPTAIN = resolve(ROOT, "plugins/captain");
@@ -92,7 +93,9 @@ export async function bannerPages() {
   const [browser, script, css] = await Promise.all([
     chromium.launch(),
     bundle(),
-    compileClasses(words).then((classes) => classes + CONTROLS_CSS + TOUCH_TYPE),
+    compileClasses(words).then(
+      (classes) => classes + CONTROLS_CSS + TOUCH_TYPE + CAPTAIN_EMPTY_HIDE_CSS,
+    ),
   ]);
   /** A taller banner grows upward until it has to scroll. */
   async function open(

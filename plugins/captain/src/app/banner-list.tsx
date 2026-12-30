@@ -58,7 +58,7 @@ import {
 import { useSeeNote } from "./banner-notes.tsx";
 import { createKeyedStore } from "./collapsed-storage.ts";
 import { Fact, FOLDED_ROW, ROW_EDGE, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
-import { isStepsAsk } from "./banner-steps.tsx";
+import { goesToStep, isStepsAsk } from "./banner-steps.tsx";
 import { BANNER_PRIMARY, FOCUS_OUTLINE, SMALL_BOX, TOUCH_ROW } from "./banner-tokens.ts";
 import {
   bannerIcon,
@@ -412,10 +412,14 @@ function useReady() {
   return { ready, onReady };
 }
 
-/** Opening or closing a row slides the list, and a phone's tabs switch as the press starts. */
-const slides = ({ type, target }: MouseEvent) =>
-  type === "mousedown" ||
-  (target as Element).closest("button[data-captain-toggle], [data-captain-opens]") !== null;
+/**
+ * Opening or closing a row slides the list, as another guided step does, and a phone's tabs switch
+ * as the press starts.
+ */
+const slides = (press: MouseEvent) =>
+  press.type === "mousedown" ||
+  goesToStep(press) ||
+  (press.target as Element).closest("button[data-captain-toggle], [data-captain-opens]") !== null;
 
 /**
  * The row that is open. Where there is room, a lone item that has to be read opens by itself, and
@@ -542,9 +546,8 @@ export function BannerList(props: BannerListProps) {
   );
   if (tab === undefined) {
     return (
-      // The same element as with items, so focus on the banner outlasts its last one. Never
-      // `display: none`: by its width `useMovedButtons` knows that its pane shows.
-      <section {...frame} data-captain-empty={captainId} className={FRAME}>
+      // The same element as with items, so focus on the banner outlasts its last one.
+      <section {...frame} data-captain-empty={captainId} className={cn(FRAME, "empty:hidden")}>
         {problems.length === 0 && tasks !== undefined ? (
           <AllClear snoozed={<SnoozedChip captainId={captainId} count={snoozed} />} />
         ) : null}

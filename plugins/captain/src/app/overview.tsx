@@ -4,7 +4,13 @@
  * read, so an answer in either place updates both. Reads run only while the
  * tab shows; bb keeps a hidden tab mounted.
  */
-import { GuidedSteps, isStepsAsk, StepRequestsProvider, useStepRequests } from "./banner-steps.tsx";
+import {
+  goesToStep,
+  GuidedSteps,
+  isStepsAsk,
+  StepRequestsProvider,
+  useStepRequests,
+} from "./banner-steps.tsx";
 import {
   experimental_Icon as Icon,
   useRealtimeConnectionState,
@@ -86,6 +92,7 @@ import { ItemText, LoadingShimmer } from "./item-text.tsx";
 import {
   LoadingStatus,
   useDropEarly,
+  useDropSecondPress,
   useLastLoaded,
   useMeant,
   useSettled,
@@ -1033,6 +1040,7 @@ function Answer({
   const [closed, setClosed] = useState(0);
   // The second tap on a box's Cancel was not meant for the answer that came up under it.
   const dropEarly = useDropEarly(String(closed));
+  const dropSecondPress = useDropSecondPress(goesToStep);
   const sending = isSending(item);
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   const closeLater = (until?: number) => {
@@ -1046,7 +1054,10 @@ function Answer({
       tabIndex={-1}
       className="flex min-w-0 flex-col gap-2 ps-8 pe-2 pb-2 text-xs outline-none"
       data-testid="captain-overview-answer"
-      onClickCapture={dropEarly}
+      onClickCapture={(press) => {
+        dropSecondPress(press);
+        dropEarly(press);
+      }}
     >
       {item.kind === "ask" && item.askKind === "ship" ? (
         <ShipAskBody item={item} captainId={captainId} review={review} />
