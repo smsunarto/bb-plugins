@@ -7,24 +7,15 @@ import type { ResetStore } from "./reset-store.ts";
  * bb's icon for the footer item. It is a plain glyph wherever bb draws the item
  * as an icon, such as "Customize footer"; `footer-text.ts` shows the chip in
  * its place in the footer. The root names the plugin because bb scopes a
- * plugin's styles to it, and an icon has no plugin root around it.
+ * plugin's styles to it, and an icon has no plugin root around it. It lends its
+ * element to `footer-text.ts` while it is mounted.
  */
-export function createResetChip(store: ResetStore) {
+export function createResetChip(store: ResetStore, lend: (icon: Element) => () => void) {
   return function ResetChip() {
     const view = useSyncExternalStore(store.subscribe, store.getView, store.getView);
-    const isAbsent = view.status !== "countdown";
-    const isOld = !isAbsent && view.isOld;
+    const isOld = view.status === "countdown" && view.isOld;
     const ref = useRef<HTMLSpanElement>(null);
-    // footer-text.ts hides the More menu's entry, but Tab in bb's phone drawer would still try
-    // it, and stop there. The drawer passes over what is inert.
-    useLayoutEffect(() => {
-      const entry = ref.current?.closest<HTMLElement>('[role="menuitem"]');
-      if (!entry || !isAbsent) return;
-      entry.inert = true;
-      return () => {
-        entry.inert = false;
-      };
-    }, [isAbsent]);
+    useLayoutEffect(() => lend(ref.current!), []);
     // The glyph says that a reading is old, so the shade alone does not have to.
     const glyph = <Icon name={isOld ? "CloudOff" : "RotateCcw"} aria-hidden="true" />;
     return (
@@ -35,7 +26,7 @@ export function createResetChip(store: ResetStore) {
         >
           {glyph}
         </span>
-        {!isAbsent && (
+        {view.status === "countdown" && (
           <Badge
             size="sm"
             variant="outline"

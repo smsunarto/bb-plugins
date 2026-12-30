@@ -14,13 +14,14 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { useCallback, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { mountFooterText, RESET_ICON } from "../../src/app/footer-text.ts";
+import { createFooterText, RESET_ICON } from "../../src/app/footer-text.ts";
 import { createResetChip } from "../../src/app/reset-chip.tsx";
 import { createResetDetails } from "../../src/app/reset-details.tsx";
 import { createResetStore } from "../../src/app/reset-store.ts";
 
 const store = createResetStore();
-const Chip = createResetChip(store);
+const footer = createFooterText(store);
+const Chip = createResetChip(store, footer.lend);
 const Details = createResetDetails(store);
 const isFolded = location.search === "?folded";
 const icon = (
@@ -81,7 +82,10 @@ function FooterPage() {
   );
 }
 
-const { signal } = new AbortController();
-mountFooterText(document, store, signal);
+const script = new AbortController();
+const { signal } = script;
+// The test ends the content script while the page stays.
+Object.assign(globalThis, { stopScript: () => script.abort() });
+footer.start(document, signal);
 store.start(document, signal);
 createRoot(document.getElementById("root")!).render(<FooterPage />);

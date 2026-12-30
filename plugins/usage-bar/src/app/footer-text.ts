@@ -128,30 +128,77 @@ function nextFocus(document: Document): HTMLElement | null | undefined {
     : focused?.closest(MENU_ITEM)?.closest<HTMLElement>(MENU);
 }
 
-/** Keeps the footer's styles in step with the store until `signal` aborts. */
-export function mountFooterText(document: Document, store: ResetStore, signal: AbortSignal): void {
-  if (signal.aborted) return;
-  const style = document.createElement("style");
-  style.setAttribute("data-usage-bar-footer", "");
-  const update = () => {
-    const view = store.getView();
-    const css = footerCss(view);
-    if (style.textContent === css) return;
-    const next = view.status === "countdown" ? null : nextFocus(document);
-    style.textContent = css;
-    // Once the item is hidden: a focused menu hands the focus to its current item if it can.
-    next?.focus({ preventScroll: true });
+/**
+ * The footer's styles, and the More menu's entry while they hide it. Tab in
+ * bb's phone drawer would still try a hidden entry and stop there, but it
+ * passes over what is `inert`.
+ *
+ * The icon lends its element while it is mounted, so nothing searches the page
+ * for the entry. All of it lasts only while the content script runs.
+ */
+export function createFooterText(store: ResetStore) {
+  const entries = new Set<HTMLElement>();
+  /** Those made inert here, not ones that were before. */
+  const inert = new Set<HTMLElement>();
+  /** The script runs and there is no countdown. */
+  let isHiding = false;
+
+  const free = (entry: HTMLElement) => {
+    if (inert.delete(entry)) entry.inert = false;
   };
-  update();
-  const unsubscribe = store.subscribe(update);
-  document.head.append(style);
-  signal.addEventListener(
-    "abort",
-    () => {
-      unsubscribe();
-      style.remove();
+  const mark = (entry: HTMLElement) => {
+    if (!isHiding) free(entry);
+    else if (!entry.inert) {
+      entry.inert = true;
+      inert.add(entry);
+    }
+  };
+  const setHiding = (next: boolean) => {
+    isHiding = next;
+    for (const entry of entries) mark(entry);
+  };
+
+  return {
+    /** The icon's element, until the returned function runs. */
+    lend(icon: Element): () => void {
+      const entry = icon.closest<HTMLElement>(MENU_ITEM);
+      if (!entry) return () => {};
+      entries.add(entry);
+      mark(entry);
+      return () => {
+        entries.delete(entry);
+        free(entry);
+      };
     },
-    { once: true },
-  );
+    /** Run by the content script until `signal` aborts. */
+    start(document: Document, signal: AbortSignal): void {
+      if (signal.aborted) return;
+      const style = document.createElement("style");
+      style.setAttribute("data-usage-bar-footer", "");
+      const update = () => {
+        const view = store.getView();
+        const css = footerCss(view);
+        if (style.textContent === css) return;
+        const isAbsent = view.status !== "countdown";
+        const next = isAbsent ? nextFocus(document) : null;
+        style.textContent = css;
+        setHiding(isAbsent);
+        // Once the item is hidden: a focused menu hands the focus to its current item if it can.
+        next?.focus({ preventScroll: true });
+      };
+      update();
+      const unsubscribe = store.subscribe(update);
+      document.head.append(style);
+      signal.addEventListener(
+        "abort",
+        () => {
+          unsubscribe();
+          style.remove();
+          setHiding(false);
+        },
+        { once: true },
+      );
+    },
+  };
 }
 /* workaround:usage-bar/footer-text end */

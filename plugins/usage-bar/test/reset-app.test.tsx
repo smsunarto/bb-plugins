@@ -14,7 +14,7 @@ const { createResetSetting } = await import("../src/app/reset-setting.tsx");
 const { createResetStore } = await import("../src/app/reset-store.ts");
 const { mountUnanswered } = await import("@bb-plugins/testing/unanswered");
 const { useEffect } = await import("react");
-const { mountFooterText } = await import("../src/app/footer-text.ts");
+const { createFooterText } = await import("../src/app/footer-text.ts");
 const { parseForecast } = await import("../src/server/lib/codex-reset.ts");
 const { default: feed } = await import("./fixtures/codex-reset-forecast.json");
 type ResetStore = import("../src/app/reset-store.ts").ResetStore;
@@ -47,8 +47,9 @@ const counting = (
 function storeOf(view: ResetView, retry = () => Promise.resolve()) {
   return { subscribe: () => () => {}, getView: () => view, retry } as unknown as ResetStore;
 }
+const noLend = () => () => {};
 const chip = (view: ResetView) =>
-  renderSlot({ component: createResetChip(storeOf(view)) }, {}).container;
+  renderSlot({ component: createResetChip(storeOf(view), noLend) }, {}).container;
 const details = (view: ResetView, retry?: () => Promise<void>) =>
   renderSlot({ component: createResetDetails(storeOf(view, retry)) }, { dismiss() {} }).container;
 type Ask = NonNullable<NonNullable<Parameters<typeof createResetStore>[0]>["ask"]>;
@@ -189,7 +190,11 @@ describe("the details", () => {
 });
 
 test("before the bb server answers, the chip has no words and claims nothing", async () => {
-  const { container } = await mountUnanswered(renderSlot, live(createResetChip), {});
+  const { container } = await mountUnanswered(
+    renderSlot,
+    live((store) => createResetChip(store, noLend)),
+    {},
+  );
   expect(container.querySelector('[data-slot="badge"]')).toBeNull();
   expect(container.textContent).toBe("");
 });
@@ -261,7 +266,7 @@ describe("what the footer's styles hide", () => {
   ])("%s", (_, view, names) => {
     document.body.innerHTML = FOOTER;
     const stop = new AbortController();
-    mountFooterText(document, storeOf(view), stop.signal);
+    createFooterText(storeOf(view)).start(document, stop.signal);
     const parts = [...document.querySelectorAll<HTMLElement>("[data-t]")];
     const isHidden = (part: Element) => getComputedStyle(part).display === "none";
     const hidden = new Set(parts.filter(isHidden).map((part) => part.dataset.t!));
@@ -272,6 +277,67 @@ describe("what the footer's styles hide", () => {
     stop.abort();
     expect(document.querySelector("[data-usage-bar-footer]")).toBeNull();
     document.body.innerHTML = "";
+  });
+});
+
+describe("the More menu's entry", () => {
+  function menu(isInert = false) {
+    document.body.innerHTML =
+      '<button role="menuitem"><span data-icon="usage-bar/codex-reset"><i></i></span></button>';
+    const entry = document.querySelector("button")!;
+    entry.inert = isInert;
+    let view: ResetView = { status: "none" };
+    let notify = () => {};
+    const store = {
+      getView: () => view,
+      subscribe(listener: () => void) {
+        notify = listener;
+        return () => {};
+      },
+    } as unknown as ResetStore;
+    const stop = new AbortController();
+    return {
+      entry,
+      stop,
+      footer: createFooterText(store),
+      icon: document.querySelector("i")!,
+      show(next: ResetView) {
+        view = next;
+        notify();
+      },
+    };
+  }
+
+  test("is inert only while the script runs, the icon is there and no countdown is known", () => {
+    const { entry, stop, footer, icon, show } = menu();
+    // The icon may be there before the script or come later.
+    const takeBack = footer.lend(icon);
+    expect(entry.inert).toBe(false);
+    footer.start(document, stop.signal);
+    expect(entry.inert).toBe(true);
+    show(counting());
+    expect(entry.inert).toBe(false);
+    show({ status: "off" });
+    expect(entry.inert).toBe(true);
+    takeBack();
+    expect(entry.inert).toBe(false);
+    footer.lend(icon);
+    expect(entry.inert).toBe(true);
+    stop.abort();
+    expect(entry.inert).toBe(false);
+  });
+
+  test("keeps an inert that was there before", () => {
+    const { entry, stop, footer, icon, show } = menu(true);
+    footer.start(document, stop.signal);
+    const takeBack = footer.lend(icon);
+    show(counting());
+    expect(entry.inert).toBe(true);
+    show({ status: "none" });
+    takeBack();
+    footer.lend(icon);
+    stop.abort();
+    expect(entry.inert).toBe(true);
   });
 });
 

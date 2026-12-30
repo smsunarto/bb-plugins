@@ -50,7 +50,8 @@ const NONE: ResetView = { status: "none" };
 /** What the chip really renders for `view`. */
 function chip(view: ResetView): string {
   const store = { subscribe: () => () => {}, getView: () => view } as unknown as ResetStore;
-  const html = renderSlot({ component: createResetChip(store) }, {}).container.innerHTML;
+  const html = renderSlot({ component: createResetChip(store, () => () => {}) }, {}).container
+    .innerHTML;
   cleanup();
   // The SDK's test icon is an empty span; bb draws this.
   return html.replaceAll(
@@ -425,11 +426,16 @@ describe("when the reset's time comes", () => {
     await page.keyboard.press("Enter");
     await page.locator("#customize").waitFor();
     expect(await page.locator("#entry").isVisible()).toBe(false);
-    for (const key of ["Tab", "Shift+Tab"]) {
+    const press = async (key: string) => {
       await page.locator("[data-persistent-drawer-content]").focus();
       await page.keyboard.press(key);
-      expect([key, await focused()]).toEqual([key, "customize"]);
-    }
+      return focused();
+    };
+    expect([await press("Tab"), await press("Shift+Tab")]).toEqual(["customize", "customize"]);
+    // The content script ends while the drawer and its icon stay: the entry is bb's again.
+    await page.evaluate(() => (globalThis as unknown as { stopScript(): void }).stopScript());
+    expect(await page.locator("#entry").isVisible()).toBe(true);
+    expect([await press("Tab"), await press("Shift+Tab")]).toEqual(["entry", "customize"]);
     await page.close();
   });
 
