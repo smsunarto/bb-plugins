@@ -4,6 +4,7 @@ import { snoozeUntilTomorrow } from "../../lib/lifecycle";
 export type ActiveThreadShelf =
   | "pinned"
   | "captains"
+  | "blocked"
   | "nextAction"
   | "waiting"
   | "slopcop"

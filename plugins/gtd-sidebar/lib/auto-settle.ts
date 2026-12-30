@@ -88,6 +88,7 @@ export type KeepReason =
   | "waiting on the user"
   | "stays open"
   | "snoozed"
+  | "blocked"
   | "opted out"
   | "recent"
   | "unread"
@@ -148,6 +149,8 @@ export interface KeepContext {
   idleDays: number;
   snoozeByThreadId: ReadonlyMap<string, ThreadLifecycleRow>;
   autoSettleBehaviorByThreadId: ReadonlyMap<string, AutoSettleBehavior>;
+  /** The threads that marked themselves blocked. */
+  blockedIds: ReadonlySet<string>;
 }
 
 /**
@@ -174,6 +177,7 @@ export function rowKeepReason(thread: SweepThread, context: KeepContext): KeepRe
     isThreadSnoozed(context.snoozeByThreadId.get(thread.id), thread.latestAttentionAt, context.now)
   )
     return "snoozed";
+  if (context.blockedIds.has(thread.id)) return "blocked";
   if (context.autoSettleBehaviorByThreadId.get(thread.id) === "never") return "opted out";
   const activity = Math.max(
     thread.updatedAt,
@@ -230,6 +234,7 @@ export function selectNextActionThread(
     now: number;
     snoozeByThreadId: ReadonlyMap<string, ThreadLifecycleRow>;
     automationIds: ReadonlySet<string>;
+    blockedIds: ReadonlySet<string>;
     excludeThreadId?: string;
   },
 ): string | null {
@@ -260,7 +265,7 @@ export function selectNextActionThread(
     ) {
       return false;
     }
-    if (!needsUser && isWorking) return false;
+    if (!needsUser && (isWorking || context.blockedIds.has(thread.id))) return false;
     return true;
   });
 
@@ -372,6 +377,7 @@ export interface AutoSettleServiceDeps {
   readConfig: () => Promise<AutoSettleConfig>;
   readSnoozes: () => readonly ThreadLifecycleRow[];
   readAutoSettleOverrides: () => ReadonlyMap<string, AutoSettleBehavior>;
+  readBlockedIds: () => ReadonlySet<string>;
   now?: () => number;
   initialDelayMs?: number;
   intervalMs?: number;
@@ -392,6 +398,7 @@ export function createAutoSettleService(deps: AutoSettleServiceDeps) {
     idleDays: (await deps.readConfig()).idleDays,
     snoozeByThreadId: new Map(deps.readSnoozes().map((row) => [row.threadId, row])),
     autoSettleBehaviorByThreadId: deps.readAutoSettleOverrides(),
+    blockedIds: deps.readBlockedIds(),
   });
 
   async function sweep(stop = new AbortController().signal): Promise<AutoSettleSweepResult> {

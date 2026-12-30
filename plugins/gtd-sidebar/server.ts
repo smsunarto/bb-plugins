@@ -34,6 +34,8 @@ import {
   selectNextActionThread,
 } from "./lib/auto-settle.ts";
 import { normalizeGroupIcon } from "./lib/thread-groups.ts";
+import { BLOCKED_MIGRATIONS, createBlockedMarks } from "./lib/blocked-marks.ts";
+import { blockedCommand, MARK_BLOCKED, registerMarkBlocked } from "./lib/blocked-agent.ts";
 
 // Append-only: bb applies these by position, so the retired `settled_at` and
 // `archived_thread_ids` columns stay declared and simply go unread.
@@ -151,6 +153,7 @@ export default async function plugin(bb: BbPluginApi) {
   });
   const { renameCommand } = registerThreadNaming(bb, {
     settings,
+    tools: [MARK_BLOCKED],
   });
 
   const db = bb.storage.database();
@@ -160,7 +163,13 @@ export default async function plugin(bb: BbPluginApi) {
     ...RETIRED_PROJECT_MIGRATIONS,
     ...RETIRED_BOT_MIGRATIONS,
     ...WORKFLOW_MIGRATIONS,
+    ...BLOCKED_MIGRATIONS,
   ]);
+  const blockedMarks = createBlockedMarks(bb, db, () => {
+    bb.rpc.experimental_invalidate([GTD_TAGS.blocked]);
+  });
+  registerMarkBlocked(bb, blockedMarks);
+  const readBlockedIds = () => new Set(blockedMarks.list().map(({ threadId }) => threadId));
 
   // The columns stay nullable because migrations are append-only, so the
   // read drops any row an older build left with one time missing.
@@ -448,6 +457,8 @@ export default async function plugin(bb: BbPluginApi) {
             for (const id of ids) writeSnooze.run(id, snoozedUntil, snoozedAt);
           })();
           bb.rpc.experimental_invalidate([GTD_TAGS.lifecycle]);
+          // A parked thread comes back to Next Action, not to an old mark.
+          blockedMarks.clear(...ids);
           return { ok: true, rows: readAll() };
         }),
       unsnooze: ({ threadId }) =>
@@ -562,6 +573,13 @@ export default async function plugin(bb: BbPluginApi) {
         }
         return { ok: removed, groups: readAllGroups() };
       },
+      async listBlocked() {
+        return { marks: blockedMarks.list() };
+      },
+      async clearBlocked({ threadId }) {
+        blockedMarks.clear(threadId);
+        return { marks: blockedMarks.list() };
+      },
       threadModels: ({ keys }) => threadModels(keys),
       async nextActionThread({ excludeThreadId }) {
         const [threads, automationIds] = await Promise.all([
@@ -573,6 +591,7 @@ export default async function plugin(bb: BbPluginApi) {
           now: Date.now(),
           snoozeByThreadId,
           automationIds: new Set(automationIds),
+          blockedIds: readBlockedIds(),
           ...(excludeThreadId === undefined ? {} : { excludeThreadId }),
         });
         return { threadId };
@@ -628,6 +647,7 @@ export default async function plugin(bb: BbPluginApi) {
     }),
     readSnoozes: readAll,
     readAutoSettleOverrides: readAutoSettleMap,
+    readBlockedIds,
   });
   bb.background.service("auto-settle", autoSettle.service);
 
@@ -639,6 +659,7 @@ export default async function plugin(bb: BbPluginApi) {
       commands: {
         rename: renameCommand,
         shelve: shelveCommand,
+        blocked: blockedCommand(bb, blockedMarks),
       },
     }),
   );

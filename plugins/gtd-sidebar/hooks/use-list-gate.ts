@@ -84,6 +84,7 @@ type PlainRead =
   | "listExpandedThreads"
   | "listAutomationThreads"
   | "listAutoSettle"
+  | "listBlocked"
   | "listGroups";
 
 /**

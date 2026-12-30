@@ -76,6 +76,7 @@ plugin.
 ### Active and parked sections
 
 - **Pinned** — the user's explicit priority, kept in its own shelf above active work.
+- **Blocked** — the agent said it can't go on until something outside the thread changes. The section shows only while a thread is in it. See [Blocked threads](#blocked-threads).
 - **Next Action** — the agent turn is done, an interaction needs input, or the thread is otherwise quiet.
 - **Waiting** — foreground or background agent work is live, in the thread, any of its subthreads, or the hidden Review, Arena and Advisor workers it launched. A family moves back to Next Action only when one of its threads asks you something.
 - **Snoozed** — hidden until the wake time you chose. A snoozed thread comes back early if it starts working or asks you something.
@@ -85,11 +86,35 @@ drags by — so a pin moved there lands in the same place here. Every other
 section orders threads by when they arrived on it, newest first, and a
 thread keeps its spot while it stays put: a turn starting, a read, a rename, or
 child activity never reshuffles it. Only a shelf change moves it, to the top of
-the new shelf. Snoozed sorts by the moment you snoozed and Settled by the
-newest settle in each family; expand Snoozed to see that order.
+the new shelf. Snoozed sorts by the moment you snoozed, Blocked by the end of the
+turn that asked for it, and Settled by the newest settle in each family; expand Snoozed to see that order.
 
 An empty section disappears, except Archived. A pending interaction stays in **Next Action** even if
 background work is also live, because the user can act now.
+
+### Blocked threads
+
+An agent that can't go on until something outside its thread changes, such as a review, a
+deploy, access or another thread's work, calls this plugin's `mark_blocked` tool with one
+line saying what. Once its turn ends, the thread moves to **Blocked**, above Next Action.
+Every agent bb runs has the tool, and a thread can mark only itself.
+
+The row's status slot shows a blocked mark. The reason is in the row's tooltip, in the
+thread's details and in the row's menu, where a phone shows it too. Screen readers hear it with the row.
+
+A thread leaves Blocked:
+
+- when a new turn starts, whoever started it. If it is still blocked, the agent marks it again;
+- when you choose **Not blocked** in its menu, or the agent takes the mark back;
+- when it asks you something, until you answer;
+- when you snooze, settle, archive or delete it. Waking or unarchiving it doesn't bring the mark back.
+
+A pinned thread and a Captain keep their place and show the mark there. A subthread shows it
+on its own row, and a family moves only when its top thread marks itself. A thread
+group stands in Blocked once every thread in it is blocked. Auto-settle
+never settles a blocked thread.
+
+`bb gtd-sidebar blocked` lists the blocked threads with their reasons.
 
 ### Project groups
 
@@ -128,7 +153,7 @@ lead with a globe in their machine's colour instead.
 ### Rows
 
 One line: the title in bold when unread, activity counts, and a status slot. The status slot shows what the thread needs — failed, waiting on you,
-working, or finished while you were away — and its age (`now`, `7m`, `3d`) when it
+working, blocked, or finished while you were away — and its age (`now`, `7m`, `3d`) when it
 needs nothing. Hovering swaps that slot for the park buttons.
 
 Other plugins' row badges, such as GitHub PR Status's pull request number, sit
@@ -181,7 +206,7 @@ threads (days)** settles a thread you have read and left for that many days, 7 b
 default, together with the threads under it. It keeps the whole family when any thread
 in it:
 
-- is pinned, snoozed, working, failed (its queued message included), waiting on you, or set to **Auto-settle → Never**;
+- is pinned, snoozed, blocked, working, failed (its queued message included), waiting on you, or set to **Auto-settle → Never**;
 - has a reply you haven't read, or was active more recently;
 - ends its last reply with something for you: a question, a **Your turn** section, or a
   GenUI button, input, decision or item waiting on you;
@@ -313,13 +338,14 @@ requests.
 
 | Core sidebar feature | What it does                                                                                                                                                                                   |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Action shelves       | Pinned, Next Action, Waiting, Snoozed, your own threads settled in the last 24 hours, and Archived for older ones. Running work and pending interactions stay visible.                         |
+| Action shelves       | Pinned, Blocked, Next Action, Waiting, Snoozed, your own threads settled in the last 24 hours, and Archived for older ones. Running work and pending interactions stay visible.                |
 | Repository groups    | Group shelves by BB repository, toggle groups from plugin settings, fold groups, create a thread from a group, and reorder groups.                                                             |
 | Thread families      | Fold using BB's shared preference. Desktop drag or keyboard drag nests/un-nests threads using BB's parent relation.                                                                            |
 | Thread actions       | Pin, snooze until tomorrow at 09:00, settle/archive with native Undo, restore, delete, and insert a thread reference into the composer.                                                        |
 | Navigation           | Row click, search, Cmd/Ctrl-click split-open, and drag-to-split. Preserve BB/Vimium thread shortcut anchors.                                                                                   |
 | Status and details   | Unread titles, activity indicators/counts, time, PR badges, the model maker's logo on bb harness threads, machine globe/color and host identity. These make thread state and location visible. |
 | Row layout           | Every thread takes one line. On mobile, long-press opens the action sheet without requiring haptics.                                                                                           |
+| Blocked mark         | The `mark_blocked` agent tool, **Not blocked** in a row's menu, and `bb gtd-sidebar blocked`, which lists the blocked threads and their reasons.                                               |
 | Rename command       | `bb gtd-sidebar rename [<threadId>] --title "<title>"` sets the title you pass, with automatic naming on or off.                                                                               |
 
 | Optional setting (key)                               | Default | Effect when enabled                                                                                                                                                                                        |

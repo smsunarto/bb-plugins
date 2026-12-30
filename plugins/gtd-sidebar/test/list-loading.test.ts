@@ -48,6 +48,7 @@ const ANSWERS = {
   listExpandedThreads: () => ({ threadIds: [] }),
   listAutomationThreads: () => ({ threadIds: [] }),
   listAutoSettle: () => ({ overrides: {} }),
+  listBlocked: () => ({ marks: [] }),
   listGroups: () => ({ groups: [] }),
   captains: () => ({ ids: [] }),
   hiddenCaptains: () => ({ ids: [] }),
@@ -206,6 +207,7 @@ describe("a read that decides where a thread goes", () => {
   const holds: [string, MountOptions][] = [
     ["snoozes", { rpc: { listLifecycle: held } }],
     ["the Automation shelf", { rpc: { listAutomationThreads: held } }],
+    ["blocked threads", { rpc: { listBlocked: held } }],
     ["groups", { rpc: { listGroups: held } }],
     ["open families", { rpc: { listExpandedThreads: held } }],
     ["hidden workers", { sdk: { threads: { list: held } } }],
@@ -258,6 +260,20 @@ describe("a read that decides where a thread goes", () => {
     await loaded(slot);
     assert.ok(slot.getByRole("region", { name: "Waiting" }));
     assert.ok(slot.queryByRole("region", { name: "Next Action" }) === null);
+  });
+
+  it("keeps a blocked thread out of Next Action until its mark is known", async () => {
+    const marks = deferred<{ marks: object[] }>();
+    const slot = mount({ rpc: { listBlocked: () => marks.promise } });
+    await pause(300);
+    assert.deepEqual(rows(slot), []);
+    await act(async () =>
+      marks.resolve({ marks: [{ threadId: "a", reason: "A review", markedAt: 200 }] }),
+    );
+    await loaded(slot);
+    const blocked = slot.getByRole("region", { name: "Blocked" });
+    assert.deepEqual(rows({ container: blocked }), ["a"]);
+    assert.deepEqual(rows(slot), ["a", "b"]);
   });
 });
 
@@ -367,6 +383,7 @@ describe("a read that failed", () => {
   const names: [string, (read: () => Promise<never>) => MountOptions][] = [
     ["snoozes", (read) => ({ rpc: { listLifecycle: read } })],
     ["the Automation shelf", (read) => ({ rpc: { listAutomationThreads: read } })],
+    ["blocked threads", (read) => ({ rpc: { listBlocked: read } })],
     ["groups", (read) => ({ rpc: { listGroups: read } })],
     ["open threads", (read) => ({ rpc: { listExpandedThreads: read } })],
     ["running reviews", (read) => ({ sdk: { threads: { list: read } } })],

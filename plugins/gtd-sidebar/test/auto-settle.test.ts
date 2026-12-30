@@ -83,6 +83,7 @@ async function withService(
         readConfig: async () => ({ idleDays: 7 }),
         readSnoozes: () => [],
         readAutoSettleOverrides: () => new Map(),
+        readBlockedIds: () => new Set(),
         ...deps,
       }),
     );
@@ -113,6 +114,21 @@ describe("auto-settle row rule", () => {
       now: 3000,
       snoozeByThreadId: new Map([["a", snooze]]),
       automationIds: new Set<string>(),
+      blockedIds: new Set<string>(),
+    };
+    assert.equal(selectNextActionThread([makeSweepThread("a")], context), null);
+    assert.equal(
+      selectNextActionThread([makeSweepThread("a", { hasPendingInteraction: true })], context),
+      "a",
+    );
+  });
+
+  it("passes over a blocked thread for Next Action, unless it asks the user something", () => {
+    const context = {
+      now: 3000,
+      snoozeByThreadId: new Map(),
+      automationIds: new Set<string>(),
+      blockedIds: new Set(["a"]),
     };
     assert.equal(selectNextActionThread([makeSweepThread("a")], context), null);
     assert.equal(
@@ -139,6 +155,7 @@ describe("auto-settle row rule", () => {
       ["snoozed", { threadId: "snoozed", snoozedAt: 1_000, snoozedUntil: NOW + DAY_MS }],
     ]),
     autoSettleBehaviorByThreadId: new Map([["never", "never"]]),
+    blockedIds: new Set(["blocked"]),
   };
 
   it("lets an abandoned thread through, whatever its title says", () => {
@@ -165,6 +182,7 @@ describe("auto-settle row rule", () => {
     ["stays open", { originPluginId: "captain" }],
     ["snoozed", { id: "snoozed" }],
     ["opted out", { id: "never" }],
+    ["blocked", { id: "blocked" }],
     ["recent", { updatedAt: NOW - 6 * DAY_MS }],
     ["recent", { statusChangedAt: NOW - 6 * DAY_MS }],
     ["recent", { title: "🚀 Shipped", latestAttentionAt: NOW - 1, lastReadAt: NOW }],
@@ -688,6 +706,7 @@ describe("auto-settle while threads change", () => {
       ({ snoozes }) =>
         snoozes.push({ threadId: "thr_root", snoozedAt: NOW, snoozedUntil: NOW + DAY_MS }),
     ],
+    ["the parent marks itself blocked", ({ blocked }) => blocked.add("thr_root")],
     ["the setting goes off", ({ config }) => (config.idleDays = 0)],
     ["a child appears", ({ world }) => world.unlisted.push("thr_unseen")],
   ];
@@ -700,6 +719,7 @@ describe("auto-settle while threads change", () => {
       child: child!,
       overrides: new Map<string, "never">(),
       snoozes: [] as { threadId: string; snoozedAt: number; snoozedUntil: number }[],
+      blocked: new Set<string>(),
       config: { idleDays: 7 },
     };
   }
@@ -709,6 +729,7 @@ describe("auto-settle while threads change", () => {
       readConfig: async () => state.config,
       readSnoozes: () => state.snoozes,
       readAutoSettleOverrides: () => new Map(state.overrides),
+      readBlockedIds: () => state.blocked,
     });
     return state.world.archived;
   };
@@ -848,6 +869,7 @@ describe("auto-settle settings, RPCs and nextActionThread", () => {
           readConfig: async () => ({ idleDays: 7 }),
           readSnoozes: () => [],
           readAutoSettleOverrides: () => stored,
+          readBlockedIds: () => new Set(),
         });
         return (await service.sweep()).settled;
       };
@@ -904,6 +926,7 @@ describe("auto-settle settings, RPCs and nextActionThread", () => {
             idleDays: 7,
             snoozeByThreadId: new Map(),
             autoSettleBehaviorByThreadId: new Map(),
+            blockedIds: new Set(),
           }),
           "working",
         );

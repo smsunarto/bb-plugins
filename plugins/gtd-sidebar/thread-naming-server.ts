@@ -25,9 +25,13 @@ const PERSON_ORIGIN_PLUGIN_IDS: ReadonlySet<string | null> = new Set([null, "t3-
  */
 export function registerThreadNaming(
   bb: BbPluginApi,
-  options: { settings: NamingSettings },
+  options: {
+    settings: NamingSettings;
+    /** The plugin's tools. bb takes one selection per plugin, and this makes it. */
+    tools: string[];
+  },
 ): { renameCommand: ReturnType<typeof cliCommand> } {
-  const { settings } = options;
+  const { settings, tools } = options;
   const projectTitleRules = createProjectTitleRulesCache(
     (environmentId) => loadProjectTitleInstructions(bb, environmentId),
     { onError: (error) => bb.log.warn(`could not read project title rules: ${String(error)}`) },
@@ -44,8 +48,8 @@ export function registerThreadNaming(
     namingEnabled = next.automaticallyNameThreads;
   });
   const agentRenames = createAgentRenameGuard(bb);
-  // Selecting nothing would drop the manifest skill from every thread.
-  const agentSelection = { tools: [], skills: ["configure-gtd-naming"] };
+  // Selecting nothing would drop the manifest skill and the tools from every thread.
+  const agentSelection = { tools, skills: ["configure-gtd-naming"] };
   bb.agents.configure((session) => {
     // A child thread is named by its parent, a plugin's own thread by that plugin.
     if (

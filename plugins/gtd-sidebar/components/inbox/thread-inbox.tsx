@@ -79,7 +79,7 @@ import {
   usePendingThreadActions,
   useSettles,
 } from "./pending-archives";
-import { nextThreadIdAfterSettle, pickNextActionThreadId } from "../../lib/inbox";
+import { asksUser, nextThreadIdAfterSettle, pickNextActionThreadId } from "../../lib/inbox";
 import { archiveAsksFirst, archiveCascade, isPlainThread } from "../../lib/optimistic-settles";
 import type { SettleOwner } from "../../lib/settle-owner";
 import { snoozeUntilTomorrow } from "../../lib/lifecycle";
@@ -91,6 +91,7 @@ import {
   useDragBatchController,
   useDragBatchSummary,
 } from "../../hooks/use-drag-batch-action";
+import { useBlocked, type BlockedApi } from "../../hooks/use-blocked";
 import { useAutoSettle, type AutoSettleApi } from "../../hooks/use-auto-settle";
 import { useThreadGroups, type ThreadGroupsApi } from "../../hooks/use-thread-groups";
 import { ThreadGroupSection, type ThreadGroupActions } from "./thread-group-section";
@@ -286,6 +287,7 @@ function InboxList({
   const repositoryGroupsEnabled = settingValues?.groupThreadsByProject !== false;
   const threadGroupsEnabled = settingValues?.enableThreadGroups !== false;
   const autoSettle = useAutoSettle();
+  const blocked = useBlocked();
   const threadGroups = useThreadGroups(threadGroupsEnabled);
   const [groupDialog, setGroupDialog] = useState<ThreadGroupDialogRequest | null>(null);
   const groupDialogSeq = useRef(0);
@@ -349,6 +351,7 @@ function InboxList({
     undecided,
     archivedThreads,
     archivedLineage,
+    blocked.marks,
   );
   const archiveFill = useArchiveFill(
     archivedOpen,
@@ -368,6 +371,7 @@ function InboxList({
     lifecycle.read,
     workerActivity.read,
     automationRead,
+    blocked.read,
     foldRead,
     threadGroups.read,
     settings.read,
@@ -424,11 +428,21 @@ function InboxList({
     shelvedIds,
     threadGroups.groups,
   );
-  const { pinned, captains, nextAction, waiting, slopcop, automation, snoozed } = groupedShelves;
+  const {
+    pinned,
+    captains,
+    blocked: blockedGroups,
+    nextAction,
+    waiting,
+    slopcop,
+    automation,
+    snoozed,
+  } = groupedShelves;
   const {
     shelfViews,
     windowLayout,
     captainsOpen,
+    blockedOpen,
     waitingOpen,
     slopcopOpen,
     automationOpen,
@@ -444,6 +458,7 @@ function InboxList({
         [
           ["pinned", pinned],
           ["captains", captainsOpen ? captains : []],
+          ["blocked", blockedOpen ? blockedGroups : []],
           ["nextAction", nextAction],
           ["waiting", waitingOpen ? waiting : []],
           ["slopcop", slopcopOpen ? slopcop : []],
@@ -456,6 +471,8 @@ function InboxList({
       pinned,
       captains,
       captainsOpen,
+      blockedGroups,
+      blockedOpen,
       nextAction,
       waiting,
       waitingOpen,
@@ -545,6 +562,7 @@ function InboxList({
         command={command}
         drag={drag}
         dropAllowed={threadDropAllowed(drag, tree, thread.id, captainIds)}
+        blockedReason={blocked.marks.get(thread.id)?.reason}
         needsYou={needsYou[thread.id] ?? (uncounted.has(thread.id) ? undefined : 0)}
       />
     );
@@ -690,8 +708,11 @@ function InboxList({
     if (status !== "ready" || !gate.known) return undefined;
     const ids = visibleActiveRows
       .filter(
-        (entry) =>
-          entry.shelf === "nextAction" && !settleOwner.isSettling(entry.row.node.thread.id),
+        ({ shelf, row: { node } }) =>
+          shelf === "nextAction" &&
+          !settleOwner.isSettling(node.thread.id) &&
+          // A subthread or a group member can sit here blocked, with nothing to do on it.
+          (!blocked.marks.has(node.thread.id) || asksUser(node.thread)),
       )
       .map((entry) => entry.row.node.thread.id);
     return pickNextActionThreadId(ids, excludeThreadId);
@@ -799,6 +820,7 @@ function InboxList({
       lifecycle,
       command,
       settleOwner,
+      blocked,
       autoSettle,
       threadGroups,
       openCreateGroupDialog,
@@ -1220,6 +1242,7 @@ function menuTargetFor(
   lifecycle: LifecycleApi,
   command: DispatchRowCommand,
   settleOwner: SettleOwner,
+  blocked: BlockedApi,
   autoSettle: AutoSettleApi,
   threadGroups: ThreadGroupsApi,
   openCreateGroupDialog: (initialThreadIds?: readonly string[]) => void,
@@ -1229,6 +1252,20 @@ function menuTargetFor(
     if (row === undefined) continue;
     const parked = isParked(shelf);
     const extraRows: ExtraMenuRow[] = [];
+
+    const mark = parked ? undefined : blocked.marks.get(threadId);
+    if (mark !== undefined) {
+      extraRows.push({
+        key: "gtd/not-blocked",
+        label: "Not blocked",
+        detail: mark.reason,
+        icon: "Blocked",
+        run: () => {
+          handOffRowFocus(document, threadId);
+          blocked.clear(threadId);
+        },
+      });
+    }
 
     const behavior = autoSettle.behaviorFor(threadId);
     extraRows.push({
@@ -1341,6 +1378,8 @@ function useShelfWindow(
   // rows are work you cannot act on, SlopCop's are reviews no one asked for
   // in this list, and either can outnumber Next Action several times over.
   const [waitingOpen, setWaitingOpen] = useState(true);
+  // Blocked threads wait on something outside them, so theirs folds too.
+  const [blockedOpen, setBlockedOpen] = useState(true);
   const [slopcopOpen, setSlopcopOpen] = useState(false);
   // Automation holds long-lived threads that work unattended, such as an
   // intake converter, so it starts folded too.
@@ -1353,6 +1392,11 @@ function useShelfWindow(
       shelf: "captains",
       label: "Captains",
       fold: { expanded: captainsOpen, onToggle: () => setCaptainsOpen((open) => !open) },
+    },
+    {
+      shelf: "blocked",
+      label: "Blocked",
+      fold: { expanded: blockedOpen, onToggle: () => setBlockedOpen((open) => !open) },
     },
     { shelf: "nextAction", label: "Next Action" },
     {
@@ -1388,6 +1432,7 @@ function useShelfWindow(
         [
           { shelf: "pinned", expanded: true, groups: groupedShelves.pinned },
           { shelf: "captains", expanded: captainsOpen, groups: groupedShelves.captains },
+          { shelf: "blocked", expanded: blockedOpen, groups: groupedShelves.blocked },
           { shelf: "nextAction", expanded: true, groups: groupedShelves.nextAction },
           { shelf: "waiting", expanded: waitingOpen, groups: groupedShelves.waiting },
           { shelf: "slopcop", expanded: slopcopOpen, groups: groupedShelves.slopcop },
@@ -1402,6 +1447,7 @@ function useShelfWindow(
     [
       groupedShelves,
       captainsOpen,
+      blockedOpen,
       waitingOpen,
       slopcopOpen,
       automationOpen,
@@ -1416,6 +1462,7 @@ function useShelfWindow(
     shelfViews,
     windowLayout,
     captainsOpen,
+    blockedOpen,
     waitingOpen,
     slopcopOpen,
     automationOpen,
@@ -1432,6 +1479,7 @@ function isParked(shelf: InboxShelf): shelf is ParkedShelf {
 /** The live shelves: every root here starts in the thread column, under a folder or not. */
 const THREAD_COLUMN_SHELVES: ReadonlySet<InboxShelf> = new Set([
   "captains",
+  "blocked",
   "nextAction",
   "waiting",
 ]);
@@ -1699,6 +1747,7 @@ function useGroupedShelves(
   const others = useMemo(
     () => ({
       pinned: groupsFor("pinned", remainingShelves.pinned),
+      blocked: groupsFor("blocked", remainingShelves.blocked),
       nextAction: groupsFor("nextAction", remainingShelves.nextAction),
       waiting: groupsFor("waiting", remainingShelves.waiting),
       slopcop: groupsFor("slopcop", remainingShelves.slopcop),
@@ -2050,6 +2099,7 @@ function useInboxTree(
   undecided: ReadonlySet<string>,
   archived: readonly PluginSidebarThread[],
   archivedLineage: ReturnType<typeof useSettledLineage>,
+  blocked: BlockedApi["marks"],
 ) {
   // The arrival memory lives for the mount: a row keeps the place it earned
   // when it entered its shelf until the shelf itself changes.
@@ -2068,10 +2118,11 @@ function useInboxTree(
           snoozedAtFor: lifecycle.snoozedAtFor,
           captainIds,
           automationIds,
+          blocked,
           lineage,
         },
       ),
-    [lifecycle, threads, arrivals, captainIds, automationIds, lineage, undecided],
+    [lifecycle, threads, arrivals, captainIds, automationIds, blocked, lineage, undecided],
   );
   // A tree of its own: a family settled in parts sits part on each shelf, and
   // no thread is on both.
@@ -2118,6 +2169,7 @@ function useInboxTree(
     return {
       pinned: rows("pinned"),
       captains: rows("captains"),
+      blocked: rows("blocked"),
       nextAction: rows("nextAction"),
       waiting: rows("waiting"),
       slopcop: rows("slopcop"),

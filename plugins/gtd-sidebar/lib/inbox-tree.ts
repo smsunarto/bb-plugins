@@ -1,5 +1,5 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
-import { activeSectionFor, effectiveParentThreadId } from "./inbox.ts";
+import { activeSectionFor, asksUser, effectiveParentThreadId } from "./inbox.ts";
 import { lineageOf, type LineageLookup } from "./lineage.ts";
 import { isLongLivedThread } from "./long-lived.ts";
 import { isThreadWorking } from "./lifecycle.ts";
@@ -8,6 +8,8 @@ export type InboxLifecycle = "active" | "snoozed" | "settled";
 export type InboxShelf =
   | "pinned"
   | "captains"
+  /** Marked blocked by its own agent (lib/blocked-marks), and nothing else. */
+  | "blocked"
   | "nextAction"
   | "waiting"
   | "slopcop"
@@ -21,6 +23,9 @@ export type InboxShelf =
 const SLOPCOP_PLUGIN_ID = "slopcop";
 const NO_CAPTAINS: ReadonlySet<string> = new Set();
 const NO_AUTOMATIONS: ReadonlySet<string> = new Set();
+const NO_MARKS: BlockedTimes = new Map();
+
+type BlockedTimes = ReadonlyMap<string, { markedAt: number }>;
 
 export interface InboxThreadNode {
   thread: PluginSidebarThread;
@@ -52,7 +57,7 @@ export interface VisibleInboxRow {
 }
 
 function statusPriority(thread: PluginSidebarThread): number {
-  if (thread.hasPendingInteraction || thread.indicator === "waiting-for-input") return 5;
+  if (asksUser(thread)) return 5;
   if (thread.indicator === "unread-error") return 4;
   // A command left running should never mask a working family member.
   if (
@@ -73,12 +78,13 @@ function statusPriority(thread: PluginSidebarThread): number {
 function ownShelf(
   thread: PluginSidebarThread,
   lifecycle: InboxLifecycle,
-  captainIds: ReadonlySet<string>,
+  { captainIds, blocked }: ResolvedSort,
 ): InboxShelf {
   if (lifecycle !== "active") return lifecycle;
   if (captainIds.has(thread.id)) return "captains";
   if (thread.isPinned) return "pinned";
-  return activeSectionFor(thread) === "next-action" ? "nextAction" : "waiting";
+  if (activeSectionFor(thread) === "waiting") return "waiting";
+  return blocked.has(thread.id) && !asksUser(thread) ? "blocked" : "nextAction";
 }
 
 /**
@@ -130,6 +136,8 @@ export interface InboxSort {
   captainIds?: ReadonlySet<string>;
   /** Thread ids the user shelved on Automation (`bb gtd-sidebar shelve`). */
   automationIds?: ReadonlySet<string>;
+  /** The threads that marked themselves blocked, and when. */
+  blocked?: BlockedTimes;
   /**
    * Threads the list does not draw, so a settled thread can nest under an
    * ancestor beyond a parent that is off the shelf. Omitted, only the listed
@@ -144,14 +152,21 @@ interface ResolvedSort {
   now: number;
   captainIds: ReadonlySet<string>;
   automationIds: ReadonlySet<string>;
+  blocked: BlockedTimes;
+}
+
+/** When a thread came to rest blocked: its turn's end, which bb does not stamp on a subthread. */
+function blockedAt(thread: PluginSidebarThread, blocked: BlockedTimes): number {
+  return Math.max(blocked.get(thread.id)?.markedAt ?? 0, thread.latestAttentionAt);
 }
 
 /**
  * The thread's sortable age: when it arrived on the shelf it sits on.
  *
- * Snoozed and Settled already record their arrival — the snooze row's
- * `snoozedAt` and bb's `archivedAt` — and the key reads them live rather than
- * frozen, so a re-snooze or a second settle lands back on top. The active
+ * Snoozed, Settled and Blocked already record their arrival — the snooze row's
+ * `snoozedAt`, bb's `archivedAt` and `blockedAt` — and the key reads them live
+ * rather than frozen, so a re-snooze or a second settle lands back on top, and
+ * Blocked keeps its order across a restart. The other
  * shelves have no such timestamp, so theirs come from arrival memory: a shelf
  * change re-enters at the top, and anything short of it leaves the row put.
  */
@@ -165,7 +180,9 @@ function shelfEnteredAt(
       ? sort.snoozedAtFor(thread)
       : shelf === "settled"
         ? thread.archivedAt
-        : null;
+        : shelf === "blocked"
+          ? blockedAt(thread, sort.blocked)
+          : null;
   const seed =
     exact ??
     (shelf === "nextAction" || shelf === "pinned" || shelf === "captains"
@@ -182,7 +199,7 @@ function createInboxNode(
   sort: ResolvedSort,
 ): InboxThreadNode {
   const lifecycle = thread.isArchived ? "settled" : lifecycleFor(thread);
-  const shelf = ownShelf(thread, lifecycle, sort.captainIds);
+  const shelf = ownShelf(thread, lifecycle, sort);
   return {
     thread,
     lifecycle,
@@ -306,8 +323,8 @@ export function unattendedShelf(
  * user shelved on Automation share another, apart from the user's own work,
  * whether they run or rest. Only the family's root decides: a SlopCop thread
  * nested under the user's work still counts toward that family like any
- * child. A raised hand stays in Next Action, where a folded shelf cannot hide
- * it.
+ * child. A raised hand stays in Next Action and a blocked mark in Blocked,
+ * where a folded shelf cannot hide it.
  */
 function rootShelf(node: InboxThreadNode, automationIds: ReadonlySet<string>): InboxShelf {
   const shelf = unattendedShelf(node.thread, automationIds);
@@ -326,7 +343,8 @@ function minPinOrderKey(left: string | null, right: string | null): string | nul
 /**
  * A family is one unit of work. Any live descendant keeps the whole family in
  * waiting; only a raised hand somewhere in the family brings it back to the
- * user, and a pinned descendant pins the family.
+ * user, and a pinned descendant pins the family. A blocked mark moves the
+ * family only when it is the root's own.
  */
 function familyShelf(node: InboxThreadNode): InboxShelf {
   // The Captains shelf folds, so a raised hand anywhere in a Captain's family
@@ -334,7 +352,8 @@ function familyShelf(node: InboxThreadNode): InboxShelf {
   if (node.shelf === "captains") {
     return statusPriority(node.statusThread) >= 5 ? "nextAction" : "captains";
   }
-  if (node.shelf !== "nextAction" && node.shelf !== "waiting") {
+  const blocked = node.shelf === "blocked";
+  if (node.shelf !== "nextAction" && node.shelf !== "waiting" && !blocked) {
     return node.children.some((child) => child.shelf === "pinned") ? "pinned" : node.shelf;
   }
   if (node.children.some((child) => child.shelf === "pinned")) return "pinned";
@@ -346,20 +365,21 @@ function familyShelf(node: InboxThreadNode): InboxShelf {
   if (needsUser) return "nextAction";
   const working =
     node.shelf === "waiting" || node.children.some((child) => child.shelf === "waiting");
-  return working ? "waiting" : "nextAction";
+  return working ? "waiting" : blocked ? "blocked" : "nextAction";
 }
 
 function familyComparator() {
   const shelfOrder: Record<InboxShelf, number> = {
     pinned: 0,
     captains: 1,
-    nextAction: 2,
-    waiting: 3,
-    slopcop: 4,
-    automation: 5,
-    snoozed: 6,
-    settled: 7,
-    archived: 8,
+    blocked: 2,
+    nextAction: 3,
+    waiting: 4,
+    slopcop: 5,
+    automation: 6,
+    snoozed: 7,
+    settled: 8,
+    archived: 9,
   };
   // One comparator for every shelf: the family's shelf, then its place on
   // it — Pinned and Captains follow bb's pin order when pinned, the rest take
@@ -397,6 +417,7 @@ export function buildInboxTree(
     now: sort.now ?? Date.now(),
     captainIds: sort.captainIds ?? NO_CAPTAINS,
     automationIds: sort.automationIds ?? NO_AUTOMATIONS,
+    blocked: sort.blocked ?? NO_MARKS,
   };
   const nodes = new Map(
     threads.map((thread) => [thread.id, createInboxNode(thread, lifecycleFor, resolved)]),

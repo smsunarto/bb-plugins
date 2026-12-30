@@ -78,6 +78,7 @@ function setup(options: { enabled?: boolean; projectRules?: string; title?: stri
   });
   const { renameCommand } = registerThreadNaming(host.bb, {
     settings,
+    tools: [],
   });
   host.bb.cli.register(
     defineCli({ name: "gtd-sidebar", summary: "test", commands: { rename: renameCommand } }),

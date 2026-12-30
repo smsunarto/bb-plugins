@@ -12,6 +12,9 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - `gtd-grouping-setting` turns project groups off and on from the plugin settings.
 - `gtd-sidebar-choice` registers `GTD Sidebar (Inbox)` as a sidebar thread list, with `No threads yet` (`No active threads` while an open Archived shelf shows any), `No threads found`, and `Couldn’t load threads.` (with `Retry`) empty states, and placeholder rows (status `Loading threads`) while the first reads land.
 - `gtd-pinned-shelf` lists pinned threads on an unfoldable `Pinned` shelf above `Next Action`.
+- `gtd-blocked-shelf` lists threads whose own agent called `mark_blocked` on a foldable `Blocked` shelf above `Next Action`, drawn only while a thread is on it. The row's slot shows a circle with a bar, and its tooltip and description say `Blocked: <reason>`. A new turn, a question, `Not blocked` in the row's menu, a snooze or a settle takes it off.
+- `gtd-blocked-details` shows the reason in the open thread's context card (`Blocked: <reason>`) and Info tab (`Blocked on`).
+- `gtd-blocked-cli` lists blocked threads and their reasons with `bb gtd-sidebar blocked`, or prints `No blocked threads.`
 - `gtd-waiting-shelf` lists working threads on a `Waiting` shelf that starts open and folds to a bare `Waiting` header (accessible name `Waiting (n)`); their Snooze is disabled.
 - `gtd-slopcop-shelf` collects SlopCop-originated reviews on a `SlopCop` shelf that starts folded.
 - `gtd-snooze-toast` confirms a snooze with `Snoozed until tomorrow, <time>` and an `Undo` action.
@@ -62,14 +65,14 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - Open **Settings → Plugins → GTD Sidebar** for **Group threads by project**.
 - The same settings page holds **Auto-settle idle threads (days)**, where `0` turns it off. A row's menu has **Auto-settle → Default / Never** for one thread.
 - The same settings page also holds **Local machine**, **Let agents name threads**, and **Enable mobile haptics**.
-- Choose a folded shelf header (`Waiting`, `SlopCop`, `Snoozed`, `Settled`) to open or close it. A folded header shows only the shelf's name; its button's accessible name adds the count, such as `Snoozed (1)`. On a parked row, hover or `Tab` from its link to reach **Wake now** or **Un-settle**. `Archived`, always last, never adds a count, and its rows have **Unarchive**.
+- Choose a folded shelf header (`Blocked`, `Waiting`, `SlopCop`, `Snoozed`, `Settled`) to open or close it. A folded header shows only the shelf's name; its button's accessible name adds the count, such as `Snoozed (1)`. On a parked row, hover or `Tab` from its link to reach **Wake now** or **Un-settle**. `Archived`, always last, never adds a count, and its rows have **Unarchive**.
 - Right-click a project group header, or focus it and press `Shift+F10`, for **Open in Finder** or **Open folder**, **Copy path**, **Move up** and **Move down**; drag a header onto another group on desktop. The header's `+` is **New thread in <project>**.
 - Choose a family's chevron (**Expand children of <title>** / **Collapse children of <title>**), or press `ArrowRight` / `ArrowLeft` on the parent row.
 - Rest the pointer on a row, or reach it with `Tab`, for its hover card.
 - Choose **Rename** in a row's menu to rename it in place.
 - On an open thread, bb's command palette lists **GTD Sidebar: settle thread**.
 - In a window under 768px wide, hold a row for its action sheet, use the floating **New** pill for a new thread, and use the thread header's **New thread** and **Settle** buttons.
-- In a terminal: `bb gtd-sidebar rename …`.
+- In a terminal: `bb gtd-sidebar rename …` and `bb gtd-sidebar blocked`.
 - **Settings → Appearance → Sidebar navigation** lists `Automatic` (which chooses `GTD Sidebar (Capy List) (gtd-sidebar)`) and `GTD Sidebar (Capy List)`. With the plugin installed, the rows above the inbox (`New thread`, `Source Control`, …, `More`) are already the Capy list.
 - Open `More` at the end of the navigation rail and press a row's pin. On a phone, open the sidebar first; the menu is a sheet.
 - The agent-text files and the `configure-gtd-naming` skill appear under **Agent Instructions → Plugins → GTD Sidebar** when the Agent Instructions plugin is enabled. The Capy list's `Agent Instructions` row opens it at `/plugins/agent-instructions/instructions`.
@@ -219,7 +222,7 @@ Preconditions:
 - bb's archive toast reads `Thread archived <title>` with an `Undo` button; `wait --text "Thread archived"` matches it.
 - `"$TB" project delete` also deletes the project's threads.
 - Once a project has rows on two shelves, `verify-alpha project` names more than one button. Scope snapshots to `section[aria-label="<Shelf>"]` and click by `@ref`, or the first match may be the wrong shelf.
-- Shelf folds and project-group folds are session state: a reload returns to the defaults (Waiting open; SlopCop, Snoozed, and Settled folded). Family folds persist through `expandedThreads`.
+- Shelf folds and project-group folds are session state: a reload returns to the defaults (Blocked and Waiting open; SlopCop, Snoozed, and Settled folded). Family folds persist through `expandedThreads`.
 - `Move up` / `Move down` appear only where a move is possible: never past the edge group, never on the personal project, and never in the compact layout.
 - A working row has no park buttons at all, and its menu omits `Snooze until tomorrow` while keeping `Settle`. Whether a working child also removes Snooze from its idle parent's row and menu is untested.
 - `"$TB"` drops every `BB_*` variable, so a CLI call never runs as a thread. `rename` needs an explicit thread id; use `scripts/as-thread.sh` to run it as a thread.
