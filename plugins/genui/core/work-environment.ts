@@ -15,7 +15,9 @@ export interface WorkingThread {
 
 /** Reads one environment, as `sdk.environments` does on the server and in the app. */
 export interface EnvironmentReader<Environment extends { readonly status: string }> {
-  readonly environments: { get(args: { environmentId: string }): Promise<Environment> };
+  readonly environments: {
+    get(args: { environmentId: string; signal?: AbortSignal }): Promise<Environment>;
+  };
 }
 
 /** What a thread with no environment of its own works in. */
@@ -62,13 +64,14 @@ export function checkoutEnvironmentId(thread: WorkingThread): string | null {
 export async function workEnvironment<Environment extends { readonly status: string }>(
   sdk: EnvironmentReader<Environment>,
   thread: WorkingThread,
+  signal?: AbortSignal,
 ): Promise<WorkEnvironment<Environment>> {
   if (thread.environmentId !== null) return { status: "none" };
   const first = thread.workEnvironmentIds?.[0];
   if (first === undefined) return { status: "none" };
   let environment: Environment;
   try {
-    environment = await sdk.environments.get({ environmentId: first });
+    environment = await sdk.environments.get({ environmentId: first, signal });
   } catch (cause) {
     return { status: "failed", message: cause instanceof Error ? cause.message : String(cause) };
   }
