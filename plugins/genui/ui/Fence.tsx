@@ -1,8 +1,9 @@
 // One fenced block in an assistant reply: ```ui renders the spec language
-// through LiveUi, ```app renders a sandboxed HTML app. Both the BB fence slot
-// and the DOM overlay mount this, so they behave the same.
+// through LiveUi, ```app renders a sandboxed HTML app. BB's fence slot and the
+// `::ui` line both mount this, so they behave the same.
 import { memo, useCallback, useMemo, useState } from "react";
 import { useBbNavigate, useComposers, useSdk, type ExperimentalLiveFileTarget } from "@get-bb/plugin-sdk/app";
+import type { FenceLanguage } from "../core/reply";
 import { createStreamingPreview } from "../core/streaming";
 import { fileOpenTarget, THREAD_STORAGE_PREFIX } from "../core/file-target";
 import { workEnvironment, type WorkingThread } from "../core/work-environment";
@@ -13,8 +14,6 @@ import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./
 import { useReplyIndex, useSuperseded } from "./useSuperseded";
 import { useMotionScope } from "./components/motion";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-
-export type FenceLanguage = "ui" | "app";
 
 export interface ThreadActions {
   /** Posts `text` to the thread as the user's message: only for a thread without a composer on screen to stage answers in. */
@@ -104,7 +103,7 @@ export const Fence = memo(function Fence({
   threadId: string;
   /** The assistant message holding the block: BB's message id, which is also its timeline row id. */
   messageId: string;
-  /** The block's index among the message's blocks of its language. */
+  /** Orders the message's blocks: the index among those of its language, or a `::ui` line's render order. */
   fence: number;
   actions: ThreadActions;
 }) {

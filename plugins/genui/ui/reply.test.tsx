@@ -26,6 +26,7 @@ it("holds both saved heights on first load, retries with the latest text and rem
   });
   rememberHeight("bb.genui.state:m_1#ui#2", 720, 431);
   rememberHeight("bb.genui.state:storage001", 720, 285);
+  rememberHeight("bb.genui.state:m_1#storage002", 720, 333);
   const reply = (code: string) => <ReplyFence {...props} status="closed" code={code} />;
   const first = render(reply("initial"));
   const stored = render(
@@ -38,6 +39,16 @@ it("holds both saved heights on first load, retries with the latest text and rem
   );
   expect(first.container.querySelector<HTMLElement>(".animate-pulse")?.style.height).toBe("431px");
   expect(stored.container.querySelector<HTMLElement>(".animate-pulse")?.style.height).toBe("285px");
+  const own = render(
+    <ReplyDirective
+      attributes={{ id: "storage002" }}
+      source=""
+      message={message}
+      openWorkspaceFile={null}
+    />,
+  );
+  expect(own.container.querySelector<HTMLElement>(".animate-pulse")?.style.height).toBe("333px");
+  own.unmount();
   const retry = await first.findByRole("button", { name: "Retry" });
   stored.unmount();
   first.rerender(reply("latest"));

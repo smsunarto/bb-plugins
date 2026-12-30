@@ -1,6 +1,6 @@
-// bb-plugin-genui frontend. Agents write ```ui and ```app blocks in their
-// replies. BB hands those fences to SlotFence through the code-fence renderer slot.
-// The `::ui{id="…"}` directive keeps UIs stored by the show_ui pilot rendering.
+// bb-plugin-genui frontend. Agents send UI through the render_ui tool and put its
+// `::ui{id="…"}` line in their reply, or write ```ui and ```app blocks there. BB
+// hands the line to UiDirective and the fences to SlotFence.
 // The Gen-UI Gallery page renders the example specs in gallery/.
 //
 // Compiled by `bb plugin build` into dist/app.js + dist/app.css. React and
@@ -9,7 +9,7 @@
 import "./app.css";
 import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
 import { loadRenderers, ReplyDirective, ReplyFence } from "./ui/reply";
-import type { FenceLanguage } from "./ui/Fence";
+import type { FenceLanguage } from "./core/reply";
 
 const FENCE_LANGUAGES: readonly FenceLanguage[] = ["ui", "app"];
 const Gallery = experimental_lazy(async () => ({ default: (await loadRenderers()).Gallery }));

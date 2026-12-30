@@ -7,8 +7,8 @@
 // page's CSP, and one cache serves every client. Results are values; nothing
 // here throws to the caller.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type Database from "better-sqlite3";
-import { CACHE_MIGRATIONS, WebCache, type CacheEntry } from "./cache";
+import { createDatabase, type OpenDatabase } from "../db";
+import { WebCache, type CacheEntry } from "./cache";
 import { legacyOriginal, findWikiPhoto, foundImageSchema, pickImage, searchUrl, wikiPhotoSchema, type FoundImage, type WikiPhoto } from "./commons";
 import { geocodeUrl, locatedSchema, pickLocation, type Located } from "./geocode";
 import { declaresImage, sniffImage } from "./image";
@@ -101,17 +101,9 @@ export interface WebLookups {
   isOn(): boolean;
 }
 
-export function createWebLookups(bb: BbPluginApi): WebLookups {
+export function createWebLookups(bb: BbPluginApi, database: OpenDatabase = createDatabase(bb)): WebLookups {
   const settings = bb.settings.define(WEB_SETTINGS);
-  let migrated: Database.Database | null = null;
-  const cache = new WebCache(() => {
-    const db = bb.storage.database();
-    if (db !== migrated) {
-      bb.storage.migrate(db, [...CACHE_MIGRATIONS]);
-      migrated = db;
-    }
-    return db;
-  }, CACHE_BYTES);
+  const cache = new WebCache(database, CACHE_BYTES);
 
   const inFlight = new Map<string, Promise<unknown>>();
   /** One fetch per key at a time; concurrent callers share it. */

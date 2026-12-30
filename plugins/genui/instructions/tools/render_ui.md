@@ -1,0 +1,1 @@
+Show UI in your reply. Pass a ui spec or an app's HTML, without fences. Checks compilation, input changes, files, media, https images, and an app's scripts, libraries and network use. Returns the `::ui{id="…"}` line to copy onto its own line in the final reply, or the errors to fix. Copy outside files to $BB_THREAD_STORAGE first.

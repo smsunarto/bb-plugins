@@ -140,8 +140,19 @@ export function fenceStateKey(messageId: string, language: string, index: number
   return `bb.genui.state:${messageId}#${language}#${index}`;
 }
 
-export function directiveStateKey(id: string): string {
+/** Names the message too, so a fork's copy of a `::ui` line, or the same line in a later reply, answers for itself. */
+export function directiveStateKey(messageId: string, id: string): string {
+  return `bb.genui.state:${messageId}#${id}`;
+}
+
+/** A UI of the show_ui pilot keeps the key its answers were saved under. */
+export function pilotStateKey(id: string): string {
   return `bb.genui.state:${id}`;
+}
+
+/** Until a `::ui` line's UI is read, either kind may be behind it. */
+export function directiveLoadingHeight(messageId: string, id: string): number {
+  return storedHeight(directiveStateKey(messageId, id)) ?? loadingHeight(pilotStateKey(id), "ui");
 }
 
 export function loadingHeight(key: string, language: string): number {

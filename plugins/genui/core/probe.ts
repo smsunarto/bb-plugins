@@ -3,7 +3,7 @@
 // lists emptied and filled, text cleared, each Set button pressed. A block
 // that renders cleanly at its initial state can still fail on the first drag
 // (`100 / $n` at `$n = 0`, a price table missing the option just picked);
-// check_ui reports those so the agent fixes them before replying.
+// render_ui and check_ui report those so the agent fixes them before replying.
 import type { Program } from "./ast";
 import { componentSpec } from "./catalog";
 import type { LoadedData } from "./data";

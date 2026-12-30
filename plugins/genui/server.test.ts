@@ -269,7 +269,7 @@ describe("threads that get the UI instructions, tools and repairs", () => {
   }
 
   const ALL = {
-    tools: ["check_ui", "preview_ui", "ui_examples", "ui_state"],
+    tools: ["check_ui", "preview_ui", "render_ui", "ui_examples", "ui_state"],
     instructed: true,
     repairs: 1,
   };

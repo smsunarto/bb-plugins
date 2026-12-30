@@ -10,7 +10,7 @@
 
 ## How it works
 
-Once the plugin is on, agents in the threads you read learn the components and pick them on their own. A reply carries a short `ui` block that BB draws while the reply streams. The Gen-UI Gallery page in the sidebar shows all 84 components with more than 140 examples. `bb genui render` prints any reply with its UI as plain markdown.
+Once the plugin is on, agents in the threads you read learn the components and pick them on their own. They send the UI through a tool that checks it first, so mistakes are fixed before you see the reply. The Gen-UI Gallery page in the sidebar shows all 84 components with more than 140 examples. Its Usage page shows which components agents use, counted on your bb only. `bb genui render` prints any reply with its UI as plain markdown.
 
 ## Requirements and costs
 

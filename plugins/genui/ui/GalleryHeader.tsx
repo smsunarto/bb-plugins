@@ -5,6 +5,7 @@
 //   - The chip row below it is the groups on the index (the one you're
 //     reading is marked as you scroll; a tap jumps to it), and on a
 //     component's page the other components of its group.
+// The Usage page has the same two rows: back and a search button, and the groups as filters.
 // Search opens a list under the top row on every page and phone alike: every
 // component by group while the box is empty, the matches best first as you
 // type (name, group, what it shows, an example's variant). Arrows move, Enter
@@ -25,10 +26,16 @@ import { reducedMotion } from "./components/motion";
 /** What the page shows, as the header names it. */
 export type GallerySelection =
   | { readonly kind: "index" }
+  /** The Usage page (UsagePanel.tsx), for one group or, with null, all. */
+  | { readonly kind: "usage"; readonly group: ComponentGroup | null }
   | { readonly kind: "component"; readonly name: ComponentName }
   /** `variant` is "funnel" for Chart-funnel.ui. */
   | { readonly kind: "example"; readonly name: ComponentName; readonly variant: string }
   | { readonly kind: "missing"; readonly path: string };
+
+/** The Usage page's path in the gallery; one group's is `usage/<Group>`. No component has this name. */
+export const USAGE_PATH = "usage";
+const ALL_GROUPS = "all";
 
 /** Where each index section starts, for the group chips to jump to. */
 export const groupAnchor = (group: ComponentGroup) => `genui-gallery-group-${group}`;
@@ -77,6 +84,7 @@ export function GalleryHeader({
   const listId = useId();
 
   const current = selection.kind === "component" || selection.kind === "example" ? selection.name : null;
+  const usage = selection.kind === "usage";
   const variants = useMemo(
     () => new Map([...examples].map(([name, files]) => [name, files.map((file) => file.replace(/\.ui$/, "").split("-").slice(1).join("-"))])),
     [examples],
@@ -157,7 +165,7 @@ export function GalleryHeader({
     const update = () => {
       frame = 0;
       setScrolled(root.scrollTop > 2);
-      if (current !== null) return;
+      if (current !== null || usage) return;
       const edge = (header.current?.getBoundingClientRect().bottom ?? 0) + GAP * 2;
       const atBottom = root.scrollTop + root.clientHeight >= root.scrollHeight - 2;
       const limit = atBottom ? root.getBoundingClientRect().bottom : edge;
@@ -177,7 +185,7 @@ export function GalleryHeader({
       root.removeEventListener("scroll", onScroll);
       cancelAnimationFrame(frame);
     };
-  }, [scroller, current, header]);
+  }, [scroller, current, usage, header]);
 
   const jump = (group: ComponentGroup) => {
     const target = document.getElementById(groupAnchor(group));
@@ -202,7 +210,15 @@ export function GalleryHeader({
   };
 
   const chips =
-    current === null
+    selection.kind === "usage"
+      ? [null, ...GALLERY_GROUPS].map((group) => ({
+          key: group ?? ALL_GROUPS,
+          label: group ?? "All",
+          active: group === selection.group,
+          muted: false,
+          onClick: () => go(group === null ? USAGE_PATH : `${USAGE_PATH}/${group}`),
+        }))
+      : current === null
       ? GALLERY_GROUPS.map((group) => ({ key: group, label: group, active: group === readingGroup, muted: false, onClick: () => jump(group) }))
       : componentsIn(COMPONENTS[current].group).map((name) => ({
           key: name,
@@ -261,7 +277,7 @@ export function GalleryHeader({
                 Cancel
               </Button>
             </>
-          ) : current === null ? (
+          ) : current === null && selection.kind !== "usage" ? (
             <>
               <h1 className="sr-only">Gen-UI Gallery</h1>
               <Button
@@ -278,6 +294,9 @@ export function GalleryHeader({
                   /
                 </Kbd>
               </Button>
+              <IconButton label="Usage" onClick={() => go(USAGE_PATH)} className={ICON_BUTTON}>
+                <Icon name="ChartColumn" aria-hidden />
+              </IconButton>
               <ReloadButton onReload={onReload} />
             </>
           ) : (
@@ -285,12 +304,16 @@ export function GalleryHeader({
               <IconButton
                 label={selection.kind === "example" ? `Back to ${current}` : "Back to all components"}
                 tooltip={selection.kind === "example" ? `Back to ${current}` : "All components"}
-                onClick={() => go(selection.kind === "example" ? current : "")}
+                onClick={() => go(selection.kind === "example" ? selection.name : "")}
                 className={cn(ICON_BUTTON, "-ml-2")}
               >
                 <Icon name="ArrowLeft" aria-hidden />
               </IconButton>
-              <Trail selection={selection} name={current} onGo={go} />
+              {current === null ? (
+                <h1 className="m-0 min-w-0 flex-1 truncate text-sm font-semibold text-foreground">Usage</h1>
+              ) : (
+                <Trail selection={selection} name={current} onGo={go} />
+              )}
               <Button
                 ref={trigger}
                 type="button"
@@ -310,14 +333,16 @@ export function GalleryHeader({
                   /
                 </Kbd>
               </Button>
-              <span className="hidden @lg:contents">
-                <ReloadButton onReload={onReload} />
-              </span>
+              {current === null ? null : (
+                <span className="hidden @lg:contents">
+                  <ReloadButton onReload={onReload} />
+                </span>
+              )}
             </>
           )}
         </div>
 
-        <ChipRow label={current === null ? null : COMPONENTS[current].group} chips={chips} activeKey={current ?? readingGroup} />
+        <ChipRow label={current === null ? null : COMPONENTS[current].group} chips={chips} activeKey={selection.kind === "usage" ? (selection.group ?? ALL_GROUPS) : (current ?? readingGroup)} />
 
         {open ? (
           <SearchList
@@ -335,7 +360,7 @@ export function GalleryHeader({
         ) : null}
       </div>
 
-      {current === null ? (
+      {selection.kind === "usage" ? null : current === null ? (
         <p className="m-0 mt-4 text-xs leading-5 text-muted-foreground">
           {GALLERY_ORDER.length} components, <ExampleCount count={exampleCount} /> examples, each drawn as it is in a reply.
           Buttons only show what they would send.

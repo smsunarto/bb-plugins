@@ -2,7 +2,8 @@
 // with the example specs in the plugin's gallery/ folder (gallery/<Component>.ui
 // and gallery/<Component>-<variant>.ui), rendered exactly as in a chat reply,
 // so components can be checked without a thread. `/gallery/<Component>` shows
-// one component, `/gallery/<Component>-<variant>` one example. Picks and
+// one component, `/gallery/<Component>-<variant>` one example, and
+// `/gallery/usage` how often agents use each (UsagePanel.tsx). Picks and
 // Form answers only show what they would put in the user's message; there is
 // no thread composer to stage them in.
 //
@@ -18,13 +19,14 @@ import { compile } from "../core";
 import { COMPONENTS, type ComponentName } from "../core/catalog";
 import type { rpcContract } from "../server";
 import type { GalleryExample } from "./FrameFooter";
-import { GalleryHeader, groupAnchor, type GallerySelection } from "./GalleryHeader";
+import { GalleryHeader, groupAnchor, USAGE_PATH, type GallerySelection } from "./GalleryHeader";
 import { componentsIn, GALLERY_GROUPS } from "./gallery-search";
 import { GALLERY_BLOCK_PREFIX, GALLERY_FILES, GALLERY_IMAGES, queueMount, rememberEntryHeight, reservedEntryHeight, shippedSize } from "./galleryLayout";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
 import { useMotionScope } from "./components/motion";
 import { seedHeight } from "./reservedHeight";
+import { UsagePanel } from "./UsagePanel";
 import { GalleryDrawingHeight } from "./runtime";
 
 const PANEL = "gallery";
@@ -157,6 +159,10 @@ function scopeOf(subPath: string): string {
 function routeOf(subPath: string, names: readonly string[]): Route {
   const selected = subPath === "" ? null : decodeURIComponent(subPath);
   if (selected === null) return { selected, component: null, file: undefined, selection: { kind: "index" } };
+  const [first, group] = selected.split("/");
+  if (first === USAGE_PATH) {
+    return { selected, component: null, file: undefined, selection: { kind: "usage", group: GALLERY_GROUPS.find((name) => name === group) ?? null } };
+  }
   if (isComponent(selected)) return { selected, component: selected, file: undefined, selection: { kind: "component", name: selected } };
   const file = names.find((name) => base(name) === selected);
   const component = file === undefined ? null : componentOf(file);
@@ -208,7 +214,9 @@ export function GalleryPanel({ subPath }: { subPath: string }) {
           onReload={reload}
         />
         <div ref={body} data-gallery-body="" className="mt-6 flex flex-col gap-10">
-          {failed !== null ? (
+          {route.selection.kind === "usage" ? (
+            <UsagePanel group={route.selection.group} onOpen={go} />
+          ) : failed !== null ? (
             <Notice>Couldn&apos;t list the examples: {failed}</Notice>
           ) : (
             <GalleryBody

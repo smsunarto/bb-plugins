@@ -3,7 +3,7 @@
 import { useLayoutEffect, useState, type FunctionComponent } from "react";
 import { act, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
-import { mountUnanswered } from "@bb-plugins/testing/unanswered";
+import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { rememberHeight } from "./ui/reservedHeight";
 
@@ -47,6 +47,7 @@ async function unanswered(registration: object, props: object, options = {}) {
   slots.push(slot as unknown as Slot);
   return slot as unknown as Slot;
 }
+const STORED = { source: 'Metric("Requests", "18.2k")', language: "ui", order: 1 };
 const message = { id: "msg_1", threadId: "thr_1", turnId: "turn_1", projectId: "proj_1" };
 
 it("a reply's block claims nothing before its data arrives", async () => {
@@ -75,7 +76,7 @@ it("a stored UI holds the height it had, and is there at once the next time", as
   const placeholder = first.container.querySelector<HTMLElement>(".animate-pulse")!;
   expect(placeholder.style.height).toBe("333px");
 
-  const get_ui = vi.fn(async () => ({ source: 'Metric("Requests", "18.2k")' }));
+  const get_ui = vi.fn(async () => STORED);
   const read = await unanswered(app.messageDirectives[0]!, props("storedui02"), {
     rpc: { get_ui },
   });
@@ -101,13 +102,13 @@ it("a stored UI holds the height it had, and is there at once the next time", as
 
 it("a copy of a stored UI shows it when the first copy reads it as the second appears", async () => {
   const Directive = app.messageDirectives[0]!.component as unknown as FunctionComponent<object>;
-  let answer!: (ui: { source: string }) => void;
-  const get_ui = vi.fn(() => new Promise<{ source: string }>((resolve) => (answer = resolve)));
+  let answer!: (ui: typeof STORED) => void;
+  const get_ui = vi.fn(() => new Promise<typeof STORED>((resolve) => (answer = resolve)));
   // The answer lands after the second copy rendered and before its effects run.
   function Copies(props: object) {
     const [second, setSecond] = useState(false);
     useLayoutEffect(() => {
-      if (second) answer({ source: 'Metric("Requests", "18.2k")' });
+      if (second) answer(STORED);
     }, [second]);
     return (
       <>
@@ -135,4 +136,48 @@ it("the gallery claims nothing before its examples are listed", async () => {
   expect(slot.container.querySelector(".animate-pulse")).not.toBeNull();
   const added = await unanswered(app.navPanels[0]!, { subPath: "AddedAfterTheBuild" });
   expect(added.container.querySelector('[aria-label="Loading the example"]')).not.toBeNull();
+});
+
+it("a ::ui line asks for its UI as its own thread, and shows an app too", async () => {
+  const get_ui = vi.fn(async () => ({ ...STORED, source: "<p>Hi</p>", language: "app" }));
+  const slot = await unanswered(
+    app.messageDirectives[0]!,
+    { attributes: { id: "storedapp1" }, source: "", message, openWorkspaceFile: null },
+    { rpc: { get_ui } },
+  );
+  expect(get_ui).toHaveBeenCalledWith({ threadId: "thr_1", id: "storedapp1" });
+  expect(slot.container.querySelector("iframe")).not.toBeNull();
+});
+
+it("one thread's copy of a ::ui line never answers from another's", async () => {
+  const get_ui = vi.fn(async ({ threadId }: { threadId: string }) =>
+    threadId === "thr_1" ? STORED : null,
+  );
+  const show = (threadId: string) =>
+    unanswered(
+      app.messageDirectives[0]!,
+      {
+        attributes: { id: "storedui04" },
+        source: "",
+        message: { ...message, threadId },
+        openWorkspaceFile: null,
+      },
+      { rpc: { get_ui } },
+    );
+  expect((await show("thr_1")).container.textContent).toContain("18.2k");
+  const other = await show("thr_2");
+  expect(other.container.textContent).toBe("This UI is no longer available.");
+  expect(get_ui).toHaveBeenCalledTimes(2);
+});
+
+it("a ::ui line that couldn't load shimmers again on a retry", async () => {
+  const { read, retry } = failedRead();
+  const slot = renderSlot(
+    app.messageDirectives[0]! as never,
+    { attributes: { id: "storedui05" }, source: "", message, openWorkspaceFile: null } as never,
+    { rpc: { get_ui: read } } as never,
+  );
+  await waitFor(() => expect(slot.container.textContent).toContain("couldn't be loaded"));
+  await retry(slot.container, "Try again");
+  expect(slot.container.querySelector(".animate-pulse")).not.toBeNull();
 });

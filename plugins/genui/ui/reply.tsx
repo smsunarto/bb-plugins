@@ -5,7 +5,7 @@ import type {
 import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useEffect, useState } from "react";
-import { directiveStateKey, fenceStateKey, loadingHeight } from "./reservedHeight";
+import { directiveLoadingHeight, fenceStateKey, loadingHeight } from "./reservedHeight";
 
 type Renderers = typeof import("./renderers");
 type Reply =
@@ -66,7 +66,7 @@ function ReplyBlock(props: Reply) {
             fenceStateKey(props.fence.message.id, props.fence.language, props.fence.index),
             props.fence.language,
           )
-        : loadingHeight(directiveStateKey(props.directive.attributes.id), "ui");
+        : directiveLoadingHeight(props.directive.message.id, props.directive.attributes.id);
     return (
       <Skeleton
         aria-label="Loading block"

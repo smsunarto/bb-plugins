@@ -1,4 +1,4 @@
-// check_ui for ```app pages. An app runs in a sandboxed frame with no network
+// render_ui's and check_ui's checks for app pages. An app runs in a sandboxed frame with no network
 // and no dialogs, so the usual ways a page breaks there are visible in its
 // source: a script that doesn't parse (top-level await in a classic script,
 // a typo), anything that reaches for the network (CDN scripts and styles,
@@ -10,7 +10,7 @@ import { appLibraries } from "./appLibraries";
 import { formatDiagnostics } from "./index";
 import type { Diagnostic } from "./types";
 
-/** check_ui's cap for an app page (a ```ui spec has its own, smaller one). */
+/** The cap for an app page (a ```ui spec has its own, smaller one). */
 export const MAX_APP_CHARS = 100_000;
 
 const NO_NETWORK = "apps have no network";
@@ -101,22 +101,25 @@ export function lintApp(html: string): Diagnostic[] {
     .map(({ offset: _offset, ...finding }) => finding);
 }
 
-/** check_ui's report for an app: what to fix, or a plain statement that nothing was found. */
-export function checkApp(html: string): { readonly ok: boolean; readonly report: string } {
+/** The report for an app: what to fix, or a plain statement that nothing was found. An app with only warnings passes. */
+export function checkApp(html: string): { readonly ok: boolean; readonly report: string; readonly warnings?: string } {
   if (html.length > MAX_APP_CHARS) {
-    return { ok: false, report: `The app has ${html.length} characters; check_ui reads up to ${MAX_APP_CHARS}.` };
+    return { ok: false, report: `The app has ${html.length} characters; the limit is ${MAX_APP_CHARS}.` };
   }
   const findings = lintApp(html);
   if (findings.length === 0) {
     return {
       ok: true,
       report:
-        "No errors or warnings in the app. Checked: script syntax, network use, dialogs, genui calls outside a handler, 100vh heights. check_ui reads the page; it doesn't run it.",
+        "No errors or warnings in the app. Checked: script syntax, network use, dialogs, genui calls outside a handler, 100vh heights. The page was read, not run.",
     };
   }
+  const ok = !findings.some((finding) => finding.severity === "error");
+  const listed = formatDiagnostics(findings);
   return {
-    ok: !findings.some((finding) => finding.severity === "error"),
-    report: `Fix before replying (lines are the app's):\n${formatDiagnostics(findings)}`,
+    ok,
+    report: `Fix before replying (lines are the app's):\n${listed}`,
+    ...(ok ? { warnings: `Warnings (lines are the app's):\n${listed}` } : {}),
   };
 }
 
