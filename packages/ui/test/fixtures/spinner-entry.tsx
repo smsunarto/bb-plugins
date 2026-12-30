@@ -12,7 +12,9 @@ import {
   InputGroupText,
 } from "../../src/input-group";
 import { Item, ItemMedia, ItemTitle } from "../../src/item";
+import { Skeleton } from "../../src/skeleton";
 import { Spinner } from "../../src/spinner";
+import { StatusDot } from "../../src/status-dot";
 import { cn } from "../../src/utils";
 
 /** What a loading control shows in the Spinner's place at rest: bb's icon in the same classes. */
@@ -169,10 +171,17 @@ const places: Record<string, (Mark: typeof Still) => ReactNode> = {
 };
 
 createRoot(document.getElementById("root")!).render(
-  Object.entries(places).map(([name, place]) => (
-    <section key={name} data-place={name}>
-      <div data-mark="still">{place(Still)}</div>
-      <div data-mark="spinner">{place(Spinner)}</div>
-    </section>
-  )),
+  <>
+    {/* Shown by the one test about them, so they add no frames to the others. */}
+    <div id="pulses" hidden>
+      <Skeleton className="h-4" />
+      <StatusDot pulse />
+    </div>
+    {Object.entries(places).map(([name, place]) => (
+      <section key={name} data-place={name}>
+        <div data-mark="still">{place(Still)}</div>
+        <div data-mark="spinner">{place(Spinner)}</div>
+      </section>
+    ))}
+  </>,
 );

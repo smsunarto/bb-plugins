@@ -1,9 +1,9 @@
 import type { HTMLAttributes } from "react";
-import { useActivityMotion } from "./hooks/use-activity-motion";
+import { useActivityPulse } from "./hooks/use-activity-motion";
 import { cn } from "./utils";
 
 export function Skeleton({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  const motion = useActivityMotion("pulse");
+  const motion = useActivityPulse();
   return (
     <div
       ref={motion.ref}

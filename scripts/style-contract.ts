@@ -76,6 +76,12 @@ export const rules: readonly Rule[] = [
     fix: "Keep a heading on one line: use truncate (with min-w-0 in a flex row) and a title attribute for the full text; only paragraph text wraps.",
   },
   {
+    id: "own-spinner",
+    pattern: /\banimate-spin\b/g,
+    extensions: [".tsx"],
+    fix: "Use Spinner from @bb-plugins/ui/spinner, which steps with bb's own spinners and stops out of view.",
+  },
+  {
     id: "universal-bucket",
     pattern: /(?<![\w-])(?:space-[xy]-|divide-[xy](?![\w-]))/g,
     extensions: [".tsx", ".ts"],

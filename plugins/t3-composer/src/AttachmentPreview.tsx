@@ -18,6 +18,7 @@ import {
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Spinner } from "@bb-plugins/ui/spinner";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { cn } from "@/lib/utils";
 
@@ -95,7 +96,7 @@ function ImageUploadPreview({ file }: { file: File }) {
         ) : null}
       </span>
       <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-background/90 py-1 text-xs text-foreground">
-        <Icon name="Loading" className="size-3 animate-spin motion-reduce:animate-none" />
+        <Spinner className="size-3" />
         Uploading
       </span>
     </output>
@@ -224,10 +225,7 @@ function FileUploadPreview({ file }: { file: File }) {
             <span className="min-w-0 flex-1 truncate" title={file.name}>
               {file.name}
             </span>
-            <Icon
-              name="Loading"
-              className="size-3 shrink-0 animate-spin motion-reduce:animate-none"
-            />
+            <Spinner className="size-3" />
           </>
         }
       />

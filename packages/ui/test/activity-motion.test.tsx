@@ -41,7 +41,7 @@ afterEach(cleanup);
 const see = (target: Element, isIntersecting: boolean) =>
   act(async () => entries!([{ target, isIntersecting }]));
 
-test("pauses each loading cue off screen, resumes it, and lets go on unmount", async () => {
+test("stops each loading cue off screen, starts it again, and lets go on unmount", async () => {
   const { container, unmount } = render(
     <>
       <Skeleton className="h-4" />
@@ -52,10 +52,7 @@ test("pauses each loading cue off screen, resumes it, and lets go on unmount", a
   const cues = [...container.children];
   expect([...observed]).toEqual(cues);
   for (const cue of cues) {
-    expect(cue.className).toMatch(/\banimate-(pulse|spin)\b/);
-    expect(cue.className).toContain(
-      "[&:is([data-motion-offscreen],[inert]_*)]:[animation-play-state:paused]",
-    );
+    expect(cue.className).toMatch(/\banimate-pulse\b|-spin\b/);
     await see(cue, false);
     expect(cue.hasAttribute("data-motion-offscreen")).toBe(true);
     await see(cue, true);
