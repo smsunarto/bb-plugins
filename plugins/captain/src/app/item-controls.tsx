@@ -52,7 +52,7 @@ import { ItemText } from "./item-text.tsx";
 import { HELD, HeldFill, useMeant, useSteadyRead } from "./loading.tsx";
 import { prefillText } from "./other-drafts.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
-import { isShipAsk, readHold, shipAskTitle, shipOpener } from "./ship-ask.tsx";
+import { isShipAsk, offersRetry, readHold, shipAskTitle, shipOpener } from "./ship-ask.tsx";
 import { shipStore, useShipPress, type SendShip, type ShipState } from "./ship-check.ts";
 import { itemTitle, useDefer } from "./snooze.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
@@ -135,7 +135,8 @@ export function useShipAskReview(captainId: string, item: QueueItem | undefined)
   const stopped = later >= 0 ? stop : undefined;
   // An older review is not said beside the server's word, nor in what words it could not be read.
   const error = read.error && { ...read.error, message: "" };
-  const review = later > 0 ? { ...read, data: undefined, error } : read;
+  const review =
+    ask && later > 0 ? { ...read, data: undefined, error, offered: offersRetry(ask, read) } : read;
   const hold = stopped ?? (ask ? readHold(ask, review) : undefined);
   const { step, failed } = pressed ?? {};
   return {

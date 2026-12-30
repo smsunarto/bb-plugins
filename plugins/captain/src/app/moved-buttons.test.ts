@@ -532,15 +532,17 @@ test.each(Object.entries(LONG))(
       await sized(page);
       await pass(page, after);
       const at = await middleOf(ship);
+      const before = await page.evaluate(() => window.captain.state().seen.length);
       await page.mouse.click(at.x, at.y);
       await until(
         page,
-        () => {
+        (sent) => {
           const answers = document.querySelector("[data-captain-ship-answers]");
-          return !answers?.textContent.includes("Checking…");
+          const { length } = window.captain.state().seen;
+          return length === sent && !answers?.textContent.includes("Checking…");
         },
-        null,
-        "an end",
+        before + 1,
+        "the server's answer to this press",
       );
       return page.evaluate(() => window.captain.state().seen.at(-1));
     };

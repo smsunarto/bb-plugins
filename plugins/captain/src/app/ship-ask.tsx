@@ -58,6 +58,8 @@ export type ShipReviewQueryState = {
   error: { message: string } | null;
   isFetching: boolean;
   refetch: () => unknown;
+  /** Its `data` is no longer said, and offered to read the checks again (see `offersRetry`). */
+  offered?: boolean;
 };
 
 /** The live review has neither answered nor failed yet. */
@@ -182,6 +184,7 @@ function readFacts(item: AskItem, review: ShipReviewQueryState) {
     verdict: preview?.verdict ?? item.verdict ?? null,
     headMatched: isLiveHeadMatched(review, summary),
     headUnknown: review.data?.liveHead === "unknown",
+    offered: review.offered === true,
   };
 }
 
@@ -484,10 +487,14 @@ function readStatuses(
       error !== null ||
       stale ||
       // The server refused for the checks: a line gone until they are read would move the reason.
-      (unread && about === "checks") ||
+      (facts.offered && about === "checks") ||
       (live !== null && !["passed", "none"].includes(live.checks.status)),
   };
 }
+
+/** Whether what a review says of a change comes with a way to read its checks again. */
+export const offersRetry = (item: AskItem, review: ShipReviewQueryState): boolean =>
+  readStatuses(readFacts(item, review)).again;
 
 /** What ships and where. The branch gives way first; the row's tooltip holds it whole. */
 function ShipPath(props: { preview: ShipSummary | ShipPreview | null; direct: boolean }) {

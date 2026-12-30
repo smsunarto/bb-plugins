@@ -468,6 +468,27 @@ describe.each(["banner", "Overview"] as const)("an opened question in the %s", (
     U.btn(slot, "Retry checks");
   });
 
+  test("Retry checks stays through a refusal for the checks, and does not come up for one", async () => {
+    const none = A.makeShipChecks({ status: "none", total: 0, items: [] });
+    for (const [checks, reason, offers] of [
+      [none, "No checks yet", false],
+      [FAILED, "2 checks failed", true],
+    ] as const) {
+      const { slot, reviews } = await openShip(where, A.makeShipSummary(), refusing(reason));
+      const offered = () => slot.queryAllByRole("button", { name: "Retry checks" }).length > 0;
+      const review = answerOf(A.makeShipSummary({ checks }));
+      reviews.at(-1)!.resolve({ ...review, readAt: 1 });
+      await U.findId(slot, "ship-checks-badge");
+      expect(offered(), reason).toBe(offers);
+      U.mouse(U.btn(slot, SHIP));
+      // The badge goes, as the server's word is newer than the review.
+      await waitFor(() => expect(U.queryId(slot, "ship-checks-badge")).toBeNull());
+      U.hasText(U.byId(slot, "ship-trouble"), reason);
+      expect(offered(), reason).toBe(offers);
+      A.cleanupBannerTest();
+    }
+  });
+
   test("only what says the reason counts as read, whatever else speaks against the change", async () => {
     const direct = A.makeShipSummary({
       path: "direct",
