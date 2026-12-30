@@ -155,12 +155,14 @@ describe("bb captain ask --kind plan", () => {
     expect(host.server.store.asksOf(captainId)).toEqual([]);
   });
 
-  test("a rerun with a changed plan is refused, and keeps the open ask and its plan", async () => {
+  test("a rerun with a changed plan opens a new ask in place of the old one", async () => {
     const { host, captainId, file, openPlan } = await planHost({ open: true });
     const again = await openPlan(file("plan2.md", `${PLAN}3. More.\n`));
 
-    expectCliRefused(again, "a1 is still open, and this would change its plan");
-    expect(host.server.store.asksOf(captainId)).toMatchObject([{ id: "a1", detail: PLAN }]);
+    expect(firstResult(again)).toMatchObject({ id: "a2", state: "open", replaces: "a1" });
+    expect(host.server.store.asksOf(captainId, { open: true })).toMatchObject([
+      { id: "a2", detail: `${PLAN}3. More.\n` },
+    ]);
   });
 });
 

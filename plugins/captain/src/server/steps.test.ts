@@ -558,6 +558,34 @@ describe("binding a secret step to its request", () => {
     );
   });
 
+  test("asked anew, the same steps take their bound request along; other steps need a new one", async () => {
+    const t = await stepsHost();
+    const title = "Set up the Convex team, project and deploy key";
+    const taskless = (detail: string, file: string) =>
+      t.as(["ask", title, "--kind", "access", "--detail", detail, "--steps-file", file]);
+    const path = writeDrive(t.host, t.captainId, "crew/all.json", JSON.stringify(CONVEX));
+    expectCliOk(await taskless("Words.", path));
+    t.setPending("pint_key");
+    expectCliOk(await t.bind("a2", 4));
+    const seen = t.host.rpcInvalidations().length;
+    expect((await taskless("Other words.", path)).stderr).toBe("note: a3 open, replaces a2\n");
+    expect(t.host.rpcInvalidations().slice(seen).flat()).toEqual([
+      asksTag(t.captainId),
+      crewTag(t.captainId),
+    ]);
+    expect(claims(await t.crew())).toEqual([
+      { key: "blocked:pint_key", claim: { askId: "a3", step: 3 } },
+    ]);
+    // One request fills one step, of the question it was bound for.
+    const other = [{ title: "Read this first", action: { kind: "confirm" } }, CONVEX.steps[3]];
+    const file = writeDrive(t.host, t.captainId, "crew/other.json", JSON.stringify(other));
+    expect((await taskless("Other words.", file)).stderr).toContain("ask bind a4 --step 2");
+    expect(claims(await t.crew())).toEqual([{ key: "blocked:pint_key", claim: null }]);
+    expect(await t.bindRefused("a4", 2, "--interaction", "pint_key")).toContain(
+      "it already fills step 4 of",
+    );
+  });
+
   test("a request the user already submitted in bb's own form binds by id and reads sent", async () => {
     const t = await stepsHost();
     const done = t.req("pint_done");

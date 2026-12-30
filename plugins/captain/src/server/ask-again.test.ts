@@ -9,6 +9,7 @@ import {
   png,
   writeDrive,
 } from "../../test/test-host.ts";
+import { bannerButtonBlockers } from "./asks.ts";
 
 /** What `bb captain ask` refuses because the banner has it, and what asking again changes. */
 
@@ -56,6 +57,7 @@ async function session() {
   };
 }
 
+type Session = Awaited<ReturnType<typeof session>>;
 const LATER = "Remind me later";
 
 describe("a choice that repeats a banner button", () => {
@@ -75,10 +77,11 @@ describe("a choice that repeats a banner button", () => {
   ])("%s is refused, naming it and the button, and nothing is written", async (choice, button) => {
     const s = await session();
     const label = choice.split("|")[0]!.trim();
-    const refused = expectCliRefused(await s.as(ask(["Redis", choice, "SQLite"])));
-    expect(refused.stderr).toBe(
-      `captain ask refused: 1 blocker\n  choice ${JSON.stringify(label)} repeats the banner's own ${button} button; ` +
-        `fix: bb captain ask '${TITLE}' --kind decision --task ${KEY} --option Redis --option SQLite --detail '${DETAIL}'\n`,
+    expectCliRefused(
+      await s.as(ask(["Redis", choice, "SQLite"])),
+      "refused: 1 blocker\n",
+      `choice ${JSON.stringify(label)} repeats the banner's own ${button} button`,
+      /fix: run the same command without --option \S/u,
     );
     await s.nothingAsked();
   });
@@ -91,32 +94,15 @@ describe("a choice that repeats a banner button", () => {
     },
   );
 
-  test("the fix keeps every other flag and each choice's explanation, and works as printed", async () => {
+  test("the fix names each choice to leave out, and leaving them out works", async () => {
     const s = await session();
-    const extra = ["--kind", "access", "--url", "https://example.dev/a?b=1&c=2", "--bb-browser"];
-    const labels = ["Grant | It's the team's", "Other", "Deny", "Later"];
-    const { stderr } = expectCliRefused(await s.as(ask(labels, DETAIL, ...extra)));
+    const { stderr } = expectCliRefused(
+      await s.as(ask(["Grant", "Other", "Deny", "Not now | Tomorrow", "Later"])),
+    );
     expect(stderr).toContain(
-      `choice "Other" repeats the banner's own Other… button and "Later" repeats the banner's own ${LATER} button`,
+      'fix: run the same command without --option Other and --option "Not now" and --option Later\n',
     );
-    const words = [
-      ...stderr
-        .split("fix: bb captain ")[1]!
-        .trim()
-        .matchAll(/'(?:[^']|'\\'')*'|\S+/gu),
-    ];
-    const argv = words.map(([word]) =>
-      word.replaceAll("'\\''", "\0").replaceAll("'", "").replaceAll("\0", "'"),
-    );
-    expectCliOk(await s.as(argv));
-    expect(await s.banner()).toMatchObject([
-      {
-        askKind: "access",
-        options: ["Grant", "Deny"],
-        optionDetails: ["It's the team's", null],
-        link: { url: "https://example.dev/a?b=1&c=2", bbBrowser: true },
-      },
-    ]);
+    expectCliOk(await s.as(ask(["Grant", "Deny"])));
   });
 
   test("with fewer than two choices left, it says how to ask instead", async () => {
@@ -124,16 +110,19 @@ describe("a choice that repeats a banner button", () => {
     for (const labels of [
       ["Done", "Later"],
       ["Later", "Dismiss"],
+      // Equal or empty choices are no real ones.
+      ["Redis", "redis", "Later"],
+      ["Redis", "", "Later"],
     ]) {
       const { stderr } = expectCliRefused(await s.as(ask(labels)));
       expect(stderr).toContain("bb captain post <text> --kind blocker --url <https-url>");
       expect(stderr).toContain("give another real choice");
-      expect(stderr).not.toContain("fix: bb captain ask");
+      expect(stderr).not.toContain("run the same command");
     }
     await s.nothingAsked();
   });
 
-  test("it is refused before the detail's images are stored", async () => {
+  test("every error shows at once, and no image is stored", async () => {
     const s = await session();
     s.host.harness.inspection.sdk.stub("files.read", async ({ path }: { path: string }) => ({
       path,
@@ -145,25 +134,41 @@ describe("a choice that repeats a banner button", () => {
     const images = () =>
       s.host.bb.storage.database().prepare("SELECT id FROM item_images").all().length;
     const withImage = "Look:\n\n![After](/shots/after.png)";
-    expectCliRefused(await s.as(ask(["Redis", "SQLite", "Later"], withImage)));
-    expect(images()).toBe(0);
     // An older question on another task is no reason to let the choice through.
     s.host.addTask("BBP-2");
     s.stored({ options: ["Redis", "SQLite", "Later"] });
-    const elsewhere = ask(["Redis", "SQLite", "Later"], withImage).with(3, "BBP-2");
-    expectCliRefused(
-      await s.as(elsewhere),
-      `fix: bb captain ask '${TITLE}' --kind decision --task BBP-2 --option Redis --option SQLite --detail`,
+    const on = (task: string, labels: string[]) => ask(labels, withImage).with(3, task);
+    const { stderr } = expectCliRefused(
+      await s.as(on("BBP-99", ["Redis", "Keep it in memory", "Later"])),
+      "refused: 3 blockers",
+      "is 17 columns",
+      'choice "Later" repeats',
     );
-    // Nor is a task that cannot be read.
-    expectCliRefused(await s.as(elsewhere.with(3, "BBP-99")), "BBP-99");
+    expect(stderr).toContain("BBP-99");
+    const access = [...on("BBP-99", ["Redis", "Later"]).slice(0, -1), " "];
+    const link = ["--kind", "access", "--url", "http://example.com/", "--steps-file", "-"];
+    expectCliRefused(
+      await s.as([...access, ...link]),
+      "refused: 5 blockers",
+      "an ask needs detail",
+      'choice "Later" repeats',
+      "https://",
+      "cannot read stdin",
+      "BBP-99",
+    );
+    expectCliRefused(await s.as(on("BBP-2", ["Redis", "SQLite", "Later"])), "--option Later");
     s.host.tasks.failing.add("getTaskByKey");
-    const { stderr } = expectCliRefused(await s.as(elsewhere), "1 blocker");
-    expect(stderr).not.toContain("ask again without");
+    expectCliRefused(await s.as(on("BBP-2", ["Redis", "SQLite", "Later"])), "--option Later");
     s.host.tasks.failing.clear();
     expect(images()).toBe(0);
-    expectCliOk(await s.as(ask(["Redis", "SQLite"], withImage).with(3, "BBP-2")));
+    expectCliOk(await s.as(on("BBP-2", ["Redis", "SQLite"])));
     expect(images()).toBe(1);
+  });
+
+  test("a very long choice is checked at once", () => {
+    const started = performance.now();
+    expect(bannerButtonBlockers([`${". ".repeat(500_000)}a`, "Redis"])).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 
   test("a question asked before this rule reads, reruns and answers; new choices follow the rule", async () => {
@@ -171,6 +176,7 @@ describe("a choice that repeats a banner button", () => {
     s.stored({ options: ["Done", "Later"] });
     expect(expectCliOk(await s.as(ask(["Done", "Later"]))).stdout).toContain("a1  exists");
     expectCliRefused(await s.as(ask(["Later", "Done"])), 'choice "Later" repeats');
+    expectCliRefused(await s.as(ask(["Done", "Later"], "Other.")), 'choice "Later" repeats');
     expect(await s.banner()).toMatchObject([{ options: ["Done", "Later"] }]);
     expect(await s.rpc("resolveAsk", { askId: "a1", answer: "Later" })).toMatchObject({
       state: "answered",
@@ -200,46 +206,85 @@ describe("a choice that repeats a banner button", () => {
 });
 
 describe("asking again under a title that is still open", () => {
+  const REPLACED = "The Captain replaced this question with a newer one.";
+
   test.each(["decision", "access", "improve"])(
-    "a %s question takes new choices and a new order, and says so",
+    "a %s question that says something else is replaced by a new one",
     async (kind) => {
       const s = await session();
-      const again = (...labels: string[]) => s.as(ask(labels, DETAIL, "--kind", kind));
-      expectCliOk(await again("Redis | Fast", "SQLite"));
-      const pushes = s.host.pushes.length;
-
-      const updated = expectCliOk(await again("Postgres | Shared", "Redis | Fast"));
-      expect(updated.stdout).toBe(`a1  updated  ${kind}  ${KEY}  ${TITLE}\n`);
-      expect(updated.stderr).toBe(
-        'note: a1 was already open, and now has the choices "Postgres", "Redis"\n',
-      );
-      expect(await s.banner()).toMatchObject([
-        { id: "a1", options: ["Postgres", "Redis"], optionDetails: ["Shared", "Fast"] },
-      ]);
-      expect(s.invalidations()).toContain(`asks:${s.captainId}`);
-
-      // The first choice is the recommended one, so an order alone counts.
-      expect((await again("Redis | Fast", "Postgres | Shared")).stdout).toContain("a1  updated");
-      expect(await s.banner()).toMatchObject([
-        { options: ["Redis", "Postgres"], optionDetails: ["Fast", "Shared"] },
-      ]);
-      const same = expectCliOk(await again("Redis | Fast", "Postgres | Shared"));
+      const again = (labels: string[], detail = DETAIL) =>
+        s.as(ask(labels, detail, "--kind", kind));
+      expectCliOk(await again(["Redis | Fast", "SQLite"]));
+      const same = expectCliOk(await again(["Redis | Fast", "SQLite"]));
       expect([same.stdout.split("  ")[1], same.stderr]).toEqual(["exists", ""]);
-      expect(s.host.pushes).toHaveLength(pushes);
+
+      const changes: [string[], string?][] = [
+        [["Redis | Fast", "Disk"]],
+        [["Disk", "Redis | Fast"]],
+        [["Disk", "Redis | Slow"]],
+        [["Disk", "Redis | Slow"], "Other words."],
+      ];
+      for (const [index, [labels, detail]] of changes.entries()) {
+        const [old, id] = [`a${index + 1}`, `a${index + 2}`];
+        const seen = s.host.rpcInvalidations().length;
+        const { stdout, stderr } = expectCliOk(await again(labels, detail));
+        expect(stdout).toBe(`${id}  open  ${kind}  ${KEY}  ${TITLE}\n`);
+        expect(stderr).toBe(`note: ${id} open, replaces ${old}\n`);
+        // The banner alone refreshes, once.
+        expect(s.host.rpcInvalidations().slice(seen).flat()).toEqual([`asks:${s.captainId}`]);
+        expect(await s.banner()).toMatchObject([
+          { id, options: labels.map((label) => label.split(" |")[0]), detail: detail ?? DETAIL },
+        ]);
+        expect(s.record(old)).toMatchObject({ answer: "Superseded", answeredBy: "captain" });
+        expect(s.host.tasks.comments.at(-1)!.body).toContain(`(${id}, replaces ${old})`);
+      }
+      // Closing one wakes nobody and leaves nothing to deliver.
+      expect(s.host.sent).toEqual([]);
+      expect(s.host.server.store.undeliveredAnswers()).toEqual([]);
     },
   );
 
-  test("an access question asked again without choices has none, and says so", async () => {
+  test("the JSON names the question it replaces", async () => {
     const s = await session();
-    const again = (...labels: string[]) => s.as(ask(labels, DETAIL, "--kind", "access"));
-    expectCliOk(await again("Grant", "Deny"));
-    expect(expectCliOk(await again()).stderr).toBe(
-      "note: a1 was already open, and now has no choices\n",
-    );
-    expect(await s.banner()).toMatchObject([{ options: [] }]);
+    await s.as(ask(["Redis", "SQLite"]));
+    const { json } = await s.asJson(ask(["Redis", "Disk"]));
+    expect(json.results).toMatchObject([{ id: "a2", state: "open", replaces: "a1" }]);
   });
 
-  test("new choices pass the rules of a new question, or nothing changes", async () => {
+  test("an access question asked again without choices has none; without a link it keeps its own", async () => {
+    const s = await session();
+    const access = (labels: string[], ...extra: string[]) =>
+      s.as(ask(labels, DETAIL, "--kind", "access", ...extra));
+    expectCliOk(await access(["Grant", "Deny"], "--url", "https://example.dev/1"));
+    expectCliOk(await access([]));
+    expect(await s.banner()).toMatchObject([
+      { id: "a2", options: [], link: { url: "https://example.dev/1" } },
+    ]);
+    expect(expectCliOk(await access([])).stdout).toContain("a2  exists");
+    expectCliOk(await access([], "--url", "https://example.dev/2"));
+    expect(await s.banner()).toMatchObject([{ id: "a3", link: { url: "https://example.dev/2" } }]);
+  });
+
+  test("what still comes for the old question is refused, and changes nothing", async () => {
+    const s = await session();
+    expectCliOk(await s.as(ask(["Redis", "SQLite"])));
+    expectCliOk(await s.as(ask(["Redis", "Disk"])));
+    const [before, next] = [s.record("a1"), s.record("a2")];
+    const row = { captainId: s.captainId, key: "ask:a1" };
+    for (const [method, input] of [
+      ["resolveAsk", { askId: "a1", answer: "SQLite" }],
+      ["resolveAsk", { askId: "a1", answer: "Redis" }],
+      ["resolveAsk", { askId: "a1", answer: "Superseded" }],
+      ["dismiss", row],
+      ["defer", { ...row, action: "later" }],
+      ["defer", { ...row, action: "skip" }],
+    ] as const)
+      await expect(s.rpc(method, input), method).rejects.toThrow(REPLACED);
+    expect([s.record("a1"), s.record("a2")]).toEqual([before, next]);
+    expect(s.host.sent).toEqual([]);
+  });
+
+  test("a rerun that breaks a rule leaves the open question", async () => {
     const s = await session();
     expectCliOk(await s.as(ask(["Redis", "SQLite"])));
     expectCliRefused(await s.as(ask(["Redis", "Keep it in memory"])), "is 17 columns");
@@ -247,38 +292,27 @@ describe("asking again under a title that is still open", () => {
       await s.as(ask(["Redis", `Disk | ${"x".repeat(121)}`])),
       "option 2's detail is not one line",
     );
-    expect(await s.banner()).toMatchObject([{ options: ["Redis", "SQLite"] }]);
+    expect(await s.banner()).toMatchObject([{ id: "a1", options: ["Redis", "SQLite"] }]);
   });
 
-  test("new choices on a question the user put off say when they see it", async () => {
+  test("one the user put off stays put off, with no push, and the output says until when", async () => {
     const s = await session();
     expectCliOk(await s.as(ask(["Redis", "SQLite"])));
     const until = s.host.now() + 3_600_000;
     await s.rpc("defer", { captainId: s.captainId, key: "ask:a1", action: "later", until });
-    expect(expectCliOk(await s.as(ask(["Redis", "Disk"]))).stderr).toContain(
-      `the user put it off, so they see it at ${new Date(until).toISOString()}`,
+    const pushes = s.host.pushes.length;
+    const again = ask(["Redis", "Disk"]);
+    expect(expectCliOk(await s.as(again)).stderr).toBe(
+      `note: a2 open, replaces a1; the user put it off, so they see it at ${new Date(until).toISOString()}\n`,
     );
-    expect(await s.banner()).toMatchObject([{ snoozedUntil: until }]);
+    expect(await s.banner()).toMatchObject([{ id: "a2", snoozedUntil: until }]);
+    expect(s.host.pushes).toHaveLength(pushes);
+    s.host.setNow(until + 1);
+    expectCliOk(await s.as(again));
+    expect(s.host.pushes).toHaveLength(pushes + 1);
   });
 
-  test.each([
-    ["detail", ask(["Redis", "Disk"], "Other words."), "detail"],
-    ["explanation", ask(["Redis | Slow", "SQLite"]), 'explanation of "Redis"'],
-  ])("another %s is refused; the command it prints closes the old one", async (_, again, why) => {
-    const s = await session();
-    expectCliOk(await s.as(ask(["Redis | Fast", "SQLite"])));
-    const before = s.record();
-    expectCliRefused(
-      await s.as(again),
-      `a1 is still open, and this would change its ${why}`,
-      "bb captain ask resolve a1 --answer Replaced",
-    );
-    expect(s.record()).toEqual(before);
-    expectCliOk(await s.as(["ask", "resolve", "a1", "--answer", "Replaced"]));
-    expect(expectCliOk(await s.as(again)).stdout).toContain("a2  open");
-  });
-
-  test("another plan is refused; its Captain closes the old one, which approves nothing", async () => {
+  test("another plan replaces the old one, which approves nothing", async () => {
     const s = await session();
     const plan = (words: string) =>
       s.as([
@@ -293,64 +327,47 @@ describe("asking again under a title that is still open", () => {
       ]);
     expectCliOk(await plan("One.\n"));
     expect(expectCliOk(await plan("One.\n")).stdout).toContain("a1  exists");
-    expectCliRefused(await plan("Two.\n"), "a1 is still open, and this would change its plan");
-    expect(s.record()?.detail).toBe("One.\n");
-
-    const resolve = (answer: string, by?: string) =>
-      s.run(["ask", "resolve", "a1", "--answer", answer], by);
-    for (const answer of ["Approve", "Hold", "Request changes"])
-      expectCliRefused(await resolve(answer, s.captainId), "only the user approves a plan");
-    const crew = await s.dispatch(KEY);
-    expectCliRefused(await resolve("Replaced", crew), "is not its Captain");
-    // The user's own answers stay the fixed three.
-    expectCliRefused(await resolve("Replaced"), "its answers are Approve, Request changes, Hold");
-    expect(s.record()?.answer).toBeNull();
-
-    expectCliRefused(
-      await s.as(["ask", "resolve", "a1", "--answer", "Replaced", "--feedback", "Why"]),
-      "only Request changes takes feedback",
-    );
-    expect(s.record()?.answer).toBeNull();
-    expectCliOk(await resolve("Replaced", s.captainId));
-    expect(s.record()).toMatchObject({ answer: "Replaced", answeredBy: "captain" });
-    expect(expectCliOk(await plan("Two.\n")).stdout).toContain("a2  open");
+    expect(expectCliOk(await plan("Two.\n")).stderr).toBe("note: a2 open, replaces a1\n");
+    expect(await s.banner()).toMatchObject([{ id: "a2", detail: "Two.\n" }]);
+    await expect(s.rpc("resolveAsk", { askId: "a1", answer: "Approve" })).rejects.toThrow(REPLACED);
+    // The Captain still answers no plan question of its own.
+    for (const answer of ["Approve", "Replaced"])
+      expectCliRefused(
+        await s.as(["ask", "resolve", "a2", "--answer", answer]),
+        "only the user approves a plan",
+      );
+    expect(s.record("a2")?.answer).toBeNull();
   });
 
-  test("other steps are refused, also from a plain question and back", async () => {
+  test("other steps start over, also from a plain question; the same steps keep their progress", async () => {
     const s = await session();
-    const steps = (title: string) => [
+    const steps = (...titles: string[]) => [
       "--steps-file",
-      s.file("steps.json", JSON.stringify([{ title, action: { kind: "confirm" } }])),
+      s.file(
+        "steps.json",
+        JSON.stringify(titles.map((title) => ({ title, action: { kind: "confirm" } }))),
+      ),
     ];
-    const guided = (...extra: string[]) =>
-      s.as(["ask", "Set it up", "--kind", "access", "--detail", "d", ...extra]);
-    const url = ["--url", "https://example.dev/"];
-    expectCliOk(await guided(...steps("One")));
-    expect(expectCliOk(await guided(...steps("One"))).stdout).toContain("a1  exists");
-    for (const extra of [steps("Two"), url, options("Yes", "No")])
-      expectCliRefused(await guided(...extra), "a1 is still open, and this would change its steps");
-    expect(await s.banner()).toMatchObject([{ options: [], steps: [{ title: "One" }] }]);
-    expect(s.record()?.link).toBeNull();
+    const guided = (detail: string, ...extra: string[]) =>
+      s.as(["ask", "Set it up", "--kind", "access", "--detail", detail, ...extra]);
+    expectCliOk(await guided("d", "--url", "https://example.dev/"));
+    expectCliOk(await guided("d", ...steps("One", "Two")));
+    expect(s.record("a2")).toMatchObject({ link: null, steps: [{ title: "One" }, {}] });
+    const move = { at: 1, mark: { index: 0, outcome: { kind: "done" } } };
+    await s.rpc("moveSteps", { askId: "a2", ...move });
 
-    expectCliRefused(
-      await s.as(["ask", "resolve", "a1", "--answer", "Done"]),
-      "a1 is a steps ask with 1 step not done",
-    );
-    expectCliOk(await s.as(["ask", "resolve", "a1", "--answer", "Replaced"]));
-    expectCliOk(await guided(...url));
-    expectCliRefused(
-      await guided(...steps("One")),
-      "a2 is still open, and this would change its steps",
-    );
-  });
+    expectCliOk(await guided("Other words.", ...steps("One", "Two")));
+    expect(await s.banner()).toMatchObject([{ id: "a3", stepProgress: { at: 1 } }]);
+    for (const [method, input] of [
+      ["moveSteps", { askId: "a2", ...move }],
+      ["finishSteps", { askId: "a2" }],
+    ] as const)
+      await expect(s.rpc(method, input)).rejects.toThrow(REPLACED);
 
-  test("a ship question cannot be closed that way", async () => {
-    const s = await session();
-    s.stored({ kind: "ship", text: "Ship it", options: ["Ship", "Hold"] });
-    expectCliRefused(
-      await s.as(["ask", "resolve", "a1", "--answer", "Replaced"]),
-      "a1 is a ship ask; only the user ships",
-    );
+    expectCliOk(await guided("Other words.", ...steps("One", "Three")));
+    expect(s.record("a4")?.stepProgress).toBeNull();
+    expectCliOk(await guided("Other words."));
+    expect(s.record("a5")?.steps).toBeNull();
   });
 
   test.each([
@@ -362,11 +379,11 @@ describe("asking again under a title that is still open", () => {
       const s = await session();
       const path = s.file("why.md", DETAIL);
       const { sdk } = s.host.harness.inspection;
-      const again = (label: string) => [
+      const again = (label: string, task = KEY) => [
         "ask",
         TITLE,
         "--task",
-        KEY,
+        task,
         ...options("Redis", label),
         "--detail-file",
         path,
@@ -376,10 +393,11 @@ describe("asking again under a title that is still open", () => {
           await during();
           return { path, sha256: "", sizeBytes: 1, contentEncoding: "utf8", content: DETAIL };
         });
+      const byUser = () =>
+        s.rpc(method, method === "resolveAsk" ? input : { captainId: s.captainId, ...input });
       read();
       expectCliOk(await s.as(again("SQLite")));
-      const isAsk = method === "resolveAsk";
-      read(() => s.rpc(method, isAsk ? input : { captainId: s.captainId, ...input }));
+      read(byUser);
       expectCliRefused(
         await s.as(again("Disk")),
         `${why} while this command ran, so nothing was asked`,
@@ -398,8 +416,73 @@ describe("asking again under a title that is still open", () => {
       });
       expectCliRefused(await s.as(again("Stale")), 'the user answered a2 "Disk"');
       expect(s.record("a3")).toMatchObject({ options: ["New", "Newer"], answer: null });
+
+      // The same when another command replaced what this one meant to.
+      read(async () => {
+        const next = s.host.server.store.openAsk({ ...s.record("a3")!, askedAt: 1 });
+        s.host.server.store.answerAsk("a3", "Superseded", "captain", 2, { delivered: true });
+        s.host.server.store.answerAsk(next.id, "New", "user", 3);
+      });
+      expectCliRefused(
+        await s.as(again("Stale")),
+        "the Captain replaced a3 while this command ran",
+      );
+      expect(await s.banner()).toMatchObject([{ id: "a4", answer: "New" }]);
+
+      // An answer to the same title on another task is no answer to this one.
+      s.host.addTask("BBP-2");
+      s.stored({ options: ["New", "Newer"] });
+      read(() => s.rpc("resolveAsk", { askId: "a5", answer: "New" }));
+      expect(expectCliOk(await s.as(again("Disk", "BBP-2"))).stdout).toContain("a6  open");
     },
   );
+});
+
+describe("the user closes a question while its command still tells of it", () => {
+  test.each([
+    [
+      "answers",
+      (s: Session) => s.rpc("resolveAsk", { askId: "a1", answer: "Redis" }),
+      "answered",
+      "Redis",
+    ],
+    [
+      "dismisses",
+      (s: Session) => s.rpc("dismiss", { captainId: s.captainId, key: "ask:a1" }),
+      "dismissed",
+      "Dismissed",
+    ],
+  ] as const)("the user %s it", async (_, close, state, shown) => {
+    const line = `a1  ${state}  decision  ${KEY}  ${shown}\n`;
+    // While the comment is on its way: then no push goes out.
+    const s = await session();
+    s.host.tasks.onComment = async (body) => {
+      if (body.startsWith("Asked:")) await close(s);
+    };
+    expect(expectCliOk(await s.as(ask(["Redis", "SQLite"]))).stdout).toBe(line);
+    expect(s.host.pushes).toEqual([]);
+
+    // While the push is.
+    const t = await session();
+    t.host.pushes.push = (...sent) => {
+      void close(t);
+      return Array.prototype.push.apply(t.host.pushes, sent);
+    };
+    expect(expectCliOk(await t.as(ask(["Redis", "SQLite"]))).stdout).toBe(line);
+  });
+
+  test("put off while the comment is on its way, it sends no push and says so", async () => {
+    const s = await session();
+    expectCliOk(await s.as(ask(["Redis", "SQLite"])));
+    const pushes = s.host.pushes.length;
+    const until = s.host.now() + 3_600_000;
+    s.host.tasks.onComment = () =>
+      s.rpc("defer", { captainId: s.captainId, key: "ask:a2", action: "later", until });
+    expect(expectCliOk(await s.as(ask(["Redis", "Disk"]))).stderr).toContain(
+      `they see it at ${new Date(until).toISOString()}`,
+    );
+    expect(s.host.pushes).toHaveLength(pushes);
+  });
 });
 
 test("ask --help and the Captain's instructions name the buttons that are always there", async () => {

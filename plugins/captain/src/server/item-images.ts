@@ -124,16 +124,23 @@ function misplacedImage(text: string): string | null {
   return (LEFT.exec(prose.replace(IMAGE, " ")) ?? LEFT.exec(prose))?.[0] ?? null;
 }
 
+/** `text` with a stored copy in place of each image's path; see `readImages`. */
+export async function placeImages(...args: Parameters<typeof readImages>): Promise<string> {
+  const { text, store } = await readImages(...args);
+  await store();
+  return text;
+}
+
 /**
- * `text` with a stored copy in place of each image's path. Refuses, storing nothing, an
- * image it cannot read or cannot place. A code fence is left as written.
+ * `text` with a stored copy named in place of each image's path, and `store` to store those
+ * copies. Refuses an image it cannot read or cannot place. A code fence is left as written.
  */
-export async function placeImages(
+export async function readImages(
   deps: CommandDeps,
   ctx: PluginCliContext,
   captainId: string,
   text: string,
-): Promise<string> {
+): Promise<{ text: string; store: () => Promise<void> }> {
   const misplaced = misplacedImage(text);
   if (misplaced !== null)
     refuseWith(
@@ -146,7 +153,7 @@ export async function placeImages(
     targets.push(targetOf(target!));
     return found!;
   });
-  if (targets.length === 0) return text;
+  if (targets.length === 0) return { text, store: async () => {} };
   if (targets.length > MAX_IMAGES)
     refuseWith(`the text has ${targets.length} images`, `keep the ${MAX_IMAGES} that matter most`);
 
@@ -165,26 +172,29 @@ export async function placeImages(
     files.set(target, { ...info, bytes, id: digest(bytes) });
   }
 
-  await mkdir(fileOf(deps.bb), { recursive: true });
-  for (const { bytes, id, mime } of files.values()) {
-    const partial = `${fileOf(deps.bb, id)}.${randomUUID()}`;
-    await writeFile(partial, bytes, { flag: "wx", mode: 0o600 });
-    // Its new date first, so another command's `prune` leaves the file alone.
-    deps.store.putItemImage({ captainId, id, mime, size: bytes.length }, deps.now());
-    await rename(partial, fileOf(deps.bb, id));
-    saveResult(deps, captainId, id, null);
-  }
-  try {
-    prune(deps);
-  } catch {
-    deps.bb.log.warn("Image cleanup failed");
-  }
-  return mapImages(text, IMAGE, (_, caption, target) =>
+  const placed = mapImages(text, IMAGE, (_, caption, target) =>
     storedImage({
       ...files.get(targetOf(target!))!,
       caption: unescapeMarkdown(caption!).replace(/\s+/gu, " ").trim(),
     }),
   );
+  const store = async () => {
+    await mkdir(fileOf(deps.bb), { recursive: true });
+    for (const { bytes, id, mime } of files.values()) {
+      const partial = `${fileOf(deps.bb, id)}.${randomUUID()}`;
+      await writeFile(partial, bytes, { flag: "wx", mode: 0o600 });
+      // Its new date first, so another command's `prune` leaves the file alone.
+      deps.store.putItemImage({ captainId, id, mime, size: bytes.length }, deps.now());
+      await rename(partial, fileOf(deps.bb, id));
+      saveResult(deps, captainId, id, null);
+    }
+    try {
+      prune(deps);
+    } catch {
+      deps.bb.log.warn("Image cleanup failed");
+    }
+  };
+  return { text: placed, store };
 }
 
 /** Nothing here waits, so no command can store an image between the check and the removal. */

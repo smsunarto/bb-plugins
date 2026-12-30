@@ -930,16 +930,11 @@ describe("bb captain ask", () => {
     const rerun = (...options: string[]) => s.asOk(cacheAskArgs(...options));
 
     const same = await rerun(long, "Move to Redis");
-    const changed = await rerun("Keep", "Redis");
     expect(same.stdout).toBe(`a1  exists  decision  ${T1}  Pick the cache backend\n`);
     expect([same.stderr, s.notifyPushes().length]).toEqual(["", 1]);
-    expect(changed.stderr).toBe(
-      'note: a1 was already open, and now has the choices "Keep", "Redis"\n',
-    );
     expect(await s.rpc("asks", { captainId: s.captainId })).toMatchObject({
-      items: [{ key: "ask:a1", options: ["Keep", "Redis"] }],
+      items: [{ key: "ask:a1", options: [long, "Move to Redis"] }],
     });
-    // A banner that has not read the new choices yet can still send an old one.
     expect(await s.rpc("resolveAsk", { askId: "a1", answer: long })).toEqual({
       state: "answered",
       warnings: [],

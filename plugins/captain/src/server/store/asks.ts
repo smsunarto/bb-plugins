@@ -10,7 +10,7 @@ import {
   type StepProgress,
 } from "../../contract/steps.ts";
 import type { ShipVerdict } from "../roles.ts";
-import { actionColumns, actionOf, type Action, type ActionRecord } from "./action.ts";
+import { actionColumns, actionOf, type ActionRecord } from "./action.ts";
 import { idList, IN_IDS, type Database } from "./migrations.ts";
 
 export { ASK_KINDS, type AskKind };
@@ -194,12 +194,6 @@ export function nextPrefixedId(db: Database, table: "asks" | "notes", prefix: "a
   return `${prefix}${(last ?? 0) + 1}`;
 }
 
-/** The values for `options, option_details`: null for none. */
-const optionColumns = (options: readonly string[], details: readonly (string | null)[]) => [
-  options.length === 0 ? null : JSON.stringify(options),
-  details.some((detail) => detail !== null) ? JSON.stringify(details) : null,
-];
-
 export function asksTables(db: Database) {
   const { run, get, all } = sqlOps(db);
   const visible = visibleReference;
@@ -237,6 +231,12 @@ export function asksTables(db: Database) {
       listAsks(`${from} AND linear_issue_id = ? AND answer IS NULL ORDER BY asked_at, rowid`, [
         taskKey,
       ]),
+    /** The open asks with this kind and text, on any task. */
+    openAskIds: (captainId: string, kind: AskKind, text: string): string[] =>
+      all<{ id: string }>(
+        `SELECT id FROM asks WHERE ${visible} AND captain_id = ? AND kind = ? AND text = ? AND answer IS NULL`,
+        [captainId, kind, text],
+      ).map(({ id }) => id),
     findOpenAsk: (
       captainId: string,
       kind: AskKind,
@@ -283,6 +283,9 @@ export function asksTables(db: Database) {
         throw new Error("An ask on a task needs an issue UUID and identifier");
       return db.transaction(() => {
         const id = nextPrefixedId(db, "asks", "a");
+        const details = (a.optionDetails ?? []).some((d) => d !== null)
+          ? JSON.stringify(a.optionDetails)
+          : null;
         run(
           `INSERT INTO asks (id, captain_id, linear_issue_key, linear_issue_id, kind, head, verdict, ship_path, ship_data, text, detail, options, option_details, asked_at,
              link_url, link_label, link_bb_browser, browser_session, steps)
@@ -299,7 +302,8 @@ export function asksTables(db: Database) {
             a.shipData ?? null,
             a.text,
             a.detail,
-            ...optionColumns(a.options, a.optionDetails ?? []),
+            a.options.length === 0 ? null : JSON.stringify(a.options),
+            details,
             a.askedAt,
             ...actionColumns({ link: a.link ?? null, browser: a.browser ?? null }),
             a.steps == null ? null : JSON.stringify(a.steps),
@@ -308,7 +312,6 @@ export function asksTables(db: Database) {
         return oneAsk(byIdSql, [id])!;
       })();
     },
-    ...openAskWrites(run, whereOpen),
     askHoldingInteraction(interaction: string, askId: string, index: number): string | null {
       const rows = all<{ id: string; step_progress: string }>(
         `SELECT id, step_progress FROM asks WHERE ${visible} AND steps IS NOT NULL AND instr(step_progress, ?) > 0`,
@@ -375,28 +378,6 @@ export function asksTables(db: Database) {
         `UPDATE asks SET answer = ?, feedback = NULL, answered_by = 'user', answered_at = ?, dismissed_at = ? ${whereOpen}`,
         [DISMISSED_ANSWER, at, at, id],
       ).changes === 1,
-  };
-}
-
-/** What a rerun of an open ask may replace. */
-function openAskWrites(run: ReturnType<typeof sqlOps>["run"], whereOpen: string) {
-  return {
-    setAskOptions(
-      id: string,
-      options: readonly string[],
-      details: readonly (string | null)[],
-    ): void {
-      run(`UPDATE asks SET options = ?, option_details = ? ${whereOpen}`, [
-        ...optionColumns(options, details),
-        id,
-      ]);
-    },
-    setAskAction(id: string, action: Action): void {
-      run(
-        `UPDATE asks SET link_url = ?, link_label = ?, link_bb_browser = ?, browser_session = ? ${whereOpen}`,
-        [...actionColumns(action), id],
-      );
-    },
   };
 }
 

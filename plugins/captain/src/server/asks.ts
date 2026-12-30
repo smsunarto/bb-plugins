@@ -1,5 +1,4 @@
 import {
-  answerIs,
   answerLine,
   answerProblem,
   describeAnswerProblem,
@@ -26,7 +25,13 @@ import { steer } from "./crew.ts";
 import { withDeadline } from "./deadline.ts";
 import { PENDING_QUEUE_STATES } from "./routines.ts";
 import { moveProgress, stepsAnswer, stepsReport, type StepMove } from "./steps.ts";
-import { startProgress, stepsComplete, type Step, type StepProgress } from "../contract/steps.ts";
+import {
+  startProgress,
+  stepBinding,
+  stepsComplete,
+  type Step,
+  type StepProgress,
+} from "../contract/steps.ts";
 import { Refusal, type Blocker, type Item, refuseWith } from "./output.ts";
 import { sendPush } from "./push.ts";
 import type { Captain } from "./registry.ts";
@@ -83,7 +88,6 @@ export function splitOptions(raw: readonly string[]): {
   return { options, optionDetails };
 }
 
-/** What the banner calls the snooze every open question has. */
 const LATER_BUTTON = "Remind me later";
 /** The buttons the banner puts beside every question's choices, by the choices that repeat one. */
 const BANNER_BUTTONS = new Map([
@@ -94,48 +98,44 @@ const BANNER_BUTTONS = new Map([
   ["other", "Other…"],
   ["dismiss", "Dismiss"],
 ]);
-/** For help: the same rule in one line. */
-export const BANNER_BUTTONS_HELP = `${[...new Set(BANNER_BUTTONS.values())].join(", ").replace(/, (?=[^,]*$)/u, " and ")} are always there, so never offer one`;
 
-/** The banner's own button that `label` repeats, in any case and with or without `…` or a full stop. */
+/** The banner's own button that `label` repeats, in any case and with or without `…` or full stops. */
 function bannerButton(label: string): string | undefined {
   const words = label.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ");
-  return BANNER_BUTTONS.get(words.replace(/[\s.]+$/u, "").trim());
+  let end = words.length;
+  while (end > 0 && " .".includes(words[end - 1]!)) end -= 1;
+  return BANNER_BUTTONS.get(words.slice(0, end).trimStart());
 }
 
 const repeats = (labels: readonly string[]) =>
-  labels.flatMap((label) => {
-    const button = bannerButton(label);
-    return button === undefined ? [] : [`${echo(label)} repeats the banner's own ${button} button`];
-  });
+  labels
+    .map((label) => `${echo(label)} repeats the banner's own ${bannerButton(label)} button`)
+    .join(" and ");
 
-/**
- * Choices that repeat a banner button. `without` gives the asker's command with only the
- * choices `keep` takes; one choice left is none, so then the fix is another way to ask.
- */
-export function bannerButtonBlockers(
-  options: readonly string[],
-  without?: (keep: (label: string) => boolean) => string,
-): Blocker[] {
-  const repeated = repeats(options);
+/** Choices that repeat a banner button. One real choice left is none, so then ask another way. */
+export function bannerButtonBlockers(options: readonly string[]): Blocker[] {
+  const repeated = options.filter((option) => bannerButton(option) !== undefined);
   if (repeated.length === 0) return [];
-  const keep = (label: string) => bannerButton(label) === undefined;
-  const fix =
-    options.filter(keep).length < 2
+  const real = options.filter((option) => option !== "" && bannerButton(option) === undefined);
+  return oneBlocker(
+    `choice ${repeats(repeated)}`,
+    new Set(real.map((option) => option.toLowerCase())).size < 2
       ? "for a step the user does by hand, post a note with a button: `bb captain post <text> --kind blocker --url <https-url>`; for a question, give another real choice, so two or more are left"
-      : (without?.(keep) ?? "ask again without that choice");
-  return oneBlocker(`choice ${repeated.join(" and ")}`, fix);
+      : `run the same command without ${repeated.map((option) => `--option ${/^\w+$/u.test(option) ? option : echo(option)}`).join(" and ")}`,
+  );
 }
 
 /** The same rule for a choice step. A steps ask has no Other… button, so Other is a real choice there. */
-export const stepButtonBlockers = (steps: readonly Step[]): Blocker[] =>
+const stepButtonBlockers = (steps: readonly Step[]): Blocker[] =>
   steps.flatMap(({ action }, index) => {
     if (action.kind !== "choice") return [];
-    const repeated = repeats(action.options.filter((option) => bannerButton(option) !== "Other…"));
+    const repeated = action.options.filter(
+      (option) => ![undefined, "Other…"].includes(bannerButton(option)),
+    );
     return repeated.length === 0
       ? []
       : oneBlocker(
-          `step ${index + 1}'s choice ${repeated.join(" and ")}`,
+          `step ${index + 1}'s choice ${repeats(repeated)}`,
           "take that choice out of the steps file; a choice step needs two real ones, so make it a confirm step when one is left",
         );
   });
@@ -158,24 +158,29 @@ export type AskDraft = {
   detail: string | Refusal;
   /** Bare labels, as `splitOptions` reads them. */
   options: string[];
-  /** An access ask's direct link; a rerun with another replaces it. */
+  /** An access ask's direct link; a rerun without one keeps the open ask's. */
   link?: ItemLink | null;
-  /** An access ask's browser-automation session; a rerun with another replaces it. */
+  /** An access ask's browser-automation session; a rerun without one keeps the open ask's. */
   browser?: BrowserSessionRef | null;
   /** Aligned with `options`; absent or all null when no option has a detail. */
   optionDetails?: (string | null)[];
   /** A steps ask's steps, parsed from `--steps-file`; it takes no options or link of its own. */
   steps?: Step[] | null;
-  /** The asks of this kind, task and title open when the command started: one answered since is not asked again. */
-  seen?: readonly Ask[];
+  /** Why its link, session or steps could not be read. */
+  refused?: Blocker[];
+  /** The asks of this kind and title that were open when the command started. */
+  seen?: readonly string[];
 };
 
-/** Draft blockers other than the new ask's column limit and task lookup. */
+/**
+ * Draft blockers other than the new ask's column limit and task lookup. An `unchanged` rerun
+ * of an open ask keeps choices stored before today's rules for them.
+ */
 export function askBlockers(
   draft: Omit<AskDraft, "task"> & { hasTask: boolean },
-  stored?: Pick<Ask, "options" | "steps"> | null,
+  unchanged = false,
 ): Blocker[] {
-  const blockers: Blocker[] = [];
+  const blockers: Blocker[] = [...(draft.refused ?? [])];
   const check = makeCheck(blockers);
   const text = draft.text.trim();
   check(
@@ -226,14 +231,14 @@ export function askBlockers(
       "a steps ask takes no --url or --browser-session; each step carries its own link",
       "put the URL in a link step",
     );
-    if (!sameSteps(stored?.steps, draft.steps)) blockers.push(...stepButtonBlockers(draft.steps));
+    if (!unchanged) blockers.push(...stepButtonBlockers(draft.steps));
     return blockers;
   }
   blockers.push(
     ...optionListBlockers(
       draft.kind,
       draft.options.map((option) => option.trim()),
-      stored?.options,
+      unchanged,
     ),
   );
   return blockers;
@@ -252,7 +257,7 @@ const FIXED_ASK: Partial<Record<AskKind, { options: readonly string[]; reason: s
 function optionListBlockers(
   kind: AskKind,
   options: readonly string[],
-  storedOptions: readonly string[] | undefined,
+  unchanged: boolean,
 ): Blocker[] {
   const fixed = FIXED_ASK[kind];
   if (fixed !== undefined)
@@ -279,8 +284,8 @@ function optionListBlockers(
     "an option is empty",
     "drop the empty --option",
   );
-  const checkLabels = storedOptions === undefined || !sameOptions(storedOptions, options);
-  for (const option of checkLabels ? options.slice(0, OPTIONS_MAX) : []) {
+  if (!unchanged) blockers.push(...bannerButtonBlockers(options));
+  for (const option of unchanged ? [] : options.slice(0, OPTIONS_MAX)) {
     const spans = /[\r\n]/u.test(option);
     check(
       spans,
@@ -293,7 +298,6 @@ function optionListBlockers(
       "shorten it; move the detail into --detail-file",
     );
   }
-  if (checkLabels) blockers.push(...bannerButtonBlockers(options));
   check(
     new Set(options.map((o) => o.toLowerCase())).size !== options.length,
     "two options are the same",
@@ -303,8 +307,8 @@ function optionListBlockers(
 }
 
 /**
- * The column rule for a new or changed list of trimmed options: each fits a banner
- * button. An identical rerun of an older ask skips it, and still retries its push.
+ * The column rule for a new ask's trimmed options: each fits a banner button.
+ * An unchanged rerun of an older ask skips it, and still retries its push.
  */
 export const optionLabelBlockers = (options: readonly string[]): Blocker[] =>
   options.slice(0, OPTIONS_MAX).flatMap((option): Blocker[] => {
@@ -430,7 +434,7 @@ export const supersedeShipAsksOnClose = (
   status: string,
 ): Promise<string[]> => supersedeMatchingShipAsks(deps, captain, task, `status ${status}`);
 
-/** Option checks for a new ask or new choices (an identical rerun keeps older labels). */
+/** Option checks that run only when an ask opens (stored asks keep older labels). */
 function newAskOptionBlockers(
   options: readonly string[],
   details: readonly (string | null)[],
@@ -444,20 +448,22 @@ function newAskOptionBlockers(
         )
       : [],
   );
-  return fixed ? detailBlockers : [...detailBlockers, ...optionLabelBlockers(options)];
+  // A shorter form of a banner button would repeat it too.
+  const own = options.filter((option) => bannerButton(option) === undefined);
+  return fixed ? detailBlockers : [...detailBlockers, ...optionLabelBlockers(own)];
 }
 
 function recordAskAndComment(deps: CommandDeps, captain: Captain, draft: AskDraft) {
   return deps.store.transaction(() => {
     const result = recordAsk(deps, captain, draft);
-    if (!result.existing && result.task)
+    if (result.isNew && result.task)
       deps.tasks
         .forCaptain(captain.threadId)
         .reserveAskComment(
           "asked",
           result.task,
           result.ask.id,
-          askedComment(result.ask, result.options),
+          askedComment(result.ask, result.replaced),
           `${captain.name} Captain`,
         );
     return result;
@@ -476,126 +482,108 @@ function findOpenAsk(
     : store.findOpenAsk(captainId, draft.kind, ref, text);
 }
 
-/** The draft's options as they are stored: the kind's fixed ones, or its own trimmed. */
-function draftOptions({ kind, options, optionDetails = [] }: AskDraft) {
-  const fixed = FIXED_ASK[kind]?.options;
-  return fixed
-    ? { fixed: true, options: [...fixed], optionDetails: [] }
-    : { fixed: false, options: options.map((o) => o.trim()), optionDetails };
-}
+/** What the user decides on: two asks with the same content are one question. */
+type Content = Pick<Ask, "detail" | "options" | "optionDetails" | "steps" | "link" | "browser">;
 
-function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
+const sameSteps = (a: Content, b: Content) => JSON.stringify(a.steps) === JSON.stringify(b.steps);
+const sameContent = (a: Content, b: Content) =>
+  a.detail === b.detail &&
+  JSON.stringify(a.options) === JSON.stringify(b.options) &&
+  a.options.every((_, i) => (a.optionDetails[i] ?? null) === (b.optionDetails[i] ?? null)) &&
+  sameSteps(a, b) &&
+  sameAction(a, b);
+
+/** The draft as it would be stored, beside the open ask it asks again. Throws all its blockers. */
+export function checkAsk(deps: Pick<CommandDeps, "store">, captain: Captain, draft: AskDraft) {
+  const { kind, detail, task: target, steps = null, link = null, browser = null } = draft;
   const text = draft.text.trim();
-  const target = draft.task;
   const resolved = target === null || "key" in target;
   const task = resolved ? target : null;
-  const { fixed, options, optionDetails } = draftOptions(draft);
+  const issueId = task?.id ?? null;
+  if (resolved) refuseClosedSince(deps.store, draft, issueId);
   const existing = resolved
-    ? findOpenAsk(deps.store, captain.threadId, draft, task ? task.id : null, text)
+    ? findOpenAsk(deps.store, captain.threadId, draft, issueId, text)
     : null;
-  if (resolved) refuseAnsweredSince(deps.store, draft);
-  const blockers = askBlockers({ ...draft, hasTask: target !== null }, existing);
+  const fixed = FIXED_ASK[kind]?.options;
+  const action = { link, browser };
+  const content: Content = {
+    detail: detail instanceof Refusal ? "" : kind === "plan" ? detail : detail.trim(),
+    options: fixed ? [...fixed] : draft.options.map((o) => o.trim()),
+    optionDetails: fixed ? [] : (draft.optionDetails ?? []),
+    steps,
+    // A steps ask has no action of its own to keep.
+    ...(existing === null || steps !== null ? action : mergeAction(existing, action)),
+  };
+  // A ship ask is one per head, so it keeps the text it was asked with.
+  const unchanged = existing !== null && (kind === "ship" || sameContent(existing, content));
+  const blockers = askBlockers({ ...draft, hasTask: target !== null }, unchanged);
   if (!resolved) blockers.push(target);
-  if (existing === null || takesChoices(existing, options))
-    blockers.push(...newAskOptionBlockers(options, optionDetails, fixed));
-  if (blockers.length > 0 || draft.detail instanceof Refusal) throw new Refusal(blockers);
-  if (existing !== null) {
-    const { detail, steps } = draft;
-    const ask = updateChoices(deps.store, existing, { detail, steps, options, optionDetails });
-    const state = ask === existing ? "exists" : "updated";
-    return { ask, existing, task, options, state };
+  if (!unchanged)
+    blockers.push(...newAskOptionBlockers(content.options, content.optionDetails, Boolean(fixed)));
+  if (blockers.length > 0) throw new Refusal(blockers);
+  return { text, task, existing, unchanged, content };
+}
+
+/**
+ * Refuse to ask what was answered, dismissed or replaced while this command was reading its
+ * input, also when a newer question under the same title is open by now: these words are older.
+ */
+function refuseClosedSince(
+  store: Pick<CommandDeps["store"], "ask">,
+  { seen = [] }: Pick<AskDraft, "seen">,
+  issueId: string | null,
+): void {
+  for (const id of seen) {
+    const ask = store.ask(id);
+    if (ask?.answer == null || (ask.issueId ?? null) !== issueId) continue;
+    const by = ask.answeredBy === "captain" ? "the Captain" : "the user";
+    const did = isReplaced(ask)
+      ? `replaced ${id}`
+      : ask.dismissedAt === null
+        ? `answered ${id} ${JSON.stringify(answerLine(ask.answer).text)}`
+        : `dismissed ${id}, which means not now,`;
+    refuseWith(
+      `${by} ${did} while this command ran, so nothing was asked`,
+      `read it with \`bb captain ask show ${id}\`; ask again only for what it leaves open`,
+    );
   }
+}
+
+/**
+ * Store the draft as an ask, unless the open one with its kind, task and text says the same.
+ * One that differs is closed as superseded, waking nobody, and the new one takes its place, so
+ * a click on a view from before never agrees to words the user has not seen.
+ */
+function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
+  const { text, task, existing, unchanged, content } = checkAsk(deps, captain, draft);
+  if (existing !== null && unchanged) return { ask: existing, replaced: null, task, isNew: false };
   const { head = null, verdict = null, shipPath = null, shipData = null } = draft;
-  const { link = null, browser = null, steps = null } = draft;
   const ask = deps.store.openAsk({
+    ...content,
     captainId: captain.threadId,
     kind: draft.kind,
     head,
     verdict,
     shipPath,
     shipData,
-    detail: draft.kind === "plan" ? draft.detail : draft.detail.trim(),
     askedAt: deps.now(),
-    link,
-    browser,
-    steps,
     taskKey: task?.key ?? null,
     issueId: task?.id ?? null,
     text,
-    options,
-    optionDetails,
   });
-  return { ask, existing, task, options, state: "open" };
-}
-
-/**
- * Refuse to ask what the user answered or dismissed while this command was reading its input,
- * also when a newer question under the same title is open by now: these words are older.
- */
-function refuseAnsweredSince(
-  store: Pick<CommandDeps["store"], "ask">,
-  { seen = [] }: Pick<AskDraft, "seen">,
-): void {
-  for (const { id } of seen) {
-    const now = store.ask(id);
-    if (now?.answer == null || now.answeredBy !== "user") continue;
-    const did =
-      now.dismissedAt === null
-        ? `answered ${id} ${JSON.stringify(answerLine(now.answer).text)}`
-        : `dismissed ${id}, which means not now,`;
-    refuseWith(
-      `the user ${did} while this command ran, so nothing was asked`,
-      `read it with \`bb captain ask show ${id}\`; ask again only for what it leaves open`,
-    );
-  }
-}
-
-type Rerun = Pick<AskDraft, "steps"> & {
-  detail: string;
-  options: readonly string[];
-  optionDetails: readonly (string | null)[];
-};
-
-const takesChoices = ({ kind, options }: Ask, rerun: readonly string[]) =>
-  kind !== "ship" && !sameOptions(options, rerun);
-
-/** The open ask after a rerun: itself, or as stored again with the rerun's choices. */
-function updateChoices(store: CommandDeps["store"], existing: Ask, rerun: Rerun): Ask {
-  if (existing.kind === "ship") return existing;
-  refuseRewording(existing, rerun);
-  if (!takesChoices(existing, rerun.options)) return existing;
-  store.setAskOptions(existing.id, rerun.options, rerun.optionDetails);
-  return askOrRefuse(store, existing.id);
-}
-
-/**
- * New choices go into the open ask, but the words an answer rests on do not: its detail, plan
- * or steps, and what a choice it keeps means. The banner sends only the answer, so a click on a
- * view that is not refreshed yet would agree to words the user never saw.
- */
-function refuseRewording(existing: Ask, draft: Rerun): void {
-  const plan = existing.kind === "plan";
-  const reworded = draft.options.filter((option, i) => {
-    const at = existing.options.indexOf(option);
-    return at !== -1 && (existing.optionDetails[at] ?? null) !== (draft.optionDetails[i] ?? null);
-  });
-  const changed = [
-    !sameSteps(existing.steps, draft.steps) && "steps",
-    (plan ? draft.detail : draft.detail.trim()) !== existing.detail && (plan ? "plan" : "detail"),
-    reworded.length > 0 && `explanation of ${reworded.map(echo).join(" and ")}`,
-  ].filter((what) => what !== false);
-  if (changed.length > 0)
-    refuseWith(
-      `${existing.id} is still open, and this would change its ${changed.join(" and ")}, which the user may be answering now; nothing was changed`,
-      `close it with \`bb captain ask resolve ${existing.id} --answer ${REPLACED_ANSWER}\`, then run this command again`,
-    );
+  if (existing === null) return { ask, replaced: null, task, isNew: true };
+  deps.store.answerAsk(existing.id, SUPERSEDED_ANSWER, "captain", deps.now(), { delivered: true });
+  deps.store.deferAsk(ask.id, existing);
+  if (sameSteps(existing, ask)) deps.store.updateStepProgress(ask.id, () => existing.stepProgress);
+  return { ask: askOrRefuse(deps.store, ask.id), replaced: existing, task, isNew: true };
 }
 
 /**
  * Open an ask, or return the open one with the same kind, task and text, so a
- * rerun opens nothing twice. The open one takes a rerun's new choices; other
- * new words are refused (`refuseRewording`). A new ask is posted on its task as an `Asked:`
- * comment and sends one push; the push is retried on a rerun until it is sent.
+ * rerun opens nothing twice; one that says something else is replaced (`recordAsk`).
+ * A new ask is posted on its task as an `Asked:` comment and sends one push,
+ * but none for a question the user put off or has answered by then; the push is
+ * retried on a rerun until it is sent.
  * Throws a Refusal with the blockers to opening or rerunning the ask.
  */
 export async function openAsk(
@@ -603,114 +591,111 @@ export async function openAsk(
   captain: Captain,
   draft: AskDraft,
 ): Promise<{ item: Item; notes: string[]; changed: boolean }> {
-  const recorded = recordAskAndComment(deps, captain, draft);
-  const { existing, task, options, state } = recorded;
-  let { ask } = recorded;
-  // A rerun of an open ask takes each half of the action it names; see `mergeAction`.
-  if (existing !== null) {
-    const action = mergeAction(ask, draft);
-    if (!sameAction(ask, action)) {
-      deps.store.setAskAction(ask.id, action);
-      deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
-      ask = { ...ask, ...action };
-    }
-  }
+  const { ask, replaced, task, isNew } = recordAskAndComment(deps, captain, draft);
+  if (isNew) deps.bb.rpc.experimental_invalidate(openedTags(ask, replaced));
   const notes: string[] = [];
-  if (state === "updated") {
-    deps.bb.rpc.experimental_invalidate(askTags(captain.threadId, ask));
-    notes.push(updatedNote(ask, deps.now()));
-  }
-  if (existing === null || deps.store.hasAskIntent("asked", ask.id)) {
-    if (task !== null) {
-      const warning = await captainComment(
-        deps,
-        captain,
-        task.id,
-        askedComment(ask, existing?.options ?? options),
-        { kind: "asked", askId: ask.id },
-      );
-      if (warning !== null) notes.push(`warning: ${warning}`);
-    }
-    deps.bb.rpc.experimental_invalidate(askTags(captain.threadId, ask));
-  }
-  const pushKey = NOTICE.askPush(ask.id);
-  if (deps.store.noticeSentAt(pushKey) === null) {
-    const warning = await sendPush(deps.bb, {
-      title: ask.text,
-      body: `${captain.name} Captain${ask.taskKey === null ? "" : ` · ${ask.taskKey}`} · ${ask.kind}`,
-      threadId: captain.threadId,
+  if (task !== null && (isNew || deps.store.hasAskIntent("asked", ask.id))) {
+    const warning = await captainComment(deps, captain, task.id, askedComment(ask, replaced), {
+      kind: "asked",
+      askId: ask.id,
     });
-    if (warning === null) deps.store.markNoticeSent(pushKey, deps.now());
-    else notes.push(`warning: ${warning}`);
+    if (warning !== null) notes.push(`warning: ${warning}`);
   }
-  notes.push(...openAskNotes(deps, ask, existing, draft));
-  return {
-    item: askItem(ask, state),
-    notes,
-    changed: ask !== existing,
-  };
+  // The user can answer it or put it off while the comment or the push is on its way.
+  const latest = () => deps.store.ask(ask.id) ?? ask;
+  const isClosed = ({ answer }: Ask) => ask.answer === null && answer !== null;
+  const told = latest();
+  const failed =
+    isClosed(told) || isPutOff(told, deps.now()) ? null : await pushAsk(deps, captain, ask);
+  if (failed !== null) notes.push(`warning: ${failed}`);
+  const now = latest();
+  const item = askItem(now, isClosed(now) ? askState(now) : isNew ? "open" : "exists");
+  if (replaced !== null) item.data = { ...item.data, replaces: replaced.id };
+  if (!isClosed(now))
+    notes.push(...(isNew ? newAskNotes(deps, now, replaced) : keptNotes(ask, draft)));
+  return { item, notes, changed: isNew };
+}
+
+/** Send the ask's one push, unless it was sent. Returns why it was not, or null. */
+async function pushAsk(deps: CommandDeps, captain: Captain, ask: Ask): Promise<string | null> {
+  const pushKey = NOTICE.askPush(ask.id);
+  if (deps.store.noticeSentAt(pushKey) !== null) return null;
+  const warning = await sendPush(deps.bb, {
+    title: ask.text,
+    body: `${captain.name} Captain${ask.taskKey === null ? "" : ` · ${ask.taskKey}`} · ${ask.kind}`,
+    threadId: captain.threadId,
+  });
+  if (warning === null) deps.store.markNoticeSent(pushKey, deps.now());
+  return warning;
 }
 
 /**
- * Notes on `openAsk` output:
- * - For a new ask: each secret step needs a pending `bb secret request` run from
- *   the checkout root of the Captain's thread or the task's crew thread so its
- *   `env` path resolves against that checkout; and if the user dismissed the same
- *   ask before, say so once.
- * - For a rerun of an open ship ask: it keeps its stored text.
+ * The reads a new ask refreshes. One that replaces another refreshes the crew read only when
+ * that holds something of it: a browser session, or a request bound to a secret step.
  */
-function openAskNotes(
-  deps: Pick<CommandDeps, "store">,
+function openedTags(ask: Ask, replaced: Ask | null): string[] {
+  if (replaced === null) return askTags(ask.captainId, ask);
+  const session = ({ steps, browser }: Ask) => JSON.stringify([steps === null, browser]);
+  const inCrew =
+    session(replaced) !== session(ask) || replaced.stepProgress?.bindings !== undefined;
+  return [asksTag(ask.captainId), ...(inCrew ? [crewTag(ask.captainId)] : [])];
+}
+
+const isPutOff = ({ snoozedUntil }: Ask, now: number) =>
+  snoozedUntil !== null && snoozedUntil > now;
+
+/**
+ * Notes on a new ask: the one it replaces, and when the user sees it if they
+ * put it off; each secret step that needs a pending `bb secret request`, run
+ * from the checkout root of the Captain's thread or the task's crew thread so its
+ * `env` path resolves against that checkout; and if the user dismissed the same
+ * ask before, say so once.
+ */
+function newAskNotes(
+  deps: Pick<CommandDeps, "store" | "now">,
   ask: Ask,
-  existing: Ask | null,
-  draft: AskDraft,
+  replaced: Ask | null,
 ): string[] {
   const notes: string[] = [];
-  if (existing === null) {
-    for (const [index, step] of (ask.steps ?? []).entries())
-      if (step.action.kind === "secret")
-        notes.push(
-          `next: step ${index + 1} fills a secret request. From the checkout root of this thread or the task's crew thread, run \`bb secret request ${step.action.name} --write-env ${shellWord(step.action.env)} --purpose "<why>"\` in the background (one variable per request), then from that same thread run \`bb captain ask bind ${ask.id} --step ${index + 1}\`; the step stays waiting until it is bound. Check the request's exit status and summary before using ${step.action.name}`,
-        );
-    const match =
-      ask.kind === "ship" && ask.head !== null ? { head: ask.head } : { text: ask.text };
-    const dismissed = deps.store.findDismissedAsk(
-      ask.captainId,
-      ask.kind,
-      ask.issueId ?? ask.taskKey,
-      match,
-    );
-    if (dismissed !== null && dismissed.id !== ask.id)
-      notes.push(
-        `note: the user dismissed ${dismissed.id}, the same ask, which means not now; ask again only when something changed`,
-      );
-    return notes;
+  if (replaced !== null) {
+    const later = isPutOff(ask, deps.now())
+      ? `; the user put it off, so they see it at ${new Date(ask.snoozedUntil!).toISOString()}`
+      : "";
+    notes.push(`note: ${ask.id} open, replaces ${replaced.id}${later}`);
   }
-  if (
-    existing.kind === "ship" &&
-    typeof draft.detail === "string" &&
-    draft.detail.trim() !== existing.detail
-  )
+  for (const [index, step] of (ask.steps ?? []).entries())
+    if (
+      step.action.kind === "secret" &&
+      !(ask.stepProgress && stepBinding(ask.stepProgress, index))
+    )
+      notes.push(
+        `next: step ${index + 1} fills a secret request. From the checkout root of this thread or the task's crew thread, run \`bb secret request ${step.action.name} --write-env ${shellWord(step.action.env)} --purpose "<why>"\` in the background (one variable per request), then from that same thread run \`bb captain ask bind ${ask.id} --step ${index + 1}\`; the step stays waiting until it is bound. Check the request's exit status and summary before using ${step.action.name}`,
+      );
+  const match = ask.kind === "ship" && ask.head !== null ? { head: ask.head } : { text: ask.text };
+  const dismissed = deps.store.findDismissedAsk(
+    ask.captainId,
+    ask.kind,
+    ask.issueId ?? ask.taskKey,
+    match,
+  );
+  if (dismissed !== null && dismissed.id !== ask.id)
     notes.push(
-      `note: ${existing.id} is already open, so it keeps its text; the new --detail was ignored. To replace it, ask the user to dismiss it, then ask again`,
+      `note: the user dismissed ${dismissed.id}, the same ask, which means not now; ask again only when something changed`,
     );
   return notes;
 }
 
-/** What the user sees now that an open ask took new choices, and when, if they put it off. */
-function updatedNote(ask: Ask, now: number): string {
-  const choices =
-    ask.options.length === 0 ? "no choices" : `the choices ${ask.options.map(echo).join(", ")}`;
-  const until = ask.snoozedUntil !== null && ask.snoozedUntil > now ? ask.snoozedUntil : null;
-  return `note: ${ask.id} was already open, and now has ${choices}${
-    until === null
-      ? ""
-      : `; the user put it off, so they see it at ${new Date(until).toISOString()}`
-  }`;
-}
+/** A rerun of an open ship ask keeps its text; any other ask that says something else is replaced. */
+const keptNotes = (ask: Ask, { kind, detail }: AskDraft): string[] =>
+  kind === "ship" && typeof detail === "string" && detail.trim() !== ask.detail
+    ? [
+        `note: ${ask.id} is already open, so it keeps its text; the new --detail was ignored. To replace it, ask the user to dismiss it, then ask again`,
+      ]
+    : [];
 
 /** A new ask's `Asked:` comment: its line, its options or steps (never secret values), and its detail. */
-function askedComment(ask: Ask, options: readonly string[]): string {
+function askedComment(ask: Ask, replaced: Ask | null): string {
+  const { options } = ask;
   const stepLines = ask.steps
     ?.map(({ title, action }, index) => {
       const what =
@@ -725,7 +710,7 @@ function askedComment(ask: Ask, options: readonly string[]): string {
     })
     .join("\n");
   return [
-    `Asked: ${ask.text} (${ask.id})`,
+    `Asked: ${ask.text} (${ask.id}${replaced === null ? "" : `, replaces ${replaced.id}`})`,
     options.length === 0
       ? null
       : options
@@ -754,14 +739,6 @@ export function askTags(captainId: string, ask: Ask): string[] {
   if (ask.kind === "access" && ask.taskKey !== null) tags.push(crewTag(captainId));
   return tags;
 }
-
-export const sameSteps = (
-  a: readonly Step[] | null | undefined,
-  b: readonly Step[] | null | undefined,
-) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-
-export const sameOptions = (a: readonly string[], b: readonly string[]) =>
-  a.length === b.length && a.every((option, i) => option === b[i]);
 
 /** `text` as one POSIX shell word: bare when it holds only safe characters, else single-quoted. */
 export const shellWord = (text: string): string =>
@@ -954,19 +931,29 @@ export function askOrRefuse(store: Pick<CommandDeps["store"], "ask">, address: s
   return store.ask(id) ?? refuseWith(`no ask ${id}`, "bb captain status");
 }
 
+/** An ask its Captain asked anew; see `recordAsk`. */
+const isReplaced = (ask: Ask) =>
+  ask.kind !== "ship" && ask.answeredBy === "captain" && ask.answer === SUPERSEDED_ANSWER;
+
+/** Refuse what a view from before still sends for a replaced ask. */
+export function refuseReplaced(ask: Ask): void {
+  if (isReplaced(ask))
+    refuseWith("The Captain replaced this question with a newer one.", "reload the banner");
+}
+
 /**
  * Who answers `ask` from `fromThread`, or a refusal: the user from no thread;
  * the ask's own Captain thread, except for a ship or plan ask's first answer,
- * which is the user's alone unless it `withdraws` the ask; no one else.
+ * which is the user's alone; no one else.
  */
-function answerer(ask: Ask, fromThread: string | null, withdraws: boolean): Answerer {
+function answerer(ask: Ask, fromThread: string | null): Answerer {
   if (fromThread === null) return "user";
   if (fromThread !== ask.captainId)
     refuseWith(
       `${ask.id} is the user's to answer; ${fromThread} is not its Captain`,
       `report the answer you need to its Captain (${ask.captainId})`,
     );
-  if (!withdraws && ask.answer === null && (ask.kind === "ship" || ask.kind === "plan"))
+  if (ask.answer === null && (ask.kind === "ship" || ask.kind === "plan"))
     refuseWith(
       ask.kind === "ship"
         ? `${ask.id} is a ship ask; only the user ships a change or asks for changes`
@@ -1008,16 +995,10 @@ function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
 
 /**
  * Feedback rules for a first answer: only a plan or ship ask takes it, and
- * Request changes needs it. A plan ask's answer is one of the fixed three, unless
- * its Captain `withdraws` it. A
+ * Request changes needs it. A plan ask's answer is one of the fixed three. A
  * rerun keeps the stored feedback, so these hold only while the ask is open.
  */
-function feedbackBlockers(
-  ask: Ask,
-  answer: string | null,
-  feedback: string | null,
-  withdraws: boolean,
-): Blocker[] {
+function feedbackBlockers(ask: Ask, answer: string | null, feedback: string | null): Blocker[] {
   // No answer, or a recorded one, only sends the recorded answer again.
   if (answer === null || ask.answer !== null) return [];
   if (ask.kind !== "plan" && ask.kind !== "ship")
@@ -1027,7 +1008,7 @@ function feedbackBlockers(
           `${ask.id} is a ${ask.kind} ask; only a plan or ship ask takes feedback`,
           "drop --feedback",
         );
-  if (ask.kind === "plan" && !withdraws && !isPlanAnswer(answer))
+  if (ask.kind === "plan" && !isPlanAnswer(answer))
     return oneBlocker(
       `${ask.id} is a plan ask; its answers are ${PLAN_ANSWERS.join(", ")}`,
       '--answer "Approve"',
@@ -1085,15 +1066,6 @@ function givenAnswer(ask: Ask, raw: string): string {
     : answer;
 }
 
-/** What a Captain answers its own open ask to close it before it asks again: never an approval. */
-export const REPLACED_ANSWER = "Replaced";
-
-const isWithdrawal = (ask: Ask, answer: string | null, fromThread: string | null) =>
-  fromThread === ask.captainId &&
-  ask.kind !== "ship" &&
-  ask.answer === null &&
-  answerIs(answer, REPLACED_ANSWER);
-
 function answerBody(ask: Ask, answer: string, feedback: string | null) {
   const { full, text } = answerLine(answer);
   const answered = full ? `Answered: ${text} (${ask.id})` : `Answered (${ask.id}):\n\n${answer}`;
@@ -1130,8 +1102,7 @@ export async function postAnsweredComment(
  * `fromThread` is the calling thread, or null for the user (the banner or a
  * terminal). Only the ask's own Captain thread may answer from a thread, and
  * never a ship or plan ask's first answer: Ship and plan approval are the
- * user's alone. It may close any of its asks but a ship ask with `Replaced`,
- * to ask it again. Their Request changes takes `feedback`, stored with the
+ * user's alone. Their Request changes takes `feedback`, stored with the
  * answer and sent with it; a rerun sends the stored feedback and ignores a new
  * one. Throws a `Refusal`.
  */
@@ -1147,15 +1118,15 @@ export async function resolveAsk(
   // The user's shell has no thread, so the ask itself names its Captain.
   const ask = askOrRefuse(deps.store, address);
   deps.store.requireNotArchiving(ask.captainId);
+  refuseReplaced(ask);
   const answer = rawAnswer === null ? null : givenAnswer(ask, rawAnswer);
   const feedback = rawFeedback?.trim() || null;
-  const withdraws = isWithdrawal(ask, answer, fromThread);
-  const by = answerer(ask, fromThread, withdraws);
+  const by = answerer(ask, fromThread);
   const captain = deps.registry.get(ask.captainId);
   const blockers = [
-    ...stepsGateBlockers(ask, options.finish === true || withdraws),
+    ...stepsGateBlockers(ask, options.finish === true),
     ...resolveBlockers(ask, captain, answer),
-    ...feedbackBlockers(ask, answer, rawFeedback, withdraws),
+    ...feedbackBlockers(ask, answer, rawFeedback),
   ];
   if (blockers.length > 0 || captain === null) throw new Refusal(blockers);
 
@@ -1211,6 +1182,7 @@ function stepsGateBlockers(ask: Ask, finish: boolean): Blocker[] {
 /** A steps ask the banner may move or finish: open, and holding steps. */
 function openStepsAsk(deps: Pick<CommandDeps, "store">, address: string): Ask & { steps: Step[] } {
   const ask = askOrRefuse(deps.store, address);
+  refuseReplaced(ask);
   if (ask.steps === null) refuseWith(`${ask.id} has no steps`, "answer it with its options");
   if (ask.answer !== null) refuseWith(`${ask.id} is already answered`, "nothing to do");
   return { ...ask, steps: ask.steps };
@@ -1266,6 +1238,7 @@ export async function dismissAsk(
 ): Promise<{ ask: Ask; warning: string | null }> {
   const ask = askOrRefuse(deps.store, address);
   deps.store.requireNotArchiving(ask.captainId);
+  refuseReplaced(ask);
   if (ask.answer !== null || !deps.store.dismissAsk(ask.id, deps.now())) {
     const after = deps.store.ask(ask.id) ?? ask;
     throw new Refusal([
