@@ -386,19 +386,19 @@ describe("a row", () => {
     assert.equal(rows().length, 69);
   });
 
-  it("brings back the subthreads archived with it, not those archived another day", async () => {
+  it("brings back the subthreads archived with it, not one archived a second before", async () => {
     archive = [
       entry("parent", 3),
-      entry("child", 3, { parentThreadId: "parent" }),
-      entry("grandchild", 3, { parentThreadId: "child" }),
-      entry("earlier", 9, { parentThreadId: "parent" }),
+      entry("child", 3 - 28 / DAY, { parentThreadId: "parent" }),
+      entry("grandchild", 3 - 89 / DAY, { parentThreadId: "child" }),
+      entry("before", 3 + 1000 / DAY, { parentThreadId: "parent" }),
     ];
     await mount();
     open();
     await shown(["parent"]);
     fireEvent.click(within(shelf()).getByRole("button", { name: "Unarchive" }));
     await waitFor(() => assert.deepEqual(unarchived, ["parent", "child", "grandchild"]));
-    await shown(["earlier"]);
+    await shown(["before"]);
   });
 
   it("stays when its subthreads can't be read", async () => {

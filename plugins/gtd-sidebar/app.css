@@ -371,6 +371,16 @@
   flex: none;
   width: 14px;
   height: 14px;
+  /* A click on it is a click on the row. */
+  pointer-events: none;
+}
+/* The 52px Snooze and Settle take on hover, less the gap: the logo stays put,
+   and a press aimed at it can't land on Snooze. */
+@media (hover: hover) {
+  .gtd-thread-row[data-action-count="2"] .gtd-model-logo ~ .gtd-rest-signals {
+    min-width: 48px;
+    justify-content: flex-end;
+  }
 }
 .gtd-model-logo svg {
   width: 100%;

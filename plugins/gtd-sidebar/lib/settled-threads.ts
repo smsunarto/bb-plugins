@@ -43,21 +43,25 @@ export function isWithinSettledWindow(
   return settledAt > now - windowMs;
 }
 
-/** One archive of a family stamps its threads one by one, a moment apart. */
+/** How long one archive of a family may take to reach its last thread. */
 const SAME_ARCHIVE_MS = 60 * 1000;
 
-/** Those of `under`, the threads below one archived at `archivedAt`, that went with it. */
+/**
+ * Those of `under`, the threads below one archived at `archivedAt`, that went
+ * with it. bb keeps no record of that, so their stamps decide: it stamps the
+ * top thread first and the ones under it moments later, and skips any that were
+ * archived before. One archived by hand (by another window, say) within the
+ * minute after counts too.
+ */
 export function archivedTogether(
   archivedAt: number | null,
   under: readonly { id: string; archivedAt: number | null }[],
 ): readonly string[] {
-  return under.flatMap((thread) =>
-    archivedAt !== null &&
-    thread.archivedAt !== null &&
-    Math.abs(thread.archivedAt - archivedAt) <= SAME_ARCHIVE_MS
-      ? [thread.id]
-      : [],
-  );
+  return under.flatMap((thread) => {
+    if (archivedAt === null || thread.archivedAt === null) return [];
+    const after = thread.archivedAt - archivedAt;
+    return after >= 0 && after <= SAME_ARCHIVE_MS ? [thread.id] : [];
+  });
 }
 
 /** Whether the list draws this thread: every active thread, and a settle inside the window. */
