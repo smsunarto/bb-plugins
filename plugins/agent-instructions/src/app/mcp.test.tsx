@@ -6,7 +6,7 @@ import { GATEWAY } from "../shared/gateway.ts";
 // The DOM must exist before the SDK's render harness is evaluated.
 installDom();
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
-const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
+const { act, cleanup, fireEvent, waitFor, within } = await import("@testing-library/react");
 const { queryClient } = await import("./query.ts");
 await import("./pages/late.tsx");
 
@@ -430,6 +430,17 @@ test("a command that waits for approval shows what it runs and where to approve 
     health: { state: "ok", message: null },
   });
   await back.slot.findByText("Answers");
+});
+
+test("the sidebar marks a server that waits for approval, in words as well", async () => {
+  const { slot } = await open("mcp/con_blender", {
+    servers: [COMMAND],
+    health: { state: "approval", message: null },
+    sidebar: true,
+  });
+  await slot.findByRole("img", { name: "Needs approval" });
+  const list = within(slot.getByRole("navigation", { name: "Agent instructions" }));
+  expect(list.getByRole("link", { name: "Blender, Needs approval" })).toBeTruthy();
 });
 
 test("an approval given or taken back in bb's settings shows as the page opens again", async () => {

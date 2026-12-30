@@ -183,17 +183,15 @@ describe("columns", () => {
 
 test("labels start where the rail beside the list says", () =>
   open(DESKTOP, async (page) => {
-    const starts = async (content: string, name = "--sidebar-content-start") => {
+    const starts = async (content: string) => {
       await page.evaluate(
-        ([key, value]) => document.body.style.setProperty(key!, value!),
-        [name, content],
+        (value) => document.body.style.setProperty("--sidebar-content-start", value),
+        content,
       );
       const list = (await page.getByRole("navigation").boundingBox())!.x;
       const row = (await link(page, "Row 1").boundingBox())!.x - list;
       return { row, title: row + (await measure(page, "Row 1")).title };
     };
-    // GTD Sidebar's rail says so under its own name.
-    expect(await starts("9px", "--gtd-content-start")).toEqual({ row: 1, title: 49 });
     expect(await starts("8px")).toEqual({ row: 0, title: 48 });
     expect(await starts("14px")).toEqual({ row: 6, title: 54 });
     // bb's framed macOS window leaves a pixel less: the row stays inside the clip.

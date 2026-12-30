@@ -74,8 +74,17 @@ const rowOf = ({ icon, tone, label, current = false, end }: RowProps) => ({
       }),
 });
 
-const Leaf = ({ route, ...row }: RowProps & { route: Route }) => (
-  <SidebarItem {...rowOf(row)} target={<RouteLink route={route} />} />
+/** `note` joins the name for someone who can't see the mark at the row's end. */
+const Leaf = ({ route, note, ...row }: RowProps & { route: Route; note?: string | undefined }) => (
+  <SidebarItem
+    {...rowOf(row)}
+    target={
+      <RouteLink
+        route={route}
+        {...(note === undefined ? {} : { "aria-label": `${row.label}, ${note}` })}
+      />
+    }
+  />
 );
 
 /** A row that opens to show what it holds, and is open when the open page is inside (`holds`). */
@@ -425,6 +434,13 @@ const sameRoute = (a: Route, b: Route) => {
     : JSON.stringify(a) === JSON.stringify(b);
 };
 
+/** Why a server does not work, in the words of its page. */
+const TROUBLE: Partial<Record<string, string>> = {
+  "sign-in": "Signed out",
+  approval: "Needs approval",
+  unreachable: "Does not answer",
+};
+
 function McpSection({ mcp, route }: { mcp: McpState; route: Route }) {
   const ready = mcp.movable.filter(({ reason }) => reason === null).length;
   return (
@@ -472,16 +488,14 @@ function McpSection({ mcp, route }: { mcp: McpState; route: Route }) {
           />
         ))}
       {mcp.servers.map((server) => {
-        const state = server.enabled ? mcp.health.get(server.id)?.state : undefined;
+        const trouble = server.enabled
+          ? TROUBLE[mcp.health.get(server.id)?.state ?? ""]
+          : undefined;
         const copies = mcp.copies.get(server.slug)?.length ?? 0;
         // A server that does not work matters more than a spare copy.
         const mark =
-          state === "sign-in" || state === "unreachable" ? (
-            <Mark
-              icon="AlertTriangle"
-              tone="text-warning"
-              label={state === "sign-in" ? "Signed out" : "Does not answer"}
-            />
+          trouble !== undefined ? (
+            <Mark icon="AlertTriangle" tone="text-warning" label={trouble} />
           ) : copies > 0 ? (
             <Mark
               icon={ICON.duplicates}
@@ -494,6 +508,7 @@ function McpSection({ mcp, route }: { mcp: McpState; route: Route }) {
             key={server.id}
             icon={ICON.mcp}
             label={server.name}
+            note={trouble}
             route={{ page: "mcp", id: server.id }}
             current={route.page === "mcp" && route.id === server.id}
             {...(mark === undefined ? {} : { end: mark })}

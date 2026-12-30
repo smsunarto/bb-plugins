@@ -2,6 +2,8 @@ import { beforeEach, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { experimental_PluginRpcRefusal } from "@get-bb/plugin-sdk";
+import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import type { ComponentProps } from "react";
 import type { CatalogListing } from "../catalog/contract.ts";
 import type { LocalServer, McpServer } from "../mcp/contract.ts";
 import type { Preview } from "../preview/preview.ts";
@@ -17,6 +19,7 @@ const { queryClient } = await import("./query.ts");
 const { issuesOf } = await import("./attention.ts");
 const { resetDraftsForTest } = await import("./drafts.ts");
 const { setSourceMode } = await import("./text.tsx");
+const { forgetFormsForTest } = await import("./dialogs.tsx");
 const { GoProvider, RouteLink } = await import("./page.tsx");
 const { setChoice } = await import("./pages/preview.tsx");
 // The parts the app loads on first use. A busy machine can take longer than a test waits for them.
@@ -419,13 +422,89 @@ test("a form opens on its first field, and again after it was closed", async () 
   const add = () => slot.getAllByRole("button", { name: "New" }).at(-1)!;
   await waitFor(() => add());
   for (const _ of ["first", "again"]) {
+    // As in Safari, the click itself moves no focus.
     fireEvent.click(add());
     const name = await slot.findByRole("textbox", { name: "Name" });
     expect(document.activeElement === name).toBe(true);
     fireEvent.click(slot.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(slot.queryByRole("dialog") === null).toBe(true));
+    await waitFor(() => expect(document.activeElement === add()).toBe(true));
   }
 });
+
+test("a form opened from a page's menu hands the focus back to the menu's button", async () => {
+  const component = (await loaded).navPanels[0]!.headerContent!;
+  const slot = renderSlot(
+    { component },
+    { subPath: "skills/changelog/SKILL.md" },
+    { rpc: handlers(world()) as never },
+  );
+  const menu = await slot.findByRole("button", { name: "More" });
+  for (const _ of ["first", "again"]) {
+    menu.focus();
+    fireEvent.keyDown(menu, { key: "Enter" });
+    fireEvent.click(await slot.findByRole("menuitem", { name: "New file" }));
+    await slot.findByRole("textbox");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(slot.queryByRole("dialog") === null).toBe(true));
+    await waitFor(() => expect(document.activeElement === menu).toBe(true));
+  }
+});
+
+/** A press as a browser makes it: it moves the focus, unless the control keeps it from doing so. */
+function press(target: HTMLElement) {
+  fireEvent.pointerDown(target, { button: 0, pointerType: "mouse" });
+  if (fireEvent.mouseDown(target, { button: 0 }))
+    act(() => {
+      if (target.tabIndex >= 0 || target.hasAttribute("tabindex")) target.focus();
+      else (document.activeElement as HTMLElement | null)?.blur();
+    });
+  fireEvent.pointerUp(target, { button: 0, pointerType: "mouse" });
+  fireEvent.mouseUp(target, { button: 0 });
+  fireEvent.click(target);
+}
+
+for (const [menuName, item, subPath, compact] of [
+  ["More", "New file", "skills/changelog/SKILL.md", false],
+  ["More", "New global file", "docs/shared", false],
+  ["More", "Rename", "docs/shared", false],
+  ["More", "New file", "skills/changelog/SKILL.md", true],
+  ["New", "New skill", "", true],
+] as const) {
+  const openForm = async () => {
+    const Header = (await loaded).navPanels[0]!.headerContent!;
+    const component = (props: ComponentProps<typeof Header>) => (
+      <CompactViewportOverrideProvider isCompactViewport={compact}>
+        <Header {...props} />
+      </CompactViewportOverrideProvider>
+    );
+    const state = world();
+    state.catalog.docs.push({ ...state.catalog.docs[0]!, id: "other", name: "other" });
+    const slot = renderSlot({ component }, { subPath }, { rpc: handlers(state) as never });
+    const menu = await slot.findByRole("button", { name: menuName });
+    return {
+      slot,
+      menu,
+      pick: async () => {
+        press(menu);
+        press(await slot.findByRole("menuitem", { name: item }));
+      },
+    };
+  };
+  const where = `${item}${compact ? " on a phone" : ""}`;
+
+  test(`${where}: closing the form hands the focus back, the time it loads too`, async () => {
+    forgetFormsForTest();
+    const { slot, menu, pick } = await openForm();
+    for (const _ of ["loads", "loaded"]) {
+      await pick();
+      await slot.findAllByRole("textbox");
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      await waitFor(() => expect(slot.queryAllByRole("textbox").length === 0).toBe(true));
+      await waitFor(() => expect(document.activeElement === menu).toBe(true));
+    }
+  });
+}
 
 test("deleting one skill file or rule never waits on the other pages", async () => {
   const { slot } = await open("rules");

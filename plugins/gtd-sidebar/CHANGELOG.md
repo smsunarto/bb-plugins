@@ -47,6 +47,9 @@
 
 ### Patch Changes
 
+- On a phone in a light theme, another plugin's sidebar starts where the thread
+  list does. bb's Back and Forward row used to push it 48px down.
+- Icons in a project's menu fill their box, so none can be drawn too large.
 - The list no longer draws before it knows where threads go. Until snoozes,
   the Automation shelf, groups, open families, settings and hidden reviews
   have answered it shows placeholder rows, or what this browser last showed. A

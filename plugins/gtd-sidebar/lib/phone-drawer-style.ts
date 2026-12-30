@@ -26,7 +26,7 @@ const railSurface = `
   ${body} {
     --gtd-rail-gap: 16px;
     --gtd-rail-gutter: 8px;
-    --gtd-content-start: calc(var(--gtd-rail-gap) - var(--gtd-rail-gutter) - var(--gtd-frame-edge, 0px));
+    --sidebar-content-start: calc(var(--gtd-rail-gap) - var(--gtd-rail-gutter) - var(--gtd-frame-edge, 0px));
   }
   [data-framed] ${body} { --gtd-frame-edge: 1px; }
   [data-framed] ${navigationRail} > div:has(> [data-bb-plugin="gtd-sidebar"]) {
@@ -45,12 +45,17 @@ const railSurface = `
 `;
 const header = `${reserve}:has(> [data-sidebar-header-slot] > [data-bb-plugin="gtd-sidebar"])`;
 
+// Beside the rail, whichever sidebar is open: another plugin's list starts where this one does.
+// bb's own sidebar has "app-sidebar-…", a plugin page's has "plugin-sidebar-…".
+const railReserve = `${drawer}:has([data-bb-plugin="gtd-sidebar"] > [data-testid="app-nav-rail"]) [data-testid$="sidebar-top-reserve-row"]`;
+
 // Match Monokai's touch rail and native history gestures in every theme.
 // The Settings cell shares the rail's grid track and must use the same width.
 const touchDrawer = `
   @media (pointer: coarse) {
-    ${header} button[aria-label="Go back"],
-    ${header} button[aria-label="Go forward"] { display: none; }
+    ${railReserve} button[aria-label="Go back"],
+    ${railReserve} button[aria-label="Go forward"] { display: none; }
+    ${railReserve} { height: auto; min-height: 0; }
     ${rail},
     ${rail} + [data-testid="nav-rail-sidebar-body"] + div {
       --bb-sidebar-control-size: 44px;
