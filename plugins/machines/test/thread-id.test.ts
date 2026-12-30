@@ -1,25 +1,29 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readThreadId } from "../src/host/thread-id.ts";
 
 const SECRET = "sk-live-0123456789-do-not-leak";
 const uid = process.getuid!();
 
 /** Every buffer the reader hands to the system, to see what is left in it afterwards. */
-const buffers = new Set<Buffer>();
-let afterRead: (() => void) | null = null;
-const real = { ...fs };
-mock.module("node:fs", () => ({
-  ...real,
-  readSync: (file: number, into: Buffer, ...rest: [number, number, null]) => {
-    buffers.add(into);
-    const count = real.readSync(file, into, ...rest);
-    afterRead?.();
-    return count;
-  },
+const { buffers, hook } = vi.hoisted(() => ({
+  buffers: new Set<Buffer>(),
+  hook: { afterRead: null as (() => void) | null },
 }));
-const { readThreadId } = await import("../src/host/thread-id.ts");
+vi.mock("node:fs", async (original) => {
+  const real = await original<typeof fs>();
+  return {
+    ...real,
+    readSync: (file: number, into: Buffer, ...rest: [number, number, null]) => {
+      buffers.add(into);
+      const count = real.readSync(file, into, ...rest);
+      hook.afterRead?.();
+      return count;
+    },
+  };
+});
 
 const folder = fs.mkdtempSync(join(tmpdir(), "machines-environ-"));
 const file = join(folder, "environ");
@@ -29,7 +33,7 @@ const environ = (...variables: string[]) => {
 };
 const isWiped = () => [...buffers].every((buffer) => buffer.every((byte) => byte === 0));
 afterEach(() => {
-  afterRead = null;
+  hook.afterRead = null;
   // Whatever a test did, nothing of any environment is left in memory the reader owns.
   expect(isWiped()).toBe(true);
 });
@@ -38,7 +42,7 @@ describe("the thread a process carries", () => {
   test("comes alone: the secrets beside it stay behind", () => {
     const path = environ(`API_KEY=${SECRET}`, "BB_THREAD_ID=thr_abc123", `TOKEN=${SECRET}`);
     let sawSecret = false;
-    afterRead = () => {
+    hook.afterRead = () => {
       sawSecret ||= [...buffers].some((buffer) => buffer.includes(SECRET));
     };
     expect(readThreadId(path, uid)).toBe("thr_abc123");
@@ -83,7 +87,7 @@ describe("the thread a process carries", () => {
   test("is null for a process that is gone, and for a read that fails half way", () => {
     expect(readThreadId(join(folder, "gone"), uid)).toBeNull();
     const path = environ(`API_KEY=${SECRET}`, "BB_THREAD_ID=thr_abc123");
-    afterRead = () => {
+    hook.afterRead = () => {
       throw new Error(`EIO while reading ${SECRET}`);
     };
     expect(readThreadId(path, uid)).toBeNull();

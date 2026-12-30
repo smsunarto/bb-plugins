@@ -1,5 +1,5 @@
 import { installDom } from "@bb-plugins/testing";
-import { afterEach, beforeEach, describe, expect, jest, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, vi, test } from "vite-plus/test";
 import { devMac, devPc, NOW, overview, personalMac } from "./fixtures/overview.ts";
 
 installDom();
@@ -20,10 +20,10 @@ type Store = import("../src/app/store.ts").Store;
 const app = await loadPluginApp(definition);
 const page = app.navPanels[0]!;
 
-beforeEach(() => void setSystemTime(NOW));
+beforeEach(() => void vi.setSystemTime(NOW));
 afterEach(() => {
   cleanup();
-  jest.useRealTimers();
+  vi.useRealTimers();
 });
 
 const stops: (() => void)[] = [];
@@ -45,17 +45,16 @@ async function storeOf(
 const showing = (...machines: Machine[]) => storeOf(async () => overview(machines));
 
 const renderPage = async (store: Store, subPath = "") => {
-  const slot = renderSlot({ ...page, component: createPage(store) } as never, { subPath } as never);
+  const slot = renderSlot({ ...page, component: createPage(store) }, { subPath } as never);
   await settle();
   return slot;
 };
 const renderPanel = async (store: Store) => {
-  const dismissed = jest.fn();
+  const dismissed = vi.fn();
   const Panel = createPanel(store);
-  const slot = renderSlot(
-    { ...page, component: () => <Panel dismiss={dismissed} /> } as never,
-    { subPath: "" } as never,
-  );
+  const slot = renderSlot({ ...page, component: () => <Panel dismiss={dismissed} /> }, {
+    subPath: "",
+  } as never);
   await settle();
   return { ...slot, dismissed };
 };
@@ -334,7 +333,7 @@ describe("the page", () => {
       useEffect(() => void (go = setSubPath), []);
       return <Page subPath={subPath} />;
     }
-    renderSlot({ ...page, component: At } as never, { subPath: "" } as never);
+    renderSlot({ ...page, component: At }, { subPath: "" } as never);
     await settle();
     const scroller = document.querySelector<HTMLElement>(".\\@container")!;
     expect(scroller.scrollTop).toBe(700);
@@ -350,7 +349,7 @@ describe("the footer's panel", () => {
     const { container, dismissed, inspection } = await renderPanel(
       await showing(devPc, personalMac, devMac),
     );
-    const rows = within(container as HTMLElement).getAllByRole("listitem");
+    const rows = within(container).getAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
       "Dev PC46%76%",
       "Personal Mac14%94%",
@@ -366,11 +365,11 @@ describe("the footer's panel", () => {
     const keys: string[] = [];
     const onKey = (event: Event) => keys.push((event as KeyboardEvent).key);
     container.addEventListener("keydown", onKey);
-    fireEvent.click(within(container as HTMLElement).getByRole("button", { name: "Details" }));
+    fireEvent.click(within(container).getByRole("button", { name: "Details" }));
     expect(keys).toEqual([]);
     container.setAttribute("role", "dialog");
     container.setAttribute("data-sidebar", "panel");
-    fireEvent.click(within(container as HTMLElement).getByRole("button", { name: "Details" }));
+    fireEvent.click(within(container).getByRole("button", { name: "Details" }));
     expect(keys).toEqual(["Escape"]);
   });
 
@@ -410,7 +409,7 @@ async function footerIcon(store: Store, place: "button" | "menuitem" = "button",
     );
   }
   if (late) words.start(script.signal);
-  const slot = renderSlot({ ...page, component: Footer } as never, { subPath: "" } as never);
+  const slot = renderSlot({ ...page, component: Footer }, { subPath: "" } as never);
   if (!late) words.start(script.signal);
   await settle();
   return {
@@ -487,7 +486,7 @@ describe("the footer icon", () => {
 
   test("writes nothing into the page while there is nothing to say", async () => {
     const store = await storeOf(() => new Promise(() => {}));
-    const setText = jest.spyOn(Node.prototype, "textContent", "set");
+    const setText = vi.spyOn(Node.prototype, "textContent", "set");
     stops.push(() => setText.mockRestore());
     await footerIcon(store);
     const before = setText.mock.calls.length;
@@ -535,7 +534,7 @@ describe("the footer icon", () => {
 
 describe("asking", () => {
   test("is rare for the footer, often for someone who looks, and stops for a hidden window", async () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     const asked: boolean[] = [];
     const store = createStore({
       ask: async (detail) => {
@@ -547,7 +546,7 @@ describe("asking", () => {
     const { page, listeners, turn } = fakeWindow();
     const pass = async (seconds: number) => {
       for (let index = 0; index < seconds; index++) {
-        jest.advanceTimersByTime(1000);
+        vi.advanceTimersByTime(1000);
         await Promise.resolve();
         await Promise.resolve();
       }
@@ -585,18 +584,17 @@ describe("asking", () => {
     });
     const { behavior } = await footerIcon(store);
     const Panel = createPanel(store);
-    const panel = renderSlot(
-      { ...page, component: () => <Panel dismiss={() => {}} /> } as never,
-      { subPath: "" } as never,
-    );
+    const panel = renderSlot({ ...page, component: () => <Panel dismiss={() => {}} /> }, {
+      subPath: "",
+    } as never);
     await settle();
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     await behavior.setRealtimeConnectionState("reconnecting");
     await panel.behavior.setRealtimeConnectionState("reconnecting");
     asked = 0;
     // The panel closes meanwhile, which must not start it again.
     panel.unmount();
-    act(() => jest.advanceTimersByTime(300_000));
+    act(() => vi.advanceTimersByTime(300_000));
     expect(asked).toBe(0);
     expect(store.getView().machines).toHaveLength(1);
     cpu = 0.9;
@@ -683,10 +681,9 @@ test("the app registers its page, its footer item with an icon and a panel, and 
     () => stop.abort(),
     () => void (globalThis.fetch = real),
   );
-  globalThis.fetch = (async () =>
-    Response.json({ ok: true, result: overview([devPc]) })) as unknown as typeof fetch;
+  globalThis.fetch = async () => Response.json({ ok: true, result: overview([devPc]) });
   const dispose = await script!.mount({ pluginId: "machines", generation: 1, signal: stop.signal });
-  renderSlot(page, { subPath: "" } as never);
+  renderSlot(page, { subPath: "" });
   await settle();
   expect(sectionOf("Dev PC").textContent).toContain("46%");
   await dispose?.();

@@ -60,7 +60,7 @@ export class History {
       Array.from({ length: HISTORY_STEPS }, (_, index) => {
         const step = this.steps.get(last - HISTORY_STEPS + 1 + index);
         const weight = step?.weight[name];
-        return weight ? round(step!.sum[name] / weight) : null;
+        return weight ? round(step.sum[name] / weight) : null;
       });
     return { cpu: line("cpu"), memory: line("memory"), gpu: line("gpu") };
   }

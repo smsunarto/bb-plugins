@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { Attribution, type Claim, type Proc } from "../src/host/attribution.ts";
 import type { HostLoad } from "../src/shared/host-contract.ts";
 

@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "vite-plus/test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -320,7 +320,7 @@ describe("the GPU", () => {
   });
 });
 
-test.if(process.platform === "linux")("reads the machine this test runs on", async () => {
+test.runIf(process.platform === "linux")("reads the machine this test runs on", async () => {
   const reader = new LinuxReader();
   await reader.numbers(0);
   await reader.top(0);

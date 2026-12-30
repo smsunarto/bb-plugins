@@ -32,4 +32,4 @@ A program's memory leaves out what it shares with others on Linux, so lines can 
 
 ## Development
 
-`bun test` covers both systems' readers with recorded output and a made-up `/proc`. The macOS part has not run on a Mac yet; `test/fixtures/macos.ts` says where its samples come from.
+`vp test run` covers both systems' readers with recorded output and a made-up `/proc`. The macOS part has not run on a Mac yet; `test/fixtures/macos.ts` says where its samples come from.

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { History } from "../src/server/lib/history.ts";
 import { PressureWatch } from "../src/server/lib/pressure.ts";
 import { duration } from "../src/shared/format.ts";

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "vite-plus/test";
 import {
   createFakePluginHost,
   makeHostResponse,
@@ -484,7 +484,7 @@ describe("bb machines", () => {
     const { harness } = await start(world());
     const { stdout, exitCode } = await harness.behavior.runCli([]);
     expect(exitCode).toBe(0);
-    const [header, pc, mac] = stdout!.split("\n");
+    const [header, pc, mac] = stdout.split("\n");
     expect(header).toMatch(/^MACHINE +CPU +MEMORY +DISK +GPU +READ +STATE$/);
     expect(pc).toMatch(
       /^Dev PC +25% of 16 cores +50%, 30 GB free +80%, 200 GB free +3% your programs +\ds ago +ok$/,
@@ -498,7 +498,7 @@ describe("bb machines", () => {
     expect(top.stdout).toContain("thr_a");
     expect(top.stdout).toContain("chrome");
     const json = await harness.behavior.runCli(["--json"]);
-    const body = JSON.parse(json.stdout!);
+    const body = JSON.parse(json.stdout);
     expect(body.machines[0].top.threads[0].threadIds).toEqual(["thr_a"]);
     expect(body.machines[0].reading.memory).toEqual({ used: 30 * GB, total: 60 * GB });
     for (const { stdout } of [top, json]) expect(stdout).not.toContain("Secret launch plan");
@@ -542,10 +542,10 @@ describe("bb machines", () => {
       const { stdout } = await harness.behavior.runCli(args);
       expect(stdout).toContain("Web Content (1)");
       // oxlint-disable-next-line no-control-regex -- this is what must not be there.
-      expect(stdout!.replaceAll("\n", "")).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u202e]/);
+      expect(stdout.replaceAll("\n", "")).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u202e]/);
     }
     // One line for the header and the machine, a blank one, its name, and the process.
-    expect((await harness.behavior.runCli(["--top"])).stdout!.trim().split("\n")).toHaveLength(5);
+    expect((await harness.behavior.runCli(["--top"])).stdout.trim().split("\n")).toHaveLength(5);
   });
 
   test("says so when there is no machine", async () => {
@@ -559,7 +559,7 @@ describe("bb machines", () => {
     const { harness } = await start(world());
     for (const wanted of ["dev pc", "h1"]) {
       const { stdout } = await harness.behavior.runCli(["--machine", wanted]);
-      expect(stdout!.trim().split("\n")).toHaveLength(2);
+      expect(stdout.trim().split("\n")).toHaveLength(2);
     }
     for (const name of ["Toaster", ""]) {
       const wrong = await harness.behavior.runCli(["--machine", name]);
