@@ -311,6 +311,35 @@ describe("Changes, Commits, Threads and Plugins", () => {
     },
   );
 
+  it("holds the space of Show all under the loading files, and lets it go with them", async () => {
+    let answer!: (value: unknown) => void;
+    const files = Array.from({ length: 12 }, (_, at) => ({
+      ...VIEW.files[0],
+      path: `src/${at}.ts`,
+    }));
+    const { container } = block("Changes()", {
+      rpc: { project_changes: () => new Promise((resolve) => (answer = resolve)) },
+    });
+    await waitFor(() => expect(answer).toBeDefined());
+    const below = waits(container, "Loading changes")!.nextElementSibling!;
+    expect(shimmer(below)).not.toBeNull();
+    const classes = [...below.firstElementChild!.classList];
+    await act(async () => answer({ ...VIEW, files, totalFiles: 12 }));
+    const control = await waitFor(() => {
+      const button = [...container.querySelectorAll("button")].find(
+        (element) => element.textContent === "Show all 12 files",
+      );
+      expect(button).toBeDefined();
+      return button!;
+    });
+    // Everything that sizes the control sizes its stand-in.
+    for (const name of ["h-auto", "py-2", "max-md:min-h-11", "pointer-coarse:min-h-11"]) {
+      expect(classes).toContain(name);
+      expect([...control.classList]).toContain(name);
+    }
+    expect(shimmer(container)).toBeNull();
+  });
+
   it("waits for a checkout BB is still creating, and then shows its files by itself", async () => {
     let ready = false;
     const { container } = block("Changes()", {

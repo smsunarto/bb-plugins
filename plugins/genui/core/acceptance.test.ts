@@ -10,6 +10,7 @@ import {
   ownerContradiction,
   readAcceptance,
   readEvidence,
+  splitCriteria,
   verdictLine,
   type AcceptanceReport,
 } from "./acceptance";
@@ -24,6 +25,25 @@ function report(value: Value, columns?: Value): AcceptanceReport {
 }
 
 const line = (value: Value, columns?: Value) => verdictLine(acceptanceVerdict(report(value, columns)));
+
+describe("splitCriteria", () => {
+  const split = (count: number, eighth: object = {}) => {
+    const { first, rest } = splitCriteria(report(Array.from({ length: count }, (_, at) => ({ name: `${at + 1}`, status: "passed", ...(at === 7 ? eighth : {}) }))).criteria);
+    return [first, rest].map((list) => list.map(({ name }) => name).join(""));
+  };
+
+  it.each([
+    [3, {}, "123", ""],
+    [4, {}, "123", "4"],
+    [9, {}, "123", "456789"],
+    [9, { status: "failed" }, "1238", "45679"],
+    [9, { status: "blocked" }, "1238", "45679"],
+    [9, { status: "failed", required: false }, "123", "456789"],
+    [9, { status: "not tested" }, "123", "456789"],
+  ])("of %i checks, the 8th %o, shows %s and holds back %s", (count, eighth, first, rest) => {
+    expect(split(count, eighth)).toEqual([first, rest]);
+  });
+});
 
 describe("readAcceptance: one status per criterion", () => {
   it("reads every alias into the five statuses plus skipped, keeping telling spellings", () => {
