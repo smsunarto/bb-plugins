@@ -19,9 +19,9 @@ const MAX_ID = 100;
 const MAX_LOADS = 60;
 /** Control characters, and those that turn the direction of text, can fake what a terminal shows. */
 const UNPRINTABLE = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu;
+export const printable = (text: string): string => text.replace(UNPRINTABLE, " ").trim();
 /** Text for one line, whoever wrote it. */
-export const plain = (text: string): string =>
-  text.replace(UNPRINTABLE, " ").trim().slice(0, MAX_TEXT);
+export const plain = (text: string): string => printable(text).slice(0, MAX_TEXT);
 const text = z.string().transform(plain);
 const id = z.string().min(1).max(MAX_ID);
 

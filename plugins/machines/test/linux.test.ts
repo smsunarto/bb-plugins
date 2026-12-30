@@ -165,10 +165,11 @@ describe("processes", () => {
     // The build's own shell ends, so only what was seen before says whose it is.
     drop("201");
     put({ "202/stat": statOf(202, { ...machine[202]!, ppid: 1, ticks: 90_000 }) });
-    reader.forget();
+    expect(reader.canCompare(90_000)).toBe(true);
+    expect(reader.canCompare(8 * 3_600_000)).toBe(false);
     const cpuOf = async (at: number) =>
       (await reader.top(at)).find(({ owner }) => owner.kind === "thread")!.cpu;
-    expect(await cpuOf(8 * 3_600_000)).toBe(0);
+    await reader.top(8 * 3_600_000);
     put({ "202/stat": statOf(202, { ...machine[202]!, ppid: 1, ticks: 90_100 }) });
     expect(await cpuOf(8 * 3_600_000 + 1_000)).toBeCloseTo(1 / reader.cores, 10);
   });

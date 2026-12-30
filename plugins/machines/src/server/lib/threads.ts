@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { OtherLoad, ThreadLoad } from "../../shared/contract.ts";
-import { type Folder, type HostLoad, plain } from "../../shared/host-contract.ts";
+import { type Folder, type HostLoad, printable } from "../../shared/host-contract.ts";
 import type { Top } from "./fleet.ts";
 
 type ListedThread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number];
-export type ThreadInfo = Pick<ListedThread, "id" | "environmentId" | "environmentPath"> & {
+export type ThreadInfo = Pick<ListedThread, "id" | "environmentPath"> & {
   title: string;
   isRunning: boolean;
   isWorktree: boolean;
@@ -25,10 +26,12 @@ export interface ThreadBook {
   readonly folders: readonly Folder[];
 }
 
+/** The same for as long as the folder is there, whichever threads come and go. */
+const folderId = (path: string) => createHash("sha256").update(path).digest("hex").slice(0, 16);
+
 const infoOf = (thread: ListedThread): ThreadInfo => ({
   id: thread.id,
   title: thread.title ?? thread.titleFallback ?? thread.id,
-  environmentId: thread.environmentId,
   environmentPath: thread.environmentPath,
   isRunning: thread.status === "active",
   isWorktree: thread.environmentIsWorktree === true,
@@ -59,9 +62,12 @@ export class MachineThreads {
   ): Promise<ThreadBook> {
     if (now - this.readAt >= (looking ? LOOKING_KEEP_MS : RESTING_KEEP_MS)) {
       const found = needsFolders ? await this.list(signal) : [];
+      // Two environments can share a path. That is one folder, and either's threads can be in it.
       const folders = new Map<string, Folder>();
-      for (const { environmentId: id, environmentPath: path, isWorktree } of found) {
-        if (id && path) folders.set(id, { id, path, own: isWorktree });
+      for (const { environmentPath: path, isWorktree } of found) {
+        if (!path) continue;
+        const own = isWorktree || folders.get(path)?.own === true;
+        folders.set(path, { id: folderId(path), path, own });
       }
       this.threads = new Map(found.map((thread) => [thread.id, thread]));
       this.folders = [...folders.values()];
@@ -111,9 +117,9 @@ export class MachineThreads {
   }
 }
 
-/** Which threads an agent in `folder` can be, or none where that is a guess. */
-function candidates(book: ThreadBook, folder: string, agents: number): ThreadInfo[] {
-  const here = [...book.threads.values()].filter((thread) => thread.environmentId === folder);
+/** Which threads an agent in the folder at `path` can be, or none where that is a guess. */
+function candidates(book: ThreadBook, path: string, agents: number): ThreadInfo[] {
+  const here = [...book.threads.values()].filter((thread) => thread.environmentPath === path);
   if (here.length <= Math.max(1, agents)) return here;
   const running = here.filter((thread) => thread.isRunning);
   return running.length === agents ? running : [];
@@ -123,7 +129,7 @@ function candidates(book: ThreadBook, folder: string, agents: number): ThreadInf
 function folderNames(folders: readonly Folder[]): Map<string, string> {
   const names = new Map<string, string>();
   const parts = new Map(
-    folders.map(({ id, path }) => [id, plain(path).split("/").filter(Boolean)]),
+    folders.map(({ id, path }) => [id, printable(path).split("/").filter(Boolean)]),
   );
   const tail = (id: string, length: number) => parts.get(id)!.slice(-length).join("/");
   for (const { id } of folders) {
@@ -155,16 +161,17 @@ export function nameLoads(loads: readonly HostLoad[], book: ThreadBook, at: numb
   for (const { owner, ...load } of loads) {
     if (owner.kind === "other") addOther(owner.name || "Unnamed", load);
     else if (owner.kind === "folder") {
-      const found = candidates(book, owner.id, owner.agents);
-      const folder = names.get(owner.id);
+      const folder = book.folders.find(({ id }) => id === owner.id);
       // A machine is only told of folders in the book, so without one its thread has just gone.
       if (folder === undefined) unknown.push(load);
-      else
+      else {
+        const found = candidates(book, folder.path, owner.agents);
         threads.push({
           ...load,
           threads: found.map(({ id, title }) => ({ id, title })),
-          folder: found.length > 0 ? null : folder,
+          folder: found.length > 0 ? null : { id: folder.id, name: names.get(folder.id)! },
         });
+      }
     } else {
       const thread = book.threads.get(owner.id);
       if (thread) {

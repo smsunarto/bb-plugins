@@ -4,7 +4,7 @@ import { type Folder, type HostSample, machinesHostContract } from "../shared/ho
 import { Held } from "./held.ts";
 import { LinuxReader } from "./linux.ts";
 import { MacReader } from "./macos.ts";
-import type { SystemReader } from "./reader.ts";
+import { LONGEST_WINDOW_MS, type SystemReader } from "./reader.ts";
 
 /**
  * How often the processes, and a GPU that takes a tool, are read. A scan of Dev PC's
@@ -12,8 +12,6 @@ import type { SystemReader } from "./reader.ts";
  */
 const LOOKING_EVERY_MS = 30_000;
 const RESTING_EVERY_MS = 60_000;
-/** A longer gap can hold a night asleep, so the time in it says nothing about now. */
-const LONGEST_WINDOW_MS = 90_000;
 /** Without an earlier reading to compare with, one is made this long before. */
 const FIRST_WINDOW_MS = 1_000;
 const DISK_TIMEOUT_MS = 5_000;
@@ -55,26 +53,34 @@ export function createMachine(deps: MachineDeps) {
   const disk = deps.disk ?? readDisk;
   let folders: readonly Folder[] = [];
   let numbersAt = -Infinity;
-  const processes = new Held(() => reader.top(now(), folders));
-  let running: { fresh: boolean; sample: Promise<HostSample> } | null = null;
-
-  async function read({ looking, fresh }: SampleInput, dataDir: string): Promise<HostSample> {
-    if (now() - numbersAt > LONGEST_WINDOW_MS) {
-      reader.forget();
-      await Promise.all([
-        reader.numbers(now(), RESTING_EVERY_MS),
-        reader.top(now(), folders).catch(() => {}),
-      ]);
+  const processes = new Held(async () => {
+    if (!reader.canCompare(now())) {
+      await reader.top(now(), folders);
       await sleep(FIRST_WINDOW_MS);
     }
+    return reader.top(now(), folders);
+  });
+  let running: { fresh: boolean; sample: Promise<HostSample> } | null = null;
+
+  async function numbers(everyMs: number) {
+    const isGap = now() - numbersAt > LONGEST_WINDOW_MS;
+    if (isGap) {
+      reader.forget();
+      await reader.numbers(now(), everyMs);
+      await sleep(FIRST_WINDOW_MS);
+    }
+    numbersAt = now();
+    return reader.numbers(numbersAt, everyMs);
+  }
+
+  async function read({ looking, fresh }: SampleInput, dataDir: string): Promise<HostSample> {
     const every = fresh ? 0 : looking ? LOOKING_EVERY_MS : RESTING_EVERY_MS;
-    const at = now();
     // The machine's own numbers matter more than who uses it, so they never fail with that.
     const [system, top, space] = await Promise.all([
-      reader.numbers(at, every),
-      processes.get(at, every).then(
-        ({ at: readAt, value: loads }) => ({
-          top: { ageMs: Math.max(0, now() - readAt), loads },
+      numbers(every),
+      processes.get(now(), every).then(
+        ({ at, value: loads }) => ({
+          top: { ageMs: Math.max(0, now() - at), loads },
           topProblem: null,
         }),
         (cause) => ({
@@ -84,7 +90,6 @@ export function createMachine(deps: MachineDeps) {
       ),
       orNull(disk(dataDir), DISK_TIMEOUT_MS),
     ]);
-    numbersAt = at;
     return { cores: reader.cores || null, ...system, disk: space, ...top };
   }
 

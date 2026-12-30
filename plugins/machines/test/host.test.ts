@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createMachine, readDisk } from "../src/host/host.ts";
 import { Held } from "../src/host/held.ts";
-import type { SystemReader } from "../src/host/reader.ts";
+import { LONGEST_WINDOW_MS, type SystemReader } from "../src/host/reader.ts";
 
 describe("a held read", () => {
   test("runs again once it is old enough, whatever it cost, and at once when asked to", async () => {
@@ -36,6 +36,7 @@ function start(more: Partial<SystemReader> = {}, disk = async () => ({ used: 1, 
   const clock = { at: 0 };
   const log: string[] = [];
   let hasBefore = false;
+  let scannedAt = -Infinity;
   const reader: SystemReader = {
     cores: 8,
     async numbers() {
@@ -57,15 +58,22 @@ function start(more: Partial<SystemReader> = {}, disk = async () => ({ used: 1, 
     },
     async top() {
       log.push(`top@${clock.at}`);
+      scannedAt = clock.at;
       return [];
     },
+    canCompare: (at) => at - scannedAt <= LONGEST_WINDOW_MS,
     ...more,
   };
   const sample = createMachine({
     reader,
     disk,
     now: () => clock.at,
-    sleep: async (ms) => void (clock.at += ms),
+    // Two waits at the same time pass together.
+    sleep: async (ms) => {
+      const end = clock.at + ms;
+      await Promise.resolve();
+      clock.at = Math.max(clock.at, end);
+    },
   });
   return {
     clock,
@@ -121,6 +129,38 @@ describe("a sample", () => {
     expect((await sample()).topProblem).toBeNull();
   });
 
+  test("processes that could not be read at first show their CPU only once there is a baseline", async () => {
+    for (const gap of [0, 8 * 3_600_000]) {
+      let failures = 0;
+      const scans: number[] = [];
+      const { sample, clock } = start({
+        canCompare: (at) => scans.length > 0 && at - scans.at(-1)! <= LONGEST_WINDOW_MS,
+        top: async () => {
+          if (failures > 0) {
+            failures--;
+            throw new Error("ps failed");
+          }
+          scans.push(clock.at);
+          return [];
+        },
+      });
+      if (gap) await sample();
+      clock.at += gap;
+      scans.length = gap ? scans.length : 0;
+      const before = scans.length;
+      failures = 1;
+      // The failure stands for its whole turn, without a second try a moment later.
+      expect((await sample()).topProblem).toBe("ps failed");
+      clock.at += 30_000;
+      expect((await sample()).topProblem).toBe("ps failed");
+      expect(scans).toHaveLength(before);
+      clock.at += 30_000;
+      const from = clock.at;
+      expect((await sample()).topProblem).toBeNull();
+      expect(scans.slice(before)).toEqual([from, from + 1_000]);
+    }
+  });
+
   test("Retry does not take a reading that began without it", async () => {
     const waiting: ((fails: boolean) => void)[] = [];
     const top = () =>
@@ -135,8 +175,8 @@ describe("a sample", () => {
     };
     const retried = sample(false, true);
     await answer(true);
-    await answer(true);
     expect((await first).topProblem).toBe("old");
+    await answer(false);
     await answer(false);
     expect((await retried).topProblem).toBeNull();
   });

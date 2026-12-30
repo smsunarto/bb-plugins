@@ -11,7 +11,7 @@ const { createFooterWords } = await import("../src/app/footer-words.ts");
 const { createPage } = await import("../src/app/page.tsx");
 const { createPanel } = await import("../src/app/panel.tsx");
 const { createStore } = await import("../src/app/store.ts");
-const { failedRead, mountUnanswered } = await import("@bb-plugins/testing/unanswered");
+const { mountUnanswered } = await import("@bb-plugins/testing/unanswered");
 const { useEffect, useState } = await import("react");
 type Overview = import("../src/shared/contract.ts").Overview;
 type Machine = import("../src/shared/contract.ts").Machine;
@@ -104,13 +104,17 @@ describe("before bb answers", () => {
   });
 
   test.each(["page", "panel"])("a failed first read on the %s goes back to it", async (surface) => {
-    const { read, retry } = failedRead();
-    const store = await storeOf(read);
+    let fails = true;
+    const store = await storeOf(() =>
+      fails ? Promise.reject(new Error("no")) : new Promise(() => {}),
+    );
     const slot = surface === "page" ? await renderPage(store) : await renderPanel(store);
-    // The helper waits on real renders, which `act` would hold back until it is done.
-    const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
-    environment.IS_REACT_ACT_ENVIRONMENT = false;
-    await retry(slot.container).finally(() => (environment.IS_REACT_ACT_ENVIRONMENT = true));
+    expect(slot.container.textContent).toContain("Couldn’t reach bb.");
+    expect(slot.container.querySelector(".animate-pulse")).toBeNull();
+    fails = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await settle();
+    expect(slot.container.textContent).not.toContain("Couldn’t reach bb.");
     expect(slot.container.querySelector(".animate-pulse")).not.toBeNull();
   });
 });
@@ -140,7 +144,7 @@ describe("the page", () => {
 
   test("a line on a Mac can name two threads, each its own link, or only a folder", async () => {
     const load = personalMac.top!.threads[0]!;
-    const guess = { ...load, threads: [], folder: "shop" };
+    const guess = { ...load, threads: [], folder: { id: "f1", name: "shop" } };
     const top = { ...personalMac.top!, threads: [load, guess] };
     await renderPage(await showing({ ...personalMac, top }));
     const [list] = within(sectionOf("Personal Mac")).getAllByRole("list");

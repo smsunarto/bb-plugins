@@ -2,6 +2,9 @@ import type { Folder, HostLoad, HostSample } from "../shared/host-contract.ts";
 
 export type SystemNumbers = Omit<HostSample, "cores" | "disk" | "top" | "topProblem">;
 
+/** A longer time between two readings can hold a night asleep, so what it holds says nothing about now. */
+export const LONGEST_WINDOW_MS = 90_000;
+
 /** What one operating system can tell. Times are milliseconds on a clock that only goes forward. */
 export interface SystemReader {
   readonly cores: number;
@@ -12,8 +15,10 @@ export interface SystemReader {
    * null on the first.
    */
   numbers(at: number, everyMs: number): Promise<SystemNumbers>;
-  /** Start over, after a time in which nobody looked and the machine may have slept. */
+  /** Compare `numbers` with nothing from before, after a time in which the machine may have slept. */
   forget(): void;
+  /** Whether the processes were scanned recently enough for the next `top` to tell their CPU. */
+  canCompare(at: number): boolean;
   /** What the processes use since the call before, added up by whom they belong to. */
   top(at: number, folders: readonly Folder[]): Promise<HostLoad[]>;
 }

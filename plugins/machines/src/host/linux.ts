@@ -114,11 +114,12 @@ export class LinuxReader implements SystemReader {
     };
   }
 
+  canCompare = (at: number) => this.attribution.canCompare(at);
+
   forget() {
     this.cpuBefore = null;
     this.swapBefore = null;
     this.gpu.forget();
-    this.attribution.forget();
   }
 
   private cpuShare(): number | null {

@@ -35,11 +35,11 @@ const load = z.object({
 /**
  * On Linux this is one thread. On macOS threads in one checkout can't be told
  * apart, so one entry names all it can be. `folder` stands in when even that is a guess.
- * No two folders on a machine have the same name here.
+ * No two folders on a machine have the same name or id.
  */
 const threadLoad = load.extend({
   threads: z.array(z.object({ id: z.string(), title: z.string() })),
-  folder: z.string().nullable(),
+  folder: z.object({ id: z.string(), name: z.string() }).nullable(),
 });
 const otherLoad = load.extend({ name: z.string() });
 

@@ -52,7 +52,7 @@ function topRows(machine: Machine): string[] {
   const problem = machine.topProblem && `  couldn't read the processes: ${machine.topProblem}`;
   if (!machine.top) return problem ? ["", machine.name, problem] : [];
   const threads = machine.top.threads.slice(0, TOP_ROWS).map((load) => ({
-    name: load.threads.map((thread) => thread.id).join(" + ") || `an agent in ${load.folder}`,
+    name: load.threads.map((thread) => thread.id).join(" + ") || `an agent in ${load.folder?.name}`,
     cpu: load.cpu,
     memory: load.memory,
     processes: load.processes,
@@ -79,8 +79,9 @@ const forJson = (machine: Machine) => ({
   pressure: machine.pressure,
   top: machine.top && {
     at: machine.top.at,
-    threads: machine.top.threads.map(({ threads, ...load }) => ({
+    threads: machine.top.threads.map(({ threads, folder, ...load }) => ({
       threadIds: threads.map((thread) => thread.id),
+      folder: folder && folder.name,
       ...load,
     })),
     others: machine.top.others,

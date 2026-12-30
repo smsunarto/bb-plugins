@@ -163,9 +163,10 @@ export class MacReader implements SystemReader {
     return { cpu: this.cpuShare(), ...parseMemory(memory), ...gpu, swapInPerSecond: null };
   }
 
+  canCompare = (at: number) => this.attribution.canCompare(at);
+
   forget() {
     this.cpuBefore = null;
-    this.attribution.forget();
   }
 
   private cpuShare(): number | null {

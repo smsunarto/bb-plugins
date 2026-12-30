@@ -78,8 +78,8 @@ function ThreadRow({ load }: { load: ThreadLoad }) {
     <li className={cn(ROW, "max-md:h-11 pointer-coarse:h-11")}>
       <span className="flex h-full min-w-0 flex-1 items-center gap-1.5">
         {load.folder !== null && (
-          <span className="truncate" title={load.folder}>
-            An agent in {load.folder}
+          <span className="truncate" title={load.folder.name}>
+            An agent in {load.folder.name}
           </span>
         )}
         {load.threads.map((thread, index) => (
@@ -108,7 +108,7 @@ export function ThreadList({ rows }: { rows: readonly ThreadLoad[] }) {
       empty="No thread is running here."
       render={(load) => (
         <ThreadRow
-          key={load.folder ?? load.threads.map((thread) => thread.id).join()}
+          key={load.folder?.id ?? load.threads.map((thread) => thread.id).join()}
           load={load}
         />
       )}

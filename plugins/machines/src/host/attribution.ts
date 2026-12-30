@@ -1,4 +1,5 @@
 import type { HostLoad } from "../shared/host-contract.ts";
+import { LONGEST_WINDOW_MS } from "./reader.ts";
 
 /** One process, as a scan sees it. */
 export interface Proc {
@@ -120,10 +121,8 @@ export class Attribution {
     this.options = options;
   }
 
-  /** Count time from the next scan on. What belongs to whom is kept. */
-  forget() {
-    this.scannedAt = null;
-  }
+  /** Whether a scan at `at` can tell CPU: there is one before it, and not from long ago. */
+  canCompare = (at: number) => this.scannedAt !== null && at - this.scannedAt <= LONGEST_WINDOW_MS;
 
   /** `at` is in milliseconds, on any clock that only goes forward. */
   update(procs: readonly Proc[], at: number, cores: number): HostLoad[] {

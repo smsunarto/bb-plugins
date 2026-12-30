@@ -221,6 +221,7 @@ export function createSampler(bb: BbPluginApi, now: () => number = Date.now) {
     ): Promise<boolean> {
       const from = now();
       lookedAt = from;
+      if (!fleet.isKnown) wake(HOSTS);
       if (machineId === undefined) wakeAll();
       else {
         if (retry) retried.add(machineId);

@@ -8,7 +8,7 @@ import plugin from "../src/server/server.ts";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Fleet } from "../src/server/lib/fleet.ts";
 import { infoOf } from "../src/server/lib/sampler.ts";
-import { nameLoads, type ThreadBook } from "../src/server/lib/threads.ts";
+import { MachineThreads, nameLoads, type ThreadBook } from "../src/server/lib/threads.ts";
 import type { Machine, Overview } from "../src/shared/contract.ts";
 import type { HostLoad, HostSample } from "../src/shared/host-contract.ts";
 
@@ -287,6 +287,22 @@ describe("the machines", () => {
     }
   });
 
+  test("so does Retry, for the list and then the machine", async () => {
+    let lists = 0;
+    const { harness } = await start({
+      hosts: [],
+      listHosts: async () => {
+        if (++lists === 1) throw new Error("busy");
+        return [host("h1", "Mac")];
+      },
+      answers: { h1: sample },
+    });
+    await sleep(20);
+    const from = performance.now();
+    expect(await harness.callRpc("retry", { machineId: "h1" })).toEqual({ ok: true });
+    expect(performance.now() - from).toBeLessThan(1_000);
+  });
+
   test("Retry ends a reading that hangs and begins a new one, which takes nothing old", async () => {
     const world: World = { hosts: [host("h1", "Mac")], answers: { h1: never } };
     const { harness, inputs, machine } = await start(world);
@@ -322,7 +338,9 @@ describe("the machines", () => {
     await stop!();
     const mac = await start({ hosts: [host("h1", "Mac")], answers: { h1: sample } });
     await mac.machine("h1", (found) => found.top !== null);
-    expect(mac.inputs[0]!.folders).toEqual([{ id: "env_1", path: "/git/shop", own: false }]);
+    expect(mac.inputs[0]!.folders).toEqual([
+      { id: expect.stringMatching(/^[0-9a-f]{16}$/), path: "/git/shop", own: false },
+    ]);
   });
 
   test("a thread bb does not know is asked for once, and only on its own machine", async () => {
@@ -364,6 +382,26 @@ describe("names", () => {
     expect(top!.others.map(({ name }) => name)).toEqual(["chrome", "Unknown threads"]);
   });
 
+  test("two environments in one folder are one folder, with the threads of both", async () => {
+    const shared = [
+      thread("t1", "One", { environmentId: "env_1", status: "active" }),
+      thread("t2", "Two", { environmentId: "env_2", status: "active" }),
+    ] as never[];
+    const book = async (threads: never[]) => {
+      const bb = { sdk: { threads: { list: async () => threads } } };
+      const known = new MachineThreads(bb as never, "h1");
+      const { signal } = new AbortController();
+      const { folders } = await known.read({ now: 0, looking: true, needsFolders: true }, signal);
+      expect(folders).toHaveLength(1);
+      const loads = [load({ kind: "folder", id: folders[0]!.id, agents: 2 })];
+      return { id: folders[0]!.id, top: nameLoads(loads, known, 0) };
+    };
+    const one = await book(shared);
+    expect(one.top.threads[0]!.threads.map(({ id }) => id)).toEqual(["t1", "t2"]);
+    // The order they are listed in changes nothing a machine has remembered.
+    expect((await book(shared.toReversed())).id).toBe(one.id);
+  });
+
   test("no two lines have the same name", () => {
     const folder = (id: string, path: string) => ({ id, path, own: true });
     const loads = [
@@ -379,7 +417,16 @@ describe("names", () => {
       folder("e3", "/git/api"),
     ];
     const top = nameLoads(loads, { threads: new Map(), folders }, 0);
-    expect(top.threads.map((line) => line.folder)).toEqual(["one/shop", "two/shop", "api"]);
+    expect(top.threads.map((line) => line.folder)).toEqual([
+      { id: "e1", name: "one/shop" },
+      { id: "e2", name: "two/shop" },
+      { id: "e3", name: "api" },
+    ]);
+    // However long the part they share is.
+    const long = "x".repeat(300);
+    const twins = [folder("e1", `/a/${long}/shop`), folder("e2", `/b/${long}/shop`)];
+    const both = nameLoads(loads.slice(0, 2), { threads: new Map(), folders: twins }, 0);
+    expect(new Set(both.threads.map((line) => line.folder!.name)).size).toBe(2);
     expect(top.others).toEqual([
       { name: "Unknown threads", cpu: 0.2, memory: 2 * GB, processes: 6 },
     ]);
@@ -407,7 +454,7 @@ describe("names", () => {
       book(...running),
       0,
     ).threads;
-    return found!.folder ?? found!.threads.map(({ id }) => id).join("+");
+    return found!.folder?.name ?? found!.threads.map(({ id }) => id).join("+");
   };
 
   test("a folder names the threads it can only be, and never guesses", () => {
