@@ -23,7 +23,7 @@ export function shortSha(sha: string): string {
 
 export const SHIP_ANSWER = "Ship" as const;
 export const HOLD_ANSWER = "Hold" as const;
-/** The answer that closes a ship ask a newer head replaced; it is never delivered. */
+/** The answer that closes a ship ask a newer head replaced, or any other ask its Captain asked anew. */
 export const SUPERSEDED_ANSWER = "Superseded" as const;
 /**
  * The answer that closes an ask the user dismissed from the banner. It is a

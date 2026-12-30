@@ -1,7 +1,13 @@
 import { Button } from "@bb-plugins/ui/button";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
 import type { ExperimentalSidebarFooterDisclosureProps } from "@get-bb/plugin-sdk/app";
-import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ResetLink, SourceCredit } from "./reset-link.tsx";
 import type { ResetStore, ResetView } from "./reset-store.ts";
 
@@ -32,15 +38,6 @@ function Time({ at, now }: { at: number; now: number }) {
   );
 }
 
-type Ready = Extract<ResetView, { status: "ready" }>;
-
-function headline({ chip }: Ready): string {
-  if (chip.kind === "due") return "Due, not confirmed yet";
-  if (chip.kind === "confirmed") return `Codex reset ${chip.value}`;
-  if (chip.kind === "chance") return "No reset time announced";
-  return `Promised ${chip.promise?.isDeadline ? "within" : "in"} ${chip.value}`;
-}
-
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex h-6 items-center justify-between gap-2">
@@ -52,13 +49,26 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 function Retry({ store }: { store: ResetStore }) {
   const [isReading, setReading] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const button = ref.current!;
+    // A read that worked takes this button away. Its focus stays in the details, which are
+    // still in the page when this runs.
+    return () => {
+      if (document.activeElement === button)
+        button.closest<HTMLElement>("[data-usage-bar-details]")?.focus({ preventScroll: true });
+    };
+  }, []);
   return (
     <Button
+      ref={ref}
       size="xs"
       variant="outline"
-      className="shrink-0 max-md:h-11 pointer-coarse:h-11"
-      disabled={isReading}
+      className="shrink-0 aria-disabled:cursor-default aria-disabled:opacity-50 max-md:h-11 pointer-coarse:h-11"
+      // Not `disabled`, which would drop the focus.
+      aria-disabled={isReading}
       onClick={() => {
+        if (isReading) return;
         setReading(true);
         void store.retry().finally(() => setReading(false));
       }}
@@ -68,45 +78,42 @@ function Retry({ store }: { store: ResetStore }) {
   );
 }
 
-/** Retry is offered after a failure only: the server refuses to read early otherwise. */
-function Notice(props: { children: ReactNode; store: ResetStore; canRetry: boolean }) {
-  return (
-    <output className="flex items-center justify-between gap-2">
-      <p className="min-w-0 text-muted-foreground">{props.children}</p>
-      {props.canRetry && <Retry store={props.store} />}
-    </output>
-  );
-}
-
-function Reading({ view, store }: { view: Ready; store: ResetStore }) {
+function Reading({
+  view,
+  store,
+}: {
+  view: Extract<ResetView, { status: "countdown" }>;
+  store: ResetStore;
+}) {
   const { reading, readAt, isOld, isFailed, at: now } = view;
-  const { promise } = view.chip;
+  const { promise, value } = view.countdown;
+  const headline = `Promised ${promise.isDeadline ? "within" : "in"} ${value}`;
   return (
     <>
-      <h3 className="truncate font-medium" title={headline(view)}>
-        {headline(view)}
+      <h3 className="truncate font-medium" title={headline}>
+        {headline}
       </h3>
-      {promise && (
-        <p>
-          {promise.summary && (
-            <q dir="auto" className="wrap-anywhere">
-              {promise.summary}
-            </q>
-          )}{" "}
-          {promise.url && <ResetLink href={promise.url}>View post</ResetLink>}
-        </p>
-      )}
+      <p>
+        {promise.summary && (
+          <q dir="auto" className="wrap-anywhere">
+            {promise.summary}
+          </q>
+        )}{" "}
+        {promise.url && <ResetLink href={promise.url}>View post</ResetLink>}
+      </p>
       {(isOld || isFailed) && (
-        <Notice store={store} canRetry={isFailed}>
-          {isOld ? "This reading is old." : "Couldn’t refresh. Showing the last reading."}
-        </Notice>
+        <output className="flex items-center justify-between gap-2">
+          <p className="min-w-0 text-muted-foreground">
+            {isOld ? "This reading is old." : "Couldn’t refresh. Showing the last reading."}
+          </p>
+          {/* After a failure only: the server refuses to read early otherwise. */}
+          {isFailed && <Retry store={store} />}
+        </output>
       )}
       <dl>
-        {promise?.targetAt != null && (
-          <Row label={promise.isDeadline ? "Due by" : "Due at"}>
-            <Time at={promise.targetAt} now={now} />
-          </Row>
-        )}
+        <Row label={promise.isDeadline ? "Due by" : "Due at"}>
+          <Time at={promise.targetAt} now={now} />
+        </Row>
         <Row label="Chance in 24h">{Math.round(reading.chance24h)}%</Row>
         <Row label="Chance in 48h">{Math.round(reading.chance48h)}%</Row>
         {reading.lastResetAt !== null && (
@@ -122,34 +129,29 @@ function Reading({ view, store }: { view: Ready; store: ResetStore }) {
   );
 }
 
-/** What the chip opens above the footer row. */
+/** What the chip opens above the footer row. It closes when the countdown ends. */
 export function createResetDetails(store: ResetStore) {
   return function ResetDetails({ dismiss }: ExperimentalSidebarFooterDisclosureProps) {
     const view = useSyncExternalStore(store.subscribe, store.getView, store.getView);
-    const isOff = view.status === "off";
+    const isOver = view.status !== "countdown";
     useEffect(() => {
-      if (isOff) dismiss();
-    }, [isOff, dismiss]);
-    if (isOff) return null;
+      if (!isOver) return;
+      // bb answers `dismiss` by focusing the chip or More, wherever the person is typing. The
+      // cleanup runs after that. By now footer-text.ts has moved focus out of these details.
+      const focused = document.activeElement;
+      dismiss();
+      return () => {
+        if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+      };
+    }, [isOver, dismiss]);
+    if (isOver) return null;
     return (
-      <div className="flex flex-col gap-2 p-3 text-xs text-popover-foreground">
-        {view.status === "ready" ? (
-          <Reading view={view} store={store} />
-        ) : view.status === "unread" ? (
-          <Notice store={store} canRetry>
-            Couldn’t read the forecast.
-          </Notice>
-        ) : (
-          <output aria-label="Loading the Codex reset forecast" className="flex flex-col">
-            <Skeleton className="mb-2 h-4 w-40" />
-            {["target", "24h", "48h", "last"].map((row) => (
-              <div key={row} className="flex h-6 items-center justify-between">
-                <Skeleton className="h-3 w-24" />
-                <Skeleton className="h-3 w-12" />
-              </div>
-            ))}
-          </output>
-        )}
+      <div
+        data-usage-bar-details=""
+        tabIndex={-1}
+        className="flex flex-col gap-2 p-3 text-xs text-popover-foreground outline-none"
+      >
+        <Reading view={view} store={store} />
         <p className="text-muted-foreground">
           A forecast by a third party for every Codex account, not your own weekly limit.{" "}
           <SourceCredit />

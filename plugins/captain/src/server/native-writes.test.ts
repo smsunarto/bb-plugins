@@ -17,7 +17,7 @@ const create = "create --project BBP --title Native";
 const accessAsk = [
   "ask",
   "Sign in",
-  ...`--kind access --issue ${uuid(3)} --option Done --option Later --detail`.split(" "),
+  ...`--kind access --issue ${uuid(3)} --option Done --option Refuse --detail`.split(" "),
   "Sign in then click Done",
 ];
 

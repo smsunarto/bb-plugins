@@ -60,6 +60,7 @@ import {
   isPlanAsk,
   itemActions,
   RelatedNotes,
+  shipTone,
   useOpenShip,
   useShipAskReview,
   type ShipLive,
@@ -840,10 +841,10 @@ function Says(props: { item: QueueItem; sending?: boolean; stands: string | null
 }
 
 /** A change says what its row in the banner does. */
-function ShipSays({ captainId, item }: { captainId: string; item: AskItem }) {
-  const { hold, failed, preview, sending } = useShipAskReview(captainId, item);
+function ShipSays(p: { item: AskItem; stands: ReturnType<typeof useShipAskReview> }) {
+  const { hold, failed, preview, sending } = p.stands;
   const size = preview && `+${preview.totalAdditions} −${preview.totalDeletions}`;
-  return <Says {...{ item, sending }} stands={failed ?? hold?.reason ?? size} />;
+  return <Says item={p.item} sending={sending} stands={failed ?? hold?.reason ?? size} />;
 }
 
 /** One ask; opening it shows the banner's answer controls in place, one ask at a time. */
@@ -867,6 +868,7 @@ function AskRow({
   const title = ship ? shipAskTitle(ship.text, ship.task, ship.ship?.taskTitle) : itemTitle(item);
   // The banner's glyph and tone for the item, so one ask reads the same in both places.
   const icon = bannerIcon(item);
+  const stands = useShipAskReview(captainId, item);
   const row = useRef<HTMLLIElement>(null);
   // An answered ask leaves the list: focus inside it moves to the section's
   // own toggle, not the page. Runs before React removes the row.
@@ -891,7 +893,11 @@ function AskRow({
           }}
         >
           <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-            <Icon name={icon.name} aria-hidden className={cn("size-4", icon.tone)} />
+            <Icon
+              name={icon.name}
+              aria-hidden
+              className={cn("size-4", shipTone(stands) ?? icon.tone)}
+            />
           </span>
           <span className="flex min-w-0 flex-1 flex-col">
             <span
@@ -901,7 +907,7 @@ function AskRow({
               {title}
             </span>
             {ship ? (
-              <ShipSays captainId={captainId} item={ship} />
+              <ShipSays item={ship} stands={stands} />
             ) : (
               <Says
                 item={item}

@@ -428,8 +428,8 @@ export function ShipLinks({ captainId, item, review }: ShipFactsProps) {
   );
 }
 
-const warning = (id: string, label: string) => ({
-  tone: "warning" as const,
+const warning = (id: string, label: string, tone: StatusTone = "warning") => ({
+  tone,
   icon: "AlertTriangle",
   label,
   "data-testid": id,
@@ -478,7 +478,7 @@ function readStatuses(
   let says = about ? wrong.find((status) => status["data-testid"].includes(about)) : undefined;
   if (reason && !says && !(error && reason === UNREADABLE.reason))
     wrong.unshift((says = warning("ship-hold", reason)));
-  if (failed) wrong.unshift((says = warning("ship-failed", failed)));
+  if (failed) wrong.unshift((says = warning("ship-failed", failed, "danger")));
   return {
     passed,
     wrong,

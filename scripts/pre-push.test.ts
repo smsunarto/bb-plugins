@@ -28,8 +28,9 @@ test("a shared package change checks every package that depends on it, transitiv
   );
 });
 
-test("a change outside any package checks everything", () => {
+test("the shared dependency graph stays conservative about paths outside packages", () => {
   for (const file of [
+    "README.md",
     "bun.lock",
     "package.json",
     "scripts/package-check.ts",
@@ -37,6 +38,62 @@ test("a change outside any package checks everything", () => {
     "plugins/README.md",
   ]) {
     expect(affected(["plugins/genui/core/streaming.ts", file], all)).toBe("all");
+  }
+});
+
+test("repository documentation keeps the root checks, even on deletion", () => {
+  const root = ["root:typecheck", "root:test"];
+  for (const file of [
+    "README.md",
+    "AGENTS.md",
+    "RELEASING.md",
+    "THIRD_PARTY_NOTICES.md",
+    "CHANGELOG.md",
+    "plugins/README.md",
+    "packages/README.md",
+    "docs/guide.md",
+    "docs/media/hero.png",
+    ".agents/skills/verify-bb-plugins/SKILL.md",
+    ".agents/skills/verify-bb-plugins/features/genui.md",
+  ]) {
+    expect(checkTargets([file], all), file).toEqual(root);
+    expect(checkTargets(changedFiles(`D\0${file}\0`), all), file).toEqual(root);
+  }
+});
+
+test("renaming a document alongside a plugin change keeps checks scoped to that plugin", () => {
+  const docs = "D\0docs/old guide.md\0A\0docs/new guide.md\0M\0AGENTS.md\0";
+  expect(checkTargets(changedFiles(docs + "M\0plugins/genui/core/streaming.ts\0"), all)).toEqual([
+    "root:typecheck",
+    "root:test",
+    "genui:typecheck",
+    "genui:test",
+  ]);
+});
+
+test("workspace Markdown can be a runtime or test input", () => {
+  const workspaces = readWorkspaces(process.cwd());
+  for (const file of [
+    "plugins/captain/README.md",
+    "plugins/captain/instructions/crew.md",
+    "plugins/captain/skills/captain-ship/SKILL.md",
+  ]) {
+    const targets = checkTargets(["README.md", file], workspaces);
+    expect(targets, file).toContain("captain:test");
+    expect(targets, file).toContain("scott-tasks:test");
+    expect(changedFiles(`M\0README.md\0D\0${file}\0`), file).toBe("all");
+  }
+});
+
+test("documentation never narrows other repository inputs", () => {
+  for (const file of [
+    "scripts/captain-eval/worker.md",
+    ".agents/GTD_NAMING.md",
+    ".agents/skills/verify-bb-plugins/scripts/doctor.ts",
+    "docs/example.ts",
+    "bun.lock",
+  ]) {
+    expect(checkTargets(["README.md", file], all), file).toEqual([":typecheck", ":test"]);
   }
 });
 
@@ -53,9 +110,10 @@ test("a hook run without git's ref lines checks everything", () => {
   expect(pushedFiles("\n")).toBe("all");
 });
 
-test("a push includes both checks for transitive consumers, even through a source-only package", () => {
+test("a mixed push checks transitive consumers even through a source-only package", () => {
   const source = { ...ui, scripts: {} };
-  expect(checkTargets(["packages/ui/src/button.tsx"], [source, editor, tasks])).toEqual([
+  const files = [".agents/skills/shadcn/SKILL.md", "packages/ui/src/button.tsx"];
+  expect(checkTargets(files, [source, editor, tasks])).toEqual([
     "root:typecheck",
     "root:test",
     "markdown-editor:typecheck",

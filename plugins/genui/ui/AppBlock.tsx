@@ -35,6 +35,7 @@ import {
   type AppTheme,
 } from "./appDocument";
 import { Frame, useBlockAnswerTarget, type AnswerTarget } from "./LiveUi";
+import { useHeldPlace } from "./heldPlace";
 import { usePaneBounds } from "./paneBounds";
 import { rememberHeight, storedHeight } from "./reservedHeight";
 import { AnswersContext, useAnswers } from "./runtime";
@@ -313,6 +314,7 @@ function AppFrame({
   const [note, setNote] = useState<string | null>(null);
   const [full, setFull] = useState(false);
   const bounds = usePaneBounds(dialogRef, full);
+  const { place, hold } = useHeldPlace(full);
 
   // Remembered at this width (a remount, a reload): open at it.
   useLayoutEffect(() => {
@@ -332,13 +334,25 @@ function AppFrame({
     else if (!full && dialog.open) dialog.close();
   }, [full]);
 
+  // The heights it posted in full screen were ignored, and it posts no height twice: ask once it
+  // is laid out in the reply again, two frames on.
+  useEffect(() => {
+    const frame = iframeRef.current;
+    if (!full || frame === null) return;
+    return () => {
+      const ask = () => frame.contentWindow?.postMessage({ source: "genui-host", type: "measure" }, "*");
+      requestAnimationFrame(() => requestAnimationFrame(ask));
+    };
+  }, [full]);
+
   useFrameMessages(iframeRef, (message, frame) => {
     switch (message.type) {
       case "height": {
+        // Full screen lays the app out at its pane's or the window's width: not its height in the reply.
+        if (full) return;
         const next = clampHeight(message.height);
         setHeight(next);
-        // Full screen lays the app out at its pane's or the window's width: not its height in the reply.
-        if (!full) rememberHeight(stateKey, frame.getBoundingClientRect().width, next);
+        rememberHeight(stateKey, frame.getBoundingClientRect().width, next);
         return;
       }
       case "error":
@@ -376,44 +390,49 @@ function AppFrame({
 
   return (
     <AnswersContext value={answers}>
-      <dialog
-        ref={dialogRef}
-        aria-label="App"
-        // Closed by Escape with focus outside the app (inside it, the app posts "escape").
-        onClose={() => setFull(false)}
-        className={cn(
-          "group/app relative m-0 block h-auto w-full max-h-none max-w-none text-foreground",
-          // Full screen on a phone, the padding clears the status bar, the rounded corners and the home indicator.
-          full
-            ? "fixed inset-0 flex size-full flex-col rounded-none border-0 bg-background pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(1rem,env(safe-area-inset-top))] backdrop:bg-black/40"
-            : CARD,
-        )}
-        style={full && bounds !== null ? { ...bounds, right: "auto", bottom: "auto" } : undefined}
-      >
-        <iframe
-          ref={iframeRef}
-          title="App"
-          sandbox={APP_SANDBOX}
-          referrerPolicy="no-referrer"
-          srcDoc={srcdoc}
-          onLoad={() => {
-            // A theme or motion change during loading reached the previous document: re-sync.
-            sync();
-            onLoaded();
-          }}
-          className={cn("block w-full border-0", full && "min-h-0 flex-1", covered && "invisible")}
-          style={full ? undefined : { height }}
-        />
-        <AppStatus
-          target={target}
-          stateKey={stateKey}
-          selection={selection}
-          sharesSelection={html.includes("setModelState")}
-          error={error}
-          note={note}
-        />
-        <AppToolbar html={html} target={target} full={full} download={download} onToggle={() => setFull((shown) => !shown)} />
-      </dialog>
+      <div ref={place}>
+        <dialog
+          ref={dialogRef}
+          aria-label="App"
+          // Closed by Escape with focus outside the app (inside it, the app posts "escape").
+          onClose={() => setFull(false)}
+          className={cn(
+            "group/app relative m-0 block h-auto w-full max-h-none max-w-none text-foreground",
+            // Full screen on a phone, the padding clears the status bar, the rounded corners and the home indicator.
+            full
+              ? "fixed inset-0 flex size-full flex-col rounded-none border-0 bg-background pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(1rem,env(safe-area-inset-top))] backdrop:bg-black/40"
+              : CARD,
+          )}
+          style={full && bounds !== null ? { ...bounds, right: "auto", bottom: "auto" } : undefined}
+        >
+          <iframe
+            ref={iframeRef}
+            title="App"
+            sandbox={APP_SANDBOX}
+            referrerPolicy="no-referrer"
+            srcDoc={srcdoc}
+            onLoad={() => {
+              // A theme or motion change during loading reached the previous document: re-sync.
+              sync();
+              onLoaded();
+            }}
+            className={cn("block w-full border-0", full && "min-h-0 flex-1", covered && "invisible")}
+            style={full ? undefined : { height }}
+          />
+          <AppStatus
+            target={target}
+            stateKey={stateKey}
+            selection={selection}
+            sharesSelection={html.includes("setModelState")}
+            error={error}
+            note={note}
+          />
+          <AppToolbar html={html} target={target} full={full} download={download} onToggle={() => {
+            if (!full) hold();
+            setFull(!full);
+          }} />
+        </dialog>
+      </div>
     </AnswersContext>
   );
 }

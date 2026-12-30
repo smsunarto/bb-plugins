@@ -91,8 +91,9 @@ const STILL_CSS =
   "*,*::before,*::after{animation-duration:0s!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:0s!important;transition-delay:0s!important;scroll-behavior:auto!important}";
 
 /**
- * Runs first in both frames. Posts the document height (load, resize),
- * applies theme and motion updates from the host, and adds the arrowhead
+ * Runs first in both frames. Posts the document height when it changes and when
+ * the host asks (`measure`), applies theme and motion updates from the host,
+ * and adds the arrowhead
  * marker the SVG kit's connectors point with (`marker-end="url(#genui-arrow)"`,
  * drawn in the line's own stroke colour; WebKit has no `context-stroke` and
  * draws it in the connectors' muted colour). `host` is captured first
@@ -130,6 +131,7 @@ var data=event.data;
 if(standalone||event.source!==host||!data||data.source!=="genui-host")return;
 if(data.type==="theme"&&typeof data.css==="string")document.getElementById("genui-theme").textContent=data.css;
 else if(data.type==="motion"&&typeof data.off==="boolean")setMotionOff(data.off);
+else if(data.type==="measure"){last=-1;measure();}
 else if(data.type==="preview"&&preview&&typeof data.css==="string"&&typeof data.body==="string")preview(data.css,data.body);
 });`;
 
