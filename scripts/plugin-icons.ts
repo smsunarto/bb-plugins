@@ -119,6 +119,13 @@ const customIcons = new Map<
     },
   ],
   [
+    "machines",
+    {
+      name: "Machines",
+      body: '<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01M6 18h.01M10 6h8M10 18h4"/>',
+    },
+  ],
+  [
     "scott-tasks",
     {
       name: "Tasks",
