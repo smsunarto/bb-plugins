@@ -128,7 +128,7 @@ async function uiMarkdown(spec: string, load: Loader, find: ImageFinder | undefi
   const { program } = compile(spec);
   if (program === null) return fence(spec, "ui");
   const requests = collectLoads(program);
-  const data = new Map(await Promise.all(requests.map(async (request) => [dataKey(request), await load(request)] as const)));
+  const data = new Map(await mapLimit(requests, 8, async (request) => [dataKey(request), await load(request)] as const));
   const { roots } = evaluate(program, initialState(program, data), data);
   return rootsMarkdown(roots, find, project);
 }
@@ -205,7 +205,7 @@ export async function checkSpec(
     return { ok: false, report: `The block does not compile:\n${formatDiagnostics(compiled.diagnostics)}` };
   }
   const requests = collectLoads(compiled.program);
-  const loaded = await Promise.all(requests.map(async (request) => [request, await load(request)] as const));
+  const loaded = await mapLimit(requests, 8, async (request) => [request, await load(request)] as const);
   const data = new Map(loaded.map(([request, result]) => [dataKey(request), result] as const));
   const state = initialState(compiled.program, data);
   const initial = evaluate(compiled.program, state, data);
