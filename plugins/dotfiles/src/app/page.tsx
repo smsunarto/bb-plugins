@@ -15,7 +15,7 @@ import { usePanelView, type OverviewStaleness } from "./host-picker.tsx";
 import { GitStatusBadge } from "./git-status-badge.tsx";
 import type { RPCOutput } from "./rpc.ts";
 import { useDotfilesRoute } from "./route.ts";
-import { DotfilesSidebar } from "./sidebar.tsx";
+import { DotfilesHome } from "./sidebar.tsx";
 import { errorMessage } from "./tasks.ts";
 
 function DotfilesPageBody(props: PluginNavPanelProps): ReactElement {
@@ -30,7 +30,7 @@ function DotfilesPageBody(props: PluginNavPanelProps): ReactElement {
     return (
       <>
         {warning}
-        <DotfilesSidebar {...props} />
+        <DotfilesHome {...props} />
       </>
     );
   }

@@ -18,6 +18,8 @@
  * - The list owns no state: what is open and selected comes from the caller.
  * - `target` is the row's own link or button. It gets the row's name, size, focus
  *   ring and place in the arrow keys. A branch without one folds on a click.
+ *   A row that can't be used now takes `aria-disabled`, not `disabled`, so keys
+ *   and a tooltip still reach it.
  * - Rows at `level` 1 and deeper have a chevron column before the icon. A list
  *   whose rows never open keeps level 0. A branch without an icon has its
  *   chevron right before the title.
@@ -182,16 +184,25 @@ export function SidebarSection({
 
 /**
  * An icon button or link on a header or at a row's end. Pass the element, with its glyph. The
- * rest of the props go to it too, so a tooltip or menu trigger can wrap the action.
+ * rest of the props go to it too, so a tooltip or menu trigger can wrap the action. `reveal`
+ * shows it only while its row is hovered or holds focus, and always on a touch screen.
  */
 export function SidebarAction({
   label,
+  reveal = false,
   className,
   children,
   ...props
-}: { label: string; children: ReactElement } & Omit<ComponentProps<typeof Slot>, "children">) {
+}: { label: string; reveal?: boolean; children: ReactElement } & Omit<
+  ComponentProps<typeof Slot>,
+  "children"
+>) {
   return (
-    <Slot {...props} aria-label={label} className={cn(styles.action, className)}>
+    <Slot
+      {...props}
+      aria-label={label}
+      className={cn(styles.action, reveal && styles.reveal, className)}
+    >
       {children}
     </Slot>
   );
@@ -199,6 +210,8 @@ export function SidebarAction({
 
 export interface SidebarRowProps {
   label: string;
+  /** A tooltip in place of the one a cut label gets. Say the label in it if it can be cut. */
+  title?: string;
   icon?: ReactNode;
   /** The row's link or button. Leave it out of a branch that only folds. */
   target?: ReactElement;
@@ -214,6 +227,7 @@ export interface SidebarRowProps {
 
 export function SidebarRow({
   label,
+  title,
   icon,
   target,
   selected = false,
@@ -237,6 +251,7 @@ export function SidebarRow({
           type="button"
           data-sidebar-stop=""
           aria-label={label}
+          title={title}
           {...expands}
           onClick={fold?.onToggle}
           className={styles.target}
@@ -245,6 +260,7 @@ export function SidebarRow({
         <Slot
           data-sidebar-stop=""
           aria-label={label}
+          title={title}
           aria-current={selected ? "page" : undefined}
           className={styles.target}
         >
@@ -268,7 +284,7 @@ export function SidebarRow({
         </button>
       )}
       {icon ? <span className={styles.icon}>{icon}</span> : null}
-      <FadingText text={label} className={styles.label} />
+      <FadingText text={label} titled={title !== undefined} className={styles.label} />
       {end ? <span className={styles.end}>{end}</span> : null}
     </div>
   );
@@ -322,9 +338,15 @@ export function SidebarNote({ children }: { children: string }) {
 }
 
 /** A row that is still loading. */
-export function SidebarLoading({ className = "w-3/5" }: { className?: string }) {
+export function SidebarLoading({
+  label = "Loading",
+  className = "w-3/5",
+}: {
+  label?: string;
+  className?: string;
+}) {
   return (
-    <li className={styles.item} aria-busy="true" aria-label="Loading">
+    <li className={styles.item} aria-busy="true" aria-label={label}>
       <div className={styles.note}>
         <Skeleton className={cn("h-3 motion-reduce:animate-none", className)} />
       </div>

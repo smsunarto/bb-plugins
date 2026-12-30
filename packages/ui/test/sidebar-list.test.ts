@@ -329,10 +329,66 @@ test("fills: hover and selected take the sidebar's tokens, a press takes none", 
     expect(own).toBe("rgba(0, 0, 0, 0)");
   }));
 
+test("a row that can't be used takes keys and its tooltip, but no hover fill", () =>
+  open(DESKTOP, async (page) => {
+    const off = page.getByRole("button", { name: "Off" });
+    await off.hover();
+    const look = await off.evaluate((element) => {
+      const row = getComputedStyle(element.parentElement!);
+      return {
+        fill: row.backgroundColor,
+        color: row.color,
+        cursor: getComputedStyle(element).cursor,
+      };
+    });
+    expect(look).toEqual({
+      fill: "rgba(0, 0, 0, 0)",
+      color: COLORS["muted-foreground"],
+      cursor: "default",
+    });
+    await off.focus();
+    expect(await press(page, "ArrowDown", "ArrowUp")).toBe("Off");
+  }));
+
+test("a row's own tooltip outlives its label being measured and resized", () =>
+  open(DESKTOP, async (page) => {
+    const row = page.getByRole("link", { name: /still$/ });
+    // The other long label's tooltip says that measuring has run.
+    await page.waitForFunction(() => document.querySelector('a[title^="A name"]') !== null);
+    for (const width of ["900px", "320px"]) {
+      await page.evaluate((next) => {
+        document.getElementById("root")!.style.width = next;
+        return new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+      }, width);
+      expect(await row.getAttribute("title")).toBe("Its own tooltip");
+    }
+    expect(await page.getByRole("button", { name: "Off" }).getAttribute("title")).toBe(
+      "Not here yet",
+    );
+  }));
+
+test("an action that shows on hover shows for keys too, and always on a touch screen", async () => {
+  const shown = (page: Page) =>
+    page
+      .getByRole("button", { name: "Remove" })
+      .evaluate((element) => getComputedStyle(element).opacity);
+  await open(DESKTOP, async (page) => {
+    expect(await shown(page)).toBe("0");
+    await page.getByRole("link", { name: /still$/ }).hover();
+    expect(await shown(page)).toBe("1");
+    await page.mouse.move(0, 0);
+    expect(await shown(page)).toBe("0");
+    await page.getByRole("button", { name: "Remove" }).focus();
+    expect(await shown(page)).toBe("1");
+  });
+  for (const options of [PHONE, { ...DESKTOP, hasTouch: true, isMobile: true }])
+    await open(options, async (page) => expect(await shown(page)).toBe("1"));
+});
+
 test("a long label stays on one line, fades, and says itself in a tooltip", () =>
   open(DESKTOP, async (page) => {
-    const long = page.getByRole("link", { name: /^A name/ });
-    await page.waitForFunction(() => document.querySelector("a[title]") !== null);
+    const long = page.getByRole("link", { name: /^A name.*size$/ });
+    await page.waitForFunction(() => document.querySelector('a[title^="A name"]') !== null);
     expect(await long.getAttribute("title")).toMatch(/at every size$/);
     expect(await link(page, "Top").getAttribute("title")).toBeNull();
     const row = await long.evaluate((element) => {

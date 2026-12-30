@@ -1,15 +1,21 @@
 import { instructionLink } from "./instruction-link.ts";
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { UrlLink } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "@bb-plugins/ui/alert";
-import { EmptyState } from "@bb-plugins/ui/empty-state";
-import { Item, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
 import { Icon } from "@bb-plugins/ui/icon";
+import {
+  SidebarAction,
+  SidebarFailed,
+  SidebarItem,
+  SidebarLoading,
+  SidebarNote,
+  SidebarRows,
+  SidebarSection,
+} from "@bb-plugins/ui/sidebar-list";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import {
@@ -20,13 +26,27 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@bb-plugins/ui/dialog";
+import { useFocusReturn } from "@bb-plugins/ui/hooks/use-focus-return";
+import { cn } from "@bb-plugins/ui/utils";
 import { queryClient } from "./query.ts";
 import { HostPicker, usePanelView, type ReadyOverview } from "./host-picker.tsx";
 import { GitStatusBadge } from "./git-status-badge.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { queryKey, useRpcMutation } from "./rpc.ts";
 import { useDotfilesRoute, type DotfilesNavigation } from "./route.ts";
+import { readStored, writeStored } from "./stored.ts";
 import { errorMessage } from "./tasks.ts";
+
+/** The groups folded away, kept for the next visit. */
+const CLOSED_KEY = "dotfiles:closed-groups";
+function storedClosed(): readonly string[] {
+  try {
+    const stored: unknown = JSON.parse(readStored(CLOSED_KEY) ?? "[]");
+    return Array.isArray(stored) ? stored.filter((id) => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 type OverviewFile = ReadyOverview["groups"][number]["files"][number];
 
@@ -57,16 +77,64 @@ function BranchLine({ ready, pending }: { ready?: ReadyOverview; pending: boolea
   );
 }
 
-/** The machine header and file list; `workflows` shows the workflow group instead of the rest. */
-export function FilesSection(props: PluginNavPanelProps & { workflows: boolean }): ReactElement {
+/** Starts what stands above the list where the list's own section labels start. */
+export const TEXT_START = "ps-[var(--sidebar-content-start,16px)]";
+
+/** The machine whose files are listed, above the list. */
+export function FilesHeader({ workflows }: { readonly workflows: boolean }): ReactElement {
+  const overview = usePanelView();
+  const ready = overview.data?.state === "ready" ? overview.data : undefined;
+  return (
+    <>
+      <div className={cn("shrink-0 border-b border-border px-2 py-3", TEXT_START)}>
+        <BranchLine ready={ready} pending={overview.isPending} />
+        <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+          <HostPicker />
+          {ready !== undefined && (
+            <span className="min-w-0 truncate" title={ready.repoPath}>
+              {ready.repoPath}
+            </span>
+          )}
+        </div>
+      </div>
+      {workflows && (
+        <p
+          className={cn(
+            "shrink-0 border-b border-border px-2 py-3 text-xs text-muted-foreground",
+            TEXT_START,
+          )}
+        >
+          After saving, run Refresh agent skills in Tasks to update installed copies, then start a
+          new agent session.
+        </p>
+      )}
+    </>
+  );
+}
+
+/** The files by group; `workflows` shows the workflow group instead of the rest. */
+export function FileGroups(props: PluginNavPanelProps & { workflows: boolean }): ReactElement {
   const nav = useDotfilesRoute(props.subPath);
   const overview = usePanelView();
   const [pendingRemoval, setPendingRemoval] = useState<PendingRemoval | null>(null);
+  const onCloseAutoFocus = useFocusReturn(pendingRemoval !== null);
+  const [closed, setClosed] = useState(storedClosed);
   const removeSkillMutation = useRpcMutation("removeSkill", {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKey("overview") }),
   });
 
-  async function removeSkill({ name, path, host: machine }: PendingRemoval): Promise<void> {
+  const fold = (id: string) => {
+    const next = closed.includes(id) ? closed.filter((other) => other !== id) : [...closed, id];
+    setClosed(next);
+    writeStored(CLOSED_KEY, JSON.stringify(next));
+  };
+
+  // The dialog's button still takes a click while the dialog closes: one confirmation counts once.
+  const confirmed = useRef<PendingRemoval>(null);
+  async function removeSkill(removal: PendingRemoval): Promise<void> {
+    if (confirmed.current === removal) return;
+    confirmed.current = removal;
+    const { name, path, host: machine } = removal;
     try {
       const result = await removeSkillMutation.mutateAsync({ hostId: machine.id, name });
       if (result.outcome === "not-found") {
@@ -84,140 +152,84 @@ export function FilesSection(props: PluginNavPanelProps & { workflows: boolean }
     }
   }
 
-  const ready = overview.data?.state === "ready" ? overview.data : undefined;
-
+  const { data } = overview;
   return (
     <>
-      <div className="border-b border-border p-3">
-        <BranchLine ready={ready} pending={overview.isPending} />
-        <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-          <HostPicker />
-          {ready !== undefined && (
-            <span className="min-w-0 truncate" title={ready.repoPath}>
-              {ready.repoPath}
-            </span>
-          )}
-        </div>
-      </div>
-      {props.workflows && (
-        <p className="shrink-0 border-b border-border px-4 py-3 text-xs text-muted-foreground">
-          After saving, run Refresh agent skills in Tasks to update installed copies, then start a
-          new agent session.
-        </p>
-      )}
-      {overview.data === undefined ? (
-        overview.error !== null ? (
-          <div className="p-2">
-            <Alert variant="destructive">
-              <AlertTitle>Failed to load dotfiles</AlertTitle>
-              <AlertDescription>{errorMessage(overview.error)}</AlertDescription>
-              <AlertAction>
-                <Button size="sm" variant="outline" onClick={overview.retry}>
-                  Retry
-                </Button>
-              </AlertAction>
-            </Alert>
-          </div>
-        ) : (
-          <FileListSkeleton />
-        )
-      ) : overview.data.state === "offline" ? (
-        <EmptyState className="m-4" message={`${overview.data.host.name} is not connected.`} />
-      ) : overview.data.state === "noRepository" ? (
-        <EmptyState
-          className="m-4"
-          message={`No dotfiles repository at ${overview.data.repoPath}.`}
-        />
+      {data?.state === "ready" ? (
+        data.groups
+          .filter((group) => (group.id === "workflows") === props.workflows)
+          .map((group) => (
+            <SidebarSection
+              key={group.id}
+              label={group.title}
+              open={!closed.includes(group.id)}
+              onToggle={() => fold(group.id)}
+            >
+              {group.files.map((item) => (
+                <FileRow
+                  key={item.path}
+                  item={item}
+                  host={data.host}
+                  repoPath={data.repoPath}
+                  selected={nav.path === item.path}
+                  onOpen={nav.open}
+                  onRemove={setPendingRemoval}
+                />
+              ))}
+            </SidebarSection>
+          ))
       ) : (
-        <FileList
-          overview={overview.data}
-          workflows={props.workflows}
-          nav={nav}
-          onRemove={setPendingRemoval}
-        />
+        <SidebarRows level={0}>
+          {data !== undefined ? (
+            <SidebarNote>
+              {data.state === "offline"
+                ? `${data.host.name} is not connected.`
+                : `No dotfiles repository at ${data.repoPath}.`}
+            </SidebarNote>
+          ) : overview.error !== null ? (
+            <SidebarFailed onRetry={overview.retry}>
+              {`Failed to load dotfiles: ${errorMessage(overview.error)}`}
+            </SidebarFailed>
+          ) : (
+            [0, 1, 2, 3, 4].map((row) => <SidebarLoading key={row} label="Loading files" />)
+          )}
+        </SidebarRows>
       )}
-      {pendingRemoval !== null && (
-        <Dialog
-          open
-          onOpenChange={(open) => {
-            if (!open) setPendingRemoval(null);
-          }}
-        >
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Remove skill</DialogTitle>
-              <DialogDescription>
-                Remove skill "{pendingRemoval.name}" via npx skills on {pendingRemoval.host.name}?
-                This deletes it for every agent on that machine.
-              </DialogDescription>
-            </DialogHeader>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setPendingRemoval(null)}>
-                Cancel
-              </Button>
-              <Button
-                variant="destructive"
-                onClick={() => {
-                  setPendingRemoval(null);
-                  void removeSkill(pendingRemoval);
-                }}
-              >
-                Remove
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
+      <Dialog
+        open={pendingRemoval !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemoval(null);
+        }}
+      >
+        <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
+          {pendingRemoval !== null && (
+            <>
+              <DialogHeader>
+                <DialogTitle>Remove skill</DialogTitle>
+                <DialogDescription>
+                  Remove skill "{pendingRemoval.name}" via npx skills on {pendingRemoval.host.name}?
+                  This deletes it for every agent on that machine.
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setPendingRemoval(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="destructive"
+                  onClick={() => {
+                    setPendingRemoval(null);
+                    void removeSkill(pendingRemoval);
+                  }}
+                >
+                  Remove
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </>
-  );
-}
-
-/** Reserves a group heading and a few rows while the first overview loads. */
-function FileListSkeleton(): ReactElement {
-  return (
-    <div className="flex flex-col gap-1 p-2" aria-busy="true" aria-label="Loading files">
-      <Skeleton className="mx-2 mb-1 h-3 w-24" />
-      {[0, 1, 2, 3, 4].map((row) => (
-        <Skeleton key={row} className="h-9 w-full max-md:pointer-coarse:h-11" />
-      ))}
-    </div>
-  );
-}
-
-function FileList({
-  overview: ready,
-  workflows,
-  nav,
-  onRemove,
-}: {
-  readonly overview: ReadyOverview;
-  readonly workflows: boolean;
-  readonly nav: DotfilesNavigation;
-  readonly onRemove: (removal: PendingRemoval) => void;
-}): ReactElement {
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-2">
-      {ready.groups
-        .filter((group) => (group.id === "workflows") === workflows)
-        .map((group) => (
-          <div key={group.id} className="mb-3">
-            <div className="px-2 pb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-              {group.title}
-            </div>
-            {group.files.map((item) => (
-              <FileRow
-                key={item.path}
-                item={item}
-                host={ready.host}
-                repoPath={ready.repoPath}
-                selected={nav.path === item.path}
-                onOpen={nav.open}
-                onRemove={onRemove}
-              />
-            ))}
-          </div>
-        ))}
-    </div>
   );
 }
 
@@ -236,85 +248,68 @@ const FileRow = memo(function FileRow({
   readonly onOpen: DotfilesNavigation["open"];
   readonly onRemove: (row: PendingRemoval) => void;
 }): ReactElement {
-  const instructionHref = instructionLink(item.path, host.id, repoPath);
-  const removeSkillName = item.removeSkillName;
-  return (
-    // The link or button is the row's Item, so the whole row height is the tap target.
-    <div className="group/row flex w-full items-center gap-1">
-      {instructionHref ? (
-        <Item
-          asChild
-          size="row"
-          aria-current={selected ? "true" : undefined}
-          className="min-w-0 flex-1 max-md:min-h-11"
-        >
-          <UrlLink
-            href={instructionHref}
-            title="Opens in Agent Instructions"
-            aria-description="Opens in Agent Instructions"
-          >
-            <FileRowLabel item={item} external />
-          </UrlLink>
-        </Item>
-      ) : (
-        <Item asChild size="row" className="min-w-0 flex-1 max-md:min-h-11">
-          <button
-            type="button"
-            disabled={!item.exists}
-            aria-current={selected ? "true" : undefined}
-            onClick={() => onOpen(item.path)}
-            title={item.note}
-          >
-            <FileRowLabel item={item} />
-          </button>
-        </Item>
-      )}
-      {removeSkillName !== undefined && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={`Remove skill ${item.title}`}
-              onClick={() => onRemove({ host, name: removeSkillName, path: item.path })}
-              className="shrink-0 opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 max-md:size-11 max-md:pointer-coarse:opacity-100"
-            >
-              <Icon name="X" className="size-3.5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{`Remove ${item.title} (npx skills remove)`}</TooltipContent>
-        </Tooltip>
-      )}
-    </div>
-  );
-});
-
-/** `external`: the row leaves for Agent Instructions instead of opening here. */
-function FileRowLabel({
-  item,
-  external = false,
-}: {
-  readonly item: OverviewFile;
-  readonly external?: boolean;
-}): ReactElement {
-  // A missing file's row is disabled, so its note shows inline rather than in a tooltip.
-  const note = !item.exists ? item.note : undefined;
+  const { title, path, note, exists, dirty, removeSkillName } = item;
+  const instructionHref = instructionLink(path, host.id, repoPath);
+  const tooltip = instructionHref ? "Opens in Agent Instructions" : note;
   return (
     <>
-      <ItemContent>
-        <ItemTitle>{item.title}</ItemTitle>
-        {note !== undefined && (
-          <p className="truncate text-xs text-muted-foreground" title={note}>
-            {note}
-          </p>
-        )}
-      </ItemContent>
-      {!item.exists && <Badge variant="danger">missing</Badge>}
-      {item.dirty && <StatusDot tone="warning" size="sm" aria-label="uncommitted changes" />}
-      {external && (
-        <Icon name="ArrowUpRight" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-      )}
+      <SidebarItem
+        label={title}
+        {...(tooltip === undefined ? {} : { title: `${title}: ${tooltip}` })}
+        selected={selected}
+        target={
+          instructionHref ? (
+            <UrlLink href={instructionHref} aria-description={tooltip} />
+          ) : (
+            // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the row names it.
+            <button
+              type="button"
+              aria-disabled={!exists || undefined}
+              onClick={exists ? () => onOpen(path) : undefined}
+            />
+          )
+        }
+        end={
+          <>
+            {!exists && <Badge variant="danger">missing</Badge>}
+            {dirty && (
+              <StatusDot
+                tone="warning"
+                size="sm"
+                // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- a dot has no image.
+                role="img"
+                aria-label="uncommitted changes"
+                className="mx-1"
+              />
+            )}
+            {instructionHref && (
+              <Icon name="ArrowUpRight" className="size-3.5 text-muted-foreground" aria-hidden />
+            )}
+            {removeSkillName !== undefined && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <SidebarAction reveal label={`Remove skill ${title}`}>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        // Safari leaves the focus where it was, and the dialog hands it back to
+                        // what had it.
+                        event.currentTarget.focus();
+                        onRemove({ host, name: removeSkillName, path });
+                      }}
+                    >
+                      <Icon name="X" aria-hidden />
+                    </button>
+                  </SidebarAction>
+                </TooltipTrigger>
+                <TooltipContent>{`Remove ${title} (npx skills remove)`}</TooltipContent>
+              </Tooltip>
+            )}
+          </>
+        }
+      />
+      {/* What the file is for, in words: a missing one can't be opened to see. */}
+      {!exists && note !== undefined && <SidebarNote>{note}</SidebarNote>}
     </>
   );
-}
+});
