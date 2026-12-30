@@ -338,10 +338,10 @@ test("rows start their arrows and names where the sidebar's do, and fit a finger
       });
       expect(await measure(page, "folder:packages/p00/src/parts")).toEqual({
         height,
-        glyph: column + step,
+        glyph: column + step + 4,
         name: 2 * column + step,
       });
-      // A file's kind stands 4px nearer its name, as every icon under a branch does.
+      // A file's kind stands in the same column as the arrows beside it.
       expect(await measure(page, "file:packages/p00/src/file-0001.ts")).toEqual({
         height,
         glyph: column + step + 4,

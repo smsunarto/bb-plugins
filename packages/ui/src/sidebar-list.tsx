@@ -22,7 +22,7 @@
  *   and a tooltip still reach it.
  * - Rows at `level` 1 and deeper have a chevron column before the icon. A list
  *   whose rows never open keeps level 0. A branch without an icon has its
- *   chevron right before the title.
+ *   chevron where the icon would be.
  * - `SidebarRow` is the row alone, for a list that places or measures its own.
  * - An ARIA tree puts `role="tree"` around `<SidebarRows tree>`, and gives each
  *   `target` its `treeitem` role, level and tab stop. `dense` fits more rows.

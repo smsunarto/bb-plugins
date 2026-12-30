@@ -65,15 +65,22 @@ const PHONE: BrowserContextOptions = {
   isMobile: true,
 };
 
-async function open(options: BrowserContextOptions, run: (page: Page) => Promise<void>) {
+/** A wide touch screen: the desktop's columns, with `data-touch`. */
+const TOUCH: BrowserContextOptions = { ...DESKTOP, hasTouch: true, isMobile: true };
+
+async function open(
+  options: BrowserContextOptions,
+  run: (page: Page) => Promise<void>,
+  alone = false,
+) {
   const context = await browser.newContext({ reducedMotion: "reduce", ...options });
   try {
     const page = await context.newPage();
     await page.setContent(
-      `<!doctype html><meta name="viewport" content="width=device-width"><style>${css}</style><div id="root"></div>`,
+      `<!doctype html><meta name="viewport" content="width=device-width"><style>${css}</style><div id="root"${alone ? " data-alone" : ""}></div>`,
     );
     await page.addScriptTag({ content: script });
-    await page.getByRole("link", { name: "Top" }).waitFor();
+    await page.getByRole("link", { name: alone ? "Icon 0" : "Top" }).waitFor();
     await run(page);
   } finally {
     await context.close();
@@ -107,8 +114,7 @@ const measure = (page: Page, label: string) =>
 
 const focused = (page: Page) =>
   page.evaluate(
-    () =>
-      document.activeElement!.getAttribute("aria-label") ?? document.activeElement!.textContent!,
+    () => document.activeElement!.getAttribute("aria-label") ?? document.activeElement!.textContent,
   );
 const press = async (page: Page, ...keys: string[]) => {
   for (const key of keys) await page.keyboard.press(key);
@@ -126,8 +132,8 @@ describe("columns", () => {
       iconSize: 12,
       first: { icon: 10, title: 32 },
       one: { chevron: 10, icon: 30, title: 48 },
-      two: { chevron: 26, icon: 46, title: 64 },
-      plain: { one: { chevron: 26, title: 48 }, two: { chevron: 42, title: 64 } },
+      two: { chevron: 30, icon: 46, title: 64 },
+      plain: { one: { chevron: 30, title: 48 }, two: { chevron: 46, title: 64 } },
     },
     {
       name: "phone",
@@ -137,8 +143,8 @@ describe("columns", () => {
       iconSize: 16,
       first: { icon: 12, title: 40 },
       one: { chevron: 12, icon: 32, title: 56 },
-      two: { chevron: 28, icon: 48, title: 72 },
-      plain: { one: { chevron: 28, title: 56 }, two: { chevron: 44, title: 72 } },
+      two: { chevron: 32, icon: 48, title: 72 },
+      plain: { one: { chevron: 32, title: 56 }, two: { chevron: 48, title: 72 } },
     },
   ]) {
     test(name, () =>
@@ -154,7 +160,7 @@ describe("columns", () => {
         expect(await measure(page, "Branch")).toMatchObject({ ...one, height, size, iconSize });
         expect(await measure(page, "Child")).toMatchObject({ icon: null, title: two.title });
         expect(await measure(page, "Folder")).toMatchObject({ ...two, height });
-        // Without an icon there is no empty column: the chevron is right before the title.
+        // Without an icon the chevron stands where the icon would.
         await page.getByRole("button", { name: "Plain" }).click();
         expect(await measure(page, "Plain")).toMatchObject({ icon: null, ...plain.one });
         expect(await measure(page, "Inner")).toMatchObject({ icon: null, ...plain.two });
@@ -162,6 +168,86 @@ describe("columns", () => {
     );
   }
 });
+
+for (const [name, options, [level0, level1]] of [
+  [
+    "desktop",
+    DESKTOP,
+    [
+      { icon: 10, title: 32 },
+      { icon: 30, title: 48 },
+    ],
+  ],
+  [
+    "a wide touch screen",
+    TOUCH,
+    [
+      { icon: 10, title: 32 },
+      { icon: 30, title: 48 },
+    ],
+  ],
+  [
+    "a phone",
+    PHONE,
+    [
+      { icon: 12, title: 40 },
+      { icon: 32, title: 56 },
+    ],
+  ],
+] as const) {
+  test(`a row without an item around it keeps its columns on ${name}`, () =>
+    open(
+      options,
+      async (page) => {
+        for (const [level, { icon, title }] of [level0, level1].entries()) {
+          const at = (label: string) => measure(page, `${label} ${level}`);
+          expect(await at("Icon")).toMatchObject({ chevron: null, icon, title });
+          expect(await at("Bare")).toMatchObject({ chevron: icon, icon: null, title });
+          // The first level's column is the furthest out.
+          expect(await at("Both")).toMatchObject({ chevron: level0.icon, icon, title });
+        }
+        if (options === DESKTOP) return;
+        for (const label of ["Bare 0", "Bare 1", "Both 1"]) {
+          const button = (await page.getByRole("button", { name: `Open ${label}` }).boundingBox())!;
+          expect(button.width, label).toBe(44);
+          expect(button.x, label).toBeGreaterThanOrEqual(
+            (await link(page, label).boundingBox())!.x,
+          );
+        }
+      },
+      true,
+    ));
+}
+
+test("the line down a branch's side runs in the column of its icon, or of its bare arrow", () =>
+  open(DESKTOP, async (page) => {
+    await page.getByRole("button", { name: "Open Branch" }).click();
+    await page.getByRole("button", { name: "Folder" }).click();
+    await page.getByRole("button", { name: "Plain" }).click();
+    const line = (name: string) =>
+      link(page, name).evaluate((stop) => getComputedStyle(stop.closest("li")!, "::before").left);
+    expect(await line("Child")).toBe("36px");
+    expect(await line("Deep")).toBe("52px");
+    expect(await line("Inner")).toBe("36px");
+  }));
+
+for (const [name, options] of [
+  ["a phone", PHONE],
+  ["a wide touch screen", TOUCH],
+] as const) {
+  test(`an arrow on ${name} takes 44px, and no more than 4px of the title`, () =>
+    open(options, async (page) => {
+      await page.getByRole("button", { name: "Plain" }).click();
+      for (const label of ["Branch", "Inner"]) {
+        const button = (await page.getByRole("button", { name: `Open ${label}` }).boundingBox())!;
+        const row = (await link(page, label).boundingBox())!;
+        expect(button.width).toBe(44);
+        expect(button.x).toBeGreaterThanOrEqual(row.x);
+        const { title } = await measure(page, label);
+        expect(button.x + button.width - row.x - title).toBeLessThanOrEqual(4);
+      }
+    }));
+}
 
 test("labels start where the rail beside the list says", () =>
   open(DESKTOP, async (page) => {
@@ -181,7 +267,7 @@ test("labels start where the rail beside the list says", () =>
   }));
 
 test("a wide touch screen gets 44px rows in the desktop's columns", () =>
-  open({ ...DESKTOP, hasTouch: true, isMobile: true }, async (page) => {
+  open(TOUCH, async (page) => {
     expect(await measure(page, "Branch")).toMatchObject({ height: 44, icon: 30, title: 48 });
   }));
 
@@ -361,7 +447,7 @@ test("an action that shows on hover shows for keys too, and always on a touch sc
     await page.getByRole("button", { name: "Remove" }).focus();
     expect(await shown(page)).toBe("1");
   });
-  for (const options of [PHONE, { ...DESKTOP, hasTouch: true, isMobile: true }])
+  for (const options of [PHONE, TOUCH])
     await open(options, async (page) => expect(await shown(page)).toBe("1"));
 });
 
@@ -450,7 +536,7 @@ test("a pinned header lets no row show above it, beside the drawn thumb", () =>
     const thumb = page.locator('[data-overflow="true"] > *');
     await page.getByRole("navigation").hover();
     await page.waitForFunction(
-      (element) => getComputedStyle(element!).opacity === "1",
+      (element) => getComputedStyle(element).opacity === "1",
       await thumb.elementHandle(),
     );
   }));
