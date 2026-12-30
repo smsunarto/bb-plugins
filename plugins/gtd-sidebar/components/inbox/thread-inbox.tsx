@@ -25,6 +25,7 @@ import {
   type PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
+import * as z from "zod";
 import { cn } from "@bb-plugins/ui/utils";
 import { FailedRead, RowShimmer, Shimmer } from "../shimmer";
 import { ThreadCard } from "./thread-card";
@@ -60,6 +61,7 @@ import { useHarnessModels } from "../../hooks/use-harness-models";
 import { useSettledLineage } from "../../hooks/use-settled-lineage";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useSidebarRefresh } from "../../hooks/use-sidebar-refresh";
+import { saveAnswer, useSavedAnswer } from "../../lib/saved-answer";
 import {
   forgetSettleableThreads,
   forgetSidebarActions,
@@ -312,6 +314,7 @@ function InboxList({
   // `captains` RPC ids once answered), independent of plugin availability.
   const {
     available: captainAvailable,
+    expected: captainExpected,
     captainIds,
     shelvedIds,
     needsYou,
@@ -438,6 +441,11 @@ function InboxList({
     automation,
     snoozed,
   } = groupedShelves;
+  const loadingColumns = useLoadingColumns(
+    groupedShelves,
+    { listed: status === "ready", known: gate.known, captainExpected },
+    repositoryGroupsEnabled,
+  );
   const {
     shelfViews,
     windowLayout,
@@ -887,8 +895,7 @@ function InboxList({
                     gate={gate}
                     count={shelvedTotal}
                     hasArchived={shelves.archived.length > 0}
-                    // Which projects have threads is not known yet, so the setting decides.
-                    loadingColumns={threadColumns(repositoryGroupsEnabled)}
+                    loadingColumns={loadingColumns}
                     isCompactViewport={isCompactViewport}
                     onRetry={onRetry}
                   >
@@ -1495,6 +1502,31 @@ const THREAD_COLUMN_SHELVES: ReadonlySet<InboxShelf> = new Set([
 function startsBesideFolders(shelf: InboxShelf, key: string, grouped: boolean): boolean {
   if (key !== shelfKey(shelf)) return false;
   return shelf === "captains" || (grouped && !THREAD_COLUMN_SHELVES.has(shelf));
+}
+
+/** Whether the list last opened on Captains, for the column its loading rows take. */
+const OPENS_ON_CAPTAINS = "opens-on-captains";
+const opensOnCaptainsCopy = z.boolean();
+
+/**
+ * The column of rows still loading: where the list opens as far as its threads
+ * are in, else where this browser last had it open. A browser with neither
+ * expects Captains if bb runs Captain.
+ */
+function useLoadingColumns(
+  groupedShelves: Record<InboxShelf, readonly ProjectGroupRows[]>,
+  { listed, known, captainExpected }: { listed: boolean; known: boolean; captainExpected: boolean },
+  groupsEnabled: boolean,
+): RowColumns {
+  const { pinned, captains } = groupedShelves;
+  // The user's own group comes first on its shelf, and keeps the threads' column.
+  const opens =
+    pinned.length === 0 && captains.length > 0 && captains[0]!.customGroup === undefined;
+  const saved = useSavedAnswer(OPENS_ON_CAPTAINS, opensOnCaptainsCopy);
+  useEffect(() => {
+    if (listed && known) saveAnswer(OPENS_ON_CAPTAINS, opens);
+  }, [listed, known, opens]);
+  return (listed ? opens : (saved ?? captainExpected)) ? "shelf" : threadColumns(groupsEnabled);
 }
 
 /** The machine a row marks when it is not the main one. A Captain's row marks none. */

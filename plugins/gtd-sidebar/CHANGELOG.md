@@ -139,6 +139,8 @@
 - Captains, which have no icon, now start level with the folders' names, and
   their arrows stand under the folders. The Shelved Captains start one step
   further in.
+- While the list loads, its placeholder rows stand where the list last opened,
+  on Captains or on threads, so they don't shift sideways when it arrives.
 - With threads grouped by project, rows of Next Action and Waiting that sit
   outside a project, and loading rows, start at the same x as the threads
   inside one.

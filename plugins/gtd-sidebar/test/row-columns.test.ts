@@ -146,9 +146,16 @@ const SHELVED = onShelf("shelved");
 interface Options {
   grouped: boolean;
   phone: boolean;
+  threads?: PluginSidebarThread[];
+  /** The user's own groups. */
+  groups?: (typeof GROUP)[];
   status?: "loading" | "ready";
   /** Whether the answers that say which machine is the main one come, fail or hang. */
   machine?: "known" | "fails" | "held";
+  /** Holds the answer that says which threads are snoozed, and with it the list. */
+  gateHeld?: boolean;
+  /** Whether bb runs Captain. */
+  captain?: boolean;
   /** A touch screen, also at desktop width. */
   touch?: boolean;
   /** False holds the answers that say which Captains are shelved. */
@@ -162,10 +169,14 @@ const held = () => new Promise<never>(() => {});
 function mount({
   grouped,
   phone,
+  threads = THREADS,
+  groups = [GROUP],
   status = "ready",
   machine = "known",
   captainsPlaced = true,
   settledKnown = true,
+  gateHeld = false,
+  captain = true,
 }: Options) {
   return renderSlot(
     inbox,
@@ -182,7 +193,7 @@ function mount({
       realtimeConnectionState: "connected",
       sidebarThreads: {
         status,
-        threads: THREADS,
+        threads,
         projects: makeSidebarProjects([
           { id: "one", name: "One" },
           { id: "two", name: "Two" },
@@ -198,13 +209,16 @@ function mount({
         },
       },
       rpc: {
-        listLifecycle: () => ({
-          rows: onShelf("snoozed").map((threadId) => ({
-            threadId,
-            snoozedAt: Date.now(),
-            snoozedUntil: Date.now() + 3_600_000,
-          })),
-        }),
+        listLifecycle: () =>
+          gateHeld
+            ? held()
+            : {
+                rows: onShelf("snoozed").map((threadId) => ({
+                  threadId,
+                  snoozedAt: Date.now(),
+                  snoozedUntil: Date.now() + 3_600_000,
+                })),
+              },
         listExpandedThreads: () => ({ threadIds: PARENTS }),
         listAutomationThreads: () => ({ threadIds: onShelf("automation") }),
         listAutoSettle: () => ({ overrides: {} }),
@@ -215,7 +229,7 @@ function mount({
             markedAt: 1,
           })),
         }),
-        listGroups: () => ({ groups: [GROUP] }),
+        listGroups: () => ({ groups }),
         captains: () => ({ ids: CAPTAINS }),
         hiddenCaptains: () => (captainsPlaced ? { ids: SHELVED } : held()),
         needsYou: () => Object.fromEntries(CAPTAINS.map((id) => [id, 0])),
@@ -227,7 +241,7 @@ function mount({
             threadIds === undefined || settledKnown ? Promise.resolve([]) : held(),
         },
         hosts: { list: async () => [] },
-        plugins: { list: async () => ({ plugins: CAPTAIN_RUNNING_PLUGINS }) },
+        plugins: { list: async () => ({ plugins: captain ? CAPTAIN_RUNNING_PLUGINS : [] }) },
         system: {
           config: () => {
             if (machine === "fails") throw new Error("The read failed.");
@@ -243,7 +257,7 @@ function mount({
 async function drawn(options: Options): Promise<string> {
   const { container } = mount(options);
   const row = (id: string) => container.querySelector(`[data-gtd-row="thr_${id}"]`);
-  if (options.status !== "loading") {
+  if (options.status !== "loading" && !options.gateHeld) {
     await waitFor(() => assert.ok(row("next") !== null, "the list was not drawn"));
     if (options.captainsPlaced !== false) {
       await waitFor(() =>
@@ -548,10 +562,6 @@ describe.each(LAYOUTS)("row columns: $name", ({ phone, grouped, folder, names, i
   }, 30_000);
 
   it("draws loading rows where the loaded ones land", async () => {
-    const first = await measure({ phone, grouped, status: "loading" });
-    assert.deepEqual([...new Set(first.loading[""])], [title]);
-    cleanup();
-    localStorage.clear();
     const { rows, loading } = await measure({
       phone,
       grouped,
@@ -561,6 +571,42 @@ describe.each(LAYOUTS)("row columns: $name", ({ phone, grouped, folder, names, i
     assert.deepEqual([...new Set(loading["Captains"])], [names]);
     assert.deepEqual(loading["Settled"], [loose]);
     assert.equal(rows["settled"]!.title, loose);
+  }, 30_000);
+
+  const unpinned = THREADS.filter(({ isPinned }) => !isPinned);
+
+  it("draws a new browser's first loading rows where the list then opens", async () => {
+    const loading = async (options: Partial<Options>) => {
+      cleanup();
+      disposeCaptainAvailability();
+      localStorage.clear();
+      const measured = await measure({ phone, grouped, groups: [], threads: unpinned, ...options });
+      return [...new Set(measured.loading[""])];
+    };
+    const { rows } = await measure({ phone, grouped, groups: [], threads: unpinned });
+    assert.equal(rows["captain"]!.title, names);
+    // No thread is in yet, so it goes by whether bb runs Captain.
+    assert.deepEqual(await loading({ status: "loading" }), [names]);
+    assert.deepEqual(await loading({ status: "loading", captain: false }), [title]);
+    // The threads are in, and another read holds the list.
+    assert.deepEqual(await loading({ gateHeld: true }), [names]);
+    assert.deepEqual(await loading({ gateHeld: true, threads: THREADS }), [title]);
+    assert.deepEqual(await loading({ gateHeld: true, groups: [GROUP] }), [title]);
+  }, 30_000);
+
+  it("draws the first rows where the list last opened, on Captains or on threads", async () => {
+    const opened = async (threads: PluginSidebarThread[], groups: (typeof GROUP)[]) => {
+      await drawn({ phone, grouped, threads, groups });
+      cleanup();
+      const { loading } = await measure({ phone, grouped, status: "loading" });
+      cleanup();
+      return [...new Set(loading[""])];
+    };
+    assert.deepEqual(await opened(unpinned, []), [names]);
+    // Pinned threads, or the user's own group, stand before the Captains.
+    assert.deepEqual(await opened(THREADS, []), [title]);
+    assert.deepEqual(await opened(unpinned, []), [names]);
+    assert.deepEqual(await opened(unpinned, [GROUP]), [title]);
   }, 30_000);
 
   it("gives a finger 44px on each chevron and leaves the title to the row", async () => {

@@ -245,6 +245,8 @@ export function useCaptainAvailability() {
 export interface CaptainRoster {
   /** Whether the Captain plugin is confirmed running and serving RPCs. */
   available: boolean;
+  /** Whether bb runs Captain, or did when this browser last knew. Geometry only. */
+  expected: boolean;
   /** Captain thread ids: Captain-origin threads unioned with `captains` RPC ids. */
   captainIds: ReadonlySet<string>;
   /**
@@ -284,7 +286,12 @@ export interface CaptainRoster {
  *   confirmed Needs you count of 0 are shelved; the copy keeps those counts.
  */
 export function useCaptainRoster(threads: readonly PluginSidebarThread[]): CaptainRoster {
-  const { available, state: availability, retry: retryAvailability } = useCaptainAvailability();
+  const {
+    available,
+    state: availability,
+    reserveRow: expected,
+    retry: retryAvailability,
+  } = useCaptainAvailability();
   const captains = useRpcQuery({
     contract: captainContract,
     pluginId: CAPTAIN_PLUGIN_ID,
@@ -417,6 +424,7 @@ export function useCaptainRoster(threads: readonly PluginSidebarThread[]): Capta
   return useMemo(
     () => ({
       available,
+      expected,
       captainIds,
       hiddenIds,
       shelvedIds,
@@ -426,6 +434,17 @@ export function useCaptainRoster(threads: readonly PluginSidebarThread[]): Capta
       read,
       refetch,
     }),
-    [available, captainIds, hiddenIds, shelvedIds, needsYou, uncounted, placed, read, refetch],
+    [
+      available,
+      expected,
+      captainIds,
+      hiddenIds,
+      shelvedIds,
+      needsYou,
+      uncounted,
+      placed,
+      read,
+      refetch,
+    ],
   );
 }
