@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useRealtimeConnectionState, useSdk, useSettings } from "@get-bb/plugin-sdk/app";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { z } from "zod";
+import * as z from "zod";
 import { untilDeadline } from "../lib/read-until-answered";
 import { saveAnswer, useSavedAnswer } from "../lib/saved-answer";
 import { useTimedRead } from "./use-list-gate";

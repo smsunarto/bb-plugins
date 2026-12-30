@@ -54,6 +54,7 @@
     "dist/app.js",
     "dist/app.meta.json",
     "dist/app.css",
+    "dist/chunks/",
     "assets/",
     "README.md",
     "LICENSE",

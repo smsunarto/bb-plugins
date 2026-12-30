@@ -88,7 +88,8 @@ export function buildInboxWindow(
     if (groupExpanded(key)) pushRows(shelf, key, group.rows);
   };
   for (const { shelf, expanded, groups } of shelves) {
-    if (groups.length === 0) continue;
+    // Archived's header always draws: what is in it is not known until it opens.
+    if (groups.length === 0 && shelf !== "archived") continue;
     headerIndex.set(shelfKey(shelf), items.length);
     items.push({ kind: "shelf", key: shelfKey(shelf), shelf });
     if (!expanded) continue;

@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { useBoatMachineIds } from "../../lib/machine-colors";
-import { z } from "zod";
+import * as z from "zod";
 import { useConnectedRead } from "../../lib/read-until-answered";
 import { saveAnswer, useSavedAnswer } from "../../lib/saved-answer";
 import type { SidebarMachine } from "../../lib/machines";

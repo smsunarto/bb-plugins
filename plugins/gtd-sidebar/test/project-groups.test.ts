@@ -193,6 +193,7 @@ describe("project groups", () => {
         automation: empty,
         snoozed: empty,
         settled: empty,
+        archived: empty,
       }),
       false,
     );
@@ -206,6 +207,7 @@ describe("project groups", () => {
         automation: empty,
         snoozed: rows([thread("z", { projectId: "two" })]),
         settled: empty,
+        archived: empty,
       }),
       true,
     );
@@ -220,6 +222,7 @@ describe("project groups", () => {
         automation: empty,
         snoozed: empty,
         settled: empty,
+        archived: empty,
       }),
       false,
     );
@@ -234,6 +237,7 @@ describe("project groups", () => {
           slopcop: empty,
           automation: empty,
           snoozed: empty,
+          archived: empty,
           settled: rows(
             [thread("old-cap", { projectId: "proj_captains", isArchived: true })],
             "settled",
@@ -257,6 +261,7 @@ describe("project groups", () => {
         automation: empty,
         snoozed: empty,
         settled: empty,
+        archived: empty,
       }),
       false,
     );

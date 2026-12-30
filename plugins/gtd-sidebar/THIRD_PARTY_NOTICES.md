@@ -18,6 +18,8 @@ MIT License, Copyright (c) 2026 Michael Yong.
 | Inline thread rename from `plugins/thread-list/app/rows/SidebarInlineRename.tsx` at `desktop-v0.44.0` (`0baa605b32a0`), synced to `main` at `c037f344bd33` (2026-12-29) ; skipped changes are listed in [README → Credits](README.md#credits) | `dist/app.js`                                   |
 | `use-compact-viewport` and `use-media-query` from bb's plugin component registry at `desktop-v0.44.0`                                                                                                                                         | `dist/app.js`                                   |
 | shadcn/ui-derived components, vendored through bb's plugin component registry                                                                                                                                                                 | `dist/app.js`                                   |
+| The Archived shelf from `c58be61fb9` (#10690)                                                                                                                                                                                                 | `dist/app.js`                                   |
+| The model makers' logos and the rules that match them, from `plugins/bb-harness/src/model-icon` at `5ef22c4629` (#10689)                                                                                                                      | `dist/app.js`                                   |
 
 Source: <https://github.com/get-bb/bb>
 
@@ -53,6 +55,17 @@ Covers `@hugeicons/react` and the free icon artwork of `@hugeicons/core-free-ico
 The React component and the icon paths it draws are compiled into `dist/app.js`.
 
 Source: <https://github.com/hugeicons/hugeicons-react>
+
+---
+
+## LobeHub icons — `lobehub/lobe-icons`
+
+MIT License, Copyright (c) 2023 LobeHub.
+
+The model makers' logos, by way of bb. Compiled into `dist/chunks/`. Each logo is its
+owner's trademark and only names who made a model.
+
+Source: <https://github.com/lobehub/lobe-icons>
 
 ---
 

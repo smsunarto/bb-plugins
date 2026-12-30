@@ -364,6 +364,18 @@
   width: 12px;
   height: 12px;
 }
+/* A phone's row is taller, not its logo: the title gives up the width. */
+.gtd-model-logo {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.gtd-model-logo svg {
+  width: 100%;
+  height: 100%;
+}
 /* Hidden Captains sit behind a labelled divider, not a heading: smaller than a
    project or a Captain, and run out to the edge by a hairline no shelf has. */
 [data-gtd-shelved-group] .gtd-project-group-toggle {
@@ -393,6 +405,15 @@
 .gtd-failed {
   gap: 0.5rem;
   padding: 0 0.5rem 0 var(--gtd-label-inset, 0.5rem);
+}
+/* Archived's last line starts on its rows' titles. */
+.gtd-archive-more {
+  margin: var(--gtd-row-gap) 0 0 calc(var(--gtd-title-inset) - 8px);
+  padding: 0 8px;
+}
+.gtd-archive-empty {
+  margin: var(--gtd-row-gap) 0 0;
+  padding: 8px 8px 8px var(--gtd-title-inset);
 }
 /* The shelf header pins to the top of the list while its rows scroll, and
    paints the sidebar ground so they slide under it. */

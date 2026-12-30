@@ -14,7 +14,7 @@ import {
   useSdk,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
-import { z } from "zod";
+import * as z from "zod";
 import { CAPTAIN_PLUGIN_ID, captainContract, threadId } from "../lib/captain-contract";
 import { untilDeadline } from "../lib/read-until-answered";
 import { savedAnswer, saveAnswer, useSavedAnswer } from "../lib/saved-answer";

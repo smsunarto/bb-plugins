@@ -2,7 +2,7 @@
 // cached reads validate inputs and derive tags from it in the browser, so it
 // lives apart from the backend's handlers and storage.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { z } from "zod";
+import * as z from "zod";
 
 /**
  * Tags on the backend's cached reads. A write invalidates its tag in every
@@ -17,6 +17,9 @@ export const GTD_TAGS = {
   groups: "groups",
   projectFolders: "projectFolders",
 } as const;
+
+/** One thread's model, refreshed by itself. */
+export const modelTag = (threadId: string) => `model:${threadId}`;
 
 export const autoSettleBehaviorSchema = z.enum(["default", "never"]);
 export type AutoSettleBehavior = z.infer<typeof autoSettleBehaviorSchema>;
@@ -163,6 +166,13 @@ export const gtdSidebarRpcContract = defineRpcContract({
     // Only the project: the server looks up its machine and path.
     input: z.object({ projectId: nonEmptyId }).strict(),
     output: z.object({ failure: z.string().nullable() }),
+  },
+  /** The model each bb harness thread last ran on; null before its first turn. */
+  threadModels: {
+    experimental_description: "The model each thread last ran on.",
+    input: z.object({ keys: z.array(nonEmptyId).max(500) }),
+    output: z.record(z.string(), z.string().nullable()),
+    keyTags: (threadId) => [modelTag(threadId)],
   },
   nextActionThread: {
     input: z.object({ excludeThreadId: nonEmptyId.optional() }),
