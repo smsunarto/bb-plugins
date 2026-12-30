@@ -6,13 +6,14 @@ import { workspacePlugins } from "./plugin-package";
 // Minified JS in decimal kB, before compression. Allow modest growth above
 // the measured build. A single limit applies to both sizes for unsplit apps.
 const limits: Record<string, number | { initial: number; total: number }> = {
-  // The rule editor uses plain helpers. Its validation schemas stay on the server.
-  "agent-instructions": { initial: 250, total: 870 },
-  agentation: 590,
+  // Page slots share a deferred module. Only titles, routes and icons register up front.
+  "agent-instructions": { initial: 70, total: 870 },
+  agentation: { initial: 105, total: 575 },
   captain: 520,
   devin: 90,
   dotfiles: { initial: 180, total: 860 },
-  genui: 1170,
+  // The gallery and reply slots share the renderer after registration.
+  genui: { initial: 25, total: 1030 },
   // The project folder menu (BBP-241) left 161 bytes under 530,
   // too little for the next small change.
   "gtd-sidebar": 535,
@@ -26,7 +27,7 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   // inbox's menus and tooltips load with the page, not at startup.
   slopcop: { initial: 120, total: 395 },
   "source-control": 820,
-  "t3-composer": { initial: 870, total: 1020 },
+  "t3-composer": { initial: 850, total: 990 },
   "t3-inline-vis": 30,
   "usage-bar": 30,
   vimium: 65,

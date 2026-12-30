@@ -267,45 +267,52 @@ test("sending an annotation removes only its pill and keeps later mentions align
   expect(draft.text.slice(threadPill!.from, threadPill!.to)).toBe(threadText);
 });
 
-test("a submitted draft re-reads the staged list at once", async () => {
-  // Stand in for the user pressing Enter in the same composer.
-  function ActionWithSubmit() {
-    const composer = useComposer();
-    return createElement(
-      Fragment,
-      null,
-      createElement(AgentationStagedAnnotationsAction),
-      createElement("button", { type: "button", onClick: () => void composer.submit() }, "Enter"),
-    );
-  }
-  let reads = 0;
-  const slot = renderSlot(
-    { component: ActionWithSubmit },
-    {},
-    {
-      pluginId: PLUGIN_ID,
-      composer: {
-        scope: { kind: "thread", threadId: THREAD_ID, projectId: "prj_1", environmentId: null },
-        text: "Ship it",
-      },
-      rpc: {
-        listStagedAnnotations: () => {
-          reads += 1;
-          return { annotations: [staged("ann_1", "Save is misaligned")], threadTitles: {} };
+test.each([true, false])(
+  "submission refreshes staging only when feedback is waiting (staged %s)",
+  async (hasFeedback) => {
+    // Stand in for the user pressing Enter in the same composer.
+    function ActionWithSubmit() {
+      const composer = useComposer();
+      return createElement(
+        Fragment,
+        null,
+        createElement(AgentationStagedAnnotationsAction),
+        createElement("button", { type: "button", onClick: () => void composer.submit() }, "Enter"),
+      );
+    }
+    let reads = 0;
+    const slot = renderSlot(
+      { component: ActionWithSubmit },
+      {},
+      {
+        pluginId: PLUGIN_ID,
+        composer: {
+          scope: { kind: "thread", threadId: THREAD_ID, projectId: "prj_1", environmentId: null },
+          text: "Ship it",
+        },
+        rpc: {
+          listStagedAnnotations: () => {
+            reads += 1;
+            return {
+              annotations: hasFeedback ? [staged("ann_1", "Save is misaligned")] : [],
+              threadTitles: {},
+            };
+          },
         },
       },
-    },
-  );
-  await slot.findByRole("button", { name: "1 annotation" });
-  const before = reads;
+    );
+    if (hasFeedback) await slot.findByRole("button", { name: "1 annotation" });
+    else await waitFor(() => expect(reads).toBe(1));
+    const before = reads;
 
-  await act(async () => {
-    fireEvent.click(slot.getByRole("button", { name: "Enter" }));
-  });
+    await act(async () => {
+      fireEvent.click(slot.getByRole("button", { name: "Enter" }));
+    });
 
-  expect(slot.inspection.composer.submits).toHaveLength(1);
-  await waitFor(() => expect(reads).toBe(before + 1));
-});
+    expect(slot.inspection.composer.submits).toHaveLength(1);
+    expect(reads).toBe(before + (hasFeedback ? 1 : 0));
+  },
+);
 
 test("the new-thread composer offers mentions and send all", async () => {
   const slot = renderAction({

@@ -317,7 +317,50 @@ function GalleryBody({
   ));
 }
 
-/** Each observer owns the place in the queue it can cancel. */
+interface MarginWatch {
+  readonly observer: IntersectionObserver;
+  readonly update: Map<Element, (intersecting: boolean) => void>;
+}
+
+// One observer per scroller and margin. Queue entries still belong to the
+// example so leaving either margin only cancels that example's own turn.
+const visibleWatches = new Map<Element | null, MarginWatch>();
+const nearbyWatches = new Map<Element | null, MarginWatch>();
+const measurements = new Map<Element, (entry: ResizeObserverEntry) => void>();
+let sizes: ResizeObserver | undefined;
+
+function watchSize(element: Element, measure: (entry: ResizeObserverEntry) => void) {
+  sizes ??= new ResizeObserver((entries) => {
+    for (const entry of entries) measurements.get(entry.target)?.(entry);
+  });
+  measurements.set(element, measure);
+  sizes.observe(element, { box: "border-box" });
+  return () => {
+    sizes?.unobserve(element);
+    measurements.delete(element);
+    if (!measurements.size) {
+      sizes?.disconnect();
+      sizes = undefined;
+    }
+  };
+}
+
+function marginWatch(root: Element | null, visible: boolean): MarginWatch {
+  const watches = visible ? visibleWatches : nearbyWatches;
+  const existing = watches.get(root);
+  if (existing) return existing;
+  const update = new Map<Element, (intersecting: boolean) => void>();
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) update.get(entry.target)?.(entry.isIntersecting);
+    },
+    { root, rootMargin: visible ? "0px" : "1200px 0px" },
+  );
+  const watch = { observer, update };
+  watches.set(root, watch);
+  return watch;
+}
+
 function watchExample(
   element: HTMLDivElement,
   root: HTMLDivElement | null,
@@ -326,22 +369,24 @@ function watchExample(
   onChange?: (queued: boolean) => void,
 ) {
   let leave: (() => void) | null = null;
-  const observer = new IntersectionObserver(
-    (entries) => {
-      const intersecting = entries.at(-1)?.isIntersecting ?? false;
-      if (intersecting === (leave !== null)) return;
-      if (intersecting) leave = queueMount(mount, visible);
-      else {
-        leave?.();
-        leave = null;
-      }
-      onChange?.(intersecting);
-    },
-    { root, rootMargin: visible ? "0px" : "1200px 0px" },
-  );
+  const { observer, update } = marginWatch(root, visible);
+  update.set(element, (intersecting) => {
+    if (intersecting === (leave !== null)) return;
+    if (intersecting) leave = queueMount(mount, visible);
+    else {
+      leave?.();
+      leave = null;
+    }
+    onChange?.(intersecting);
+  });
   observer.observe(element);
   return () => {
-    observer.disconnect();
+    observer.unobserve(element);
+    update.delete(element);
+    if (!update.size) {
+      observer.disconnect();
+      (visible ? visibleWatches : nearbyWatches).delete(root);
+    }
     leave?.();
   };
 }
@@ -401,14 +446,12 @@ function Example({
   useEffect(() => {
     const element = entry.current;
     if (!shown || element === null) return;
-    const observer = new ResizeObserver(([item]) => {
-      const box = item?.borderBoxSize?.[0];
-      const inline = box?.inlineSize ?? item?.contentRect.width ?? 0;
-      const block = box?.blockSize ?? item?.contentRect.height ?? 0;
+    return watchSize(element, (item) => {
+      const box = item.borderBoxSize?.[0];
+      const inline = box?.inlineSize ?? item.contentRect.width;
+      const block = box?.blockSize ?? item.contentRect.height;
       if (!touched.current && inline > 0 && block > 0) rememberEntryHeight(file, inline, block);
     });
-    observer.observe(element, { box: "border-box" });
-    return () => observer.disconnect();
   }, [shown, file]);
 
   const name = base(file);

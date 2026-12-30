@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { brotliDecompressSync } from "node:zlib";
 import {
   createFakePluginHost,
   makePluginAgentConfigurationContext,
@@ -5,6 +7,37 @@ import {
 } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import plugin from "./server";
+
+it("serves the same pinned player with and without Brotli and revalidates each variant", async () => {
+  const host = createFakePluginHost({ pluginId: "genui" });
+  onTestFinished(() => host.harness.lifecycle.dispose());
+  await plugin(host.bb);
+  const request = (encoding: string, etag?: string) =>
+    host.harness.behavior.fetchHttp("GET", "/video-player.js", {
+      headers: { "accept-encoding": encoding, ...(etag ? { "if-none-match": etag } : {}) },
+    });
+  const plain = await request("br;q=0, gzip");
+  const original = new Uint8Array(await plain.arrayBuffer());
+  expect(createHash("sha256").update(original).digest("hex")).toBe(
+    "ce9c657ac38829dda218150ec1173edff93e3e58c43543a7307c7eb640ca4ed5",
+  );
+  expect(plain.headers.has("content-encoding")).toBe(false);
+  const compressed = await request("gzip, br, zstd", plain.headers.get("etag")!);
+  expect(compressed.status).toBe(200);
+  expect(compressed.headers.get("content-encoding")).toBe("br");
+  const bytes = new Uint8Array(await compressed.arrayBuffer());
+  expect(bytes.length).toBeLessThan(original.length / 4);
+  expect(brotliDecompressSync(bytes).equals(original)).toBe(true);
+  for (const response of [plain, compressed]) {
+    const etag = response.headers.get("etag");
+    expect(etag).toBeTruthy();
+    expect(response.headers.get("vary")).toBe("Accept-Encoding");
+    const cached = await request(response.headers.get("content-encoding") ?? "identity", etag!);
+    expect(cached.status).toBe(304);
+    expect(cached.headers.get("etag")).toBe(etag);
+    expect(cached.body).toBeNull();
+  }
+});
 
 describe("zero-argument calls", () => {
   it("accept null, nothing, or an empty object", async () => {

@@ -19,6 +19,7 @@ import {
   type CompareImage,
   type Size,
 } from "../../core/compare";
+import { LruMap } from "../../project/lru";
 import { useUiRuntime } from "../runtime";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, type Props } from "../values";
@@ -29,7 +30,8 @@ import {
   diffGrid,
   formatPixelShare,
   MAX_TOLERANCE,
-  pixelDiff,
+  pixelDeltas,
+  MAX_DIFF_PIXELS,
   regionAtPoint,
   viewOfRegion,
   type Region,
@@ -103,7 +105,7 @@ export function Compare({ props }: { props: Props }) {
 // Images
 
 /** Natural sizes already decoded, by src: a remounted Compare opens at its final height. */
-const SIZES = new Map<string, Size>();
+const SIZES = new LruMap<string, Size>(1000);
 
 type Decoded =
   | { readonly status: "loading" }
@@ -164,8 +166,8 @@ interface DiffReady {
   /** In reference pixels. */
   readonly regions: readonly Region[];
   readonly more: number;
-  /** The changed pixels tinted on transparency, as a data URL; null when none changed. */
-  readonly overlay: string | null;
+  /** Maximum channel difference at each pixel, shared by all tolerances of this pair. */
+  readonly deltas: Uint8Array;
   /** The grid compared, and its scale against the reference (1 unless the reference is huge). */
   readonly grid: Size & { readonly scale: number };
   readonly tolerance: number;
@@ -173,11 +175,24 @@ interface DiffReady {
 
 type DiffState = { readonly status: "waiting" } | { readonly status: "failed"; readonly error: string } | DiffReady;
 
-/** Results by pair and tolerance, newest last; a few kept so remounts and tolerance changes back are instant. */
-const DIFFS = new Map<string, DiffReady>();
+// A single pair can fill the byte budget. Only its one-byte deltas and
+// region summaries survive a diff, never the two full RGBA buffers.
+const DIFFS = new Map<string, { deltas: Uint8Array; results: LruMap<number, DiffReady> }>();
 const DIFFS_KEPT = 12;
-/** The decoded pixels of the last pair compared (one pair only: they can be tens of MB). */
-let lastPixels: { readonly pair: string; readonly a: Uint8ClampedArray; readonly b: Uint8ClampedArray } | null = null;
+
+function rememberDiff(pair: string, state: DiffReady): void {
+  const cached = DIFFS.get(pair) ?? { deltas: state.deltas, results: new LruMap<number, DiffReady>(DIFFS_KEPT) };
+  cached.results.set(state.tolerance, state);
+  DIFFS.delete(pair);
+  DIFFS.set(pair, cached);
+  let bytes = 0;
+  for (const group of DIFFS.values()) bytes += group.deltas.byteLength;
+  for (const [old, group] of DIFFS) {
+    if (DIFFS.size <= 1 || (DIFFS.size <= DIFFS_KEPT && bytes <= MAX_DIFF_PIXELS)) break;
+    DIFFS.delete(old);
+    bytes -= group.deltas.byteLength;
+  }
+}
 
 function drawPixels(image: HTMLImageElement, width: number, height: number, drawHeight: number): Uint8ClampedArray {
   const canvas = document.createElement("canvas");
@@ -194,44 +209,24 @@ function computeDiff(reference: HTMLImageElement, candidate: HTMLImageElement, p
   const referenceSize = { width: reference.naturalWidth, height: reference.naturalHeight };
   const fit = placement(referenceSize, { width: candidate.naturalWidth, height: candidate.naturalHeight });
   const grid = diffGrid(referenceSize);
-  let pixels = lastPixels?.pair === pair ? lastPixels : null;
-  if (pixels === null) {
+  let deltas = DIFFS.get(pair)?.deltas;
+  if (!deltas) {
     try {
-      pixels = {
-        pair,
-        a: drawPixels(reference, grid.width, grid.height, grid.height),
-        b: drawPixels(candidate, grid.width, grid.height, Math.round(fit.height * grid.scale)),
-      };
+      const a = drawPixels(reference, grid.width, grid.height, grid.height);
+      const b = drawPixels(candidate, grid.width, grid.height, Math.round(fit.height * grid.scale));
+      deltas = pixelDeltas(a, b, grid.width, grid.height);
     } catch {
       return { status: "failed", error: "the browser would not let the page read these images' pixels" };
     }
-    lastPixels = pixels;
   }
-  const diff = pixelDiff(pixels.a, pixels.b, grid.width, grid.height, tolerance);
   // About 180 cells across, so a region's granularity follows the image, not its pixel count.
   const cell = Math.max(4, Math.round(Math.max(grid.width, grid.height) / 180));
-  const found = changedRegions(diff.mask, grid.width, grid.height, { cell });
-  let overlay: string | null = null;
-  if (diff.changed > 0) {
-    const canvas = document.createElement("canvas");
-    canvas.width = grid.width;
-    canvas.height = grid.height;
-    const context = canvas.getContext("2d");
-    if (context !== null) {
-      const tint = context.createImageData(grid.width, grid.height);
-      for (let pixel = 0; pixel < diff.mask.length; pixel++) {
-        if (diff.mask[pixel] !== 1) continue;
-        tint.data.set([...CHANGED_RGB, 255], pixel * 4);
-      }
-      context.putImageData(tint, 0, 0);
-      overlay = canvas.toDataURL("image/png");
-    }
-  }
+  const found = changedRegions(deltas, grid.width, grid.height, { cell, tolerance });
   const back = 1 / grid.scale;
   return {
     status: "ready",
-    changed: diff.changed,
-    total: diff.total,
+    changed: found.changed,
+    total: deltas.length,
     regions: found.regions.map((region) => ({
       x: region.x * back,
       y: region.y * back,
@@ -240,7 +235,7 @@ function computeDiff(reference: HTMLImageElement, candidate: HTMLImageElement, p
       pixels: region.pixels,
     })),
     more: found.more,
-    overlay,
+    deltas,
     grid,
     tolerance,
   };
@@ -252,37 +247,56 @@ function computeDiff(reference: HTMLImageElement, candidate: HTMLImageElement, p
  * tolerance computes, the last result for the same pair stays up.
  */
 function useDiff(reference: Decoded, candidate: Decoded, pair: string, tolerance: number): DiffState {
-  const key = `${pair}\n${tolerance}`;
   const referenceImage = reference.status === "ready" ? reference.image : null;
   const candidateImage = candidate.status === "ready" ? candidate.image : null;
-  const [result, setResult] = useState<{ readonly pair: string; readonly key: string; readonly state: DiffState } | null>(null);
+  // Keep a warm result in the mounted view even if another large pair
+  // evicts it from the shared cache while the user is panning.
+  const cached = useMemo(() => DIFFS.get(pair)?.results.get(tolerance), [pair, tolerance]);
+  const [result, setResult] = useState<{ readonly pair: string; readonly state: DiffState } | null>(null);
   useEffect(() => {
-    if (referenceImage === null || candidateImage === null || DIFFS.has(key)) return;
+    if (referenceImage === null || candidateImage === null || cached !== undefined) return;
     let live = true;
     const timer = setTimeout(() => {
-      const state = computeDiff(referenceImage, candidateImage, pair, tolerance);
-      if (state.status === "ready") {
-        DIFFS.set(key, state);
-        for (const old of DIFFS.keys()) {
-          if (DIFFS.size <= DIFFS_KEPT) break;
-          DIFFS.delete(old);
-        }
-      }
-      if (live) setResult({ pair, key, state });
+      const state = DIFFS.get(pair)?.results.get(tolerance) ?? computeDiff(referenceImage, candidateImage, pair, tolerance);
+      if (state.status === "ready") rememberDiff(pair, state);
+      if (live) setResult({ pair, state });
     }, 0);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [key, pair, tolerance, referenceImage, candidateImage]);
+  }, [pair, tolerance, referenceImage, candidateImage, cached]);
   if (referenceImage === null || candidateImage === null) return { status: "waiting" };
-  const cached = DIFFS.get(key);
   if (cached !== undefined) return cached;
   return result !== null && result.pair === pair ? result.state : { status: "waiting" };
 }
 
 // ---------------------------------------------------------------------------
 // The view
+
+/** Only Difference mode needs a tint. Paint once at the comparison
+ * resolution; pan and zoom transform the canvas without repainting it. */
+function DifferenceLayer({ diff }: { diff: DiffReady }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const { width, height } = diff.grid;
+  useLayoutEffect(() => {
+    const context = canvas.current?.getContext("2d");
+    if (!context) return;
+    const tint = context.createImageData(width, height);
+    for (let pixel = 0; pixel < diff.deltas.length; pixel++) {
+      if (diff.deltas[pixel]! <= diff.tolerance) continue;
+      const offset = pixel * 4;
+      tint.data[offset] = CHANGED_RGB[0];
+      tint.data[offset + 1] = CHANGED_RGB[1];
+      tint.data[offset + 2] = CHANGED_RGB[2];
+      tint.data[offset + 3] = 255;
+    }
+    context.putImageData(tint, 0, 0);
+  }, [diff, width, height]);
+  return (
+    <canvas ref={canvas} aria-hidden width={width} height={height} className="absolute inset-0 size-full max-w-none select-none [image-rendering:pixelated]" />
+  );
+}
 
 function acceptMode(stored: unknown): Mode | null {
   return MODES.find((mode) => mode.value === stored)?.value ?? null;
@@ -310,7 +324,9 @@ function CompareView({ images, ignored }: { images: readonly CompareImage[]; ign
   const candidateImage = useDecoded(candidate.src);
   const referenceSize = useKnownSize(referenceImage, reference.src);
   const candidateSize = useKnownSize(candidateImage, candidate.src);
-  const computed = useDiff(referenceImage, candidateImage, `${reference.src}\n${candidate.src}`, tolerance);
+  const { threadId, blockKey } = useUiRuntime();
+  const pair = JSON.stringify([threadId, blockKey, reference.src, candidate.src]);
+  const computed = useDiff(referenceImage, candidateImage, pair, tolerance);
   const unloaded = referenceImage.status === "failed" ? reference : candidateImage.status === "failed" ? candidate : null;
   const diff: DiffState = unloaded === null ? computed : { status: "failed", error: `${unloaded.label} couldn't be loaded` };
   const differences = conditionDifferences(reference, candidate);
@@ -857,12 +873,12 @@ export function Stage(props: StageProps) {
     panes = (
       <div data-compare-pane className={paneClass} style={paneStyle}>
         {layer(referenceImage, reference.label, image, undefined, "opacity-30 grayscale")}
-        {ready?.overlay != null ? (
+        {ready && ready.changed > 0 ? (
           <div
             className="pointer-events-none absolute left-0 top-0 origin-top-left"
             style={{ width: image.width, height: image.height, transform: `translate(${placed.x}px, ${placed.y}px) scale(${placed.scale})` }}
           >
-            <img src={ready.overlay} alt="" draggable={false} className="absolute inset-0 size-full max-w-none select-none [image-rendering:pixelated]" />
+            <DifferenceLayer diff={ready} />
           </div>
         ) : null}
         {ready?.regions.map((region, position) => {

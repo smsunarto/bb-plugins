@@ -7,11 +7,11 @@ import {
   createEnvironmentsSource,
   environmentKind,
   environmentLife,
-  mapLimit,
   type EnvironmentEntry,
   type ThreadEntry,
   type WorkspaceEntry,
 } from "./environments";
+import { mapLimit } from "./map-limit";
 
 /** BB's environment record as `bb environment list --json` prints it, trimmed to what Environments reads. */
 function environment(id: string, overrides: Partial<EnvironmentEntry> = {}): EnvironmentEntry {

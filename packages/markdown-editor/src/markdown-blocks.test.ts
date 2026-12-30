@@ -35,7 +35,7 @@ function open(markdown: string) {
     saveMarkdownBlocks(editor, blocks, (nodes) =>
       editor.storage.markdown.serializer.serialize(editor.schema.topNodeType.create(null, nodes)),
     );
-  return { editor, save };
+  return { editor, save, blocks };
 }
 
 function textPosition(editor: Editor, text: string) {
@@ -57,6 +57,73 @@ function topLevelRange(editor: Editor, text: string) {
 }
 
 describe("markdown blocks", () => {
+  it("checks a bounded number of original blocks when pasting many paragraphs", () => {
+    const { editor } = open("");
+    try {
+      const paragraph = (source: string) =>
+        editor.schema.nodes.paragraph!.create(null, editor.schema.text(source));
+      const blocks = Array.from({ length: 1024 }, (_, index) => ({
+        source: String(index),
+        after: "\n\n",
+        nodes: [paragraph(String(index))],
+      }));
+      const pasted = Array.from({ length: 256 }, (_, index) => paragraph("New " + index));
+      const nodes = [...pasted, ...blocks.flatMap((block) => block.nodes)];
+      const doc = editor.schema.topNodeType.create(null, nodes);
+      let reads = 0;
+      const observed = new Proxy(blocks, {
+        get(target, key, receiver) {
+          if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      const result = saveMarkdownBlocks(
+        { state: { doc } },
+        { blocks: observed, leading: "", newline: true },
+        (edited) => edited.map((node) => node.textContent).join("\n\n"),
+      );
+      expect(result).toBe(nodes.map((node) => node.textContent).join("\n\n") + "\n\n");
+      expect(reads).toBeLessThan(10 * nodes.length);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("keeps a live original's spelling and hidden references when a copy precedes it", () => {
+    const original = "_x_\n\n[ref]: https://example.com\n\n*x*\n";
+    const { editor, save } = open(original);
+    try {
+      const clone = editor.schema.nodeFromJSON(editor.state.doc.firstChild!.toJSON());
+      editor.view.dispatch(editor.state.tr.insert(0, clone));
+      expect(save()).toBe("*x*\n\n" + original);
+      editor.commands.undo();
+      expect(save()).toBe(original);
+      editor.commands.redo();
+      expect(save()).toBe("*x*\n\n" + original);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("compares the whole node run before restoring source after a replacement", () => {
+    const { editor, blocks, save } = open("_a_\n\nb\n");
+    try {
+      const first = blocks.blocks[0]!;
+      first.source = "_a_\n\nb";
+      first.nodes.push(...blocks.blocks.pop()!.nodes);
+      first.after = "\n";
+      const copy = editor.schema.nodeFromJSON(editor.state.doc.toJSON());
+      editor.view.dispatch(
+        editor.state.tr.replaceWith(0, editor.state.doc.content.size, copy.content),
+      );
+      expect(save()).toBe("_a_\n\nb\n");
+      editor.commands.insertContentAt(textPosition(editor, "b"), "new ");
+      expect(save()).toBe("*a*\n\nnew b\n");
+    } finally {
+      editor.destroy();
+    }
+  });
+
   it("saves an unedited document byte for byte", () => {
     const { editor, save } = open(DOCUMENT);
     try {

@@ -7,14 +7,15 @@
 // @get-bb/plugin-sdk/app are provided by the BB app at load time (never
 // bundled), so this file must be loaded by BB, not imported directly.
 import "./app.css";
-import { definePluginApp } from "@get-bb/plugin-sdk/app";
-import { FENCE_LANGUAGES, SlotFence } from "./ui/SlotFence";
-import { GalleryPanel } from "./ui/GalleryPanel";
-import { UiDirective } from "./ui/UiDirective";
-import { withPortalMotion } from "./ui/portal-motion";
+import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
+import { loadRenderers, ReplyDirective, ReplyFence } from "./ui/reply";
+import type { FenceLanguage } from "./ui/Fence";
+
+const FENCE_LANGUAGES: readonly FenceLanguage[] = ["ui", "app"];
+const Gallery = experimental_lazy(async () => ({ default: (await loadRenderers()).Gallery }));
 
 export default definePluginApp((app) => {
-  app.slots.experimental_codeFenceRenderer({ id: "genui", languages: FENCE_LANGUAGES, component: withPortalMotion(SlotFence) });
-  app.slots.messageDirective({ id: "ui", component: withPortalMotion(UiDirective) });
-  app.slots.navPanel({ id: "gallery", title: "Gen-UI Gallery", icon: "genui/plugin", path: "gallery", component: withPortalMotion(GalleryPanel) });
+  app.slots.experimental_codeFenceRenderer({ id: "genui", languages: FENCE_LANGUAGES, component: ReplyFence });
+  app.slots.messageDirective({ id: "ui", component: ReplyDirective });
+  app.slots.navPanel({ id: "gallery", title: "Gen-UI Gallery", icon: "genui/plugin", path: "gallery", component: Gallery });
 });

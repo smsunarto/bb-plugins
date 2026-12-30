@@ -1,7 +1,8 @@
 # Third-party notices
 
-This plugin ships bundled builds (`dist/server.js`, `dist/app.js`, `dist/app.css`)
-and inline icon artwork. The upstream works below are included in
+This plugin ships bundled builds and inline icon artwork. References to
+`dist/app.js` include its JavaScript chunks in `dist/chunks/`.
+The upstream works below are included in
 those files. Their licences apply to those parts, in addition to the plugin's own
 [MIT licence](LICENSE).
 

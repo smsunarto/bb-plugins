@@ -42,6 +42,84 @@ function fakeBb(files: Record<string, string | FakeFile>, reads: string[] = []):
 }
 
 describe("loadThreadFile", () => {
+  it("shares only ongoing root lookups across data, image and video reads, and skips the unrelated host", async () => {
+    const bb = fakeBb({ [`${STORAGE}/data.json`]: "1", [`${STORAGE}/image.png`]: "image", [`${WORKSPACE}/data.json`]: "2" });
+    let workspaceReads = 0;
+    let storageReads = 0;
+    let storageOnly = true;
+    Object.assign(bb.sdk.threads, {
+      get: async () => {
+        workspaceReads++;
+        if (storageOnly) return new Promise(() => {});
+        return { environment: { path: WORKSPACE, hostId: "workspace" } };
+      },
+      storageLocation: async () => {
+        storageReads++;
+        if (!storageOnly) return new Promise(() => {});
+        return { storageRootPath: STORAGE, hostId: "storage" };
+      },
+    });
+    const leases: string[] = [];
+    Object.assign(bb.sdk.files, {
+      createPreview: async ({ hostId }: { hostId: string }) => {
+        leases.push(hostId);
+        return { baseUrl: "/preview", expiresAtMs: Date.now() + 120_000 };
+      },
+    });
+    const storage = "$BB_THREAD_STORAGE/";
+    const artifacts = Promise.all([
+      loadThreadFile(bb, "thr_1", storage + "data.json"),
+      loadThreadImage(bb, "thr_1", storage + "image.png"),
+      previewThreadVideo(bb, "thr_1", storage + "clip.mp4"),
+    ]);
+    expect(workspaceReads).toBe(0);
+    expect((await artifacts).map((result) => result.ok)).toEqual([true, true, true]);
+    expect(storageReads).toBe(1);
+    await loadThreadFile(bb, "thr_1", storage + "data.json");
+    expect(storageReads).toBe(2);
+    storageOnly = false;
+    const workspace = Promise.all([loadThreadFile(bb, "thr_1", "data.json"), previewThreadVideo(bb, "thr_1", "clip.mp4")]);
+    expect(storageReads).toBe(2);
+    expect(await workspace).toMatchObject([{ ok: true, value: 2 }, { ok: true }]);
+    expect(workspaceReads).toBe(1);
+    expect(leases).toEqual(["storage", "workspace"]);
+  });
+
+  it("does not share a root with another thread or keep a rejected or moved checkout", async () => {
+    const bb = fakeBb({ "/a/data.json": "1", "/b/data.json": "2" });
+    let root = "/a";
+    let offline = true;
+    Object.assign(bb.sdk.threads, {
+      get: async ({ threadId }: { threadId: string }) => {
+        if (offline) throw new Error("disconnected");
+        return { environment: { path: threadId === "thr_1" ? root : "/b", hostId: "host" } };
+      },
+    });
+    const read = (id: string) => loadThreadFile(bb, id, "data.json");
+    expect(await read("thr_1")).toEqual({ ok: false, error: "disconnected" });
+    offline = false;
+    expect(await Promise.all([read("thr_1"), read("thr_2")])).toEqual([{ ok: true, value: 1 }, { ok: true, value: 2 }]);
+    root = "/b";
+    expect(await read("thr_1")).toEqual({ ok: true, value: 2 });
+  });
+
+  it("shares a preview renewal and drops a failed lease before retrying", async () => {
+    const bb = fakeBb({});
+    let leases = 0;
+    Object.assign(bb.sdk.files, {
+      createPreview: async () => {
+        leases++;
+        if (leases === 2) throw new Error("offline");
+        return { baseUrl: "/lease-" + leases, expiresAtMs: Date.now() + (leases === 1 ? 1000 : 120_000) };
+      },
+    });
+    const read = (file: string) => previewThreadVideo(bb, "thr_1", file);
+    expect(await read("a.mp4")).toMatchObject({ url: "/lease-1/a.mp4" });
+    expect(await Promise.all([read("b.mp4"), read("c.mp4")])).toEqual([{ ok: false, error: "offline" }, { ok: false, error: "offline" }]);
+    expect(await Promise.all([read("b.mp4"), read("c.mp4")])).toMatchObject([{ url: "/lease-3/b.mp4" }, { url: "/lease-3/c.mp4" }]);
+    expect(leases).toBe(3);
+  });
+
   it("reads workspace-relative paths inside the workspace root", async () => {
     const reads: string[] = [];
     const bb = fakeBb({ [`${WORKSPACE}/bench/results.json`]: '[{"name":"a","ms":12}]' }, reads);

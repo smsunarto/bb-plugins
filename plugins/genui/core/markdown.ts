@@ -153,7 +153,7 @@ export function toMarkdown(roots: readonly UiNode[]): string {
   return paragraphs(blocks(roots, false, EMPTY_CTX));
 }
 
-/** compileStreaming/compile + initialState + evaluate + toMarkdown in one call; on compile failure returns the source in a ```ui fence so nothing is lost. */
+/** Compile and evaluate a spec, keeping invalid source in a fence so nothing is lost. */
 export function specToMarkdown(source: string, data?: ReadonlyMap<string, LoadedData>): string {
   const { program } = compile(source);
   if (program === null) return fence(source, "ui");
@@ -271,7 +271,7 @@ function table(columns: readonly Value[], rows: readonly Value[], ctx: MarkdownC
 }
 
 /** A fenced block whose fence is longer than any backtick run inside. */
-function fence(code: string, language: string): string {
+export function fence(code: string, language: string): string {
   const longest = (code.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 2);
   const ticks = "`".repeat(longest + 1);
   return `${ticks}${language}\n${code.replace(/\n$/, "")}\n${ticks}`;

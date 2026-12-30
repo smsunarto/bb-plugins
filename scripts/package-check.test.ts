@@ -11,6 +11,7 @@ import {
   ALLOWED_LICENSES,
   bbTargets,
   nonRegistryProtocol,
+  packedFrontendProblems,
   pluginPackageProblems,
 } from "./package-check";
 import type { PluginManifest } from "./plugin-package";
@@ -55,6 +56,40 @@ function healthy(): { manifest: PluginManifest; paths: string[] } {
     ],
   };
 }
+
+test("a split frontend ships every startup and deferred chunk and needs BB 0.51+", () => {
+  const root = mkdtempSync(join(tmpdir(), "bb-chunks-pack-"));
+  try {
+    const { manifest } = healthy();
+    const dist = join(root, "dist");
+    mkdirSync(join(dist, "chunks"), { recursive: true });
+    const metadata = (meta: object) =>
+      writeFileSync(join(dist, "app.meta.json"), JSON.stringify(meta));
+    manifest.engines = { bb: ">=0.47.0 <1.0.0" };
+    metadata({ artifactFormatVersion: 1 });
+    expect(packedFrontendProblems(root, manifest)).toEqual([]);
+    metadata({ artifactFormatVersion: 2 });
+    expect(packedFrontendProblems(root, manifest).join()).toContain("engines.bb");
+
+    const chunks = ["chunks/shared.js", "chunks/page.js"];
+    metadata({ artifactFormatVersion: 2, entryChunks: [chunks[0]], chunks });
+    manifest.engines.bb = ">=0.51.0 <1.0.0";
+    const missing = packedFrontendProblems(root, manifest);
+    expect(missing).toHaveLength(2);
+    for (const chunk of chunks) {
+      expect(missing.join()).toContain(chunk);
+      writeFileSync(join(dist, chunk), "export {}");
+    }
+    expect(packedFrontendProblems(root, manifest)).toEqual([]);
+    metadata({ chunks });
+    manifest.engines.bb = ">=0.52.1 <1.0.0 || >=0.50.0";
+    expect(packedFrontendProblems(root, manifest).join()).toContain("engines.bb");
+    delete manifest.engines;
+    expect(packedFrontendProblems(root, manifest).join()).toContain("engines.bb");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 describe("pluginPackageProblems", () => {
   test("accepts a package whose bb.* paths all survive into the tarball", () => {

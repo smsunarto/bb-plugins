@@ -255,6 +255,7 @@ if (
     const push = active.call.mock.calls.find(([method]) => method === "pushAnnotations");
     expect(push?.[1]).toMatchObject({
       sessionId: "session:/a",
+      includeAnnotations: false,
       upserts: [{ annotation, bb: { route: "/a" } }],
     });
     expect(active.streams.size).toBe(1);

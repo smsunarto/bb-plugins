@@ -19,16 +19,10 @@ const { queryClient } = await import("./query.ts");
 const { issuesOf } = await import("./attention.ts");
 const { resetDraftsForTest } = await import("./drafts.ts");
 const { setSourceMode } = await import("./text.tsx");
-const { forgetFormsForTest } = await import("./dialogs.tsx");
 const { GoProvider, RouteLink } = await import("./page.tsx");
 const { setChoice } = await import("./pages/preview.tsx");
 // The parts the app loads on first use. A busy machine can take longer than a test waits for them.
-await Promise.all([
-  import("./prompt-editor.tsx"),
-  import("./diff-card.tsx"),
-  import("./new-dialogs.tsx"),
-  import("./pages/late.tsx"),
-]);
+await Promise.all([import("./prompt-editor.tsx"), import("./diff-card.tsx")]);
 
 const HOST = "host_desk";
 const SHA = "a".repeat(64);
@@ -493,10 +487,9 @@ for (const [menuName, item, subPath, compact] of [
   };
   const where = `${item}${compact ? " on a phone" : ""}`;
 
-  test(`${where}: closing the form hands the focus back, the time it loads too`, async () => {
-    forgetFormsForTest();
+  test(`${where}: closing the form hands the focus back on first and later opens`, async () => {
     const { slot, menu, pick } = await openForm();
-    for (const _ of ["loads", "loaded"]) {
+    for (const _ of ["first", "again"]) {
       await pick();
       await slot.findAllByRole("textbox");
       fireEvent.keyDown(document.activeElement!, { key: "Escape" });
@@ -617,19 +610,29 @@ test("the sidebar and the title claim nothing before their data arrives", async 
 
 test("the window's title ends at what is known, and a rule without a name says so once read", async () => {
   const panel = (await loaded).navPanels[0]!;
-  const Named = ({ subPath }: { subPath: string }) => (
-    <p>
-      {
-        (
-          panel as never as { experimental_usePageTitle: (props: object) => { title: string } }
-        ).experimental_usePageTitle({ subPath }).title
-      }
-    </p>
-  );
+  let renders = 0;
+  const { experimental_usePageTitle: usePageTitle } = panel as never as {
+    experimental_usePageTitle: (props: object) => { title: string };
+  };
+  const Named = ({ subPath }: { subPath: string }) => {
+    renders++;
+    return <p>{usePageTitle({ subPath }).title}</p>;
+  };
   const slot = renderSlot({ ...panel, component: Named } as never, { subPath: "rules/x" }, {});
   expect(slot.container.textContent).toBe("Rules");
   act(() => void queryClient.setQueryData(["rules"], { revision: 1, rules: [rule("x", "")] }));
   await waitFor(() => expect(slot.container.textContent).toBe("Untitled rule"));
+  const before = renders;
+  act(() => void queryClient.setQueryData(["plugins"], { plugins: [{ id: "a", name: "A" }] }));
+  expect(renders).toBe(before);
+  slot.rerender(<Named subPath="plugins/a/file/instructions/note.md" />);
+  expect(slot.container.textContent).toBe("note.md");
+  slot.rerender(<Named subPath="rules/x" />);
+  act(
+    () => void queryClient.setQueryData(["rules"], { revision: 2, rules: [rule("x", "Edited")] }),
+  );
+  await waitFor(() => expect(slot.container.textContent).toBe("Edited"));
+  expect(slot.rpcCalls).toEqual([]);
 });
 
 test("an item missing from a list read earlier is looked for again before it is called gone", async () => {
@@ -760,6 +763,40 @@ test("a server's project, places and answer shimmer until they are known", async
   await failed.slot.findByText("Could not check");
   await retry(failed.slot.container, "Try again");
   expect(shimmers(failed.slot)).toBe(1);
+});
+
+test("the sidebar indexes nested skill files in order without grouping lookalike names", async () => {
+  const { projectFiles, folderOf } = await import("./sidebar.tsx");
+  const root = ".agents/skills/format/";
+  const nested = root + "skills/extra/";
+  const similar = ".agents/skills/formatter/";
+  const files = [
+    root + "scripts/z.ts",
+    similar + "SKILL.md",
+    "AGENTS.md",
+    root + "SKILL.md",
+    nested + "SKILL.md",
+    root + "scripts/a.ts",
+    nested + "detail.md",
+    "CLAUDE.md",
+  ];
+  const { rows, skills } = projectFiles(files, ["CLAUDE.md", root + "scripts/z.ts"]);
+  expect(rows).toEqual(["AGENTS.md", similar + "SKILL.md", root + "SKILL.md", nested + "SKILL.md"]);
+  expect(skills.get(similar)).toEqual([similar + "SKILL.md"]);
+  expect(skills.get(nested)).toEqual([nested + "SKILL.md", nested + "detail.md"]);
+  expect(skills.get(root)).toEqual([
+    root + "SKILL.md",
+    nested + "SKILL.md",
+    root + "scripts/a.ts",
+    nested + "detail.md",
+  ]);
+  const tree = folderOf(skills.get(root)!, root);
+  expect(tree.files[0]?.name).toBe("SKILL.md");
+  expect(tree.folders.map(({ name }) => name)).toEqual(["scripts", "skills"]);
+  expect(tree.folders[1]?.inside.folders[0]?.inside.files.map(({ name }) => name)).toEqual([
+    "SKILL.md",
+    "detail.md",
+  ]);
 });
 
 test("the sidebar reads a branch when it opens, and keeps what is open for the next visit", async () => {

@@ -99,7 +99,10 @@ export function annotationMentionLabel(
   annotation: Pick<StoredAnnotation, "comment" | "element" | "id">,
   location: string,
 ): string {
-  const parts = annotationMentionLabelParts(annotation, location);
+  return formatAnnotationMention(annotationMentionLabelParts(annotation, location));
+}
+
+export function formatAnnotationMention(parts: AnnotationMentionLabelParts): string {
   return `[${parts.location}] ${parts.target} → ${parts.comment}`;
 }
 

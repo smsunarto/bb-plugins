@@ -4,8 +4,38 @@ import { useState } from "react";
 import type { Editor } from "@tiptap/core";
 import { MarkdownEditor, type MarkdownEditorProps } from "./editor";
 import { createMarkdownEditor, sourceModeReason } from "./engine";
+import { highlightMatches } from "./highlight";
 
 afterEach(cleanup);
+
+it("only rescans highlights when the document changes", () => {
+  const { editor } = createMarkdownEditor({ value: "One {{name}}.\n\nTwo {{name}}." });
+  let scans = 0;
+  class CountingPattern extends RegExp {
+    override [Symbol.matchAll](text: string) {
+      scans++;
+      return super[Symbol.matchAll](text);
+    }
+  }
+  const marks = () => editor.view.dom.querySelectorAll(".placeholder-match");
+  try {
+    highlightMatches(editor, new CountingPattern("{{name}}", "g"), "placeholder-match");
+    expect(marks()).toHaveLength(2);
+    const initial = scans;
+    expect(initial).toBeGreaterThan(0);
+    for (const position of [2, 4, 7, 10]) editor.commands.setTextSelection(position);
+    editor.view.dispatch(editor.state.tr.setMeta("unrelated", true));
+    expect(scans).toBe(initial);
+    editor.commands.insertContent("X");
+    expect(marks()).toHaveLength(1);
+    expect(scans).toBeGreaterThan(initial);
+    editor.commands.undo();
+    expect(marks()).toHaveLength(2);
+  } finally {
+    editor.destroy();
+  }
+});
+
 function Controlled(
   props: Omit<MarkdownEditorProps, "onChange"> & { onChange?(text: string): void },
 ) {
@@ -31,6 +61,58 @@ it("restores original noncanonical Markdown after rich edit and undo", () => {
   editor.commands.undo();
   expect(session.getMarkdown()).toBe(original);
   editor.destroy();
+});
+
+it("serializes a length-checked edit once across validation, update and parent echo", () => {
+  const changes: string[] = [];
+  let serializations = 0;
+  let editor: Editor | null = null;
+  render(
+    <Controlled
+      aria-label="Instructions"
+      value="Title"
+      maxLength={40}
+      onChange={(value) => changes.push(value)}
+      onEditor={(value) => {
+        editor = value;
+        if (!value) return;
+        const serializer = value.storage.markdown.serializer;
+        const serialize = serializer.serialize.bind(serializer);
+        serializer.serialize = (...args: unknown[]) => {
+          serializations++;
+          return serialize(...args);
+        };
+      }}
+    />,
+  );
+  act(() => {
+    editor!.commands.insertContentAt(6, "!");
+  });
+  expect(changes).toEqual(["Title!"]);
+  expect(serializations).toBe(1);
+});
+
+it("invalidates saved text on external loads and keeps output transforms live", () => {
+  const { editor, session } = createMarkdownEditor({ value: "_a_" });
+  try {
+    expect(session.getMarkdown()).toBe("_a_");
+    session.load("*a*");
+    expect(session.getMarkdown()).toBe("*a*");
+    session.load("_a_");
+    expect(session.getMarkdown()).toBe("_a_");
+  } finally {
+    editor.destroy();
+  }
+  let suffix = "1";
+  const custom = createMarkdownEditor({ value: "a", transformOut: (text) => text + suffix });
+  try {
+    custom.editor.commands.insertContentAt(2, "b");
+    expect(custom.session.getMarkdown()).toBe("ab1");
+    suffix = "2";
+    expect(custom.session.getMarkdown()).toBe("ab2");
+  } finally {
+    custom.editor.destroy();
+  }
 });
 
 it("mode switches emit no change or save; external blur saves latest draft once", async () => {

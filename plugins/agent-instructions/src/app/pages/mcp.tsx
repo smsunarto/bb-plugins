@@ -18,6 +18,7 @@ import {
   retryFailed,
   useFreshScan,
   useMcp,
+  useOpenedServer,
   useServers,
   useSources,
   useTargetNames,
@@ -251,6 +252,7 @@ const STATE: Record<
 };
 
 export function McpServerPage({ id }: { id: string }) {
+  useOpenedServer(id);
   const mcp = useMcp();
   const list = useServers();
   const server = mcp.servers.find((entry) => entry.id === id);

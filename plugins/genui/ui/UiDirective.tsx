@@ -8,14 +8,11 @@ import type { rpcContract } from "../server";
 import { useAnswerComposers } from "./answerSheet";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
-import { storedHeight } from "./reservedHeight";
+import { directiveStateKey, loadingHeight } from "./reservedHeight";
 import { useReplyIndex, useSuperseded } from "./useSuperseded";
 import { useMotionScope } from "./components/motion";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-
-/** Held for a UI that has never been measured. */
-const UNMEASURED_HEIGHT = 112;
 
 const UI_ID = /^[a-z0-9]{10}$/;
 
@@ -64,7 +61,7 @@ function StoredUi({
   const sdk = useSdk();
   const composer = useComposer();
   useAnswerComposers(useMemo(() => [composer], [composer]));
-  const stateKey = `bb.genui.state:${id}`;
+  const stateKey = directiveStateKey(id);
   const [load, setLoad] = useState<Load>(() => {
     const source = SOURCES.get(id);
     return source === undefined ? { status: "loading" } : { status: "ready", source };
@@ -121,7 +118,7 @@ function StoredUi({
           role="status"
           aria-label="Loading UI"
           className="not-prose my-3 rounded-lg border border-border"
-          style={{ height: storedHeight(stateKey) ?? UNMEASURED_HEIGHT }}
+          style={{ height: loadingHeight(stateKey, "ui") }}
         />
       );
     case "failed":

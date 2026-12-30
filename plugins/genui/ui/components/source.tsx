@@ -8,7 +8,11 @@ import { FADE, useEntrance } from "./motion";
 import { useOpenUrl } from "./kit";
 import { WithTooltip } from "./iconButton";
 
-const LINK = cn("cursor-pointer rounded-sm text-muted-foreground underline-offset-2 hover:text-foreground hover:underline", FOCUS_RING);
+const LINK = cn(
+  "inline-flex max-w-full cursor-pointer items-center justify-center rounded-sm text-muted-foreground underline-offset-2 hover:text-foreground hover:underline",
+  "max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
+  FOCUS_RING,
+);
 
 /** A loaded file the caption names: opens in BB where there is a file viewer. */
 function FileName({ path }: { path: string }) {
@@ -30,7 +34,7 @@ function FileName({ path }: { path: string }) {
       }}
       className={cn(LINK, "font-mono")}
     >
-      {label}
+      <span className="truncate">{label}</span>
     </button>
     </WithTooltip>
   );
@@ -55,7 +59,7 @@ export function SourceLine({ caption }: { caption: SourceCaption }) {
         }}
         className={LINK}
       >
-        {caption.label}
+        <span className="truncate">{caption.label}</span>
       </a>
     );
   } else {

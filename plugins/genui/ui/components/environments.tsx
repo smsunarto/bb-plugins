@@ -141,9 +141,9 @@ function EnvironmentsPanel({ threadId, stateId }: { threadId: string; stateId: s
     () => rpc.call("project_environments", { threadId }),
     { visible, live: (answer) => answer.ok && answer.environments.some((environment) => environment.life === "creating" || environment.threadCounts.running > 0) },
   );
-  const now = useNow(15_000);
   const answer = query.status === "ready" ? query.answer : null;
   const view = answer?.ok ? answer : null;
+  const now = useNow(visible && view !== null, 15_000);
   const readDetail = useCallback((environmentId: string) => rpc.call("project_environment", { threadId, environmentId }), [rpc, threadId]);
   const details = useDetails(threadId, view, readDetail);
   const running = view === null ? 0 : view.environments.reduce((sum, environment) => sum + environment.threadCounts.running, 0);
@@ -481,7 +481,7 @@ function EnvironmentRow({
       <div className="@container flex min-w-0 flex-col gap-1 pb-2 pl-9 pr-3 pt-1">
         {/* Two 20px lines and their gap occupy the same space as the PR action. */}
         <div className={cn("flex min-w-0 items-center", (environment.git || environment.life === "creating") && "@max-lg:min-h-11 max-md:min-h-11 pointer-coarse:min-h-11")}>
-          <Facts environment={environment} detail={detail} problem={details.problem(environment.id)} onRetry={() => details.reread(environment.id)} />
+          <Facts environment={environment} now={now} detail={detail} problem={details.problem(environment.id)} onRetry={() => details.reread(environment.id)} />
         </div>
         {lines.length === 0 ? (
           <span className="text-[11.5px] leading-5 text-muted-foreground">No threads</span>
@@ -530,11 +530,13 @@ function ThreadLine({ thread }: { thread: EnvironmentThread }) {
 /** Stack the two Git counts beside the pull request when the row is narrow. */
 function Facts({
   environment,
+  now,
   detail,
   problem,
   onRetry,
 }: {
   environment: EnvironmentInfo;
+  now: number;
   detail: EnvironmentDetailResult | null;
   problem: string | null;
   onRetry: () => void;
@@ -565,7 +567,7 @@ function Facts({
         <Position status={checkout} environment={environment} />
       </span>
       {/* Its wait and its Retry are about these threads on this branch, so others start anew. */}
-      {detail.pull === null ? null : <PullFact key={[checkout.branch, ...[...detail.threadIds].sort()].join()} pull={detail.pull} threadIds={detail.threadIds} branch={checkout.branch} />}
+      {detail.pull === null ? null : <PullFact key={[checkout.branch, ...[...detail.threadIds].sort()].join()} now={now} pull={detail.pull} threadIds={detail.threadIds} branch={checkout.branch} />}
       {problem === null ? null : (
         <span title={`Last read failed: ${problem}`} className="flex shrink-0">
           <Icon name="AlertCircle" aria-label={`Last read failed: ${problem}`} className={cn("size-3", TONE_TEXT.warn)} />
@@ -704,9 +706,8 @@ export function useThreadStatuses(threadIds: readonly string[], branch: string |
  * replaces the one the detail carried. Says when the pull request was read,
  * when the row tells.
  */
-function PullFact({ pull, threadIds, branch }: { pull: EnvironmentPull; threadIds: readonly string[]; branch: string | null }) {
+function PullFact({ pull, threadIds, branch, now }: { pull: EnvironmentPull; threadIds: readonly string[]; branch: string | null; now: number }) {
   const rows = useThreadStatuses(branch === null ? [] : threadIds, branch);
-  const now = useNow();
   const live = branch === null ? null : environmentPull(threadIds, rows.statuses, branch);
   const shown = pullToShow(pull, live, rows);
   if (shown === null) {
