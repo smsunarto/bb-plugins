@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { ExperimentalCodeFenceRendererProps } from "@get-bb/plugin-sdk/app";
 import { ReplyDirective, ReplyFence } from "./reply";
 import { rememberHeight } from "./reservedHeight";
@@ -60,4 +61,23 @@ it("holds both saved heights on first load, retries with the latest text and rem
   first.unmount();
   const warm = render(reply("warm"));
   expect(warm.container.textContent).toBe("warm");
+});
+
+it("keeps a ::ui line's place unchanged from its code loading to its UI loading", async () => {
+  vi.resetModules();
+  const cold = await import("./reply");
+  const { UiDirective } = await import("./UiDirective");
+  const line = { attributes: { id: "storage003" }, source: "", message, openWorkspaceFile: null };
+  const slot = (component: object) =>
+    renderSlot(
+      { component } as never,
+      line as never,
+      { rpc: { get_ui: () => new Promise(() => {}) } } as never,
+    );
+  const boxes = [cold.ReplyDirective, UiDirective].map((component) => {
+    const { container } = slot(component);
+    const box = container.querySelector<HTMLElement>(".animate-pulse")!;
+    return [box.className, box.style.height, box.getAttribute("aria-label")];
+  });
+  expect(boxes[0]).toEqual(boxes[1]);
 });

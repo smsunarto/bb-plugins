@@ -3,7 +3,7 @@
 // example at its measured size from the first frame (before the server lists
 // anything), the examples on screen rendered in the commit their sources land
 // in, and nothing it shows changing size when the listing answers.
-import { act } from "react";
+import { act, lazy } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -31,6 +31,7 @@ const LAYOUT = vi.hoisted((): GalleryLayout => ({
     FILES.map((file, index) => [file, { hash: "x", sizes: [300 + index, 250, 200 + index, 150] }]),
   ),
 }));
+vi.mock("./UsagePanel", () => ({ UsagePanel: () => <p>Usage numbers</p> }));
 vi.mock("./galleryLayout.generated", () => ({ GALLERY_LAYOUT: LAYOUT }));
 
 const { rpc, listing } = vi.hoisted(() => {
@@ -57,6 +58,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   useComposers: () => [],
   useSdk: () => ({ subscribe: () => () => {} }),
   useBbNavigate: () => ({ toPluginPanel: () => {} }),
+  experimental_lazy: lazy,
   useRpc: () => rpc,
   useSettings: () => ({ values: { animations: true }, isLoading: false }),
   experimental_Icon: () => <span aria-hidden="true" />,
@@ -256,6 +258,17 @@ describe("the listing", () => {
       expect(listCalls().map(([, input]) => input)).toEqual([{ scope }]);
     }
     expect(rpc.call.mock.calls.map(([method]) => method)).not.toContain("gallery_get");
+  });
+
+  it("lists nothing on the Usage page, whichever group it shows", async () => {
+    rpc.call.mockClear();
+    act(() => root.render(<GalleryPanel subPath="usage" />));
+    await vi.waitFor(() => expect(container.textContent).toContain("Usage numbers"));
+    act(() => root.render(<GalleryPanel subPath="usage/Inputs" />));
+    act(() => root.render(<GalleryPanel subPath="usage" />));
+    expect(listCalls()).toEqual([]);
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
+    expect(listCalls()).toEqual([["gallery_list", { scope: "Metric" }]]);
   });
 
   it("renders the examples on screen in the commit it lands in, reading none past them", async () => {

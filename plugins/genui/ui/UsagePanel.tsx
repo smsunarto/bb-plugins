@@ -2,76 +2,75 @@
 // for one group): how often agents used each component in this bb's threads.
 // The server counts new replies when the page opens; the numbers it has show
 // meanwhile, and the page asks again until that count is done.
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { QueryClient, useQuery } from "@tanstack/react-query";
+import { useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@bb-plugins/ui/empty";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
 import type { ComponentGroup, ComponentName } from "../core/catalog";
 import type { ComponentUsage, UsageReport, UsageStats } from "../core/usage";
 import type { rpcContract } from "../server";
+import { COLUMNS, count, STATUS_ROW, UsageSkeleton, WIDE } from "./UsageSkeleton";
 
 /** How often the page asks while a count runs. */
 const POLL_MS = 1_000;
 const TOUCH = "max-md:min-h-11 pointer-coarse:min-h-11";
-/** One row's columns; calls and threads need a wider page than a phone. */
-const COLUMNS =
-  "grid w-full grid-cols-[8.5rem_minmax(0,1fr)_3.5rem] items-center gap-3 @lg:grid-cols-[8.5rem_minmax(0,1fr)_3.5rem_3.5rem_3.5rem]";
-const WIDE = "hidden @lg:block";
 
-/** The last answer, shown at once when the page opens again. */
-let last: UsageStats | null = null;
+/** Keeps the last numbers, shown at once when the page opens again. */
+const cache = new QueryClient();
+const queryKey = ["genui-usage"];
+
+/** The server answered that it has no numbers, and why. */
+class CountError extends Error {}
 
 function useUsage(): {
-  stats: UsageStats | null;
-  /** The last request failed. */
-  failed: boolean;
+  stats: UsageStats | undefined;
+  /** Why the last request failed, until the next one answers; null when it didn't. */
+  failure: string | null;
   refresh: () => void;
 } {
   const rpc = useRpc<typeof rpcContract>();
-  const [stats, setStats] = useState(last);
-  const [failed, setFailed] = useState(false);
-  const latest = useRef(0);
-  const timer = useRef<number | undefined>(undefined);
-  const ask = useCallback(
-    function ask(refresh: boolean): void {
-      const request = ++latest.current;
-      clearTimeout(timer.current);
-      const again = () => {
-        if (request !== latest.current) return;
-        // A hidden page stops asking and starts again when it is looked at.
-        if (document.visibilityState === "visible") ask(false);
-        else document.addEventListener("visibilitychange", again, { once: true });
-      };
-      rpc.call("usage_stats", { refresh }).then(
-        (answer) => {
-          last = answer;
-          if (request !== latest.current) return;
-          setStats(answer);
-          setFailed(false);
-          if (answer.scan !== null) timer.current = window.setTimeout(again, POLL_MS);
-        },
-        () => {
-          if (request === latest.current) setFailed(true);
-        },
-      );
+  const connected = useRealtimeConnectionState() === "connected";
+  const ask = async (refresh: boolean): Promise<UsageStats> => {
+    const answer = await rpc.call("usage_stats", { refresh });
+    // As an error it leaves the numbers of an earlier answer in place.
+    if (answer.report === null && answer.error !== null) throw new CountError(answer.error);
+    return answer;
+  };
+  const options = {
+    queryKey,
+    queryFn: () => ask(false),
+    retry: false,
+    // bb may be on this machine, so the browser being offline says nothing about it.
+    networkMode: "always",
+    gcTime: Infinity,
+  } as const;
+  const { data, error, isFetching } = useQuery(
+    {
+      ...options,
+      // The first numbers don't wait for the live connection; asking again does, and starts anew with it.
+      enabled: ({ state }) => connected || state.data === undefined,
+      refetchOnWindowFocus: false,
+      // Pauses while the page is hidden.
+      refetchInterval: ({ state }) =>
+        state.status !== "error" && state.data?.scan != null ? POLL_MS : false,
     },
-    [rpc],
+    cache,
   );
-  useEffect(() => {
-    ask(false);
-    return () => {
-      latest.current += 1;
-      clearTimeout(timer.current);
-    };
-  }, [ask]);
-  const refresh = useCallback(() => {
-    setFailed(false);
-    // Without numbers this is a first load again, so it shimmers.
-    setStats((shown) => (shown?.report == null ? null : shown));
-    ask(true);
-  }, [ask]);
-  return { stats, failed, refresh };
+  const refresh = async () => {
+    // A request already under way didn't ask for a new count.
+    await cache.cancelQueries({ queryKey });
+    await cache.fetchQuery({ ...options, queryFn: () => ask(true) }).catch(() => {});
+  };
+  const failed = error !== null && !isFetching;
+  return {
+    stats: data,
+    failure: !failed
+      ? null
+      : error instanceof CountError
+        ? error.message
+        : "The bb server didn't answer.",
+    refresh: () => void refresh(),
+  };
 }
 
 export function UsagePanel({
@@ -83,19 +82,19 @@ export function UsagePanel({
   /** Shows a component's examples. */
   onOpen: (name: ComponentName) => void;
 }) {
-  const { stats, failed, refresh } = useUsage();
+  const { stats, failure, refresh } = useUsage();
   const report = stats?.report ?? null;
-  const problem = failed || stats?.error != null;
+  const problem = failure !== null || stats?.error != null;
   // A request that failed ends the polling, so nothing says the count goes on.
-  const counting = !failed && stats?.scan != null;
+  const counting = failure === null && stats?.scan != null;
 
   if (report === null) {
-    if (problem) {
+    if (failure !== null) {
       return (
         <Empty size="sm" role="alert">
           <EmptyHeader>
             <EmptyTitle>Couldn&apos;t count component use</EmptyTitle>
-            <EmptyDescription>{stats?.error ?? "The bb server didn't answer."}</EmptyDescription>
+            <EmptyDescription>{failure}</EmptyDescription>
           </EmptyHeader>
           <Button variant="outline" size="sm" className={TOUCH} onClick={refresh}>
             Try again
@@ -113,15 +112,15 @@ export function UsagePanel({
   const unused = rows.filter((row) => row.blocks === 0);
   const status = counting
     ? "Counting new replies…"
-    : stats?.error != null
-      ? `Incomplete: ${stats.error}`
-      : failed
-        ? "Couldn't count new replies."
+    : failure !== null
+      ? "Couldn't count new replies."
+      : stats?.error != null
+        ? `Incomplete: ${stats.error}`
         : `Counted in ${count(report.threads, "thread")}.`;
   return (
     <div className="@container flex flex-col gap-6">
       <Figures report={report} />
-      <div className="flex min-h-7 items-center gap-2 text-xs text-muted-foreground">
+      <div className={STATUS_ROW}>
         <output className="min-w-0 truncate" title={status}>
           {status}
         </output>
@@ -129,7 +128,7 @@ export function UsagePanel({
           <CompactButton
             variant="ghost"
             size="xs"
-            className={`shrink-0 ${TOUCH}`}
+            className={`shrink-0 text-xs ${TOUCH}`}
             onClick={refresh}
           >
             {problem ? "Try again" : "Count again"}
@@ -140,12 +139,12 @@ export function UsagePanel({
         <Empty size="sm">
           <EmptyHeader>
             <EmptyTitle>
-              {stats?.error == null ? "No UI in any reply yet" : "No UI in the replies counted"}
+              {problem ? "No UI in the replies counted" : "No UI in any reply yet"}
             </EmptyTitle>
             <EmptyDescription>
-              {stats?.error == null
-                ? "Components show here once an agent uses them in a reply."
-                : "The threads that couldn't be read may hold some."}
+              {problem
+                ? "The replies that couldn't be counted may hold some."
+                : "Components show here once an agent uses them in a reply."}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -264,42 +263,4 @@ function Figure({ value, className = "" }: { value: number; className?: string }
       {value.toLocaleString()}
     </span>
   );
-}
-
-/** The page's shape before the first numbers. The first count reads every thread, so it says how far it is. */
-function UsageSkeleton({ scan }: { scan: UsageStats["scan"] }) {
-  const progress =
-    scan === null || scan.total === 0
-      ? "Counting replies…"
-      : `Counting replies: ${scan.done.toLocaleString()} of ${count(scan.total, "thread")}`;
-  return (
-    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- a loading region, not a form's output
-    <div role="status" aria-label="Loading usage" className="@container flex flex-col gap-6">
-      <div className="grid grid-cols-2 gap-x-6 gap-y-4 @lg:grid-cols-4">
-        {Array.from({ length: 4 }, (_, index) => (
-          <Skeleton key={index} className="h-17" />
-        ))}
-      </div>
-      <p className="m-0 flex min-h-7 items-center truncate text-xs tabular-nums text-muted-foreground">
-        {progress}
-      </p>
-      <div className="flex flex-col">
-        <Skeleton className="mb-1 h-8" />
-        {Array.from({ length: 12 }, (_, index) => (
-          <div key={index} className={`${COLUMNS} h-8 px-3 max-md:h-11 pointer-coarse:h-11`}>
-            <Skeleton className="h-4 w-24" />
-            <Skeleton className="h-1.5" style={{ width: `${100 - index * 7}%` }} />
-            <Skeleton className="h-4" />
-            <Skeleton className={`h-4 ${WIDE}`} />
-            <Skeleton className={`h-4 ${WIDE}`} />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/** "1 thread", "1,204 threads". */
-function count(value: number, noun: string): string {
-  return `${value.toLocaleString()} ${noun}${value === 1 ? "" : "s"}`;
 }

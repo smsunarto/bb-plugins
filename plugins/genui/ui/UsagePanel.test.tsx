@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -53,8 +53,10 @@ async function mount(
     { group, onOpen } as never,
     { rpc: { usage_stats } } as never,
   );
-  return { container: slot.container as HTMLElement, onOpen };
+  return { container: slot.container as HTMLElement, onOpen, behavior: slot.behavior };
 }
+const button = (container: HTMLElement, name: string) =>
+  [...container.querySelectorAll("button")].find((one) => one.textContent === name)!;
 const rows = (container: HTMLElement) =>
   [...container.querySelectorAll("li button")].map((row) => row.getAttribute("aria-label"));
 
@@ -132,14 +134,85 @@ it("shimmers while a count that has found no UI goes on", async () => {
   expect(container.textContent).not.toContain("No UI");
 });
 
-it("shows why the first count failed, and shimmers again on a retry", async () => {
+it("shows why the first count failed", async () => {
   const { container } = await mount(async () => done({ report: null, error: "bb is restarting" }));
   await waitFor(() => expect(container.textContent).toContain("bb is restarting"));
-  cleanup();
+});
+
+it("shimmers again on a retry after a first load that failed", async () => {
   const { read, retry } = failedRead();
-  const failing = await mount(read);
-  await waitFor(() => expect(failing.container.textContent).toContain("Couldn't count"));
-  await retry(failing.container, "Try again");
+  const { container } = await mount(read);
+  await waitFor(() => expect(container.textContent).toContain("Couldn't count"));
+  expect(container.textContent).toContain("The bb server didn't answer.");
+  await retry(container, "Try again");
+  expect(container.querySelector(".animate-pulse")).not.toBeNull();
+});
+
+it("doesn't open on the error of an earlier visit", async () => {
+  await mount(async () => done({ report: null, error: "bb is restarting" }));
+  await waitFor(() => expect(document.body.textContent).toContain("bb is restarting"));
+  cleanup();
+  const { container } = await mount(() => new Promise(() => {}));
+  expect(container.textContent).not.toContain("bb is restarting");
+  expect(container.querySelector(".animate-pulse")).not.toBeNull();
+});
+
+it.each([
+  ["a request that fails", () => Promise.reject(new Error("offline"))],
+  ["an answer without numbers", async () => done({ report: null, error: "bb is restarting" })],
+])("keeps the numbers through %s, also when it is closed and opened", async (_, later) => {
+  const answers = [async () => done()];
+  const usage_stats = () => (answers.shift() ?? later)();
+  const { container } = await mount(usage_stats);
+  await waitFor(() => expect(container.textContent).toContain("Count again"));
+  fireEvent.click(button(container, "Count again"));
+  await waitFor(() => expect(container.textContent).toContain("Couldn't count new replies."));
+  expect(rows(container)[0]).toBe("Card: 4 blocks, 5 calls, 1 thread");
+  cleanup();
+  const again = await mount(usage_stats);
+  expect(rows(again.container)[0]).toBe("Card: 4 blocks, 5 calls, 1 thread");
+});
+
+it("doesn't call an empty count complete when counting new replies failed", async () => {
+  const answers = [done({ report: reportOf([NO_USAGE]) })];
+  const { container } = await mount(async () => {
+    if (answers.length === 0) throw new Error("offline");
+    return answers.shift();
+  });
+  await waitFor(() => expect(container.textContent).toContain("No UI in any reply yet"));
+  fireEvent.click(button(container, "Count again"));
+  await waitFor(() => expect(container.textContent).toContain("Couldn't count new replies."));
+  expect(container.textContent).toContain("No UI in the replies counted");
+});
+
+it("asks no more while bb is out of reach, and again once it is back", async () => {
+  const usage_stats = vi.fn(async (_input: unknown) => done({ scan: { done: 1, total: 2 } }));
+  const { container, behavior } = await mount(usage_stats);
+  await waitFor(() => expect(container.textContent).toContain("Counting new replies…"));
+  await act(() => behavior.setRealtimeConnectionState("reconnecting"));
+  const asked = usage_stats.mock.calls.length;
+  await new Promise((resolve) => setTimeout(resolve, 1_300));
+  expect(usage_stats).toHaveBeenCalledTimes(asked);
+  await act(() => behavior.setRealtimeConnectionState("connected"));
+  await waitFor(() => expect(usage_stats.mock.calls.length).toBeGreaterThan(asked));
+});
+
+it("gives its status line one height, loading or loaded, and an ellipsis", async () => {
+  const answers = [done({ report: null, scan: { done: 412, total: 988 } }), done()];
+  const { container } = await mount(async () => answers.shift());
+  const line = (text: string) =>
+    [...container.querySelectorAll<HTMLElement>("[title]")].find((node) => node.title === text)!;
+  await waitFor(() => expect(line("Counting replies: 412 of 988 threads")).toBeDefined());
+  const loading = line("Counting replies: 412 of 988 threads");
+  const row = loading.parentElement!.className;
+  // `text-overflow` does nothing on a flex container.
+  expect(loading.classList).toContain("truncate");
+  expect(loading.classList).not.toContain("flex");
+  await waitFor(() => expect(line("Counted in 2 threads.")).toBeDefined(), { timeout: 3_000 });
+  expect(line("Counted in 2 threads.").parentElement!.className).toBe(row);
+  // As high as the button that comes and goes in it.
+  for (const size of button(container, "Count again").className.match(/\S+:min-h-11/g)!)
+    expect(row).toContain(size);
 });
 
 it("keeps the numbers when a count missed threads", async () => {
@@ -154,9 +227,6 @@ it("counts again on request", async () => {
   const usage_stats = vi.fn(async (_input: unknown) => done());
   const { container } = await mount(usage_stats);
   await waitFor(() => expect(container.textContent).toContain("Count again"));
-  const again = [...container.querySelectorAll("button")].find(
-    (button) => button.textContent === "Count again",
-  )!;
-  fireEvent.click(again);
+  fireEvent.click(button(container, "Count again"));
   await waitFor(() => expect(usage_stats).toHaveBeenLastCalledWith({ refresh: true }));
 });

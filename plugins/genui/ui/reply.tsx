@@ -5,7 +5,8 @@ import type {
 import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useEffect, useState } from "react";
-import { directiveLoadingHeight, fenceStateKey, loadingHeight } from "./reservedHeight";
+import { DirectiveSkeleton } from "./DirectiveSkeleton";
+import { fenceStateKey, loadingHeight } from "./reservedHeight";
 
 type Renderers = typeof import("./renderers");
 type Reply =
@@ -60,13 +61,15 @@ function ReplyBlock(props: Reply) {
     );
   }
   if (views === "loading") {
-    const height =
-      "fence" in props
-        ? loadingHeight(
-            fenceStateKey(props.fence.message.id, props.fence.language, props.fence.index),
-            props.fence.language,
-          )
-        : directiveLoadingHeight(props.directive.message.id, props.directive.attributes.id);
+    if ("directive" in props)
+      return (
+        <DirectiveSkeleton
+          attributes={props.directive.attributes}
+          message={props.directive.message}
+        />
+      );
+    const { message, language, index } = props.fence;
+    const height = loadingHeight(fenceStateKey(message.id, language, index), language);
     return (
       <Skeleton
         aria-label="Loading block"

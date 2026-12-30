@@ -177,7 +177,28 @@ it("a ::ui line that couldn't load shimmers again on a retry", async () => {
     { attributes: { id: "storedui05" }, source: "", message, openWorkspaceFile: null } as never,
     { rpc: { get_ui: read } } as never,
   );
+  slots.push(slot);
   await waitFor(() => expect(slot.container.textContent).toContain("couldn't be loaded"));
   await retry(slot.container, "Try again");
   expect(slot.container.querySelector(".animate-pulse")).not.toBeNull();
+});
+
+it("copies of a ::ui line share one read, and a line without a UI is asked for once", async () => {
+  const Directive = app.messageDirectives[0]!.component as unknown as FunctionComponent<object>;
+  const get_ui = vi.fn(async () => null);
+  const props = { attributes: { id: "storedui06" }, source: "", message, openWorkspaceFile: null };
+  const mount = async () => {
+    const slot = await unanswered(
+      { component: () => [1, 2, 3].map((key) => <Directive key={key} {...props} />) },
+      {},
+      { rpc: { get_ui } },
+    );
+    expect(slot.container.textContent!.match(/no longer available/g)).toHaveLength(3);
+    return slot;
+  };
+  const first = await mount();
+  await act(async () => first.lifecycle.unmount());
+  slots.splice(slots.indexOf(first), 1);
+  await mount();
+  expect(get_ui).toHaveBeenCalledTimes(1);
 });

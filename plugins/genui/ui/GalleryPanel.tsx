@@ -12,8 +12,8 @@
 // is laid out at its final size on its first frame; the one listing call
 // brings the sources the route shows; the examples on screen render before the
 // first paint after it; the rest mount one per frame as they come near.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { experimental_lazy, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { compile } from "../core";
 import { COMPONENTS, type ComponentName } from "../core/catalog";
@@ -26,8 +26,11 @@ import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
 import { useMotionScope } from "./components/motion";
 import { seedHeight } from "./reservedHeight";
-import { UsagePanel } from "./UsagePanel";
+import { UsageSkeleton } from "./UsageSkeleton";
 import { GalleryDrawingHeight } from "./runtime";
+
+// Replies load this module too, and few of them lead to the Usage page.
+const UsagePanel = experimental_lazy(async () => ({ default: (await import("./UsagePanel")).UsagePanel }));
 
 const PANEL = "gallery";
 const GALLERY_ANSWERS: AnswerTarget = { kind: "gallery" };
@@ -81,21 +84,22 @@ function inScope(file: string, scope: string): boolean {
 }
 
 /** Whether a listing that read sources for `answered` has answered for `scope` too. */
-function covers(answered: string, scope: string): boolean {
+function covers(answered: string, scope: string | null): boolean {
   return answered === "" || answered === scope;
 }
 
 /**
  * The gallery's examples, and the sources of those `scope` shows (a component,
- * one example's base name, or "" for all). `version` changes as sources arrive;
- * `reload` lists them again.
+ * one example's base name, "" for all, or null for a route that shows none, which
+ * asks for nothing). `version` changes as sources arrive; `reload` lists them again.
  */
-function useGalleryListing(scope: string): { listing: Listing; version: number; reload: () => void } {
+function useGalleryListing(scope: string | null): { listing: Listing; version: number; reload: () => void } {
   const rpc = useRpc<typeof rpcContract>();
   const [listing, setListing] = useState<Listing>({ status: "loading" });
   const [generation, setGeneration] = useState(0);
   const [version, setVersion] = useState(0);
   useEffect(() => {
+    if (scope === null) return;
     let live = true;
     const land = ({ names, sources }: { names: string[]; sources: Record<string, string> }) => {
       if (!live) return;
@@ -151,9 +155,10 @@ function useContentWidth(element: RefObject<HTMLElement | null>): number | null 
 /** What `/gallery/<subPath>` shows: `<Component>` that component, `<file>` one example, nothing the index. */
 type Route = { selected: string | null; component: ComponentName | null; file: string | undefined; selection: GallerySelection };
 
-/** What the listing call reads sources for: the route's component or example, or "" for every example. */
-function scopeOf(subPath: string): string {
-  return subPath === "" ? "" : decodeURIComponent(subPath);
+/** What the listing call reads sources for: the route's component or example, "" for every example, or null for none. */
+function scopeOf(subPath: string): string | null {
+  const path = decodeURIComponent(subPath);
+  return path.split("/")[0] === USAGE_PATH ? null : path;
 }
 
 function routeOf(subPath: string, names: readonly string[]): Route {
@@ -215,7 +220,9 @@ export function GalleryPanel({ subPath }: { subPath: string }) {
         />
         <div ref={body} data-gallery-body="" className="mt-6 flex flex-col gap-10">
           {route.selection.kind === "usage" ? (
-            <UsagePanel group={route.selection.group} onOpen={go} />
+            <Suspense fallback={<UsageSkeleton scan={null} />}>
+              <UsagePanel group={route.selection.group} onOpen={go} />
+            </Suspense>
           ) : failed !== null ? (
             <Notice>Couldn&apos;t list the examples: {failed}</Notice>
           ) : (
