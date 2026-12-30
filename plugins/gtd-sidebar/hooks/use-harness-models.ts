@@ -40,7 +40,10 @@ export function useHarnessModels(
   const { isFetching, refetch } = query;
   const dropped = !isFetching && error === null && keys.some((id) => data?.[id] === undefined);
   useEffect(() => {
-    if (dropped) void refetch();
+    if (!dropped) return;
+    // A read that starts by itself ends the wait.
+    const timer = setTimeout(() => void refetch(), 100);
+    return () => clearTimeout(timer);
   }, [dropped, refetch]);
   // workaround:gtd-sidebar/keyed-read-dropped end
   return (thread) => {
