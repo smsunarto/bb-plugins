@@ -7,27 +7,35 @@ import {
   textOption,
   type CommandDeps,
 } from "./deps.ts";
-import { cliCommand } from "@get-bb/plugin-sdk";
+import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
 import {
   ASK_OPTION_COLUMNS,
   askItem,
   askOrRefuse,
   askState,
+  BANNER_BUTTONS_HELP,
+  bannerButtonBlockers,
   openAsk,
+  REPLACED_ANSWER,
   resolveAsk,
+  sameOptions,
+  sameSteps,
+  shellWord,
   splitOptions,
+  stepButtonBlockers,
 } from "../asks.ts";
 import { resolveTask, tasksBlocker } from "../crew.ts";
 import { DRIVE_REF, readDriveText } from "./drive.ts";
 import { IMAGES_HELP, placeImages } from "../item-images.ts";
 import { ACTION_OPTIONS } from "../links.ts";
-import { Refusal, render, refuseWith } from "../output.ts";
+import { Refusal, render, refuseWith, type Blocker } from "../output.ts";
 import { parseSteps, stepsReport } from "../steps.ts";
 import { bindSecretStep } from "../secret-steps.ts";
-import { destination } from "../../contract/steps.ts";
+import { destination, type Step } from "../../contract/steps.ts";
 import { answerLine, PLAN_FEEDBACK_MAX, PLAN_MAX_BYTES } from "../../contract/ask-answer.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
-import { TasksError } from "../tasks-client.ts";
+import type { Ask } from "../store.ts";
+import { TasksError, type TasksTask } from "../tasks-client.ts";
 import { detailOptions, parseScopedAction } from "./post.ts";
 
 function checkAskKindFlags(
@@ -50,6 +58,65 @@ function checkAskKindFlags(
   }
   if (kind !== "plan" && options["plan-file"] !== undefined)
     refuseWith("--plan-file opens a plan ask", "add --kind plan, or pass --detail-file");
+}
+
+/** The `bb captain ask` command that gives `text` and `options`, as one shell line. */
+function askLine(
+  text: string,
+  options: Record<string, string | boolean | readonly string[] | undefined>,
+): string {
+  const flags = Object.entries(options).flatMap(([name, value]) => {
+    if (value === undefined || value === false) return [];
+    if (value === true) return [`--${name}`];
+    return [value].flat().map((each) => `--${name} ${shellWord(each)}`);
+  });
+  return ["bb captain ask", shellWord(text), ...flags].join(" ");
+}
+
+type Resolved = { task: TasksTask | null } | { blocker: Blocker };
+
+/**
+ * The open asks on the resolved task: this command asks one of them again. While the task is
+ * unread, nobody can tell, so what looks like a rerun is refused for that alone.
+ */
+function onTask(open: readonly Ask[], resolved: Resolved, labels: readonly string[]): Ask[] {
+  if ("task" in resolved)
+    return open.filter((ask) => (ask.issueId ?? null) === (resolved.task?.id ?? null));
+  if (open.some((ask) => sameOptions(ask.options, labels))) throw new Refusal([resolved.blocker]);
+  return [];
+}
+
+/** Refuse choices the banner has as its own buttons. An older open ask that has them can rerun. */
+function refuseBannerButtons(
+  seen: readonly Ask[],
+  text: string,
+  options: Parameters<typeof askLine>[1] & { option: readonly string[] },
+  labels: readonly string[],
+): void {
+  if (seen.some((ask) => sameOptions(ask.options, labels))) return;
+  const repeated = bannerButtonBlockers(labels, (keep) =>
+    askLine(text, { ...options, option: options.option.filter((_, i) => keep(labels[i]!)) }),
+  );
+  if (repeated.length > 0) throw new Refusal(repeated);
+}
+
+function refuseStepButtons(seen: readonly Ask[], steps: readonly Step[]): void {
+  if (seen.some((ask) => sameSteps(ask.steps, steps))) return;
+  const repeated = stepButtonBlockers(steps);
+  if (repeated.length > 0) throw new Refusal(repeated);
+}
+
+async function readSteps(
+  deps: CommandDeps,
+  ctx: PluginCliContext,
+  captainId: string,
+  file: string,
+): Promise<Step[]> {
+  return parseSteps(
+    file.startsWith(DRIVE_REF)
+      ? await readDriveText(deps, captainId, file.slice(DRIVE_REF.length))
+      : await textOption(deps, ctx, undefined, file, "--steps-file"),
+  );
 }
 
 export function askCommand(deps: CommandDeps) {
@@ -81,7 +148,7 @@ export function askCommand(deps: CommandDeps) {
         type: "string",
         repeatable: true,
         placeholder: "answer",
-        description: `A button label of ≤${ASK_OPTION_COLUMNS} columns (wide characters count 2) with no ⭐ or other marker, the recommended one first; repeat it. A decision ask needs two or more; a plan ask takes none. Add a one-line detail after |, as "Studio | Uses a team seat"; only the label counts toward the columns`,
+        description: `A button label of ≤${ASK_OPTION_COLUMNS} columns (wide characters count 2) with no ⭐ or other marker, the recommended one first; repeat it. ${BANNER_BUTTONS_HELP}. A decision ask needs two or more; a plan ask takes none. Add a one-line detail after |, as "Studio | Uses a team seat"; only the label counts toward the columns`,
       },
       ...detailOptions(
         `What is blocked and why you recommend the first option, in Markdown. ${IMAGES_HELP}`,
@@ -100,10 +167,31 @@ export function askCommand(deps: CommandDeps) {
       runCaptainCommand(deps, "captain ask", ctx, options, async ({ captain }) => {
         const kind = options.kind as AskKind;
         checkAskKindFlags(kind, options);
+        const text = positionals.text.trim();
+        const { options: labels, optionDetails } = splitOptions(options.option);
+        const open = deps.store
+          .asksOf(captain.threadId, { open: true })
+          .filter((ask) => ask.kind === kind && ask.text === text);
+        const taskKey = options.task?.trim().toUpperCase() || null;
+        const resolved =
+          taskKey === null && options.issue === undefined
+            ? { task: null }
+            : await resolveTask(deps, captain, taskKey ?? "", options.issue).catch((e: unknown) => {
+                if (e instanceof TasksError) return { blocker: tasksBlocker(e) };
+                throw e;
+              });
+        const seen = onTask(open, resolved, labels);
+        const plain = kind !== "plan" && options["steps-file"] === undefined;
+        // Before the detail stores its images.
+        if (plain) refuseBannerButtons(seen, positionals.text, options, labels);
         const action = await parseScopedAction(deps, captain.threadId, options, kind, {
           kind: "access",
           noun: "an access ask",
         });
+        const stepsFile = options["steps-file"];
+        const steps =
+          stepsFile === undefined ? null : await readSteps(deps, ctx, captain.threadId, stepsFile);
+        if (steps !== null) refuseStepButtons(seen, steps);
         const detail = await textOption(
           deps,
           ctx,
@@ -116,24 +204,6 @@ export function askCommand(deps: CommandDeps) {
             if (e instanceof Refusal) return e;
             throw e;
           });
-        const stepsFile = options["steps-file"];
-        const steps =
-          stepsFile === undefined
-            ? null
-            : parseSteps(
-                stepsFile.startsWith(DRIVE_REF)
-                  ? await readDriveText(deps, captain.threadId, stepsFile.slice(DRIVE_REF.length))
-                  : await textOption(deps, ctx, undefined, stepsFile, "--steps-file"),
-              );
-        const taskKey = options.task?.trim().toUpperCase() || null;
-        const resolved =
-          taskKey === null && options.issue === undefined
-            ? { task: null }
-            : await resolveTask(deps, captain, taskKey ?? "", options.issue).catch((e: unknown) => {
-                if (e instanceof TasksError) return { blocker: tasksBlocker(e) };
-                throw e;
-              });
-        const { options: labels, optionDetails } = splitOptions(options.option);
         const { item, notes, changed } = await openAsk(deps, captain, {
           kind,
           task: "task" in resolved ? resolved.task : resolved.blocker,
@@ -143,6 +213,7 @@ export function askCommand(deps: CommandDeps) {
           optionDetails,
           ...action,
           steps,
+          seen,
         });
         if (changed)
           await recordOutcome(
@@ -232,8 +303,7 @@ export function askResolveCommand(deps: CommandDeps) {
         type: "string",
         required: false,
         placeholder: "words",
-        description:
-          "The answer, usually one of the ask's options; a plan ask takes Approve, Request changes or Hold; a ship ask Ship or Request changes; omit it to send the recorded answer again",
+        description: `The answer, usually one of the ask's options; a plan ask takes Approve, Request changes or Hold; a ship ask Ship or Request changes; a Captain closes its own ask, but a ship ask, with ${REPLACED_ANSWER} to ask it again; omit it to send the recorded answer again`,
       },
       feedback: {
         type: "string",

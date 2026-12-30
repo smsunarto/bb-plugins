@@ -134,7 +134,13 @@ An answered row has no button: it waits for nothing. An answer the server refuse
 
 ## Asks
 
-An ask's options are button labels, ≤12 columns each (wide characters count 2), with no ⭐/markers; the reasoning goes in `--detail-file`.
+An ask's options are button labels, ≤12 columns each (wide characters count 2), with no ⭐/markers; the reasoning goes in `--detail-file`. **Remind me later**, **Other…** and **Dismiss** are always there, so an option that repeats one (Later, Not now, Snooze, …) is refused.
+
+Asking again under the title of an open ask opens nothing twice:
+
+- **Other options, or another order:** the open ask takes them and prints `updated`.
+- **Another detail, plan or steps, or another explanation of an option it keeps:** refused, since a click on a view not refreshed yet would agree to words the user never saw. Close the open ask with `bb captain ask resolve <id> --answer Replaced`, which its Captain may do for any ask but a ship ask, then ask again. `Replaced` approves nothing.
+- **Answered or dismissed while the command ran:** refused, naming the answer.
 
 ### Images in the text
 
@@ -172,7 +178,7 @@ When a crew thread waits in bb's plan mode, its row shows that plan inline (from
 
 ### Guided steps
 
-A manual task of two or more steps goes in as `--steps-file` on an access ask. The banner lists every step. The one under way is open, with its Markdown body and its one control. Done and a choice open the next step; an opened link or a sent secret waits for Next, since there may be more to do there. A done step opens again on a click, and no step can be skipped. Progress is saved on the server, so a reload or another device resumes at the same step. Finish shows once every step is done, and answers the ask with one line, such as `Finished 4 steps: 1 done · 2 done · 3 chose EU · 4 CONVEX_DEPLOY_KEY sent`. Every outcome is in the answer whole: the step caps keep the longest one under the answer limit, one-line surfaces preview it, and `bb captain ask show` prints it in full and lists each step's outcome. Nothing else answers an open steps ask: `bb captain ask resolve` and the answer box refuse it and list the steps not done.
+A manual task of two or more steps goes in as `--steps-file` on an access ask. The banner lists every step. The one under way is open, with its Markdown body and its one control. Done and a choice open the next step; an opened link or a sent secret waits for Next, since there may be more to do there. A done step opens again on a click, and no step can be skipped. Progress is saved on the server, so a reload or another device resumes at the same step. Finish shows once every step is done, and answers the ask with one line, such as `Finished 4 steps: 1 done · 2 done · 3 chose EU · 4 CONVEX_DEPLOY_KEY sent`. Every outcome is in the answer whole: the step caps keep the longest one under the answer limit, one-line surfaces preview it, and `bb captain ask show` prints it in full and lists each step's outcome. Nothing else answers an open steps ask: `bb captain ask resolve` and the answer box refuse it and list the steps not done, except its Captain's own `Replaced`, which closes it to ask again.
 
 `--steps-file` takes a path on the calling machine, or `drive:<path>` for a file in the Captain's Drive, such as `drive:crew/BBP-12-steps.json`.
 
