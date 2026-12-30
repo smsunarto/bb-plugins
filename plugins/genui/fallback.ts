@@ -4,11 +4,10 @@
 // every UI for the same reason); ```app blocks become a one-line pointer.
 // Image searches and Map places' Wikipedia photos are resolved first, when a
 // finder is given, so the markdown shows the photos the UI would.
-import { mapLimit } from "./project/environments";
+import { mapLimit } from "./project/map-limit";
 import {
   collectLoads,
   compile,
-  compileStreaming,
   dataKey,
   evaluate,
   formatDiagnostics,
@@ -25,7 +24,7 @@ import {
   localVideos,
   projectProblems,
   projectRequests,
-  specToMarkdown,
+  fence,
   toMarkdownWithProject,
   wikiPhotos,
   type SearchedImage,
@@ -126,13 +125,11 @@ function appPointer(html: string): string {
 }
 
 async function uiMarkdown(spec: string, load: Loader, find: ImageFinder | undefined, project: ProjectReader | undefined): Promise<string> {
-  const { program } = compileStreaming(spec);
-  const requests = program === null ? [] : collectLoads(program);
+  const { program } = compile(spec);
+  if (program === null) return fence(spec, "ui");
+  const requests = collectLoads(program);
   const data = new Map(await Promise.all(requests.map(async (request) => [dataKey(request), await load(request)] as const)));
-  const compiled = compile(spec);
-  // A spec that doesn't compile comes back as its source in a fence.
-  if (compiled.program === null) return specToMarkdown(spec, data);
-  const { roots } = evaluate(compiled.program, initialState(compiled.program, data), data);
+  const { roots } = evaluate(program, initialState(program, data), data);
   return rootsMarkdown(roots, find, project);
 }
 

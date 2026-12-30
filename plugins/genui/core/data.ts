@@ -211,16 +211,25 @@ export function snippetRangeError(from: number | null, to: number | null): strin
 export function snippetLines(text: string, from: number | null, to: number | null): Exclude<SnippetShown, { status: "loading" }> {
   const rangeError = snippetRangeError(from, to);
   if (rangeError !== null) return { status: "error", error: rangeError };
-  const lines = text.split(/\r?\n/);
-  // A final newline ends the last line; it does not start another.
-  if (lines[lines.length - 1] === "") lines.pop();
-  if (lines.length === 0) return { status: "error", error: "the file is empty" };
+  if (text.length === 0) return { status: "error", error: "the file is empty" };
   const start = from ?? 1;
-  if (start > lines.length) {
-    return { status: "error", error: `the file has ${lines.length} line${lines.length === 1 ? "" : "s"}; \`from\` is ${start}` };
+  const end = Math.min(to ?? Infinity, start + MAX_SNIPPET_LINES - 1);
+  // Evaluated again on every edit. Scan only to the end of the range and
+  // allocate lines only inside it. A final newline ends the last line.
+  const lines: string[] = [];
+  let line = 0;
+  for (let offset = 0; offset < text.length && line < end;) {
+    line++;
+    const lf = text.indexOf("\n", offset);
+    if (line >= start) {
+      const stop = lf < 0 ? text.length : text[lf - 1] === "\r" ? lf - 1 : lf;
+      lines.push(text.slice(offset, stop));
+    }
+    if (lf < 0) break;
+    offset = lf + 1;
   }
-  const end = Math.min(to ?? lines.length, lines.length, start + MAX_SNIPPET_LINES - 1);
-  return { status: "ready", code: lines.slice(start - 1, end).join("\n") };
+  if (line < start) return { status: "error", error: `the file has ${line} line${line === 1 ? "" : "s"}; \`from\` is ${start}` };
+  return { status: "ready", code: lines.join("\n") };
 }
 
 const LANGUAGES: Readonly<Record<string, string>> = {
@@ -381,6 +390,10 @@ function table(records: readonly string[][]): Record<string, Value>[] {
     if (seen.has(name)) throw new DataError(`the header names column "${name}" twice`);
     seen.add(name);
   }
+  // A short record expands to the entire header width. Reject oversized
+  // tables before allocating those objects.
+  const problem = rowLimit(rows.length);
+  if (problem !== null) throw new DataError(problem);
   return rows.map((row, index) => {
     if (row.length > header.length) {
       throw new DataError(`row ${index + 1} has ${row.length} cells; the header has ${header.length}`);
@@ -402,10 +415,15 @@ function cell(text: string): Value {
   return text;
 }
 
+function rowLimit(count: number): string | null {
+  return count > LIMITS.loadedListLength ? `the file has ${count} rows; the limit is ${LIMITS.loadedListLength}` : null;
+}
+
 /** Why parsed data cannot be a Value, or null. Iterative, so deep nesting cannot overflow the stack. */
 function check(root: unknown): string | null {
-  if (Array.isArray(root) && root.length > LIMITS.loadedListLength) {
-    return `the file has ${root.length} rows; the limit is ${LIMITS.loadedListLength}`;
+  if (Array.isArray(root)) {
+    const problem = rowLimit(root.length);
+    if (problem !== null) return problem;
   }
   const pending: unknown[] = [root];
   while (pending.length > 0) {

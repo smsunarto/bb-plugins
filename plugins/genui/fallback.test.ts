@@ -65,6 +65,16 @@ describe("renderReplyMarkdown", () => {
     const text = "Plain answer.\n\n```js\nx()\n```";
     expect(await renderReplyMarkdown(text, async () => ({ ok: false, error: "" }))).toBe(text);
   });
+
+  it("keeps a broken fence as source without reading files in its valid prefix", async () => {
+    const text = ["```ui", 'Snippet("large.ts", 1, 2)', 'Card("Incomplete", [', "```"].join("\n");
+    const requested: DataRequest[] = [];
+    expect(await renderReplyMarkdown(text, async (request) => {
+      requested.push(request);
+      return { ok: true, value: "ignored" };
+    })).toBe(text);
+    expect(requested).toEqual([]);
+  });
 });
 
 describe("checkSpec", () => {

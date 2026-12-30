@@ -33,7 +33,8 @@ import {
 } from "../core/project";
 import { lastMessage, pendingAsk, workersByParent, type LastMessage } from "../core/thread-activity";
 import { isSettingUp, SETTING_UP, workEnvironment } from "../core/work-environment";
-import { mapLimit, type EnvironmentsSource } from "./environments";
+import type { EnvironmentsSource } from "./environments";
+import { mapLimit } from "./map-limit";
 import type { PluginsSource } from "./plugins";
 import {
   checkoutFiles,
@@ -96,6 +97,8 @@ const CACHE_MS = 60_000;
 
 /** Most threads read at once: a long list otherwise opens hundreds of reads in one go. */
 const THREAD_CONCURRENCY = 8;
+/** threads.list accepts at most 200 explicit IDs. */
+const THREAD_ID_BATCH = 200;
 
 /** Most threads whose latest message is kept between reads. */
 const MESSAGE_CACHE = 500;
@@ -335,11 +338,14 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
     };
   }
 
-  let providers: { at: number; names: Map<string, { name: string; logoUrl: string | null }> } | null = null;
-  async function providerNames() {
+  type ProviderNames = Map<string, { name: string; logoUrl: string | null }>;
+  let providers: { at: number; names: Promise<ProviderNames> } | null = null;
+  function providerNames() {
     if (providers === null || Date.now() - providers.at > CACHE_MS) {
-      const list = await sdk.providers.list().catch(() => []);
-      providers = { at: Date.now(), names: new Map(list.map((provider) => [provider.id, { name: provider.displayName, logoUrl: provider.logoUrl ?? null }])) };
+      const names = sdk.providers.list()
+        .then((list) => new Map(list.map((provider) => [provider.id, { name: provider.displayName, logoUrl: provider.logoUrl ?? null }])))
+        .catch((): ProviderNames => new Map());
+      providers = { at: Date.now(), names };
     }
     return providers.names;
   }
@@ -398,15 +404,19 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
     const running = await sdk.threads.listRunning().catch(() => []);
     const ids = new Set(running.map((thread) => thread.id));
     for (const id of runningParents.keys()) if (!ids.has(id)) runningParents.delete(id);
-    const parents = await mapLimit([...ids], THREAD_CONCURRENCY, async (id) => {
-      const known = runningParents.get(id);
-      if (known !== undefined) return known;
-      const thread = await sdk.threads.get({ threadId: id }).catch(() => null);
-      if (thread === null) return null;
-      runningParents.set(id, thread.parentThreadId);
-      return thread.parentThreadId;
-    });
-    return workersByParent(parents);
+    const missing = [...ids].filter((id) => !runningParents.has(id));
+    for (let i = 0; i < missing.length; i += THREAD_ID_BATCH) {
+      const threadIds = missing.slice(i, i + THREAD_ID_BATCH);
+      const rows = await sdk.threads.list({ threadIds, includeHidden: true, limit: threadIds.length }).catch(() => []);
+      for (const row of rows) if (ids.has(row.id)) runningParents.set(row.id, row.parentThreadId);
+      // Preserve individual reads for rows a list couldn't return (including
+      // an older host without ID filtering). Never cache a failed lookup.
+      await mapLimit(threadIds.filter((id) => !runningParents.has(id)), THREAD_CONCURRENCY, async (threadId) => {
+        const thread = await sdk.threads.get({ threadId }).catch(() => null);
+        if (thread !== null) runningParents.set(threadId, thread.parentThreadId);
+      });
+    }
+    return workersByParent([...ids].map((id) => runningParents.get(id) ?? null));
   }
 
   interface ThreadFields {

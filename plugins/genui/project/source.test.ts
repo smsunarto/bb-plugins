@@ -77,13 +77,14 @@ function fakeBb(overrides: Fake = {}) {
         if (!(threadId in threads)) throw new Error("404");
         return threads[threadId];
       },
-      // BB's list: by parent across every project, hidden threads left out, at most `limit`.
-      list: async (args: { parentThreadId: string; limit: number }) => {
+      // BB's list: filter by parent or an explicit set of IDs. Hidden rows are opt-in.
+      list: async (args: { parentThreadId?: string; threadIds?: string[]; includeHidden?: boolean; limit: number }) => {
         calls.push({ method: "threads.list", args });
         return Object.values(threads)
           .filter((entry) => {
-            const listed = entry as { parentThreadId: string | null; visibility?: string };
-            return listed.parentThreadId === args.parentThreadId && listed.visibility !== "hidden";
+            const listed = entry as { id: string; parentThreadId: string | null; visibility?: string };
+            if (!args.includeHidden && listed.visibility === "hidden") return false;
+            return args.threadIds ? args.threadIds.includes(listed.id) : listed.parentThreadId === args.parentThreadId;
           })
           .slice(0, args.limit);
       },
@@ -107,7 +108,12 @@ function fakeBb(overrides: Fake = {}) {
       // The running child's latest event is newer than its updatedAt (10).
       events: { list: async () => [{ createdAt: 50 }] },
     },
-    providers: { list: async () => [{ id: "claude-code", displayName: "Claude Code", logoUrl: null }] },
+    providers: {
+      list: async () => {
+        calls.push({ method: "providers.list", args: null });
+        return [{ id: "claude-code", displayName: "Claude Code", logoUrl: null }];
+      },
+    },
     projects: {
       get: async ({ projectId }: { projectId: string }) => {
         calls.push({ method: "projects.get", args: projectId });
@@ -384,7 +390,7 @@ describe("Threads", () => {
   });
 
   it("lists at most MAX_SUBTHREADS subthreads and says there were more", async () => {
-    const { source, threads } = fakeBb();
+    const { source, threads, calls } = fakeBb();
     for (let index = 0; index < MAX_SUBTHREADS + 5; index += 1) {
       const id = `thr_many${String(index).padStart(3, "0")}`;
       threads[id] = thread(id, index % 2 === 0 ? "proj_a" : "proj_b", "idle", "thr_mine00");
@@ -392,6 +398,7 @@ describe("Threads", () => {
     const view = await source.threads("thr_mine00", null);
     expect(view.ok && view.threads).toHaveLength(MAX_SUBTHREADS);
     expect(view.ok && view.truncated).toBe(true);
+    expect(calls.filter((call) => call.method === "providers.list")).toHaveLength(1);
   });
 
   it("shows a named thread in another project like one in this project", async () => {
@@ -461,6 +468,25 @@ describe("Threads", () => {
     ]);
   });
 
+  it("batches new worker IDs, recovering only the ones an incomplete or failed list missed", async () => {
+    const { source, sdk, calls, threads } = fakeBb();
+    const ids = Array.from({ length: 203 }, (_, i) => `thr_running${i}`);
+    for (const id of ids) threads[id] = thread(id, "proj_a", "active", "thr_idle00");
+    sdk.threads.listRunning = async () => ids.map((id) => ({ id, hostId: null }));
+    const list = sdk.threads.list;
+    const sizes: number[] = [];
+    sdk.threads.list = async (args) => {
+      sizes.push(args.limit);
+      if (sizes.length === 2) throw new Error("disconnected");
+      return (await list(args)).slice(1);
+    };
+    const view = await source.threads("thr_mine00", ["thr_idle00"]);
+    expect(view.ok && view.threads).toMatchObject([{ runningWorkers: 203 }]);
+    expect(sizes).toEqual([200, 3]);
+    expect(calls.filter((c) => c.method === "threads.get" && String(c.args).startsWith("thr_running")).map((c) => c.args))
+      .toEqual(["thr_running0", "thr_running200", "thr_running201", "thr_running202"]);
+  });
+
   it("reads a message again only once the thread has acted, and a running thread's parent once", async () => {
     const { source, calls } = fakeBb();
     await source.threads("thr_mine00", ["thr_idle00", "thr_child0"]);
@@ -468,7 +494,10 @@ describe("Threads", () => {
     const count = (method: string, args: string) => calls.filter((call) => call.method === method && call.args === args).length;
     expect(count("threads.output", "thr_idle00")).toBe(1);
     expect(count("threads.output", "thr_child0")).toBe(1);
-    expect(count("threads.get", "thr_work01")).toBe(1);
+    expect(count("threads.get", "thr_work01")).toBe(0);
+    expect(calls.filter((call) => call.method === "threads.list")).toEqual([
+      { method: "threads.list", args: { threadIds: ["thr_child0", "thr_work01", "thr_work02"], includeHidden: true, limit: 3 } },
+    ]);
     // Interactions are live: read on every poll.
     expect(count("interactions.list", "thr_child0")).toBe(2);
   });
