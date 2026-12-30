@@ -1,8 +1,13 @@
+import { useFocusReturn } from "@bb-plugins/ui/hooks/use-focus-return";
 import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import type * as Forms from "./new-dialogs.tsx";
 import { setNotice } from "./notice.tsx";
 
 let loaded: typeof Forms | null = null;
+
+export function forgetFormsForTest(): void {
+  loaded = null;
+}
 
 /**
  * The forms, loaded the first time one opens. Not `lazy`: React holds what a Suspense boundary
@@ -19,6 +24,7 @@ function Late({
 }) {
   const [forms, setForms] = useState(loaded);
   const waiting = open && forms === null;
+  const focusBack = useFocusReturn(open);
   useEffect(() => {
     if (!waiting) return;
     let gone = false;
@@ -26,7 +32,10 @@ function Late({
     void (async () => {
       try {
         loaded = await import("./new-dialogs.tsx");
-        if (!gone) setForms(loaded);
+        if (gone) return;
+        // The menu that asked has closed meanwhile. The form returns the focus to what has it now.
+        focusBack();
+        setForms(loaded);
       } catch {
         if (gone) return;
         setNotice({
@@ -34,6 +43,7 @@ function Late({
           text: "The form didn't load. Check your connection and try again.",
         });
         onClose();
+        focusBack();
       }
     })();
     return () => {

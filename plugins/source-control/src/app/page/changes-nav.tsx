@@ -111,8 +111,7 @@ function useRowMetrics(items: readonly Item[]) {
     observer.observe(element);
     return () => observer.disconnect();
   }, [windowed]);
-  // TanStack rebuilds its offsets when the item key function changes. Keep it
-  // paired with the estimate so a text resize also invalidates the old offsets.
+  // The window places its items again when `sizeOf` changes, so a text resize moves them too.
   return useMemo(
     () => ({
       remBox,
@@ -834,7 +833,7 @@ function ListItems({
             className="absolute top-0 right-2 left-2"
             style={{
               height: virtual.size,
-              transform: `translateY(${virtual.start - win.margin}px)`,
+              transform: `translateY(${virtual.start}px)`,
             }}
           >
             {render(item)}

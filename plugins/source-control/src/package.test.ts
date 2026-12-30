@@ -29,8 +29,6 @@ test("the plugin imports only the public Plugin SDK, zod, Node, Pierre, sonner, 
       /^@bb-plugins\/review-request(\/pull-request-url)?$/,
       // Review playbooks' frontmatter, read by `bb review playbook` on the server.
       /^yaml$/,
-      // The review page's list window.
-      /^@tanstack\/virtual-core$/,
       // Shared UI kit components, hooks, and helpers from @bb-plugins/ui, plus direct Radix dialog in fix-dialog.tsx.
       /^@bb-plugins\/ui\//,
       /^@radix-ui\/react-dialog$/,
@@ -48,6 +46,8 @@ test("the plugin imports only the public Plugin SDK, zod, Node, Pierre, sonner, 
     "src/app/page/unanswered-files.test.tsx": ["@bb-plugins/testing/unanswered"],
     // Root dev tools: measure layout in Chromium with compiled Tailwind.
     "test/compile-css.ts": ["tailwindcss"],
+    "src/app/page/file-tree-layout.test.tsx": ["playwright-core", "bun"],
+    "test/file-tree-entry.tsx": ["react-dom/client"],
     "src/app/card-size.test.tsx": ["playwright-core"],
     "src/app/composer-strip-hold.test.tsx": ["playwright-core"],
     "src/app/composer-strip-layout.test.tsx": ["playwright-core"],

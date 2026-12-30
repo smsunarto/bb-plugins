@@ -83,7 +83,7 @@ import {
 } from "./composer-drafts.ts";
 import { FileWorkspace, type FileNavigation } from "./file-navigation.tsx";
 import { FilteredOut, CategoryGroupHeader, useCategoryFilterState } from "./category-bar.tsx";
-import { FileTree } from "./file-tree.tsx";
+import { FileTree, FileTreeLoading } from "./file-tree.tsx";
 import { LinePicker } from "./line-picker.tsx";
 import { Chevron } from "./icons.tsx";
 import {
@@ -1593,17 +1593,10 @@ function FilesTreeSidebar({
   reading: Reading;
   onSelect: (path: string) => void;
 }) {
-  return (
-    <aside
-      aria-label={files ? plural(files.length, "file") : "Files"}
-      className="flex w-68 shrink-0 flex-col overflow-y-auto overscroll-contain border-e border-solid border-border-hairline [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-    >
-      {files ? (
-        <ReadingFileTree files={files} viewed={viewed} reading={reading} onSelect={onSelect} />
-      ) : loading ? (
-        <FileRowsSkeleton rows={8} label="Loading files…" />
-      ) : null}
-    </aside>
+  return files ? (
+    <ReadingFileTree files={files} viewed={viewed} reading={reading} onSelect={onSelect} />
+  ) : (
+    <FileTreeLoading loading={loading} />
   );
 }
 
