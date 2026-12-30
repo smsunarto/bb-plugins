@@ -2,12 +2,14 @@ import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 
 import { cn } from "./utils";
+import "./controls.css";
+import { styles } from "./styles";
 import { Button } from "./button";
 import { Input } from "./input";
 import { Textarea } from "./textarea";
 
 /** Vega's input group: one field edge around an input or textarea and its addons. The edge,
- * fill and focus halo match the kit's Input. */
+ * fill and focus ring match the kit's Input. */
 function InputGroup({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
@@ -17,7 +19,7 @@ function InputGroup({ className, ...props }: React.ComponentProps<"div">) {
       data-bb-control={/(^|\s)bg-/.test(className ?? "") ? undefined : "field"}
       role="group"
       className={cn(
-        "group/input-group relative flex h-9 w-full min-w-0 items-center rounded-md border border-input shadow-xs transition-[color,box-shadow] outline-none has-[[data-slot=input-group-control]:focus-visible]:border-ring has-[[data-slot=input-group-control]:focus-visible]:ring-2 has-[[data-slot=input-group-control]:focus-visible]:ring-ring has-[[data-slot][aria-invalid=true]]:border-destructive has-[[data-slot][aria-invalid=true]]:ring-3 has-[[data-slot][aria-invalid=true]]:ring-destructive/20 has-[>[data-align=block-end]]:h-auto has-[>[data-align=block-end]]:flex-col has-[>[data-align=block-start]]:h-auto has-[>[data-align=block-start]]:flex-col has-[>textarea]:h-auto has-[>[data-align=block-end]]:[&>input]:pt-3 has-[>[data-align=block-start]]:[&>input]:pb-3 has-[>[data-align=inline-end]]:[&>input]:pr-1.5 has-[>[data-align=inline-start]]:[&>input]:pl-1.5 max-md:h-11 pointer-coarse:h-11",
+        `${styles["input-group"]} group/input-group relative flex h-9 w-full min-w-0 items-center shadow-xs transition-[color,box-shadow] outline-none has-[>[data-align=block-end]]:h-auto has-[>[data-align=block-end]]:flex-col has-[>[data-align=block-start]]:h-auto has-[>[data-align=block-start]]:flex-col has-[>textarea]:h-auto has-[>[data-align=block-end]]:[&>input]:pt-3 has-[>[data-align=block-start]]:[&>input]:pb-3 has-[>[data-align=inline-end]]:[&>input]:pr-1.5 has-[>[data-align=inline-start]]:[&>input]:pl-1.5 max-md:h-11 pointer-coarse:h-11`,
         className,
       )}
       {...props}
