@@ -84,6 +84,28 @@ function heaviest(loads: readonly HostLoad[]): HostLoad[] {
 }
 
 /**
+ * An agent's bridge does not carry the thread itself, its child does. A bridge
+ * that serves several threads is left out, and so stays bb's.
+ */
+function bridgeOwners(
+  procs: readonly Proc[],
+  owners: ReadonlyMap<number, Owner>,
+  bridgeOf: (proc: Proc) => number | null,
+): Map<number, Owner> {
+  const threads = new Map<number, Set<Owner>>();
+  for (const proc of procs) {
+    const owner = owners.get(proc.pid) ?? OUTSIDE;
+    const bridge = owner === BB || owner === OUTSIDE ? null : bridgeOf(proc);
+    if (bridge !== null) threads.set(bridge, (threads.get(bridge) ?? new Set()).add(owner));
+  }
+  return new Map(
+    [...threads].flatMap(([bridge, [only, ...more]]) =>
+      more.length === 0 ? [[bridge, only!] as const] : [],
+    ),
+  );
+}
+
+/**
  * Adds up what each thread's processes use.
  *
  * - What a process itself says counts most. A child that says nothing belongs to
@@ -206,22 +228,18 @@ export class Attribution {
     };
     for (const proc of procs) ownerOf(proc);
 
-    // An agent's bridge does not carry the thread itself, its child does. A bridge
-    // that serves several threads stays bb's.
-    const agents = new Map<string, number>();
-    const bridged = new Map<number, Set<Owner>>();
-    for (const proc of procs) {
+    /** The bridge a process belongs under, if it is an agent of one. */
+    const bridgeOf = (proc: Proc) => {
       const parent = byPid.get(proc.ppid);
-      const owner = owners.get(proc.pid)!;
-      if (parent && parent.ppid === daemonPid && owners.get(parent.pid) === BB && owner !== BB) {
-        if (owner === OUTSIDE) continue;
-        bridged.set(parent.pid, (bridged.get(parent.pid) ?? new Set()).add(owner));
-      }
-      if (proc.ppid === daemonPid && owner?.startsWith("folder:"))
+      return parent?.ppid === daemonPid && owners.get(proc.ppid) === BB ? proc.ppid : null;
+    };
+    for (const [pid, owner] of bridgeOwners(procs, owners, bridgeOf)) owners.set(pid, owner);
+
+    const agents = new Map<string, number>();
+    for (const { pid, ppid } of procs) {
+      const owner = owners.get(pid);
+      if (ppid === daemonPid && owner?.startsWith("folder:"))
         agents.set(owner, (agents.get(owner) ?? 0) + 1);
-    }
-    for (const [pid, threads] of bridged) {
-      if (threads.size === 1) owners.set(pid, [...threads][0]!);
     }
     return { owners, agents };
   }

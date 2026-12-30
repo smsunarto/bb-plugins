@@ -56,23 +56,30 @@ function DiskBar({ share }: { share: number }) {
   );
 }
 
+/** The words beside a number, or in place of one this machine does not tell. */
+function detailOf(metric: Metric, reading: Reading): string {
+  const value = valueOf(metric, reading);
+  if (value) return value.detail;
+  if (metric !== "gpu") return "Not readable";
+  // The very first reading of a GPU has nothing to compare with, so it comes with the next.
+  return reading.gpuNote ?? "Reading…";
+}
+
 function MetricView({ metric, machine }: { metric: Metric; machine: Machine }) {
   const [step, setStep] = useState<number | null>(null);
   const reading = machine.reading!;
   const line = (metric !== "disk" && machine.history?.[metric]) || [];
   const value = valueOf(metric, reading);
-  const pointed = step === null ? null : (line[step] ?? null);
+  const past = step === null ? null : (line[step] ?? null);
   const isShort = machine.pressure !== null && SHORT[machine.pressure] === metric;
-  // The very first reading of a GPU has nothing to compare with, so it comes with the next.
-  const missing = metric === "gpu" ? (reading.gpuNote ?? "Reading…") : "Not readable";
-  const detail = value ? (pointed === null ? value.detail : stepAge(step!)) : missing;
+  const detail = past === null ? detailOf(metric, reading) : stepAge(step!);
   return (
     <div className="min-w-0">
       <h3 className="truncate text-xs text-muted-foreground">{LABEL[metric]}</h3>
       <p className="mt-0.5 mb-2 flex h-6 min-w-0 items-baseline gap-1.5 whitespace-nowrap">
         {value && (
           <span className={cn("text-lg font-medium tabular-nums", isShort && "text-warning")}>
-            {percent(pointed ?? value.share)}
+            {percent(past ?? value.share)}
           </span>
         )}
         <span
@@ -82,17 +89,19 @@ function MetricView({ metric, machine }: { metric: Metric; machine: Machine }) {
           {detail}
         </span>
       </p>
-      {value && metric === "disk" && <DiskBar share={value.share} />}
-      {value && metric !== "disk" && (
-        <div className={isShort ? "text-warning" : "text-muted-foreground"}>
-          <Graph
-            label={`${LABEL[metric]} over the last hour`}
-            line={line}
-            pointed={step}
-            onPoint={setStep}
-          />
-        </div>
-      )}
+      {value &&
+        (metric === "disk" ? (
+          <DiskBar share={value.share} />
+        ) : (
+          <div className={isShort ? "text-warning" : "text-muted-foreground"}>
+            <Graph
+              label={`${LABEL[metric]} over the last hour`}
+              line={line}
+              pointed={step}
+              onPoint={setStep}
+            />
+          </div>
+        ))}
     </div>
   );
 }

@@ -6,7 +6,7 @@ Machines shows how busy each machine connected to bb is: CPU, memory, disk and G
 
 - `ma-page` is one section per machine with four numbers, three graphs of the last hour, a bar for the disk, and two lists.
 - `ma-threads` adds up a thread's agent, builds and test runs on one line, which links to the thread.
-- `ma-footer` is two meters for the busiest machine. Their words are the button's `title`.
+- `ma-footer` is two meters for the busiest machine. bb's tooltip and the button's `aria-description` say them in words.
 - `ma-panel` opens above the footer with a line per machine. A line opens the page at that machine.
 - `ma-pressure` turns the short number amber after minutes of real shortage.
 - `ma-offline` keeps a dropped machine's last numbers with `Offline for …`.

@@ -377,6 +377,19 @@
       },
       "afterRemoval": ["cd plugins/gtd-sidebar && bun run typecheck && bun run test"],
       "verify": "Run plugins/gtd-sidebar/test/model-logo.test.ts without the block: 'shimmers until the model is known' and 'falls back to bb's mark' must pass when the whole file runs, not only alone."
+    },
+    {
+      "id": "machines/footer-words",
+      "defect": "bb's sidebar footer API takes an item's label once, at load, and hides the item's icon from screen readers, so an item cannot say words that change.",
+      "verifiedOn": "0.52.1",
+      "files": [],
+      "manual": "Once a footer item can have a label or description that changes, give it `inWords` of the busiest machine from plugins/machines/src/app/format.ts. Delete plugins/machines/src/app/footer-words.ts, its two uses in app.tsx, the `lend` effect in footer-icon.tsx, and the words tests in test/app.test.tsx.",
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/machines && bun run typecheck && bun run test"],
+      "verify": "Rest the pointer on the footer's two meters: bb's tooltip says the busiest machine with its CPU and memory. The button's accessible description says the same."
     }
   ]
 }

@@ -1,6 +1,7 @@
 import { busiest, inWords } from "./format.ts";
 import type { Store } from "./store.ts";
 
+/* workaround:machines/footer-words */
 /** bb's own control around the icon: the footer's button, or its line in the More menu. */
 const CONTROL = '[data-footer-item] button, [role="menuitem"]';
 

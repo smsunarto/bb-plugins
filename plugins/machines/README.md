@@ -22,7 +22,7 @@ A program's memory leaves out what it shares with others on Linux, so lines can 
 
 ## What it reads, and what it keeps
 
-- **Names only.** It never reads command lines or arguments, which can hold secrets. On Linux it takes the one value `BB_THREAD_ID` from the environment of bb's own agents and of programs left behind, for processes of the user bb runs as, and wipes the rest at once. macOS can't give out one value alone, so nothing is read there.
+- **Names only.** It never reads command lines or arguments, which can hold secrets. On Linux it takes the one value `BB_THREAD_ID` from the environment of what bb started and of programs left behind, once for each and only for the user bb runs as, and wipes the rest at once. macOS can't give out one value alone, so nothing is read there.
 - **Thread titles** show in bb only. The terminal prints ids, also with `--json`.
 - **History** is in the bb server's memory: one hour in 120 steps. Nothing is written to disk. A restart begins a new hour.
 - **Cost:** Linux reads files under `/proc` and `/sys` and starts no process. macOS runs `sysctl`, `ioreg` and `ps`. Each read measures its own cost and spaces itself out. Machines are read every 30 seconds, and every 5 while the page or the panel is open.
