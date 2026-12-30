@@ -74,7 +74,7 @@
     "@bb-plugins/review-request": "workspace:*",
     "@bb-plugins/testing": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
-    "@get-bb/plugin-sdk": "0.6.255",
+    "@get-bb/plugin-sdk": "0.6.343",
     "@radix-ui/react-dialog": "^1.1.19",
     "@radix-ui/react-select": "^2.3.3",
     "@radix-ui/react-tooltip": "^1.2.12",
