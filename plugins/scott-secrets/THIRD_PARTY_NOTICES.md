@@ -9,7 +9,8 @@ MIT License, Copyright (c) 2026 Michael Yong.
 This plugin is forked from bb's built-in Secrets plugin,
 [`plugins/secrets`](https://github.com/get-bb/bb/tree/main/plugins/secrets), at
 `desktop-v0.49.0` (`7b26cae79ec978fafd0a5db0e8517e94f12eb8f4`, 2026-11-06). It ships in
-`dist/server.js`, `dist/app.js` and `skills/secrets/SKILL.md`.
+`dist/server.js`, `dist/app.js` and `skills/secrets/SKILL.md`. Synced through
+`c037f344bd337225497b08148dec2e0e00b0f008` (2026-12-29).
 
 Last synced with upstream `main` at `400594e4b85e080ba1ba49e3cc44e24fde9eeec9` on 2026-12-06
 (latest `plugins/secrets` commit `70167bcd251d4e103f97ecfe68f6ded0bf8066b0`,

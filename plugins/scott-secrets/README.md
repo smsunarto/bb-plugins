@@ -17,6 +17,11 @@ bb `desktop-v0.52.0` (`d7a3c5d7`, 2026-12-10) ships two after this sync point:
 skill's "workspace sandbox" to "folder sandbox" and is ported, and
 [#9223](https://github.com/get-bb/bb/pull/9223) (`ec9b087e`), skipped below.
 
+Checked again on 2026-12-29 through `c037f344bd337225497b08148dec2e0e00b0f008`, which includes
+bb `desktop-v0.52.1`. Ported: [#10439](https://github.com/get-bb/bb/pull/10439) (`7159c572`),
+the skill's numbered steps and "When it fails" list, with this fork's sudo section, plugin ID and
+stricter `--host` rules kept.
+
 ## Local changes
 
 - Keeps `bb secret request` compatible with bb's built-in Secrets plugin, including
@@ -54,7 +59,11 @@ skill's "workspace sandbox" to "folder sandbox" and is ported, and
   [#8910](https://github.com/get-bb/bb/pull/8910) test deletions: upstream's vitest
   suite only.
 - [#9223](https://github.com/get-bb/bb/pull/9223) (`ec9b087e`) swaps the request
-  form's `animate-spin` loader for bb's `ActivityMotion`. The fork draws no loader.
+  form's `animate-spin` loader for bb's `ActivityMotion`, and
+  [#10555](https://github.com/get-bb/bb/pull/10555) (`cc338235`) steps it. The fork draws no loader.
+- [#10427](https://github.com/get-bb/bb/pull/10427), [#10561](https://github.com/get-bb/bb/pull/10561)
+  and [#10567](https://github.com/get-bb/bb/pull/10567) move the built-in to the preview
+  `@get-bb/plugin` API.
 
 ## Upstream changes deferred to a shared lockfile update
 
