@@ -152,9 +152,30 @@ describe("counting component use", () => {
 
   it("counts a fork's own replies, not those it copied", async () => {
     bb.thread("a", [block('Card("A")')]);
-    bb.thread("fork", [block('Card("A")')], { sourceThreadId: "a", createdAt: 1_025 });
+    bb.thread("fork", [block('Card("A")')], {
+      originKind: "fork",
+      sourceThreadId: "a",
+      createdAt: 1_025,
+    });
     bb.reply("fork", block('Text("Own")'));
     expect(await blocks()).toEqual({ Card: 1, Text: 1 });
+  });
+
+  it("still leaves out what a fork copied once the thread it was forked from is deleted", async () => {
+    const copied = block('Card("Root")');
+    bb.thread("root", [copied]);
+    bb.thread("middle", [copied], {
+      originKind: "fork",
+      sourceThreadId: "root",
+      createdAt: 1_025,
+    });
+    // bb clears the source of a deleted thread's forks.
+    bb.thread("leaf", [copied], { originKind: "fork", sourceThreadId: null, createdAt: 1_035 });
+    bb.reply("leaf", block('Text("Own")'));
+    expect(await blocks()).toEqual({ Card: 1, Text: 1 });
+    bb.remove("middle");
+    expect(await blocks()).toEqual({ Card: 1, Text: 1 });
+    expect(await blocks(true)).toEqual({ Card: 1, Text: 1 });
   });
 
   it("forgets deleted threads", async () => {

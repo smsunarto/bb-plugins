@@ -88,8 +88,9 @@ export function createUsage(
         newest ??= reply.id;
         break;
       }
-      // A fork's copied replies keep their time, and count for the thread they came from.
-      if (thread.sourceThreadId !== null && reply.createdAt < thread.createdAt) break;
+      // A fork's copied replies keep their time, and count for the thread they
+      // came from. Deleting that thread clears `sourceThreadId`, never `originKind`.
+      if (thread.originKind !== null && reply.createdAt < thread.createdAt) break;
       newest ??= reply.id;
       usage = addUsage(usage, await replyUsage(reply.text, (id) => findUi(thread.id, id)));
     }
