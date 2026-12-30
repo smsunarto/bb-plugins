@@ -86,7 +86,8 @@ ${CELL} {
 const ABSENT = `
 ${CELL},
 ${MENU} ${MENU_ITEM},
-${MENU} ${MENU_ITEM}:first-child + :is([role="separator"], hr) {
+${MENU} ${MENU_ITEM}:first-child + [role="separator"],
+${MENU} ${MENU_ITEM}:first-child + hr {
   display: none !important;
 }
 :where([data-sidebar="menu-item"]) > [data-sidebar="menu"]:has(> ${CELL}) {
@@ -119,13 +120,12 @@ export function footerCss(view: ResetView): string {
   return view.status === "off" ? OFF : ABSENT;
 }
 
-/** Hands focus on before the chip, its details or its menu entry goes away with it. */
-function moveFocus(document: Document): void {
+/** Who takes the focus when the chip, its details or its menu entry goes away with it. */
+function nextFocus(document: Document): HTMLElement | null | undefined {
   const focused = document.activeElement;
-  const next = focused?.closest(`${CELL}, [data-usage-bar-details]`)
+  return focused?.closest(`${CELL}, [data-usage-bar-details]`)
     ? document.getElementById("sidebar-footer-more")
     : focused?.closest(MENU_ITEM)?.closest<HTMLElement>(MENU);
-  next?.focus({ preventScroll: true });
 }
 
 /** Keeps the footer's styles in step with the store until `signal` aborts. */
@@ -137,8 +137,10 @@ export function mountFooterText(document: Document, store: ResetStore, signal: A
     const view = store.getView();
     const css = footerCss(view);
     if (style.textContent === css) return;
-    if (view.status !== "countdown") moveFocus(document);
+    const next = view.status === "countdown" ? null : nextFocus(document);
     style.textContent = css;
+    // Once the item is hidden: a focused menu hands the focus to its current item if it can.
+    next?.focus({ preventScroll: true });
   };
   update();
   const unsubscribe = store.subscribe(update);

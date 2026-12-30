@@ -303,24 +303,31 @@ describe("when the reset's time comes", () => {
     script = await build.outputs.find((output) => output.path.endsWith(".js"))!.text();
   });
 
-  async function open(folded = false) {
-    const page = await browser.newPage();
+  const answer = (reading: object = {}, failed = true) => ({
+    ok: true,
+    result: {
+      enabled: true,
+      reading: { ...parseForecast(feed), updatedAt: NOW, ...reading },
+      ageMs: 0,
+      failed,
+      pending: false,
+    },
+  });
+  async function open({ folded = false, phone = false } = {}) {
+    const page = await browser.newPage(
+      phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : {},
+    );
     let asked = 0;
+    let next: Promise<object> | object = answer();
     await page.clock.install({ time: NOW });
     await page.route(`${PAGE_URL}**`, async (route) => {
       if (route.request().method() === "GET")
         return route.fulfill({
           contentType: "text/html",
-          body: `<!doctype html><div id="root"></div><script>${script.replaceAll("</script", "<\\/script")}</script>`,
+          body: `<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div><script>${script.replaceAll("</script", "<\\/script")}</script>`,
         });
       asked++;
-      const reading = { ...parseForecast(feed), updatedAt: NOW };
-      await route.fulfill({
-        json: {
-          ok: true,
-          result: { enabled: true, reading, ageMs: 0, failed: true, pending: false },
-        },
-      });
+      await route.fulfill({ json: await next });
     });
     await page.goto(folded ? `${PAGE_URL}?folded` : PAGE_URL);
     await page.waitForFunction(() =>
@@ -332,7 +339,11 @@ describe("when the reset's time comes", () => {
       page,
       focused,
       asked: () => asked,
+      answerNext: (value: Promise<object>) => {
+        next = value;
+      },
       openDetails: async () => {
+        if (folded) await page.click("#sidebar-footer-more");
         await page.click(folded ? "#entry" : "#chip");
         await page.waitForSelector("[data-usage-bar-details]");
       },
@@ -379,13 +390,95 @@ describe("when the reset's time comes", () => {
 
   test("focus elsewhere stays there, with the chip in the row or folded into More", async () => {
     for (const folded of [false, true]) {
-      const { page, openDetails, end, focused } = await open(folded);
+      const { page, openDetails, end, focused } = await open({ folded });
       await openDetails();
       await page.focus("#composer");
       await end();
       expect([folded, await focused()]).toEqual([folded, "composer"]);
       await page.close();
     }
+  });
+
+  test("focus on the entry in the More menu stays in the menu, or in its drawer on a phone", async () => {
+    for (const phone of [false, true]) {
+      const { page, end, focused } = await open({ folded: true, phone });
+      await page.focus("#sidebar-footer-more");
+      await page.keyboard.press("Enter");
+      await page.focus("#entry");
+      await end();
+      const menu = page.locator(phone ? "[data-persistent-drawer-content]" : '[role="menu"]');
+      expect(await page.locator("#entry").isVisible()).toBe(false);
+      expect(await menu.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+      // The menu still answers the keyboard.
+      await page.keyboard.press(phone ? "Tab" : "ArrowDown");
+      expect(await focused()).toBe("customize");
+      await page.close();
+    }
+  });
+
+  test("Tab in a phone's More drawer passes over the entry while there is no countdown", async () => {
+    const { page, focused, answerNext } = await open({ folded: true, phone: true });
+    answerNext(Promise.resolve(answer({ promise: null }, false)));
+    await page.reload();
+    await page.waitForSelector("#sidebar-footer-more");
+    await page.focus("#sidebar-footer-more");
+    await page.keyboard.press("Enter");
+    await page.locator("#customize").waitFor();
+    expect(await page.locator("#entry").isVisible()).toBe(false);
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await page.locator("[data-persistent-drawer-content]").focus();
+      await page.keyboard.press(key);
+      expect([key, await focused()]).toEqual([key, "customize"]);
+    }
+    await page.close();
+  });
+
+  describe("Retry", () => {
+    async function retry() {
+      const opened = await open();
+      const { page, openDetails, answerNext, asked } = opened;
+      await openDetails();
+      const button = page.locator("[data-usage-bar-details] button");
+      await button.focus();
+      const answers = Promise.withResolvers<object>();
+      answerNext(answers.promise);
+      await page.keyboard.press("Enter");
+      await page.waitForSelector('[data-usage-bar-details] button[aria-disabled="true"]');
+      expect(await button.evaluate((element) => element === document.activeElement)).toBe(true);
+      // A second press, by key or pointer, asks nobody.
+      await page.keyboard.press("Enter");
+      await button.click({ force: true });
+      expect(asked()).toBe(2);
+      return { ...opened, button, resolve: answers.resolve };
+    }
+    const isInDetails = (page: Page) =>
+      page.evaluate(() => !!document.activeElement?.closest("[data-usage-bar-details]"));
+
+    test("hands its focus to More when the answer has no countdown", async () => {
+      const { page, resolve, focused } = await retry();
+      resolve(answer({ promise: null }, false));
+      await page.waitForSelector("#details", { state: "detached" });
+      expect(await focused()).toBe("sidebar-footer-more");
+      await page.close();
+    });
+
+    test("leaves its focus in the details when the read works, and keeps it when that fails", async () => {
+      for (const failed of [false, true]) {
+        const { page, resolve, button } = await retry();
+        resolve(answer({}, failed));
+        await page.waitForFunction(
+          () => !document.querySelector('[data-usage-bar-details] button[aria-disabled="true"]'),
+        );
+        expect([failed, await button.count(), await isInDetails(page)]).toEqual([
+          failed,
+          failed ? 1 : 0,
+          true,
+        ]);
+        if (failed)
+          expect(await button.evaluate((element) => element === document.activeElement)).toBe(true);
+        await page.close();
+      }
+    });
   });
 
   test("a window in the background has lost it when it is shown again", async () => {

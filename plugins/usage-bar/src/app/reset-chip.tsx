@@ -1,6 +1,6 @@
 import { Badge } from "@bb-plugins/ui/badge";
 import { Icon } from "@bb-plugins/ui/icon";
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { ResetStore } from "./reset-store.ts";
 
 /**
@@ -12,18 +12,30 @@ import type { ResetStore } from "./reset-store.ts";
 export function createResetChip(store: ResetStore) {
   return function ResetChip() {
     const view = useSyncExternalStore(store.subscribe, store.getView, store.getView);
-    const isOld = view.status === "countdown" && view.isOld;
+    const isAbsent = view.status !== "countdown";
+    const isOld = !isAbsent && view.isOld;
+    const ref = useRef<HTMLSpanElement>(null);
+    // footer-text.ts hides the More menu's entry, but Tab in bb's phone drawer would still try
+    // it, and stop there. The drawer passes over what is inert.
+    useLayoutEffect(() => {
+      const entry = ref.current?.closest<HTMLElement>('[role="menuitem"]');
+      if (!entry || !isAbsent) return;
+      entry.inert = true;
+      return () => {
+        entry.inert = false;
+      };
+    }, [isAbsent]);
     // The glyph says that a reading is old, so the shade alone does not have to.
     const glyph = <Icon name={isOld ? "CloudOff" : "RotateCcw"} aria-hidden="true" />;
     return (
-      <span data-bb-plugin="usage-bar" className="contents">
+      <span ref={ref} data-bb-plugin="usage-bar" className="contents">
         <span
           className="size-full [&>[data-icon-root]]:size-full"
           style={{ display: "var(--usage-bar-reset-glyph, block)" }}
         >
           {glyph}
         </span>
-        {view.status === "countdown" && (
+        {!isAbsent && (
           <Badge
             size="sm"
             variant="outline"

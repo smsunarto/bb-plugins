@@ -2,8 +2,16 @@
  * bb 0.52.1's footer item and its details, as far as focus goes: which element
  * `dismiss` focuses, and when (usePluginSidebarFooterDisclosure). footer-text.test.tsx
  * bundles this page for Chromium, with the plugin's real store, chip and script.
- * `?folded` has no room for the chip, so only the details' owner is on the page.
+ * With `?folded` the item is in the More menu instead of the row. The menu is the
+ * kit's, which is bb's own, a drawer on a phone.
  */
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@bb-plugins/ui/dropdown-menu";
 import { useCallback, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { mountFooterText, RESET_ICON } from "../../src/app/footer-text.ts";
@@ -15,6 +23,11 @@ const store = createResetStore();
 const Chip = createResetChip(store);
 const Details = createResetDetails(store);
 const isFolded = location.search === "?folded";
+const icon = (
+  <span data-icon={RESET_ICON} data-icon-root="" aria-hidden="true">
+    <Chip />
+  </span>
+);
 
 function FooterPage() {
   const [isOpen, setOpen] = useState(false);
@@ -37,19 +50,31 @@ function FooterPage() {
         </section>
       )}
       <ul data-sidebar="menu">
-        {isFolded ? (
-          <button id="entry" aria-label="Codex reset" onClick={toggle} />
-        ) : (
+        {!isFolded && (
           <li data-footer-item="plugin:usage-bar/codex-reset">
             <button id="chip" data-sidebar="menu-button" aria-label="Codex reset" onClick={toggle}>
-              <span data-icon={RESET_ICON} data-icon-root="" aria-hidden="true">
-                <Chip />
-              </span>
+              {icon}
             </button>
           </li>
         )}
         <li>
-          <button id="sidebar-footer-more" aria-label="More footer actions" />
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button id="sidebar-footer-more" aria-label="More footer actions" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent mobileTitle="More footer actions">
+              {isFolded && (
+                <>
+                  <DropdownMenuItem id="entry" onSelect={toggle}>
+                    {icon}
+                    Codex reset
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              <DropdownMenuItem id="customize">Customize footer</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </li>
       </ul>
     </>

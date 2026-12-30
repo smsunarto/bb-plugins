@@ -1,6 +1,13 @@
 import { Button } from "@bb-plugins/ui/button";
 import type { ExperimentalSidebarFooterDisclosureProps } from "@get-bb/plugin-sdk/app";
-import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ResetLink, SourceCredit } from "./reset-link.tsx";
 import type { ResetStore, ResetView } from "./reset-store.ts";
 
@@ -42,13 +49,26 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 function Retry({ store }: { store: ResetStore }) {
   const [isReading, setReading] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const button = ref.current!;
+    // A read that worked takes this button away. Its focus stays in the details, which are
+    // still in the page when this runs.
+    return () => {
+      if (document.activeElement === button)
+        button.closest<HTMLElement>("[data-usage-bar-details]")?.focus({ preventScroll: true });
+    };
+  }, []);
   return (
     <Button
+      ref={ref}
       size="xs"
       variant="outline"
-      className="shrink-0 max-md:h-11 pointer-coarse:h-11"
-      disabled={isReading}
+      className="shrink-0 aria-disabled:cursor-default aria-disabled:opacity-50 max-md:h-11 pointer-coarse:h-11"
+      // Not `disabled`, which would drop the focus.
+      aria-disabled={isReading}
       onClick={() => {
+        if (isReading) return;
         setReading(true);
         void store.retry().finally(() => setReading(false));
       }}
@@ -128,7 +148,8 @@ export function createResetDetails(store: ResetStore) {
     return (
       <div
         data-usage-bar-details=""
-        className="flex flex-col gap-2 p-3 text-xs text-popover-foreground"
+        tabIndex={-1}
+        className="flex flex-col gap-2 p-3 text-xs text-popover-foreground outline-none"
       >
         <Reading view={view} store={store} />
         <p className="text-muted-foreground">

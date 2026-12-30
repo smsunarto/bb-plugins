@@ -35,6 +35,9 @@ export type ResetView =
       isFailed: boolean;
     };
 
+const OFF: ResetView = { status: "off" };
+const NONE: ResetView = { status: "none" };
+
 export interface ResetStoreDeps {
   ask?: (input: { wait: boolean; retry: boolean }, signal: AbortSignal) => Promise<ResetAnswer>;
   now?: () => number;
@@ -83,7 +86,7 @@ export function createResetStore({
   } catch {
     // Storage can be blocked; the server's answer settles it.
   }
-  let view: ResetView = { status: isOff ? "off" : "none" };
+  let view = isOff ? OFF : NONE;
 
   let running: AbortSignal | null = null;
   let isVisible = false;
@@ -102,8 +105,12 @@ export function createResetStore({
     clearTimeout(tickTimer);
     const at = now();
     const current = reading && countdown(reading, at);
-    if (isOff || !reading || !current) view = { status: isOff ? "off" : "none" };
-    else {
+    if (isOff || !reading || !current) {
+      const absent = isOff ? OFF : NONE;
+      // Most polls find nothing new: no countdown, as before.
+      if (view === absent) return;
+      view = absent;
+    } else {
       const from = oldFrom(reading, readAt);
       const isOld = at > from;
       view = { status: "countdown", reading, readAt, at, countdown: current, isOld, isFailed };

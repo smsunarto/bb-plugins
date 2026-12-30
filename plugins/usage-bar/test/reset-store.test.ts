@@ -177,7 +177,7 @@ describe("asking", () => {
     const window = open({ answer: () => answers.shift()! as ResetAnswer });
     await pass(0);
     expect(window.server.questions.map(({ wait }) => wait)).toEqual([false, true]);
-    expect(window.drawn).toEqual(["none", "3h, old", "3h"]);
+    expect(window.drawn).toEqual(["3h, old", "3h"]);
   });
 
   test("a late answer cannot replace a newer one", async () => {
@@ -207,14 +207,18 @@ describe("loading and failure", () => {
     const window = open();
     expect(window.says()).toBe("none");
     await pass(0);
-    expect(window.drawn).toEqual(["none", "3h"]);
+    expect(window.drawn).toEqual(["3h"]);
   });
 
-  test("shows nothing when the site could not be read, or the bb server does not answer", async () => {
-    for (const answer of [unread, () => Promise.reject(new Error("offline"))]) {
+  test("stays absent through polls that bring no countdown, and draws nothing again", async () => {
+    const offline = () => Promise.reject(new Error("offline"));
+    const quiet = () => ({ ...unread(), reading: { ...reading, promise: null } }) as ResetAnswer;
+    for (const answer of [unread, offline, quiet]) {
       const window = open({ answer });
       await pass(0);
-      expect(new Set(window.drawn)).toEqual(new Set(["none"]));
+      await pass(6 * MINUTE);
+      expect(window.server.questions.length).toBeGreaterThan(1);
+      expect([window.says(), window.drawn]).toEqual(["none", []]);
       window.stop.abort();
     }
   });
@@ -282,7 +286,7 @@ test("turned off, the chip is gone from the start and comes back when turned on"
   const window = open({ off: true, answer: () => ({ enabled: false }) });
   expect(window.says()).toBe("off");
   await pass(0);
-  expect(new Set(window.drawn)).toEqual(new Set(["off"]));
+  expect([window.says(), window.drawn]).toEqual(["off", []]);
   window.server.answer = fresh;
   await window.store.refresh();
   expect(window.says()).toBe("3h");
