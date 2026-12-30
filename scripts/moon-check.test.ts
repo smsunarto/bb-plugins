@@ -9,6 +9,8 @@ const hash = "a".repeat(64);
 const probe = `
   import { appendFileSync, existsSync } from "node:fs";
   const { PROBE, WAIT, STATUS } = process.env;
+  process.on("SIGTERM", () => process.exit(143));
+  process.on("SIGINT", () => process.exit(130));
   appendFileSync(PROBE, "started\\n");
   const deadline = Date.now() + 15000;
   while (WAIT && !existsSync(PROBE + ".go") && Date.now() < deadline) await Bun.sleep(20);
@@ -125,6 +127,25 @@ test("different task hashes, forced, uncached and non-Moon invocations run indep
     await first.result;
   }
 }, 30000);
+
+test.each(["SIGTERM", "SIGINT"] as const)(
+  "a waiter takes over when the original check catches %s and exits normally",
+  async (signal) => {
+    const f = fixture();
+    const first = await f.leader(7);
+    const second = f.start();
+    try {
+      expect(await second.firstMessage()).toContain("Waiting for the same root:test");
+      first.child.kill(signal);
+      expect((await first.result)[0]).toBe(signal === "SIGTERM" ? 143 : 130);
+      expect((await second.result)[0]).toBe(0);
+      expect(f.calls()).toBe(2);
+    } finally {
+      f.release();
+    }
+  },
+  30000,
+);
 
 test("a killed owner leaves no stale result or lock", async () => {
   const f = fixture();

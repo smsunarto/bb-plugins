@@ -20,8 +20,13 @@ const command = [process.execPath, ...process.argv.slice(2)];
 
 async function run() {
   const child = Bun.spawn(command, { stdin: "inherit", stdout: "pipe", stderr: "pipe" });
-  const interrupt = () => child.kill("SIGINT");
-  const terminate = () => child.kill("SIGTERM");
+  let cancelled = false;
+  const forward = (signal: "SIGINT" | "SIGTERM") => {
+    cancelled = true;
+    child.kill(signal);
+  };
+  const interrupt = () => forward("SIGINT");
+  const terminate = () => forward("SIGTERM");
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", terminate);
   try {
@@ -30,7 +35,7 @@ async function run() {
       new Response(child.stdout).bytes(),
       new Response(child.stderr).bytes(),
     ]);
-    return { code, stdout, stderr, interrupted: child.signalCode !== null };
+    return { code, stdout, stderr, interrupted: cancelled || child.signalCode !== null };
   } finally {
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", terminate);
