@@ -1,6 +1,6 @@
 import type { Folder, HostLoad, HostSample } from "../shared/host-contract.ts";
 
-export type SystemNumbers = Omit<HostSample, "cores" | "disk" | "top">;
+export type SystemNumbers = Omit<HostSample, "cores" | "disk" | "top" | "topProblem">;
 
 /** What one operating system can tell. Times are milliseconds on a clock that only goes forward. */
 export interface SystemReader {

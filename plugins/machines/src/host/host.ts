@@ -1,13 +1,18 @@
 import { statfs } from "node:fs/promises";
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
-import { type Folder, type HostSample, machinesHostContract } from "../shared/host-contract.ts";
+import {
+  type Folder,
+  type HostLoad,
+  type HostSample,
+  machinesHostContract,
+} from "../shared/host-contract.ts";
 import { LinuxReader } from "./linux.ts";
 import { MacReader } from "./macos.ts";
 import { Paced } from "./paced.ts";
 import type { SystemReader } from "./reader.ts";
 
 /** Of one core. With what the readers spend on the rest this stays under 0.2%. */
-const PROCESSES_SHARE = 0.001;
+const PROCESSES_SHARE = 0.0008;
 const LOOKING_EVERY_MS = 10_000;
 const RESTING_EVERY_MS = 60_000;
 /** A longer gap can hold a night asleep, so the time in it says nothing about now. */
@@ -66,12 +71,19 @@ export function createMachine(deps: MachineDeps) {
     const system = await reader.numbers(now());
     numbersAt = now();
     // The machine's own numbers matter more than who uses it, so they never wait on that.
-    const loads = await processes.get(now(), every).catch(() => null);
+    let loads: HostLoad[] | null = null;
+    let topProblem: string | null = null;
+    try {
+      loads = await processes.get(now(), every);
+    } catch (cause) {
+      topProblem = cause instanceof Error ? cause.message : "unknown reason";
+    }
     return {
       cores: reader.cores,
       ...system,
       disk: await orNull(disk(dataDir), DISK_TIMEOUT_MS),
       top: loads && { ageMs: Math.max(0, now() - processes.readAt), loads },
+      topProblem,
     };
   }
 

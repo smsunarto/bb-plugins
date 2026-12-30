@@ -76,8 +76,9 @@ describe("threads", () => {
     expect(loads["b"]).toMatchObject({ cpu: share(6_000), processes: 3 });
   });
 
-  test("a child without the id belongs to its parent's thread, and is never asked", () => {
+  test("a child without the id belongs to its parent's thread, and is asked once", () => {
     const { scan, asked } = machine({ 201: "a" });
+    scan([200, DAEMON, "node"], [201, 200, "claude"], [202, 201, "env"], [203, 202, "cc"]);
     const loads = scan(
       [200, DAEMON, "node"],
       [201, 200, "claude"],
@@ -85,8 +86,47 @@ describe("threads", () => {
       [203, 202, "cc"],
     );
     expect(loads["a"]!.processes).toBe(4);
-    expect(asked).not.toContain(202);
-    expect(asked).not.toContain(203);
+    expect(asked.filter((pid) => pid === 203)).toHaveLength(1);
+  });
+
+  test("a child with an id of its own belongs to that thread, with its own children", () => {
+    const { scan } = machine({ 201: "one", 202: "two" });
+    const loads = scan(
+      [200, DAEMON, "node"],
+      [201, 200, "claude"],
+      [202, 201, "agent"],
+      [203, 202, "tsc"],
+    );
+    expect([loads["one"]!.processes, loads["two"]!.processes]).toEqual([2, 2]);
+  });
+
+  test("an agent that ends leaves its past work to nobody", () => {
+    const old = 500_000;
+    const { scan } = machine({ 201: "a" });
+    scan([200, DAEMON, "node"], [201, 200, "claude", old]);
+    // Its bridge waited for it, and with no agent left it is bb's again.
+    const loads = scan([200, DAEMON, "node", 0, { endedMs: old + 2000 }]);
+    expect(loads["bb"]!.cpu).toBeCloseTo(share(2000), 10);
+  });
+
+  test("nor to another agent of the same bridge", () => {
+    const old = 500_000;
+    const { scan } = machine({ 201: "a", 202: "b" });
+    scan([200, DAEMON, "node"], [201, 200, "codex", old], [202, 200, "codex"]);
+    const loads = scan([200, DAEMON, "node", 0, { endedMs: old }], [202, 200, "codex", 1000]);
+    expect(loads["b"]!.cpu).toBeCloseTo(share(1000), 10);
+  });
+
+  test("a whole tree that ends at once is taken off once", () => {
+    const { scan } = machine({ 201: "a" });
+    scan(
+      [200, DAEMON, "node"],
+      [201, 200, "claude"],
+      [202, 201, "make", 10_000],
+      [203, 202, "cc", 20_000],
+    );
+    const loads = scan([200, DAEMON, "node"], [201, 200, "claude", 0, { endedMs: 33_000 }]);
+    expect(loads["a"]!.cpu).toBeCloseTo(share(3000), 10);
   });
 
   test("a background build keeps its thread when the shell that started it ends", () => {

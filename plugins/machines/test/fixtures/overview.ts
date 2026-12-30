@@ -37,6 +37,7 @@ export const devPc: Machine = {
     gpuNote: "your programs",
   },
   problem: null,
+  topProblem: null,
   pressure: null,
   history: {
     cpu: hour(0.42, 0.3, 1),
@@ -122,6 +123,7 @@ export const personalMac: Machine = {
     gpuNote: null,
   },
   problem: null,
+  topProblem: null,
   pressure: "memory",
   history: {
     cpu: hour(0.18, 0.12, 5),
@@ -167,6 +169,7 @@ export const devMac: Machine = {
     gpuNote: "Not readable",
   },
   problem: null,
+  topProblem: null,
   pressure: null,
   history: {
     cpu: hour(0.1, 0.08, 9).map((value, step) => (step > 43 ? null : value)),

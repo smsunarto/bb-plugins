@@ -33,6 +33,8 @@ const sample = z.object({
   /** The system itself calls its memory critical. Null where it has no such word. */
   memoryCritical: z.boolean().nullable(),
   top: z.object({ ageMs: z.number(), loads: z.array(load) }).nullable(),
+  /** Why `top` is null. */
+  topProblem: z.string().nullable(),
 });
 
 export const machinesHostContract = defineRpcContract({

@@ -25,8 +25,9 @@ type Owner = Claim | typeof BB | typeof OUTSIDE;
 
 interface Seen {
   owner: Owner;
+  ppid: number;
   ownMs: number;
-  totalMs: number;
+  endedMs: number;
 }
 
 export interface AttributionOptions {
@@ -45,9 +46,8 @@ interface Group {
   name: string;
   memory: number;
   processes: number;
-  /** CPU since the scan before: of the processes themselves, and with their ended children. */
-  own: number;
-  total: number;
+  /** CPU since the scan before, with that of children that ended in it. */
+  usedMs: number;
 }
 
 const MAX_CLAIMED = 40;
@@ -56,14 +56,11 @@ const MAX_OTHERS = 12;
 const identity = (proc: Proc) => `${proc.pid}:${proc.start}`;
 /** A program that starts another in its own place keeps its pid and start, not its name. */
 const program = (proc: Proc) => `${identity(proc)}:${proc.name}`;
-const totalMs = (proc: Proc) => proc.ownMs + proc.endedMs;
 
 /** `coreMs` is all the time the machine's cores had. */
 function loadOf(group: Group, coreMs: number, agents: ReadonlyMap<string, number>): HostLoad {
-  const { owner, name, memory, processes, own, total } = group;
-  // When something outside waited for a child, its time never comes back to the group.
-  const used = owner === OUTSIDE ? own : Math.max(own, total);
-  const numbers = { cpu: coreMs > 0 ? Math.min(1, used / coreMs) : 0, memory, processes };
+  const { owner, name, memory, processes, usedMs } = group;
+  const numbers = { cpu: coreMs > 0 ? Math.min(1, usedMs / coreMs) : 0, memory, processes };
   if (owner === OUTSIDE || owner === BB)
     return { ...numbers, owner: { kind: "other", name: owner ?? name } };
   const id = owner.slice(owner.indexOf(":") + 1);
@@ -89,11 +86,11 @@ function heaviest(loads: readonly HostLoad[]): HostLoad[] {
 /**
  * Adds up what each thread's processes use.
  *
- * - A child belongs to its parent's thread, whatever it does with its own
- *   environment or folder.
+ * - What a process itself says counts most. A child that says nothing belongs to
+ *   its parent's thread.
  * - A process keeps its thread when its parent ends, as a background build does.
- * - Only bb's own children, and processes whose parent has ended, are asked
- *   where they belong. Nothing else on the machine is.
+ * - Only what bb started, and processes whose parent has ended, are asked where
+ *   they belong. The person's own programs are not.
  */
 export class Attribution {
   private seen = new Map<string, Seen>();
@@ -118,37 +115,59 @@ export class Attribution {
       const key = owner ?? `name:${name}`;
       let group = groups.get(key);
       if (!group) {
-        group = { owner, name, memory: 0, processes: 0, own: 0, total: 0 };
+        group = { owner, name, memory: 0, processes: 0, usedMs: 0 };
         groups.set(key, group);
       }
       return group;
     };
 
+    const known = this.alreadyCounted(procs);
     for (const proc of procs) {
       const owner = owners.get(proc.pid) ?? OUTSIDE;
-      const before = this.seen.get(identity(proc));
       const group = groupOf(owner, proc.name);
       group.memory += proc.memory;
       group.processes++;
       // Without an earlier scan nobody can say when the time so far was used.
       if (this.scannedAt !== null) {
-        group.own += Math.max(0, proc.ownMs - (before?.ownMs ?? 0));
-        group.total += totalMs(proc) - (before?.totalMs ?? 0);
+        const before = this.seen.get(identity(proc));
+        group.usedMs += Math.max(0, proc.ownMs - (before?.ownMs ?? 0));
+        // The system hands the time of what was left behind to a service manager. That did not use it.
+        if (owner !== OUTSIDE) {
+          const ended = proc.endedMs - (before?.endedMs ?? 0);
+          group.usedMs += Math.max(0, ended - (known.get(proc.pid) ?? 0));
+        }
       }
-      next.set(identity(proc), { owner, ownMs: proc.ownMs, totalMs: totalMs(proc) });
-    }
-    // A build's short-lived children end between two scans, and their parent then
-    // carries their time. What was already counted of them is taken off again.
-    for (const [key, { owner, totalMs: counted }] of this.seen) {
-      if (owner === OUTSIDE || next.has(key)) continue;
-      const group = groups.get(owner);
-      if (group) group.total -= counted;
+      const { ppid, ownMs, endedMs } = proc;
+      next.set(identity(proc), { owner, ppid, ownMs, endedMs });
     }
 
     this.seen = next;
     this.scannedAt = at;
     const loads = Array.from(groups.values(), (group) => loadOf(group, windowMs * cores, agents));
     return heaviest(loads);
+  }
+
+  /**
+   * A build's short-lived children end between two scans, and the parent that
+   * waited for them then carries all their time. This is the part of it that
+   * earlier scans have counted, by the nearest parent that is still there.
+   */
+  private alreadyCounted(procs: readonly Proc[]): Map<number, number> {
+    const alive = new Set(procs.map(identity));
+    const before = new Map<number, { key: string; seen: Seen }>();
+    for (const [key, seen] of this.seen) before.set(Number.parseInt(key, 10), { key, seen });
+    const counted = new Map<number, number>();
+    for (const [key, { ppid, ownMs, endedMs }] of this.seen) {
+      if (alive.has(key)) continue;
+      let heir = ppid;
+      for (let steps = 0; steps < before.size; steps++) {
+        const parent = before.get(heir);
+        if (!parent || alive.has(parent.key)) break;
+        heir = parent.seen.ppid;
+      }
+      counted.set(heir, (counted.get(heir) ?? 0) + ownMs + endedMs);
+    }
+    return counted;
   }
 
   private ask(proc: Proc): Claim | null {
@@ -218,15 +237,16 @@ export class Attribution {
       isOrphan: (proc: Proc) => boolean;
     },
   ): Owner {
-    const before = this.seen.get(identity(proc))?.owner;
-    // An agent's bridge can take on another thread later, so it is looked at each time.
-    if (before && before !== BB && proc.ppid !== tree.daemonPid) return before;
     if (tree.bbTree.has(proc.pid)) return BB;
-    if (tree.isOrphan(proc)) return this.ask(proc);
-    const parentOwner = tree.ownerOf(tree.byPid.get(proc.ppid)!);
+    const before = this.seen.get(identity(proc))?.owner ?? OUTSIDE;
+    const parentOwner = tree.isOrphan(proc) ? OUTSIDE : tree.ownerOf(tree.byPid.get(proc.ppid)!);
+    if (tree.isOrphan(proc) || before !== OUTSIDE || parentOwner !== OUTSIDE) {
+      const claim = this.ask(proc);
+      if (claim) return claim;
+    }
+    // An agent's bridge can take on another thread later, so it is looked at each time.
+    if (before !== OUTSIDE && before !== BB && proc.ppid !== tree.daemonPid) return before;
     if (parentOwner !== BB) return parentOwner;
-    const claim = this.ask(proc);
-    if (claim) return claim;
     // A terminal opened in bb is the user's, not bb's: it leads its own group and runs a shell.
     const isTerminal =
       proc.ppid === tree.daemonPid && proc.pgid === proc.pid && proc.name !== tree.self?.name;

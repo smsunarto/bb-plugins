@@ -146,8 +146,30 @@ function Problem({ children, onRetry }: { children: ReactNode; onRetry: () => vo
   );
 }
 
+/** What uses the machine. It is read apart from the numbers, so it can fail while those are fine. */
+function Users({ machine, now, store }: { machine: Machine; now: number; store: Store }) {
+  const { top, topProblem } = machine;
+  if (!top && !topProblem && !machine.online) return null;
+  return (
+    <>
+      {topProblem && (
+        <Problem onRetry={() => void store.retry(machine.id)}>
+          Couldn’t read the processes: {topProblem}.
+          {top && ` These are from ${duration(now - top.at)} ago.`}
+        </Problem>
+      )}
+      {(top || !topProblem) && (
+        <div className={LIST_GRID}>
+          {top ? <ThreadList rows={top.threads} /> : <ListLoading title="Threads" />}
+          {top ? <OtherList rows={top.others} /> : <ListLoading title="Other processes" />}
+        </div>
+      )}
+    </>
+  );
+}
+
 function MachineSection({ machine, now, store }: { machine: Machine; now: number; store: Store }) {
-  const { reading, problem, top } = machine;
+  const { reading, problem } = machine;
   const state = stateOf(machine, now);
   const isPast = !machine.online || staleness(machine, now) !== null;
   return (
@@ -186,21 +208,7 @@ function MachineSection({ machine, now, store }: { machine: Machine; now: number
               <MetricView key={metric} metric={metric} machine={machine} />
             ))}
           </div>
-          <div className={LIST_GRID}>
-            {top ? (
-              <>
-                <ThreadList rows={top.threads} />
-                <OtherList rows={top.others} />
-              </>
-            ) : (
-              machine.online && (
-                <>
-                  <ListLoading title="Threads" />
-                  <ListLoading title="Other processes" />
-                </>
-              )
-            )}
-          </div>
+          <Users machine={machine} now={now} store={store} />
         </div>
       ) : (
         machine.online && !problem && <NumbersLoading />

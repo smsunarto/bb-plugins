@@ -136,7 +136,12 @@ describe("a sample", () => {
     const disk = async () => {
       throw new Error("no");
     };
-    expect(await start({ top }, disk).sample()).toMatchObject({ cpu: 0.5, disk: null, top: null });
+    expect(await start({ top }, disk).sample()).toMatchObject({
+      cpu: 0.5,
+      disk: null,
+      top: null,
+      topProblem: "no",
+    });
   });
 });
 

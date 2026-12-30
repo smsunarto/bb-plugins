@@ -71,6 +71,8 @@ const machine = z.object({
   top: z
     .object({ at: z.number(), threads: z.array(threadLoad), others: z.array(otherLoad) })
     .nullable(),
+  /** Why the newest attempt to read `top` failed, while the machine's own numbers could be read. */
+  topProblem: z.string().nullable(),
 });
 
 export const machinesContract = defineRpcContract({

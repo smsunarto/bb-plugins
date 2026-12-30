@@ -7,6 +7,7 @@ const { act, cleanup, fireEvent, screen, within } = await import("@testing-libra
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { default: definition } = await import("../src/app/app.tsx");
 const { createFooterIcon } = await import("../src/app/footer-icon.tsx");
+const { createFooterWords } = await import("../src/app/footer-words.ts");
 const { createPage } = await import("../src/app/page.tsx");
 const { createPanel } = await import("../src/app/panel.tsx");
 const { createStore } = await import("../src/app/store.ts");
@@ -175,6 +176,25 @@ describe("the page", () => {
     expect(section.textContent).not.toContain("Couldn’t read");
   });
 
+  test("processes that can't be read say why, beside good numbers, with the age of the last list", async () => {
+    const topProblem = "ps failed";
+    await renderPage(
+      await showing({ ...devPc, topProblem }, { ...personalMac, top: null, topProblem }),
+    );
+    const warm = sectionOf("Dev PC");
+    expect(warm.textContent).toContain(
+      "Couldn’t read the processes: ps failed. These are from 9s ago.",
+    );
+    expect(warm.textContent).toContain("Fix stale review count");
+    const cold = sectionOf("Personal Mac");
+    expect(cold.textContent).toContain("14%");
+    expect(cold.textContent).not.toContain("ago");
+    expect(cold.querySelector(".animate-pulse")).toBeNull();
+    fireEvent.click(within(cold).getByRole("button", { name: "Retry" }));
+    expect(cold.querySelector(".animate-pulse")).not.toBeNull();
+    await settle();
+  });
+
   test("keeps its numbers when bb stops answering, and says they are its last", async () => {
     let fails = false;
     const store = await storeOf(async () => {
@@ -232,29 +252,39 @@ describe("the footer's panel", () => {
   });
 });
 
-/** bb's own button around the icon. */
+/** bb's own button around the icon, which draws its tooltip into the body. */
 async function footerIcon(store: Store) {
-  const Icon = createFooterIcon(store);
-  const { container } = render(
+  const words = createFooterWords(store);
+  const script = new AbortController();
+  const Icon = createFooterIcon(store, words);
+  const draw = (tick: number) => (
     <div data-footer-item="plugin:machines/machines">
-      <button type="button">
+      <button type="button" aria-label="Machines" data-tick={tick}>
         <span aria-hidden="true">
           <Icon />
         </span>
         <span className="sr-only">Machines</span>
       </button>
-    </div>,
+    </div>
   );
+  const { container, rerender } = render(draw(0));
+  words.start(script.signal);
   await settle();
-  return { container, button: container.querySelector("button")! };
+  return {
+    container,
+    button: container.querySelector("button")!,
+    rerender: () => rerender(draw(1)),
+    stopScript: () => script.abort(),
+  };
 }
+const wordsOf = (button: Element) => button.getAttribute("aria-description");
 const amberMeters = (container: Element) =>
   [...container.querySelectorAll("g")].map((meter) => meter.classList.contains("text-warning"));
 
 describe("the footer icon", () => {
   test("shows the machine that is short, amber on that meter alone, and says it in words", async () => {
     const { container, button } = await footerIcon(await showing(devPc, personalMac, devMac));
-    expect(button.title).toBe("Personal Mac: CPU 14%, memory 94%");
+    expect(wordsOf(button)).toBe("Personal Mac: CPU 14%, memory 94%");
     expect(amberMeters(container)).toEqual([false, true]);
     expect(container.querySelector(".animate-pulse")).toBeNull();
   });
@@ -264,7 +294,7 @@ describe("the footer icon", () => {
     calm.reading.memory = { used: 1, total: 4 };
     const full = { ...devMac, reading: { ...devMac.reading!, cpu: 1 } };
     const { container, button } = await footerIcon(await showing(calm, devPc, full));
-    expect(button.title).toBe("Dev PC: CPU 46%, memory 76%");
+    expect(wordsOf(button)).toBe("Dev PC: CPU 46%, memory 76%");
     expect(amberMeters(container)).toEqual([false, false]);
   });
 
@@ -273,15 +303,47 @@ describe("the footer icon", () => {
     expect(amberMeters(container)).toEqual([true, false]);
   });
 
-  test("waits without words or a zero, and takes its words along when it goes", async () => {
-    const waiting = await footerIcon(await storeOf(() => new Promise(() => {})));
-    expect(waiting.button.hasAttribute("title")).toBe(false);
-    expect(waiting.container.querySelector(".animate-pulse")).not.toBeNull();
+  test("waits without words or a zero", async () => {
+    const { container, button } = await footerIcon(await storeOf(() => new Promise(() => {})));
+    expect(wordsOf(button)).toBeNull();
+    expect(container.querySelector(".animate-pulse")).not.toBeNull();
+  });
+
+  test("puts its words into bb's tooltip, once, for as long as that is open", async () => {
+    let cpu = 0.46;
+    const store = await storeOf(async () =>
+      overview([{ ...devPc, reading: { ...devPc.reading!, cpu } }]),
+    );
+    const { button, rerender } = await footerIcon(store);
+    const tooltip = document.createElement("div");
+    tooltip.id = "radix-1";
+    tooltip.append("Machines");
+    document.body.append(tooltip);
+    stops.push(() => tooltip.remove());
+    button.setAttribute("aria-describedby", "radix-1");
+    await settle();
+    expect(tooltip.textContent).toBe("MachinesDev PC: CPU 46%, memory 76%");
+    rerender();
+    cpu = 0.5;
+    await act(() => store.reload());
+    expect(tooltip.textContent).toBe("MachinesDev PC: CPU 50%, memory 76%");
+    button.removeAttribute("aria-describedby");
+    await settle();
+    expect(tooltip.textContent).toBe("Machines");
+  });
+
+  test("leaves bb's button as it was, when the script stops or the icon goes", async () => {
+    const store = await showing(devPc);
+    const first = await footerIcon(store);
+    expect(wordsOf(first.button)).not.toBeNull();
+    first.stopScript();
+    expect(first.button.hasAttribute("aria-description")).toBe(false);
+    await act(() => store.reload());
+    expect(first.button.hasAttribute("aria-description")).toBe(false);
     cleanup();
-    const { button } = await footerIcon(await showing(devPc));
-    expect(button.title).not.toBe("");
+    const second = await footerIcon(store);
     cleanup();
-    expect(button.hasAttribute("title")).toBe(false);
+    expect(second.button.hasAttribute("aria-description")).toBe(false);
   });
 });
 

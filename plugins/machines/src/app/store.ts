@@ -116,7 +116,7 @@ export function createStore({
       const signal = running;
       if (answer) {
         const machines = answer.machines.map((machine) =>
-          machine.id === machineId ? { ...machine, problem: null } : machine,
+          machine.id === machineId ? { ...machine, problem: null, topProblem: null } : machine,
         );
         answer = { ...answer, machines };
       }

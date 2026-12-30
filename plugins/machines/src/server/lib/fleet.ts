@@ -13,6 +13,7 @@ interface Entry {
   problem: string | null;
   pressure: Pressure | null;
   top: Top | null;
+  topProblem: string | null;
   /** When the newest attempt ended, well or not. */
   triedAt: number;
   history: History;
@@ -37,6 +38,7 @@ export class Fleet {
         problem: null,
         pressure: null,
         top: null,
+        topProblem: null,
         triedAt: 0,
         history: new History(),
         watch: new PressureWatch(),
@@ -44,6 +46,7 @@ export class Fleet {
       entry.info = info;
       if (!info.online) {
         entry.problem = null;
+        entry.topProblem = null;
         entry.pressure = null;
       }
       this.entries.set(info.id, entry);
@@ -58,14 +61,16 @@ export class Fleet {
     return this.entries.get(id)?.triedAt ?? 0;
   }
 
-  succeeded(id: string, sample: HostSample, top: Top | null, at: number): void {
+  /** `top` is who uses the machine, or why that is not known. The list from before then stays. */
+  succeeded(id: string, sample: HostSample, top: Top | string, at: number): void {
     const entry = this.entries.get(id);
     if (!entry) return;
     const { cores, cpu, memory, disk, gpu, gpuNote } = sample;
     entry.reading = { at, cores, cpu, memory, disk, gpu, gpuNote };
     entry.problem = null;
     entry.triedAt = at;
-    if (top) entry.top = top;
+    entry.topProblem = typeof top === "string" ? top : null;
+    if (typeof top !== "string") entry.top = top;
     entry.history.add(entry.reading);
     entry.pressure = entry.watch.update(entry.reading, sample);
   }
@@ -91,6 +96,7 @@ export class Fleet {
       pressure: entry.pressure,
       history: detail && entry.reading ? history.lines(now) : null,
       top: detail ? entry.top : null,
+      topProblem: detail ? entry.topProblem : null,
     }));
   }
 }

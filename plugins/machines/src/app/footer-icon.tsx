@@ -1,7 +1,8 @@
 import { cn } from "@bb-plugins/ui/utils";
 import { useLayoutEffect, useRef } from "react";
 import { fill } from "../shared/format.ts";
-import { busiest, inWords, staleness } from "./format.ts";
+import { busiest, staleness } from "./format.ts";
+import type { FooterWords } from "./footer-words.ts";
 import type { Store } from "./store.ts";
 import { useView } from "./use-store.ts";
 
@@ -23,28 +24,12 @@ function Meter({ x, share, isShort }: { x: number; share: number | null; isShort
 }
 
 /**
- * bb takes an item's label once, at load, and draws its icon hidden from screen
- * readers. So the words go onto bb's own button as its `title`: a pointer that
- * rests there shows them, and a screen reader says them after the label.
- */
-function useWords(words: string | null) {
-  const ref = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const button = ref.current?.closest("[data-footer-item] button");
-    if (!button || words === null) return;
-    button.setAttribute("title", words);
-    return () => button.removeAttribute("title");
-  }, [words]);
-  return ref;
-}
-
-/**
  * bb's footer draws an item as one square icon, so the numbers are the icon:
  * CPU on the left, memory on the right, of the busiest machine. bb sizes and
  * places it like any other, at every width. The root names the plugin because
  * bb scopes a plugin's styles to it, and an icon has no plugin root around it.
  */
-export function createFooterIcon(store: Store) {
+export function createFooterIcon(store: Store, words: FooterWords) {
   return function FooterIcon({ className }: { className?: string }) {
     const view = useView(store);
     const machine = view.machines && busiest(view.machines);
@@ -52,7 +37,8 @@ export function createFooterIcon(store: Store) {
     const pressure = machine?.pressure ?? null;
     const isLoading = !view.machines && !view.failed;
     const isOld = !machine || staleness(machine, view.now) !== null;
-    const ref = useWords(machine && inWords(machine));
+    const ref = useRef<HTMLSpanElement>(null);
+    useLayoutEffect(() => words.lend(ref.current!), []);
     return (
       <span
         ref={ref}

@@ -18,10 +18,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.rpc.register(machinesContract, {
     async overview({ detail }) {
       // An empty list would read as "no machines", which nobody knows yet.
-      const until = Date.now() + FIRST_LIST_MS;
-      while (!sampler.isKnown && Date.now() < until)
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      if (!sampler.isKnown) throw new Error("bb has not listed its machines yet");
+      if (!(await sampler.whenKnown(FIRST_LIST_MS)))
+        throw new Error("bb has not listed its machines yet");
       return sampler.overview(detail);
     },
     retry: async ({ machineId }) => ({ ok: await sampler.refresh(RETRY_MS, { machineId }) }),

@@ -81,6 +81,15 @@ export function createSampler(bb: BbPluginApi, now: () => number = Date.now) {
     for (const wakeOne of wakers.values()) wakeOne();
   };
 
+  async function until(met: () => boolean, ms: number, signal?: AbortSignal): Promise<boolean> {
+    const end = now() + ms;
+    while (!met()) {
+      if (signal?.aborted || now() >= end) return false;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return true;
+  }
+
   const readMachine = (hostId: string, threads: MachineThreads) =>
     Effect.gen(function* () {
       const sdk = <A>(call: (signal: AbortSignal) => Promise<A>) =>
@@ -99,15 +108,19 @@ export function createSampler(bb: BbPluginApi, now: () => number = Date.now) {
         "it",
       );
       const at = now();
-      const loads = sample.top?.loads;
+      const { top } = sample;
       const book =
-        loads && known
-          ? yield* sdk((signal) => threads.readMissing(loads, signal)).pipe(
-              Effect.orElseSucceed(() => known),
+        known && top
+          ? yield* sdk((signal) => threads.readMissing(top.loads, signal)).pipe(
+              Effect.orElseSucceed(() => null),
             )
           : null;
-      const top = book && loads ? nameLoads(loads, book, at - sample.top!.ageMs) : null;
-      fleet.succeeded(hostId, sample, top, at);
+      const named = !top
+        ? (sample.topProblem ?? "unknown reason")
+        : book
+          ? nameLoads(top.loads, book, at - top.ageMs)
+          : "bb didn’t list its threads";
+      fleet.succeeded(hostId, sample, named, at);
     }).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
@@ -163,28 +176,27 @@ export function createSampler(bb: BbPluginApi, now: () => number = Date.now) {
       }
       return { now: now(), machines: fleet.overview(now(), detail) };
     },
-    get isKnown() {
-      return fleet.isKnown;
-    },
+    /** Waits until bb has said which machines there are. False when it has not after `ms`. */
+    whenKnown: (ms: number, signal?: AbortSignal) => until(() => fleet.isKnown, ms, signal),
     /**
      * Read every machine now, or only one. Ends once all have answered or
      * failed, or after `ms`. True when none was left out.
      */
     async refresh(
       ms: number,
-      { signal, machineId }: { signal?: AbortSignal | undefined; machineId?: string } = {},
+      { signal, machineId }: { signal?: AbortSignal; machineId?: string | undefined } = {},
     ): Promise<boolean> {
       const from = now();
-      if (machineId === undefined) {
-        lookedAt = from;
-        wakeAll();
-      } else wake(machineId);
-      const isDone = () =>
-        fleet.isKnown &&
-        fleet.onlineIds().every((id) => (machineId ?? id) !== id || fleet.triedAt(id) >= from);
-      while (!isDone() && now() < from + ms && !signal?.aborted)
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      return isDone();
+      lookedAt = from;
+      if (machineId === undefined) wakeAll();
+      else wake(machineId);
+      return until(
+        () =>
+          fleet.isKnown &&
+          fleet.onlineIds().every((id) => (machineId ?? id) !== id || fleet.triedAt(id) >= from),
+        ms,
+        signal,
+      );
     },
   };
 }

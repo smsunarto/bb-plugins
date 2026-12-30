@@ -46,7 +46,8 @@ function row(machine: Machine, now: number): string[] {
 
 /** Threads go by id. A title is for the person's screen, and an agent has no use for it. */
 function topRows(machine: Machine): string[] {
-  if (!machine.top) return [];
+  const problem = machine.topProblem && `  couldn't read the processes: ${machine.topProblem}`;
+  if (!machine.top) return problem ? ["", machine.name, problem] : [];
   const threads = machine.top.threads.slice(0, TOP_ROWS).map((load) => ({
     name: load.threads.map((thread) => thread.id).join(" + ") || `an agent in ${load.folder}`,
     cpu: load.cpu,
@@ -59,7 +60,7 @@ function topRows(machine: Machine): string[] {
     bytes(load.memory),
     load.processes === 1 ? "1 process" : `${load.processes} processes`,
   ]);
-  return rows.length === 0 ? [] : ["", machine.name, ...table(rows)];
+  return rows.length === 0 ? [] : ["", machine.name, ...(problem ? [problem] : []), ...table(rows)];
 }
 
 /** The same without titles. */
@@ -80,6 +81,7 @@ const forJson = (machine: Machine) => ({
     })),
     others: machine.top.others,
   },
+  topProblem: machine.topProblem,
 });
 
 export function machinesCli(sampler: Sampler) {
@@ -100,19 +102,28 @@ export function machinesCli(sampler: Sampler) {
         },
       },
       async run({ options }, context) {
-        await sampler.refresh(WAIT_MS, { signal: context.signal });
-        const { now, machines } = sampler.overview(true);
+        const { signal } = context;
+        if (!(await sampler.whenKnown(WAIT_MS, signal)))
+          throw new PluginCliError("bb has not listed its machines yet", {
+            code: "not_ready",
+            hint: "Run it again in a moment.",
+          });
         const wanted = options.machine?.toLowerCase();
-        const shown = machines.filter(
-          (machine) =>
-            !wanted || machine.id === options.machine || machine.name.toLowerCase() === wanted,
-        );
-        if (wanted && shown.length === 0) {
+        const isWanted = ({ id, name }: Machine) =>
+          !wanted || id === options.machine || name.toLowerCase() === wanted;
+        const { machines } = sampler.overview(false);
+        const found = machines.filter(isWanted);
+        if (wanted && found.length === 0) {
           throw new PluginCliError(`no machine "${options.machine}"`, {
             code: "machine_not_found",
             hint: `Machines: ${machines.map((machine) => machine.name).join(", ") || "none"}`,
           });
         }
+        // One machine is asked for alone, so another that sleeps does not hold it up.
+        const machineId = wanted && found.length === 1 ? found[0]!.id : undefined;
+        await sampler.refresh(WAIT_MS, { signal, machineId });
+        const { now, machines: read } = sampler.overview(true);
+        const shown = read.filter(isWanted);
         if (options.json) {
           const body = { now, machines: shown.map(forJson) };
           return { exitCode: 0, stdout: `${JSON.stringify(body, null, 2)}\n` };

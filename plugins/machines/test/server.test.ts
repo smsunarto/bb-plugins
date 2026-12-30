@@ -35,6 +35,7 @@ const sample = (more: Partial<HostSample> = {}): HostSample => ({
       load({ kind: "other", name: "chrome" }),
     ],
   },
+  topProblem: null,
   ...more,
 });
 
@@ -59,6 +60,8 @@ afterEach(async () => {
 interface World {
   hosts: Host[];
   answers: Record<string, () => HostSample | Promise<HostSample>>;
+  /** bb can't list its threads. */
+  noThreads?: boolean;
 }
 
 /** The plugin with its service running, on machines that answer what `world` says. */
@@ -75,6 +78,7 @@ async function start(world: World) {
       hosts: { list: async () => world.hosts },
       threads: {
         list: (async (query: { threadIds?: string[]; archived?: boolean }) => {
+          if (world.noThreads) throw new Error("busy");
           if (!query.threadIds) return [thread("thr_a", "[Shop] Secret launch plan")];
           return query.archived ? [thread("thr_archived", "Old one")] : [];
         }) as never,
@@ -175,6 +179,33 @@ describe("the machines", () => {
     expect(after).toMatchObject({ seenAt: 99, problem: null, pressure: null });
   });
 
+  test("who uses it can fail alone, with a reason, and the last list stays with its time", async () => {
+    const world: World = {
+      hosts: [host("h1", "Mac")],
+      answers: { h1: () => sample({ top: null, topProblem: "ps failed" }) },
+    };
+    const { machine, harness } = await start(world);
+    const retry = () => harness.callRpc("retry", { machineId: "h1" });
+    const cold = await machine("h1", ({ topProblem }) => topProblem !== null);
+    expect(cold).toMatchObject({ top: null, topProblem: "ps failed", problem: null });
+    expect(cold.reading?.cpu).toBe(0.25);
+    world.answers["h1"] = () => sample();
+    await retry();
+    const good = await machine("h1", () => true);
+    expect([good.topProblem, good.top?.others[0]?.name]).toEqual([null, "chrome"]);
+    world.answers["h1"] = () => sample({ cpu: 0.75, top: null, topProblem: "ps failed" });
+    await retry();
+    const warm = await machine("h1", () => true);
+    expect(warm).toMatchObject({ top: good.top!, topProblem: "ps failed", reading: { cpu: 0.75 } });
+  });
+
+  test("a thread list that bb does not give is a reason too", async () => {
+    const world: World = { hosts: [host("h1", "PC")], answers: { h1: sample }, noThreads: true };
+    const { machine } = await start(world);
+    const { top, topProblem, reading } = await machine("h1", (found) => found.topProblem !== null);
+    expect([top, topProblem, reading?.cpu]).toEqual([null, "bb didn’t list its threads", 0.25]);
+  });
+
   test("is asked for closer readings only while someone looks", async () => {
     const { asked, overview } = await start({
       hosts: [host("h1", "Mac")],
@@ -269,6 +300,17 @@ describe("bb machines", () => {
     expect(body.machines[0].top.threads[0].threadIds).toEqual(["thr_a"]);
     expect(body.machines[0].reading.memory).toEqual({ used: 30 * GB, total: 60 * GB });
     for (const { stdout } of [top, json]) expect(stdout).not.toContain("Secret launch plan");
+  });
+
+  test("--machine does not wait for another machine that hangs", async () => {
+    const { harness } = await start({
+      hosts: [host("h1", "Asleep"), host("h2", "Awake")],
+      answers: { h1: never, h2: sample },
+    });
+    const from = performance.now();
+    const { stdout } = await harness.behavior.runCli(["--machine", "awake"]);
+    expect(performance.now() - from).toBeLessThan(1_000);
+    expect(stdout).toContain("25% of 16 cores");
   });
 
   test("--machine picks one by name or id, and says which there are", async () => {
