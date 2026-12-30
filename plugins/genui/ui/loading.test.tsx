@@ -387,6 +387,61 @@ describe("Changes, Commits, Threads and Plugins", () => {
   const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
   const SETTING_UP = { ok: false, reason: "pending", message: "BB is still setting up" };
 
+  it("stops updating relative times off screen and catches up on return", async () => {
+    vi.useFakeTimers();
+    const takenAt = Date.now();
+    const { container } = block("Changes()", {
+      rpc: { project_changes: () => ({ ...VIEW, takenAt }) },
+    });
+    await pass(100);
+    expect(container.textContent).toContain("updated just now");
+    for (const observer of observers) observer.appear(false);
+    await pass(125_000);
+    expect(container.textContent).toContain("updated just now");
+    for (const observer of observers) observer.appear(true);
+    await pass(1);
+    expect(container.textContent).toContain("updated 2 min ago");
+  });
+
+  it("keeps a warm Changes remount but releases a long-inactive snapshot", async () => {
+    vi.useFakeTimers();
+    const thread = "thr_cache_window";
+    const mount = () => block("Changes()", { thread, rpc: { project_changes: () => VIEW } });
+    const first = mount();
+    await pass(100);
+    expect(first.container.textContent).toContain("a.ts");
+    first.lifecycle.unmount();
+    await pass(30_000);
+    const warm = mount();
+    expect(warm.container.textContent).toContain("a.ts");
+    await pass(100);
+    warm.lifecycle.unmount();
+    await pass(600_000);
+    const cold = mount();
+    expect(waits(cold.container, "Loading changes")).not.toBeNull();
+    await pass(100);
+    expect(cold.container.textContent).toContain("a.ts");
+  });
+
+  it("a pending remount read cannot replace the result of Refresh", async () => {
+    const thread = "thr_refresh_order";
+    const first = block("Changes()", { thread, rpc: { project_changes: () => VIEW } });
+    await first.findByText("a.ts");
+    first.lifecycle.unmount();
+    let finish!: (result: typeof VIEW) => void;
+    const old = new Promise<typeof VIEW>((resolve) => (finish = resolve));
+    const project_changes = vi.fn(({ refresh }: { refresh: boolean }) =>
+      refresh ? { ...VIEW, files: [{ ...VIEW.files[0], path: "src/new.ts" }] } : old,
+    );
+    const again = block("Changes()", { thread, rpc: { project_changes } });
+    await waitFor(() => expect(project_changes).toHaveBeenCalledTimes(1));
+    fireEvent.click(again.getByRole("button", { name: "Refresh" }));
+    await again.findByText("new.ts");
+    await act(async () => finish(VIEW));
+    expect(again.container.textContent).toContain("new.ts");
+    expect(again.container.textContent).not.toContain("a.ts");
+  });
+
   it("says so when a read fails while the checkout is set up, and asks no more until Retry", async () => {
     vi.useFakeTimers();
     let answer = (): unknown => SETTING_UP;

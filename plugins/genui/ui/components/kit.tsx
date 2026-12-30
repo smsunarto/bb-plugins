@@ -257,15 +257,24 @@ const projectQueryClient = new QueryClient({
   },
 });
 
-const pollState = new Map<string, { readonly sig: string; readonly unchanged: number }>();
+/** Poll history lives and expires with the answer. Diffs and other static
+ * snapshots never need a second, serialized copy of their data. */
+interface ProjectSnapshot<T> {
+  readonly answer: T;
+  readonly signature: string | null;
+  readonly unchanged: number;
+}
 
-/** The current time, re-read every `intervalMs` so relative times stay true. */
-export function useNow(intervalMs = 30_000): number {
+/** Relative times only need a clock while they are on screen. */
+export function useNow(visible: boolean, intervalMs = 30_000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (!visible) return;
+    const time = Date.now();
+    setNow((previous) => (time - previous >= intervalMs ? time : previous));
     const timer = setInterval(() => setNow(Date.now()), intervalMs);
     return () => clearInterval(timer);
-  }, [intervalMs]);
+  }, [visible, intervalMs]);
   return now;
 }
 
@@ -337,30 +346,33 @@ export function useProjectQuery<T extends { readonly ok: boolean }>(
 ): { query: Query<T>; refresh: () => Promise<void>; retry: () => void } {
   const [refreshing, setRefreshing] = useState(false);
   const queryKey = ["genui-project", key];
-  const result = useQuery<T>(
+  function snapshot(next: T, previous?: ProjectSnapshot<T>): ProjectSnapshot<T> {
+    const answer = previous?.answer.ok && retryable(next) !== null ? previous.answer : next;
+    const signature = isPending(answer) || live?.(answer) ? answerSignature(next) : null;
+    const unchanged =
+      signature !== null && previous?.signature === signature ? previous.unchanged + 1 : 0;
+    return { answer, signature, unchanged };
+  }
+  const result = useQuery<ProjectSnapshot<T>>(
     {
       queryKey,
       queryFn: async () => {
         const next = await read(false);
-        const sig = answerSignature(next);
-        const prev = pollState.get(key);
-        pollState.set(key, { sig, unchanged: prev?.sig === sig ? prev.unchanged + 1 : 0 });
-        const shown = projectQueryClient.getQueryData<T>(queryKey);
-        return shown?.ok && retryable(next) !== null ? shown : next;
+        return snapshot(next, projectQueryClient.getQueryData<ProjectSnapshot<T>>(queryKey));
       },
       retry: READ_RETRIES,
       retryDelay: READ_RETRY_MS,
       // BB may be on this machine, so the browser being offline says nothing about it.
       networkMode: "always",
       staleTime: 0,
-      gcTime: Number.POSITIVE_INFINITY,
+      // Keep a quick scroll back instant and release old patches as the user moves on.
+      gcTime: 5 * 60_000,
       refetchInterval: (q) => {
-        const answer = q.state.data;
-        if (answer === undefined || !visible) return false;
-        const unchanged = pollState.get(key)?.unchanged ?? 0;
+        const current = q.state.data;
+        if (!visible || !current || current.signature === null) return false;
+        const { answer, unchanged } = current;
         // A read that failed meanwhile is shown with its Retry, which asks again.
         if (isPending(answer)) return q.state.error === null && settingUpDelay(unchanged);
-        if (live === undefined || !live(answer)) return false;
         return pollDelay(unchanged);
       },
     },
@@ -376,13 +388,14 @@ export function useProjectQuery<T extends { readonly ok: boolean }>(
       } catch (cause) {
         next = failed(cause) as unknown as T;
       }
-      const shown = projectQueryClient.getQueryData<T>(queryKey);
+      const shown = projectQueryClient.getQueryData<ProjectSnapshot<T>>(queryKey)?.answer;
       if (!next.ok && shown?.ok) {
         toast.error((next as unknown as ProjectFailure).message);
         return;
       }
-      pollState.set(key, { sig: answerSignature(next), unchanged: 0 });
-      projectQueryClient.setQueryData(queryKey, next);
+      // A scroll-back read may still be waiting on the old snapshot.
+      await projectQueryClient.cancelQueries({ queryKey, exact: true });
+      projectQueryClient.setQueryData(queryKey, snapshot(next));
     } finally {
       setRefreshing(false);
     }
@@ -390,9 +403,9 @@ export function useProjectQuery<T extends { readonly ok: boolean }>(
 
   // An answer stays through a later read's error, unless it only said to ask again.
   const answer =
-    result.error !== null && (result.data === undefined || isPending(result.data))
+    result.error !== null && (result.data === undefined || isPending(result.data.answer))
       ? (failed(result.error) as unknown as T)
-      : result.data;
+      : result.data?.answer;
   const failure = answer === undefined ? null : retryable(answer);
   const settingUp = answer !== undefined && isPending(answer);
   const query: Query<T> =

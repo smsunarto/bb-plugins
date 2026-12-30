@@ -52,9 +52,9 @@ function PluginsPanel({ claims }: { claims: readonly PluginClaim[] }) {
     () => rpc.call("project_plugins", { ids }),
     { visible, live: (answer) => answer.ok && answer.plugins.some(pluginSettling) },
   );
-  const now = useNow(15_000);
   const answer = query.status === "ready" ? query.answer : null;
   const view = answer?.ok ? answer : null;
+  const now = useNow(visible && view !== null, 15_000);
   const rows = useMemo(
     () => (view === null ? [] : pluginRows(claims, view.plugins)),
     [claims, view],

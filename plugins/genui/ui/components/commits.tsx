@@ -42,9 +42,9 @@ function CommitsPanel({ threadId, blockKey, limit }: { threadId: string; blockKe
     (refresh) => rpc.call("project_commits", { threadId, blockKey, refresh }),
     { visible },
   );
-  const now = useNow();
   const answer = query.status === "ready" ? query.answer : null;
   const view = answer?.ok ? answer : null;
+  const now = useNow(visible && view !== null);
   return (
     <div ref={ref} className="min-w-0">
       <Panel
