@@ -847,15 +847,17 @@ describe("writes stay inside the instance", () => {
 });
 
 describe("source copy content", () => {
-  test("Vite+ cache writes never trigger a reload in the test mirror", () => {
+  test("current and legacy task caches never trigger a reload in the test mirror", () => {
     const checkout = scratch("checkout");
     const src = scratch("mirror");
     write(join(checkout, "vite.config.ts"), "export default {}");
     syncSource(src, checkout);
     write(join(checkout, ".vite-plus/cache/runReport.json"), "{}");
     write(join(checkout, "plugins/a/.vite-plus/cache/log"), "unused");
+    write(join(checkout, ".moon/cache/states/workspaceGraph.json"), "{}");
     expect(syncSource(src, checkout)).toEqual([]);
     expect(existsSync(join(src, ".vite-plus"))).toBe(false);
+    expect(existsSync(join(src, ".moon"))).toBe(false);
   });
 
   test(".env files stay out at every depth, and ones copied earlier are removed", () => {

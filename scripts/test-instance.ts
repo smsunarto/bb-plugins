@@ -989,6 +989,7 @@ export function syncSource(src: string, checkout = CHECKOUT): string[] {
     "--exclude=/packages/*/dist",
     "--exclude=node_modules",
     "--exclude=/.git",
+    "--exclude=/.moon",
     "--exclude=.vite-plus",
     "--exclude=/.vite-hooks/_",
     "--exclude=/.claude/",

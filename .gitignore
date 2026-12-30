@@ -27,3 +27,6 @@ __pycache__/
 
 .vite-plus/
 .vite-hooks/_/
+
+# Task caches left by older checkouts
+/.moon/
