@@ -45,14 +45,14 @@ const words = ["plugins/captain/src/app", "packages/ui/src"].flatMap((dir) =>
 );
 
 /**
- * Waits for the page's next frame, which the browser draws by its own clock: a `ResizeObserver`
- * hears of a change only then, and this one, being the last made, hears of it after all others.
+ * Waits for the page's next frame, which the browser draws by its own clock: an observer hears of
+ * a change only then, a `ResizeObserver` before an `IntersectionObserver` such as this one.
  */
 export const nextFrame = (page: Page) =>
   page.evaluate(
     () =>
       new Promise<void>((resolve) => {
-        const frame = new ResizeObserver(() => {
+        const frame = new IntersectionObserver(() => {
           frame.disconnect();
           resolve();
         });

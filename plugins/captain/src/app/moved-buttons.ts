@@ -82,22 +82,24 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
     first.current = false;
   }, [root]);
   useEffect(() => {
-    if (root === null || typeof ResizeObserver === "undefined") return;
+    if (root === null || typeof IntersectionObserver === "undefined") return;
     const now = pane.current;
     // Not `root` in bb, which hides the banner's card while there is nothing in it: what the card
     // stands in, past the plugin's root, which has no box.
     const mount = root.parentElement?.closest('[data-bb-plugin="captain"]');
     const around = mount?.parentElement ?? root;
     // It tells only whether the pane shows: where the buttons are is for the timer below to read.
-    const size = new ResizeObserver((entries) => {
-      const shows = entries.at(-1)!.contentRect.width > 0;
+    // bb hides one by `display` or, beside a maximized pane, by `content-visibility`, which leaves
+    // it its size.
+    const sight = new IntersectionObserver((entries) => {
+      const shows = entries.at(-1)!.isIntersecting;
       if (shows === now.shows) return;
       now.shows = shows;
       now.changed();
     });
-    size.observe(around);
+    sight.observe(around);
     return () => {
-      size.disconnect();
+      sight.disconnect();
       now.shows = null;
     };
   }, [root]);

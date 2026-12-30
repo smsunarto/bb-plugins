@@ -145,6 +145,8 @@ function overflowLabel(
 
 export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   const visible = useTabVisible();
+  // What is under the steps of an open question moves with them, down to the last heading.
+  const dropSecondPress = useDropSecondPress(goesToStep);
   const input = useMemo(() => ({ captainId: threadId }), [threadId]);
   const { grouped, snoozed, dismissal, now, stepRequests, needs } = useNeedsYou(
     threadId,
@@ -199,6 +201,7 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
       data-bb-plugin="captain"
       data-bb-plugin-scope-captain=""
       data-testid="captain-overview"
+      onClickCapture={dropSecondPress}
       className="relative h-full min-h-0 overflow-y-auto overscroll-contain"
     >
       <LoadingStatus
@@ -1085,7 +1088,6 @@ function Answer({
   const [closed, setClosed] = useState(0);
   // The second tap on a box's Cancel was not meant for the answer that came up under it.
   const dropEarly = useDropEarly(String(closed));
-  const dropSecondPress = useDropSecondPress(goesToStep);
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   const closeLater = (until?: number) => {
     openAskStore.set(captainId, null);
@@ -1098,10 +1100,7 @@ function Answer({
       tabIndex={-1}
       className="flex min-w-0 flex-col gap-2 ps-8 pe-2 pb-2 text-xs outline-none"
       data-testid="captain-overview-answer"
-      onClickCapture={(press) => {
-        dropSecondPress(press);
-        dropEarly(press);
-      }}
+      onClickCapture={dropEarly}
     >
       {ask ? <ShipAskBody item={ask} captainId={captainId} review={review} /> : null}
       {detail ? (

@@ -28,7 +28,7 @@ const plans = Array.from({ length: 12 }, (_, index) => index + 1).map((n) =>
   }),
 );
 
-const guidedBy = (two: string) =>
+const guidedBy = (two: string, one = "Read this.") =>
   A.makeAsk({
     id: "a6",
     key: "ask:a6",
@@ -40,15 +40,20 @@ const guidedBy = (two: string) =>
     steps: ["One", "Two", "Three"].map((label) => ({
       title: `Step ${label}`,
       // One is longer than the others, so the row grows and shrinks.
-      body: label === "Two" ? two : "Read this.",
+      body: { One: one, Two: two }[label] ?? "Read this.",
       action: { kind: "confirm" as const, label },
     })),
   });
 const guided = guidedBy("Read this first.\n\nThen this.\n\nAnd this.");
-const guidedLong = guidedBy(
+const LINES =
   "Open the settings of the repository in your browser, go to its environments and secrets, " +
-    "check that the certificate and the webhook secret are those of the deployed environment, " +
-    "and look at the rules that protect its branches before you go on.",
+  "check that the certificate and the webhook secret are those of the deployed environment, " +
+  "and look at the rules that protect its branches before you go on.";
+const guidedLong = guidedBy(LINES);
+const guidedLongFirst = guidedBy(
+  "Read this.",
+  `${LINES}\n\nThen open the last three releases, and check for each of them that what it says is ` +
+    "what was deployed, and that nobody has changed it since.",
 );
 
 type Banner = Awaited<typeof slots>["banner"];
@@ -68,8 +73,8 @@ const inCard = (banner: Banner): Banner => ({
 });
 
 type Scene = {
-  /** Guided steps come last; `long` ones have a second step of many lines on a phone. */
-  steps?: boolean | "long";
+  /** Guided steps come last; `long`, or `first`, is one of many lines on a phone. */
+  steps?: boolean | "long" | "first";
   /** Three plans, or as many as it says up to 12, in place of the changes and the questions. */
   plans?: boolean | number;
   /** Leaves a phone at the rows it shows by itself, where it otherwise shows all. */
@@ -125,7 +130,7 @@ async function mount(scene: Scene = {}): Promise<void> {
   const asks = onlyPlans
     ? plans.slice(0, onlyPlans === true ? 3 : onlyPlans)
     : [...ships.map(({ item }) => item), ...questions.slice(0, ready ? 2 : 1)];
-  if (steps) asks.push(steps === "long" ? guidedLong : guided);
+  if (steps) asks.push({ true: guided, long: guidedLong, first: guidedLongFirst }[`${steps}`]);
   if (refused) {
     const detail = Array.from({ length: refused }, (_, n) => `Line ${n} of the text.`).join("\n\n");
     asks[2] = { ...asks[2]!, detail };

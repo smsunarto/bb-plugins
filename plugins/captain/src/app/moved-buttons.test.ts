@@ -20,7 +20,7 @@ declare global {
   interface Window {
     /** Ends a count of the frames and timers the page asks for. */
     counted: () => { frames: number; timers: number };
-    /** Tells what a page's `ResizeObserver` has kept back. */
+    /** Tells what a page's `IntersectionObserver` has kept back. */
     tell: () => void;
     /** What `countLooks` has counted. */
     looks: { reads: number; timers: number };
@@ -260,9 +260,9 @@ test(
   everywhere(async (page, size) => {
     await page.evaluate(() => {
       const kept: (() => void)[] = [];
-      const Own = window.ResizeObserver;
-      window.ResizeObserver = class extends Own {
-        constructor(tell: ResizeObserverCallback) {
+      const Own = window.IntersectionObserver;
+      window.IntersectionObserver = class extends Own {
+        constructor(tell: IntersectionObserverCallback) {
           super((entries, observer) => {
             // `nextFrame` still hears of its frame.
             if (entries[0]!.target === document.documentElement) tell(entries, observer);
@@ -719,11 +719,16 @@ test(
   }),
 );
 
-/** Shows or hides all there is, as bb does with a pane it keeps. */
-const paneShows = (page: Page, shown: boolean) =>
-  page.evaluate((value) => {
-    document.body.style.display = value ? "" : "none";
-  }, shown);
+/** How bb hides a pane it keeps: one beside a maximized pane keeps its size. */
+const HIDES = { display: "none", contentVisibility: "hidden" } as const;
+type Hides = keyof typeof HIDES;
+const BY = Object.keys(HIDES) as Hides[];
+/** Shows or hides all there is. */
+const paneShows = (page: Page, shown: boolean, by: Hides = "display") =>
+  page.evaluate(([how, value]) => void (document.body.style[how] = value), [
+    by,
+    shown ? "" : HIDES[by],
+  ] as const);
 /** Hides a row's reason, by what `away` does, and shows it again. */
 const AWAY: Record<
   string,
@@ -774,35 +779,33 @@ test.each(Object.entries(AWAY))(
   },
 );
 
-test(
-  "a pane that is shown again, or for the first time",
-  everywhere(async (page, size) => {
+test.each(BY)("a pane that is shown again, or for the first time: %s", async (by) => {
+  await everywhere(async (page, size) => {
     for (const shown of [0, 100]) {
       await mount(page, PLANS, "Approve BBP-1");
-      await paneShows(page, false);
+      await paneShows(page, false, by);
       await pass(page, 1300);
-      await paneShows(page, true);
+      await paneShows(page, true, by);
       await pass(page, shown);
       const what = `${shown} ms, ${size}`;
       await counts(page, await middleOf(button(page, "Approve BBP-1")), `again, ${what}`);
 
-      await paneShows(page, false);
+      await paneShows(page, false, by);
       await drawBanner(page, { ...PLANS, few: true });
       await pass(page, 50);
-      await paneShows(page, true);
+      await paneShows(page, true, by);
       await pass(page, shown);
       await counts(page, await middleOf(button(page, "Approve BBP-1")), `first, ${what}`);
     }
-  }),
-);
+  })();
+});
 
-test(
-  "rows that move just after their pane is shown again",
-  everywhere(async (page, size) => {
+test.each(BY)("rows that move just after their pane is shown again: %s", async (by) => {
+  await everywhere(async (page, size) => {
     await mount(page, PLANS, "Approve BBP-1");
-    await paneShows(page, false);
+    await paneShows(page, false, by);
     await pass(page, 1300);
-    await paneShows(page, true);
+    await paneShows(page, true, by);
     await pass(page, 100);
     const at = await middleOf(button(page, "Approve BBP-2"));
     await page.evaluate(() => window.captain.leave());
@@ -810,26 +813,28 @@ test(
     await pass(page, 100);
     expect(await under(page, at), size).toBe("Approve BBP-1");
     await dropped(page, at, size);
-  }),
-);
-test(
-  "a press long after the first one in a pane shown again, which moved the rows",
-  everywhere(async (page, size) => {
-    await mount(page, PLANS, "Approve BBP-1");
-    await paneShows(page, false);
-    await pass(page, 150);
-    await paneShows(page, true);
-    const { y } = await middleOf(button(page, "Approve BBP-2"));
-    // A narrow row has no X, so there the last row goes just after an answer.
-    const wide = page.viewportSize()!.width >= 768;
-    const first = button(page, wide ? "Dismiss BBP-3" : "Approve BBP-1");
-    await counts(page, await middleOf(first), size);
-    if (!wide) await page.evaluate(() => window.captain.leave());
-    await pass(page, 750);
-    const now = await middleOf(button(page, "Approve BBP-2"));
-    expect(now.y, size).toBeGreaterThan(y);
-    await counts(page, now, `the second, ${size}`);
-  }),
+  })();
+});
+test.each(BY)(
+  "a press long after the first one in a pane shown again, which moved the rows: %s",
+  async (by) => {
+    await everywhere(async (page, size) => {
+      await mount(page, PLANS, "Approve BBP-1");
+      await paneShows(page, false, by);
+      await pass(page, 150);
+      await paneShows(page, true, by);
+      const { y } = await middleOf(button(page, "Approve BBP-2"));
+      // A narrow row has no X, so there the last row goes just after an answer.
+      const wide = page.viewportSize()!.width >= 768;
+      const first = button(page, wide ? "Dismiss BBP-3" : "Approve BBP-1");
+      await counts(page, await middleOf(first), size);
+      if (!wide) await page.evaluate(() => window.captain.leave());
+      await pass(page, 750);
+      const now = await middleOf(button(page, "Approve BBP-2"));
+      expect(now.y, size).toBeGreaterThan(y);
+      await counts(page, now, `the second, ${size}`);
+    })();
+  },
 );
 
 test(
@@ -988,62 +993,85 @@ const looksIn = async (page: Page, time: number | (() => Promise<unknown>)) => {
   return page.evaluate(() => window.looks);
 };
 const NONE = { reads: 0, timers: 0 };
-test(
-  "nothing is looked at in a hidden pane, and all is at once as it shows again",
-  everywhere(async (page, size) => {
-    await countLooks(page);
-    await mount(page, PLANS, "Approve BBP-1");
-    expect((await looksIn(page, 1000)).reads, size).toBeGreaterThan(0);
-    for (const round of [1, 2]) {
-      // The browser tells of it, and nothing is read then either: the first look is the timer's.
-      const told = (shown: boolean) => async () => {
-        await paneShows(page, shown);
-        await nextFrame(page);
-      };
-      expect(await looksIn(page, told(false)), `hides ${round}, ${size}`).toEqual(NONE);
-      expect(await looksIn(page, 3000), `hidden ${round}, ${size}`).toEqual(NONE);
-      const shows = await looksIn(page, told(true));
-      expect(shows, `shows ${round}, ${size}`).toEqual({ reads: 0, timers: 1 });
-      expect((await looksIn(page, 0)).reads, `shown ${round}, ${size}`).toBeGreaterThan(0);
-      expect((await looksIn(page, 1000)).timers, `on, ${size}`).toBeGreaterThanOrEqual(9);
-    }
+test.each(BY)(
+  "nothing is looked at in a hidden pane, and all is at once as it shows again: %s",
+  async (by) => {
+    await everywhere(async (page, size) => {
+      await countLooks(page);
+      await mount(page, PLANS, "Approve BBP-1");
+      expect((await looksIn(page, 1000)).reads, size).toBeGreaterThan(0);
+      for (const round of [1, 2]) {
+        // The browser tells of it, and nothing is read then either: the first look is the timer's.
+        const told = (shown: boolean) => async () => {
+          await paneShows(page, shown, by);
+          await nextFrame(page);
+        };
+        expect(await looksIn(page, told(false)), `hides ${round}, ${size}`).toEqual(NONE);
+        expect(await looksIn(page, 3000), `hidden ${round}, ${size}`).toEqual(NONE);
+        const shows = await looksIn(page, told(true));
+        expect(shows, `shows ${round}, ${size}`).toEqual({ reads: 0, timers: 1 });
+        expect((await looksIn(page, 0)).reads, `shown ${round}, ${size}`).toBeGreaterThan(0);
+        expect((await looksIn(page, 1000)).timers, `on, ${size}`).toBeGreaterThanOrEqual(9);
+      }
 
-    // Nor as the page is left and come back to while the pane is hidden.
-    await paneShows(page, false);
-    await nextFrame(page);
-    await hide(page, true);
-    await pass(page, 100);
-    await hide(page, false);
-    expect(await looksIn(page, 3000), `the page back, ${size}`).toEqual(NONE);
-    await paneShows(page, true);
-    await counts(page, await middleOf(button(page, "Approve BBP-1")), `then shown, ${size}`);
-  }),
+      // Nor as the page is left and come back to while the pane is hidden.
+      await paneShows(page, false, by);
+      await nextFrame(page);
+      await hide(page, true);
+      await pass(page, 100);
+      await hide(page, false);
+      expect(await looksIn(page, 3000), `the page back, ${size}`).toEqual(NONE);
+      await paneShows(page, true, by);
+      await counts(page, await middleOf(button(page, "Approve BBP-1")), `then shown, ${size}`);
+    })();
+  },
 );
 
 test(
-  "nor in a pane that is hidden as its banner is drawn, or as its first question comes",
+  "a banner that is covered or out of view in part is looked at as before",
   everywhere(async (page, size) => {
     await countLooks(page);
-    await paneShows(page, false);
-    await drawBanner(page, { ...PLANS, few: true });
-    await pass(page, 1000);
-    expect(await looksIn(page, 3000), `drawn hidden, ${size}`).toEqual(NONE);
-    await paneShows(page, true);
-    await counts(page, await middleOf(button(page, "Approve BBP-1")), `drawn hidden, ${size}`);
-
-    for (const reading of [false, true]) {
-      await drawEmpty(page, reading);
-      await pass(page, 1000);
-      await paneShows(page, false);
-      await pass(page, 100);
-      await page.evaluate(() => window.captain.arrive());
-      await pass(page, 1000);
-      expect(await looksIn(page, 3000), `came hidden, ${reading}, ${size}`).toEqual(NONE);
-      await paneShows(page, true);
-      const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
-      await counts(page, await middleOf(answer), `came hidden, ${reading}, ${size}`);
-    }
+    await mount(page, PLANS, "Approve BBP-1");
+    await page.evaluate(() => {
+      const cover = document.createElement("div");
+      cover.style.cssText = "position: fixed; inset: 0 50% 0 0; background: black; z-index: 9";
+      document.body.append(cover);
+      // Down until its first row is at the window's end.
+      const row = document.querySelector("[data-captain-item]")!.getBoundingClientRect();
+      const by = window.innerHeight - row.bottom;
+      document.querySelector<HTMLElement>("body > div")!.style.transform = `translateY(${by}px)`;
+    });
+    await pass(page, 100);
+    expect((await looksIn(page, 1000)).timers, size).toBeGreaterThanOrEqual(9);
   }),
+);
+
+test.each(BY)(
+  "nor in a pane that is hidden as its banner is drawn, or as its first question comes: %s",
+  async (by) => {
+    await everywhere(async (page, size) => {
+      await countLooks(page);
+      await paneShows(page, false, by);
+      await drawBanner(page, { ...PLANS, few: true });
+      await pass(page, 1000);
+      expect(await looksIn(page, 3000), `drawn hidden, ${size}`).toEqual(NONE);
+      await paneShows(page, true, by);
+      await counts(page, await middleOf(button(page, "Approve BBP-1")), `drawn hidden, ${size}`);
+
+      for (const reading of [false, true]) {
+        await drawEmpty(page, reading);
+        await pass(page, 1000);
+        await paneShows(page, false, by);
+        await pass(page, 100);
+        await page.evaluate(() => window.captain.arrive());
+        await pass(page, 1000);
+        expect(await looksIn(page, 3000), `came hidden, ${reading}, ${size}`).toEqual(NONE);
+        await paneShows(page, true, by);
+        const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
+        await counts(page, await middleOf(answer), `came hidden, ${reading}, ${size}`);
+      }
+    })();
+  },
 );
 
 /** Shorter than a press is held back. */

@@ -529,10 +529,6 @@ export function mockMatchMedia(matches: boolean | ((query: string) => boolean)) 
   return Object.assign(restore, { fire, restore });
 }
 
-/** What a `ResizeObserver` tells of an element, which jsdom gives no size. */
-export const entryOf = (target: Element) =>
-  ({ target, contentRect: target.getBoundingClientRect() }) as unknown as ResizeObserverEntry;
-
 export function mockResizeObserver(o?: {
   onObserve?: (target: Element, notify: ResizeObserverCallback, observer: ResizeObserver) => void;
 }) {
@@ -557,7 +553,7 @@ export function mockResizeObserver(o?: {
   const fire = (entryFor: (t: Element) => Partial<ResizeObserverEntry>) =>
     subs.forEach((ts, cb) =>
       cb(
-        ts.map((t) => Object.assign(entryOf(t), entryFor(t))),
+        ts.map((t) => Object.assign({ target: t }, entryFor(t)) as ResizeObserverEntry),
         {} as ResizeObserver,
       ),
     );

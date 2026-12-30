@@ -195,42 +195,62 @@ describe.each([
   );
 
   if (width < 500) {
-    // A step of many lines closes, and what is around the steps comes to where it was.
+    const step = (name: string) => `[data-captain-steps] [data-captain-answer]:has-text("${name}")`;
+    const heading = (name: string) => `[data-overview-toggle]:has-text("${name}")`;
+    // A step of many lines closes, or all steps go, and what is around them comes to where it was.
     test.each([
       {
         what: "Dismiss, under the steps of the Overview",
-        scene: { tab: "overview" },
-        target: '[data-captain-steps] [data-captain-answer]:has-text("Two")',
+        scene: { tab: "overview", steps: "long" },
+        done: ["One"],
+        target: step("Two"),
         over: '[data-testid="captain-overview-answer"] > button:has-text("Dismiss")',
         came: { sent: ["moveSteps", "moveSteps"] },
         late: { sent: ["moveSteps", "moveSteps", "dismiss"] },
       },
       {
+        what: "a heading of the Overview, under the open question",
+        scene: { tab: "overview", steps: "first" },
+        done: [],
+        target: step("One"),
+        over: heading("Tasks"),
+        came: { sent: ["moveSteps"], expanded: "true" },
+        late: { sent: ["moveSteps"], expanded: "false" },
+      },
+      {
+        what: "a heading of the Overview, as Finish closes the question",
+        scene: { tab: "overview", steps: true },
+        done: ["One", "Two", "Three"],
+        target: step("Finish"),
+        over: heading("Routines"),
+        came: { sent: [...Array(3).fill("moveSteps"), "finishSteps"], expanded: "true" },
+        late: { sent: [...Array(3).fill("moveSteps"), "finishSteps"], expanded: "false" },
+      },
+      {
         what: "the row's title, over the steps of the banner",
-        scene: {},
+        scene: { steps: "long" },
+        done: ["One"],
         target: "[data-captain-steps] li:first-child > button",
         over: '[data-captain-item="ask:a6"] [data-captain-toggle]',
-        came: { sent: ["moveSteps", "moveSteps"], open: "ask:a6" },
-        late: { sent: ["moveSteps", "moveSteps"], open: null },
+        came: { sent: ["moveSteps", "moveSteps"], expanded: "true" },
+        late: { sent: ["moveSteps", "moveSteps"], expanded: "false" },
       },
     ] as const)(
       "the second tap on a guided step does not press $what",
-      async ({ scene, target, over, came, late }) => {
+      async ({ scene, done, target, over, came, late }) => {
         const page = await openPage(844);
-        /** Draws the steps with the first one done, and no other row: that would take their room. */
+        /** Draws the steps with some `done`, and no other question: that would take their room. */
         const open = async () => {
-          const alone = { plans: 1, late: true, few: true };
-          await drawBanner(page, { steps: "long", ...alone, ...scene });
+          await drawBanner(page, { plans: 1, late: true, few: true, ...scene });
           await pass(page, 1000);
-          for (const each of [
-            // The Overview remembers which row was open.
-            'button[aria-expanded="false"]:has-text("Set up the project")',
-            '[data-captain-steps] [data-captain-answer]:has-text("One")',
-          ]) {
+          // The Overview remembers which row was open.
+          const closed = 'button[aria-expanded="false"]:has-text("Set up the project")';
+          for (const each of [closed, ...done.map(step)]) {
             if ((await page.locator(each).count()) === 0) continue;
             await page.locator(each).evaluate((button: HTMLElement) => button.click());
             await pass(page, 1000);
           }
+          await page.evaluate(() => (window.before = window.captain.state().sent.length));
         };
         await open();
         const at = await overlap(page, target, over);
@@ -240,13 +260,19 @@ describe.each([
           const name = await page
             .locator(over)
             .evaluate((each) => each.ariaLabel || each.textContent || "");
-          const { under, ...state } = await tapTwice(
+          const { under, sent } = await tapTwice(
             page,
             { target, ...at!, gap },
-            () => window.captain.state().sent.length === 2,
+            () => window.captain.state().sent.length > window.before,
           );
           expect(under, `${gap} ms`).toBe(name);
-          expect(state, `${gap} ms`).toMatchObject(gap < 500 ? came : late);
+          const expanded = await page
+            .locator(over)
+            .evaluateAll(([each]) => each?.getAttribute("aria-expanded") ?? undefined);
+          expect({ sent, expanded }, `${gap} ms`).toEqual({
+            expanded: undefined,
+            ...(gap < 500 ? came : late),
+          });
         }
         await page.context().close();
       },

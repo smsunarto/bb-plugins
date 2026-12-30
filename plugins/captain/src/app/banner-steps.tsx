@@ -193,15 +193,15 @@ const FINISHED = "Finished";
 const STEP_LINE = "flex min-h-7 w-full min-w-0 items-center gap-3 text-start text-sm";
 
 /**
- * Whether a finger's press can go on to another step, for `useDropSecondPress` on all that moves
- * with the steps: the next one's button comes to where this one was, or what is around the steps
- * does. A mouse may go through them as fast as it likes. Not every browser says what a click was
- * made with.
+ * Whether a finger's press can go on to another step or finish, for `useDropSecondPress` on all
+ * that moves with the steps: the next one's button comes to where this one was, or what is around
+ * the steps does. A mouse may go through them as fast as it likes. Not every browser says what a
+ * click was made with.
  */
 export const goesToStep = ({ nativeEvent, target }: MouseEvent) =>
   (nativeEvent as PointerEvent).pointerType !== "mouse" &&
   (target as Element).closest(
-    "[data-captain-steps] li > button, [data-captain-steps] li [data-captain-answer]",
+    "[data-captain-steps] li > button, [data-captain-steps] [data-captain-answer]:not([data-captain-snooze])",
   ) !== null;
 
 /**
