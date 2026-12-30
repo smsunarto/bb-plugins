@@ -23,6 +23,7 @@ import { TAP } from "./banner-tokens.ts";
 import { GithubPrLink, githubPrLinkName } from "./ship-links-card.tsx";
 import { CrewClock } from "./elapsed.tsx";
 import { Continue, isStopped, StoppedGlyph } from "./stopped.tsx";
+import { TASK_TONE_CLASS, type TaskTone, taskTone } from "./task-tone.ts";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,9 +33,9 @@ import {
 import { cn } from "@bb-plugins/ui/utils";
 
 /** The mark of a crew thread that needs a person; any other gets a plain thread's. */
-const CREW_GLYPH: Partial<Record<CrewState, { icon: string; tone: string }>> = {
-  errored: { icon: "AlertTriangle", tone: "text-destructive" },
-  "needs-input": { icon: "MessageQuestion", tone: "text-warning-text" },
+const CREW_GLYPH: Partial<Record<CrewState, string>> = {
+  errored: "AlertTriangle",
+  "needs-input": "MessageQuestion",
 };
 
 const STATUS_LABEL: Readonly<Record<string, string>> = {
@@ -44,8 +45,6 @@ const STATUS_LABEL: Readonly<Record<string, string>> = {
   backlog: "Backlog",
 };
 
-export type ActiveTaskTone = "active" | "warning" | "destructive" | "success" | "muted";
-
 /** The steps a task goes through, one bar each. */
 const PHASES = ["Plan", "Build", "Review", "Merge"] as const;
 
@@ -54,18 +53,9 @@ export type ActiveTaskState = {
   label: string;
   /** The full wording for tooltips and accessible names, such as "Implement waiting on Captain". */
   full: string;
-  tone: ActiveTaskTone;
+  tone: TaskTone;
   /** The bar that is lit: whose work the label is about. */
   phase: (typeof PHASES)[number];
-};
-
-/** Distinct semantic text tones in bb Monokai: working uses timeline accent, needs input uses warning. */
-export const ACTIVE_TONE_CLASS: Readonly<Record<ActiveTaskTone, string>> = {
-  active: "text-timeline-accent",
-  warning: "text-warning-text",
-  destructive: "text-destructive",
-  success: "text-success-foreground",
-  muted: "text-muted-foreground",
 };
 
 /** Tasks under way (in progress or in review) in server rank order, the ones the user stopped last. */
@@ -104,14 +94,17 @@ export function taskGroup(task: CaptainTaskItem): TaskGroup {
  * agree. A phase's own name shows only while crew works on it.
  */
 export function formatActiveTaskState(task: CaptainTaskItem): ActiveTaskState {
+  return { ...taskWords(task), tone: taskTone(task) };
+}
+
+function taskWords(task: CaptainTaskItem): Omit<ActiveTaskState, "tone"> {
   if (isAtMerge(task))
     // "Ready" alone: the row's leading merge glyph and its PR link already say ship.
     return isWaitingOnShip(task)
-      ? { label: "Ready", full: "Waiting on ship", tone: "success", phase: "Merge" }
+      ? { label: "Ready", full: "Waiting on ship", phase: "Merge" }
       : {
           label: "Merge",
           full: "You answered Ship, Captain is merging",
-          tone: "success",
           phase: "Merge",
         };
   const { crew } = task;
@@ -121,29 +114,27 @@ export function formatActiveTaskState(task: CaptainTaskItem): ActiveTaskState {
   const phase = crewPhase(task, findings || role === "Review");
   switch (crew.state) {
     case "needs-input":
-      return { label: "Needs you", full: `${role} needs input`, tone: "warning", phase };
+      return { label: "Needs you", full: `${role} needs input`, phase };
     case "errored":
-      return { label: "Errored", full: `${role} errored`, tone: "destructive", phase };
+      return { label: "Errored", full: `${role} errored`, phase };
     case "stopped":
       return {
         label: "Stopped",
         full: `${role} stopped until you continue it`,
-        tone: "muted",
         phase,
       };
     case "working":
-      if (role === "Review") return { label: phase, full: "Review running", tone: "active", phase };
+      if (role === "Review") return { label: phase, full: "Review running", phase };
       if (findings) return foundSomething(`${role} working on it`);
-      if (task.ready)
-        return { label: "Updating", full: `${role} updating the change`, tone: "active", phase };
-      return { label: phase, full: `${role} working`, tone: "active", phase };
+      if (task.ready) return { label: "Updating", full: `${role} updating the change`, phase };
+      return { label: phase, full: `${role} working`, phase };
     case "idle": {
       // It reported since it was last told: the Captain holds the next move.
       const reported = crewWaitingOn(crew) === "captain";
       if (findings) return foundSomething(reported ? "waiting on Captain" : `${role} idle`);
       return reported
-        ? { label: "Needs Captain", full: `${role} waiting on Captain`, tone: "active", phase }
-        : { label: "Idle", full: `${role} idle`, tone: "muted", phase };
+        ? { label: "Needs Captain", full: `${role} waiting on Captain`, phase }
+        : { label: "Idle", full: `${role} idle`, phase };
     }
   }
 }
@@ -156,16 +147,15 @@ const crewPhase = (task: CaptainTaskItem, atReview: boolean): ActiveTaskState["p
 };
 
 /** With no crew, all there is to say is its status. */
-const statusAlone = ({ status }: CaptainTaskItem): ActiveTaskState =>
+const statusAlone = ({ status }: CaptainTaskItem): Omit<ActiveTaskState, "tone"> =>
   status === "in_review"
-    ? { label: "In review", full: "In review", tone: "muted", phase: "Review" }
-    : { label: "In progress", full: "In progress", tone: "muted", phase: "Build" };
+    ? { label: "In review", full: "In review", phase: "Review" }
+    : { label: "In progress", full: "In progress", phase: "Build" };
 
 /** A review's findings stand, and who has the next step. */
-const foundSomething = (next: string): ActiveTaskState => ({
+const foundSomething = (next: string): Omit<ActiveTaskState, "tone"> => ({
   label: "Findings",
   full: `Review found something, ${next}`,
-  tone: "active",
   phase: "Review",
 });
 
@@ -224,7 +214,7 @@ function bannerCrewIcon(task: CaptainTaskItem, crew: NonNullable<CaptainTaskItem
   if (isAtMerge(task)) return "GitMerge";
   if (taskWaitingOn(task) === "captain") return "Clock";
   if (crew.state === "working") return crew.role === "Review" ? "Eye" : "Play";
-  return CREW_GLYPH[crew.state]?.icon ?? "MessageSquare";
+  return CREW_GLYPH[crew.state] ?? "MessageSquare";
 }
 
 /** Who the crew waits on, said in a row's tooltip; empty when it waits on no one. */
@@ -325,12 +315,11 @@ function RowPrOverflow({ prs, more }: { prs: readonly ShipPullRequestLink[]; mor
  */
 function PhaseTrack({ state }: { state: ActiveTaskState }) {
   const phase = PHASES.indexOf(state.phase);
-  const moving = state.tone === "active" || state.tone === "success";
   return (
     <span
       className={cn(
         "flex min-w-0 items-center gap-2.5 text-xs @max-sm:gap-1.5 @2xl:w-full",
-        moving ? "text-foreground" : ACTIVE_TONE_CLASS[state.tone],
+        TASK_TONE_CLASS[state.tone],
       )}
     >
       <span aria-hidden className="flex shrink-0 gap-0.75">
@@ -379,14 +368,14 @@ export function RunningRow(props: {
     <RowLine
       icon={
         crew === null ? (
-          <TaskStatusGlyph status={task.status} ready={task.ready} size="sm" />
+          <TaskStatusGlyph task={task} size="sm" />
         ) : crew.state === "stopped" ? (
           <StoppedGlyph className="size-3.5" />
         ) : (
           <Icon
             name={bannerCrewIcon(task, crew)}
             aria-hidden
-            className={cn("size-3.5", ACTIVE_TONE_CLASS[state.tone])}
+            className={cn("size-3.5", TASK_TONE_CLASS[state.tone])}
           />
         )
       }
@@ -447,15 +436,10 @@ function TaskGlyph({ task }: { task: CaptainTaskItem }) {
   const { crew } = task;
   const group = taskGroup(task);
   if (group === "stopped") return <StoppedGlyph className="size-4" />;
-  if (crew === null || isAtMerge(task))
-    return <TaskStatusGlyph status={task.status} ready={task.ready} />;
+  if (crew === null || isAtMerge(task)) return <TaskStatusGlyph task={task} />;
   // Idle crew is the Captain's to move, whether or not it has reported.
   const icon = crew.state === "idle" ? "Clock" : bannerCrewIcon(task, crew);
-  const moving = crew.state === "working" || taskWaitingOn(task) === "captain";
-  const tone = moving
-    ? "text-timeline-accent"
-    : (CREW_GLYPH[crew.state]?.tone ?? "text-muted-foreground");
-  return <Icon name={icon} aria-hidden className={cn("size-4", tone)} />;
+  return <Icon name={icon} aria-hidden className={cn("size-4", TASK_TONE_CLASS[taskTone(task)])} />;
 }
 
 /** The groups whose heading already says what each of their tasks waits for. */
@@ -497,7 +481,12 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
         {task.key}
       </span>
       {word === null ? null : (
-        <span className="min-w-22 shrink-0 text-end text-xs whitespace-nowrap text-muted-foreground max-md:min-w-26">
+        <span
+          className={cn(
+            "min-w-22 shrink-0 text-end text-xs whitespace-nowrap max-md:min-w-26",
+            TASK_TONE_CLASS[state.tone],
+          )}
+        >
           {word}
         </span>
       )}
@@ -557,9 +546,9 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
   );
 }
 
-const GLYPH_ARCS: Record<string, { tone: string; path?: string }> = {
-  in_progress: { tone: "text-attention", path: "M8 8 L8 3.5 A4.5 4.5 0 0 1 12.5 8 Z" },
-  in_review: { tone: "text-timeline-accent", path: "M8 8 L8 3.5 A4.5 4.5 0 1 1 3.5 8 Z" },
+const GLYPH_ARCS: Record<string, string> = {
+  in_progress: "M8 8 L8 3.5 A4.5 4.5 0 0 1 12.5 8 Z",
+  in_review: "M8 8 L8 3.5 A4.5 4.5 0 1 1 3.5 8 Z",
 };
 
 /**
@@ -567,25 +556,22 @@ const GLYPH_ARCS: Record<string, { tone: string; path?: string }> = {
  * todo, a quarter for in progress, three quarters for in review. Ready to ship
  * shows the merge mark the ship ask uses.
  */
-export function TaskStatusGlyph(props: { status: string; ready: boolean; size?: "sm" | "md" }) {
-  const { status, ready, size = "md" } = props;
+function TaskStatusGlyph({ task, size = "md" }: { task: CaptainTaskItem; size?: "sm" | "md" }) {
+  const { status, ready } = task;
+  const tone = TASK_TONE_CLASS[taskTone(task)];
   const sizeClass = size === "sm" ? "size-3.5" : "size-4";
   const box = cn("flex shrink-0 items-center justify-center", sizeClass);
   if (ready) {
     return (
       <span className={box}>
-        <Icon name="GitMerge" aria-hidden className={cn(sizeClass, "text-success")} />
+        <Icon name="GitMerge" aria-hidden className={cn(sizeClass, tone)} />
       </span>
     );
   }
   const arc = GLYPH_ARCS[status];
   return (
     <span className={box}>
-      <svg
-        viewBox="0 0 16 16"
-        aria-hidden
-        className={cn(sizeClass, arc?.tone ?? "text-muted-foreground")}
-      >
+      <svg viewBox="0 0 16 16" aria-hidden className={cn(sizeClass, tone)}>
         <circle
           cx="8"
           cy="8"
@@ -595,7 +581,7 @@ export function TaskStatusGlyph(props: { status: string; ready: boolean; size?: 
           strokeWidth="1.5"
           strokeDasharray={status === "backlog" ? "2 2.2" : undefined}
         />
-        {arc?.path ? <path d={arc.path} fill="currentColor" /> : null}
+        {arc ? <path d={arc} fill="currentColor" /> : null}
       </svg>
     </span>
   );

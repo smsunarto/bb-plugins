@@ -11,7 +11,6 @@ import {
   type HeaderBarGlyph,
   type HeaderBarMenuItem,
   type HeaderBarSegment,
-  type HeaderBarTone,
 } from "@bb-plugins/header-bar";
 import {
   experimental_useAppPanel as useAppPanel,
@@ -24,6 +23,7 @@ import { useHeaderHint, useIsCaptain } from "./header-hints.ts";
 import { useMemo } from "react";
 import type { CrewRosterMember, CrewState } from "../contract/rpc.ts";
 import { OVERVIEW_TAB } from "./overview-default.ts";
+import { CREW_TONE, headerTone } from "./task-tone.ts";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { plural, useCaptainKeyedQuery, useCaptainQuery } from "./rpc-hooks.ts";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
@@ -34,35 +34,19 @@ export const CAPTAIN_HEADER_ROW_ORDER = 20;
 /** Highest precedence for Captain/Crew lineage and crew switcher slots. */
 export const CAPTAIN_SEGMENT_PRIORITY = 10;
 
-const STATE_META: Readonly<
-  Record<CrewState, { label: string; rank: number; glyph: HeaderBarGlyph; tone: HeaderBarTone }>
-> = {
-  "needs-input": {
-    label: "Needs input",
-    rank: 0,
-    glyph: { kind: "dot", tone: "warning" },
-    tone: "warning",
-  },
-  errored: {
-    label: "Errored",
-    rank: 1,
-    glyph: { kind: "dot", tone: "destructive" },
-    tone: "destructive",
-  },
-  working: {
-    label: "Working",
-    rank: 2,
-    glyph: { kind: "dot", tone: "accent", pulse: true },
-    tone: "muted",
-  },
-  stopped: {
-    label: "Stopped",
-    rank: 3,
-    glyph: { kind: "dot", tone: "muted" },
-    tone: "muted",
-  },
-  idle: { label: "Idle", rank: 4, glyph: { kind: "dot", tone: "muted" }, tone: "muted" },
+const STATE_META: Readonly<Record<CrewState, { label: string; rank: number }>> = {
+  "needs-input": { label: "Needs input", rank: 0 },
+  errored: { label: "Errored", rank: 1 },
+  working: { label: "Working", rank: 2 },
+  stopped: { label: "Stopped", rank: 3 },
+  idle: { label: "Idle", rank: 4 },
 };
+
+const stateGlyph = (state: CrewState): HeaderBarGlyph => ({
+  kind: "dot",
+  tone: headerTone(CREW_TONE[state]),
+  ...(state === "working" && { pulse: true }),
+});
 
 const captainSeg = <T extends Omit<HeaderBarSegment, "owner" | "priority">>(
   rest: T,
@@ -101,13 +85,10 @@ function crewThreadsSegment(
   currentThreadId: string,
   onNavigate: (threadId: string, split?: boolean) => void,
 ): HeaderBarSegment {
-  const worst =
-    STATE_META[
-      members.reduce<CrewState>(
-        (acc, m) => (STATE_META[m.state].rank < STATE_META[acc].rank ? m.state : acc),
-        "idle",
-      )
-    ];
+  const worst = members.reduce<CrewState>(
+    (acc, m) => (STATE_META[m.state].rank < STATE_META[acc].rank ? m.state : acc),
+    "idle",
+  );
   return captainSeg({
     slot: "threads",
     testId: "captain-hb-threads",
@@ -115,8 +96,9 @@ function crewThreadsSegment(
       triggerLabel: `${members.length} crew`,
       ariaLabel,
       title,
-      glyph: worst.glyph,
-      tone: worst.tone,
+      glyph: stateGlyph(worst),
+      // The label beside the dot stays quiet while they only work.
+      tone: worst === "working" ? "muted" : headerTone(CREW_TONE[worst]),
       heading: `Crew (${members.length})`,
       testId: "captain-hb-threads-trigger",
       items: members.map((m): HeaderBarMenuItem => {
@@ -127,7 +109,7 @@ function crewThreadsSegment(
           keyText: m.task ?? undefined,
           label: m.title,
           detail: active ? "Current" : m.role === null ? meta.label : `${m.role} · ${meta.label}`,
-          glyph: meta.glyph,
+          glyph: stateGlyph(m.state),
           active,
           onSelect: (opts) => !active && onNavigate(m.threadId, opts?.split),
         };

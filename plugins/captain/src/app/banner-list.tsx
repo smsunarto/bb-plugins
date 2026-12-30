@@ -68,6 +68,7 @@ import {
   keepFocusIn,
   ShipWord,
   useItemCommands,
+  shipTone,
   useShipHold,
   type BannerKind,
 } from "./item-controls.tsx";
@@ -80,6 +81,7 @@ import { hasBlocker, isShipAsk, ShipLines } from "./ship-ask.tsx";
 import { shipStore, useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
 import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
+import { TASK_TONE_CLASS } from "./task-tone.ts";
 import { isStopped } from "./stopped.tsx";
 
 /** A read that failed: what is missing, why, and how to read it again. */
@@ -900,13 +902,9 @@ const glyph = (item: QueueItem, tone = bannerIcon(item).tone) => (
   <Icon name={bannerIcon(item).name} aria-hidden className={cn("size-3.5 shrink-0", tone)} />
 );
 
-/** Green ships in one click, amber needs a look first, and neither is known until its review loads. */
-const shipTone = (hold: object | null | undefined) =>
-  hold === undefined ? undefined : hold === null ? "text-success-foreground" : "text-warning-text";
-
 /** An opened item's glyph, where its closed row has it. */
 function OpenGlyph({ captainId, item }: Pick<ShownRow, "captainId" | "item">) {
-  return glyph(item, shipTone(useShipHold(captainId, item).hold));
+  return glyph(item, shipTone(useShipHold(captainId, item)));
 }
 
 /** The few words that tell an item's own buttons from its neighbours'. */
@@ -1136,10 +1134,10 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
   return (
     <OpeningRow
       {...props}
-      icon={glyph(item, shipTone(hold))}
+      icon={glyph(item, shipTone(stands))}
       fact={
         reason ? (
-          <Fact ref={readRef} tone={!failed && hold?.failed ? "bad" : "warn"}>
+          <Fact ref={readRef} tone={failed || hold?.failed ? "bad" : "warn"}>
             {reason}
           </Fact>
         ) : preview === null ? null : (
@@ -1248,7 +1246,7 @@ function SentRow({ item, sent }: { item: QueueItem; sent: "sending" | "sent" }) 
     <div className={cn(TOUCH_ROW, "flex min-w-0 items-center pe-2")} data-captain-sent={sent}>
       <span className={ROW_GRID}>
         <RowLine
-          icon={glyph(item, "text-muted-foreground")}
+          icon={glyph(item, TASK_TONE_CLASS.muted)}
           title={bannerTitle(item)}
           taskKey={item.task}
           fact={
