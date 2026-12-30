@@ -12,7 +12,8 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   captain: 520,
   devin: 90,
   dotfiles: { initial: 180, total: 860 },
-  genui: 1170,
+  // The gallery and reply slots share the renderer after registration.
+  genui: { initial: 25, total: 1030 },
   // The project folder menu (BBP-241) left 161 bytes under 530,
   // too little for the next small change.
   "gtd-sidebar": 535,
