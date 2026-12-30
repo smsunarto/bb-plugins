@@ -2,11 +2,22 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { transform, type Selector } from "lightningcss";
 import { appBundle } from "./app-bundle";
+import { sheetClasses } from "./shared-ui-styles";
 
-const TOKEN = /\bbbui-[a-f0-9]{12}-[a-z][a-z-]*/g;
+/** A whole class, or the prefix `styles.ts` puts before each of its names. */
+const TOKEN = /\bbbui-[a-f0-9]{12}-(?:[a-z][a-z-]*)?/g;
+const PREFIX = /-$/;
 
-/** Collects the shared-control class tokens across a plugin's app bundle files. */
-function bundleTokens(id: string, dist: string, missing: string[]): Set<string> {
+/**
+ * Collects the shared-control class tokens across a plugin's app bundle files. A prefix stands for
+ * every class of its stylesheet, since the bundle holds all their names.
+ */
+function bundleTokens(
+  id: string,
+  dist: string,
+  sheets: ReadonlyMap<string, readonly string[]>,
+  missing: string[],
+): Set<string> {
   const tokens = new Set<string>();
   for (const file of appBundle(dist).all) {
     const path = join(dist, file);
@@ -14,7 +25,11 @@ function bundleTokens(id: string, dist: string, missing: string[]): Set<string> 
       missing.push(`${id}: app.meta.json lists dist/${file}, which the build did not write`);
       continue;
     }
-    for (const token of readFileSync(path, "utf8").match(TOKEN) ?? []) tokens.add(token);
+    for (const token of readFileSync(path, "utf8").match(TOKEN) ?? []) {
+      const classes = PREFIX.test(token) ? sheets.get(token) : [token];
+      if (!classes) missing.push(`${id}: ${file} has classes of another kit version, ${token}`);
+      for (const name of classes ?? []) tokens.add(name);
+    }
   }
   return tokens;
 }
@@ -39,7 +54,12 @@ function controlClasses(path: string): Set<string> {
   return classes;
 }
 
-function checkPlugin(pluginsDir: string, id: string, missing: string[]): void {
+function checkPlugin(
+  pluginsDir: string,
+  id: string,
+  sheets: ReadonlyMap<string, readonly string[]>,
+  missing: string[],
+): void {
   const manifest = join(pluginsDir, id, "package.json");
   if (!existsSync(manifest)) return;
   const pkg = JSON.parse(readFileSync(manifest, "utf8"));
@@ -55,7 +75,7 @@ function checkPlugin(pluginsDir: string, id: string, missing: string[]): void {
     missing.push(`${id}: build the app before checking CSS`);
     return;
   }
-  const candidates = bundleTokens(id, dist, missing);
+  const candidates = bundleTokens(id, dist, sheets, missing);
   // A plugin using only non-control helpers (such as monokai importing native-shell)
   // has no shared control styles in its tree-shaken bundle.
   if (!candidates.size) {
@@ -74,7 +94,8 @@ function checkPlugin(pluginsDir: string, id: string, missing: string[]): void {
 /** Returns one message per shared-UI consumer under `pluginsDir` whose built CSS lacks a control it uses. */
 export function checkSharedUiCss(pluginsDir: string): string[] {
   const missing: string[] = [];
-  for (const id of readdirSync(pluginsDir)) checkPlugin(pluginsDir, id, missing);
+  const sheets = sheetClasses();
+  for (const id of readdirSync(pluginsDir)) checkPlugin(pluginsDir, id, sheets, missing);
   return missing;
 }
 
