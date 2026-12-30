@@ -23,6 +23,9 @@ const COLOUR = {
  * to ship, and all else has no colour.
  */
 const DECIDED: Record<string, keyof typeof COLOUR> = {
+  "Plan working": "at work",
+  "Plan updating the change": "at work",
+  "Review found something, Plan working on it": "at work",
   "Implement working": "at work",
   "Implement updating the change": "at work",
   "Review found something, Implement working on it": "at work",
@@ -57,7 +60,7 @@ const crewsAs = (role: string) => [
   A.makeCrew("idle", role, undefined, { since: NOW - 10, reportedAt: NOW }),
   ...CREW_STATES.map((state) => A.makeCrew(state, role)),
 ];
-const CREWS = [null, ...crewsAs("Implement"), ...crewsAs("Review")];
+const CREWS = [null, A.makeCrew("working", "Plan"), ...crewsAs("Implement"), ...crewsAs("Review")];
 
 /** One task for every combination of what a task's state is made from. */
 function tasksIn(...statuses: string[]): CaptainTaskItem[] {
