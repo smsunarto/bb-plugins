@@ -242,6 +242,7 @@ describe.each([
   }, 60_000);
 
   test("two taps on an open row's Dismiss take one item off, and answer nothing", async () => {
+    const under: string[] = [];
     for (const height of [844, low]) {
       const page = await openPage(height);
       for (const key of ["ask:a1", "ask:a2", "ask:a4"])
@@ -259,9 +260,13 @@ describe.each([
             () => window.captain.state().sent.length > 0,
           );
           expect(came.sent, `${key}, ${gap} ms, ${height}`).toEqual(["dismiss"]);
+          under.push(came.under);
         }
       await page.context().close();
     }
+    // Another item was there by then: on a phone with its own answer, and else with its title.
+    const next = width < 500 ? /^(?:Ship|Redis|Request changes|Dismiss).*BBP-\d$/u : /BBP-\d/u;
+    expect(under).toContainEqual(expect.stringMatching(next));
   }, 120_000);
 
   test("two taps where an open title had its Dismiss only close the row", async () => {

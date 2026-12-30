@@ -39,6 +39,7 @@ import {
   type ComponentProps,
   type FormEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";
@@ -183,6 +184,33 @@ function StepButton(
   );
 }
 
+/**
+ * Keeps what is worked on clear of the buttons that stay in view: the list scrolls what takes the
+ * focus, or is typed in, past their height and the fade above them. A phone's keyboard makes the
+ * list shorter under a field that has the focus already, so that one is brought back into view.
+ */
+function useClearOf(buttons: RefObject<HTMLElement | null>, on: boolean) {
+  useEffect(() => {
+    const row = buttons.current;
+    const list = row?.closest<HTMLElement>("[data-captain-body]");
+    if (!on || !row || !list || typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(() => {
+      const sticks = getComputedStyle(row).position === "sticky";
+      // The fade is 12px, and a list brings the line that is typed into view, not its whole field.
+      list.style.scrollPaddingBottom = `${(sticks ? row.offsetHeight : 0) + 16}px`;
+      const field = document.activeElement;
+      if (field instanceof HTMLInputElement && list.contains(field))
+        field.scrollIntoView({ block: "nearest" });
+    });
+    sizes.observe(row);
+    sizes.observe(list);
+    return () => {
+      sizes.disconnect();
+      list.style.scrollPaddingBottom = "";
+    };
+  }, [buttons, on]);
+}
+
 /** A step's mark: done, under way, or still to come. */
 const STEP_MARK = {
   done: { icon: "Check", tone: "text-success-foreground", said: "Done" },
@@ -237,6 +265,8 @@ export function GuidedSteps(props: {
   };
   const root = useRef<HTMLElement>(null);
   const onward = useRef<HTMLButtonElement>(null);
+  const buttons = useRef<HTMLDivElement>(null);
+  useClearOf(buttons, banner !== undefined);
 
   const save = async (next: { at: number; mark?: { index: number; outcome: StepOutcome } }) => {
     // Show `progress` after `next` at once, as the server will save it.
@@ -418,7 +448,7 @@ export function GuidedSteps(props: {
           );
         })}
       </ol>
-      <div className={cn("flex min-w-0 flex-col gap-2", banner && IN_VIEW)}>
+      <div ref={buttons} className={cn("flex min-w-0 flex-col gap-2", banner && IN_VIEW)}>
         <div data-captain-step-nav="" className="flex min-w-0 items-center gap-1.5">
           {complete ? (
             <StepButton

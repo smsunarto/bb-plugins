@@ -585,8 +585,8 @@ function LongText(props: {
 const ROW = "flex min-w-0 flex-wrap items-center gap-1.5 max-sm:gap-2";
 const TRAILING = "ms-auto -me-3 flex min-w-0 items-center";
 const ANSWER = "h-8 px-3";
-/** The buttons of a row that never leave each other's line. */
-const TOGETHER = "flex min-w-0 items-center gap-1.5 max-sm:gap-2";
+/** The buttons of a row that never leave each other's line. A pane's narrowest are 8px apart too. */
+const TOGETHER = "flex min-w-0 items-center gap-1.5 max-sm:gap-2 @max-[21.5rem]:gap-2";
 /** Two answers, the clock and Dismiss on a phone's one line: the answers' words come first. */
 const TIGHT = "@max-sm:px-1.5 @max-xs:px-1";
 const TIGHT_GAPS = "@max-xs:gap-1 @max-xs:[&>[data-captain-dismiss]]:ms-1";
@@ -688,7 +688,9 @@ function PlanButtons(props: ModelProps & { children?: ReactNode; dismiss?: React
         {dismiss}
       </div>
       {children ? (
-        <div className={cn(TRAILING, "max-sm:mx-0 max-sm:w-full")}>{children}</div>
+        <div className={cn(TRAILING, "max-sm:mx-0 max-sm:w-full sm:@max-[21.5rem]:-me-1.5")}>
+          {children}
+        </div>
       ) : null}
     </div>
   );
@@ -706,28 +708,32 @@ function NoteButtons(props: BodyProps & { item: NoteItem }) {
     taskUrl: item.taskUrl,
   });
   const alone = link === null && actions.length === 0;
-  /** On a phone the last of them shares its line with Dismiss, and any before it has its own. */
-  const lineOf = (index: number) =>
-    link === null && index === actions.length - 1 ? "min-w-0 max-sm:flex-1" : "max-sm:w-full";
+  // The last of them keeps Dismiss on its line, at any width. On a phone any before it has its own.
+  const last = link === null ? actions.at(-1) : undefined;
   return (
     <div className={cn(ROW, alone && "-ms-3 @max-[21.5rem]:-ms-1.5")}>
-      {actions.map((action, index) => answerButton(props, model, action, lineOf(index)))}
-      {link === null ? null : (
-        <span className="flex min-w-0 max-sm:flex-1">
-          <ReviewLinkItem
-            review={link}
-            label="Open message"
-            testId={link.kind === "message" ? "note-jump-to-message" : "note-open-task"}
-            title="Jump to the Captain’s message"
-            onClick={() => onSeen(item)}
-          />
-        </span>
-      )}
-      <Away
-        {...{ item, onDismiss }}
-        quiet={alone}
-        className="text-muted-foreground hover:text-foreground"
-      />
+      {actions
+        .filter((action) => action !== last)
+        .map((action) => answerButton(props, model, action, "max-sm:w-full"))}
+      <div className={cn(TOGETHER, "max-w-full max-sm:w-full")}>
+        {last ? answerButton(props, model, last, "min-w-0 shrink max-sm:flex-1") : null}
+        {link === null ? null : (
+          <span className="flex min-w-0 max-sm:flex-1">
+            <ReviewLinkItem
+              review={link}
+              label="Open message"
+              testId={link.kind === "message" ? "note-jump-to-message" : "note-open-task"}
+              title="Jump to the Captain’s message"
+              onClick={() => onSeen(item)}
+            />
+          </span>
+        )}
+        <Away
+          {...{ item, onDismiss }}
+          quiet={alone}
+          className="text-muted-foreground hover:text-foreground"
+        />
+      </div>
     </div>
   );
 }
@@ -756,7 +762,11 @@ function Answers(props: BodyProps & { ship: AskItem | null }) {
               cn(
                 TIGHT,
                 "min-w-0 @max-lg:flex-1 @max-lg:justify-center",
-                index === 1 && answers.length === 2 && "@max-lg:min-w-fit!",
+                // Beside a third choice it has that room from 26rem.
+                index === 1 &&
+                  (answers.length === 2 ? "@max-lg:min-w-fit!" : "@[26rem]:min-w-fit!"),
+                // A choice of the ask's own gives way before the clock and Dismiss do.
+                index > 1 && "shrink",
               ),
             ),
           )}
@@ -780,9 +790,9 @@ function Answers(props: BodyProps & { ship: AskItem | null }) {
       <div className={ROW}>
         {actions.slice(0, -1).map((action) => answerButton(props, model, action, "max-sm:w-full"))}
         <div className={cn(TOGETHER, "max-sm:w-full")}>
-          {last ? answerButton(props, model, last, "min-w-0 max-sm:flex-1") : null}
+          {last ? answerButton(props, model, last, "min-w-0 shrink max-sm:flex-1") : null}
           {later()}
-          <Away {...{ item, onDismiss }} fits={PHONE} />
+          <Away {...{ item, onDismiss }} fits={last ? PHONE : undefined} />
         </div>
       </div>
     );

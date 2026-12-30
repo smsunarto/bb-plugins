@@ -1834,11 +1834,11 @@ const inPane = (body: string, width: number, height: number) =>
 /** What is left of that above bb's composer, and below a phone's header. */
 const roomOf = ([width, height]: readonly [number, number]) =>
   width < 768 ? Math.max(132, height - 200 - 48) : Math.max(138, paneOf(width, height) - 178);
-/** The banner as wide as its thread: under the sidebar's share on a phone held sideways. */
+/** The banner as wide as its thread, or as its pane: under the sidebar's share on a phone held sideways. */
 const inThread = <T,>(
   body: string,
   style: string,
-  [width, height]: readonly [number, number],
+  [width, height, pane]: readonly [number, number, number?],
   use: (page: Page) => Promise<T>,
 ) =>
   withRenderedPage(
@@ -1848,7 +1848,7 @@ const inThread = <T,>(
       html: pageHtml(
         style,
         inPane(body, width, height),
-        width >= 640 && width < 1000 ? 476 : Math.min(width - 32, 728),
+        pane ?? (width >= 640 && width < 1000 ? 476 : Math.min(width - 32, 728)),
       ),
     },
     use,
@@ -2222,6 +2222,9 @@ const readDismiss = () => {
 };
 
 describe("Dismiss has a place of its own", () => {
+  const third = { ...ship, options: ["Ship", "Hold", LEGACY_OPTION] };
+  /** What a Captain words itself may be cut, but no answer of the banner's own. */
+  const LONG_WORDS = new Set([LEGACY_OPTION, `Open ${LONG_TASK_KEY}`, F.access.link!.label]);
   test.each<[string, Queue, string]>([
     ["a question", { asks: [decision] }, decision.key],
     ["a question with a long text", { asks: [{ ...decision, detail: LONG_TEXT }] }, decision.key],
@@ -2230,11 +2233,23 @@ describe("Dismiss has a place of its own", () => {
     ["a plan", { asks: [{ ...F.plan, detail: LONG_TEXT }] }, F.plan.key],
     ["guided steps", { asks: [F.steps] }, F.steps.key],
     ["a ship question", { asks: [ship] }, ship.key],
+    ["a ship question with a third choice", { asks: [third] }, ship.key],
     ["a crew thread's form", { crew: [F.sudo] }, F.sudo.key],
     ["a crew thread's plan", { crew: [F.planRequest] }, F.planRequest.key],
     ["a Captain problem", { asks: [health] }, health.key],
+    ["a problem with nothing to press", { asks: [{ ...health, action: null }] }, health.key],
     ["a blocker", { notes: [F.note("n3", "blocker")] }, "note:n3"],
+    [
+      "a blocker with a page to open",
+      { notes: [F.note("n3", "blocker", { link: F.access.link! })] },
+      "note:n3",
+    ],
     ["an update", { notes: [F.note("n1", "answer")] }, "note:n1"],
+    [
+      "an update that leads to its task",
+      { notes: [F.note("n1", "answer", { messageSeq: null, task: LONG_TASK_KEY })] },
+      "note:n1",
+    ],
     [
       "an update that leads nowhere",
       { notes: [F.note("n1", "answer", { task: null, messageSeq: null })] },
@@ -2254,13 +2269,25 @@ describe("Dismiss has a place of its own", () => {
         [390, 844],
         [360, 740],
         [320, 568],
+        // A pane beside others, on a computer and on a tablet.
+        ...[690, 640, 600, 560, 520, 512, 476, 400, 360, 340, 300].map(
+          (pane) => [1280, 900, pane] as const,
+        ),
+        [900, 768, 330],
+        [700, 768, 330],
+        [900, 768, 300],
       ] as const) {
         const at = size.join("×");
         await inThread(body, style, size, async (page) => {
           for (const block of ["nearest", "end"] as const) {
             await scrollItem(page, block);
             const seen = await page.evaluate(readDismiss);
-            expect(seen, `${at}, ${block}`).toMatchObject({
+            // Three choices, the clock and Dismiss leave a phone too little for all of their words.
+            const short = queue.asks?.[0] === third && (size[2] ?? size[0]) < 416;
+            const cut = seen.cut.filter(
+              (text) => !LONG_WORDS.has(text) && !(short && text === "Request changes"),
+            );
+            expect({ ...seen, cut }, `${at}, ${block}`).toMatchObject({
               inTitle: 0,
               // It is the last on a line of buttons as tall as it is, none cut or over another.
               last: true,
@@ -2287,7 +2314,10 @@ describe("Dismiss has a place of its own", () => {
   );
 
   test("the X takes the word's place only where a row has no room for it", async () => {
-    const word = async (item: AskItem | typeof F.sudo, size: readonly [number, number]) => {
+    const word = async (
+      item: AskItem | typeof F.sudo | typeof health,
+      size: readonly [number, number],
+    ) => {
       const queue = item.kind === "ask" ? { asks: [item] } : { crew: [item] };
       const { body, style } = await openMarkup(queue, item.key, undefined, reviews);
       return inThread(body, style, size, (page) =>
@@ -2307,6 +2337,8 @@ describe("Dismiss has a place of its own", () => {
     expect(await across(ship)).toEqual([false, false, true]);
     expect(await across({ ...F.plan, detail: PAIR })).toEqual([false, false, true]);
     expect(await across(F.sudo)).toEqual([false, true, true]);
+    // Beside the clock alone there is room at any width.
+    expect(await across({ ...health, action: null })).toEqual([true, true, true]);
     expect(await across(decision)).toEqual([true, true, true]);
     expect(await across(F.steps)).toEqual([true, true, true]);
   }, 60_000);
