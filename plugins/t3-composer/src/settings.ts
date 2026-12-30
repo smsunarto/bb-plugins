@@ -15,7 +15,7 @@ export function defineComposerSettings(bb: BbPluginApi) {
       type: "boolean",
       label: "Suggest next prompt",
       description:
-        "Show a predicted next message in the empty composer after a completed turn. Press Tab to accept or Escape to dismiss. Runs a stateless `claude -p --model haiku` call on your Claude plan.",
+        "Show a predicted next message in the empty composer after a completed turn. Press Tab or Right Arrow to accept or Escape to dismiss. Runs a stateless `claude -p --model haiku` call on your Claude plan.",
       default: false,
     },
   });
