@@ -80,8 +80,11 @@ export function bindMarkdown(
     transformOut?(source: string): string;
   } = {},
 ): MarkdownSession {
-  let source = value;
+  let frontmatter = "";
   let loaded: MarkdownBlocks;
+  // Length validation, onUpdate and a controlled value echo can all ask
+  // for the same immutable document. Keep only one result per source map.
+  let last: { doc: Node; body: string } | undefined;
   const display = (text: string) => transforms.transformIn?.(text) ?? text;
   const serialize = (nodes: Node[]): string => {
     const text: string = editor.storage.markdown.serializer.serialize(
@@ -90,22 +93,29 @@ export function bindMarkdown(
     return transforms.transformOut?.(text) ?? text;
   };
   const session: MarkdownSession = {
-    getMarkdown: (doc = editor.state.doc) =>
-      parseMarkdownDocument(source).frontmatter +
-      saveMarkdownBlocks({ state: { doc } }, loaded, serialize),
+    getMarkdown(doc = editor.state.doc) {
+      // A custom transform can depend on state outside the document.
+      const cacheable = !transforms.transformOut;
+      if (cacheable && last?.doc === doc) return frontmatter + last.body;
+      const body = saveMarkdownBlocks({ state: { doc } }, loaded, serialize);
+      last = cacheable ? { doc, body } : undefined;
+      return frontmatter + body;
+    },
     load(next) {
+      const parsed = parseMarkdownDocument(next);
       if (loaded && next === session.getMarkdown()) {
-        source = next;
+        frontmatter = parsed.frontmatter;
         return;
       }
       loaded = loadMarkdownBlocks(
         editor,
-        parseMarkdownDocument(next).body,
+        parsed.body,
         display,
         false,
         loaded && { loaded, serialize },
       );
-      source = next;
+      frontmatter = parsed.frontmatter;
+      last = undefined;
     },
     hasHiddenContent: () =>
       loaded.blocks.some((block) => block.source.trim() !== "" && block.nodes.length === 0),
@@ -121,9 +131,15 @@ export function createMarkdownEditor(
     transformOut?(source: string): string;
   },
 ) {
-  const { value, transformIn, transformOut, ...editorOptions } = options;
+  const {
+    value,
+    transformIn: _transformIn,
+    transformOut: _transformOut,
+    ...editorOptions
+  } = options;
   const editor = new Editor({ extensions: markdownExtensions(), ...editorOptions, content: "" });
-  const session = bindMarkdown(editor, value, { transformIn, transformOut });
+  // Preserve accessors for transforms supplied by a controlled editor.
+  const session = bindMarkdown(editor, value, options);
   return { editor, session };
 }
 

@@ -162,7 +162,9 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         },
       },
       transformIn: (text) => latest.current.transformIn?.(text) ?? text,
-      transformOut: (text) => latest.current.transformOut?.(text) ?? text,
+      get transformOut() {
+        return latest.current.transformOut;
+      },
     });
     editorRef.current = editor;
     sessionRef.current = session;
