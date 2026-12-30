@@ -1,0 +1,372 @@
+// How the list draws a thread bb's concurrency limit holds, and one that waits
+// for a hidden worker it holds, from render to render. What bb's queue says is
+// in waiting-work.test.ts.
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, jest } from "bun:test";
+import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
+import { CLAIM_MS } from "../lib/waiting-work.ts";
+import {
+  CAPTAIN_RUNNING_PLUGINS,
+  heldMessage,
+  installInboxDomShims,
+  makeSidebarProjects,
+  makeSidebarThread as thread,
+  notice,
+  SLOTS,
+  worker,
+} from "./helpers.ts";
+
+const { document } = installInboxDomShims();
+/** Runs what the list's one title observer does after a layout. */
+let resize: (elements: readonly Element[]) => void = () => {};
+globalThis.ResizeObserver = class {
+  constructor(callback: ResizeObserverCallback) {
+    const previous = resize;
+    resize = (elements) => {
+      previous(elements);
+      callback(
+        elements.map((target) => ({ target }) as ResizeObserverEntry),
+        this,
+      );
+    };
+  }
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
+const { act, cleanup, configure } = await import("@testing-library/react");
+const { installTestPluginRuntime, loadPluginApp, renderSlot } =
+  await import("@get-bb/plugin-sdk/testing/app");
+installTestPluginRuntime();
+const { disposeCaptainAvailability } = await import("../hooks/use-captain.ts");
+const app = await loadPluginApp(() => import("../app.tsx"));
+const inbox = app.threadLists[0]!;
+
+const LINE = `Waiting for a free slot: ${SLOTS}`;
+const RUNS = { status: "active", runtimeStatus: "active", indicator: "runtime" } as const;
+
+/** What bb has: its queue, the hidden advisors, and the roster the app holds. */
+let queue: object[] = [];
+let advisors: object[] = [];
+let marks: object[] = [];
+let queueReads = 0;
+let queueFails = false;
+let roster: readonly PluginSidebarThread[] = [];
+let listeners = new Set<() => void>();
+let changed: (event: object) => void = () => {};
+/** Every section thread "a" stood in, and what its slot drew, at each change of the page. */
+let seen: string[] = [];
+
+const runtime = (globalThis as never as { __bbPluginRuntime: Runtime }).__bbPluginRuntime;
+interface Runtime {
+  pluginSdkApp: Record<"experimental_useSidebarThreads", (options?: unknown) => object>;
+  react: typeof import("react");
+}
+const readRoster = runtime.pluginSdkApp.experimental_useSidebarThreads;
+runtime.pluginSdkApp.experimental_useSidebarThreads = (options) => {
+  const state = readRoster(options);
+  const threads = runtime.react.useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    () => roster,
+  );
+  return runtime.react.useMemo(() => ({ ...state, threads }), [state, threads]);
+};
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  configure({ reactStrictMode: false });
+  queue = [];
+  advisors = [];
+  marks = [];
+  queueReads = 0;
+  queueFails = false;
+  listeners = new Set();
+  localStorage.clear();
+});
+afterEach(() => {
+  cleanup();
+  disposeCaptainAvailability();
+  jest.clearAllTimers();
+  jest.useRealTimers();
+});
+
+const advance = async (ms: number) => {
+  for (let round = 0; round < 3; round++) await act(async () => jest.advanceTimersByTime(0));
+  await act(async () => jest.advanceTimersByTime(ms));
+  await act(async () => jest.advanceTimersByTime(0));
+};
+const row = (id: string) => document.querySelector(`[data-gtd-row="${id}"]`);
+const link = (id: string) => row(id)!.querySelector("a")!;
+const clock = (id: string) =>
+  row(id)!.querySelector('.gtd-status-slot [data-icon="Clock"]')?.getAttribute("aria-label");
+const sectionOf = (id: string) => {
+  const region = row(id)?.closest('section, [role="region"]');
+  const name = region?.getAttribute("aria-labelledby");
+  return region?.getAttribute("aria-label") ?? document.getElementById(name ?? "")?.textContent;
+};
+const place = (id = "a") => `${sectionOf(id)}${clock(id) === undefined ? "" : ", clock"}`;
+
+async function draw(threads: readonly PluginSidebarThread[], phone = false) {
+  roster = threads;
+  const slot = renderSlot(
+    inbox,
+    {
+      activeThreadId: null,
+      activeProjectId: null,
+      isCompactViewport: phone,
+      onNavigate() {},
+      experimental_scrollElement: document.body,
+    },
+    {
+      pluginId: "gtd-sidebar",
+      settings: {},
+      realtimeConnectionState: "connected",
+      sidebarThreads: {
+        status: "ready",
+        threads,
+        projects: makeSidebarProjects(),
+        sections: [],
+        experimental_archived: {
+          status: "ready",
+          hasNextPage: false,
+          isFetchingNextPage: false,
+          isFetchNextPageError: false,
+          fetchNextPage: async () => {},
+        },
+      },
+      rpc: {
+        listLifecycle: () => ({ rows: [] }),
+        listExpandedThreads: () => ({ threadIds: ["family"] }),
+        listAutomationThreads: () => ({ threadIds: [] }),
+        listAutoSettle: () => ({ overrides: {} }),
+        listBlocked: () => ({ marks }),
+        listGroups: () => ({ groups: [] }),
+        captains: () => ({ ids: ["cap"] }),
+        hiddenCaptains: () => ({ ids: [] }),
+        needsYou: () => ({}),
+      },
+      sdk: {
+        subscribe: ({ event, callback }: { event: string; callback: typeof changed }) => {
+          if (event === "thread:changed") changed = callback;
+          return () => {};
+        },
+        threads: {
+          list: async ({ originPluginId }: { originPluginId?: string }) =>
+            originPluginId === "scott-advisor" ? advisors : [],
+          queue: {
+            list: async () => {
+              queueReads += 1;
+              if (queueFails) throw new Error("offline");
+              return queue;
+            },
+          },
+        },
+        hosts: { list: async () => [] },
+        plugins: { list: async () => ({ plugins: CAPTAIN_RUNNING_PLUGINS }) },
+        system: { config: async () => ({ primaryHostId: "local" }) },
+      },
+    } as never,
+  );
+  await advance(10);
+  seen = [place()];
+  const watch = new MutationObserver(() => {
+    if (row("a") && place() !== seen.at(-1)) seen.push(place());
+  });
+  watch.observe(document.body, { subtree: true, childList: true, attributes: true });
+  return slot;
+}
+
+/** bb changes its queue or its hidden threads, and says so. */
+async function bb(change: () => void, kind = "queue-changed", ms = 260) {
+  change();
+  await act(async () => changed({ id: "a", changes: [kind] }));
+  await advance(ms);
+}
+/** bb's own list shows a new state of thread "a", at once. */
+const rosterShows = (overrides: Partial<PluginSidebarThread>) =>
+  act(async () => {
+    roster = roster.map((entry) => (entry.id === "a" ? thread("a", overrides) : entry));
+    for (const listener of listeners) listener();
+  });
+
+describe("a held thread's row", () => {
+  for (const phone of [false, true]) {
+    it(`stands in Waiting with a still clock and bb's reason${phone ? ", on a phone" : ""}`, async () => {
+      queue = [heldMessage("a")];
+      await draw([thread("a"), thread("free"), thread("runs", RUNS)], phone);
+      assert.deepEqual(["a", "free", "runs"].map(place), [
+        "Waiting, clock",
+        "Next Action",
+        "Waiting",
+      ]);
+      assert.equal(clock("a"), LINE);
+      const slot = row("a")!.querySelector(".gtd-status-slot")!;
+      assert.ok(link("a").getAttribute("aria-describedby")!.split(" ").includes(slot.id));
+      const icon = slot.querySelector('[data-icon="Clock"]')!;
+      assert.equal(icon.getAttribute("class"), "size-3.5 text-muted-foreground");
+      assert.ok(slot.querySelector('[class*="animate"]') === null);
+    });
+  }
+
+  it("says the reason in its tooltip, above why it is blocked", async () => {
+    queue = [heldMessage("a"), heldMessage("b")];
+    marks = [{ threadId: "b", reason: "The review", markedAt: 1 }];
+    await draw([thread("a"), thread("b"), thread("free")]);
+    const text = (id: string) => row(id)!.querySelector(".gtd-fading-text")!;
+    act(() => resize(["a", "b", "free"].map(text)));
+    assert.equal(link("a").title, LINE);
+    assert.equal(link("b").title, `${LINE}\nBlocked: The review`);
+    assert.ok(!link("free").hasAttribute("title"));
+    assert.equal(place("b"), "Waiting, clock");
+  });
+
+  it("is not what comes next, even beside a question in its family", async () => {
+    queue = [heldMessage("a"), heldMessage("child")];
+    await draw([
+      thread("a", { latestAttentionAt: 900 }),
+      thread("family", { latestAttentionAt: 800 }),
+      thread("child", { parentThreadId: "family", createdAt: 1 }),
+      thread("asks", { parentThreadId: "family", hasPendingInteraction: true }),
+    ]);
+    assert.equal(place("child"), "Next Action, clock");
+    assert.equal(window.__bbGtdSidebarNextAction?.(), "family");
+    assert.equal(window.__bbGtdSidebarNextAction?.("family"), "asks");
+  });
+
+  it("keeps Pinned and Captains, with the clock", async () => {
+    queue = [heldMessage("pin"), heldMessage("cap")];
+    await draw([
+      thread("pin", { isPinned: true }),
+      thread("cap", { projectId: "two", originPluginId: "captain" }),
+      thread("a"),
+    ]);
+    assert.deepEqual(["pin", "cap", "a"].map(place), [
+      "Pinned, clock",
+      "Captains, clock",
+      "Next Action",
+    ]);
+  });
+});
+
+describe("a held thread, as bb goes on", () => {
+  it("stays in Waiting through each recheck and into its turn", async () => {
+    queue = [heldMessage("a")];
+    await draw([thread("a"), thread("other")]);
+    // bb takes the message out while it asks the limit again, and puts it back.
+    await bb(() => (queue = []));
+    await bb(() => (queue = [heldMessage("a")]));
+    await advance(CLAIM_MS * 2);
+    assert.deepEqual(seen, ["Waiting, clock"]);
+    // Then a slot is free: the message goes first, and the turn shows a moment later.
+    await bb(() => (queue = []));
+    await advance(600);
+    await rosterShows(RUNS);
+    await advance(CLAIM_MS * 2);
+    assert.deepEqual(seen, ["Waiting, clock", "Waiting"]);
+  });
+
+  it("goes back to what it was when the message is deleted", async () => {
+    queue = [heldMessage("a")];
+    marks = [{ threadId: "marked", reason: "The review", markedAt: 1 }];
+    const failed = { isUnread: true, indicator: "unread-error", status: "error" } as const;
+    await draw([thread("a", failed), thread("marked"), thread("other")]);
+    assert.equal(place("marked"), "Blocked");
+    await bb(() => (queue = [heldMessage("a"), heldMessage("marked")]));
+    assert.deepEqual([place(), place("marked")], ["Waiting, clock", "Waiting, clock"]);
+    await bb(() => (queue = []));
+    await advance(CLAIM_MS);
+    assert.deepEqual([place(), place("marked")], ["Next Action", "Blocked"]);
+    assert.ok(row("a")!.querySelector(".gtd-status-slot")!.innerHTML.includes("unread-error"));
+  });
+
+  it("asks bb for one list, however many threads are held", async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => `t${i}`);
+    queue = ids.map((id) => heldMessage(id));
+    await draw([thread("a"), ...ids.map((id) => thread(id))]);
+    assert.equal(queueReads, 1);
+    await bb(() => {});
+    assert.equal(queueReads, 2);
+    await advance(60_000);
+    assert.equal(queueReads, 2);
+  });
+
+  it("reads again after bb was away, and keeps what it knew until then", async () => {
+    queue = [heldMessage("a")];
+    const slot = await draw([thread("a"), thread("b")]);
+    queueFails = true;
+    await bb(() => {});
+    assert.equal(place(), "Waiting, clock");
+    await slot.behavior.setRealtimeConnectionState("reconnecting");
+    queueFails = false;
+    queue = [heldMessage("a"), heldMessage("b")];
+    await slot.behavior.setRealtimeConnectionState("connected");
+    await advance(10);
+    assert.equal(place("b"), "Waiting, clock");
+  });
+});
+
+describe("a thread that waits for its advisor", () => {
+  const advisor = (status: string) => [worker("adv", status, { parentThreadId: "a" })];
+
+  it("stays in Waiting from the held request to its own turn with the advice", async () => {
+    advisors = advisor("pending");
+    queue = [heldMessage("adv")];
+    await draw([thread("a"), thread("other")]);
+    assert.equal(clock("a"), LINE);
+    // The request goes out, and the advisor works.
+    await bb(() => (queue = []));
+    await bb(() => (advisors = advisor("active")), "status-changed");
+    await advance(CLAIM_MS * 2);
+    assert.deepEqual(seen, ["Waiting, clock", "Waiting"]);
+    // It is done. bb holds its news back for two seconds, longer when more comes in.
+    await bb(() => {
+      advisors = advisor("idle");
+      queue = [notice("a", "adv", "completed")];
+    }, "status-changed");
+    await advance(5_000);
+    // The limit holds the news, then lets it through.
+    await bb(() => (queue = []));
+    await bb(() => (queue = [notice("a", "adv", "completed", heldMessage("a").waitingOn)]));
+    await advance(5_000);
+    await bb(() => (queue = []));
+    await rosterShows(RUNS);
+    await advance(5_000);
+    assert.deepEqual(seen, ["Waiting, clock", "Waiting", "Waiting, clock", "Waiting"]);
+  });
+
+  it("shows the clock again for a later review that is held", async () => {
+    advisors = advisor("idle");
+    await draw([thread("a"), thread("other")]);
+    assert.equal(place(), "Next Action");
+    await bb(() => (queue = [heldMessage("adv")]));
+    assert.equal(place(), "Waiting, clock");
+    // The request is taken back.
+    await bb(() => (queue = []));
+    await advance(CLAIM_MS);
+    assert.equal(place(), "Next Action");
+  });
+
+  for (const status of ["failed", "interrupted"])
+    it(`is the user's again once the advisor's turn ${status}`, async () => {
+      advisors = advisor("active");
+      await draw([thread("a"), thread("other")]);
+      assert.equal(place(), "Waiting");
+      await bb(() => {
+        advisors = advisor(status === "failed" ? "error" : "idle");
+        queue = [notice("a", "adv", status)];
+      }, "status-changed");
+      assert.equal(place(), "Next Action");
+    });
+
+  it("shows its own turn while it runs, whatever the advisor waits for", async () => {
+    advisors = advisor("idle");
+    queue = [heldMessage("adv")];
+    await draw([thread("a", RUNS), thread("other")]);
+    assert.equal(place(), "Waiting");
+    await rosterShows({});
+    assert.equal(place(), "Waiting, clock");
+  });
+});

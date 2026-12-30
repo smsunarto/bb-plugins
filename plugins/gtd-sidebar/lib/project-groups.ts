@@ -1,6 +1,7 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { arrayMove } from "@dnd-kit/sortable";
 import type { InboxShelf, InboxThreadNode, VisibleInboxRow } from "./inbox-tree.ts";
+import { heldReason } from "./held.ts";
 import { isLongLivedThread } from "./long-lived.ts";
 import type { CustomGroupMeta } from "./thread-groups.ts";
 
@@ -131,12 +132,14 @@ export function needsUser(thread: PluginSidebarThread): boolean {
  */
 function familyNeedsUser(node: InboxThreadNode): boolean {
   const status = node.statusThread;
+  const reader = isLongLivedThread(node.thread) ? node.thread : status;
   return (
     status.hasPendingInteraction ||
     status.indicator === "waiting-for-input" ||
     status.indicator === "unread-error" ||
     status.indicator === "unread-success" ||
-    (isLongLivedThread(node.thread) ? node.hasUnread : status.isUnread)
+    // A thread whose next turn is held in line waits, whatever it left unread.
+    (reader.isUnread && heldReason(reader) === undefined)
   );
 }
 

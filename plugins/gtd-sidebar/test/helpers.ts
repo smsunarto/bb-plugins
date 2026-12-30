@@ -16,6 +16,60 @@ export const CAPTAIN_RUNNING_PLUGINS = [
   { id: "captain", enabled: true, status: "running" },
 ] as const;
 
+/** `sdk.threads.queue` with no message waiting anywhere. */
+export const EMPTY_QUEUE = { list: async () => [] };
+
+/** bb's reason for a turn its concurrency limit holds. */
+export const SLOTS = "16 of 16 running on host Dev PC";
+
+/** A message in bb's queue, simply next in line unless `overrides` say more. */
+export const message = (threadId: string, overrides: object = {}) => ({
+  id: `msg_${threadId}`,
+  threadId,
+  waitingOn: null as object | null,
+  failureReason: null,
+  systemNotice: null,
+  payload: { kind: "inline" },
+  ...overrides,
+});
+
+/** One bb's concurrency limit holds. */
+export const heldMessage = (threadId: string, overrides: object = {}) =>
+  message(threadId, {
+    waitingOn: { kind: "plugin", pluginId: "concurrency-limit", reason: SLOTS },
+    ...overrides,
+  });
+
+/** bb's news to `threadId` of how a child's turn ended, which it gathers for two seconds. */
+export const notice = (
+  threadId: string,
+  child: string,
+  status: string,
+  waitingOn: object | null = { kind: "time" },
+) =>
+  message(threadId, {
+    waitingOn,
+    systemNotice: {
+      kind: `child-${status}`,
+      subject: {
+        kind: "thread",
+        threadId: child,
+        threadName: child,
+        outcomes: [{ threadId: child, status }],
+      },
+    },
+  });
+
+/** A hidden worker of the thread `parent`. */
+export const worker = (id: string, status: string, overrides: object = {}) => ({
+  id,
+  parentThreadId: "parent",
+  lifecycleOwnerThreadId: null,
+  visibility: "hidden",
+  status,
+  ...overrides,
+});
+
 export function makeSidebarThread(
   id: string,
   overrides?: Partial<PluginSidebarThread>,
@@ -474,6 +528,7 @@ export async function withGtdPlugin<T>(
     sdk: {
       subscribe: () => () => {},
       ...options.sdk,
+      threads: { list: async () => [], queue: EMPTY_QUEUE, ...options.sdk?.threads },
     },
   });
   await plugin(host.bb);

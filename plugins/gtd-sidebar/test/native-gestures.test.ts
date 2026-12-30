@@ -8,6 +8,7 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
 import {
+  EMPTY_QUEUE,
   deferred,
   dispatchTouch as dispatchTouches,
   installFakeNativeBridge,
@@ -81,6 +82,7 @@ import {
           threads: {
             unarchive: async () => ({ ok: true }),
             update: async () => ({ ok: true }),
+            queue: EMPTY_QUEUE,
             list: async () => {
               host.calls.workerListCalls += 1;
               return [];

@@ -5,6 +5,7 @@
 import type { InboxShelf, VisibleInboxRow } from "./inbox-tree.ts";
 import type { ProjectGroup } from "./project-groups.ts";
 import type { ThreadGroupRecord } from "./rpc-contract.ts";
+import { heldReason } from "./held.ts";
 import { isThreadWorking } from "./lifecycle.ts";
 
 /** Curated icon names supported for thread groups (must exist in `components/hugeicon.tsx`). */
@@ -34,7 +35,7 @@ export function normalizeGroupIcon(icon: string | undefined | null): ThreadGroup
 export interface CustomGroupUrgency {
   /** Families needing user input/approval or with an unread error. */
   urgentCount: number;
-  /** Families with unread replies or status needing attention. */
+  /** Families with unread replies or status needing attention. A reply waits while the next turn is held. */
   attentionCount: number;
   /** True when at least one member is actively working. */
   hasWorking: boolean;
@@ -64,7 +65,10 @@ export function computeCustomGroupUrgency(rows: readonly VisibleInboxRow[]): Cus
     if (isError || isWaitingInput) {
       urgentCount += 1;
       attentionCount += 1;
-    } else if (row.isUnread || status.indicator === "unread-success") {
+    } else if (
+      (row.isUnread && heldReason(row.node.thread) === undefined) ||
+      status.indicator === "unread-success"
+    ) {
       attentionCount += 1;
     }
     if (isThreadWorking(status)) hasWorking = true;

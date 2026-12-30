@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, it } from "vite-plus/test";
 import { failedRead } from "@bb-plugins/testing/unanswered";
 import type { ProjectFolder } from "../lib/rpc-contract.ts";
 import {
+  EMPTY_QUEUE,
   dispatchTouch,
   installInboxDomShims,
   makeSidebarProjects,
@@ -106,7 +107,7 @@ async function mount({
       },
       sdk: {
         subscribe: () => () => {},
-        threads: { list: async () => [] },
+        threads: { list: async () => [], queue: EMPTY_QUEUE },
         hosts: { list: async () => [] },
         plugins: { list: async () => ({ plugins: [] }) },
         system: { config: async () => ({ primaryHostId: "mac" }) },

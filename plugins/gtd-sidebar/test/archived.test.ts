@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import {
+  EMPTY_QUEUE,
   deferred,
   installInboxDomShims,
   makeSettledThread,
@@ -121,6 +122,7 @@ const slotOptions = (threads: readonly PluginSidebarThread[]) => ({
       };
     },
     threads: {
+      queue: EMPTY_QUEUE,
       list: async ({ archived, offset = 0, limit, signal, threadIds }: ListArgs) => {
         if (threadIds) return archive.filter(({ id }) => threadIds.includes(id));
         if (archived !== true) return [];

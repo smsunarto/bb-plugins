@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import {
+  EMPTY_QUEUE,
   CAPTAIN_RUNNING_PLUGINS,
   deferred,
   installInboxDomShims,
@@ -98,7 +99,7 @@ function mount({
     sdk: {
       subscribe: () => () => {},
       ...sdk,
-      threads: { list: async () => [], ...sdk?.["threads"] },
+      threads: { list: async () => [], queue: EMPTY_QUEUE, ...sdk?.["threads"] },
       hosts: { list: async () => [], ...sdk?.["hosts"] },
       plugins: { list: async () => ({ plugins: [] }), ...sdk?.["plugins"] },
       system: { config: async () => ({ primaryHostId: "local" }), ...sdk?.["system"] },
@@ -211,6 +212,7 @@ describe("a read that decides where a thread goes", () => {
     ["groups", { rpc: { listGroups: held } }],
     ["open families", { rpc: { listExpandedThreads: held } }],
     ["hidden workers", { sdk: { threads: { list: held } } }],
+    ["the messages in line", { sdk: { threads: { queue: { list: held } } } }],
     ["the archive", { archived: "loading" }],
   ];
   // Past 250 ms, when the list used to draw whatever it had.
@@ -311,7 +313,7 @@ describe("this browser's copy of the last answers", () => {
         Object.entries({ ...ANSWERS, ...saved }).map(([method, answer]) => [method, after(answer)]),
       ),
       sdk: {
-        threads: { list: after(() => []) },
+        threads: { list: after(() => []), queue: { list: after(() => []) } },
         plugins: { list: after(() => ({ plugins: [] })) },
       },
     });
@@ -386,7 +388,7 @@ describe("a read that failed", () => {
     ["blocked threads", (read) => ({ rpc: { listBlocked: read } })],
     ["groups", (read) => ({ rpc: { listGroups: read } })],
     ["open threads", (read) => ({ rpc: { listExpandedThreads: read } })],
-    ["running reviews", (read) => ({ sdk: { threads: { list: read } } })],
+    ["waiting threads", (read) => ({ sdk: { threads: { list: read } } })],
     ["settings", (read) => ({ settings: null, sdk: { plugins: { getSettings: read } } })],
   ];
   it.each(names)("lets the list draw, and names %s with Retry", async (name, options) => {
@@ -516,7 +518,7 @@ describe("a read that never answers", () => {
       },
     });
     await advance(READ_DEADLINE_MS + 100);
-    assert.ok(slot.getByText("Couldn’t load running reviews."));
+    assert.ok(slot.getByText("Couldn’t load waiting threads."));
     fireEvent.click(slot.getByRole("button", { name: "Retry" }));
     await advance(100);
     assert.deepEqual(

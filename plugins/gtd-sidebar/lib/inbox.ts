@@ -1,4 +1,5 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
+import { heldLine } from "./held.ts";
 import { isThreadWorking } from "./lifecycle.ts";
 
 export type ActiveSection = "next-action" | "waiting";
@@ -7,7 +8,8 @@ export type ActiveSection = "next-action" | "waiting";
  * The active section whose next move can change the thread.
  *
  * A pending interaction always needs the user, even when background work is
- * still live. Otherwise the user waits only while the agent is working.
+ * still live. Otherwise the user waits only while the agent is working, or
+ * while its next turn waits in line (`holdThread`).
  */
 export function activeSectionFor(thread: PluginSidebarThread): ActiveSection {
   return thread.hasPendingInteraction || !isThreadWorking(thread) ? "next-action" : "waiting";
@@ -18,7 +20,18 @@ export function asksUser(thread: PluginSidebarThread): boolean {
   return thread.hasPendingInteraction || thread.indicator === "waiting-for-input";
 }
 
-/** What speaks for a thread over its own blocked mark: a question, a failed turn, live work. */
+/**
+ * The thread as one whose next turn bb's concurrency limit holds: at work, with
+ * nothing for the user to do, whatever its last turn left. A question it asks,
+ * or work it already does, speaks first, and leaves it as it is.
+ */
+export function holdThread(thread: PluginSidebarThread, reason: string): PluginSidebarThread {
+  if (asksUser(thread) || isThreadWorking(thread)) return thread;
+  const held = { heldReason: reason, indicatorLabel: heldLine(reason) };
+  return { ...thread, ...held, indicator: "queued-waiting" };
+}
+
+/** What speaks for a thread over its own blocked mark: a question, a failed turn, live or held work. */
 export function outranksBlocked(thread: PluginSidebarThread): boolean {
   return asksUser(thread) || thread.indicator === "unread-error" || isThreadWorking(thread);
 }

@@ -2,83 +2,52 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   useRealtimeConnectionState,
   useSdk,
-  type PluginBrowserBbSdk,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import * as z from "zod";
 import { READ_DEADLINE_MS } from "../lib/read-until-answered";
+import { holdThread } from "../lib/inbox";
 import { saveAnswer, useSavedAnswer } from "../lib/saved-answer";
+import {
+  CLAIM_MS,
+  createTurnMemory,
+  readWork,
+  waitingWork,
+  type WaitingWork,
+} from "../lib/waiting-work";
 import { useTimedRead, type ListRead } from "./use-list-gate";
 
-type WorkerList = Awaited<ReturnType<PluginBrowserBbSdk["threads"]["list"]>>;
-
 const SAVED = "workers";
-const savedCounts = z.array(z.tuple([z.string(), z.number()]));
-const RUNNING = new Set(["pending", "starting", "active", "stopping"]);
-/** Plugins whose workers run hidden under the thread that launched them. */
-const WORKER_PLUGINS = ["review", "scott-engineering", "scott-advisor"];
-const WORKER_CHANGES = new Set([
+const savedWork = z.array(
+  z.tuple([z.string(), z.object({ workers: z.number(), held: z.string().optional() })]),
+);
+const WORK_CHANGES = new Set([
   "thread-created",
   "parent-changed",
   "status-changed",
   "archived-changed",
   "thread-deleted",
+  "queue-changed",
 ]);
 
-/** bb's largest `threads.list` page; a short page ends the read. */
-export const WORKER_PAGE_SIZE = 500;
-
-/** How long a burst of worker changes waits for quiet before one lookup. */
+/** How long a burst of changes waits for quiet before one lookup. */
 const BURST_DEBOUNCE_MS = 250;
 /** The longest a steady stream of changes holds its lookup back. */
 const BURST_MAX_WAIT_MS = 1000;
 
-/** Every unarchived thread one worker plugin started, read a page at a time. */
-async function listWorkers(
-  sdk: PluginBrowserBbSdk,
-  originPluginId: string,
-  signal: AbortSignal,
-): Promise<WorkerList> {
-  const workers: WorkerList[number][] = [];
-  for (let offset = 0; ; offset += WORKER_PAGE_SIZE) {
-    const page = await sdk.threads.list({
-      originPluginId,
-      includeHidden: true,
-      archived: false,
-      limit: WORKER_PAGE_SIZE,
-      offset,
-      signal,
-    });
-    workers.push(...page);
-    if (page.length < WORKER_PAGE_SIZE || signal.aborted) return workers;
-  }
-}
-
-/** Running hidden workers per owning thread, across every worker plugin's list. */
-function runningByOwner(lists: readonly WorkerList[]): Map<string, number> {
-  const running = new Map<string, number>();
-  const workers = new Map(lists.flat().map((worker) => [worker.id, worker]));
-  for (const worker of workers.values()) {
-    const owner = worker.parentThreadId ?? worker.lifecycleOwnerThreadId;
-    if (owner && worker.visibility === "hidden" && RUNNING.has(worker.status)) {
-      running.set(owner, (running.get(owner) ?? 0) + 1);
-    }
-  }
-  return running;
-}
-
 export interface HiddenWorkerActivityState {
   threads: readonly PluginSidebarThread[];
-  /** The worker lookup; until its first answer a busy thread reads as idle. */
+  /** The lookup; until its first answer a thread that waits for a worker or a slot reads as idle. */
   read: ListRead;
-  /** Triggers an immediate hidden-worker refresh without re-rendering the list. */
+  /** Triggers an immediate refresh without re-rendering the list. */
   refresh: () => unknown;
 }
 
 /**
- * Hidden Review, Arena and Advisor workers are absent from the sidebar roster;
- * the thread that launched them still has live work. Reviewers and advisors are
- * children of that thread, while Arena workers only follow its lifecycle.
+ * Adds what bb's roster leaves out of a thread's own state: its hidden Review,
+ * Arena and Advisor workers, and a turn bb's concurrency limit holds, its own
+ * or a worker's. One lookup reads both, so advice that passes from a worker to
+ * a held message is never seen half way.
  */
 export function useHiddenWorkerActivity(
   threads: readonly PluginSidebarThread[],
@@ -87,8 +56,8 @@ export function useHiddenWorkerActivity(
   const connection = useRealtimeConnectionState();
   const refreshNowRef = useRef<(() => unknown) | null>(null);
   const previousConnection = useRef(connection);
-  const saved = useSavedAnswer(SAVED, savedCounts);
-  const [counts, setCounts] = useState<ReadonlyMap<string, number>>(() => new Map(saved));
+  const saved = useSavedAnswer(SAVED, savedWork);
+  const [work, setWork] = useState<ReadonlyMap<string, WaitingWork>>(() => new Map(saved));
   const [state, setState] = useState<ListRead["state"]>("loading");
 
   // oxlint-disable-next-line react-doctor/effect-needs-cleanup -- Cleanup aborts the lookup, clears the nested retry timer, and unsubscribes; covered by the unmount test.
@@ -104,28 +73,22 @@ export function useHiddenWorkerActivity(
     // within `BURST_MAX_WAIT_MS` of its first change.
     let burstStartedAt: number | undefined;
     let retryDelay = 1000;
+    const remember = createTurnMemory();
     const read = async (signal: AbortSignal) => {
       try {
-        const results = await Promise.allSettled(
-          WORKER_PLUGINS.map((originPluginId) => listWorkers(sdk, originPluginId, signal)),
-        );
+        const { queue, workers } = await readWork(sdk, signal);
         if (signal.aborted) return;
-        const next = runningByOwner(
-          results.map((result) => {
-            if (result.status === "rejected") throw result.reason;
-            return result.value;
-          }),
-        );
+        const { turns, unsure } = remember(queue, Date.now());
+        const next = waitingWork(workers, turns);
         retryDelay = 1000;
         setState("ready");
         saveAnswer(SAVED, [...next]);
-        setCounts((current) =>
-          current.size === next.size && [...next].every(([id, count]) => current.get(id) === count)
-            ? current
-            : next,
+        setWork((current) =>
+          JSON.stringify([...current]) === JSON.stringify([...next]) ? current : next,
         );
+        if (unsure) timer = setTimeout(refresh, CLAIM_MS);
       } catch {
-        // Preserve known running work through a failed read; a retry or reconnect reconciles it.
+        // Preserve known work through a failed read; a retry or reconnect reconciles it.
         setState((current) => (current === "ready" ? current : "failed"));
         if (dirty) return;
         timer = setTimeout(refresh, retryDelay);
@@ -169,7 +132,7 @@ export function useHiddenWorkerActivity(
     const unsubscribe = sdk.subscribe({
       event: "thread:changed",
       callback: (event) => {
-        if (event.changes.some((change) => WORKER_CHANGES.has(change))) schedule();
+        if (event.changes.some((change) => WORK_CHANGES.has(change))) schedule();
       },
     });
     void refresh();
@@ -189,26 +152,28 @@ export function useHiddenWorkerActivity(
 
   const refresh = useCallback(() => refreshNowRef.current?.(), []);
   const read = useTimedRead({
-    name: "running reviews",
+    name: "waiting threads",
     state,
     saved: saved !== undefined,
     retry: refresh,
   });
 
   const enrichedThreads = useMemo(() => {
-    if (counts.size === 0) return threads;
+    if (work.size === 0) return threads;
     return threads.map((thread) => {
-      const workers = counts.get(thread.id) ?? 0;
-      if (workers === 0) return thread;
-      return {
-        ...thread,
-        activity: {
-          ...thread.activity,
-          backgroundAgents: thread.activity.backgroundAgents + workers,
-        },
-      };
+      const its = work.get(thread.id);
+      if (its === undefined) return thread;
+      const { activity } = thread;
+      const busy =
+        its.workers === 0
+          ? thread
+          : {
+              ...thread,
+              activity: { ...activity, backgroundAgents: activity.backgroundAgents + its.workers },
+            };
+      return its.held === undefined ? busy : holdThread(busy, its.held);
     });
-  }, [threads, counts]);
+  }, [threads, work]);
 
   return useMemo(
     () => ({ threads: enrichedThreads, read, refresh }),

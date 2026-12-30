@@ -1,0 +1,221 @@
+// What bb's queue and the hidden workers say a thread waits for. How the list
+// draws it is in held-list.test.ts.
+import assert from "node:assert/strict";
+import { describe, it } from "bun:test";
+import { holdThread } from "../lib/inbox.ts";
+import { heldReason } from "../lib/held.ts";
+import { buildInboxTree, visibleInboxRows } from "../lib/inbox-tree.ts";
+import { groupRowsByProject } from "../lib/project-groups.ts";
+import { computeCustomGroupUrgency } from "../lib/thread-groups.ts";
+import { CLAIM_MS, createTurnMemory, queuedTurns, waitingWork } from "../lib/waiting-work.ts";
+import {
+  heldMessage,
+  makeSidebarThread as thread,
+  message,
+  notice,
+  SLOTS,
+  worker,
+} from "./helpers.ts";
+
+const held = heldMessage;
+const work = (workers: object[], queue: object[]) =>
+  Object.fromEntries(waitingWork(workers as never, queuedTurns(queue as never)));
+
+describe("the messages in bb's queue", () => {
+  it("count as held only while bb's concurrency limit holds them", () => {
+    const others = [
+      { waitingOn: null },
+      { waitingOn: { kind: "time" }, sendAt: 9 },
+      { waitingOn: { kind: "thread-busy" } },
+      { waitingOn: { kind: "host-offline", hostName: "laptop" } },
+      { waitingOn: { kind: "interaction" } },
+      { waitingOn: { kind: "plugin", pluginId: "provider-retry", reason: SLOTS } },
+      // A turn that failed to go out needs the user, whatever it waited on.
+      { ...held("x"), failureReason: "The machine is gone." },
+    ];
+    assert.deepEqual(
+      work(
+        [],
+        others.map((row, i) => message(`t${i}`, row)),
+      ),
+      {},
+    );
+    assert.deepEqual(work([], [held("a")]), { a: { workers: 0, held: SLOTS } });
+  });
+
+  it("hold a retry and bb's own notice like any other message", () => {
+    const retry = held("a", { payload: { kind: "retry", attempt: 2, reason: "Rate limited" } });
+    assert.deepEqual(work([], [retry, notice("b", "w", "failed", held("b").waitingOn)]), {
+      a: { workers: 0, held: SLOTS },
+      b: { workers: 0, held: SLOTS },
+    });
+  });
+});
+
+describe("a hidden worker", () => {
+  const owned = { workers: 1 };
+  it("keeps its thread waiting while it works", () => {
+    for (const status of ["pending", "starting", "active", "stopping"])
+      assert.deepEqual(work([worker("w", status)], []), { parent: owned });
+    for (const status of ["idle", "error"]) assert.deepEqual(work([worker("w", status)], []), {});
+    assert.deepEqual(work([worker("w", "active", { visibility: "visible" })], []), {});
+  });
+
+  it("holds its thread while the limit holds it, in its first turn or a later one", () => {
+    for (const status of ["pending", "idle", "error"])
+      assert.deepEqual(work([worker("w", status)], [held("w")]).parent, {
+        workers: 0,
+        held: SLOTS,
+      });
+    // A message behind a running turn is not what the thread waits for.
+    assert.deepEqual(work([worker("w", "active")], [held("w")]).parent, owned);
+    const arena = { parentThreadId: null, lifecycleOwnerThreadId: "parent" };
+    assert.deepEqual(work([worker("w", "pending", arena)], [held("w")]).parent, {
+      workers: 0,
+      held: SLOTS,
+    });
+  });
+
+  it("counts as running beside one that is held", () => {
+    const both = [worker("held", "pending"), worker("runs", "active")];
+    for (const workers of [both, [...both].reverse()])
+      assert.deepEqual(work(workers, [held("held")]).parent, { workers: 1, held: SLOTS });
+  });
+
+  it("keeps its thread waiting while its finished work is on the way, and not once it failed", () => {
+    const done = worker("w", "idle");
+    for (const waitingOn of [null, { kind: "time" }])
+      assert.deepEqual(work([done], [notice("parent", "w", "completed", waitingOn)]), {
+        parent: owned,
+      });
+    for (const status of ["failed", "interrupted"])
+      assert.deepEqual(work([done], [notice("parent", "w", status)]), {});
+    // Other work's news is no reason to wait, nor is news that waits for a machine.
+    assert.deepEqual(work([done], [notice("parent", "visible-child", "completed")]), {});
+    const offline = { kind: "host-offline", hostName: "laptop" };
+    assert.deepEqual(work([done], [notice("parent", "w", "completed", offline)]), {});
+    assert.deepEqual(work([done], [notice("parent", "w", "completed", held("parent").waitingOn)]), {
+      parent: { workers: 0, held: SLOTS },
+    });
+  });
+});
+
+describe("a message bb takes out of its list", () => {
+  const ids = ({ turns }: ReturnType<ReturnType<typeof createTurnMemory>>) =>
+    turns.map(({ threadId }) => threadId);
+  it("still counts while bb asks the limit again or starts the turn, and then no more", () => {
+    const read = createTurnMemory();
+    const row = held("a") as never;
+    assert.deepEqual(ids(read([row], 0)), ["a"]);
+    const claimed = read([], 1_000);
+    assert.deepEqual([ids(claimed), claimed.unsure], [["a"], true]);
+    // Back in line: the next claim starts over.
+    assert.equal(read([row], 2_000).unsure, false);
+    assert.deepEqual(ids(read([], 2_400)), ["a"]);
+    assert.deepEqual(ids(read([], 2_400 + CLAIM_MS - 1)), ["a"]);
+    const gone = read([], 2_400 + CLAIM_MS);
+    assert.deepEqual([ids(gone), gone.unsure], [[], false]);
+  });
+
+  it("stops counting at once when it is listed with another wait", () => {
+    const read = createTurnMemory();
+    const row = held("a");
+    read([row] as never, 0);
+    assert.deepEqual(ids(read([{ ...row, waitingOn: { kind: "time" } }] as never, 1)), []);
+  });
+});
+
+describe("a held thread", () => {
+  const hold = (overrides = {}, id = "a") => holdThread(thread({ id, ...overrides }), SLOTS);
+  const place = (threads: ReturnType<typeof thread>[], sort = {}, lifecycle = "active") =>
+    Object.fromEntries(
+      buildInboxTree(threads, () => lifecycle as never, sort).map((node) => [
+        node.thread.id,
+        node.shelf,
+      ]),
+    );
+
+  it("stands in Waiting, whatever its last turn left", () => {
+    for (const left of [
+      {},
+      { status: "pending", runtimeStatus: "pending" },
+      { isUnread: true, indicator: "unread-success" },
+      { isUnread: true, indicator: "unread-error", status: "error", runtimeStatus: "error" },
+      { indicator: "draft" },
+      { queuedWork: "none" },
+    ]) {
+      const a = hold(left);
+      assert.equal(heldReason(a), SLOTS);
+      assert.equal(a.indicatorLabel, `Waiting for a free slot: ${SLOTS}`);
+      assert.deepEqual(place([a]), { a: "waiting" });
+      assert.deepEqual(place([a], { blocked: new Map([["a", { markedAt: 1 }]]) }), {
+        a: "waiting",
+      });
+    }
+  });
+
+  it("goes by its question, or by the turn it runs, first", () => {
+    const asks = hold({ hasPendingInteraction: true, indicator: "waiting-for-input" });
+    assert.equal(heldReason(asks), undefined);
+    assert.deepEqual(place([asks]), { a: "nextAction" });
+    const runs = thread({ id: "a", indicator: "runtime", runtimeStatus: "active" });
+    assert.equal(holdThread(runs, SLOTS), runs);
+  });
+
+  it("keeps its place where a running thread would", () => {
+    const captainIds = new Set(["cap"]);
+    const automationIds = new Set(["auto"]);
+    const run = (overrides: object, id: string) =>
+      thread({ id, ...overrides, indicator: "runtime", runtimeStatus: "active" });
+    const threads = (state: typeof hold) => [
+      state({ isPinned: true }, "pin"),
+      state({ originPluginId: "captain" }, "cap"),
+      state({ originPluginId: "slopcop" }, "slop"),
+      state({}, "auto"),
+      thread({ id: "parent" }),
+      state({ parentThreadId: "parent" }, "child"),
+    ];
+    const held = place(threads(hold), { captainIds, automationIds });
+    assert.deepEqual(held, place(threads(run as never), { captainIds, automationIds }));
+    assert.deepEqual(held, {
+      pin: "pinned",
+      cap: "captains",
+      slop: "slopcop",
+      auto: "automation",
+      parent: "waiting",
+    });
+  });
+
+  it("speaks for its folded family, under a question and over an unread reply", () => {
+    const family = (sibling: object) =>
+      buildInboxTree(
+        [
+          thread({ id: "a", isUnread: true, indicator: "unread-success" }),
+          hold({ parentThreadId: "a" }, "held"),
+          thread({ id: "sibling", parentThreadId: "a", ...sibling }),
+        ],
+        () => "active",
+      )[0]!;
+    assert.equal(family({}).statusThread.id, "held");
+    const asks = family({ hasPendingInteraction: true });
+    assert.deepEqual([asks.shelf, asks.statusThread.id], ["nextAction", "sibling"]);
+  });
+
+  it("counts as waiting, not as work for the user, in a folded header", () => {
+    const rows = (threads: ReturnType<typeof thread>[]) =>
+      visibleInboxRows(
+        buildInboxTree(threads, () => "active"),
+        new Set(threads.map(({ id }) => id)),
+      );
+    const unread = { isUnread: true, indicator: "unread-error" } as const;
+    const count = (threads: ReturnType<typeof thread>[]) => {
+      const { attentionCount, urgentCount, tone } = computeCustomGroupUrgency(rows(threads));
+      return [groupRowsByProject(rows(threads))[0]!.attention, attentionCount, urgentCount, tone];
+    };
+    assert.deepEqual(count([thread({ id: "a", ...unread })]), [1, 1, 1, "error"]);
+    assert.deepEqual(count([hold(unread)]), [0, 0, 0, "working"]);
+    // A Captain's own unread reply still counts beside a held crew thread.
+    const captain = thread({ id: "cap", originPluginId: "captain", isUnread: true });
+    assert.deepEqual(count([captain, hold({ parentThreadId: "cap" })]), [1, 1, 0, "attention"]);
+  });
+});

@@ -8,6 +8,7 @@ import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { chromium, type Browser } from "playwright-core";
 import { compile } from "tailwindcss";
 import {
+  EMPTY_QUEUE,
   CAPTAIN_RUNNING_PLUGINS,
   installInboxDomShims,
   makeSettledThread,
@@ -185,6 +186,7 @@ function mount({
       sdk: {
         subscribe: () => () => {},
         threads: {
+          queue: EMPTY_QUEUE,
           list: ({ threadIds }: { threadIds?: string[] }) =>
             threadIds === undefined || settledKnown ? Promise.resolve([]) : held(),
         },

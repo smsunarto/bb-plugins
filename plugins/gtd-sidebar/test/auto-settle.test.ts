@@ -29,7 +29,7 @@ import {
 } from "../lib/auto-settle.ts";
 import { within } from "../lib/open-pull-requests.ts";
 import plugin from "../server.ts";
-import { withGtdPlugin } from "./helpers.ts";
+import { heldMessage, withGtdPlugin, worker } from "./helpers.ts";
 import {
   ARCHIVED_AT,
   DAY_MS,
@@ -115,6 +115,7 @@ describe("auto-settle row rule", () => {
       snoozeByThreadId: new Map([["a", snooze]]),
       automationIds: new Set<string>(),
       blockedIds: new Set<string>(),
+      waitingIds: new Set<string>(),
     };
     assert.equal(selectNextActionThread([makeSweepThread("a")], context), null);
     assert.equal(
@@ -129,6 +130,7 @@ describe("auto-settle row rule", () => {
       snoozeByThreadId: new Map(),
       automationIds: new Set<string>(),
       blockedIds: new Set(["a"]),
+      waitingIds: new Set<string>(),
     };
     assert.equal(selectNextActionThread([makeSweepThread("a")], context), null);
     assert.equal(
@@ -178,6 +180,7 @@ describe("auto-settle row rule", () => {
     ]),
     autoSettleBehaviorByThreadId: new Map([["never", "never"]]),
     blockedIds: new Set(["blocked"]),
+    waitingIds: new Set(["held"]),
   };
 
   it("lets an abandoned thread through, whatever its title says", () => {
@@ -194,6 +197,7 @@ describe("auto-settle row rule", () => {
     ["working", { runtimeDisplayStatus: "waiting-for-host" }],
     ["working", { isWorkingActivity: true }],
     ["working", { queuedWork: "waiting" }],
+    ["working", { id: "held" }],
     ["failed", { status: "error" }],
     ["failed", { status: "a state from a newer bb" }],
     ["failed", { runtimeDisplayStatus: "a state from a newer bb" }],
@@ -607,7 +611,7 @@ describe("what keeps an idle thread with nothing open in its row or reply", () =
       "has a row bb can't read again",
       "unreadable",
       (world) => {
-        world.sdk.threads.list = offline;
+        world.sdk.threads.list = async ({ threadIds }) => (threadIds ? offline() : []);
       },
     ],
     [
@@ -739,6 +743,10 @@ describe("auto-settle while threads change", () => {
       "the parent is snoozed",
       ({ snoozes }) =>
         snoozes.push({ threadId: "thr_root", snoozedAt: NOW, snoozedUntil: NOW + DAY_MS }),
+    ],
+    [
+      "the limit holds a turn of the child",
+      ({ world }) => world.queue.push(heldMessage("thr_child")),
     ],
     ["the parent marks itself blocked", ({ blocked }) => blocked.add("thr_root")],
     ["the setting goes off", ({ config }) => (config.idleDays = 0)],
@@ -961,6 +969,7 @@ describe("auto-settle settings, RPCs and nextActionThread", () => {
             snoozeByThreadId: new Map(),
             autoSettleBehaviorByThreadId: new Map(),
             blockedIds: new Set(),
+            waitingIds: new Set(),
           }),
           "working",
         );
@@ -969,6 +978,43 @@ describe("auto-settle settings, RPCs and nextActionThread", () => {
         });
       },
     );
+  });
+
+  it("passes over what waits in line, or for a hidden advisor that does", async () => {
+    const row = (id: string, overrides: object) => ({
+      ...makeThreadResponse({ id, ...overrides }),
+      activity: {
+        activeBackgroundAgentCount: 0,
+        activeBackgroundCommandCount: 0,
+        activePlanModeCount: 0,
+        activeWorkflowCount: 0,
+      },
+      hasPendingInteraction: false,
+      queuedWork: "none" as const,
+      statusChangedAt: 100,
+    });
+    let queue = [heldMessage("held"), heldMessage("advisor")];
+    const threads = {
+      sidebarPage: async () => ({
+        nextCursor: null,
+        threads: [
+          row("held", { latestAttentionAt: 400 }),
+          row("parent", { latestAttentionAt: 300 }),
+          row("free", { latestAttentionAt: 200 }),
+        ],
+      }),
+      list: async ({ originPluginId }: { originPluginId?: string }) =>
+        originPluginId === "scott-advisor" ? [worker("advisor", "idle")] : [],
+      queue: { list: async () => queue },
+    };
+    await withGtdPlugin({ sdk: { threads: threads as never } }, async ({ harness }) => {
+      const next = () => harness.behavior.callRpc("nextActionThread", {});
+      assert.deepEqual(await next(), { threadId: "free" });
+      queue = [heldMessage("held")];
+      assert.deepEqual(await next(), { threadId: "parent" });
+      queue = [];
+      assert.deepEqual(await next(), { threadId: "held" });
+    });
   });
 
   it("exposes nextActionThread RPC returning the next visible Next Action thread", async () => {

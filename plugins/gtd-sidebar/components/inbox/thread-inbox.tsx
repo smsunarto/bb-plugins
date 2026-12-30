@@ -79,6 +79,7 @@ import {
   usePendingThreadActions,
   useSettles,
 } from "./pending-archives";
+import { heldReason } from "../../lib/held";
 import { asksUser, nextThreadIdAfterSettle, pickNextActionThreadId } from "../../lib/inbox";
 import { archiveAsksFirst, archiveCascade, isPlainThread } from "../../lib/optimistic-settles";
 import type { SettleOwner } from "../../lib/settle-owner";
@@ -711,7 +712,8 @@ function InboxList({
         ({ shelf, row: { node } }) =>
           shelf === "nextAction" &&
           !settleOwner.isSettling(node.thread.id) &&
-          // A subthread or a group member can sit here blocked, with nothing to do on it.
+          // A subthread or a group member can sit here blocked or held, with nothing to do on it.
+          heldReason(node.thread) === undefined &&
           (!blocked.marks.has(node.thread.id) || asksUser(node.thread)),
       )
       .map((entry) => entry.row.node.thread.id);

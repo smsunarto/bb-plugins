@@ -30,6 +30,7 @@ import {
 import {
   createAutoSettleService,
   fetchActiveSweepThreads,
+  fetchWaitingIds,
   parseAutoSettleIdleDays,
   selectNextActionThread,
 } from "./lib/auto-settle.ts";
@@ -581,8 +582,9 @@ export default async function plugin(bb: BbPluginApi) {
       },
       threadModels: ({ keys }) => threadModels(keys),
       async nextActionThread({ excludeThreadId }) {
-        const [threads, automationIds] = await Promise.all([
+        const [threads, waitingIds, automationIds] = await Promise.all([
           fetchActiveSweepThreads(bb),
+          fetchWaitingIds(bb, new AbortController().signal),
           automationThreads.read(),
         ]);
         const snoozeByThreadId = new Map(readAll().map((row) => [row.threadId, row]));
@@ -591,6 +593,7 @@ export default async function plugin(bb: BbPluginApi) {
           snoozeByThreadId,
           automationIds: new Set(automationIds),
           blockedIds: readBlockedIds(),
+          waitingIds,
           ...(excludeThreadId === undefined ? {} : { excludeThreadId }),
         });
         return { threadId };

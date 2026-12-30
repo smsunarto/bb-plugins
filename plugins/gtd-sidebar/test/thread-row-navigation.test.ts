@@ -20,6 +20,7 @@ import { archiveCascade } from "../lib/optimistic-settles.ts";
 import { estimateInboxItemSize } from "../lib/inbox-window.ts";
 import { ROW_HOVER_FILL } from "../components/inbox/row-motion.ts";
 import {
+  EMPTY_QUEUE,
   CAPTAIN_RUNNING_PLUGINS,
   deferred,
   installFakeNativeBridge,
@@ -171,6 +172,7 @@ import {
             ...bbThreadReads(host),
             update: ({ threadId, title }: { threadId: string; title: string }) =>
               actions.rename(threadId, title),
+            queue: EMPTY_QUEUE,
             list: async (args: { threadIds?: readonly string[] }) =>
               args.threadIds === undefined ? [] : (host.readThreads?.({ ...args }) ?? []),
           },

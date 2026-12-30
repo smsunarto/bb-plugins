@@ -34,6 +34,7 @@ import { useDragBatchSelected, useStartDragBatch } from "../../hooks/use-drag-ba
 import { useNestRow, type SidebarDragApi } from "../../hooks/use-nest-drag";
 import type { DragBatchActionKind } from "../../lib/drag-batch-action";
 import { blockedLine } from "../../lib/blocked-line";
+import { heldLine, heldReason } from "../../lib/held";
 import { isLongLivedThread } from "../../lib/long-lived";
 import {
   FamilyColumns,
@@ -172,6 +173,11 @@ const ThreadCardBody = memo(function ThreadCardBody({
   // Settle at all; the right-click menu still lists them, disabled with why.
   const showActions =
     !isLongLivedThread(thread) && (shelf === "nextAction" || shelf === "blocked" || canPark);
+  const held = heldReason(statusThread);
+  const notes = [
+    held === undefined ? [] : heldLine(held),
+    blockedReason === undefined ? [] : blockedLine(blockedReason),
+  ].flat();
   const rowClassName = cn(
     "group/card",
     threadRowBaseClass({
@@ -190,7 +196,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
       <ThreadTitle
         editor={rename.editor}
         title={titleText}
-        note={blockedReason === undefined ? undefined : blockedLine(blockedReason)}
+        note={notes.join("\n") || undefined}
         isActive={isActive}
         isUnread={isUnread && thread.isUnread}
         isChild={depth > 0}

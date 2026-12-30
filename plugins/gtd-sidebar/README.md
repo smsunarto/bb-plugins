@@ -78,7 +78,7 @@ plugin.
 - **Pinned** — the user's explicit priority, kept in its own shelf above active work.
 - **Blocked** — the agent said it can't go on until something outside the thread changes. The section shows only while a thread is in it. See [Blocked threads](#blocked-threads).
 - **Next Action** — the agent turn is done, an interaction needs input, or the thread is otherwise quiet.
-- **Waiting** — foreground or background agent work is live, in the thread, any of its subthreads, or the hidden Review, Arena and Advisor workers it launched. A family moves back to Next Action only when one of its threads asks you something.
+- **Waiting** — foreground or background agent work is live, in the thread, any of its subthreads, or the hidden Review, Arena and Advisor workers it launched, or its next turn is held in line. See [Threads held in line](#threads-held-in-line). A family moves back to Next Action only when one of its threads asks you something.
 - **Snoozed** — hidden until the wake time you chose. A snoozed thread comes back early if it starts working or asks you something.
 
 Pinned follows bb's own pinned order — the same order the built-in sidebar
@@ -91,6 +91,21 @@ turn that asked for it, and Settled by the newest settle in each family; expand 
 
 An empty section disappears, except Archived. A pending interaction stays in **Next Action** even if
 background work is also live, because the user can act now.
+
+### Threads held in line
+
+bb's concurrency limit holds a new turn until a running thread goes idle. There is nothing for
+you to do on such a thread, so it stands in **Waiting** like a running one, with a still clock in
+its status slot. The row's tooltip and screen readers give bb's reason, such as "Waiting for a
+free slot: 16 of 16 running on host Dev PC".
+
+- A thread whose hidden reviewer or advisor is held shows the clock too, and stays in Waiting
+  until the finished work reaches it.
+- A held thread that asks you something is in Next Action.
+- The clock takes the place of an unread dot, a failed turn and a blocked mark. They come back if
+  you delete the held message, a second or two later.
+- Pinned threads, Captains, SlopCop and Automation threads keep their section and show the clock there.
+- Messages that wait for another reason, such as a scheduled time or an offline machine, don't count.
 
 ### Blocked threads
 
@@ -155,7 +170,7 @@ lead with a globe in their machine's colour instead.
 ### Rows
 
 One line: the title in bold when unread, activity counts, and a status slot. The status slot shows what the thread needs — failed, waiting on you,
-working, blocked, or finished while you were away — and its age (`now`, `7m`, `3d`) when it
+working, held in line, blocked, or finished while you were away — and its age (`now`, `7m`, `3d`) when it
 needs nothing. Hovering swaps that slot for the park buttons.
 
 Other plugins' row badges, such as GitHub PR Status's pull request number, sit
@@ -208,7 +223,7 @@ threads (days)** settles a thread you have read and left for that many days, 7 b
 default, together with the threads under it. It keeps the whole family when any thread
 in it:
 
-- is pinned, snoozed, blocked, working, failed (its queued message included), waiting on you, or set to **Auto-settle → Never**;
+- is pinned, snoozed, blocked, working, held in line, failed (its queued message included), waiting on you, or set to **Auto-settle → Never**;
 - has a reply you haven't read, or was active more recently;
 - ends its last reply with something for you: a question, a **Your turn** section, or a
   GenUI button, input, decision or item waiting on you;
