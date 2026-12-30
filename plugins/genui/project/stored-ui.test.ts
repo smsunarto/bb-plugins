@@ -243,6 +243,28 @@ describe("a fork or side chat", () => {
     expect(await bb.uis.read("fork of fork", early)).toMatchObject(ui("Early"));
   });
 
+  it.each(["there", "deleted"])(
+    "of a fork can't show what that fork only wrote the line of, with the fork %s",
+    async (middle) => {
+      bb.thread("source");
+      const early = await save("source", "Early");
+      vi.setSystemTime(2_500);
+      const late = await save("source", "Late");
+      // Forked before Late, the middle one then writes Late's line itself.
+      vi.setSystemTime(2_100);
+      const lines: Line[] = [
+        [early, 2_000],
+        [late, 2_600],
+      ];
+      bb.thread("fork", "source", lines);
+      vi.setSystemTime(3_000);
+      bb.thread("fork of fork", "fork", lines);
+      if (middle === "deleted") await bb.remove("fork");
+      expect(await bb.uis.read("fork of fork", late)).toBeNull();
+      expect(await bb.uis.read("fork of fork", early)).toMatchObject(ui("Early"));
+    },
+  );
+
   it("doesn't share its own UIs with its source", async () => {
     const { early } = await source();
     bb.thread("fork", "source", [[early, 2_000]]);

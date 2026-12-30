@@ -100,49 +100,54 @@ export function createStoredUis(
 
   const existing = (threadId: string) => unlessGone(bb.sdk.threads.get({ threadId }));
 
-  /** The threads `fork` comes from, nearest first. `deleted` is one bb no longer answers for. */
-  async function ancestors(fork: Fork, deleted?: Fork): Promise<string[]> {
-    const ids: string[] = [];
+  /**
+   * The threads `fork` comes from, nearest first, each with when the next one
+   * was forked from it. `deleted` is one bb no longer answers for.
+   */
+  async function ancestors(
+    fork: Fork,
+    deleted?: Fork,
+  ): Promise<{ readonly id: string; readonly until: number }[]> {
+    const found: { id: string; until: number }[] = [];
     let at: Fork | null = fork;
-    while (at !== null && at.sourceThreadId !== null && !ids.includes(at.sourceThreadId)) {
-      ids.push(at.sourceThreadId);
+    while (at !== null) {
+      const { sourceThreadId: id, createdAt: until }: Fork = at;
+      if (id === null || found.some((ancestor) => ancestor.id === id)) break;
+      found.push({ id, until });
       // Each thread names the next.
       // react-doctor-disable-next-line react-doctor/async-await-in-loop
-      at = at.sourceThreadId === deleted?.id ? deleted : await existing(at.sourceThreadId);
+      at = id === deleted?.id ? deleted : await existing(id);
     }
-    return ids;
+    return found;
   }
 
   /**
-   * Gives a fork the UIs whose lines are in the replies it copied, when a
-   * thread it comes from may read them. bb copies a reply with the time it was
-   * recorded, so those from before the fork are the copied ones: a line the
-   * source has since edited away, or one the fork wrote itself, gives nothing.
+   * Gives a fork the UIs whose lines are in the replies it copied, when the
+   * thread a reply comes from may read them. bb copies a reply with the time it
+   * was recorded, so what a fork has from an ancestor is older than the fork
+   * made from that ancestor. A line the source has since edited away, or one
+   * any fork on the way wrote itself, gives nothing.
    */
   async function inherit(fork: Fork, deleted?: Fork): Promise<void> {
-    const from = await ancestors(fork, deleted);
     const db = database();
-    const held = new Map(
-      from.flatMap((threadId) =>
-        (
-          db
-            .prepare(
-              `SELECT id, seq FROM stored_ui JOIN stored_ui_threads ON ui = seq
-               WHERE thread_id = ?`,
-            )
-            .all(threadId) as { id: string; seq: number }[]
-        ).map(({ id, seq }) => [id, seq] as const),
-      ),
+    const heldBy = db.prepare(
+      `SELECT id, seq FROM stored_ui JOIN stored_ui_threads ON ui = seq WHERE thread_id = ?`,
     );
+    const held = new Map<string, { seq: number; until: number }>();
+    for (const { id: threadId, until } of await ancestors(fork, deleted)) {
+      for (const { id, seq } of heldBy.all(threadId) as { id: string; seq: number }[]) {
+        // The nearest holder was forked from last, so its limit covers the others'.
+        if (!held.has(id)) held.set(id, { seq, until });
+      }
+    }
     if (held.size === 0) return;
     const grant = db.prepare(
       "INSERT OR IGNORE INTO stored_ui_threads (thread_id, ui) VALUES (?, ?)",
     );
     for await (const reply of newestReplies(bb.sdk, fork.id)) {
-      if (reply.createdAt >= fork.createdAt) continue;
       for (const block of replyBlocks(reply.text)) {
-        const seq = block.kind === "directive" ? held.get(block.id) : undefined;
-        if (seq !== undefined) grant.run(fork.id, seq);
+        const ui = block.kind === "directive" ? held.get(block.id) : undefined;
+        if (ui !== undefined && reply.createdAt < ui.until) grant.run(fork.id, ui.seq);
       }
     }
   }
@@ -190,7 +195,7 @@ export function createStoredUis(
     async release(thread) {
       const db = database();
       // Its forks can also show what it copied and nobody has looked at in it yet.
-      const from = [thread.id, ...(await ancestors(thread))];
+      const from = [thread.id, ...(await ancestors(thread)).map((ancestor) => ancestor.id)];
       const held = db.prepare("SELECT 1 FROM stored_ui_threads WHERE thread_id = ? LIMIT 1");
       if (from.every((id) => held.get(id) === undefined)) return;
       for (let offset = 0; ; offset += FORK_PAGE) {

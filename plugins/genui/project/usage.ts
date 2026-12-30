@@ -15,7 +15,7 @@ import {
   type UsageReport,
   type UsageStats,
 } from "../core/usage";
-import { mapLimit } from "./environments";
+import { mapLimit } from "./map-limit";
 import { isGone, newestReplies } from "./replies";
 
 export const USAGE_MIGRATION = `CREATE TABLE usage_threads (

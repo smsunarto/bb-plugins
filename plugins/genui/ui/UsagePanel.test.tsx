@@ -107,6 +107,22 @@ it("says so when no reply holds UI", async () => {
   await waitFor(() => expect(container.textContent).toContain("No UI in any reply yet"));
 });
 
+it("doesn't say there is no UI while threads are missing from the count", async () => {
+  const { container } = await mount(async () =>
+    done({ report: reportOf([NO_USAGE]), error: "1 of 2 threads couldn't be read" }),
+  );
+  await waitFor(() => expect(container.textContent).toContain("No UI in the replies counted"));
+  expect(container.textContent).not.toContain("in any reply yet");
+});
+
+it("shimmers while a count that has found no UI goes on", async () => {
+  const { container } = await mount(async () =>
+    done({ report: reportOf([NO_USAGE]), scan: { done: 1, total: 2 } }),
+  );
+  await waitFor(() => expect(container.textContent).toContain("1 of 2 threads"));
+  expect(container.textContent).not.toContain("No UI");
+});
+
 it("shows why the first count failed, and shimmers again on a retry", async () => {
   const { container } = await mount(async () => done({ report: null, error: "bb is restarting" }));
   await waitFor(() => expect(container.textContent).toContain("bb is restarting"));

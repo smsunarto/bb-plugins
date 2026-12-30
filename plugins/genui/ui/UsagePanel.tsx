@@ -105,6 +105,8 @@ export function UsagePanel({
     }
     return <UsageSkeleton scan={stats?.scan ?? null} />;
   }
+  // The replies still being read may hold the first UI.
+  if (counting && report.threadsWithUi === 0) return <UsageSkeleton scan={stats?.scan ?? null} />;
 
   const rows = report.components.filter((row) => group === null || row.group === group);
   const used = rows.filter((row) => row.blocks > 0);
@@ -138,9 +140,13 @@ export function UsagePanel({
       {report.threadsWithUi === 0 ? (
         <Empty size="sm">
           <EmptyHeader>
-            <EmptyTitle>No UI in any reply yet</EmptyTitle>
+            <EmptyTitle>
+              {stats?.error == null ? "No UI in any reply yet" : "No UI in the replies counted"}
+            </EmptyTitle>
             <EmptyDescription>
-              Components show here once an agent uses them in a reply.
+              {stats?.error == null
+                ? "Components show here once an agent uses them in a reply."
+                : "The threads that couldn't be read may hold some."}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
