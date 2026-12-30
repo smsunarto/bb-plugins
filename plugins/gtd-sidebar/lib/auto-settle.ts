@@ -14,7 +14,7 @@ import { stayOpenReason } from "./long-lived.ts";
 import { pickNextActionThreadId } from "./inbox.ts";
 import type { AutoSettleBehavior } from "./rpc-contract.ts";
 import { resolveShelf, type ThreadLifecycleRow } from "./lifecycle.ts";
-import { queuedTurns, readWork, waitingWork } from "./waiting-work.ts";
+import { queuedTurns, readWorkers, waitingWork } from "./waiting-work.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BUSY_STATUSES = new Set(["active", "pending", "starting", "stopping"]);
@@ -379,12 +379,15 @@ export async function fetchActiveSweepThreads(
 }
 
 /** The threads `waitingWork` finds, whose own rows look idle. */
-export async function fetchWaitingIds(
+export function fetchWaitingIds(
   { sdk }: BbPluginApi,
-  signal: AbortSignal,
+  signal = new AbortController().signal,
 ): Promise<ReadonlySet<string>> {
-  const { queue, workers } = await readWork(sdk, signal);
-  return new Set(waitingWork(workers, queuedTurns(queue)).keys());
+  return within(signal, BB_READ_TIMEOUT_MS, async (bounded) => {
+    const workers = await readWorkers(sdk, bounded);
+    const queue = await sdk.threads.queue.list({ signal: bounded });
+    return new Set(waitingWork(workers, queuedTurns(queue)).keys());
+  });
 }
 
 /** The first reason any thread gives, reading a few at a time. */
@@ -427,10 +430,10 @@ export function createAutoSettleService(deps: AutoSettleServiceDeps) {
   /** When each family found with something open may be read again. */
   const recheckAt = new Map<string, number>();
 
-  const keepContext = async (idleDays: number, signal: AbortSignal): Promise<KeepContext> => ({
+  const keepContext = async (waitingIds: ReadonlySet<string>): Promise<KeepContext> => ({
     now: now(),
-    idleDays,
-    waitingIds: await within(signal, BB_READ_TIMEOUT_MS, (bounded) => fetchWaitingIds(bb, bounded)),
+    idleDays: (await deps.readConfig()).idleDays,
+    waitingIds,
     snoozeByThreadId: new Map(deps.readSnoozes().map((row) => [row.threadId, row])),
     autoSettleBehaviorByThreadId: deps.readAutoSettleOverrides(),
     blockedIds: deps.readBlockedIds(),
@@ -438,10 +441,10 @@ export function createAutoSettleService(deps: AutoSettleServiceDeps) {
 
   async function sweep(stop = new AbortController().signal): Promise<AutoSettleSweepResult> {
     const result: AutoSettleSweepResult = { settled: [], kept: [] };
-    const { idleDays } = await deps.readConfig();
-    if (stop.aborted || idleDays <= 0) return result;
+    // What a family waits for is read once one passes on its rows (`familiesToCheck`).
+    const context = await keepContext(new Set());
+    if (stop.aborted || context.idleDays <= 0) return result;
     const signal = AbortSignal.any([stop, AbortSignal.timeout(deadlineMs)]);
-    const context = await keepContext(idleDays, signal);
     let budget = MAX_ARCHIVE_PER_SWEEP;
     for (const family of await familiesToCheck(context, signal)) {
       if (signal.aborted || budget <= 0) break;
@@ -475,7 +478,10 @@ export function createAutoSettleService(deps: AutoSettleServiceDeps) {
         bb.log.info(`Auto-settle waits for Source Control, which it needs: ${String(error)}`);
       return [];
     }
-    return due.slice(0, MAX_FAMILY_CHECKS_PER_SWEEP);
+    const waitingIds = await fetchWaitingIds(bb, signal);
+    return due
+      .filter((family) => !family.some(({ id }) => waitingIds.has(id)))
+      .slice(0, MAX_FAMILY_CHECKS_PER_SWEEP);
   }
 
   /** Archives the thread and all under it; returns every thread archived. */
@@ -548,7 +554,7 @@ export function createAutoSettleService(deps: AutoSettleServiceDeps) {
       }),
     );
     if (rows.length !== ids.length) return "gone";
-    const context = await keepContext((await deps.readConfig()).idleDays, signal);
+    const context = await keepContext(await fetchWaitingIds(bb, signal));
     return firstReason(rows.map(sweepThread), async (thread) => rowKeepReason(thread, context));
   }
 

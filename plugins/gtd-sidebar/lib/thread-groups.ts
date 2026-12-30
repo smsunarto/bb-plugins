@@ -2,12 +2,10 @@
  * Pure domain helpers for cross-project thread groups: icon catalog, urgency
  * summaries for collapsed headers, and merging custom groups into shelf groups.
  */
-import type { InboxShelf, InboxThreadNode, VisibleInboxRow } from "./inbox-tree.ts";
+import type { InboxShelf, VisibleInboxRow } from "./inbox-tree.ts";
 import type { ProjectGroup } from "./project-groups.ts";
 import type { ThreadGroupRecord } from "./rpc-contract.ts";
-import { heldReason } from "./held.ts";
 import { isThreadWorking } from "./lifecycle.ts";
-import { isLongLivedThread } from "./long-lived.ts";
 
 /** Curated icon names supported for thread groups (must exist in `components/hugeicon.tsx`). */
 export const THREAD_GROUP_ICONS = [
@@ -36,7 +34,7 @@ export function normalizeGroupIcon(icon: string | undefined | null): ThreadGroup
 export interface CustomGroupUrgency {
   /** Families needing user input/approval or with an unread error. */
   urgentCount: number;
-  /** Families with unread replies or status needing attention. A reply waits while the next turn is held. */
+  /** Families with unread replies or status needing attention. */
   attentionCount: number;
   /** True when at least one member is actively working. */
   hasWorking: boolean;
@@ -49,14 +47,6 @@ export interface CustomGroupMeta {
   urgency: CustomGroupUrgency;
   /** All active root thread IDs in this group (across projects/machines). */
   memberThreadIds: readonly string[];
-}
-
-/** A reply for the user in the node's own thread, or with its children folded in anywhere under it. */
-function hasOpenReply({ thread, children }: InboxThreadNode, folded: boolean): boolean {
-  if (thread.isUnread && heldReason(thread) === undefined) return true;
-  // A Captain's crew reports to the Captain, not to the user (`aggregateFamilies`).
-  if (!folded || isLongLivedThread(thread)) return false;
-  return children.some((child) => hasOpenReply(child, true));
 }
 
 export function computeCustomGroupUrgency(rows: readonly VisibleInboxRow[]): CustomGroupUrgency {
@@ -74,7 +64,7 @@ export function computeCustomGroupUrgency(rows: readonly VisibleInboxRow[]): Cus
     if (isError || isWaitingInput) {
       urgentCount += 1;
       attentionCount += 1;
-    } else if (hasOpenReply(row.node, !row.expanded) || status.indicator === "unread-success") {
+    } else if (row.isUnread || status.indicator === "unread-success") {
       attentionCount += 1;
     }
     if (isThreadWorking(row.node.statusThread)) hasWorking = true;

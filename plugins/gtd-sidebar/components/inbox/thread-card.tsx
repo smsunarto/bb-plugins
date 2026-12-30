@@ -35,6 +35,7 @@ import { useNestRow, type SidebarDragApi } from "../../hooks/use-nest-drag";
 import type { DragBatchActionKind } from "../../lib/drag-batch-action";
 import { blockedLine } from "../../lib/blocked-line";
 import { heldLine, heldReason } from "../../lib/held";
+import { hasUnreadReply } from "../../lib/inbox-tree";
 import { isLongLivedThread } from "../../lib/long-lived";
 import {
   FamilyColumns,
@@ -198,7 +199,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
         title={titleText}
         note={notes.join("\n") || undefined}
         isActive={isActive}
-        isUnread={isUnread && thread.isUnread}
+        isUnread={isUnread && hasUnreadReply(thread)}
         isChild={depth > 0}
         mobile={isCompactViewport}
       />

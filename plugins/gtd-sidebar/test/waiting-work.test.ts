@@ -8,7 +8,14 @@ import { isThreadWorking, resolveShelf } from "../lib/lifecycle.ts";
 import { buildInboxTree, visibleInboxRows } from "../lib/inbox-tree.ts";
 import { groupRowsByProject } from "../lib/project-groups.ts";
 import { computeCustomGroupUrgency } from "../lib/thread-groups.ts";
-import { CLAIM_MS, createTurnMemory, queuedTurns, waitingWork } from "../lib/waiting-work.ts";
+import {
+  CLAIM_MS,
+  createTurnMemory,
+  queuedTurns,
+  readWorkers,
+  waitingWork,
+  WORKER_PAGE_SIZE,
+} from "../lib/waiting-work.ts";
 import {
   heldMessage,
   makeSidebarThread as thread,
@@ -19,12 +26,18 @@ import {
 } from "./helpers.ts";
 
 const held = heldMessage;
+const RETRY = {
+  kind: "retry",
+  attempt: 2,
+  reason: "Rate limited",
+  retryOfTurnRequestId: "creq_1",
+} as const;
 const work = (workers: object[], queue: object[]) =>
   Object.fromEntries(waitingWork(workers as never, queuedTurns(queue as never)));
 
 describe("the messages in bb's queue", () => {
   it("count as held only while bb's concurrency limit holds them", () => {
-    const others = [
+    const others: Parameters<typeof message>[1][] = [
       { waitingOn: null },
       { waitingOn: { kind: "time" }, sendAt: 9 },
       { waitingOn: { kind: "thread-busy" } },
@@ -32,7 +45,10 @@ describe("the messages in bb's queue", () => {
       { waitingOn: { kind: "interaction" } },
       { waitingOn: { kind: "plugin", pluginId: "provider-retry", reason: SLOTS } },
       // A turn that failed to go out needs the user, whatever it waited on.
-      { ...held("x"), failureReason: "The machine is gone." },
+      held("x", { failureReason: "The machine is gone." }),
+      // One for later keeps the reason it had when it was made.
+      held("x", { sendAt: 9 }),
+      held("x", { sendAt: 9, payload: RETRY }),
     ];
     assert.deepEqual(
       work(
@@ -45,7 +61,7 @@ describe("the messages in bb's queue", () => {
   });
 
   it("hold a retry and bb's own notice like any other message", () => {
-    const retry = held("a", { payload: { kind: "retry", attempt: 2, reason: "Rate limited" } });
+    const retry = held("a", { payload: RETRY });
     assert.deepEqual(work([], [retry, notice("b", "w", "failed", held("b").waitingOn)]), {
       a: { workers: 0, held: SLOTS },
       b: { workers: 0, held: SLOTS },
@@ -56,10 +72,34 @@ describe("the messages in bb's queue", () => {
 describe("a hidden worker", () => {
   const owned = { workers: 1 };
   it("keeps its thread waiting while it works", () => {
-    for (const status of ["pending", "starting", "active", "stopping"])
+    for (const status of ["starting", "active", "stopping"])
       assert.deepEqual(work([worker("w", status)], []), { parent: owned });
     for (const status of ["idle", "error"]) assert.deepEqual(work([worker("w", status)], []), {});
-    assert.deepEqual(work([worker("w", "active", { visibility: "visible" })], []), {});
+  });
+
+  it("that never started is not at work, whatever became of its first message", () => {
+    const never = [worker("w", "pending")];
+    for (const queue of [
+      [],
+      [held("w", { failureReason: "No such model" })],
+      [message("w", { waitingOn: { kind: "host-offline", hostName: "laptop" } })],
+    ])
+      assert.deepEqual(work(never, queue), {});
+  });
+
+  it("gives one answer, whatever order bb lists things in", () => {
+    const workers = [worker("w1", "pending"), worker("w2", "idle"), worker("w3", "active")];
+    const queue = [
+      held("w1", { waitingOn: { kind: "plugin", pluginId: "concurrency-limit", reason: "one" } }),
+      held("w2", { waitingOn: { kind: "plugin", pluginId: "concurrency-limit", reason: "two" } }),
+      held("z"),
+      held("a"),
+    ];
+    const text = (workers: object[], queue: object[]) => JSON.stringify(work(workers, queue));
+    const answer = text(workers, queue);
+    assert.equal(answer, text([...workers].reverse(), [...queue].reverse()));
+    // A hidden worker has no row of its own.
+    assert.deepEqual(Object.keys(JSON.parse(answer)), ["a", "parent", "z"]);
   });
 
   it("holds its thread while the limit holds it, in its first turn or a later one", () => {
@@ -85,15 +125,15 @@ describe("a hidden worker", () => {
 
   it("keeps its thread waiting while its finished work is on the way, and not once it failed", () => {
     const done = worker("w", "idle");
-    for (const waitingOn of [null, { kind: "time" }])
+    for (const waitingOn of [null, { kind: "time" }] as const)
       assert.deepEqual(work([done], [notice("parent", "w", "completed", waitingOn)]), {
         parent: owned,
       });
-    for (const status of ["failed", "interrupted"])
+    for (const status of ["failed", "interrupted"] as const)
       assert.deepEqual(work([done], [notice("parent", "w", status)]), {});
     // Other work's news is no reason to wait, nor is news that waits for a machine.
     assert.deepEqual(work([done], [notice("parent", "visible-child", "completed")]), {});
-    const offline = { kind: "host-offline", hostName: "laptop" };
+    const offline = { kind: "host-offline", hostName: "laptop" } as const;
     assert.deepEqual(work([done], [notice("parent", "w", "completed", offline)]), {});
     assert.deepEqual(work([done], [notice("parent", "w", "completed", held("parent").waitingOn)]), {
       parent: { workers: 0, held: SLOTS },
@@ -101,46 +141,78 @@ describe("a hidden worker", () => {
   });
 });
 
+describe("the list of hidden workers", () => {
+  it("ends with the lookup it is for, even when bb answers after all", async () => {
+    const stop = new AbortController();
+    let pages = 0;
+    const list = async () => {
+      pages += 1;
+      stop.abort();
+      return Array.from({ length: WORKER_PAGE_SIZE }, (_, i) => worker(`w${i}`, "idle"));
+    };
+    await assert.rejects(readWorkers({ threads: { list } } as never, stop.signal), {
+      name: "AbortError",
+    });
+    assert.equal(pages, 3);
+  });
+});
+
 describe("a message bb takes out of its list", () => {
-  type Memory = ReturnType<typeof createTurnMemory>;
-  const ids = ({ turns }: ReturnType<Memory["read"]>) => turns.map(({ threadId }) => threadId);
-  const reads =
-    (memory: Memory) =>
-    (queue: object[], now: number, workers: object[] = []) =>
-      memory.read({ queue, workers } as never, now);
+  /** Reads the queue, and the workers when given; says whose turns still wait, and whether to look again. */
+  const reads = (memory = createTurnMemory()) => ({
+    started: memory.started,
+    turns: memory.turns,
+    read(queue: ReturnType<typeof message>[], now: number, workers?: object[]) {
+      if (workers) memory.sawWorkers(workers as never, now);
+      const unsure = memory.sawQueue(queue, now);
+      return [memory.turns().map(({ threadId }) => threadId), unsure];
+    },
+  });
   it("still counts while bb asks the limit again or starts the turn, and then no more", () => {
-    const read = reads(createTurnMemory());
+    const { read } = reads();
     const row = held("a");
-    assert.deepEqual(ids(read([row], 0)), ["a"]);
-    const claimed = read([], 1_000);
-    assert.deepEqual([ids(claimed), claimed.unsure], [["a"], true]);
+    assert.deepEqual(read([row], 0), [["a"], false]);
+    assert.deepEqual(read([], 1_000), [["a"], true]);
     // Back in line: the next claim starts over.
-    assert.equal(read([row], 2_000).unsure, false);
-    assert.deepEqual(ids(read([], 2_400)), ["a"]);
-    assert.deepEqual(ids(read([], 2_400 + CLAIM_MS - 1)), ["a"]);
-    const gone = read([], 2_400 + CLAIM_MS);
-    assert.deepEqual([ids(gone), gone.unsure], [[], false]);
+    assert.deepEqual(read([row], 2_000), [["a"], false]);
+    assert.deepEqual(read([], 2_400), [["a"], true]);
+    assert.deepEqual(read([], 2_400 + CLAIM_MS - 1), [["a"], true]);
+    assert.deepEqual(read([], 2_400 + CLAIM_MS), [[], false]);
   });
 
   it("stops counting at once when it is listed with another wait", () => {
-    const read = reads(createTurnMemory());
-    const row = held("a");
-    read([row], 0);
-    assert.deepEqual(ids(read([{ ...row, waitingOn: { kind: "time" } }], 1)), []);
+    const { read } = reads();
+    read([held("a")], 0);
+    assert.deepEqual(read([message("a", { waitingOn: { kind: "time" }, sendAt: 9 })], 1)[0], []);
   });
 
   it("stops counting at once when its turn started, and one behind that turn still counts", () => {
-    const memory = createTurnMemory();
-    const read = reads(memory);
+    const { read, started, turns } = reads();
     read([held("a"), held("w")], 0);
-    assert.equal(memory.started("other"), false);
-    assert.equal(memory.started("a"), true);
-    assert.deepEqual(ids(read([], 1, [worker("w", "pending")])), ["w"]);
-    assert.deepEqual(ids(read([], 2, [worker("w", "active")])), []);
+    assert.equal(started("other"), false);
+    assert.equal(started("a"), true);
+    assert.deepEqual(read([], 1, [worker("w", "pending")])[0], ["w"]);
+    assert.deepEqual(read([], 2, [worker("w", "active")])[0], []);
+    // Nothing changed in the queue, so the turn is another message's.
     read([held("a")], 3);
-    memory.started("a");
-    assert.deepEqual(ids(read([held("a")], 4)), ["a"]);
-    assert.deepEqual(ids(read([], 5)), ["a"]);
+    started("a");
+    assert.deepEqual(
+      turns().map(({ threadId }) => threadId),
+      ["a"],
+    );
+    started("a", true);
+    assert.deepEqual(turns(), []);
+    assert.deepEqual(read([held("a")], 4)[0], ["a"]);
+    assert.deepEqual(read([], 5)[0], ["a"]);
+  });
+
+  it("forgets a worker bb no longer lists", () => {
+    const { read } = reads();
+    const reports = { parentNotifications: "auto" };
+    read([], 0, [worker("w", "active", reports)]);
+    read([], 1, []);
+    // Back from the archive, it has no news to bring.
+    assert.deepEqual(read([], 2, [worker("w", "idle", reports)]), [[], false]);
   });
 });
 

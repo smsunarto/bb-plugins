@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "vite-plus/test";
+import { describe, it, vi } from "vite-plus/test";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import {
@@ -796,6 +796,33 @@ describe("auto-settle while threads change", () => {
       assert.deepEqual(await sweepRace(state), []);
     });
   }
+  it("reads what threads wait for once a family passes on its rows, and again before it settles", async () => {
+    const state = race();
+    let reads = 0;
+    const { queue } = state.world.sdk.threads;
+    const { list } = queue;
+    queue.list = async () => {
+      reads++;
+      return list();
+    };
+    state.parent.pinnedAt = NOW;
+    assert.deepEqual(await sweepRace(state), []);
+    assert.equal(reads, 0);
+    state.parent.pinnedAt = null;
+    assert.deepEqual(await sweepRace(state), ["thr_root", "thr_child"]);
+    assert.equal(reads, 2);
+  });
+  it("passes over a held family without reading its replies", async () => {
+    const state = race();
+    state.world.queue.push(heldMessage("thr_child"));
+    let replies = 0;
+    state.world.sdk.threads.output = async () => {
+      replies++;
+      return { output: "Done." };
+    };
+    assert.deepEqual(await sweepRace(state), []);
+    assert.equal(replies, 0);
+  });
   it("settles the same family when nothing changes", async () => {
     const state = race();
     assert.deepEqual(await sweepRace(state), ["thr_root", "thr_child"]);
@@ -995,6 +1022,7 @@ describe("auto-settle settings, RPCs and nextActionThread", () => {
       statusChangedAt: 100,
     });
     let queue = [heldMessage("held"), heldMessage("advisor")];
+    let isAway = false;
     const threads = {
       sidebarPage: async () => ({
         nextCursor: null,
@@ -1006,7 +1034,7 @@ describe("auto-settle settings, RPCs and nextActionThread", () => {
       }),
       list: async ({ originPluginId }: { originPluginId?: string }) =>
         originPluginId === "scott-advisor" ? [worker("advisor", "idle")] : [],
-      queue: { list: async () => queue },
+      queue: { list: async () => (isAway ? new Promise(() => {}) : queue) },
     };
     await withGtdPlugin({ sdk: { threads: threads as never } }, async ({ harness }) => {
       const next = () => harness.behavior.callRpc("nextActionThread", {});
@@ -1015,6 +1043,21 @@ describe("auto-settle settings, RPCs and nextActionThread", () => {
       assert.deepEqual(await next(), { threadId: "parent" });
       queue = [];
       assert.deepEqual(await next(), { threadId: "held" });
+      // A queue that never answers ends the call at bb's own read limit.
+      const limits: number[] = [];
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        limits.push(ms);
+        const late = new AbortController();
+        setTimeout(() => late.abort(new Error("too late")), 5);
+        return late.signal;
+      });
+      try {
+        isAway = true;
+        await assert.rejects(next(), /too late/);
+        assert.deepEqual(limits, [5_000]);
+      } finally {
+        timeout.mockRestore();
+      }
     });
   });
 

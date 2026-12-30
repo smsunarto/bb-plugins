@@ -163,7 +163,8 @@ describe("review activity", () => {
       {
         sdk: {
           threads: { list, queue: { list: queue } },
-          subscribe: ({ callback }) => {
+          subscribe: ({ event, callback }) => {
+            if (event !== "thread:changed") return () => {};
             notify = (change) => callback({ id: "review", changes: [change] } as never);
             return () => {
               notify = () => {};

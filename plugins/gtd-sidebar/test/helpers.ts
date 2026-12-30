@@ -3,7 +3,11 @@ import type {
   PluginSidebarThread,
   PluginSidebarThreadsState,
 } from "@get-bb/plugin-sdk/app";
-import { createFakePluginHost, type CreateFakePluginHostOptions } from "@get-bb/plugin-sdk/testing";
+import {
+  createFakePluginHost,
+  makeQueueEntry,
+  type CreateFakePluginHostOptions,
+} from "@get-bb/plugin-sdk/testing";
 import { installDom } from "@bb-plugins/testing";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
 import type { ListGate } from "../hooks/use-list-gate.ts";
@@ -22,19 +26,32 @@ export const EMPTY_QUEUE = { list: async () => [] };
 /** bb's reason for a turn its concurrency limit holds. */
 export const SLOTS = "16 of 16 running on host Dev PC";
 
-/** A message in bb's queue, simply next in line unless `overrides` say more. */
-export const message = (threadId: string, overrides: object = {}) => ({
-  id: `msg_${threadId}`,
-  threadId,
-  waitingOn: null as object | null,
-  failureReason: null,
-  systemNotice: null,
-  payload: { kind: "inline" },
-  ...overrides,
-});
+type QueueEntry = ReturnType<typeof makeQueueEntry>;
+
+/** A message in bb's queue, simply next in line unless `overrides` say more, in the state bb gives it. */
+export const message = (threadId: string, overrides: Partial<QueueEntry> = {}): QueueEntry => {
+  const entry = makeQueueEntry({ id: `msg_${threadId}`, threadId, waitingOn: null, ...overrides });
+  const state =
+    entry.failureReason !== null
+      ? "failed_exhausted"
+      : entry.sendAt !== null
+        ? "scheduled"
+        : entry.waitingOn !== null
+          ? "waiting"
+          : "queued";
+  return { ...entry, state };
+};
+
+/** `answer`, or a rejection once `signal` aborts, as a fetch gives. */
+export const likeFetch = <T>(signal: AbortSignal | undefined, answer: () => Promise<T>) =>
+  new Promise<T>((resolve, reject) => {
+    signal?.throwIfAborted();
+    signal?.addEventListener("abort", () => reject(signal.reason));
+    answer().then(resolve, reject);
+  });
 
 /** One bb's concurrency limit holds. */
-export const heldMessage = (threadId: string, overrides: object = {}) =>
+export const heldMessage = (threadId: string, overrides: Partial<QueueEntry> = {}) =>
   message(threadId, {
     waitingOn: { kind: "plugin", pluginId: "concurrency-limit", reason: SLOTS },
     ...overrides,
@@ -44,11 +61,12 @@ export const heldMessage = (threadId: string, overrides: object = {}) =>
 export const notice = (
   threadId: string,
   child: string,
-  status: string,
-  waitingOn: object | null = { kind: "time" },
+  status: "completed" | "failed" | "interrupted",
+  waitingOn: QueueEntry["waitingOn"] = { kind: "time" },
 ) =>
   message(threadId, {
     waitingOn,
+    sendAt: waitingOn?.kind === "time" ? 2_000 : null,
     systemNotice: {
       kind: `child-${status}`,
       subject: {

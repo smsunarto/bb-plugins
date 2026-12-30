@@ -584,7 +584,7 @@ export default async function plugin(bb: BbPluginApi) {
       async nextActionThread({ excludeThreadId }) {
         const [threads, waitingIds, automationIds] = await Promise.all([
           fetchActiveSweepThreads(bb),
-          fetchWaitingIds(bb, new AbortController().signal),
+          fetchWaitingIds(bb),
           automationThreads.read(),
         ]);
         const snoozeByThreadId = new Map(readAll().map((row) => [row.threadId, row]));

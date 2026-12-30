@@ -12,7 +12,8 @@ export interface WaitingWorkSdk {
 type Workers = Awaited<ReturnType<Threads["list"]>>;
 type QueueRows = Awaited<ReturnType<Threads["queue"]["list"]>>;
 
-const RUNNING = new Set(["pending", "starting", "active", "stopping"]);
+/** A "pending" thread never ran: whether it will is for its first message to say. */
+const RUNNING = new Set(["starting", "active", "stopping"]);
 /** Plugins whose workers run hidden under the thread that launched them. */
 const WORKER_PLUGINS = ["review", "scott-engineering", "scott-advisor"];
 const LIMIT_PLUGIN = "concurrency-limit";
@@ -20,7 +21,7 @@ const LIMIT_PLUGIN = "concurrency-limit";
 /** bb's largest `threads.list` page; a short page ends the read. */
 export const WORKER_PAGE_SIZE = 500;
 
-/** Every unarchived thread one worker plugin started, read a page at a time. */
+/** Every hidden, unarchived thread one worker plugin started, read a page at a time. */
 async function listWorkers(
   sdk: WaitingWorkSdk,
   originPluginId: string,
@@ -36,22 +37,17 @@ async function listWorkers(
       offset,
       signal,
     });
-    workers.push(...page);
-    if (page.length < WORKER_PAGE_SIZE || signal.aborted) return workers;
+    signal.throwIfAborted();
+    workers.push(...page.filter(({ visibility }) => visibility === "hidden"));
+    if (page.length < WORKER_PAGE_SIZE) return workers;
   }
 }
 
-/**
- * Every worker, and then every queued message in bb. bb ends a worker's turn
- * before it queues the news, so this order misses the least between the two.
- */
-export async function readWork(sdk: WaitingWorkSdk, signal: AbortSignal) {
-  const workers = await Promise.all(
-    WORKER_PLUGINS.map((originPluginId) => listWorkers(sdk, originPluginId, signal)),
-  );
-  return { workers: workers.flat(), queue: await sdk.threads.queue.list({ signal }) };
+/** Every hidden worker in bb. */
+export async function readWorkers(sdk: WaitingWorkSdk, signal: AbortSignal): Promise<Workers> {
+  const lists = WORKER_PLUGINS.map((originPluginId) => listWorkers(sdk, originPluginId, signal));
+  return (await Promise.all(lists)).flat();
 }
-type Work = Awaited<ReturnType<typeof readWork>>;
 
 /** A queued message that keeps a thread waiting. */
 interface QueuedTurn {
@@ -74,11 +70,12 @@ function outcomesOf({ systemNotice }: QueueRow) {
 /** The queued messages that keep a thread waiting: those the limit holds, and finished work on its way. */
 export function queuedTurns(queue: QueueRows): QueuedTurn[] {
   return queue.flatMap((row) => {
-    const { id, threadId, waitingOn, failureReason } = row;
+    const { id, threadId, state, waitingOn, failureReason } = row;
     // A message that failed to go out keeps its wait, but bb no longer holds it.
     if (failureReason !== null) return [];
     if (waitingOn?.kind === "plugin")
-      return waitingOn.pluginId === LIMIT_PLUGIN
+      // One for later has the limit's reason from when it was made, and isn't in line yet.
+      return waitingOn.pluginId === LIMIT_PLUGIN && state !== "scheduled"
         ? [{ id, threadId, held: waitingOn.reason, reports: [] }]
         : [];
     // bb gathers finished work for two seconds before it sends the news.
@@ -103,38 +100,41 @@ export const CLAIM_MS = 1_500;
  *   queues the news.
  */
 export function createTurnMemory() {
-  /** `goneAt` is when the message went missing, or -Infinity once its turn began. */
-  const known = new Map<string, { turn: QueuedTurn; goneAt?: number }>();
-  const ran = new Set<string>();
+  /**
+   * `goneAt` is when the message went missing, or -Infinity once a turn began:
+   * the next read that misses it drops it. `isTaken` is one that turn took.
+   */
+  const known = new Map<string, { turn: QueuedTurn; goneAt?: number; isTaken?: boolean }>();
+  let ran: ReadonlySet<string> = new Set();
   const newsOf = (worker: string) => `news:${worker}`;
 
-  /** The thread's turn began, and takes what waited for it. Says whether anything did. */
-  const started = (threadId: string): boolean => {
+  /**
+   * The thread's turn began. It took what is missing, and the rest when it
+   * `tookAll`; otherwise that waits behind the turn. Says whether anything waited.
+   */
+  const started = (threadId: string, tookAll = false): boolean => {
     const its = [...known.values()].filter(({ turn }) => turn.threadId === threadId);
-    for (const entry of its) entry.goneAt = -Infinity;
+    for (const entry of its) {
+      entry.isTaken = tookAll || entry.goneAt !== undefined;
+      entry.goneAt = -Infinity;
+    }
     return its.length > 0;
   };
-  const turns = (): QueuedTurn[] =>
-    [...known.values()].flatMap(({ turn, goneAt }) => (goneAt === -Infinity ? [] : [turn]));
 
-  const readWorkers = (workers: Workers, now: number) => {
+  const sawWorkers = (workers: Workers, now: number): void => {
+    const running = workers.filter(({ status }) => RUNNING.has(status));
+    for (const { id } of running) started(id);
     for (const { id, status, parentThreadId, parentNotifications } of workers) {
-      if (RUNNING.has(status)) {
-        ran.add(id);
-        if (status !== "pending") started(id);
-        continue;
-      }
-      const isDone = ran.delete(id) && status === "idle";
-      if (isDone && parentThreadId && parentNotifications === "auto") {
-        const turn = { id: newsOf(id), threadId: parentThreadId, reports: [id] };
-        known.set(turn.id, { turn, goneAt: now });
-      }
+      const isDone = ran.has(id) && status === "idle";
+      if (!isDone || !parentThreadId || parentNotifications !== "auto") continue;
+      const turn = { id: newsOf(id), threadId: parentThreadId, reports: [id] };
+      known.set(turn.id, { turn, goneAt: now });
     }
+    ran = new Set(running.map(({ id }) => id));
   };
 
-  /** `unsure` asks for another read, to settle whether what is missing still comes. */
-  const read = ({ workers, queue }: Work, now: number) => {
-    readWorkers(workers, now);
+  /** True asks for another read of the queue, to settle whether what is missing still comes. */
+  const sawQueue = (queue: QueueRows, now: number): boolean => {
     for (const row of queue) {
       known.delete(row.id);
       for (const { threadId } of outcomesOf(row)) known.delete(newsOf(threadId));
@@ -143,11 +143,14 @@ export function createTurnMemory() {
       entry.goneAt ??= now;
       if (now - entry.goneAt >= CLAIM_MS) known.delete(id);
     }
-    const unsure = known.size > 0;
+    const isUnsure = known.size > 0;
     for (const turn of queuedTurns(queue)) known.set(turn.id, { turn });
-    return { turns: turns(), unsure };
+    return isUnsure;
   };
-  return { read, started, turns };
+
+  const turns = (): QueuedTurn[] =>
+    [...known.values()].flatMap(({ turn, isTaken }) => (isTaken ? [] : [turn]));
+  return { sawWorkers, sawQueue, started, turns };
 }
 
 /** What a thread waits for that bb's own row doesn't show. */
@@ -158,32 +161,40 @@ export interface WaitingWork {
   held?: string;
 }
 
+const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : 1);
+
 /**
- * The waiting work of each thread that has some. Reviewers and advisors are
- * children of the thread they work for, while Arena workers only follow its lifecycle.
+ * The waiting work of each thread that has some, in one order whatever order bb
+ * answers in. Reviewers and advisors are children of the thread they work for,
+ * while Arena workers only follow its lifecycle.
  */
 export function waitingWork(
   workers: Workers,
   turns: readonly QueuedTurn[],
 ): Map<string, WaitingWork> {
-  const work = new Map<string, WaitingWork>();
+  const heldBy = new Map<string, string>();
   const reporting = new Set<string>();
-  for (const { threadId, held, reports } of turns) {
-    if (held !== undefined && !work.has(threadId)) work.set(threadId, { workers: 0, held });
+  for (const { threadId, held, reports } of [...turns].sort(byId)) {
+    if (held !== undefined && !heldBy.has(threadId)) heldBy.set(threadId, held);
     for (const worker of reports) reporting.add(worker);
   }
-  const heldTurns = new Map(work);
-  for (const worker of new Map(workers.map((worker) => [worker.id, worker])).values()) {
+  const hidden = new Map(workers.map((worker) => [worker.id, worker]));
+  const work = new Map<string, WaitingWork>();
+  const add = (threadId: string, workers: number, held: string | undefined) => {
+    const its = work.get(threadId);
+    const reason = its?.held ?? held;
+    work.set(threadId, {
+      workers: (its?.workers ?? 0) + workers,
+      ...(reason === undefined ? {} : { held: reason }),
+    });
+  };
+  for (const [threadId, held] of heldBy) if (!hidden.has(threadId)) add(threadId, 0, held);
+  for (const worker of [...hidden.values()].sort(byId)) {
     const owner = worker.parentThreadId ?? worker.lifecycleOwnerThreadId;
-    if (!owner || worker.visibility !== "hidden") continue;
-    const held = heldTurns.get(worker.id)?.held;
-    // A worker whose first turn is held is "pending", as one about to start is.
-    const isRunning =
-      RUNNING.has(worker.status) && (worker.status !== "pending" || held === undefined);
-    const its = work.get(owner) ?? { workers: 0 };
-    if (isRunning || reporting.has(worker.id))
-      work.set(owner, { ...its, workers: its.workers + 1 });
-    else if (held !== undefined) work.set(owner, { held, ...its });
+    if (!owner) continue;
+    const held = heldBy.get(worker.id);
+    if (RUNNING.has(worker.status) || reporting.has(worker.id)) add(owner, 1, undefined);
+    else if (held !== undefined) add(owner, 0, held);
   }
-  return work;
+  return new Map([...work].sort(([a], [b]) => (a < b ? -1 : 1)));
 }
