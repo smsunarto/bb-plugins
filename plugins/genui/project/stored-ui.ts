@@ -8,7 +8,8 @@ import { deflateRaw, inflateRaw } from "node:zlib";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { OpenDatabase } from "../db";
-import { UI_ID, type FenceLanguage, type StoredUi } from "../core/reply";
+import { replyBlocks, UI_ID, type FenceLanguage, type StoredUi } from "../core/reply";
+import { isGone, newestReplies } from "./replies";
 
 /** `seq` is the order UIs were rendered in, which is the order replies show them in. */
 export const STORED_UI_MIGRATION = `CREATE TABLE stored_ui (
@@ -34,7 +35,6 @@ export const MAX_THREAD_BYTES = 8 * 1024 * 1024;
 const ID_LETTERS = "0123456789abcdefghijklmnopqrstuvwxyz";
 const FORK_PAGE = 200;
 const ID_PAGE = 200;
-const EVENT_PAGE = 100;
 
 const deflate = promisify(deflateRaw);
 const inflate = promisify(inflateRaw);
@@ -53,7 +53,11 @@ interface Row {
   readonly body: Buffer;
 }
 
-type Thread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["get"]>>;
+/** What a thread says of where it came from. */
+type Fork = Pick<
+  Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["get"]>>,
+  "id" | "sourceThreadId" | "createdAt"
+>;
 
 export interface StoredUis {
   /** Keeps a checked block and returns its id, or null once the thread's space is used up. */
@@ -61,7 +65,7 @@ export interface StoredUis {
   /** The UI under `id` when `threadId` rendered or inherited it. */
   read(threadId: string, id: string): Promise<ReadUi | null>;
   /** Forgets a deleted thread's UIs, except those its forks inherited. */
-  release(thread: Pick<Thread, "id" | "sourceThreadId" | "createdAt">): Promise<void>;
+  release(thread: Fork): Promise<void>;
   /** Releases threads deleted while the plugin wasn't running. */
   sweep(): Promise<void>;
 }
@@ -75,7 +79,7 @@ async function unlessGone<T>(read: Promise<T>): Promise<T | null> {
   try {
     return await read;
   } catch (error) {
-    if (error instanceof Error && "status" in error && error.status === 404) return null;
+    if (isGone(error)) return null;
     throw error;
   }
 }
@@ -96,48 +100,51 @@ export function createStoredUis(
 
   const existing = (threadId: string) => unlessGone(bb.sdk.threads.get({ threadId }));
 
-  /**
-   * When the last turn a fork copied from its source ended. A fork can start
-   * from an earlier turn, and bb copies events with the time they were
-   * recorded, so a UI rendered after this is in none of the fork's replies.
-   */
-  async function inheritedUntil(fork: Pick<Thread, "id" | "createdAt">): Promise<number | null> {
-    let beforeSeq: number | undefined;
-    for (;;) {
-      const turns = await bb.sdk.threads.events.list({
-        threadId: fork.id,
-        types: ["turn/completed"],
-        order: "desc",
-        limit: EVENT_PAGE,
-        ...(beforeSeq === undefined ? {} : { beforeSeq }),
-      });
-      const copied = turns.find((turn) => turn.createdAt < fork.createdAt);
-      if (copied !== undefined) return copied.createdAt;
-      const last = turns.at(-1);
-      if (last === undefined || turns.length < EVENT_PAGE) return null;
-      beforeSeq = last.seq;
+  /** The threads `fork` comes from, nearest first. `deleted` is one bb no longer answers for. */
+  async function ancestors(fork: Fork, deleted?: Fork): Promise<string[]> {
+    const ids: string[] = [];
+    let at: Fork | null = fork;
+    while (at !== null && at.sourceThreadId !== null && !ids.includes(at.sourceThreadId)) {
+      ids.push(at.sourceThreadId);
+      // Each thread names the next.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
+      at = at.sourceThreadId === deleted?.id ? deleted : await existing(at.sourceThreadId);
     }
+    return ids;
   }
 
-  /** Gives a fork the UIs in the replies it copied, through every fork before it. */
-  async function inherit(
-    fork: Pick<Thread, "id" | "sourceThreadId" | "createdAt">,
-    seen: ReadonlySet<string> = new Set(),
-  ): Promise<void> {
-    const source = fork.sourceThreadId;
-    if (source === null || seen.has(source)) return;
-    // A deleted source already handed its UIs on (`release`).
-    const parent = await existing(source);
-    if (parent !== null) await inherit(parent, new Set([...seen, fork.id]));
-    const until = await inheritedUntil(fork);
-    if (until === null) return;
-    database()
-      .prepare(
-        `INSERT OR IGNORE INTO stored_ui_threads (thread_id, ui)
-         SELECT ?, seq FROM stored_ui JOIN stored_ui_threads ON ui = seq
-         WHERE thread_id = ? AND created_at <= ?`,
-      )
-      .run(fork.id, source, until);
+  /**
+   * Gives a fork the UIs whose lines are in the replies it copied, when a
+   * thread it comes from may read them. bb copies a reply with the time it was
+   * recorded, so those from before the fork are the copied ones: a line the
+   * source has since edited away, or one the fork wrote itself, gives nothing.
+   */
+  async function inherit(fork: Fork, deleted?: Fork): Promise<void> {
+    const from = await ancestors(fork, deleted);
+    const db = database();
+    const held = new Map(
+      from.flatMap((threadId) =>
+        (
+          db
+            .prepare(
+              `SELECT id, seq FROM stored_ui JOIN stored_ui_threads ON ui = seq
+               WHERE thread_id = ?`,
+            )
+            .all(threadId) as { id: string; seq: number }[]
+        ).map(({ id, seq }) => [id, seq] as const),
+      ),
+    );
+    if (held.size === 0) return;
+    const grant = db.prepare(
+      "INSERT OR IGNORE INTO stored_ui_threads (thread_id, ui) VALUES (?, ?)",
+    );
+    for await (const reply of newestReplies(bb.sdk, fork.id)) {
+      if (reply.createdAt >= fork.createdAt) continue;
+      for (const block of replyBlocks(reply.text)) {
+        const seq = block.kind === "directive" ? held.get(block.id) : undefined;
+        if (seq !== undefined) grant.run(fork.id, seq);
+      }
+    }
   }
 
   const uis: StoredUis = {
@@ -182,10 +189,10 @@ export function createStoredUis(
 
     async release(thread) {
       const db = database();
+      // Its forks can also show what it copied and nobody has looked at in it yet.
+      const from = [thread.id, ...(await ancestors(thread))];
       const held = db.prepare("SELECT 1 FROM stored_ui_threads WHERE thread_id = ? LIMIT 1");
-      // bb may already refuse to read the deleted thread's events.
-      await unlessGone(inherit(thread));
-      if (held.get(thread.id) === undefined) return;
+      if (from.every((id) => held.get(id) === undefined)) return;
       for (let offset = 0; ; offset += FORK_PAGE) {
         const forks = await bb.sdk.threads.list({
           sourceThreadId: thread.id,
@@ -193,7 +200,8 @@ export function createStoredUis(
           limit: FORK_PAGE,
           offset,
         });
-        for (const fork of forks) await inherit(fork);
+        // One deleted meanwhile has nothing left to show.
+        for (const fork of forks) await unlessGone(inherit(fork, thread));
         if (forks.length < FORK_PAGE) break;
       }
       db.transaction(() => {

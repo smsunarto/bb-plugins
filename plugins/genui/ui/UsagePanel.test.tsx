@@ -117,9 +117,11 @@ it("shows why the first count failed, and shimmers again on a retry", async () =
   await retry(failing.container, "Try again");
 });
 
-it("keeps the numbers when a later count fails", async () => {
-  const { container } = await mount(async () => done({ error: "bb is restarting" }));
-  await waitFor(() => expect(container.textContent).toContain("Couldn't count new replies."));
+it("keeps the numbers when a count missed threads", async () => {
+  const { container } = await mount(async () => done({ error: "1 of 9 threads couldn't be read" }));
+  await waitFor(() =>
+    expect(container.textContent).toContain("Incomplete: 1 of 9 threads couldn't be read"),
+  );
   expect(rows(container)).toHaveLength(report.components.length);
 });
 

@@ -20,8 +20,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    it answers with into its reply. The tool checks the UI as `check_ui` does
    and stores it only when it passes, so the reader never sees a failure.
    - `project/stored-ui.ts` keeps the UI by thread and id. `get_ui` finds it
-     for its own thread, or for a fork whose copied part of the conversation
-     includes it: up to the last turn completed before the fork was made.
+     for its own thread, or for a fork whose copied replies hold its line.
      Deleting a thread removes its UIs, after handing them to its forks. A
      thread may store 8 MiB; a full one makes the tool say to use a block.
      Nothing is evicted, so a line works as long as its reply does.
@@ -612,7 +611,8 @@ which recorded no thread.
 `project/usage.ts` counts components in replies. For each thread it remembers
 the last reply it counted and that thread's totals, so opening the page reads
 only new replies. When that reply is gone, because a message was edited, it
-counts the thread again. A running thread waits until it stops, and a fork's
+counts the thread again. Threads it couldn't read make the numbers incomplete,
+which the page and the command say. A running thread waits until it stops, and a fork's
 copied replies count for the original only. It stores component names and
 counts, no text. The Usage page (`ui/UsagePanel.tsx`), the `usage_stats` RPC and
 `bb genui stats` share one report.

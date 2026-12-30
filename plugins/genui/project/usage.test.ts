@@ -18,6 +18,7 @@ function world() {
   const threads = new Map<string, { thread: Thread; replies: Reply[] }>();
   const reads: string[] = [];
   let failing: string | null = null;
+  let status = 500;
   let hold: Promise<void> | null = null;
   const host = createFakePluginHost({
     pluginId: "genui",
@@ -36,7 +37,7 @@ function world() {
         }) => {
           reads.push(threadId);
           await hold;
-          if (failing === threadId) throw new Error("unreadable");
+          if (failing === threadId) throw Object.assign(new Error("unreadable"), { status });
           const { replies } = threads.get(threadId)!;
           const end = beforeAnchorSeq ?? replies.length;
           const start = Math.max(0, end - PAGE);
@@ -77,7 +78,10 @@ function world() {
       this.reply(id, text);
     },
     remove: (id: string) => threads.delete(id),
-    fail: (what: string | null) => (failing = what),
+    fail(what: string | null, code = 500) {
+      failing = what;
+      status = code;
+    },
     hold: (until: Promise<void> | null) => (hold = until),
   };
 }
@@ -173,8 +177,31 @@ describe("counting component use", () => {
     bb.reply("b", block('Text("B")'));
     bb.fail("a");
     expect(await blocks()).toEqual({ Card: 2, Text: 1 });
+    expect((await bb.usage.count({ force: false })).error).toBe("1 of 2 threads couldn't be read");
     bb.fail(null);
     expect(await blocks()).toEqual({ Card: 2, Text: 2 });
+  });
+
+  it("says a first count is incomplete while a thread can't be read", async () => {
+    bb.thread("a", ["No UI."]);
+    bb.thread("b", [block('Card("B")')]);
+    bb.fail("b");
+    const first = await bb.usage.count({ force: false });
+    expect(first.error).toBe("1 of 2 threads couldn't be read");
+    expect(first.report).toMatchObject({ threads: 1, blocks: { ui: 0 } });
+    expect(await bb.host.bb.storage.kv.get("usage:counted")).not.toBe(true);
+    bb.fail(null);
+    expect(await bb.usage.count({ force: false })).toMatchObject({
+      error: null,
+      report: { threads: 2, blocks: { ui: 1 } },
+    });
+  });
+
+  it("doesn't call a count incomplete for a thread deleted meanwhile", async () => {
+    bb.thread("a", [block('Card("A")')]);
+    bb.thread("b", [block('Card("B")')]);
+    bb.fail("b", 404);
+    expect((await bb.usage.count({ force: false })).error).toBeNull();
   });
 
   it("reads every thread again when forced, without counting twice", async () => {

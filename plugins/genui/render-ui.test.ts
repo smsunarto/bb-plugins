@@ -24,6 +24,7 @@ async function setup() {
           return thread;
         },
         list: async () => [],
+        // The repair reads whether the turn completed.
         events: { list: async () => [{ type: "turn/completed", data: { status: "completed" } }] },
         send: async () => ({ ok: true }),
       },

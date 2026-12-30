@@ -112,9 +112,11 @@ export function UsagePanel({
   const most = report.components[0]?.blocks ?? 0;
   const status = counting
     ? "Counting new replies…"
-    : problem
-      ? "Couldn't count new replies."
-      : `Counted in ${count(report.threads, "thread")}.`;
+    : stats?.error != null
+      ? `Incomplete: ${stats.error}`
+      : failed
+        ? "Couldn't count new replies."
+        : `Counted in ${count(report.threads, "thread")}.`;
   return (
     <div className="@container flex flex-col gap-6">
       <Figures report={report} />

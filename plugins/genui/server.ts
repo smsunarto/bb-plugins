@@ -717,11 +717,13 @@ export default async function plugin(bb: BbPluginApi) {
           },
           async run({ options }) {
             const { report, error } = await usage.count({ force: options.force === true });
-            if (report === null || error !== null) {
+            if (report === null) {
               throw new PluginCliError(error ?? "nothing was counted", { code: "count_failed" });
             }
             return {
-              exitCode: 0,
+              // Threads it couldn't read are missing from the numbers.
+              exitCode: error === null ? 0 : 1,
+              ...(error === null ? {} : { stderr: `Incomplete: ${error}\n` }),
               stdout: options.json
                 ? `${JSON.stringify(report, null, 2)}\n`
                 : usageText(report, options.all === true),

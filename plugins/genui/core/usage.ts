@@ -41,8 +41,9 @@ export interface UsageReport {
 }
 
 /**
- * `report` is null until every thread was counted once. `scan` is how far a
- * running count is, null while none runs; `error` why the last one stopped.
+ * `report` is null until a first count has ended. `scan` is how far a running
+ * count is, null while none runs; `error` what the last one couldn't read, so
+ * the report beside it is incomplete.
  */
 export interface UsageStats {
   readonly report: UsageReport | null;

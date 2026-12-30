@@ -16,6 +16,7 @@ import {
   type UsageStats,
 } from "../core/usage";
 import { mapLimit } from "./environments";
+import { isGone, newestReplies } from "./replies";
 
 export const USAGE_MIGRATION = `CREATE TABLE usage_threads (
     thread_id TEXT PRIMARY KEY,
@@ -24,12 +25,10 @@ export const USAGE_MIGRATION = `CREATE TABLE usage_threads (
     usage TEXT NOT NULL
   );`;
 
-/** Set once every thread was counted: until then the numbers are only part of them. */
+/** Set once every thread was counted: until then the numbers are only part of them, and say so. */
 const COUNTED_KEY = "usage:counted";
 
 const LIST_PAGE = 200;
-/** The most bb's timeline reads at once. */
-const TIMELINE_PAGE = 100;
 /** Threads read at a time. The first count reads every thread, while bb is in use. */
 const READS = 2;
 /** Opening the page again this soon shows the numbers it has. */
@@ -37,7 +36,6 @@ const FRESH_MS = 15_000;
 
 type Sdk = BbPluginApi["sdk"];
 type Thread = Awaited<ReturnType<Sdk["threads"]["list"]>>[number];
-type Cursor = { readonly anchorId: string; readonly anchorSeq: number } | null;
 
 interface Row {
   readonly thread_id: string;
@@ -76,16 +74,6 @@ export function createUsage(
     }
   }
 
-  const page = (threadId: string, cursor: Cursor) =>
-    bb.sdk.threads.timeline({
-      threadId,
-      segmentLimit: TIMELINE_PAGE,
-      deferContent: true,
-      ...(cursor === null
-        ? {}
-        : { beforeAnchorId: cursor.anchorId, beforeAnchorSeq: cursor.anchorSeq }),
-    });
-
   /**
    * Reads a thread's replies, newest first, back to the last one counted. An
    * edited message drops the replies after it, so when that reply is gone the
@@ -94,24 +82,16 @@ export function createUsage(
   async function countThread(thread: Thread, before: Row | undefined): Promise<void> {
     let usage = NO_USAGE;
     let newest: string | null = null;
-    let cursor: Cursor = null;
-    read: for (;;) {
-      const { rows, timelinePage } = await page(thread.id, cursor);
-      for (const row of [...rows].reverse()) {
-        if (row.kind !== "conversation" || row.role !== "assistant") continue;
-        if (before !== undefined && row.id === before.last_reply) {
-          usage = addUsage(JSON.parse(before.usage) as Usage, usage);
-          newest ??= row.id;
-          break read;
-        }
-        // A fork's copied replies keep their time, and count for the thread they came from.
-        if (thread.sourceThreadId !== null && row.createdAt < thread.createdAt) break read;
-        newest ??= row.id;
-        usage = addUsage(usage, await replyUsage(row.text, (id) => findUi(thread.id, id)));
+    for await (const reply of newestReplies(bb.sdk, thread.id)) {
+      if (before !== undefined && reply.id === before.last_reply) {
+        usage = addUsage(JSON.parse(before.usage) as Usage, usage);
+        newest ??= reply.id;
+        break;
       }
-      const older: Cursor = timelinePage.olderCursor;
-      if (older === null || older.anchorId === cursor?.anchorId) break;
-      cursor = older;
+      // A fork's copied replies keep their time, and count for the thread they came from.
+      if (thread.sourceThreadId !== null && reply.createdAt < thread.createdAt) break;
+      newest ??= reply.id;
+      usage = addUsage(usage, await replyUsage(reply.text, (id) => findUi(thread.id, id)));
     }
     database()
       .prepare(
@@ -142,6 +122,7 @@ export function createUsage(
         await countThread(thread, force ? undefined : rows.get(thread.id));
         return 0;
       } catch (cause) {
+        if (isGone(cause)) return 0;
         bb.log.warn(`could not count the UI in ${thread.id}: ${messageOf(cause)}`);
         return 1;
       } finally {
@@ -149,7 +130,11 @@ export function createUsage(
       }
     });
     const failed = failures.reduce<number>((sum, one) => sum + one, 0);
-    if (failed > 0 && failed === changed.length) throw new Error("bb couldn't read its threads");
+    if (failed > 0) {
+      throw new Error(
+        `${failed.toLocaleString()} of ${threads.length.toLocaleString()} threads couldn't be read`,
+      );
+    }
     await bb.storage.kv.set(COUNTED_KEY, true);
   }
 
@@ -177,16 +162,15 @@ export function createUsage(
   }
 
   async function stats(): Promise<UsageStats> {
-    const counted = (await bb.storage.kv.get<boolean>(COUNTED_KEY)) === true;
-    if (counted) {
-      report ??= reportOf(
-        (database().prepare("SELECT usage FROM usage_threads").all() as Pick<Row, "usage">[]).map(
-          (row) => JSON.parse(row.usage) as Usage,
-        ),
-      );
-    }
+    const complete = (await bb.storage.kv.get<boolean>(COUNTED_KEY)) === true;
+    report ??= reportOf(
+      (database().prepare("SELECT usage FROM usage_threads").all() as Pick<Row, "usage">[]).map(
+        (row) => JSON.parse(row.usage) as Usage,
+      ),
+    );
     return {
-      report: counted ? report : null,
+      // A first count that missed threads shows what it has, beside its error.
+      report: complete || (error !== null && report.threads > 0) ? report : null,
       scan: running === null ? null : progress,
       error: running === null ? error : null,
     };
