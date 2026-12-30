@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import type { GoogleCloudSpend } from "../../shared/google-cloud-spend.ts";
 import { queryClient } from "../query.ts";
@@ -29,14 +30,22 @@ function billedThroughLabel(iso: string): string {
 export function CloudSpend() {
   const spend = useRpcQuery("googleCloudSpend", {}, { staleTime: 5 * 60_000 });
   const refresh = useRpcMutation("googleCloudSpend", {
-    onSuccess: (result) => queryClient.setQueryData(SPEND_KEY, result),
+    // A read already on its way would put older numbers back.
+    onMutate: () => void queryClient.cancelQueries({ queryKey: SPEND_KEY }),
+    // Numbers already shown outlast a refresh that failed.
+    onSuccess: (result) =>
+      queryClient.setQueryData(SPEND_KEY, (shown: GoogleCloudSpend | undefined) =>
+        result.status === "error" && shown?.status === "ok" ? shown : result,
+      ),
   });
-  const data = spend.data;
   const busy = spend.isFetching || refresh.isPending;
+  // A retry after a failed first read has nothing to show yet either.
+  const data = busy && spend.data?.status === "error" ? undefined : spend.data;
+  const failed = !busy && (refresh.isError || spend.isError || refresh.data?.status === "error");
 
   return (
     <section aria-label="Google Cloud spend" className="flex min-w-0 flex-col gap-0.5 pb-1">
-      <div className="flex min-w-0 items-center gap-1 pl-2">
+      <div className="flex min-w-0 items-center gap-1 pl-2 max-md:min-h-11 pointer-coarse:min-h-11">
         <div className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">
           {data?.status === "ok" ? `Spend · ${data.project}` : "Google Cloud spend"}
         </div>
@@ -55,10 +64,13 @@ export function CloudSpend() {
         </Button>
       </div>
       {data === undefined ? (
-        spend.error ? (
+        failed ? (
           <Note tone="error">Couldn't load spend</Note>
         ) : (
-          <Note>Reading the billing export…</Note>
+          <output aria-label="Loading spend" className="flex flex-col gap-1 px-2">
+            <Skeleton className="h-3.5" />
+            <Skeleton className="h-3.5" />
+          </output>
         )
       ) : data.status === "unconfigured" ? (
         <Note>
@@ -71,7 +83,10 @@ export function CloudSpend() {
           {data.message}
         </Note>
       ) : (
-        <SpendRows data={data} />
+        <>
+          <SpendRows data={data} />
+          {failed ? <Note tone="error">Couldn't refresh spend</Note> : null}
+        </>
       )}
     </section>
   );
@@ -124,7 +139,9 @@ function Row(props: {
       <span className="min-w-0 flex-1 truncate" title={props.label}>
         {props.label}
       </span>
-      <span className={`shrink-0 tabular-nums ${props.strong ? "font-medium" : ""}`}>
+      <span
+        className={`shrink-0 whitespace-nowrap tabular-nums ${props.strong ? "font-medium" : ""}`}
+      >
         {props.value}
       </span>
     </div>

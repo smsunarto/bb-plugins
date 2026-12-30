@@ -24,17 +24,32 @@ export const antigravityBillingOutputSchema = z.strictObject({
    */
   accounts: z.strictObject({
     supported: z.boolean(),
-    list: z
-      .array(
-        z.strictObject({
-          email: emailSchema,
-          /** The plan name agy saved at sign-in, such as "Google AI Ultra". */
-          plan: z.string().max(80).nullable(),
-        }),
-      )
-      .max(20),
+    list: z.array(
+      z.strictObject({
+        email: emailSchema,
+        /** The plan name agy saved at sign-in, such as "Google AI Ultra". */
+        plan: z.string().max(80).nullable(),
+        /** When this account's spent quota is back (epoch ms); null while it has some. */
+        outUntil: z.number().nullable(),
+        /** Antigravity refused this saved sign-in when it was last tried. */
+        signInFailed: z.boolean(),
+      }),
+    ),
     /** The account new agy sessions sign in as; null when agy is signed out. */
     active: emailSchema.nullable(),
+  }),
+  /** Moving on by itself when an account runs out. It needs two saved accounts to act. */
+  autoSwitch: z.strictObject({
+    enabled: z.boolean(),
+    /** The latest automatic switch, while the account it chose is active. */
+    lastSwitch: z
+      .strictObject({
+        at: z.number(),
+        reason: z.enum(["ran-out", "reset", "sign-in", "order"]),
+      })
+      .nullable(),
+    /** When the first account is back (epoch ms), while none can be used. */
+    allOutUntil: z.number().nullable(),
   }),
 });
 export type AntigravityBilling = z.output<typeof antigravityBillingOutputSchema>;
@@ -43,6 +58,12 @@ export const setAntigravityBillingInputSchema = z.strictObject({
   mode: antigravityBillingModeSchema,
   /** With `plan`: the saved account to sign new sessions in as. */
   account: emailSchema.optional(),
+});
+
+export const setAntigravityAutoSwitchInputSchema = z.strictObject({ enabled: z.boolean() });
+export const setAntigravityAccountOrderInputSchema = z.strictObject({
+  /** Every saved account once, first choice first. */
+  emails: z.array(emailSchema).min(1),
 });
 
 export const startAntigravityLoginInputSchema = z.strictObject({});
@@ -62,6 +83,7 @@ export const finishAntigravityLoginInputSchema = z.strictObject({
     .regex(/^[^\s]+$/, "Paste the code without spaces"),
 });
 export const cancelAntigravityLoginInputSchema = z.strictObject({
-  loginId: z.string().min(1).max(100),
+  /** Left out, every sign-in that waits for its code stops. */
+  loginId: z.string().min(1).max(100).optional(),
 });
 export const removeAntigravityAccountInputSchema = z.strictObject({ email: emailSchema });

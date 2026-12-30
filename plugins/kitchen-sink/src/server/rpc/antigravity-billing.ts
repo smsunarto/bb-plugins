@@ -2,8 +2,8 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { AntigravityAccounts, AccountsView } from "../lib/antigravity-accounts.ts";
+import type { BbPluginApi, ExperimentalPluginRpcHandlerContext } from "@get-bb/plugin-sdk";
+import type { AntigravityAutoSwitch } from "../lib/antigravity-auto-switch.ts";
 import type { LoginRunner } from "../lib/antigravity-login.ts";
 import {
   ANTIGRAVITY_ADC_ENV,
@@ -12,6 +12,8 @@ import {
   cancelAntigravityLoginInputSchema,
   finishAntigravityLoginInputSchema,
   removeAntigravityAccountInputSchema,
+  setAntigravityAccountOrderInputSchema,
+  setAntigravityAutoSwitchInputSchema,
   setAntigravityBillingInputSchema,
   startAntigravityLoginInputSchema,
   startAntigravityLoginOutputSchema,
@@ -28,8 +30,22 @@ export const antigravityBillingContract = {
 
 export const setAntigravityBillingContract = {
   experimental_description:
-    "Switch new Antigravity sessions to a saved Google account on the Google AI plan, or to the gcloud ADC Google Cloud project.",
+    "Switch Antigravity to a saved Google account on the Google AI plan, or to the gcloud ADC Google Cloud project. Google Cloud costs money: turn it on only when the user asks for it. Other plugins can't.",
   input: setAntigravityBillingInputSchema,
+  output: antigravityBillingOutputSchema,
+};
+
+export const setAntigravityAutoSwitchContract = {
+  experimental_description:
+    "Turn on or off moving Antigravity to the next saved Google account when one runs out. It never turns on Google Cloud.",
+  input: setAntigravityAutoSwitchInputSchema,
+  output: antigravityBillingOutputSchema,
+};
+
+export const setAntigravityAccountOrderContract = {
+  experimental_description:
+    "Set the order Antigravity uses its saved Google accounts in: every saved account once, first choice first.",
+  input: setAntigravityAccountOrderInputSchema,
   output: antigravityBillingOutputSchema,
 };
 
@@ -48,7 +64,7 @@ export const finishAntigravityLoginContract = {
 };
 
 export const cancelAntigravityLoginContract = {
-  experimental_description: "Stop a pending Antigravity sign-in.",
+  experimental_description: "Stop a pending Antigravity sign-in, or every one.",
   input: cancelAntigravityLoginInputSchema,
   output: z.strictObject({}),
 };
@@ -88,35 +104,27 @@ function modeOf(variables: ReadonlyArray<{ name: string }>): AntigravityBillingM
 export type AntigravityBillingDeps = {
   bb: Pick<BbPluginApi, "sdk">;
   adcPath?: string;
-  /** Null where the host keyring can't be reached. */
-  accounts: AntigravityAccounts | null;
-  login: LoginRunner | null;
+  /** Every change of account goes through `auto`. Null where the host keyring can't be reached. */
+  switcher: { auto: AntigravityAutoSwitch; login: LoginRunner } | null;
 };
+
+/**
+ * Whether machines are set to bill Google Cloud. bb takes about half a second
+ * to say, since it asks `gh` for a token too.
+ */
+export async function billsGoogleCloud(bb: Pick<BbPluginApi, "sdk">): Promise<boolean> {
+  return modeOf((await bb.sdk.system.machineEnvironment()).variables) === "cloud";
+}
 
 /** The Antigravity menu's RPC handlers. */
 export function createAntigravityBilling(deps: AntigravityBillingDeps) {
-  const { bb, accounts, login } = deps;
+  const { bb, switcher } = deps;
   const adcPath = deps.adcPath ?? defaultAdcPath();
   const system = bb.sdk.system;
 
-  function view(
-    mode: AntigravityBillingMode,
-    quotaProject: string | null,
-    saved: AccountsView | null,
-  ): AntigravityBilling {
-    return {
-      mode,
-      quotaProject,
-      accounts: saved
-        ? { supported: true, list: saved.accounts, active: saved.active }
-        : { supported: false, list: [], active: null },
-    };
-  }
-
   /** Set or remove the variable; bb hands machine variables to every agent it launches next. */
   async function setMode(mode: AntigravityBillingMode): Promise<void> {
-    const current = await system.machineEnvironment();
-    if (mode === modeOf(current.variables)) return;
+    if (mode === ((await billsGoogleCloud(bb)) ? "cloud" : "plan")) return;
     if (mode === "cloud") {
       await system.setMachineEnvironmentVariable({
         name: ANTIGRAVITY_ADC_ENV,
@@ -128,51 +136,94 @@ export function createAntigravityBilling(deps: AntigravityBillingDeps) {
     }
   }
 
-  async function read(saved?: AccountsView): Promise<AntigravityBilling> {
-    const [environment, quotaProject, current] = await Promise.all([
-      system.machineEnvironment(),
+  async function read(): Promise<AntigravityBilling> {
+    const [cloud, quotaProject, saved] = await Promise.all([
+      billsGoogleCloud(bb),
       readQuotaProject(adcPath),
-      saved ?? accounts?.reconcile() ?? null,
+      switcher?.auto.view() ?? null,
     ]);
-    return view(modeOf(environment.variables), quotaProject, current);
+    const mode = cloud ? "cloud" : "plan";
+    if (saved === null) {
+      return {
+        mode,
+        quotaProject,
+        accounts: { supported: false, list: [], active: null },
+        autoSwitch: { enabled: false, lastSwitch: null, allOutUntil: null },
+      };
+    }
+    const { accounts: states, ...autoSwitch } = saved.auto;
+    return {
+      mode,
+      quotaProject,
+      accounts: {
+        supported: true,
+        list: saved.accounts.map((account) => ({
+          ...account,
+          ...(states.get(account.email) ?? { outUntil: null, signInFailed: false }),
+        })),
+        active: saved.active,
+      },
+      autoSwitch,
+    };
   }
 
-  function requireAccounts(): { accounts: AntigravityAccounts; login: LoginRunner } {
-    if (!accounts || !login) {
+  function requireSwitcher() {
+    if (!switcher) {
       throw new Error("Saved Google accounts need the Linux keyring on the bb server's machine");
     }
-    return { accounts, login };
+    return switcher;
   }
 
   return {
     antigravityBilling: () => read(),
 
     /** Pick the account first, so a failed switch leaves billing as it was. */
-    async setAntigravityBilling(input: z.output<typeof setAntigravityBillingInputSchema>) {
-      const saved =
-        input.mode === "plan" && input.account !== undefined
-          ? await requireAccounts().accounts.use(input.account.toLowerCase())
-          : undefined;
+    async setAntigravityBilling(
+      input: z.output<typeof setAntigravityBillingInputSchema>,
+      {
+        experimental_caller: caller,
+      }: Pick<ExperimentalPluginRpcHandlerContext, "experimental_caller">,
+    ) {
+      // The user's own click, `bb` and agents all come as "client"; bb tells only plugins apart.
+      if (input.mode === "cloud" && caller.kind !== "client") {
+        throw new Error("Only the user can turn on Google Cloud billing");
+      }
+      if (input.mode === "plan" && input.account !== undefined) {
+        await requireSwitcher().auto.pick(input.account.toLowerCase());
+      }
       await setMode(input.mode);
-      return read(saved);
+      return read();
     },
 
-    startAntigravityLogin: () => requireAccounts().login.start(),
+    async setAntigravityAutoSwitch(input: z.output<typeof setAntigravityAutoSwitchInputSchema>) {
+      await requireSwitcher().auto.setEnabled(input.enabled);
+      return read();
+    },
+
+    async setAntigravityAccountOrder(
+      input: z.output<typeof setAntigravityAccountOrderInputSchema>,
+    ) {
+      await requireSwitcher().auto.reorder(input.emails.map((email) => email.toLowerCase()));
+      return read();
+    },
+
+    startAntigravityLogin: () => requireSwitcher().login.start(),
 
     async finishAntigravityLogin(input: z.output<typeof finishAntigravityLoginInputSchema>) {
-      const { accounts: store, login: runner } = requireAccounts();
-      const saved = await store.signIn(() => runner.finish(input.loginId, input.code));
+      const { auto, login } = requireSwitcher();
+      await auto.signIn(() => login.finish(input.loginId, input.code));
       await setMode("plan");
-      return read(saved);
+      return read();
     },
 
     cancelAntigravityLogin(input: z.output<typeof cancelAntigravityLoginInputSchema>) {
-      login?.cancel(input.loginId);
+      switcher?.login.cancel(input.loginId);
       return {};
     },
 
     async removeAntigravityAccount(input: z.output<typeof removeAntigravityAccountInputSchema>) {
-      return read(await requireAccounts().accounts.remove(input.email.toLowerCase()));
+      await requireSwitcher().auto.remove(input.email.toLowerCase());
+      return read();
     },
   };
 }

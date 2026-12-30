@@ -20,17 +20,28 @@ import {
 import { recordScriptTerminalContract } from "./rpc/worktree-lifecycle.ts";
 import {
   antigravityBillingContract,
+  billsGoogleCloud,
   cancelAntigravityLoginContract,
   createAntigravityBilling,
+  type AntigravityBillingDeps,
   defaultAdcPath,
   finishAntigravityLoginContract,
   readQuotaProject,
   removeAntigravityAccountContract,
+  setAntigravityAccountOrderContract,
+  setAntigravityAutoSwitchContract,
   setAntigravityBillingContract,
   startAntigravityLoginContract,
 } from "./rpc/antigravity-billing.ts";
 import { createAntigravityAccounts } from "./lib/antigravity-accounts.ts";
+import { createAntigravityAutoSwitch } from "./lib/antigravity-auto-switch.ts";
 import { createLoginRunner } from "./lib/antigravity-login.ts";
+import {
+  antigravityThreads,
+  connectAntigravityThreads,
+  primaryHost,
+} from "./lib/antigravity-threads.ts";
+import { readAgyUsage } from "./lib/antigravity-usage.ts";
 import { secretServiceKeyring } from "./lib/keyring.ts";
 import { fileSignIns } from "./lib/saved-sign-ins.ts";
 import { createGoogleCloudClient } from "./lib/google-cloud.ts";
@@ -45,6 +56,8 @@ export const contract = defineRpcContract({
   stopDevServer: stopDevServerContract,
   antigravityBilling: antigravityBillingContract,
   setAntigravityBilling: setAntigravityBillingContract,
+  setAntigravityAutoSwitch: setAntigravityAutoSwitchContract,
+  setAntigravityAccountOrder: setAntigravityAccountOrderContract,
   startAntigravityLogin: startAntigravityLoginContract,
   finishAntigravityLogin: finishAntigravityLoginContract,
   cancelAntigravityLogin: cancelAntigravityLoginContract,
@@ -70,31 +83,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     billingTable: async () => (await settings.get())[GOOGLE_CLOUD_BILLING_TABLE_SETTING],
     quotaProject: () => readQuotaProject(adcPath),
   });
-  const keyring = secretServiceKeyring();
-  const accounts = keyring
-    ? createAntigravityAccounts({
-        keyring,
-        saved: fileSignIns(() => bb.storage.experimental_directory()),
-        kv: bb.storage.kv,
-      })
-    : null;
-  const login = keyring ? createLoginRunner() : null;
-  const antigravity = createAntigravityBilling({ bb, adcPath, accounts, login });
-  if (accounts) {
-    // A session that started as another account writes its refreshed token back about hourly.
-    const timer = setInterval(() => {
-      accounts.reconcile().catch((error: unknown) => {
-        bb.log.warn(
-          `Antigravity account check failed: ${error instanceof Error ? error.message : "unknown error"}`,
-        );
-      });
-    }, 60_000);
-    timer.unref?.();
-    bb.onDispose(() => {
-      clearInterval(timer);
-      login?.disposeAll();
-    });
-  }
+  const antigravity = createAntigravityBilling({ bb, adcPath, switcher: antigravitySwitcher(bb) });
   const lifecycle = registerWorktreeLifecycle(bb);
   bb.rpc.register(
     contract,
@@ -105,7 +94,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       threadDevServers: (input) => threadDevServers(ctx, input, devServersHost),
       stopDevServer: (input) => stopDevServer(ctx, input, devServersHost),
       antigravityBilling: () => antigravity.antigravityBilling(),
-      setAntigravityBilling: (input) => antigravity.setAntigravityBilling(input),
+      setAntigravityBilling: (input, context) => antigravity.setAntigravityBilling(input, context),
+      setAntigravityAutoSwitch: (input) => antigravity.setAntigravityAutoSwitch(input),
+      setAntigravityAccountOrder: (input) => antigravity.setAntigravityAccountOrder(input),
       startAntigravityLogin: () => antigravity.startAntigravityLogin(),
       finishAntigravityLogin: (input) => antigravity.finishAntigravityLogin(input),
       cancelAntigravityLogin: (input) => antigravity.cancelAntigravityLogin(input),
@@ -124,4 +115,37 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   registerWorkspaceSignals(bb);
   registerCompletionSound(bb);
   registerSideChats(bb);
+}
+
+/** Saved Google accounts and automatic switching, where this machine's keyring can be reached. */
+function antigravitySwitcher(bb: BbPluginApi): AntigravityBillingDeps["switcher"] {
+  const keyring = secretServiceKeyring();
+  if (keyring === null) return null;
+  const { kv } = bb.storage;
+  const cloud = () => billsGoogleCloud(bb);
+  const thisHost = primaryHost(bb);
+  const login = createLoginRunner();
+  const auto = createAntigravityAutoSwitch({
+    accounts: createAntigravityAccounts({
+      keyring,
+      saved: fileSignIns(() => bb.storage.experimental_directory()),
+      kv,
+      cloud,
+    }),
+    kv,
+    readUsage: (signal) => readAgyUsage({ signal }),
+    cloud,
+    threads: antigravityThreads(bb, thisHost),
+    now: Date.now,
+    warn: (message) => bb.log.warn(message),
+  });
+  connectAntigravityThreads(bb, auto, thisHost);
+  const timer = setInterval(() => void auto.tick(), 60_000);
+  timer.unref?.();
+  bb.onDispose(() => {
+    clearInterval(timer);
+    login.dispose();
+    auto.dispose();
+  });
+  return { auto, login };
 }

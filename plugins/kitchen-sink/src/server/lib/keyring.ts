@@ -56,6 +56,8 @@ function secretTool(
       clearTimeout(timer);
       resolve({ code, stdout });
     });
+    // A child that exits early breaks the pipe; its exit code tells.
+    child.stdin?.on("error", () => undefined);
     if (stdin !== undefined) child.stdin?.end(stdin);
   });
 }
