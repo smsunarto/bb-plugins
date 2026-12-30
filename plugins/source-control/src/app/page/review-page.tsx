@@ -57,6 +57,7 @@ import {
   RelativeAge,
   RetryButton,
   TEXT_LINK,
+  PAGE_SCROLL_CLASS,
 } from "../ui.tsx";
 import { ReviewQueue, useQueuePlace } from "./review-queue.tsx";
 import { CommitsView } from "./commits-view.tsx";
@@ -680,7 +681,7 @@ function MissingRevision({
     <FileWorkspace navigation={pr.state === "unread" && tab !== "commits" ? "loading" : null}>
       <ReviewScroller
         bar={bar}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className={PAGE_SCROLL_CLASS}
         contentClassName={cx("flex flex-col gap-4 pt-4", PAD)}
       >
         {description}

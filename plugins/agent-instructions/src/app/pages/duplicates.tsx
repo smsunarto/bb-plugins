@@ -245,8 +245,8 @@ export function DuplicatesPage() {
       </div>
       <Confirm
         open={confirming !== null}
-        title={`Delete ${confirming?.skill.name ?? ""} from ${names.get(confirming?.skill.source.sourceId ?? "") ?? "the project"}?`}
-        body={`This deletes ${confirming?.skill.directory ?? ""} from the checkout. Agents use your own copy instead. Only Git can bring it back.`}
+        title="Delete the project's copy?"
+        body={`This deletes ${confirming?.skill.name ?? ""} from ${names.get(confirming?.skill.source.sourceId ?? "") ?? "the project"}: ${confirming?.skill.directory ?? ""} goes from the checkout. Agents use your own copy instead. Only Git can bring it back.`}
         no={{ icon: "X", label: "Cancel" }}
         yes={{ icon: "Trash2", label: "Delete" }}
         onAnswer={(yes) => {

@@ -222,7 +222,7 @@ function RetryState({
       className={cn(
         STATE_SLOT,
         "flex min-h-6 items-center gap-1 rounded-md px-1 text-xs leading-4 whitespace-nowrap text-muted-foreground",
-        "hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-ring",
+        "pointer-fine:hover:bg-state-hover focus-visible:outline-2 focus-visible:outline-ring",
         "touch-manipulation select-none max-md:min-h-11 pointer-coarse:min-h-11",
         className,
       )}
@@ -382,7 +382,7 @@ export function LinkedIssueSummary({ threadId, segments }: ExperimentalThreadCon
         onClick={() => navigate.openUrl(issue.url)}
         className={cn(
           "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 py-1 text-xs leading-4 whitespace-nowrap max-md:pr-0",
-          "hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-ring",
+          "pointer-fine:hover:bg-state-hover focus-visible:outline-2 focus-visible:outline-ring",
           // A finger needs 44 px, whatever the viewport.
           "touch-manipulation select-none max-md:min-h-11 pointer-coarse:min-h-11 pointer-coarse:text-[13px]",
           // The retry beside it takes the gap and padding the slot had, so the title keeps its width.

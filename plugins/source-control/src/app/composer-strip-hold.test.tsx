@@ -75,16 +75,31 @@ const CONTROLS_CSS = readFileSync(
 let browser: Browser;
 let loading = "";
 let strip = "";
+let failed = "";
 let withAction = "";
 let css = "";
 
 beforeAll(async () => {
   loading = await markup({ state: "pending" }, "sc-strip-loading");
   strip = await markup(makeCheckoutChange(), "sc-strip");
+  failed = await markup(
+    makeCheckoutChange({
+      local: {
+        read: null,
+        problem: {
+          kind: "tool-missing",
+          tool: "git",
+          host: "a-build-machine-with-a-very-long-name.local",
+          detail: "",
+        },
+      },
+    }),
+    "sc-strip-failed",
+  );
   withAction =
     (await markup(shippable, "sc-strip")) +
     (await markup(shippable, "sc-strip-ship-to-main", StripAction));
-  const classes = `<div class="flex items-center"></div>${loading}${strip}${withAction}`;
+  const classes = `<div class="flex items-center"></div>${loading}${failed}${strip}${withAction}`;
   // bb's touch type scale, which the strip's own text follows.
   css = `${await compileCss(classes)}${CONTROLS_CSS}
 @media (pointer: coarse) { :root { --text-xs: 0.875rem; --text-xs--line-height: 1.25rem; } }`;
@@ -110,7 +125,7 @@ for (const [name, width, touch, height] of [
       // Each alone in its row: bb's card is at least 35px tall, which would hide a shorter one.
       await page.setContent(
         `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style></head>
-         <body style="margin:0;font-family:sans-serif"><div class="flex items-center">${loading}</div><div class="flex items-center">${strip}</div><div id="with-action" class="flex items-center">${withAction}</div></body></html>`,
+         <body style="margin:0;font-family:sans-serif"><div class="flex items-center">${loading}</div><div class="flex items-center">${failed}</div><div class="flex items-center">${strip}</div><div id="with-action" class="flex items-center">${withAction}</div></body></html>`,
       );
       const heightOf = (id: string) =>
         page
@@ -124,6 +139,11 @@ for (const [name, width, touch, height] of [
       const row = page.locator("#with-action");
       expect(await row.evaluate((el) => el.getBoundingClientRect().height)).toBe(height);
       expect(await heightOf("sc-strip-loading")).toBe(height);
+      // So does a failed read, whose Retry stays whole beside a long reason.
+      expect(await heightOf("sc-strip-failed")).toBe(height);
+      const retry = page.getByTestId("sc-strip-failed").getByRole("button", { name: "Retry" });
+      const box = (await retry.boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
     } finally {
       await context.close();
     }

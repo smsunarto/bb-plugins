@@ -1,4 +1,5 @@
 import { Icon } from "@bb-plugins/ui/icon";
+import { PAGE_SCROLL_CLASS } from "../ui.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@bb-plugins/ui/input-group";
 import { useCallback, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useListWindow } from "./use-window.ts";
@@ -117,10 +118,7 @@ export function JumpList<T>({
           <Icon name="Search" aria-hidden />
         </InputGroupAddon>
       </InputGroup>
-      <div
-        ref={box}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      >
+      <div ref={box} className={PAGE_SCROLL_CLASS}>
         {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The virtualized options need an independently scrollable list. */}
         <div id={id} role="listbox" aria-label={listLabel} ref={setList}>
           {win.items ? (

@@ -880,7 +880,7 @@ function InboxList({
                 request={groupDialog}
                 onClose={closeGroupDialog}
                 onCreate={threadGroups.createGroup}
-                onUpdate={threadGroups.updateGroup}
+                onUpdate={threadGroups.editGroup}
               />
             ) : null}
             {/* The ghost rides the pointer from document.body, clear of the list's

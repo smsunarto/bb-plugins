@@ -563,8 +563,8 @@ function ServerActions({ id }: { id: string }) {
       </More>
       <Confirm
         open={asking}
-        title={`Remove ${server.name}?`}
-        body="No agent can use its tools until you add it again. bb forgets its sign-in too."
+        title="Remove this server?"
+        body={`This removes ${server.name} from bb. No agent can use its tools until you add it again. bb forgets its sign-in too.`}
         no={{ icon: "X", label: "Cancel" }}
         yes={{ icon: "Trash2", label: "Remove" }}
         onAnswer={(yes) => {
