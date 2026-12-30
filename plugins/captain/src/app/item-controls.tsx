@@ -5,6 +5,7 @@
  */
 import { useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
 import {
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -28,20 +29,13 @@ import {
 } from "../contract/ask-answer.ts";
 import {
   deliveryLabel,
+  isSending,
   nextWake,
   type AskItem,
   type NoteItem,
   type QueueItem,
 } from "../contract/queue.ts";
-import {
-  cannotShip,
-  HOLD_ANSWER,
-  isShipApproval,
-  isShipCaution,
-  SHIP_ANSWER,
-  shipHold,
-  type ShipHold,
-} from "../contract/ship.ts";
+import { HOLD_ANSWER, isShipApproval, SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
 import {
   directActions,
   formTarget,
@@ -53,11 +47,13 @@ import {
 import { BANNER_ACTION, BANNER_CONTROL, type Press } from "./banner-dismiss.tsx";
 import { NoteFooter, useSeeNote } from "./banner-notes.tsx";
 import { BANNER_PRIMARY, TAP } from "./banner-tokens.ts";
+import { SurfaceLive } from "./elapsed.tsx";
 import { ItemText } from "./item-text.tsx";
 import { HELD, HeldFill, useMeant, useSteadyRead } from "./loading.tsx";
 import { prefillText } from "./other-drafts.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
-import { isShipAsk, isUnread, shipAskTitle, shipLines } from "./ship-ask.tsx";
+import { isShipAsk, offersRetry, readHold, shipAskTitle, shipOpener } from "./ship-ask.tsx";
+import { shipStore, useShipPress, type SendShip, type ShipState } from "./ship-check.ts";
 import { itemTitle, useDefer } from "./snooze.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
@@ -77,7 +73,7 @@ export const keepFocusIn = (root: HTMLElement | null): void => {
 
 export type Action = {
   label: string;
-  run: () => void;
+  run: (press: MouseEvent) => void;
   primary?: boolean;
   recommended?: boolean;
   /** Hover tooltip describing what the action does. */
@@ -92,11 +88,8 @@ export type Action = {
   disabled?: boolean;
   /** Not known to be right yet: its place is kept, and nothing is offered. */
   held?: boolean;
-  /**
-   * What it goes by. When that changes the buttons may move, as under the checks that failed, so a
-   * press just after is not meant for this one.
-   */
-  settles?: string;
+  /** Set on Ship: whether the server is looking at the change because of a press (see `ShipWord`). */
+  checking?: boolean;
   /**
    * An answer Alt- or Shift-click puts in Other… instead of sending, so the
    * user can add a caveat; absent where a click must stay the only way, as on Ship.
@@ -110,54 +103,70 @@ export type Action = {
   shipAnswer?: boolean;
 };
 
-/** What a ship question's live review says of its answers. */
-export type ShipLive = {
-  /**
-   * Whether something speaks against shipping: `unread` until the review first answers or fails, as
-   * what was stored with the question may no longer hold.
-   */
-  caution: boolean | "unread";
-  /** The lines above the answers, which move them as they come and go. */
-  lines: string;
-};
-const UNREAD: ShipLive = { caution: "unread", lines: "" };
+/** Ship and Review are one button, which keeps its focus as the one becomes the other. */
+export const answerKey = ({ checking, label }: Action): string =>
+  checking === undefined ? label : SHIP_ANSWER;
 
-/** A ship question's live review; for any other item, one that is never read. */
+/** What an opened ship question's answers go by. */
+export type ShipLive = Pick<ShipState, "step"> & {
+  /** Whether Ship has its mark: the change is known to pass. */
+  ready: boolean;
+  hold: ShipHold | null | undefined;
+  press: (press: MouseEvent) => void;
+  /** Opens the change, where that is known: all there is to do once it can no longer ship. */
+  look: (() => void) | undefined;
+};
+
+/**
+ * How a ship question stands: its live review, what speaks against shipping it (see `readHold`),
+ * and what came of the last press on Ship. For another item there is none of these.
+ */
 export function useShipAskReview(captainId: string, item: QueueItem | undefined) {
   const ask = item?.kind === "ask" && item.askKind === "ship" ? item : null;
   const askId = ask?.id ?? "a0";
   const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
-  const read = useCaptainQuery("shipReview", input, ask !== null);
-  const review = useSteadyRead(read, askId);
-  const errorReason = review.error?.message ?? review.data?.unavailableReason ?? null;
-  const ship: ShipLive =
-    ask === null
-      ? UNREAD
-      : {
-          caution: isUnread(review)
-            ? "unread"
-            : isShipCaution(review.data?.summary ?? ask.ship, errorReason),
-          lines: shipLines(ask, review),
-        };
-  return { review, ship };
+  const live = useContext(SurfaceLive);
+  const read = useSteadyRead(useCaptainQuery("shipReview", input, ask !== null && live), askId);
+  const pressed = shipStore.useSelect((get) => (ask ? get(captainId).get(askId) : undefined));
+  // The newer of the two stands: what the server found at the press, or a review it read after it.
+  // Of one read both can come, and then the server's word does: it knew of a blocker, too.
+  const stop = pressed?.stop;
+  const later = (stop?.at ?? 0) - (read.data?.readAt ?? 0);
+  const stopped = later >= 0 ? stop : undefined;
+  // An older review is not said beside the server's word, nor in what words it could not be read.
+  const error = read.error && { ...read.error, message: "" };
+  const review =
+    ask && later > 0 ? { ...read, data: undefined, error, offered: offersRetry(ask, read) } : read;
+  const hold = stopped ?? (ask ? readHold(ask, review) : undefined);
+  const { step, failed } = pressed ?? {};
+  return {
+    ask,
+    review,
+    hold,
+    failed,
+    step,
+    sending: (item && isSending(item)) || step === "shipping" || step === "sent",
+    /** It is known to pass. */
+    ready: hold === null && !failed,
+    preview: review.data?.summary ?? ask?.ship ?? null,
+  };
+}
+
+/** An opened ship question: how it stands, and what its answers do. */
+export function useOpenShip(captainId: string, item: QueueItem, ship: SendShip | undefined) {
+  const { openUrl } = useBbNavigate();
+  const stands = useShipAskReview(captainId, item);
+  const pressing = useShipPress(stands, ship);
+  return { ...stands, ...pressing, look: shipOpener(captainId, stands.preview, openUrl) };
 }
 
 /** How often a ship question whose checks still run is read again while it shows. */
 const CHECKS_POLL_MS = 60_000;
 
-/** A blocker the crew reported on the same task, folded into this item. */
-export const hasBlocker = (item: QueueItem): boolean =>
-  item.related?.some((note) => note.noteKind === "blocker") === true;
-
-/**
- * How a ship question stands. `hold` is why it needs a look first, null when it does not, and
- * undefined while its live review loads; a blocker on the same task always needs one. `over` is
- * whether Ship can lead nowhere, whatever `hold` says, by what was stored with the question where
- * its live review cannot be read.
- */
+/** How a ship question stands (see `useShipAskReview`), read again while its checks run. */
 export function useShipHold(captainId: string, item: QueueItem | undefined) {
-  const { review, ship } = useShipAskReview(captainId, item);
-  const { data, error, refetch } = review;
+  const stands = useShipAskReview(captainId, item);
+  const { data, refetch } = stands.review;
   const pending = data?.summary?.checks.status === "pending";
   const visible = usePageVisible();
   const reread = useRef(refetch);
@@ -169,12 +178,7 @@ export function useShipHold(captainId: string, item: QueueItem | undefined) {
     const timer = setInterval(() => void reread.current(), CHECKS_POLL_MS);
     return () => clearInterval(timer);
   }, [pending, visible]);
-  let hold: ShipHold | null | undefined;
-  if (item !== undefined && hasBlocker(item)) hold = { reason: "Blocker", failed: false };
-  else if (data !== undefined) hold = shipHold(data);
-  else if (error !== null) hold = { reason: "Couldn’t load", failed: false };
-  const preview = data?.summary ?? (item?.kind === "ask" ? item.ship : null) ?? null;
-  return { hold, preview, ship, over: cannotShip(preview, data?.liveHead) };
+  return stands;
 }
 
 type RelatedNotesProps = {
@@ -383,7 +387,7 @@ export function ActionList({
         <div
           data-captain-ship-answers=""
           className={cn(
-            "grid max-w-full min-w-0 auto-cols-[1fr] grid-flow-col gap-2 max-sm:gap-1.5",
+            "grid max-w-full min-w-0 auto-cols-[1fr] grid-flow-col gap-2 max-sm:gap-1.5 @max-2xs:gap-1",
             !equal && "grid-cols-[minmax(0,max-content)_minmax(0,max-content)]",
           )}
         >
@@ -493,10 +497,9 @@ export const BANNER_ICONS = {
 
 export type BannerKind = keyof typeof BANNER_ICONS;
 
-/** Each kind in the words a person uses, for a row that names it. */
-export const BANNER_KIND_LABEL: Record<BannerKind, string> = {
+/** Each kind in the words a person uses, for a row that names it. A change's row says how it stands. */
+export const BANNER_KIND_LABEL: Record<Exclude<BannerKind, "ship">, string> = {
   decision: "Decision",
-  ship: "Ready to ship",
   access: "Access request",
   improve: "Suggestion",
   plan: "Plan review",
@@ -555,27 +558,22 @@ function actionButtonMeta(
     action.tooltip && prefill !== undefined
       ? `${action.tooltip} · ${PREFILL_HINT}`
       : action.tooltip;
-  const own = cn(
-    className,
-    // As wide with the recommended mark as without it.
-    action.shipAnswer && action.primary && "min-w-19!",
-    action.held && HELD,
-  );
   return {
     classes: bannerKind
       ? cn(
           BANNER_CONTROL,
           action.primary && BANNER_PRIMARY,
           action.host !== undefined && "max-w-full min-w-0 @2xl:max-w-80 @2xl:shrink-0",
-          own,
+          className,
         )
       : cn(
           TAP,
           "h-auto min-h-8 max-w-full py-1.5 text-start",
-          action.shipAnswer && "min-w-0",
+          // Where the row is short, its two labels come before their padding.
+          action.shipAnswer && "min-w-0 @max-2xs:px-1",
           // The theme greys a plain primary button; Ship keeps the banner's white fill.
           action.shipAnswer && action.primary && [surface.bannerHover, BANNER_PRIMARY],
-          own,
+          className,
         ),
     title: bannerKind ? tooltip : undefined,
     labelTitle: bannerKind && tooltip !== undefined ? undefined : action.label,
@@ -591,31 +589,40 @@ function usePress(
   prefill: string | undefined,
   onPrefill: ((text: string) => void) | undefined,
 ) {
-  const meant = useMeant(action.settles ?? "");
+  // Ship can take the place of Review, and must not take its press.
+  const meant = useMeant(action.label);
   return (event: MouseEvent) => {
     if (prefill !== undefined && (event.altKey || event.shiftKey))
       onPrefill?.(prefillText(prefill));
-    else if (meant(event)) action.run();
+    else if (meant(event)) action.run(event);
   };
 }
 
-export function ActionButton(props: {
+/**
+ * Ship's word, or what it says while the server looks at the change. The button is as wide as the
+ * longer of the two from the start, and holds its recommended mark within that. Beside Request
+ * changes on the narrowest phone it has less, and "Checking…" ends sooner.
+ */
+export const ShipWord = ({ checking, children }: { checking: boolean; children: ReactNode }) => (
+  <span className="grid min-w-0 grid-cols-[minmax(0,1fr)] justify-items-center after:invisible after:h-0 after:max-w-full after:overflow-hidden after:content-['Checking…']">
+    <span className="flex max-w-full min-w-0 items-center gap-1.5">
+      {checking ? <span className="min-w-0 truncate">Checking…</span> : children}
+    </span>
+  </span>
+);
+
+/** What a button says: its icon, its label, and where it leads or what it means. */
+function ActionWord(props: {
   action: Action;
-  bannerKind?: BannerKind;
-  className?: string;
-  onPrefill?: (text: string) => void;
-  controlRef?: (node: HTMLButtonElement | null) => void;
+  bannerKind: BannerKind | undefined;
+  title: string | undefined;
 }) {
-  const { action, bannerKind, className, onPrefill, controlRef } = props;
-  const Control = bannerKind ? CompactButton : Button;
-  const prefill = onPrefill === undefined ? undefined : action.prefill;
-  const meta = actionButtonMeta(action, bannerKind, prefill, className);
-  const onClick = usePress(action, prefill, onPrefill);
+  const { action, bannerKind } = props;
   // The banner writes the detail beside the button.
   const showDetail = action.detail !== undefined && bannerKind === undefined;
   const label = (
     <span
-      title={meta.labelTitle}
+      title={props.title}
       className={cn(
         showDetail ? "truncate" : "min-w-0 truncate text-start [unicode-bidi:plaintext]",
         !showDetail && action.host !== undefined && "shrink",
@@ -624,25 +631,8 @@ export function ActionButton(props: {
       {action.label}
     </span>
   );
-  return (
-    <Control
-      ref={controlRef}
-      type="button"
-      data-captain-answer=""
-      size="sm"
-      variant={action.primary ? "default" : "outline"}
-      className={meta.classes}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && !action.direct && approvalLabel(action.label))
-          event.preventDefault();
-      }}
-      title={meta.title}
-      aria-description={meta.description}
-      aria-hidden={action.held}
-      disabled={action.disabled || action.held}
-      onClick={onClick}
-    >
-      <HeldFill held={action.held} />
+  const inside = (
+    <>
       {action.icon !== undefined ? (
         <Icon
           name={action.icon}
@@ -695,6 +685,49 @@ export function ActionButton(props: {
           Recommended
         </span>
       ) : null}
+    </>
+  );
+  return action.checking === undefined ? (
+    inside
+  ) : (
+    <ShipWord checking={action.checking}>{inside}</ShipWord>
+  );
+}
+
+export function ActionButton(props: {
+  action: Action;
+  bannerKind?: BannerKind;
+  className?: string;
+  onPrefill?: (text: string) => void;
+  controlRef?: (node: HTMLButtonElement | null) => void;
+}) {
+  const { action, bannerKind, className, onPrefill, controlRef } = props;
+  const Control = bannerKind ? CompactButton : Button;
+  const prefill = onPrefill === undefined ? undefined : action.prefill;
+  const meta = actionButtonMeta(action, bannerKind, prefill, cn(className, action.held && HELD));
+  const onClick = usePress(action, prefill, onPrefill);
+  return (
+    <Control
+      ref={controlRef}
+      type="button"
+      data-captain-answer=""
+      size="sm"
+      variant={action.primary ? "default" : "outline"}
+      className={meta.classes}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && !action.direct && approvalLabel(action.label))
+          event.preventDefault();
+      }}
+      title={meta.title}
+      aria-description={meta.description}
+      aria-hidden={action.held}
+      disabled={action.disabled || action.held}
+      // Not `disabled`, which would drop the focus of whoever just pressed it.
+      aria-disabled={action.checking || undefined}
+      onClick={onClick}
+    >
+      <HeldFill held={action.held} />
+      <ActionWord {...{ action, bannerKind }} title={meta.labelTitle} />
     </Control>
   );
 }
@@ -719,7 +752,7 @@ type ActionContext = {
   navigate: ReturnType<typeof useBbNavigate>;
   sdk: ReturnType<typeof useSdk>;
   fail: (error: unknown) => void;
-  /** What the live review of a ship question says. */
+  /** What a ship question's answers go by; every surface that opens one has it. */
   ship?: ShipLive;
   /** Open a plan or ship ask's feedback box; without it the ask offers no Request changes. */
   requestChanges?: () => void;
@@ -790,11 +823,12 @@ export function itemActions(item: QueueItem, ctx: ActionContext): Action[] {
 }
 
 /** On a plan and on a change to ship: it sends nothing itself, but opens the feedback box. */
-const REQUEST_CHANGES = {
+const requestChanges = (open: () => void): Action => ({
   label: PLAN_CHANGES,
+  run: () => open(),
   tooltip: "Request changes — say what should change",
   restoresFocus: true,
-};
+});
 
 function askActions(
   item: AskItem,
@@ -813,7 +847,7 @@ function askActions(
         primary: !leads,
         tooltip: "Approve — the Captain goes ahead with this plan",
       },
-      ...(ctx.requestChanges ? [{ ...REQUEST_CHANGES, run: ctx.requestChanges }] : []),
+      ...(ctx.requestChanges ? [requestChanges(ctx.requestChanges)] : []),
       {
         label: PLAN_HOLD,
         run: () => ctx.answer(item.id, PLAN_HOLD),
@@ -821,7 +855,8 @@ function askActions(
       },
     ];
   }
-  const { caution, lines } = ctx.ship ?? UNREAD;
+  const { ready = false, step, hold, press, look } = ctx.ship ?? {};
+  const checking = step === "checking";
   return item.options.map((option, index) => {
     const first = index === 0;
     const base = {
@@ -829,7 +864,7 @@ function askActions(
       primary: first && !leads,
       recommended: first,
       // A ship ask's box takes what should change, not an answer.
-      ...(item.askKind === "ship" ? { shipAnswer: true, settles: lines } : { prefill: option }),
+      ...(item.askKind === "ship" ? { shipAnswer: true } : { prefill: option }),
     };
     if (item.askKind === "ship" && isShipApproval(option)) {
       const hint =
@@ -838,23 +873,26 @@ function askActions(
           : item.ship?.pr != null
             ? `ships PR #${item.ship.pr.number} into ${item.ship.targetBranch}`
             : "ship this reviewed head";
-      return {
+      const ship = {
         ...base,
-        label: SHIP_ANSWER,
-        run: () => ctx.answer(item.id, SHIP_ANSWER),
-        // Always the filled button: caution only drops the recommendation.
+        // Always the filled button: what speaks against it only drops the recommendation.
         primary: true,
-        recommended: first && !caution,
-        held: caution === "unread",
-        // It also comes up in a place that was empty.
-        settles: caution === "unread" ? "" : `ship ${lines}`,
-        tooltip: `Ship — ${hint}`,
+        recommended: first && ready,
+        checking,
       };
+      return hold?.over && !checking
+        ? { ...ship, label: "Review", run: () => look?.(), disabled: !look, tooltip: hold.reason }
+        : {
+            ...ship,
+            label: SHIP_ANSWER,
+            run: (event) => press?.(event),
+            tooltip: `Ship — ${hint}`,
+          };
     }
     // Every ship ask is stored with Hold. Not to ship is to say what should change, or to put the
     // question away with Dismiss or Remind me later.
     if (item.askKind === "ship" && option === HOLD_ANSWER && ctx.requestChanges)
-      return { ...base, ...REQUEST_CHANGES, run: ctx.requestChanges };
+      return { ...base, ...requestChanges(ctx.requestChanges) };
     const detail = item.optionDetails?.[index] ?? null;
     // A Captain lists its recommendation first.
     return {

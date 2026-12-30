@@ -33,7 +33,7 @@ const ROWS = ["ask:a1", "ask:a2", "ask:a3", "ask:a4"];
  * `end`: how far along a closed row is beside its Ship, and over an open title's Dismiss.
  */
 describe.each([
-  { width: 360, low: 380, end: 0.75 },
+  { width: 360, low: 380, end: 0.68 },
   { width: 512, low: 384, end: 0.898 },
   { width: 728, low: 400, end: 0.929 },
 ])("in a banner $width px wide", ({ width, low, end }) => {
@@ -413,7 +413,7 @@ describe.each([
           { target: ship, gap },
           () => window.captain.state().sent.length > 0,
         );
-        expect(sent, `Ship, ${gap} ms`).toMatchObject({ sent: ["resolveAsk"], open: null });
+        expect(sent, `Ship, ${gap} ms`).toMatchObject({ sent: ["shipReady"], open: null });
       }
       // Each was there to be pressed.
       const names = [

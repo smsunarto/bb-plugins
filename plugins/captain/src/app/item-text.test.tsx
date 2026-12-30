@@ -416,6 +416,8 @@ test("an open image owns the keys, and closing it answers nothing", async () => 
     ask: { detail: `Why\n\n${itemImage("1", "one")}` },
     rpc: A.imageRpc,
   });
+  await A.ui.findId(slot, "captain-needs-you");
+  A.ui.toggleRow("ask:a1");
   fireEvent.load(await slot.findByAltText("one"));
   A.ui.clickBtn(slot, "Open image: one");
   const viewer = await slot.findByRole("dialog", { name: "one" });
