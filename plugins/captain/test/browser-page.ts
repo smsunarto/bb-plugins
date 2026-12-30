@@ -39,13 +39,17 @@ async function bundle(): Promise<string> {
 const words = ["plugins/captain/src/app", "packages/ui/src"].flatMap((dir) =>
   readdirSync(resolve(ROOT, dir))
     .filter((name) => /(?<!\.test)\.tsx?$/u.test(name))
-    .flatMap((name) => readFileSync(resolve(ROOT, dir, name), "utf8").split(/[\s"'`]+/u)),
+    // Not at a single quote, which a class can hold.
+    .flatMap((name) => readFileSync(resolve(ROOT, dir, name), "utf8").split(/[\s"`]+/u)),
 );
 
 /** Lets the page's clock go on for `ms`, and what slides arrive. */
 export async function pass(page: Page, ms: number) {
   await page.clock.runFor(ms);
-  await page.evaluate(() => document.getAnimations().forEach((each) => each.finish()));
+  await page.evaluate(() => {
+    for (const each of document.getAnimations())
+      if (each.effect?.getComputedTiming().endTime !== Infinity) each.finish();
+  });
 }
 /** Lets it go on in short steps until the page is as `done` says: well within half a second. */
 export async function until<T>(page: Page, done: (arg: T) => boolean, arg: T, what: string) {
@@ -87,7 +91,9 @@ export async function bannerPages() {
         align-items: center; padding-bottom: 150px; box-sizing: border-box }
       body > div { width: ${width}px }</style><body>`;
     // A page of some site, so the banner has storage.
-    await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body }));
+    await page.route("**/*", (route) =>
+      route.fulfill({ contentType: "text/html; charset=utf-8", body }),
+    );
     // It stands still but for `pass`, so nothing depends on how fast a test talks to the browser.
     await page.clock.install({ time: 0 });
     await page.clock.pauseAt(1000);

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Request changes on a ship question: the same box as on a plan, in the banner and the Overview. */
 import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { QueueItem } from "../contract/queue.ts";
 import * as A from "../../test/app-fixtures.ts";
 import { resetDraftCache } from "./other-drafts.ts";
@@ -20,11 +20,22 @@ const surfaces = ["banner", "Overview"] as const;
 async function openShip(
   where: (typeof surfaces)[number],
   resolveAsk: () => unknown = () => ({ state: "answered", warnings: [] }),
+  /** What the server says to Ship. */
+  shipReady?: () => unknown,
+  /** Its live review comes in, and it passes. */
+  passes = shipReady === undefined,
 ) {
   const summary = A.makeShipSummary();
   const ask = A.makeShipAsk(summary);
   expect(ask.options).toEqual(["Ship", "Hold"]);
-  const rpc = { shipReview: () => ({ summary, unavailableReason: null }), resolveAsk };
+  const rpc = {
+    shipReview: () =>
+      passes
+        ? { summary, unavailableReason: null, liveHead: "matched", readAt: 1 }
+        : new Promise(() => {}),
+    resolveAsk,
+    ...(shipReady && { shipReady }),
+  };
   const slot =
     where === "banner"
       ? A.renderCaptainBanner(banner, { asks: [ask, A.makeAsk({ id: "a2" })], rpc }).slot
@@ -40,12 +51,14 @@ async function openShip(
     const row = await slot.findByRole("button", { name: /Ship ask banner layout/u });
     if (U.expanded(row) === "false") fireEvent.click(row);
   }
-  await U.findBtn(slot, SHIP);
+  await U.findBtn(slot, passes ? "ShipRecommended" : SHIP);
   const inputs = () =>
     slot.inspection.rpcCalls
       .filter(({ method }) => method === "resolveAsk")
       .map(({ input }) => input);
-  return { slot, inputs, key: ask.key };
+  const root = () =>
+    where === "banner" ? U.row(ask.key) : U.byId(slot, "captain-overview-answer").parentElement!;
+  return { slot, inputs, key: ask.key, root };
 }
 type Slot = Awaited<ReturnType<typeof openShip>>["slot"];
 const box = (slot: Slot) =>
@@ -170,7 +183,7 @@ test.each(["ship", "plan"] as const)(
     const sent = () =>
       slot.inspection.rpcCalls
         .map(({ method }) => method)
-        .filter((method) => ["resolveAsk", "dismiss", "defer"].includes(method));
+        .filter((method) => ["resolveAsk", "shipReady", "dismiss", "defer"].includes(method));
     const all = [lead, "Remind me later", /^Dismiss/u, ...(kind === "plan" ? ["Hold"] : [])];
     press("Request changes", slot);
     slot.getByRole("textbox");
@@ -187,9 +200,70 @@ test.each(["ship", "plan"] as const)(
     U.clickBtn(slot, "Cancel");
     await U.settle(550);
     press(lead, slot);
-    await waitFor(() => expect(sent()).toEqual(["resolveAsk"]));
+    await waitFor(() => expect(sent()).toEqual([kind === "plan" ? "resolveAsk" : "shipReady"]));
   },
 );
+
+const stop = (reason: string) => ({
+  results: [{ askId: "a1", state: "stopped", reason, at: 5 }],
+});
+
+test.each(surfaces)(
+  "Request changes pressed in the %s while Ship is Checking… opens its box, and its words are the answer",
+  async (where) => {
+    const reply = A.deferred<unknown>();
+    const { slot, inputs, root } = await openShip(where, undefined, () => reply.promise);
+    U.clickBtn(slot, SHIP);
+    await U.findBtn(slot, "Checking…");
+    U.clickBtn(slot, "Request changes");
+    U.change(box(slot), WORDS);
+    U.clickBtn(slot, "Send changes");
+    await waitFor(() => expect(inputs()).toEqual([CHANGES]));
+    // As the server says to a Ship that comes after the answer.
+    reply.resolve(stop("Already answered"));
+    await U.settle(20);
+    expect(slot.queryByRole("textbox")).toBeNull();
+    U.noBtns(slot, SHIP, "Checking…", "Request changes");
+    U.hasText(root(), /Request changes|Sent/u);
+  },
+);
+
+test.each(surfaces)(
+  "a Ship that comes back refused in the %s leaves an open box, its words and the focus in it",
+  async (where) => {
+    const reply = A.deferred<unknown>();
+    const { slot, inputs, root } = await openShip(where, undefined, () => reply.promise);
+    U.clickBtn(slot, SHIP);
+    await U.findBtn(slot, "Checking…");
+    U.clickBtn(slot, "Request changes");
+    const typing = box(slot);
+    U.change(typing, WORDS);
+    // What the server says is out of view, and is not scrolled to from the box.
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(null);
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    reply.resolve(stop("2 checks failed"));
+    await waitFor(() => U.hasText(root(), "2 checks failed"));
+    expect(scrolled).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+    expect(box(slot)).toBe(typing);
+    expect(typing.value).toBe(WORDS);
+    U.focused(typing);
+    U.clickBtn(slot, "Send changes");
+    await waitFor(() => expect(inputs()).toEqual([CHANGES]));
+  },
+);
+
+test("a change known to pass goes at once in the Overview, and brings its open box back if it is refused", async () => {
+  const reply = A.deferred<unknown>();
+  const { slot } = await openShip("Overview", undefined, () => reply.promise, true);
+  U.clickBtn(slot, "Request changes");
+  U.change(box(slot), WORDS);
+  // Under the box, Ship is still there to be pressed.
+  U.clickBtn(slot, "ShipRecommended");
+  await waitFor(() => expect(slot.queryByRole("textbox")).toBeNull());
+  reply.resolve(stop("2 checks failed"));
+  await waitFor(() => expect(box(slot).value).toBe(WORDS));
+});
 
 test.each(
   surfaces.flatMap((where) => (["dismiss", "defer"] as const).map((op) => [where, op] as const)),
