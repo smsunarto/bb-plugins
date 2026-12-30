@@ -1,7 +1,7 @@
 // What bb's queue and the hidden workers say a thread waits for. How the list
 // draws it is in held-list.test.ts.
 import assert from "node:assert/strict";
-import { describe, it } from "bun:test";
+import { describe, it } from "vite-plus/test";
 import { holdThread } from "../lib/inbox.ts";
 import { heldReason } from "../lib/held.ts";
 import { isThreadWorking, resolveShelf } from "../lib/lifecycle.ts";

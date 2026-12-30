@@ -2,7 +2,7 @@
 // for a hidden worker it holds, from render to render. What bb's queue says is
 // in waiting-work.test.ts.
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, jest, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { CLAIM_MS } from "../lib/waiting-work.ts";
 import {
@@ -85,7 +85,7 @@ runtime.pluginSdkApp.experimental_useSidebarThreads = (options) => {
 };
 
 beforeEach(() => {
-  jest.useFakeTimers();
+  vi.useFakeTimers();
   configure({ reactStrictMode: false });
   queue = [];
   advisors = [];
@@ -104,14 +104,14 @@ afterEach(() => {
   watch?.disconnect();
   cleanup();
   disposeCaptainAvailability();
-  jest.clearAllTimers();
-  jest.useRealTimers();
+  vi.clearAllTimers();
+  vi.useRealTimers();
 });
 
 const advance = async (ms: number) => {
-  for (let round = 0; round < 3; round++) await act(async () => jest.advanceTimersByTime(0));
-  await act(async () => jest.advanceTimersByTime(ms));
-  await act(async () => jest.advanceTimersByTime(0));
+  for (let round = 0; round < 3; round++) await act(async () => vi.advanceTimersByTime(0));
+  await act(async () => vi.advanceTimersByTime(ms));
+  await act(async () => vi.advanceTimersByTime(0));
 };
 const row = (id: string) => document.querySelector(`[data-gtd-row="${id}"]`);
 const link = (id: string) => row(id)!.querySelector("a")!;
@@ -462,7 +462,7 @@ describe("a held thread, as bb goes on", () => {
   });
 
   it("writes this browser's copy only when the answer changed", async () => {
-    const write = spyOn(Storage.prototype, "setItem");
+    const write = vi.spyOn(Storage.prototype, "setItem");
     const writes = () => write.mock.calls.filter(([key]) => key === "gtd-sidebar:workers").length;
     try {
       queue = [heldMessage("a"), heldMessage("b")];
