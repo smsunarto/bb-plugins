@@ -3,7 +3,7 @@
  * not cover what has the focus, also as a phone's keyboard takes a part of the window.
  */
 import type { Page } from "playwright-core";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { bannerPages, drawBanner, pass, until, type BannerPages } from "../../test/browser-page.ts";
 
 let pages: BannerPages;
