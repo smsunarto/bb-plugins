@@ -54,6 +54,44 @@ export type Decision = {
 };
 const cancel = { outcome: { outcome: "cancelled" } };
 const choose = (optionId: string) => ({ outcome: { outcome: "selected", optionId } });
+function approvalPayload(
+  id: RpcId,
+  tool: z.infer<typeof permission>["toolCall"],
+  name: string,
+  description: string | null | undefined,
+  detail: string,
+): Decision["payload"] {
+  const itemId = tool ? "tool:" + tool.toolCallId : "permission-" + id;
+  const shell = shellInput.safeParse(tool?.rawInput).data;
+  if (shell) {
+    return {
+      kind: "approval",
+      subject: {
+        kind: "command",
+        itemId,
+        command: shell.command,
+        cwd: shell.cwd ?? null,
+        actions: [],
+        sessionGrant: null,
+      },
+      reason: [name, tool?.title !== name ? tool?.title : null, description]
+        .filter(Boolean)
+        .join("\n"),
+      availableDecisions: ["allow_once", "deny"],
+    };
+  }
+  return {
+    kind: "approval",
+    subject: {
+      kind: "tool_use",
+      tool: name,
+      itemId,
+      presentation: { label: { pending: name, completed: name }, icon: { glyph: "Shield" } },
+    },
+    reason: detail || null,
+    availableDecisions: ["allow_once", "deny"],
+  };
+}
 function permissionDecision(id: RpcId, params: Notification["params"]): Decision | null {
   const parsed = permission.safeParse(params);
   if (!parsed.success) return null;
@@ -69,35 +107,8 @@ function permissionDecision(id: RpcId, params: Notification["params"]): Decision
   const once = options.find((o) => o.kind === "allow_once");
   const deny = options.find((o) => o.kind === "reject_once");
   if (once && deny && options.length === 2) {
-    const itemId = tool ? "tool:" + tool.toolCallId : "permission-" + id;
-    const shell = shellInput.safeParse(tool?.rawInput).data;
-    const reason = shell
-      ? [name, tool?.title !== name ? tool?.title : null, description].filter(Boolean).join("\n")
-      : detail;
     return {
-      payload: {
-        kind: "approval",
-        subject: shell
-          ? {
-              kind: "command",
-              itemId,
-              command: shell.command,
-              cwd: shell.cwd ?? null,
-              actions: [],
-              sessionGrant: null,
-            }
-          : {
-              kind: "tool_use",
-              tool: name,
-              itemId,
-              presentation: {
-                label: { pending: name, completed: name },
-                icon: { glyph: "Shield" },
-              },
-            },
-        reason: reason || null,
-        availableDecisions: ["allow_once", "deny"],
-      },
+      payload: approvalPayload(id, tool, name, description, detail),
       answer: (a) =>
         !("decision" in a)
           ? cancel
