@@ -8,6 +8,7 @@ import { AgentStack, IconChip, machineIcon, Universal } from "../chips.tsx";
 import { messageOf, useSources, useTargets } from "../data.ts";
 import { EditorFrame, useEditing, type SaveOutcome, type Stored } from "../editing.tsx";
 import { ICON } from "../icons.tsx";
+import { linkedPath } from "../links.ts";
 import { NewSkillDialog } from "../dialogs.tsx";
 import {
   Act,
@@ -504,6 +505,13 @@ function FileEditor({
           value={value}
           onChange={editing.set}
           onSave={editing.save}
+          linkTo={async (href) => {
+            const to = linkedPath(path, href);
+            if (to === null) return null;
+            // The text can be here before the list, which also names files the checkout lacks.
+            const list = files.data ?? (await files.refetch()).data;
+            return list?.files.includes(to) && !list.missing.includes(to) ? toFile(to) : null;
+          }}
           readOnly={readOnly !== null}
         />
       </EditorFrame>

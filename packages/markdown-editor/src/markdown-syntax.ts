@@ -12,6 +12,7 @@ import { defaultMarkdownSerializer } from "@tiptap/pm/markdown";
 import { Fragment, type Mark, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { StarterKit } from "@tiptap/starter-kit";
 import type { MarkdownMarkSpec, MarkdownNodeSpec } from "tiptap-markdown";
+import { isRelativeLink } from "./link-clicks";
 
 interface MarkdownParserInstance {
   linkify: {
@@ -136,14 +137,12 @@ export const MarkdownStarterKit = StarterKit.configure({}).extend({
   },
 });
 
-const URL_SCHEME = /^[^/?#]*:/;
-
 /**
  * Tiptap 2's own check refuses a link into a folder (`docs/setup.md`), which then saves as plain
  * text. Accept any href without a scheme; `javascript:` and the like stay refused.
  */
 export function isAllowedLink(href: string, defaultValidate: (href: string) => boolean): boolean {
-  return defaultValidate(href) || !URL_SCHEME.test(href);
+  return defaultValidate(href) || isRelativeLink(href);
 }
 
 export const MarkdownLink = Link.extend({

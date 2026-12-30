@@ -5,6 +5,7 @@ import { cn } from "../../../lib/utils.ts";
 import type { Plugin } from "../../prompts/shared/schema.ts";
 import { messageOf, usePlugins } from "../data.ts";
 import { EditorFrame, useEditing, type SaveOutcome, type Stored } from "../editing.tsx";
+import { linkedPath } from "../links.ts";
 import {
   Act,
   Banner,
@@ -169,6 +170,13 @@ function PluginFile({ plugin, path, tool }: { plugin: Plugin; path: string; tool
     pluginId: plugin.id,
     path: next,
   });
+  const linkTo = (href: string): Route | null => {
+    const to = linkedPath(path, href);
+    if (!plugin.files.some((entry) => entry.path === to)) return null;
+    // A tool's description has a page of its own, which keeps its unsaved text.
+    const described = plugin.tools.find(({ name }) => toolFiles(name).description === to);
+    return described ? { page: "tool", pluginId: plugin.id, tool: described.name } : toFile(to!);
+  };
   const siblings =
     skill === undefined
       ? []
@@ -249,6 +257,7 @@ function PluginFile({ plugin, path, tool }: { plugin: Plugin; path: string; tool
             value={value}
             onChange={editing.set}
             onSave={editing.save}
+            linkTo={linkTo}
             readOnly={readOnly !== null}
           />
         ) : (
@@ -259,6 +268,7 @@ function PluginFile({ plugin, path, tool }: { plugin: Plugin; path: string; tool
             placeholders={data.placeholders.length > 0}
             onChange={editing.set}
             onSave={editing.save}
+            linkTo={linkTo}
             readOnly={readOnly !== null}
           />
         )}

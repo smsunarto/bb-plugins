@@ -7,6 +7,7 @@ import { messageOf, refusalOf, useCatalog, useCatalogChange, useShadows } from "
 import { EditorFrame, useEditing, type SaveOutcome, type Stored } from "../editing.tsx";
 import { readField, splitFrontmatter, writeField } from "../frontmatter.ts";
 import { ICON } from "../icons.tsx";
+import { skillLink } from "../links.ts";
 import { Lines, LineSkeletons, sizeOf } from "../list.tsx";
 import { NewSkillDialog } from "../dialogs.tsx";
 import {
@@ -21,7 +22,7 @@ import {
   Search,
   Toolbar,
 } from "../page.tsx";
-import { subPathOf } from "../routes.ts";
+import { subPathOf, type Route } from "../routes.ts";
 import { queryKey, useRpcQuery } from "../rpc.ts";
 import { SkillFiles } from "../skill-files.tsx";
 import { isMarkdown, TextBody, useSourceMode } from "../text.tsx";
@@ -133,6 +134,7 @@ export function DocPage({ id }: { id: string }) {
         value={editing.value}
         onChange={editing.set}
         onSave={editing.save}
+        linkTo={(href) => skillLink(catalog.data, "AGENTS.md", href)}
         readOnly={readOnly}
         placeholder="What should every agent know?"
       />
@@ -291,6 +293,7 @@ export function SkillPage({ name, path }: { name: string; path: string }) {
             value={editing.value}
             onChange={editing.set}
             onSave={editing.save}
+            linkTo={(href) => skillLink(catalog.data, `skills/${name}/${path}`, href)}
             readOnly={readOnly}
           />
         ) : (
@@ -308,6 +311,7 @@ export function SkillText({
   value,
   onChange,
   onSave,
+  linkTo,
   readOnly,
 }: {
   page: string;
@@ -315,11 +319,12 @@ export function SkillText({
   value: string;
   onChange: (value: string) => void;
   onSave: () => void;
+  linkTo: (href: string) => Route | null | Promise<Route | null>;
   readOnly: boolean;
 }) {
   const source = useSourceMode();
   const description = path.endsWith("SKILL.md") && !source ? readField(value, "description") : null;
-  const text = { id: page, label: path, onSave, readOnly };
+  const text = { id: page, label: path, onSave, linkTo, readOnly };
   if (description === null)
     return <TextBody {...text} value={value} onChange={onChange} markdown={isMarkdown(path)} />;
   const { head, body } = splitFrontmatter(value);

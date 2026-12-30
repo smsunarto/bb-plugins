@@ -1,7 +1,10 @@
+import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { deferredEditor } from "@bb-plugins/markdown-editor/deferred-editor";
 import { Textarea } from "@bb-plugins/ui/textarea";
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import "./app.css";
+import { useGo } from "./page.tsx";
+import type { Route } from "./routes.ts";
 
 const PromptEditor = deferredEditor(() =>
   import("./prompt-editor.tsx").then((module) => module.default),
@@ -29,6 +32,7 @@ export function TextBody({
   value,
   onChange,
   onSave,
+  linkTo,
   markdown = true,
   placeholders = false,
   readOnly = false,
@@ -41,6 +45,8 @@ export function TextBody({
   value: string;
   onChange: (value: string) => void;
   onSave: () => void;
+  /** The page of the file a relative link names, or null when there is none. */
+  linkTo?: (href: string) => Route | null | Promise<Route | null>;
   markdown?: boolean;
   placeholders?: boolean;
   readOnly?: boolean;
@@ -48,6 +54,20 @@ export function TextBody({
   placeholder?: string;
 }) {
   const mode = useSourceMode() ? "source" : "rich";
+  const navigate = useBbNavigate();
+  const go = useGo();
+  // Only the last click still counts once its page is known, and only on the page it was made on.
+  const clicks = useRef(0);
+  useEffect(() => () => void clicks.current++, [id]);
+  const openLink = async (href: string, relative: boolean) => {
+    const click = ++clicks.current;
+    if (!relative) {
+      navigate.openUrl(href);
+      return;
+    }
+    const route = await linkTo?.(href);
+    if (route && click === clicks.current) go(route);
+  };
   if (!markdown)
     return (
       <Textarea
@@ -75,6 +95,7 @@ export function TextBody({
       value={value}
       onChange={onChange}
       onSave={onSave}
+      onOpenLink={(href, relative) => void openLink(href, relative)}
       readOnly={readOnly}
       {...(maxLength === undefined ? {} : { maxLength })}
       {...(placeholder === undefined ? {} : { placeholder })}
