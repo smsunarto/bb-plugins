@@ -62,7 +62,7 @@ Source: <https://github.com/hugeicons/hugeicons-react>
 
 MIT License, Copyright (c) 2023 LobeHub.
 
-The model makers' logos, by way of bb. Compiled into `dist/chunks/`. Each logo is its
+The model makers' logos, by way of bb. Compiled into `dist/app.js`. Each logo is its
 owner's trademark and only names who made a model.
 
 Source: <https://github.com/lobehub/lobe-icons>

@@ -59,6 +59,7 @@
   list does. bb's Back and Forward row used to push it 48px down.
 - Icons in a project's menu fill their box, so none can be drawn too large.
 - The sidebar's own JavaScript is 88 KB smaller when it is built outside bb,
+- The sidebar's own JavaScript is 72 KB smaller when it is built outside bb,
   because it no longer carries the parts of zod it doesn't use.
 - The list no longer draws before it knows where threads go. Until snoozes,
   the Automation shelf, groups, open families, settings and hidden reviews

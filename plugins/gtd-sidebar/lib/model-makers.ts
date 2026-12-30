@@ -1,7 +1,6 @@
 // The makers' marks and the rules that match a model to its maker, from
 // get-bb/bb plugins/bb-harness/src/model-icon at 5ef22c4629a4 (#10689). The
-// shapes come from the LobeHub icon set. Loaded with the first bb harness row
-// (model-logo.tsx), so a list without one never pays for them.
+// shapes come from the LobeHub icon set.
 export interface ModelMakerMark {
   name: string;
   color?: string;
