@@ -20,6 +20,8 @@ declare global {
   interface Window {
     /** Ends a count of the frames and timers the page asks for. */
     counted: () => { frames: number; timers: number };
+    /** Tells what a page's `ResizeObserver` has kept back. */
+    tell: () => void;
     /** What `countLooks` has counted. */
     looks: { reads: number; timers: number };
   }
@@ -251,6 +253,41 @@ test.each([
     })();
   },
   60_000,
+);
+
+test(
+  "before the browser tells whether the pane shows: what was drawn counts, what comes is held",
+  everywhere(async (page, size) => {
+    await page.evaluate(() => {
+      const kept: (() => void)[] = [];
+      const Own = window.ResizeObserver;
+      window.ResizeObserver = class extends Own {
+        constructor(tell: ResizeObserverCallback) {
+          super((entries, observer) => {
+            // `nextFrame` still hears of its frame.
+            if (entries[0]!.target === document.documentElement) tell(entries, observer);
+            else kept.push(() => tell(entries, observer));
+          });
+        }
+      };
+      window.tell = () => kept.splice(0).forEach((each) => each());
+    });
+    await drawBanner(page, { ...PLANS, card: true, few: true });
+    await shows(page, named("Approve BBP-1"));
+    await counts(page, await middleOf(button(page, "Approve BBP-1")), `drawn, ${size}`);
+
+    await drawEmpty(page, true);
+    await pass(page, 1000);
+    await page.evaluate(() => window.captain.arrive());
+    await shows(page, "[data-captain-item]");
+    const at = await middleOf(page.locator('[data-captain-answer]:has-text("Approve")').first());
+    await page.mouse.click(at.x, at.y);
+    await pass(page, 20);
+    expect(await sent(page), size).toEqual([]);
+    await page.evaluate(() => window.tell());
+    await pass(page, SETTLE_MS);
+    await counts(page, at, `told, ${size}`);
+  }),
 );
 
 test(

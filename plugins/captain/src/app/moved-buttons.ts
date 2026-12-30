@@ -39,8 +39,11 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
   /** The next look is the first one, or the first since the page or the pane was hidden. */
   const first = useRef(true);
   const visible = usePageVisible();
-  /** Whether the pane shows, and what to do when it no longer does, or does again. */
-  const pane = useRef({ shows: false, changed: () => {} });
+  /** Whether the pane shows, null until the browser tells, and what to do as that changes. */
+  const pane = useRef<{ shows: boolean | null; changed: () => void }>({
+    shows: null,
+    changed: () => {},
+  });
   const look = useCallback(() => {
     const now = performance.now();
     const isAwaited = (button: Element) => {
@@ -94,7 +97,7 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
     size.observe(around);
     return () => {
       size.disconnect();
-      now.shows = false;
+      now.shows = null;
     };
   }, [root]);
   useEffect(() => {
@@ -105,14 +108,16 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
     };
     const start = () => {
       clearTimeout(timer);
-      const shows = visible && pane.current.shows;
+      const { shows } = visible ? pane.current : { shows: false };
       if (shows && on) {
         // Not while the banner is being drawn.
         timer = setTimeout(next, 0);
         return;
       }
       seen.current.clear();
-      first.current = !shows;
+      if (shows !== null) first.current = !shows;
+      // Nothing to answer yet, so what comes is new, unless the browser tells of a hidden pane.
+      else if (!on) first.current = false;
     };
     pane.current.changed = start;
     start();
