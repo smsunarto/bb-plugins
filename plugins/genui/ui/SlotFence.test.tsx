@@ -308,6 +308,7 @@ describe("long evidence lists", () => {
     const narrow = (word: string) => within(container).getAllByText(word)[0].className;
     expect(narrow("failing")).toContain("sr-only");
     expect(narrow("not tested")).not.toContain("sr-only");
+    expect(narrow("proven")).toContain("sr-only");
   });
 
   it("never takes a check away while the list streams in, a character at a time", () => {

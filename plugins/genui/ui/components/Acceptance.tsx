@@ -227,7 +227,7 @@ function Heading({ report, verdict, inCard }: { report: AcceptanceReport; verdic
   ].filter((part) => part !== null);
   const contradiction = ownerContradiction(report, verdict);
   // With gaps to count, a phone drops the words the rows repeat, so another kind of gap doesn't wrap the line.
-  // "Not tested" stays: its rows may be folded away.
+  // "Not tested" stays, as its rows may be folded away; "proven" makes room for it.
   const [count, proven] = verdict.proven.split(` ${verdict.noun} `);
   const terse = verdict.parts.length > 2;
   return (
@@ -242,12 +242,12 @@ function Heading({ report, verdict, inCard }: { report: AcceptanceReport; verdic
           ) : (
             <span>
               : {count} <span className="@max-md:hidden">{verdict.noun} </span>
-              {proven}
+              <span className={cn(verdict.parts.length > 1 && "@max-md:sr-only")}>{proven}</span>
             </span>
           )}
         </h3>
         {verdict.parts.length > 0 ? (
-          <p className="m-0 flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-muted-foreground @max-md:gap-x-3">
+          <p className="m-0 flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-muted-foreground @max-md:gap-x-2">
             {STATUS_ORDER.filter((status) => status !== "passed" && verdict.counts[status] > 0).map((status) => (
               <span key={status} className="flex items-center gap-1 whitespace-nowrap tabular-nums">
                 <StatusMark check={{ status, notApplicable: false }} className="size-3" />
