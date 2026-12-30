@@ -6,21 +6,23 @@ inheritedBy:
 
 tasks:
   typecheck:
-    command: bun run typecheck
+    command: bun ../../scripts/moon-check.ts run typecheck
     deps: &dependencies
       - target: root:runtime
         cacheStrategy: hash
       - target: "^:sources"
         cacheStrategy: hash
     inputs:
+      - "/scripts/moon-check.ts"
       - "**/*.{ts,tsx,js,jsx,cjs,mjs,mts,cts,json}"
       - file: moon.yml
         optional: true
       - "/tsconfig.base.json"
   test:
-    command: bun run test
+    command: bun ../../scripts/moon-check.ts run test
     deps: *dependencies
     inputs:
+      - "/scripts/moon-check.ts"
       - "**/*"
       - "!docs/**"
       - "!CHANGELOG.md"
