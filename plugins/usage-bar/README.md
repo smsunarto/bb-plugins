@@ -30,7 +30,7 @@ The chip is in the footer only while a promised reset with a time lies ahead. `R
 
 ## Where the data comes from
 
-- **Quota:** `account.list` from the `account-pool` plugin through `bb.sdk.plugins.callRpc`, every 15 seconds and whenever a menu opens.
+- **Quota:** `account.list` from the `account-pool` plugin through `bb.sdk.plugins.callRpc`, every 15 seconds while a host can display the menu and whenever a menu opens. With no eligible host, only the host check continues. A connecting Mac gets a menu immediately, with placeholders for any readings still loading.
 - **Fallback quota:** when Account Pooler is not loaded or holds no accounts, the `provider-usage.v1` resources of bb's built-in Codex and Claude providers on this Mac. Collections, including failures, are cached for 5 minutes. Refresh bypasses that cache. Extras are matched by provider-issued account identity, including workspace identity.
   An account whose read fails keeps its last reading, dimmed, with the error on its card. If the whole source fails, the menu keeps its last quota snapshot and says it could not refresh.
 - **Antigravity quota:** `agy -p /usage --output-format json --log-file /dev/null` on the machine running the bb server, the same `agy` bb's Antigravity agent runs. It is found on bb's tool path, which includes `~/.local/bin`.

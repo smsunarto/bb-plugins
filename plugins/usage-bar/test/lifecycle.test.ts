@@ -217,8 +217,9 @@ test("the service stops when the source RPC never resolves", async () => {
     markStarted = resolve;
   });
   const { harness, service } = await startMenu({
+    experimental_callHostRpc: () => ({ status: "ok" }),
     sdk: {
-      hosts: { list: async () => [] },
+      hosts: { list: async () => [mac] },
       plugins: {
         experimental_discoverRpc: () => {
           markStarted();
@@ -1051,9 +1052,10 @@ test("a background Antigravity read is drawn as soon as it lands", async () => {
   }
 });
 
-test("until a host list arrives, polls never run agy", async () => {
+test("until a host list arrives, polls start no quota readers", async () => {
   jest.useFakeTimers();
   let reads = 0;
+  let discoveries = 0;
   let listed = false;
   const menu = await startMenu(
     {
@@ -1065,7 +1067,13 @@ test("until a host list arrives, polls never run agy", async () => {
             return [mac];
           },
         },
-        plugins: pool(async () => null),
+        plugins: {
+          ...pool(async () => null),
+          experimental_discoverRpc: async () => {
+            discoveries++;
+            return [{ pluginId: "account-pool" }];
+          },
+        },
       },
       experimental_callHostRpc: () => ({ status: "ok" }),
     },
@@ -1077,24 +1085,37 @@ test("until a host list arrives, polls never run agy", async () => {
   try {
     await settle();
     expect(reads).toBe(0);
+    expect(discoveries).toBe(0);
     listed = true;
     await advance(15_000);
     expect(reads).toBe(1);
+    expect(discoveries).toBe(1);
+    listed = false;
+    await advance(15_000);
+    // A transient list failure keeps the last known connected Mac.
+    expect(discoveries).toBe(2);
   } finally {
     await menu.stop();
     jest.useRealTimers();
   }
 });
 
-test("with no Mac that can draw the menu, polls never run agy", async () => {
+test("an unknown host gets one probe and quota polling stops after an unsupported reply", async () => {
   jest.useFakeTimers();
   let reads = 0;
+  let discoveries = 0;
   const menu = await startMenu(
     {
       dataDir: "/srv/bb",
       sdk: {
         hosts: { list: async () => [makeHostResponse({ id: "linux", status: "connected" })] },
-        plugins: pool(async () => null),
+        plugins: {
+          ...pool(async () => null),
+          experimental_discoverRpc: async () => {
+            discoveries++;
+            return [{ pluginId: "account-pool" }];
+          },
+        },
       },
       experimental_callHostRpc: () => ({ status: "unsupported" }),
     },
@@ -1107,8 +1128,75 @@ test("with no Mac that can draw the menu, polls never run agy", async () => {
     await settle();
     // The first poll runs before the host has answered that it cannot draw.
     expect(reads).toBe(1);
+    expect(discoveries).toBe(1);
     await advance(60_000);
     expect(reads).toBe(1);
+    expect(discoveries).toBe(1);
+    expect(renders(menu.harness, "linux")).toHaveLength(1);
+  } finally {
+    await menu.stop();
+    jest.useRealTimers();
+  }
+});
+
+test("idle heartbeats keep looking for Macs without reading accounts, then resume on reconnect", async () => {
+  jest.useFakeTimers();
+  let lists = 0;
+  let discoveries = 0;
+  let accountReads = 0;
+  let connected: (typeof mac)[] = [];
+  const linux = makeHostResponse({
+    id: "linux",
+    status: "connected",
+    os: { family: "linux", id: "ubuntu", idLike: ["debian"], name: "Ubuntu", version: null },
+  });
+  const menu = await startMenu({
+    dataDir: "/srv/bb",
+    sdk: {
+      hosts: {
+        list: async () => {
+          lists++;
+          return connected;
+        },
+      },
+      plugins: {
+        experimental_discoverRpc: async () => {
+          discoveries++;
+          return [{ pluginId: "account-pool" }];
+        },
+        callRpc: async () => [{ ...poolAccount, inFlight: ++accountReads }],
+      },
+    },
+    experimental_callHostRpc: () => ({ status: "ok" }),
+  });
+  try {
+    await settle();
+    connected = [linux, makeHostResponse({ id: "sleeping", status: "disconnected" })];
+    await advance(300_000);
+    expect(lists).toBe(21);
+    expect(menu.harness.inspection.experimental_hostRpcCalls).toHaveLength(0);
+    expect([discoveries, accountReads]).toEqual([0, 0]);
+    connected = [linux, mac];
+    await advance(30_000);
+    expect([discoveries, accountReads]).toEqual([2, 2]);
+    expect(renders(menu.harness, "linux")).toHaveLength(0);
+    connected = [];
+    await advance(30_000);
+    expect([discoveries, accountReads]).toEqual([2, 2]);
+    const before = renders(menu.harness, "mac").length;
+    connected = [mac];
+    await advance(15_000);
+    expect([discoveries, accountReads]).toEqual([3, 3]);
+    expect(renders(menu.harness, "mac").length).toBeGreaterThan(before);
+    // A menu signal can beat the next host list. Only background reads are gated.
+    connected = [];
+    await advance(15_000);
+    await menu.harness.behavior.experimental_emitHostSignal("mac", "menu", { type: "menuOpened" });
+    await settle();
+    expect(discoveries).toBe(4);
+    await menu.harness.behavior.experimental_emitHostSignal("mac", "menu", { type: "refresh" });
+    await settle();
+    expect(discoveries).toBe(5);
   } finally {
     await menu.stop();
     jest.useRealTimers();
@@ -1198,8 +1286,14 @@ test("a Mac that connects late first gets every provider that may have an accoun
     expect(
       (first.input as RenderInput).snapshot.providers.map(({ id, reading }) => [id, reading]),
     ).toEqual([
-      ["codex", undefined],
+      ["codex", true],
+      ["claude", true],
       ["antigravity", true],
+    ]);
+    const latest = menu.harness.inspection.experimental_hostRpcCalls.at(-1)!.input as RenderInput;
+    expect(latest.snapshot.providers.map(({ id, accounts }) => [id, accounts.length])).toEqual([
+      ["codex", 1],
+      ["antigravity", 0],
     ]);
   } finally {
     await menu.stop();

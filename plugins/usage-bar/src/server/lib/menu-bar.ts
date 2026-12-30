@@ -135,9 +135,8 @@ export const menuBar = Effect.fn("menuBar")(function* (
   };
   let latest: Menu | undefined;
   /**
-   * Whether a connected Mac can draw the menu, so background agy reads have a reader.
-   * False until the first host list arrives, so agy never runs while `hosts.list`
-   * has not yet answered. A later failed list keeps the last answer.
+   * Start background quota reads only once there is a potential menu.
+   * A later failed host list keeps the last answer.
    */
   const hosts = { drawable: false };
 
@@ -199,7 +198,15 @@ export const menuBar = Effect.fn("menuBar")(function* (
   const listHosts = singleFlight(() => bb.sdk.hosts.list({ signal })).pipe(
     Effect.match({
       onSuccess: (list) => {
-        hostIds = list.filter((host) => host.status === "connected").map((host) => host.id);
+        // Older hosts may omit their OS. Probe them once via render as usual.
+        hostIds = list
+          .filter(
+            (host) =>
+              host.status === "connected" &&
+              host.os?.family !== "linux" &&
+              host.os?.family !== "windows",
+          )
+          .map((host) => host.id);
         hosts.drawable = canDraw(hostIds, unsupported);
       },
       onFailure: (error) => bb.log.debug(`usage-bar: listing hosts failed: ${String(error.cause)}`),
@@ -293,13 +300,13 @@ export const menuBar = Effect.fn("menuBar")(function* (
   yield* listHosts;
   // Draw the items before their first reading, which can take a while.
   render();
-  yield* publish(false);
+  if (hosts.drawable) yield* publish(false);
   return yield* Effect.schedule(
     Effect.gen(function* () {
       yield* listHosts;
       // Reassert even unchanged menus for newly connected hosts and restarted helpers.
       render(true);
-      yield* publish(false);
+      if (hosts.drawable) yield* publish(false);
     }),
     Schedule.spaced(POLL_MS),
   );
