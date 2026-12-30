@@ -38,6 +38,7 @@ import {
   useState,
   type ComponentProps,
   type FormEvent,
+  type MouseEvent,
 } from "react";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";
@@ -64,7 +65,7 @@ import {
   TOUCH_ROW,
 } from "./banner-tokens.ts";
 import { markAnswered, sendAnswer } from "./item-controls.tsx";
-import { HELD, HeldFill } from "./loading.tsx";
+import { HELD, HeldFill, useDropSecondPress } from "./loading.tsx";
 import { SnoozeMenu } from "./snooze.tsx";
 import { BANNER_CONTROL, BannerButton } from "./banner-dismiss.tsx";
 
@@ -192,6 +193,17 @@ const FINISHED = "Finished";
 const STEP_LINE = "flex min-h-7 w-full min-w-0 items-center gap-3 text-start text-sm";
 
 /**
+ * A finger's press that can go on to another step, whose button then comes to where this one was.
+ * A mouse may go through the steps as fast as it likes. Not every browser says what a click was
+ * made with.
+ */
+const stepsOn = ({ nativeEvent, target }: MouseEvent) =>
+  (nativeEvent as PointerEvent).pointerType !== "mouse" &&
+  (target as Element).closest(
+    "[data-captain-steps] li > button, [data-captain-steps] li [data-captain-answer]",
+  ) !== null;
+
+/**
  * The list for one steps ask. `later` is the surface's Remind me later, `home` takes focus when
  * the item leaves, and `onError` shows a refusal under the item (never with a secret in it).
  * `onWarning` says that the Captain could not be reached, and `onAnswered` that the server holds
@@ -229,6 +241,7 @@ export function GuidedSteps(props: {
     node.focus({ preventScroll: true });
   };
   const root = useRef<HTMLElement>(null);
+  const dropSecondPress = useDropSecondPress(stepsOn);
   const onward = useRef<HTMLButtonElement>(null);
 
   const save = async (next: { at: number; mark?: { index: number; outcome: StepOutcome } }) => {
@@ -309,6 +322,7 @@ export function GuidedSteps(props: {
       aria-label={`${doneCount} of ${steps.length} steps done`}
       data-captain-steps=""
       className="flex min-w-0 flex-col gap-3"
+      onClickCapture={dropSecondPress}
     >
       <ol className="m-0 flex min-w-0 list-none flex-col p-0">
         {steps.map((step, index) => {

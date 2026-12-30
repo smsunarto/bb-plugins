@@ -74,7 +74,7 @@ import {
 import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural, useCaptainMutation } from "./rpc-hooks.ts";
-import { SETTLE_MS, useMeant } from "./loading.tsx";
+import { useDropSecondPress, useMeant } from "./loading.tsx";
 import { ANSWERS, useMovedButtons } from "./moved-buttons.ts";
 import { isShipAsk } from "./ship-ask.tsx";
 import { revealSnoozed } from "./snooze.tsx";
@@ -99,8 +99,6 @@ export type BannerListProps = {
 
 /** How long a refusal stays: long enough to read, and past the refresh that shows the new facts. */
 const BRIEFLY_MS = 10_000;
-/** About a finger's width: two presses this near each other are aimed at one place. */
-const FINGER_PX = 44;
 const keyOf = ({ key }: QueueItem) => key;
 const NOTHING: ReadonlySet<string> = new Set();
 const NO_STOPS: ReadonlyMap<string, string> = new Map();
@@ -414,37 +412,10 @@ function useReady() {
   return { ready, onReady };
 }
 
-/** What goes on to another guided step, whose button then stands where the pressed one did. */
-const STEPS_ON = "[data-captain-steps] li > button, [data-captain-steps] li [data-captain-answer]";
-
-/**
- * Opening or closing a row slides the list, so the second press of a double tap lands on whatever
- * has come under the finger: same place, moments later. That one is dropped. A press meant for
- * another control lands somewhere else, and one from the keyboard is always meant. A phone's tabs
- * switch as the press starts, so there it is dropped from its start. A finger's second press is
- * dropped after a guided step too; a mouse may go through the steps as fast as it likes.
- */
-function useDropSecondPress() {
-  const toggled = useRef({ x: 0, y: 0, at: Number.NEGATIVE_INFINITY });
-  return useCallback((event: MouseEvent) => {
-    const { type, detail, clientX: x, clientY: y, timeStamp: at } = event;
-    const pressed = event.target as Element;
-    const starts = type === "mousedown";
-    if (detail === 0 || (starts && !pressed.closest("[data-captain-switches]"))) return;
-    const last = toggled.current;
-    if (at - last.at < SETTLE_MS && Math.hypot(x - last.x, y - last.y) < FINGER_PX) {
-      event.preventDefault();
-      event.stopPropagation();
-    } else if (
-      starts ||
-      pressed.closest("button[data-captain-toggle], [data-captain-opens]") ||
-      // Not every browser says what a click was made with.
-      ((event.nativeEvent as PointerEvent).pointerType !== "mouse" && pressed.closest(STEPS_ON))
-    ) {
-      toggled.current = { x, y, at };
-    }
-  }, []);
-}
+/** Opening or closing a row slides the list, and a phone's tabs switch as the press starts. */
+const slides = ({ type, target }: MouseEvent) =>
+  type === "mousedown" ||
+  (target as Element).closest("button[data-captain-toggle], [data-captain-opens]") !== null;
 
 /**
  * The row that is open. Where there is room, a lone item that has to be read opens by itself, and
@@ -494,7 +465,7 @@ export function BannerList(props: BannerListProps) {
   const items = itemsOf(tab, lists);
   const state = useItemUi(open, setNotice, holds(items, open));
   const moveFocus = useFocusMove(root);
-  const dropSecondPress = useDropSecondPress();
+  const dropSecondPress = useDropSecondPress(slides);
   const openAt = items.findIndex(({ key }) => key === open);
   const { few, isFolded, onFold } = useFold(captainId, root, { phone, openAt, select });
   const listId = useId();
@@ -571,8 +542,9 @@ export function BannerList(props: BannerListProps) {
   );
   if (tab === undefined) {
     return (
-      // The same element as with items, so focus on the banner outlasts its last one.
-      <section {...frame} data-captain-empty={captainId} className={cn(FRAME, "empty:hidden")}>
+      // The same element as with items, so focus on the banner outlasts its last one. Never
+      // `display: none`: by its width `useMovedButtons` knows that its pane shows.
+      <section {...frame} data-captain-empty={captainId} className={FRAME}>
         {problems.length === 0 && tasks !== undefined ? (
           <AllClear snoozed={<SnoozedChip captainId={captainId} count={snoozed} />} />
         ) : null}
@@ -596,7 +568,9 @@ export function BannerList(props: BannerListProps) {
       data-testid="captain-needs-you"
       data-captain-review={captainId}
       className={cn(FRAME, openAt < 0 && LIST_ROOM)}
-      onMouseDownCapture={dropSecondPress}
+      onMouseDownCapture={(press) => {
+        if ((press.target as Element).closest("[data-captain-switches]")) dropSecondPress(press);
+      }}
       onClickCapture={(press) => {
         dropSecondPress(press);
         if (!press.isPropagationStopped()) dropOnMoved(press);

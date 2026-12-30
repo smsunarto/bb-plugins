@@ -222,16 +222,22 @@ test.each(COMES)("%s", async (what, scene, come, target) => {
   )();
 });
 
-test(
-  "the first question, in a banner that had nothing",
-  everywhere(async (page, size) => {
-    await draw(page, { ...PLANS, empty: true, few: true }, "[data-captain-empty]");
-    await pass(page, 5000);
-    await page.evaluate(() => window.captain.arrive());
-    await shows(page, "[data-captain-item]");
-    const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
-    await dropped(page, await middleOf(answer), size);
-  }),
+test.each([
+  ["", {}],
+  [" and still reads the tasks", { reading: true }],
+])(
+  "the first question, in a banner that had nothing%s",
+  async (_, scene) => {
+    await everywhere(async (page, size) => {
+      await draw(page, { ...PLANS, ...scene, empty: true, few: true }, "[data-captain-empty]");
+      await pass(page, 5000);
+      await page.evaluate(() => window.captain.arrive());
+      await shows(page, "[data-captain-item]");
+      const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
+      await dropped(page, await middleOf(answer), size);
+    })();
+  },
+  60_000,
 );
 
 test(
@@ -602,7 +608,7 @@ test(
     expect(await looks(), size).toBeLessThanOrEqual(10);
     await paneShows(page, false);
     await pass(page, 300);
-    expect(await looks(), `a hidden pane, ${size}`).toBeLessThanOrEqual(10);
+    expect(await looks(), `a hidden pane, ${size}`).toBe(0);
     await paneShows(page, true);
     await hide(page, true);
     expect(await looks(), `hidden, ${size}`).toBe(0);
@@ -658,9 +664,10 @@ const countLooks = (page: Page) =>
       wait(...of)
     )) as typeof wait;
   });
-const looksIn = async (page: Page, ms: number) => {
+/** What was counted while `ms` went by, or while `run` did, and starts anew. */
+const looksIn = async (page: Page, time: number | (() => Promise<unknown>)) => {
   await page.evaluate(() => void (window.looks = { reads: 0, timers: 0 }));
-  await pass(page, ms);
+  await (typeof time === "number" ? pass(page, time) : time());
   return page.evaluate(() => window.looks);
 };
 const NONE = { reads: 0, timers: 0 };
@@ -671,11 +678,15 @@ test(
     await mount(page, PLANS, "Approve BBP-1");
     expect((await looksIn(page, 1000)).reads, size).toBeGreaterThan(0);
     for (const round of [1, 2]) {
-      await paneShows(page, false);
-      await nextFrame(page);
+      // The browser tells of it, and nothing is read then either: the first look is the timer's.
+      const told = (shown: boolean) => async () => {
+        await paneShows(page, shown);
+        await nextFrame(page);
+      };
+      expect(await looksIn(page, told(false)), `hides ${round}, ${size}`).toEqual(NONE);
       expect(await looksIn(page, 3000), `hidden ${round}, ${size}`).toEqual(NONE);
-      await paneShows(page, true);
-      await nextFrame(page);
+      const shows = await looksIn(page, told(true));
+      expect(shows, `shows ${round}, ${size}`).toEqual({ reads: 0, timers: 1 });
       expect((await looksIn(page, 0)).reads, `shown ${round}, ${size}`).toBeGreaterThan(0);
       expect((await looksIn(page, 1000)).timers, `on, ${size}`).toBeGreaterThanOrEqual(9);
     }
@@ -703,16 +714,18 @@ test(
     await paneShows(page, true);
     await counts(page, await middleOf(button(page, "Approve BBP-1")), `drawn hidden, ${size}`);
 
-    await draw(page, { ...PLANS, empty: true, few: true }, "[data-captain-empty]");
-    await pass(page, 1000);
-    await paneShows(page, false);
-    await pass(page, 100);
-    await page.evaluate(() => window.captain.arrive());
-    await pass(page, 1000);
-    expect(await looksIn(page, 3000), `came hidden, ${size}`).toEqual(NONE);
-    await paneShows(page, true);
-    const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
-    await counts(page, await middleOf(answer), `came hidden, ${size}`);
+    for (const reading of [false, true]) {
+      await draw(page, { ...PLANS, reading, empty: true, few: true }, "[data-captain-empty]");
+      await pass(page, 1000);
+      await paneShows(page, false);
+      await pass(page, 100);
+      await page.evaluate(() => window.captain.arrive());
+      await pass(page, 1000);
+      expect(await looksIn(page, 3000), `came hidden, ${reading}, ${size}`).toEqual(NONE);
+      await paneShows(page, true);
+      const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
+      await counts(page, await middleOf(answer), `came hidden, ${reading}, ${size}`);
+    }
   }),
 );
 

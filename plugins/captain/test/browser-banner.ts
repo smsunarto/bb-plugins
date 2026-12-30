@@ -59,6 +59,8 @@ type Scene = {
   late?: boolean;
   /** So does all there is: the banner is drawn with nothing. */
   empty?: boolean;
+  /** The tasks are still being read, for good, so an empty banner has nothing in it at all. */
+  reading?: boolean;
   /** A side panel's tab in place of the banner: `state` tells only what it has sent. */
   tab?: "overview" | "plan";
 };
@@ -75,6 +77,7 @@ async function mount(scene: Scene = {}): Promise<void> {
     ready = false,
     late = false,
     empty = false,
+    reading = false,
     plans: onlyPlans = 0,
     steps = false,
   } = scene;
@@ -100,6 +103,7 @@ async function mount(scene: Scene = {}): Promise<void> {
       return running;
     },
     rpc: {
+      ...(reading && { activeTasks: () => new Promise<never>(() => {}) }),
       resolveAsk: () => {
         if (refuses) throw new Error("a1 was already answered");
         return { state: "answered", warnings: [] };

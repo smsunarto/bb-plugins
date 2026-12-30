@@ -17,6 +17,8 @@ declare global {
   interface Window {
     /** How many clicks the page has seen. */
     clicks: number;
+    /** How many answers were sent before the first tap. */
+    before: number;
   }
 }
 
@@ -116,45 +118,81 @@ describe.each([
       : tapTwice(page, tap, () => window.captain.state().open === null);
   }
 
-  test("the second tap on a guided step's button leaves the next step to do", async () => {
-    const page = await openPage(844);
-    const row = '[data-captain-item="ask:a6"]';
-    const answer = (name: string) => `${row} [data-captain-answer]:has-text("${name}")`;
-    // From a key, which is no tap to follow.
-    const click = (target: string) =>
-      page.locator(target).evaluate((each: HTMLElement) => each.click());
-    for (const gap of [100, 300, 450, 500])
-      for (const [first, next] of [
-        ["One", "Two"],
-        ["Two", "Three"],
-      ] as const) {
-        const what = `${first}, ${gap} ms`;
+  /** The button of each step, and Finish after the last one. */
+  const STEPS = ["One", "Two", "Three", "Finish"];
+  test.each([
+    ["banner", ["Two", "Three"]],
+    ["Overview", width < 500 ? ["Three", "Finish"] : ["Finish"]],
+  ] as const)(
+    "in the %s the second tap on a guided step's button leaves the next one to be tapped",
+    async (surface, covered) => {
+      const page = await openPage(844);
+      // In the narrowest one the text wraps, so the buttons shift by less than their height.
+      if (surface === "Overview" && width < 500)
+        await page.addStyleTag({ content: "body > div { width: 288px !important }" });
+      const answer = (name: string) =>
+        `[data-captain-steps] [data-captain-answer]:has-text("${name}")`;
+      // From a key, which is no tap to follow.
+      const click = async (target: string) => {
+        await page.locator(target).evaluate((each: HTMLElement) => each.click());
+        await pass(page, 1000);
+      };
+      /** Draws the steps, with those before `name` done. */
+      const goTo = async (name: string) => {
         // Few enough rows that the list does not scroll.
-        await drawBanner(page, { plans: 1, steps: true, few: true });
+        const tab = surface === "Overview" ? { tab: "overview" as const } : {};
+        await drawBanner(page, { plans: 1, steps: true, few: true, ...tab });
         await pass(page, 1000);
-        await click(`${row} [data-captain-toggle]`);
-        await pass(page, 1000);
-        if (first === "Two") {
-          await click(answer("One"));
-          await pass(page, 1000);
+        // The Overview remembers which row was open.
+        const closed = 'button[aria-expanded="false"]:has-text("Set up the project")';
+        if ((await page.locator(closed).count()) > 0) await click(closed);
+        for (const each of STEPS.slice(0, STEPS.indexOf(name))) await click(answer(each));
+      };
+      const came: string[] = [];
+      for (const [index, next] of STEPS.entries()) {
+        if (index === 0) continue;
+        const name = STEPS[index - 1]!;
+        await goTo(name);
+        const box = (await page.locator(answer(name)).boundingBox())!;
+        await click(answer(name));
+        const over = (await page.locator(answer(next)).boundingBox())!;
+        // Where the two buttons are over each other, if they are.
+        const [top, bottom] = [
+          Math.max(box.y, over.y),
+          Math.min(box.y + box.height, over.y + over.height),
+        ];
+        const [left, right] = [
+          Math.max(box.x, over.x),
+          Math.min(box.x + box.width, over.x + over.width),
+        ];
+        if (bottom - top < 2) continue;
+        const at = {
+          across: ((left + right) / 2 - box.x) / box.width,
+          down: ((top + bottom) / 2 - box.y) / box.height,
+        };
+        for (const gap of [100, 300, 450, 500]) {
+          const what = `${name}, ${gap} ms`;
+          await goTo(name);
+          await page.evaluate(() => (window.before = window.captain.state().sent.length));
+          const { under, sent } = await tapTwice(
+            page,
+            { target: answer(name), ...at, gap },
+            () => window.captain.state().sent.length > window.before,
+          );
+          expect(under, what).toBe(next);
+          // Half a second later it is meant.
+          const second = next === "Finish" ? "finishSteps" : "moveSteps";
+          expect(sent.slice(index - 1), what).toEqual(
+            gap < 500 ? ["moveSteps"] : ["moveSteps", second],
+          );
         }
-        const before = (await page.evaluate(() => window.captain.state())).sent;
-        // The next button stands a line lower, so the end of this one is over it.
-        const came = await tapTwice(
-          page,
-          { target: answer(first), down: 0.85, gap },
-          first === "One"
-            ? () => document.querySelector("[data-captain-steps] h3")!.textContent!.includes("Two")
-            : () =>
-                document.querySelector("[data-captain-steps] h3")!.textContent!.includes("Three"),
-        );
-        expect(came.under, what).toBe(next);
-        // Half a second later it is meant.
-        const moves = gap < 500 ? ["moveSteps"] : ["moveSteps", "moveSteps"];
-        expect(came.sent, what).toEqual([...before, ...moves]);
+        came.push(next);
       }
-    await page.context().close();
-  }, 120_000);
+      expect(came).toEqual([...covered]);
+      await page.context().close();
+    },
+    120_000,
+  );
 
   if (width < 500) {
     // The line moves up from under the finger as more rows show, and a row or its Ship is there next.
