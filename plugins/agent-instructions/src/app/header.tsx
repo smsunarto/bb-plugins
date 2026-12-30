@@ -10,22 +10,9 @@ import {
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Switch } from "@bb-plugins/ui/switch";
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  Fragment,
-  useCallback,
-  useState,
-  useSyncExternalStore,
-  type ComponentProps,
-  type ReactNode,
-} from "react";
+import { Fragment, useState, type ComponentProps, type ReactNode } from "react";
 import { cn } from "../../lib/utils.ts";
-import type { CatalogListing } from "../catalog/contract.ts";
-import type { DocumentMetadata } from "../documents/model.ts";
-import type { McpServer } from "../mcp/contract.ts";
-import type { Plugin } from "../prompts/shared/schema.ts";
-import type { RulesState } from "../shared/rules.ts";
 import { Confirm } from "./confirm.tsx";
 import {
   refreshMcp,
@@ -43,52 +30,10 @@ import { NameDialog, NewSkillDialog } from "./dialogs.tsx";
 import { attempt } from "./notice.tsx";
 import { PageLink, TOUCH, useGo } from "./page.tsx";
 import { previewFor } from "./pages/preview.tsx";
-import { queryClient } from "./query.ts";
-import { NEW_RULE, parentOf, subPathOf, trailOf, type Crumb, type Route } from "./routes.ts";
+import { useCached, useTrail } from "./trail.ts";
+import { NEW_RULE, parentOf, subPathOf, type Route } from "./routes.ts";
 import { queryKey, useRpcMutation } from "./rpc.ts";
 import { isMarkdown, setSourceMode, useSourceMode } from "./text.tsx";
-
-const CATALOG = queryKey("catalog");
-const RULES = queryKey("rules");
-const SOURCES = queryKey("documentSources");
-const PLUGINS = queryKey("plugins");
-const SERVERS = queryKey("mcpServers");
-
-/**
- * Data a page already loaded, read from the cache, or null when that read failed. It adds no
- * query observer, so naming a page never fetches.
- */
-function useCached<T>(client: QueryClient, key: QueryKey): T | null | undefined {
-  const onChange = useCallback(
-    (notify: () => void) => client.getQueryCache().subscribe(notify),
-    [client],
-  );
-  return useSyncExternalStore(
-    onChange,
-    useCallback(() => {
-      const state = client.getQueryState<T>(key);
-      return state?.data ?? (state?.status === "error" ? null : undefined);
-    }, [client, key]),
-  );
-}
-
-export function useTrail(route: Route): Crumb[] {
-  const catalog = useCached<CatalogListing>(queryClient, CATALOG);
-  const rules = useCached<RulesState>(queryClient, RULES);
-  const sources = useCached<DocumentMetadata>(queryClient, SOURCES);
-  const plugins = useCached<{ plugins: Plugin[] }>(queryClient, PLUGINS);
-  const servers = useCached<{ servers: McpServer[] }>(queryClient, SERVERS);
-  /** A name from its list, by the rule `Names` sets. */
-  const nameIn = (list: readonly { id: string; name: string }[] | null | undefined, id: string) =>
-    list && (list.find((entry) => entry.id === id)?.name ?? null);
-  return trailOf(route, {
-    doc: (id) => (catalog?.docs.length === 1 ? null : nameIn(catalog && catalog.docs, id)),
-    rule: (id) => nameIn(rules && rules.rules, id),
-    project: (id) => nameIn(sources && sources.projects, id),
-    plugin: (id) => nameIn(plugins && plugins.plugins, id),
-    mcp: (id) => nameIn(servers && servers.servers, id),
-  });
-}
 
 /** An item's place in the title bar while its name loads. */
 const LoadingName = () => (
@@ -486,10 +431,7 @@ function SkillActions({ name, path }: { name: string; path: string }) {
   const [adding, setAdding] = useState(false);
   const page = subPathOf({ page: "skill", name, path });
   const skill = catalog?.skills.find((entry) => entry.name === name);
-  const file = useCached<{ sha256: string | null }>(
-    queryClient,
-    queryKey("catalogFile", { skill: name, path }),
-  );
+  const file = useCached<{ sha256: string | null }>(queryKey("catalogFile", { skill: name, path }));
   if (catalog === undefined || skill === undefined) return null;
   const locked = catalog.readOnly === true || change.isPending;
   const remove = (whole: boolean) => {
