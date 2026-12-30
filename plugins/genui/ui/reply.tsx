@@ -51,7 +51,7 @@ function ReplyBlock(props: Reply) {
         <Button
           type="button"
           variant="outline"
-          className="min-h-11 min-w-11"
+          className="max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           onClick={() => setViews("loading")}
         >
           Retry
