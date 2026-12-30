@@ -161,7 +161,8 @@ test("a provider the picker declined never looks selected and can be retried", a
     useEffect(() => {
       // The SDK test composer accepts every provider. BB can reconcile back
       // to the original one or reject a selection that is no longer possible.
-      const pick = vi.spyOn(composer, "setSelection")
+      const pick = vi
+        .spyOn(composer, "setSelection")
         .mockResolvedValueOnce({ providerId: "devin" })
         .mockRejectedValueOnce(new Error("no longer available"));
       return () => {

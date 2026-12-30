@@ -3365,8 +3365,9 @@ describe("providers the model picker offers", () => {
       cloud,
     ]);
     const providers = (host.options.sdk as { providers: { models: Models } }).providers;
+    const readModels = providers.models;
     const reads = vi.spyOn(providers, "models");
-    return { ...host, reads };
+    return { ...host, readModels, reads };
   }
 
   it.each(["new-thread", "thread"] as const)(
@@ -3408,10 +3409,8 @@ describe("providers the model picker offers", () => {
     "offers an explicit Cloud model when local Devin has %s, without changing the draft on its own",
     async (failure) => {
       const host = devinMachine(OPUS_HIGH, failure !== "unavailable");
-      const read = host.reads.getMockImplementation();
-      if (!read) throw new Error("Expected the machine to list providers");
       host.reads.mockImplementation(async (args) => {
-        const result = await read(args);
+        const result = await host.readModels(args);
         return args.providerId === "devin" ? { ...result, models: [] } : result;
       });
       const { slot } = await mountComposer({}, undefined, host.options);
