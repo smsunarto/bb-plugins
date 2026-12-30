@@ -97,7 +97,8 @@ function handleTypeaheadKeyDown(
   canNavigateHistory: boolean,
   staysOnPage: boolean,
 ): boolean {
-  if (!ctx.showTypeaheadMenu) return false;
+  // Ctrl or Command with Enter sends, and with Tab belongs to the browser.
+  if (!ctx.showTypeaheadMenu || event.ctrlKey || event.metaKey) return false;
   if (ctx.activeSuggestions.length === 0) return holdsLoadingCommand(ctx, event, staysOnPage);
   const canMove = !hasAnyModifier(event) && !canNavigateHistory;
   if (canMove && (event.key === "ArrowDown" || event.key === "ArrowUp")) {

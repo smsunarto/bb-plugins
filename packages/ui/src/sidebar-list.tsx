@@ -18,9 +18,14 @@
  * - The list owns no state: what is open and selected comes from the caller.
  * - `target` is the row's own link or button. It gets the row's name, size, focus
  *   ring and place in the arrow keys. A branch without one folds on a click.
+ *   A row that can't be used now takes `aria-disabled`, not `disabled`, so keys
+ *   and a tooltip still reach it.
  * - Rows at `level` 1 and deeper have a chevron column before the icon. A list
- *   whose rows never open keeps level 0.
+ *   whose rows never open keeps level 0. A branch without an icon has its
+ *   chevron right before the title.
  * - `SidebarRow` is the row alone, for a list that places or measures its own.
+ * - An ARIA tree puts `role="tree"` around `<SidebarRows tree>`, and gives each
+ *   `target` its `treeitem` role, level and tab stop. `dense` fits more rows.
  */
 import { Slot } from "@radix-ui/react-slot";
 import {
@@ -55,10 +60,13 @@ export interface SidebarListProps extends Omit<ComponentProps<"nav">, "onKeyDown
    * a list on a page that already scrolls, on that page's ground.
    */
   within?: "sidebar" | "page";
+  /** Lower rows, closer together, for a tree of many files. */
+  dense?: boolean;
 }
 
 export function SidebarList({
   within = "sidebar",
+  dense = false,
   className,
   style,
   children,
@@ -67,7 +75,10 @@ export function SidebarList({
   const compact = useIsCompactViewport();
   const coarse = usePointerCoarse();
   const scroller = useRef<HTMLDivElement>(null);
-  const vars = useMemo(() => sidebarSizeVars(sidebarSizes(compact, coarse)), [compact, coarse]);
+  const vars = useMemo(
+    () => sidebarSizeVars(sidebarSizes(compact, coarse, dense)),
+    [compact, coarse, dense],
+  );
   return (
     // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- keys from the links and buttons inside.
     <nav
@@ -95,24 +106,48 @@ export function SidebarList({
   );
 }
 
-const Level = createContext(0);
+const Rows = createContext({ level: 0, tree: false });
+/** Past this, deeper rows line up, so their names keep some room. */
+const DEEPEST = 8;
 
-/** Rows at one level. Without `level` they are one step inside the rows around them. */
-export function SidebarRows({ level, children }: { level?: number; children: ReactNode }) {
-  const outer = useContext(Level);
-  const own = level ?? outer + 1;
+/** Rows at one level. Without `level` they are one step inside the row that holds them. */
+export function SidebarRows({
+  level,
+  tree,
+  children,
+}: {
+  level?: number;
+  /** The rows are an ARIA tree's items. Rows inside them follow. */
+  tree?: boolean;
+  children: ReactNode;
+}) {
+  const outer = useContext(Rows);
+  const nested = level === undefined;
+  const own = useMemo(
+    () => ({
+      level: level ?? Math.min(outer.level + 1, DEEPEST),
+      tree: tree ?? outer.tree,
+    }),
+    [level, tree, outer],
+  );
   return (
-    <Level value={own}>
+    <Rows value={own}>
       <ul
+        role={own.tree ? (nested ? "group" : "none") : undefined}
         className={styles.rows}
-        data-guides={own > 1 ? "" : undefined}
-        style={{ "--sb-level": own } as CSSProperties}
+        data-guides={nested ? "" : undefined}
+        style={{ "--sb-level": own.level } as CSSProperties}
       >
         {children}
       </ul>
-    </Level>
+    </Rows>
   );
 }
+
+/** What holds a row in its list. A tree's items are the rows' targets instead. */
+const Entry = (props: ComponentProps<"li">) => (
+  <li role={useContext(Rows).tree ? "none" : undefined} className={styles.item} {...props} />
+);
 
 /** One down arrow that turns to point at the row while it is closed. */
 function Chevron({ open }: { open: boolean }) {
@@ -181,16 +216,25 @@ export function SidebarSection({
 
 /**
  * An icon button or link on a header or at a row's end. Pass the element, with its glyph. The
- * rest of the props go to it too, so a tooltip or menu trigger can wrap the action.
+ * rest of the props go to it too, so a tooltip or menu trigger can wrap the action. `reveal`
+ * shows it only while its row is hovered or holds focus, and always on a touch screen.
  */
 export function SidebarAction({
   label,
+  reveal = false,
   className,
   children,
   ...props
-}: { label: string; children: ReactElement } & Omit<ComponentProps<typeof Slot>, "children">) {
+}: { label: string; reveal?: boolean; children: ReactElement } & Omit<
+  ComponentProps<typeof Slot>,
+  "children"
+>) {
   return (
-    <Slot {...props} aria-label={label} className={cn(styles.action, className)}>
+    <Slot
+      {...props}
+      aria-label={label}
+      className={cn(styles.action, reveal && styles.reveal, className)}
+    >
       {children}
     </Slot>
   );
@@ -198,6 +242,8 @@ export function SidebarAction({
 
 export interface SidebarRowProps {
   label: string;
+  /** A tooltip in place of the one a cut label gets. Say the label in it if it can be cut. */
+  title?: string;
   icon?: ReactNode;
   /** The row's link or button. Leave it out of a branch that only folds. */
   target?: ReactElement;
@@ -206,13 +252,17 @@ export interface SidebarRowProps {
   quiet?: boolean;
   /** At the row's end. Give a part that takes the pointer `pointer-events-auto`. */
   end?: ReactNode;
-  /** Makes the row a branch: whether it is open, how to fold it, and its panel's id. */
-  fold?: { open: boolean; onToggle: () => void; panel: string };
+  /**
+   * Makes the row a branch: whether it is open, how to fold it, and its panel's id. Without
+   * `onToggle` the target folds it, and the arrow is part of the target.
+   */
+  fold?: { open: boolean; onToggle?: (() => void) | undefined; panel: string };
   ref?: Ref<HTMLDivElement>;
 }
 
 export function SidebarRow({
   label,
+  title,
   icon,
   target,
   selected = false,
@@ -222,12 +272,15 @@ export function SidebarRow({
   ref,
 }: SidebarRowProps) {
   const expands = fold && { "aria-expanded": fold.open, "aria-controls": fold.panel };
+  /** The arrow has a button of its own beside a target that does something else. */
+  const beside = target !== undefined && fold?.onToggle !== undefined;
   return (
     <div
       ref={ref}
       data-sidebar-row=""
       data-selected={selected ? "" : undefined}
       data-quiet={quiet ? "" : undefined}
+      data-bare={icon ? undefined : ""}
       className={styles.row}
     >
       {target === undefined ? (
@@ -235,6 +288,7 @@ export function SidebarRow({
           type="button"
           data-sidebar-stop=""
           aria-label={label}
+          title={title}
           {...expands}
           onClick={fold?.onToggle}
           className={styles.target}
@@ -243,13 +297,15 @@ export function SidebarRow({
         <Slot
           data-sidebar-stop=""
           aria-label={label}
+          title={title}
           aria-current={selected ? "page" : undefined}
+          {...(beside ? {} : expands)}
           className={styles.target}
         >
           {target}
         </Slot>
       )}
-      {fold === undefined ? null : target === undefined ? (
+      {fold === undefined ? null : !beside ? (
         <span className={styles.toggle}>
           <Chevron open={fold.open} />
         </span>
@@ -266,7 +322,7 @@ export function SidebarRow({
         </button>
       )}
       {icon ? <span className={styles.icon}>{icon}</span> : null}
-      <FadingText text={label} className={styles.label} />
+      <FadingText text={label} titled={title !== undefined} className={styles.label} />
       {end ? <span className={styles.end}>{end}</span> : null}
     </div>
   );
@@ -277,9 +333,9 @@ export function SidebarItem(
   props: Omit<SidebarRowProps, "fold" | "ref" | "target"> & { target: ReactElement },
 ) {
   return (
-    <li className={styles.item}>
+    <Entry>
       <SidebarRow {...props} />
-    </li>
+    </Entry>
   );
 }
 
@@ -287,53 +343,67 @@ export function SidebarItem(
 export function SidebarBranch({
   open,
   onToggle,
+  animate = true,
   children,
   ...row
 }: Omit<SidebarRowProps, "fold" | "ref"> & {
   open: boolean;
-  onToggle: () => void;
+  /** False folds at once: no click asked for it, or its row is out of sight. */
+  animate?: boolean;
+  /** Leave it out when the target folds the branch. */
+  onToggle?: () => void;
   /** Called only while the branch is open. */
   children: () => ReactNode;
 }) {
   const panel = useId();
   return (
-    <li className={styles.item}>
+    <Entry>
       <SidebarRow {...row} fold={{ open, onToggle, panel }} />
-      <SlidingDisclosure id={panel} open={open} appear={false}>
+      <SlidingDisclosure id={panel} open={open} appear={false} animate={animate}>
         {open ? <SidebarRows>{children()}</SidebarRows> : null}
       </SlidingDisclosure>
-    </li>
+    </Entry>
   );
 }
 
 /** A line that says something instead of a row, such as "No files yet". */
 export function SidebarNote({ children }: { children: string }) {
   return (
-    <li className={styles.item}>
+    <Entry>
       <div className={styles.note}>
         <span className="min-w-0 truncate" title={children}>
           {children}
         </span>
       </div>
-    </li>
+    </Entry>
   );
 }
 
-/** A row that is still loading. */
-export function SidebarLoading({ className = "w-3/5" }: { className?: string }) {
+/** Rows that are still loading, said once. */
+export function SidebarLoading({
+  label = "Loading",
+  rows = 1,
+  className = "w-3/5",
+}: {
+  label?: string;
+  rows?: number;
+  className?: string;
+}) {
   return (
-    <li className={styles.item} aria-busy="true" aria-label="Loading">
-      <div className={styles.note}>
-        <Skeleton className={cn("h-3 motion-reduce:animate-none", className)} />
-      </div>
-    </li>
+    <Entry aria-busy="true" aria-label={label}>
+      {Array.from({ length: rows }, (_, index) => (
+        <div key={index} className={styles.note}>
+          <Skeleton className={cn("h-3 motion-reduce:animate-none", className)} />
+        </div>
+      ))}
+    </Entry>
   );
 }
 
 /** What could not be read, with Retry. */
 export function SidebarFailed({ children, onRetry }: { children: string; onRetry: () => void }) {
   return (
-    <li className={styles.item}>
+    <Entry>
       {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- polite live region */}
       <div role="status" className={styles.note}>
         <span className="min-w-0 flex-1 truncate" title={children}>
@@ -350,6 +420,6 @@ export function SidebarFailed({ children, onRetry }: { children: string; onRetry
           Retry
         </CompactButton>
       </div>
-    </li>
+    </Entry>
   );
 }

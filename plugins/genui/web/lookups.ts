@@ -87,6 +87,8 @@ function normalize(text: string): string {
 export interface WebLookups {
   /** An https image as a data URL, through the address-checked proxy. */
   image(url: string, intent?: "viewer-original"): Promise<WebImage>;
+  /** Whether an https image loads, through the same proxy and cache. */
+  checkImage(url: string): Promise<{ readonly ok: true } | WebFailure>;
   /** The best freely licensed photo for a description. */
   search(query: string): Promise<WebSearch>;
   /** The credited lead photo of an English Wikipedia article, when it has one we can credit. */
@@ -156,9 +158,11 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
     accept: "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.8",
     timeoutMs: 20_000,
   };
-  const jsonRequest: GetOptions = { accept: "application/json", maxBytes: 2 * 1024 * 1024, timeoutMs: 15_000 };
+  const jsonRequest: GetOptions = { accept: "application/json", maxBytes: 2 * 1024 * 1024, timeoutMs: 15_000, compress: true };
 
-  async function image(input: string, intent?: "viewer-original"): Promise<WebImage> {
+  type ImageFile = { readonly ok: true; readonly mime: string; readonly body: Buffer };
+
+  async function imageFile(input: string, intent?: "viewer-original"): Promise<ImageFile | WebFailure> {
     if (!(await enabled())) return OFF;
     const parsed = URL.parse(input);
     if (!parsed) return { ok: false, error: "not a valid URL" };
@@ -179,22 +183,32 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
     // Share stored bytes, but never await a fetch with a different limit.
     const key = `img:${url}`;
     const maxBytes = imageByteLimit(url, intent);
-    return once(`${maxBytes}:${key}`, async (): Promise<WebImage> => {
+    return once(`${maxBytes}:${key}`, async (): Promise<ImageFile | WebFailure> => {
       const hit = cached(key);
       const hitMime = hit && hit.body.length <= maxBytes ? metaOf(hit).mime : null;
-      if (hit && !hit.expired && typeof hitMime === "string") return { ok: true, dataUrl: dataUrl(hitMime, hit.body) };
+      if (hit && !hit.expired && typeof hitMime === "string") return { ok: true, mime: hitMime, body: hit.body };
       const fetched = await images(() => safeGet(url, { ...imageRequest, maxBytes }));
       if (!fetched.ok) {
         // A stale copy beats an error when the origin is down.
-        return hit !== null && typeof hitMime === "string" ? { ok: true, dataUrl: dataUrl(hitMime, hit.body) } : fetched;
+        return hit !== null && typeof hitMime === "string" ? { ok: true, mime: hitMime, body: hit.body } : fetched;
       }
       const mime = sniffImage(fetched.body);
       if (mime === null || !declaresImage(fetched.headers["content-type"])) {
         return { ok: false, error: "the link is not a png, jpeg, gif, webp, avif or svg image" };
       }
       store(() => cache.put(key, fetched.body, JSON.stringify({ mime }), IMAGE_TTL_MS));
-      return { ok: true, dataUrl: dataUrl(mime, fetched.body) };
+      return { ok: true, mime, body: fetched.body };
     });
+  }
+
+  async function image(input: string, intent?: "viewer-original"): Promise<WebImage> {
+    const file = await imageFile(input, intent);
+    return file.ok ? { ok: true, dataUrl: dataUrl(file.mime, file.body) } : file;
+  }
+
+  async function checkImage(input: string): Promise<{ readonly ok: true } | WebFailure> {
+    const file = await imageFile(input);
+    return file.ok ? { ok: true } : file;
   }
 
   async function search(query: string): Promise<WebSearch> {
@@ -296,5 +310,5 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
     });
   }
 
-  return { image, search, photo, geocode, tile, isOn: () => on };
+  return { image, checkImage, search, photo, geocode, tile, isOn: () => on };
 }

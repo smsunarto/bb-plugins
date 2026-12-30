@@ -44,6 +44,10 @@ package managers resolve the same way.
 
 ## Re-vendoring a new upstream release
 
+On 2026-12-29 the vendored version, 3.1.2, is still the newest `agentation` on npm.
+`agentation-mcp` 1.3.2 brings nothing to port: its fixes are to its own HTTP, stdio,
+cloud and webhook transports, and this plugin serves its tools through bb.
+
 ```sh
 npm pack agentation@<version>            # or fetch the tarball another way
 tar xf agentation-<version>.tgz

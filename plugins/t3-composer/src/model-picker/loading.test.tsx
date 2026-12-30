@@ -212,10 +212,69 @@ it("adds late rows after the ones on show, under the same highlight and jump key
   expect(before[1]![1]).toContain(picks[1]);
 });
 
+/** The model Enter picks and the star shortcut stars. */
+const highlighted = () =>
+  document.getElementById(search().getAttribute("aria-activedescendant") ?? "")?.textContent;
+
+it("opens a tab on the current model below its first row, so Enter there keeps it", async () => {
+  await open(machine(), starred(["claude", "Sonnet"]));
+  fireEvent.click(screen.getByRole("button", { name: "Claude" }));
+  expect(rows()[0]).toContain("Sonnet");
+  expect(highlighted()).toContain("Opus");
+  fireEvent.keyDown(search(), { key: "Enter" });
+  expect(picks).toEqual(["Opus"]);
+});
+
+it.each([
+  { tab: "Codex", stars: [], first: "Luna", second: "Sol" },
+  {
+    tab: "Favorites",
+    stars: [
+      ["codex", "Sol"],
+      ["devin", "Swift"],
+    ],
+    first: "Sol",
+    second: "Swift",
+  },
+] as { tab: string; stars: [string, string][]; first: string; second: string }[])(
+  "opens $tab, which does not list the current model, on its first row",
+  async ({ tab, stars, first, second }) => {
+    const changes: unknown[] = [];
+    await open(machine(), {
+      ...starred(...stars),
+      changeStarredModels: (input: unknown) => {
+        changes.push(input);
+        return new Promise(() => {});
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: tab }));
+    expect(highlighted()).toContain(first);
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(picks).toEqual([first]);
+    fireEvent.keyDown(search(), { key: "ArrowDown" });
+    expect(highlighted()).toContain(second);
+    fireEvent.keyDown(search(), { key: "ArrowUp" });
+    fireEvent.keyDown(search(), { key: "d", ctrlKey: true });
+    await waitFor(() => expect(JSON.stringify(changes)).toContain(first));
+  },
+);
+
+it("picks no other model when the current one leaves Favorites", async () => {
+  await open(machine(), {
+    ...starred(["claude", "Opus"], ["claude", "Sonnet"]),
+    changeStarredModels: () => new Promise(() => {}),
+  });
+  expect(highlighted()).toContain("Opus");
+  fireEvent.keyDown(search(), { key: "d", ctrlKey: true });
+  await waitFor(() => expect(rows()).toHaveLength(1));
+  fireEvent.keyDown(search(), { key: "Enter" });
+  expect(picks).toEqual([]);
+});
+
 it("picks no other model when the highlighted one leaves", async () => {
   const host = machine();
   await open(host, starred(["codex", "Luna"], ["devin", "Swift"]));
-  expect(rows()[0]).toContain("Luna");
+  expect(highlighted()).toContain("Luna");
   const [codex] = PROVIDERS.splice(0, 1);
   try {
     await host.configChanged();

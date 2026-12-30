@@ -38,7 +38,8 @@ needed; messages other threads sent are skipped. They show with the outline
 ## RPIV task list
 
 Kitchen Sink includes the [RPIV Todo renderer](https://github.com/ZhenHuangLab/bb-rpiv-todo-renderer)
-by ZhenHuangLab, adapted under its [MIT license](src/app/rpiv-todo/LICENSE).
+by ZhenHuangLab, adapted under its [MIT license](src/app/rpiv-todo/LICENSE) and
+compared with its `main` at `65684fd9d2` on 2026-12-29.
 It shows a collapsible task list above thread, queued-message, and side-chat
 composers, with completion counts and the current task first. The agent needs
 `@juicesharp/rpiv-todo` installed in Pi; Kitchen Sink only renders its `todo` calls.

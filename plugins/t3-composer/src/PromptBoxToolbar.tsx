@@ -19,6 +19,7 @@ import {
   COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS,
 } from "@bb-plugins/ui/coarse-pointer-sizing";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Spinner } from "@bb-plugins/ui/spinner";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { ComposerPermissionControl } from "./ComposerPermissionControl";
@@ -143,7 +144,7 @@ function PromptSubmitButton({
       className={cn(className, label !== undefined && "size-auto h-8 gap-1 px-2")}
     >
       {isBusy ? (
-        <Icon name="Loading" className="size-4 animate-spin motion-reduce:animate-none" />
+        <Spinner className="size-4" />
       ) : (
         <>
           {icon === undefined || icon === "CornerDownLeft" || icon === "ArrowUp" ? (

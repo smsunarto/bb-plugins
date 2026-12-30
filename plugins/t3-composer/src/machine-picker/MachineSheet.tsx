@@ -12,6 +12,7 @@ import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Spinner } from "@bb-plugins/ui/spinner";
 import { ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import { Separator } from "@bb-plugins/ui/separator";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -469,11 +470,7 @@ function SheetRow(props: {
       </span>
       <span className="flex size-5 shrink-0 items-center justify-center">
         {props.pending ? (
-          <Icon
-            name="Spinner"
-            aria-hidden
-            className="size-4 animate-spin motion-reduce:animate-none"
-          />
+          <Spinner className="size-4" />
         ) : (
           (props.trailing ?? (
             <Icon

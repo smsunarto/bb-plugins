@@ -9,77 +9,86 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@bb-plugins/ui/dialog";
+import { useFocusReturn } from "@bb-plugins/ui/hooks/use-focus-return";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Icon } from "@bb-plugins/ui/icon";
+import {
+  SidebarFailed,
+  SidebarItem,
+  SidebarLoading,
+  SidebarNote,
+  SidebarRows,
+} from "@bb-plugins/ui/sidebar-list";
 import { Spinner } from "@bb-plugins/ui/spinner";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { usePanelOverview } from "./host-picker.tsx";
 import { errorMessage, quickTaskInfo, quickTasks, useTasks, type TaskRun } from "./tasks.ts";
 
-/** Quick task buttons and the latest task's output. */
+/** The quick tasks as rows, and under them the latest one's output. */
 export function TasksSection(): ReactElement {
   const tasks = useTasks();
   const overview = usePanelOverview();
   const [confirmingPublish, setConfirmingPublish] = useState(false);
+  const onCloseAutoFocus = useFocusReturn(confirmingPublish);
   const running = tasks.current?.status === "running";
   const ready = overview.data?.state === "ready" ? overview.data : null;
   const disabled = running || ready === null;
 
   return (
     <>
-      <div className="border-b border-border p-3">
-        <div className="flex flex-wrap gap-2">
-          {quickTasks.map((task) => {
-            const info = quickTaskInfo[task];
-            const isRunning = running && tasks.current?.task === task;
-            return (
-              <Tooltip key={task}>
-                <TooltipTrigger asChild>
-                  <Button
-                    size="sm"
-                    variant={task === "publish" ? "destructive" : "outline"}
-                    disabled={disabled}
-                    onClick={() => {
-                      if (task === "publish") setConfirmingPublish(true);
-                      else if (ready !== null) tasks.run(task, ready.host);
-                    }}
-                  >
-                    {isRunning ? `${info.label.replace(/…$/, "")}…` : info.label}
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>{`${info.summary} (mise ${info.id})`}</TooltipContent>
-              </Tooltip>
-            );
-          })}
-        </div>
+      <SidebarRows level={0}>
+        {quickTasks.map((task) => {
+          const info = quickTaskInfo[task];
+          const isRunning = running && tasks.current?.task === task;
+          return (
+            <SidebarItem
+              key={task}
+              label={isRunning ? `${info.label.replace(/…$/, "")}…` : info.label}
+              title={`${info.summary} (mise ${info.id})`}
+              icon={
+                isRunning ? (
+                  <Spinner />
+                ) : (
+                  <Icon
+                    name={task === "publish" ? "ArrowUp" : "Play"}
+                    aria-hidden
+                    {...(task === "publish" ? { className: "text-destructive-text" } : {})}
+                  />
+                )
+              }
+              target={
+                // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the row names it.
+                <button
+                  type="button"
+                  aria-disabled={disabled || undefined}
+                  onClick={(event) => {
+                    if (running || ready === null) return;
+                    if (task !== "publish") return tasks.run(task, ready.host);
+                    // Safari leaves the focus where it was, and the dialog hands it back to what
+                    // had it.
+                    event.currentTarget.focus();
+                    setConfirmingPublish(true);
+                  }}
+                />
+              }
+            />
+          );
+        })}
         {overview.data !== undefined ? (
-          <div className="mt-2 truncate text-xs text-muted-foreground">
+          <SidebarNote>
             {overview.data.state === "offline"
               ? `${overview.data.host.name} is not connected.`
               : `Runs on ${overview.data.host.name}`}
-          </div>
+          </SidebarNote>
         ) : overview.isError ? (
-          <div
-            role="alert"
-            className="mt-2 flex items-center justify-between gap-2 text-xs text-destructive"
-          >
-            <span className="min-w-0 flex-1 truncate" title={errorMessage(overview.error)}>
-              Could not read the machine: {errorMessage(overview.error)}
-            </span>
-            <Button
-              size="xs"
-              variant="outline"
-              className="max-md:min-h-11 pointer-coarse:min-h-11"
-              onClick={() => void overview.refetch()}
-            >
-              Retry
-            </Button>
-          </div>
+          <SidebarFailed onRetry={() => void overview.refetch()}>
+            {`Could not read the machine: ${errorMessage(overview.error)}`}
+          </SidebarFailed>
         ) : (
-          <Skeleton className="mt-2 h-4 w-32" aria-label="Loading the machine tasks run on" />
+          <SidebarLoading label="Loading the machine tasks run on" />
         )}
-      </div>
-      <div className="min-h-0 flex-1 overflow-auto pb-[max(1rem,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px)))]">
+      </SidebarRows>
+      {/* Its line reaches the edge, as the one under the tabs does. */}
+      <div className="mt-2 -me-2 border-t border-border">
         {tasks.current === null ? (
           <EmptyState className="m-4" message="Run a task to see its output." />
         ) : tasks.current.status === "running" ? (
@@ -105,15 +114,15 @@ export function TasksSection(): ReactElement {
                 Dismiss
               </Button>
             </div>
-            <pre className="whitespace-pre-wrap px-4 pb-4 font-mono text-xs text-foreground">
+            <pre className="wrap-anywhere whitespace-pre-wrap px-4 pb-4 font-mono text-xs text-foreground">
               {tasks.current.output || "(no output)"}
             </pre>
           </>
         )}
       </div>
-      {confirmingPublish && ready !== null && (
-        <Dialog open onOpenChange={setConfirmingPublish}>
-          <DialogContent>
+      {ready !== null && (
+        <Dialog open={confirmingPublish} onOpenChange={setConfirmingPublish}>
+          <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
             <DialogHeader>
               <DialogTitle>Publish from {ready.host.name}?</DialogTitle>
               <DialogDescription>

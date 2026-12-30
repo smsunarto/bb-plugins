@@ -7,7 +7,8 @@ import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import type { IncomingHttpHeaders } from "node:http";
 import { Agent, request } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
-import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
+import { promisify } from "node:util";
+import { brotliDecompress, gunzip, inflate } from "node:zlib";
 import { isPublicAddress } from "./address";
 
 /** Names this plugin to every service, as their usage policies require. */
@@ -23,6 +24,8 @@ export interface GetOptions {
   readonly maxBytes: number;
   /** Deadline for the whole request, redirects included. */
   readonly timeoutMs: number;
+  /** Accept a compressed answer, for JSON and other text; images are compressed already. */
+  readonly compress?: boolean;
   /** Extra request headers (conditional-request validators). */
   readonly headers?: Readonly<Record<string, string>>;
 }
@@ -95,8 +98,12 @@ function failure(cause: unknown, deadline: AbortSignal): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** Undoes a Content-Encoding a server applied despite `Accept-Encoding: identity`, within the size cap. */
-function decode(body: Buffer, encoding: string | undefined, maxBytes: number): Buffer {
+const gunzipAsync = promisify(gunzip);
+const inflateAsync = promisify(inflate);
+const brotliAsync = promisify(brotliDecompress);
+
+/** Undoes a Content-Encoding, asked for or not, within the size cap and off BB's main thread. */
+async function decode(body: Buffer, encoding: string | undefined, maxBytes: number): Promise<Buffer> {
   const options = { maxOutputLength: maxBytes };
   switch ((encoding ?? "identity").trim().toLowerCase()) {
     case "identity":
@@ -104,11 +111,11 @@ function decode(body: Buffer, encoding: string | undefined, maxBytes: number): B
       return body;
     case "gzip":
     case "x-gzip":
-      return gunzipSync(body, options);
+      return gunzipAsync(body, options);
     case "deflate":
-      return inflateSync(body, options);
+      return inflateAsync(body, options);
     case "br":
-      return brotliDecompressSync(body, options);
+      return brotliAsync(body, options);
     default:
       throw new Error(`unsupported content encoding ${encoding}`);
   }
@@ -134,7 +141,7 @@ function hop(url: URL, options: GetOptions, deadline: AbortSignal): Promise<Hop>
         headers: {
           "user-agent": USER_AGENT,
           accept: options.accept,
-          "accept-encoding": "identity",
+          "accept-encoding": options.compress ? "gzip, br" : "identity",
           ...options.headers,
         },
       },
@@ -169,15 +176,16 @@ function hop(url: URL, options: GetOptions, deadline: AbortSignal): Promise<Hop>
           }
         });
         res.on("end", () => {
-          try {
-            const body = decode(Buffer.concat(chunks), res.headers["content-encoding"], options.maxBytes);
-            settle({ kind: "done", status: status === 304 ? 304 : 200, headers: res.headers, body });
-          } catch (cause) {
-            settle({ kind: "failed", error: failure(cause, deadline) });
-          }
+          void decode(Buffer.concat(chunks), res.headers["content-encoding"], options.maxBytes).then(
+            (body) => settle({ kind: "done", status: status === 304 ? 304 : 200, headers: res.headers, body }),
+            (cause: unknown) => settle({ kind: "failed", error: failure(cause, deadline) }),
+          );
         });
         res.on("error", (cause) => settle({ kind: "failed", error: failure(cause, deadline) }));
-        res.on("close", () => settle({ kind: "failed", error: "the connection closed early" }));
+        // A whole response also closes, while its body may still be decompressing.
+        res.on("close", () => {
+          if (!res.complete) settle({ kind: "failed", error: "the connection closed early" });
+        });
       },
     );
     req.on("timeout", () => req.destroy(new Error("the host stopped responding")));

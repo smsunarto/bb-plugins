@@ -99,7 +99,16 @@ export function PageLink({
 }
 
 export const AddButton = ({ label, onClick }: { label: string; onClick: () => void }) => (
-  <Button type="button" size="sm" className={TOUCH} onClick={onClick}>
+  <Button
+    type="button"
+    size="sm"
+    className={TOUCH}
+    onClick={(event) => {
+      // Safari leaves the focus where it was, and a form hands it back to what had it.
+      event.currentTarget.focus();
+      onClick();
+    }}
+  >
     <Icon name="Plus" className="size-3.5" aria-hidden />
     {label}
   </Button>

@@ -4,6 +4,7 @@
 // every UI for the same reason); ```app blocks become a one-line pointer.
 // Image searches and Map places' Wikipedia photos are resolved first, when a
 // finder is given, so the markdown shows the photos the UI would.
+import { mapLimit } from "./project/environments";
 import {
   collectLoads,
   compile,
@@ -19,6 +20,7 @@ import {
 import {
   agentProblems,
   imageSearches,
+  linkedImages,
   localImages,
   localVideos,
   projectProblems,
@@ -155,12 +157,20 @@ type MediaLoader = (path: string) => Promise<{ readonly ok: true } | { readonly 
 /** Each of `paths` (once) that `loader` can't load, as `path: error`; none without a loader. */
 async function mediaProblems(paths: readonly string[], loader: MediaLoader | undefined): Promise<string[]> {
   if (loader === undefined) return [];
-  const problems: string[] = [];
-  for (const path of new Set(paths)) {
+  // A few at a time: one slow host shouldn't hold up the rest, nor many large files load at once.
+  const problems = await mapLimit([...new Set(paths)], 4, async (path) => {
     const result = await loader(path);
-    if (!result.ok) problems.push(`${path}: ${result.error}`);
-  }
-  return problems;
+    return result.ok ? [] : [`${path}: ${result.error}`];
+  });
+  return problems.flat();
+}
+
+/** Web images the block can't show: not https, or `check` can't fetch it. None without a checker. */
+function linkedImageProblems(links: readonly string[], check: MediaLoader | undefined): Promise<string[]> {
+  return mediaProblems(
+    links,
+    check && (async (url) => (/^http:/i.test(url) ? { ok: false, error: "only https:// images load; use an https link" } : check(url))),
+  );
 }
 
 /**
@@ -180,7 +190,7 @@ function agentCheck(roots: readonly UiNode[], probed: ReturnType<typeof probeInt
 
 /**
  * What the check_ui tool tells the agent about one ```ui block: why it fails
- * to compile, which files Load and Snippet can't read, evaluation errors, the
+ * to compile, which files Load and Snippet can't read, which images don't load, evaluation errors, the
  * errors its inputs cause once used (each slider end, toggle, option...),
  * and otherwise the text version of what the user will see.
  */
@@ -191,6 +201,7 @@ export async function checkSpec(
   project?: ProjectReader,
   loadImage?: MediaLoader,
   loadVideo?: MediaLoader,
+  checkLinkedImage?: MediaLoader,
 ): Promise<{ readonly ok: boolean; readonly report: string }> {
   const compiled = compile(spec);
   if (compiled.program === null) {
@@ -206,6 +217,7 @@ export async function checkSpec(
   const shown = [roots, ...probed.interactionRoots];
   const imageProblems = [
     ...(await mediaProblems(shown.flatMap(localImages), loadImage)),
+    ...(await linkedImageProblems(shown.flatMap(linkedImages), checkLinkedImage)),
     ...(await mediaProblems(shown.flatMap(localVideos), loadVideo)),
   ];
   const problems = [

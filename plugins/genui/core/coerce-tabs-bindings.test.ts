@@ -65,6 +65,26 @@ describe("inputs bound to states that are never declared", () => {
     expect(initialState(compile('Checklist($picked, ["a", "b"])').program!)).toMatchObject({ picked: [] });
   });
 
+  it("starts an undeclared slider at its minimum", () => {
+    expect(initialState(compile("Slider($level, 5, 50)").program!)).toMatchObject({ level: 5 });
+    expect(initialState(compile("Slider($level, min: -5, max: 50)").program!)).toMatchObject({ level: -5 });
+    expect(warnings("Slider($level, -5, 50)")[0]).toContain("$level = -5");
+  });
+
+  it("lets the block read the state before the input that declares it", () => {
+    for (const src of ['Card("t", [Text($mode), Radio($mode, ["a", "b"])])', 'shown = Text($mode)\npick = Radio($mode, ["a", "b"])\nCard("t", [shown, pick])']) {
+      expect(errors(src)).toEqual([]);
+      expect(initialState(compile(src).program!)).toMatchObject({ mode: "" });
+    }
+    expect(errors("Text($nope)")[0]).toContain("unknown state `$nope`");
+  });
+
+  it("asks about a name close to a declared one, and still renders", () => {
+    const src = '$mode = ""\nRadio($mod, ["a", "b"])';
+    expect(errors(src)).toEqual([]);
+    expect(warnings(src)[0]).toContain("Did you mean `$mode`?");
+  });
+
   it("leaves declared states and named-value mixups alone", () => {
     expect(warnings('$addr = "x"\nInput($addr, "Адрес")')).toHaveLength(0);
     // `$addr` where `addr` is a named value is a genuine mixup: keep the error

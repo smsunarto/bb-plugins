@@ -110,7 +110,9 @@ To import updated rules from a Cursor Monokai source checkout, run
 Use `bun run check:code-theme --source <editor-theme-directory>` to compare
 without writing. These commands only sync or compare syntax rules. Copy and review
 upstream contract changes explicitly when importing palette changes; the local
-`CONTRACT.md` is a snapshot, not a link to the editor-theme checkout.
+`CONTRACT.md` is a snapshot, not a link to the editor-theme checkout. On 2026-12-29
+both match `smsunarto/smsunarto-theme` at `180774a`, apart from the bb adapter
+sections that `CONTRACT.md` adds here.
 
 ## Requirements
 

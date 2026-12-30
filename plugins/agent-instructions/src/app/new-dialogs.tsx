@@ -5,6 +5,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@bb-plugins/ui/dialog";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { useFocusReturn } from "@bb-plugins/ui/hooks/use-focus-return";
 import { Input } from "@bb-plugins/ui/input";
 import { Label } from "@bb-plugins/ui/label";
 import { useQueryClient } from "@tanstack/react-query";
@@ -40,9 +42,14 @@ export function FormDialog({
   onSubmit: () => void;
   children: ReactNode;
 }) {
+  const onCloseAutoFocus = useFocusReturn(open);
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="max-w-[26rem]" aria-describedby={undefined}>
+      <DialogContent
+        className="max-w-[26rem]"
+        aria-describedby={undefined}
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
         <form
           className="flex flex-col gap-4"
           onSubmit={(event) => {
@@ -89,6 +96,7 @@ export function Field({
   first?: boolean;
 } & Omit<React.ComponentProps<typeof Input>, "onChange" | "value">) {
   const id = useId();
+  const compact = useIsCompactViewport();
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5">
       <Label htmlFor={id} className="text-xs font-normal text-muted-foreground">
@@ -96,8 +104,9 @@ export function Field({
       </Label>
       <Input
         {...input}
+        // A phone's sheet takes the focus itself, and returns it only to what had it before that.
         // oxlint-disable-next-line jsx-a11y/no-autofocus -- the person just opened this form.
-        autoFocus={first}
+        autoFocus={first && !compact}
         id={id}
         value={value}
         onChange={(event) => onChange(event.target.value)}

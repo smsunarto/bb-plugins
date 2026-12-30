@@ -32,7 +32,8 @@ export function snapshotKey(threadId: string, blockKey: string, request: Project
   return `snapshot:${threadId}:${digest}`;
 }
 
-function bytes(value: unknown): number {
+/** What a value takes in storage, as counted against SNAPSHOT_BYTES. */
+export function bytes(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value));
 }
 

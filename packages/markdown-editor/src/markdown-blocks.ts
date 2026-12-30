@@ -134,29 +134,16 @@ function parseMarkdownBlocks(
   return { leading, blocks, newline: markdown.endsWith("\n") };
 }
 
-const MEDIA_NODES = new Set(["image", "simpleHtmlEmbed"]);
-
-function hasMedia(node: ProseMirrorNode): boolean {
-  let found = MEDIA_NODES.has(node.type.name);
-  node.descendants((child) => {
-    found ||= MEDIA_NODES.has(child.type.name);
-    return !found;
-  });
-  return found;
-}
-
 function reusableNodes(
   editor: Editor,
   loaded: MarkdownBlocks,
   serialize: (nodes: ProseMirrorNode[]) => string,
-  refreshMedia: boolean,
 ): Map<string, ProseMirrorNode[]> {
   const sources = new Map<ProseMirrorNode, string>();
   for (const block of loaded.blocks)
     if (block.nodes.length === 1) sources.set(block.nodes[0]!, block.source);
   const reusable = new Map<string, ProseMirrorNode[]>();
   editor.state.doc.forEach((node) => {
-    if (refreshMedia && hasMedia(node)) return;
     const source = sources.get(node) ?? serialize([node]).replace(/\n+$/, "");
     reusable.set(source, [...(reusable.get(source) ?? []), node]);
   });
@@ -171,17 +158,11 @@ export function loadMarkdownBlocks(
   previous?: {
     loaded: MarkdownBlocks;
     serialize(nodes: ProseMirrorNode[]): string;
-    refreshMedia: boolean;
   } | null,
 ): MarkdownBlocks {
   const parsed = parseMarkdownBlocks(editor, markdown, display);
   if (previous && !editor.isEmpty) {
-    const reusable = reusableNodes(
-      editor,
-      previous.loaded,
-      previous.serialize,
-      previous.refreshMedia,
-    );
+    const reusable = reusableNodes(editor, previous.loaded, previous.serialize);
     for (const block of parsed.blocks) {
       const live = block.nodes.length === 1 && reusable.get(block.source);
       if (live && live.length) block.nodes = [live.shift()!];

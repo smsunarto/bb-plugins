@@ -181,7 +181,9 @@ export function DevServersCardRows({
               stopping ? (
                 <>
                   <span className="sr-only">Stopping</span>
-                  <Spinner className="-mr-0.5 size-4" />
+                  <span className="-mr-0.5">
+                    <Spinner className="size-4" />
+                  </span>
                 </>
               ) : undefined
             }

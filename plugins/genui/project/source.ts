@@ -29,10 +29,11 @@ import {
   type ThreadDisplayStatus,
   type ThreadInfo,
   type ThreadsResult,
+  type ThreadsView,
 } from "../core/project";
 import { lastMessage, pendingAsk, workersByParent, type LastMessage } from "../core/thread-activity";
 import { isSettingUp, SETTING_UP, workEnvironment } from "../core/work-environment";
-import type { EnvironmentsSource } from "./environments";
+import { mapLimit, type EnvironmentsSource } from "./environments";
 import type { PluginsSource } from "./plugins";
 import {
   checkoutFiles,
@@ -45,7 +46,7 @@ import {
   type CheckoutTarget,
 } from "./checkout";
 import { LruMap, THREAD_CACHE } from "./lru";
-import { createSnapshots, fitChanges, PATCH_BYTES, SNAPSHOT_BYTES, snapshotKey, type SnapshotStorage } from "./snapshots";
+import { bytes, createSnapshots, fitChanges, PATCH_BYTES, SNAPSHOT_BYTES, snapshotKey, type SnapshotStorage } from "./snapshots";
 
 /** Keep what is shown in this reply block (`blockKey`), or replace what was kept (`refresh`). */
 export interface Keep {
@@ -92,6 +93,9 @@ const MAX_SNAPSHOT_PATCH_FILES = 200;
 
 /** How long provider names and thread models are reused before asking BB again. */
 const CACHE_MS = 60_000;
+
+/** Most threads read at once: a long list otherwise opens hundreds of reads in one go. */
+const THREAD_CONCURRENCY = 8;
 
 /** Most threads whose latest message is kept between reads. */
 const MESSAGE_CACHE = 500;
@@ -237,23 +241,30 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
     return { ok: true as const, environmentId: environment.environmentId, ...resolved };
   }
 
-  /** On-demand patches for a snapshot, in file order, until they'd no longer fit. */
+  /** On-demand patches for a snapshot, in file order, while they fit in `room` bytes. */
   async function snapshotPatches(
     environmentId: string,
     query: CheckoutTarget,
     files: readonly ChangedFile[],
+    room: number,
   ): Promise<FilePatch[]> {
     const wanted = files
       .filter((file) => file.diff === "on-demand" && isRepositoryPath(file.path))
       .slice(0, MAX_SNAPSHOT_PATCH_FILES);
     const found: FilePatch[] = [];
-    let bytes = 0;
-    for (let start = 0; start < wanted.length && bytes < SNAPSHOT_BYTES; start += PATCH_BATCH) {
+    let used = 0;
+    // Patches with no room left count as read too, or one small gap would read every batch.
+    let read = 0;
+    for (let start = 0; start < wanted.length && read < room; start += PATCH_BATCH) {
       const answer = await checkoutPatches(sdk, environmentId, query, wanted.slice(start, start + PATCH_BATCH));
       if (!answer.ok) break;
       for (const patch of answer.value.patches) {
+        const size = bytes(patch) + 1;
+        if (size > PATCH_BYTES) continue;
+        read += size;
+        if (used + size > room) continue;
         found.push(patch);
-        if (patch.patch.length <= PATCH_BYTES) bytes += patch.patch.length;
+        used += size;
       }
     }
     return found;
@@ -286,7 +297,8 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
       stored: false,
     };
     if (!keep) return view;
-    return fitChanges(view, [...patches, ...(await snapshotPatches(environmentId, query, files))]);
+    const room = SNAPSHOT_BYTES - bytes(fitChanges(view, patches));
+    return fitChanges(view, [...patches, ...(await snapshotPatches(environmentId, query, files, room))]);
   }
 
   async function liveCommits(threadId: string): Promise<CommitsResult> {
@@ -386,16 +398,14 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
     const running = await sdk.threads.listRunning().catch(() => []);
     const ids = new Set(running.map((thread) => thread.id));
     for (const id of runningParents.keys()) if (!ids.has(id)) runningParents.delete(id);
-    const parents = await Promise.all(
-      [...ids].map(async (id) => {
-        const known = runningParents.get(id);
-        if (known !== undefined) return known;
-        const thread = await sdk.threads.get({ threadId: id }).catch(() => null);
-        if (thread === null) return null;
-        runningParents.set(id, thread.parentThreadId);
-        return thread.parentThreadId;
-      }),
-    );
+    const parents = await mapLimit([...ids], THREAD_CONCURRENCY, async (id) => {
+      const known = runningParents.get(id);
+      if (known !== undefined) return known;
+      const thread = await sdk.threads.get({ threadId: id }).catch(() => null);
+      if (thread === null) return null;
+      runningParents.set(id, thread.parentThreadId);
+      return thread.parentThreadId;
+    });
     return workersByParent(parents);
   }
 
@@ -522,22 +532,22 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
           return {
             ok: true,
             mode: "subthreads",
-            threads: await Promise.all(children.slice(0, MAX_SUBTHREADS).map((thread) => threadInfo(thread, workers, own.projectId))),
+            threads: await mapLimit(children.slice(0, MAX_SUBTHREADS), THREAD_CONCURRENCY, (thread) =>
+              threadInfo(thread, workers, own.projectId),
+            ),
             // BB listed more than asked for: a deleted row dropped here doesn't make the list whole.
             truncated: listed.length > MAX_SUBTHREADS,
             fetchedAt: Date.now(),
           };
         }
         const workers = runningWorkers();
-        const threads = await Promise.all(
-          ids.map(async (id) => {
-            const missing = { found: false as const, id };
-            if (!THREAD_ID.test(id)) return missing;
-            const thread = await sdk.threads.get({ threadId: id }).catch(() => null);
-            if (thread === null || thread.deletedAt !== null) return missing;
-            return threadInfo(thread, await workers, own.projectId);
-          }),
-        );
+        const threads = await mapLimit(ids, THREAD_CONCURRENCY, async (id): Promise<ThreadsView["threads"][number]> => {
+          const missing = { found: false as const, id };
+          if (!THREAD_ID.test(id)) return missing;
+          const thread = await sdk.threads.get({ threadId: id }).catch(() => null);
+          if (thread === null || thread.deletedAt !== null) return missing;
+          return threadInfo(thread, await workers, own.projectId);
+        });
         return { ok: true, mode: "ids", threads, truncated: false, fetchedAt: Date.now() };
       } catch (cause) {
         return failure("unavailable", `BB couldn't read the threads: ${errorMessage(cause)}`);

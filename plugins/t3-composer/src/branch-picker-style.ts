@@ -30,6 +30,7 @@ const SHEET = `${PICKER}[data-persistent-drawer-content]`;
 const LIST = "div:has(> [data-branch-picker-row])";
 const HAIRLINE = "color-mix(in srgb, var(--foreground) 8%, transparent)";
 
+// The rules' comments sit in `${…}` so that they stay out of the page and the bundle.
 export const BRANCH_PICKER_CSS = `
 ${MENU} {
   overflow: hidden;
@@ -110,7 +111,7 @@ ${SHEET} [data-branch-picker-row] {
   border-radius: 8px;
   font-size: 16px;
 }
-/* Like the machine sheet, only the chosen row is tinted, not BB's keyboard highlight. */
+${/* Like the machine sheet, only the chosen row is tinted, not BB's keyboard highlight. */ ""}
 ${SHEET} [data-branch-picker-row][data-highlighted] {
   background: transparent;
 }

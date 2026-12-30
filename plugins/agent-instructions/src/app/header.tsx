@@ -12,7 +12,14 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Switch } from "@bb-plugins/ui/switch";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { Fragment, useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { cn } from "../../lib/utils.ts";
 import type { CatalogListing } from "../catalog/contract.ts";
 import type { DocumentMetadata } from "../documents/model.ts";
@@ -219,6 +226,35 @@ function TitleSwitch({
   );
 }
 
+/** A menu's button in the title bar. */
+function MenuButton({
+  label,
+  icon,
+  className,
+  onClick,
+  ...trigger
+}: ComponentProps<typeof Button> & { label: string; icon: string }) {
+  const compact = useIsCompactViewport();
+  return (
+    <Button
+      {...trigger}
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      tone="muted"
+      className={cn(TOUCH, className)}
+      aria-label={label}
+      onClick={(event) => {
+        // A tap leaves the focus where it was, and a phone's sheet hands it back to what had it.
+        if (compact) event.currentTarget.focus();
+        onClick?.(event);
+      }}
+    >
+      <Icon name={icon} className="size-4" aria-hidden />
+    </Button>
+  );
+}
+
 /** Everything a phone can add, on its first page. */
 function AddMenu() {
   const go = useGo();
@@ -227,16 +263,7 @@ function AddMenu() {
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            tone="muted"
-            className={TOUCH}
-            aria-label="New"
-          >
-            <Icon name="Plus" className="size-4" aria-hidden />
-          </Button>
+          <MenuButton label="New" icon="Plus" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <Entry icon={ICON.rule} onSelect={() => go({ page: "rule", id: NEW_RULE })}>
@@ -284,16 +311,7 @@ function More({ children, markdown = true }: { children?: ReactNode; markdown?: 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          tone="muted"
-          className={TOUCH}
-          aria-label="More"
-        >
-          <Icon name="MoreHorizontal" className="size-4" aria-hidden />
-        </Button>
+        <MenuButton label="More" icon="MoreHorizontal" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {markdown && (

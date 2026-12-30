@@ -383,7 +383,7 @@ the old plugin's database and go with it.
 Thread naming adapts the lifecycle design from
 [`suiramdev/bb-plugin-thread-namer`](https://github.com/suiramdev/bb-plugin-thread-namer)
 at commit `023d1229db020330a940e4bff060e23bd4b278d8`, still its latest commit on
-2026-12-06.
+2026-12-29.
 
 The in-place rename editor, and the compact-viewport hooks it reads, are ported
 from bb's forkable built-in Thread list (`plugins/thread-list`) and its component
@@ -393,7 +393,7 @@ from, so features are ported one at a time.
 
 Rename sync, each upstream change from `desktop-v0.44.0` to `main`:
 
-- **Synced to** `desktop-v0.51.0` (`2f766f523f448b2e2167a5cf8370448e1ab93406`, 2026-12-02). `main` at `400594e4b85e` (2026-12-06) changes only an upstream test after it (`b007ffd18`).
+- **Synced to** `main` at `c037f344bd337225497b08148dec2e0e00b0f008` (2026-12-29), after `desktop-v0.52.1`.
 - **Ported:** `b91c67ff5` (#7793), the IME guard on Enter and Escape.
 - **Already had:**
   - `1fbc83a2b` (#6546): the rename session is an external store, so typing redraws only the editor.
@@ -403,6 +403,8 @@ Rename sync, each upstream change from `desktop-v0.44.0` to `main`:
   - `2f004d573` (#5275): the move into `packages/shared-ui` (`inline-rename`, `inline-rename-editor`), structure only.
   - The editor's `fitContent` option (the thread header's), the pending-save shimmer (GTD dims the input), and the section, machine, clear and length-limit paths (GTD renames threads only).
   - `b007ffd18` (#8910): deletes upstream rename tests, with no source change.
+  - `ec9b087ef` (#9223): moves the pending-save shimmer to bb's `ActivityMotion`; GTD dims the input instead.
+  - `3d75511af` (#8962): adds `useCompactPointerCoarse` beside the compact-viewport hooks, for bb's own queue drawer.
 - **Not shipped any more:** the Codex transport, removed from this plugin in `449a43891`. Its nine upstream commits since `desktop-v0.44.0` are skipped for that reason: `3f28c07f2`, `f59402885`, `3ffe70dbc`, `f526a8b9b`, `dbb247c60`, `0113f78e9`, `ac2829b9a`, `343b5e832`, `d9bcc98ca`.
 
 ## Develop from source

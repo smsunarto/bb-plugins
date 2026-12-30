@@ -24,6 +24,7 @@ function observeOverflow(element: HTMLElement) {
     }));
     for (const { target, overflowing } of measured) {
       if (target.dataset.overflowing !== overflowing) target.dataset.overflowing = overflowing;
+      if (target.hasAttribute("data-titled")) continue;
       const owner = tooltipTarget(target);
       if (overflowing === "true") {
         if (owner.title !== target.textContent) owner.title = target.textContent ?? "";
@@ -35,12 +36,23 @@ function observeOverflow(element: HTMLElement) {
   overflowObserver.observe(element);
   return () => {
     overflowObserver?.unobserve(element);
-    tooltipTarget(element).removeAttribute("title");
+    if (!element.hasAttribute("data-titled")) tooltipTarget(element).removeAttribute("title");
   };
 }
 
-/** One line that fades out where it is cut, with its full text as the tooltip. */
-export function FadingText({ text, className }: { text: string; className?: string }) {
+/**
+ * One line that fades out where it is cut, with its full text as the tooltip.
+ * `titled`: its row has a tooltip of its own, which stays.
+ */
+export function FadingText({
+  text,
+  className,
+  titled = false,
+}: {
+  text: string;
+  className?: string;
+  titled?: boolean;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
   // Re-observing on a text change queues a fresh measurement: a longer label
   // can overflow without changing the label's box.
@@ -48,10 +60,14 @@ export function FadingText({ text, className }: { text: string; className?: stri
     const element = ref.current;
     if (!element) return;
     return observeOverflow(element);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- see above: a text change re-observes.
-  }, [text]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- see above: a change re-observes.
+  }, [text, titled]);
   return (
-    <span ref={ref} className={cn(styles["fading-text"], className)}>
+    <span
+      ref={ref}
+      data-titled={titled ? "" : undefined}
+      className={cn(styles["fading-text"], className)}
+    >
       {text}
     </span>
   );

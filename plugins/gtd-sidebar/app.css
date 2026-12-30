@@ -170,7 +170,7 @@
      Every column measured from a row's left edge subtracts this. */
   --gtd-edge-trim: max(
     0px,
-    var(--gtd-icon-center) - 8px - var(--gtd-content-start, var(--gtd-icon-center))
+    var(--gtd-icon-center) - 8px - var(--sidebar-content-start, var(--gtd-icon-center))
   );
   --gtd-label-inset: calc(var(--gtd-icon-center) - 8px - var(--gtd-edge-trim));
   --gtd-title-inset: calc(var(--gtd-shelf-inset) - var(--gtd-edge-trim));
@@ -179,7 +179,7 @@
 [data-gtd-sidebar-thread-list] [data-gtd-thread-scroll] {
   padding-left: 0;
   margin-left: calc(
-    var(--gtd-content-start, calc(8px + var(--gtd-label-inset))) - var(--gtd-label-inset)
+    var(--sidebar-content-start, calc(8px + var(--gtd-label-inset))) - var(--gtd-label-inset)
   );
 }
 /* The desktop list scrolls with no native bar, so a classic scrollbar takes

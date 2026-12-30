@@ -261,7 +261,7 @@ describe("WebCache", () => {
       clock.now += 1;
       cache.put(key, Buffer.alloc(1000), "", 10_000);
     }
-    clock.now += 1;
+    clock.now += 10 * 60_000;
     cache.get("a");
     clock.now += 1;
     cache.put("d", Buffer.alloc(1000), "", 10_000);
@@ -269,6 +269,35 @@ describe("WebCache", () => {
     expect(cache.get("a")).not.toBeNull();
     expect(cache.get("d")).not.toBeNull();
     expect(cache.size()).toBeLessThanOrEqual(4_000 * 0.8);
+  });
+
+  it("keeps its size right as entries are replaced and evicted, also for a cache opened later", () => {
+    const clock = { now: 0 };
+    const db = new Database(":memory:");
+    for (const statement of CACHE_MIGRATIONS) db.exec(statement);
+    const cache = new WebCache(() => db, 4_000, () => clock.now);
+    const held = () => (db.prepare("SELECT COALESCE(SUM(bytes), 0) AS total FROM web_cache").get() as { total: number }).total;
+    for (const [key, size] of [["a", 500], ["a", 900], ["b", 1_000], ["c", 1_500], ["a", 100], ["d", 2_000]] as const) {
+      clock.now += 1;
+      cache.put(key, Buffer.alloc(size), "", 10_000);
+      expect(cache.size()).toBe(held());
+    }
+    expect(new WebCache(() => db, 4_000).size()).toBe(held());
+  });
+
+  it("writes nothing for a read soon after the last one", () => {
+    const clock = { now: 0 };
+    const db = new Database(":memory:");
+    for (const statement of CACHE_MIGRATIONS) db.exec(statement);
+    const cache = new WebCache(() => db, 1_000_000, () => clock.now);
+    cache.put("a", Buffer.from("body"), "", 10_000_000);
+    const usedAt = () => (db.prepare("SELECT used_at FROM web_cache").get() as { used_at: number }).used_at;
+    clock.now = 60_000;
+    cache.get("a");
+    expect(usedAt()).toBe(0);
+    clock.now = 10 * 60_000;
+    cache.get("a");
+    expect(usedAt()).toBe(10 * 60_000);
   });
 });
 

@@ -165,6 +165,51 @@ test("scrollParent reflects overflow changes without stale WeakMap caching and u
   }
 });
 
+test("useListWindow places mixed heights, follows new sizes, and shrinks to a shorter list", () => {
+  const scroller = document.createElement("div");
+  const list = document.createElement("div");
+  scroller.append(list);
+  document.body.append(scroller);
+  scroller.style.overflowY = "auto";
+  try {
+    const keyOf = (index: number) => `k-${index}`;
+    // Every third item is a 40px heading over 20px rows: 80px for each three.
+    const mixed = (index: number): number => (index % 3 ? 20 : 40);
+    const double = (index: number) => mixed(index) * 2;
+    const { result, rerender } = renderHook(
+      ({ count, sizeOf }) => useListWindow({ count, sizeOf, keyOf, list, initialHeight: 200 }),
+      { initialProps: { count: 300, sizeOf: mixed } },
+    );
+    const drawn = () => result.current.items!.map(({ index }) => index);
+    const placed = (index: number) => result.current.items!.find((item) => item.index === index);
+    expect(result.current.total).toBe(8000);
+    act(() => {
+      scroller.scrollTop = 4032;
+      fireEvent.scroll(scroller);
+    });
+    // Row 150 covers 4,032px, and the window holds 12 items above it.
+    expect(drawn()[0]).toBe(138);
+    expect(placed(150)).toEqual({ index: 150, key: "k-150", start: 4000, size: 40 });
+    expect(placed(151)).toEqual({ index: 151, key: "k-151", start: 4040, size: 20 });
+
+    rerender({ count: 300, sizeOf: double });
+    expect(result.current.total).toBe(16_000);
+    expect(drawn()).toContain(75);
+    expect(placed(75)).toEqual({ index: 75, key: "k-75", start: 4000, size: 80 });
+
+    // A filter can leave a list that ends above where the scroller still stands.
+    rerender({ count: 60, sizeOf: mixed });
+    expect(drawn().at(-1)).toBe(59);
+    // At 50 every item mounts, and nothing is placed.
+    rerender({ count: 50, sizeOf: mixed });
+    expect(result.current.items).toBeNull();
+    rerender({ count: 0, sizeOf: mixed });
+    expect(result.current.items).toBeNull();
+  } finally {
+    scroller.remove();
+  }
+});
+
 test("useMergedChanges preserves filtered-out live rows while evicting removed rows", () => {
   const a = makeRow("scott/a", { mine: true });
   const b = makeRow("scott/b", { mine: false });
@@ -270,6 +315,24 @@ test("FileTree supports WAI-ARIA roving tabIndex and arrow keyboard navigation",
   // End moves to the last visible row (README.md).
   fireEvent.keyDown(items()[1]!, { key: "End" });
   expect(document.activeElement).toBe(items().at(-1));
+});
+
+test("FileTree without files leaves Home and End alone", () => {
+  const errors: unknown[] = [];
+  const onError = (event: ErrorEvent) => void errors.push(event.error);
+  window.addEventListener("error", onError);
+  try {
+    const view = renderSourceControl(
+      FileTree,
+      { files: [], current: null, onSelect: () => {} },
+      {},
+    );
+    const tree = view.getByRole("tree", { name: "Changed files" });
+    for (const key of ["Home", "End"]) fireEvent.keyDown(tree, { key });
+    expect(errors).toEqual([]);
+  } finally {
+    window.removeEventListener("error", onError);
+  }
 });
 
 test("Rail CheckList collapses passed checks via Hide passed and resets excluded failures on new head", async () => {
