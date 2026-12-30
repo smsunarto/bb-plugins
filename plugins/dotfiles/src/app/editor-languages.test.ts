@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { LanguageDescription, LanguageSupport } from "@codemirror/language";
 import { languages } from "./editor-languages.ts";
 

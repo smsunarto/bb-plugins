@@ -1,4 +1,4 @@
-import { mock, spyOn, test } from "bun:test";
+import { test, vi } from "vite-plus/test";
 import assert from "node:assert/strict";
 import { installDom } from "@bb-plugins/testing";
 import { EditorView } from "@codemirror/view";
@@ -15,8 +15,8 @@ installTestPluginRuntime();
 const { WorkingFileEditor } = await import("./working-file-editor.tsx");
 
 test("source edits emit the current document and save on blur", async () => {
-  const onChange = mock<(value: string) => void>();
-  const onSave = mock<() => void>();
+  const onChange = vi.fn<(value: string) => void>();
+  const onSave = vi.fn<() => void>();
   const slot = renderSlot(
     { component: WorkingFileEditor },
     {
@@ -66,7 +66,7 @@ test("a controlled edit serializes once and a reload replaces the draft without 
     await slot.findByRole("textbox", { name: "Edit sample.txt" }),
   );
   assert.ok(editor);
-  const slices = spyOn(EditorState.prototype, "sliceDoc");
+  const slices = vi.spyOn(EditorState.prototype, "sliceDoc");
   try {
     await act(async () => editor.dispatch({ changes: { from: 0, insert: "new " } }));
     assert.equal(slices.mock.calls.filter((args) => args.length === 0).length, 1);

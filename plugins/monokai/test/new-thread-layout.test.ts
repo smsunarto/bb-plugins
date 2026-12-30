@@ -1,13 +1,10 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { stripTypeScriptTypes } from "node:module";
 import { readFile } from "node:fs/promises";
 import { chromium, type Browser, type Page } from "playwright-core";
 
 const theme = await readFile(new URL("../themes/bb-monokai.css", import.meta.url), "utf8");
-// The tsconfig types only bun:test, so name the one Bun global this file uses.
-const { Bun: bun } = globalThis as unknown as {
-  Bun: { Transpiler: new (options: { loader: "ts" }) => { transformSync(code: string): string } };
-};
-const layoutScript = new bun.Transpiler({ loader: "ts" }).transformSync(
+const layoutScript = stripTypeScriptTypes(
   await readFile(new URL("../app/new-thread-layout.ts", import.meta.url), "utf8"),
 );
 let browser: Browser;
@@ -16,11 +13,11 @@ let browser: Browser;
 async function renderHome(page: Page, markup: string, css = theme) {
   await page.setContent(markup);
   await page.addStyleTag({ content: css });
-  await page.evaluate(async (code) => {
-    const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
-    const { mountNewThreadLayout } = await import(url);
-    mountNewThreadLayout({ signal: new AbortController().signal });
-  }, layoutScript);
+  // Pass a module to the page so its imports run in the browser.
+  await page.addScriptTag({
+    type: "module",
+    content: layoutScript + "\nmountNewThreadLayout({ signal: new AbortController().signal });",
+  });
 }
 
 beforeAll(async () => {

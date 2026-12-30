@@ -2,7 +2,7 @@
 import type { PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { act } from "@testing-library/react";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { useReplyIndex, useSuperseded } from "./useSuperseded";
 
 function Reply({ id }: { id: string }) {

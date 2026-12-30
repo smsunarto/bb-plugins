@@ -4,7 +4,7 @@
 // and sorts by age on each tick; Retries' axis is proportional.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { Value } from "../../core/types";
 import { Retries, Waiting } from "./agentWork";
 

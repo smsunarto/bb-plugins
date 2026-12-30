@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { containRect, transformOnto } from "../src/app/image-annotator/travel.ts";
 
 test("a picture shown whole sits centred in its box", () => {

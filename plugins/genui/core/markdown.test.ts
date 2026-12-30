@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { dataKey, parseDataFile } from "./index";
 import { imageSearches, specToMarkdown, toMarkdown, toMarkdownWithImages, wikiPhotos, type SearchedImage } from "./markdown";
 import { markdown, markdownWithExactState, markdownWithState, roots } from "./markdown-test-helpers";

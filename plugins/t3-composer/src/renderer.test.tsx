@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
   ComposerAttachment,
@@ -74,6 +74,16 @@ beforeEach(() => {
   catalogStore.forgetCatalogs();
   resetMachineDataForTest();
 });
+
+// jsdom uses a timer to schedule the next rendering opportunity. Give the
+// focus and layout work queued during a gesture two frames before teardown.
+function restoreTimers() {
+  if (!vi.isFakeTimers()) return;
+  act(() => {
+    vi.advanceTimersByTime(34);
+  });
+  vi.useRealTimers();
+}
 
 const STAR_CACHE_KEY = "bb-plugin:t3-composer:model-favorites";
 
@@ -733,13 +743,16 @@ function pickerOptions(selection: ComposerSelection, sdk: Record<string, unknown
 }
 
 /** Opens the picker once every composer's mount-time editor autofocus has run, so none can dismiss it. */
-async function openModelPicker(slot: Awaited<ReturnType<typeof mountComposer>>["slot"]) {
+async function openModelPicker(
+  slot: Awaited<ReturnType<typeof mountComposer>>["slot"],
+  model = "Opus 5.5",
+) {
   for (const [container, focused] of autofocused) {
     // An unmounted composer's frame was cancelled with it.
     if (container.querySelector("[contenteditable]")) await focused;
   }
   await waitFor(() => expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"));
-  fireEvent.click(await slot.findByRole("button", { name: "Opus 5.5" }));
+  fireEvent.click(await slot.findByRole("button", { name: model }));
   return slot.findByPlaceholderText("Search models...");
 }
 
@@ -799,9 +812,7 @@ describe("T3 Code model picker", () => {
     const sonnet = { ...OPUS_HIGH, model: "claude-sonnet-5-5" };
     const { slot } = await mountComposer({}, undefined, pickerOptions(sonnet));
     try {
-      const trigger = await slot.findByRole("button", { name: "Sonnet 5.5" });
-      fireEvent.click(trigger);
-      const search = await slot.findByPlaceholderText("Search models...");
+      const search = await openModelPicker(slot, "Sonnet 5.5");
       const current = await slot.findByRole("option", { name: /Sonnet 5\.5/ });
       expect(search.getAttribute("aria-activedescendant")).toBe(current.id);
       expect(current).not.toBe(slot.getAllByRole("option")[0]);
@@ -1610,7 +1621,7 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       expect(attempts).toBe(2);
     } finally {
       slot.lifecycle.unmount();
-      vi.useRealTimers();
+      restoreTimers();
     }
   });
 
@@ -2806,7 +2817,7 @@ describe("setting keywords in a draft", () => {
         await waitFor(() => expect(starredModels.mock.calls.length).toBeGreaterThan(before));
       } finally {
         slot.lifecycle.unmount();
-        vi.useRealTimers();
+        restoreTimers();
         freshDevice();
       }
     });
@@ -2928,7 +2939,7 @@ describe("Save draft SDK action", () => {
 // On a touch screen a hold on these controls opens bb's long-press drawer instead of a tooltip.
 describe("long-press drawers in the composer", () => {
   afterEach(() => {
-    vi.useRealTimers();
+    restoreTimers();
     vi.unstubAllGlobals();
   });
 
@@ -2983,7 +2994,7 @@ describe("long-press drawers in the composer", () => {
       fireEvent.keyDown(drawerRows(drawer)[0]!, { key: "ArrowUp" });
       expect(drawer.contains(document.activeElement)).toBe(true);
       touchTap(drawerRows(drawer)[0]!);
-      vi.useRealTimers();
+      restoreTimers();
 
       await waitFor(() =>
         expect(server.state.models).toEqual([
@@ -3019,7 +3030,7 @@ describe("long-press drawers in the composer", () => {
       const [row] = drawerRows(openDrawer()!);
       expect(row?.textContent).toBe("Remove from favorites");
       touchTap(row!);
-      vi.useRealTimers();
+      restoreTimers();
 
       await waitFor(() => expect(slot.queryByRole("option")).toBeNull());
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -3100,7 +3111,7 @@ describe("long-press drawers in the composer", () => {
       expect(rows.map((row) => row.textContent)).toEqual(["Save draft"]);
       expect(slot.inspection.composer.submits).toEqual([]);
       touchTap(rows[0]!);
-      vi.useRealTimers();
+      restoreTimers();
 
       await waitFor(() =>
         expect(slot.inspection.composer.submits).toEqual([
@@ -3876,7 +3887,7 @@ describe("providers the model picker offers", () => {
       await waitFor(() => expect(railTabs()).toEqual(["devin", "claude-code"]));
     } finally {
       slot.lifecycle.unmount();
-      vi.useRealTimers();
+      restoreTimers();
     }
   });
 
@@ -3897,7 +3908,7 @@ describe("providers the model picker offers", () => {
       await waitFor(() => expect(slot.queryByRole("button", { name: "Retry" })).toBeNull());
     } finally {
       slot.lifecycle.unmount();
-      vi.useRealTimers();
+      restoreTimers();
     }
   });
 
@@ -3928,7 +3939,7 @@ describe("providers the model picker offers", () => {
       await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
     } finally {
       b.slot.lifecycle.unmount();
-      vi.useRealTimers();
+      restoreTimers();
     }
   });
 
@@ -4103,7 +4114,7 @@ describe("providers the model picker offers", () => {
       await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
     } finally {
       slot.lifecycle.unmount();
-      vi.useRealTimers();
+      restoreTimers();
     }
   });
 
@@ -4202,7 +4213,7 @@ describe("providers the model picker offers", () => {
       await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
     } finally {
       slot.lifecycle.unmount();
-      vi.useRealTimers();
+      restoreTimers();
     }
   });
 

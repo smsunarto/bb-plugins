@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import * as captain from "../../captain/src/server/tasks-v2-contract";
 import * as tasks from "./v2-contract";
 

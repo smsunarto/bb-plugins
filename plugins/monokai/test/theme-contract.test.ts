@@ -1,7 +1,7 @@
 import { FRAME_BORDER_CSS } from "../app/frame-border.ts";
 import { SEARCH_FIELDS_CSS } from "../app/search-fields.ts";
 import { NEW_TAB_LAUNCHER_CSS } from "../app/new-tab-launcher.ts";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -252,7 +252,8 @@ describe("bb Monokai stylesheet guardrails", () => {
           selector.includes('[id^="thread-detail-secondary-panel"]')),
     );
     expect(motion.length).toBeGreaterThan(0);
-    for (const rule of motion) expect(rule.atRules[0]).toStartWith("@media (min-width: 768px)");
+    for (const rule of motion)
+      expect(rule.atRules[0]?.startsWith("@media (min-width: 768px)")).toBe(true);
   });
 
   test("rejects an unresolved placeholder outside the generated token block", () => {
@@ -490,15 +491,15 @@ describe("bb Monokai code theme", () => {
         JSON.stringify({ tokenColors }),
       );
       await writeFile(join(source, "themes/Cursor Monokai-color-theme.json"), '{"tokenColors":[]}');
-      const checked = spawnSync(process.execPath, [script, "--source", source, "--check"], {
+      const checked = spawnSync("bun", [script, "--source", source, "--check"], {
         encoding: "utf8",
       });
       expect(checked.stderr).toBe("");
       expect(checked.status).toBe(0);
-      const missing = spawnSync(process.execPath, [script, "--check"], { encoding: "utf8" });
+      const missing = spawnSync("bun", [script, "--check"], { encoding: "utf8" });
       expect(missing.status).not.toBe(0);
       expect(missing.stderr).toContain("--source <editor-theme-directory>");
-      const unknown = spawnSync(process.execPath, [script, "--source", source, "--typo"], {
+      const unknown = spawnSync("bun", [script, "--source", source, "--typo"], {
         encoding: "utf8",
       });
       expect(unknown.status).not.toBe(0);

@@ -27,7 +27,7 @@ import type {
   PluginCommandContext,
   NewThreadRequest,
 } from "@get-bb/plugin-sdk/app";
-import { afterEach, expect, it, vi, onTestFinished } from "vitest";
+import { afterEach, expect, it, vi, onTestFinished } from "vite-plus/test";
 import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
 import { savedPicks, savePicks } from "./saved-picks";

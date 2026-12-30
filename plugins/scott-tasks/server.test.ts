@@ -1,5 +1,5 @@
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { expect, test, onTestFinished, vi } from "vitest";
+import { expect, test, onTestFinished, vi } from "vite-plus/test";
 import { selectTasksClient } from "../captain/src/server/tasks-v2";
 import { contract } from "./shared/v2-contract";
 import methods from "./shared/v2-fixtures/methods.json";

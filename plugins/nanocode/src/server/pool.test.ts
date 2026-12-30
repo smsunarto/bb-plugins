@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { localPath, localSignature, signatureHeader } from "../shared/local-pool.ts";
 import { createServer, type IncomingHttpHeaders } from "node:http";
-import { onTestFinished, test } from "bun:test";
+import { onTestFinished, test } from "vite-plus/test";
 import { createFakePluginHost, type FakeSdkOverrides } from "@get-bb/plugin-sdk/testing";
 import {
   poolPath,

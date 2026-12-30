@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { cleanup } from "@testing-library/react";
 import { chromium, type Browser } from "playwright-core";
 import type { ComponentType } from "react";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
 import { makeBranch, makeCheckoutChange, makeKey, makeWorkspace } from "../../test/builders.ts";
 import { compileCss } from "../../test/compile-css.ts";

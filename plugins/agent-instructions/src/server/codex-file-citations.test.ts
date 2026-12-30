@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { instructionFiles } from "@bb-plugins/instructions";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { onTestFinished, test } from "bun:test";
+import { onTestFinished, test } from "vite-plus/test";
 import { text } from "node:stream/consumers";
 import { once } from "node:events";
 import { poolPath, poolUrlEnv, poolTicketEnv, threadHeader, ticketHeader } from "../shared/pool.ts";

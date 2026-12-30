@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { readFileSync } from "node:fs";
 import { loadGalleryVideo, loadThreadFile, loadThreadImage, MAX_DATA_BYTES, MAX_IMAGE_BYTES } from "./data-source";

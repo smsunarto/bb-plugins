@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { countdown, oldFrom } from "../src/app/countdown.ts";
 import { parseForecast } from "../src/server/lib/codex-reset.ts";
 import type { ResetReading } from "../src/shared/codex-reset-contract.ts";

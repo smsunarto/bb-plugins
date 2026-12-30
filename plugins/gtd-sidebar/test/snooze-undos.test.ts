@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, jest } from "bun:test";
+import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 import { SnoozeUndos, UNDO_WINDOW_MS } from "../lib/snooze-undos.ts";
 
 const wrote = Promise.resolve(true);
@@ -8,12 +8,12 @@ const noop = () => {};
 
 describe("SnoozeUndos", () => {
   beforeEach(() => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
   });
 
   afterEach(() => {
-    jest.clearAllTimers();
-    jest.useRealTimers();
+    vi.clearAllTimers();
+    vi.useRealTimers();
   });
 
   // bb's toast X and its notification center close a toast without Sonner's
@@ -23,9 +23,9 @@ describe("SnoozeUndos", () => {
     const expired: string[] = [];
     const dismissed = undos.add("a", ["a"], wrote, () => expired.push("a"));
     const later = ["b", "c", "d"].map((id) => undos.add(id, [id], wrote, () => expired.push(id)));
-    jest.advanceTimersByTime(UNDO_WINDOW_MS - 1);
+    vi.advanceTimersByTime(UNDO_WINDOW_MS - 1);
     assert.deepEqual(expired, []);
-    jest.advanceTimersByTime(1);
+    vi.advanceTimersByTime(1);
     assert.equal(dismissed.undo(), null);
     for (const undo of later) assert.equal(undo.undo(), null);
     assert.deepEqual(expired, ["a", "b", "c", "d"]);
@@ -37,7 +37,7 @@ describe("SnoozeUndos", () => {
     const undo = undos.add("a", ["a"], wrote, () => expired++);
     assert.equal(await undo.undo()?.(), true);
     assert.equal(undo.undo(), null);
-    jest.advanceTimersByTime(UNDO_WINDOW_MS);
+    vi.advanceTimersByTime(UNDO_WINDOW_MS);
     assert.equal(expired, 0);
   });
 
@@ -45,11 +45,11 @@ describe("SnoozeUndos", () => {
     const undos = new SnoozeUndos();
     const expired: string[] = [];
     const first = undos.add("a", ["a"], wrote, () => expired.push("first"));
-    jest.advanceTimersByTime(1);
+    vi.advanceTimersByTime(1);
     undos.add("a", ["a"], wrote, () => expired.push("second"));
     assert.equal(first.undo(), null);
     assert.equal(first.fail(), false, "a late failure leaves the newer toast alone");
-    jest.advanceTimersByTime(UNDO_WINDOW_MS);
+    vi.advanceTimersByTime(UNDO_WINDOW_MS);
     assert.deepEqual(expired, ["second"]);
   });
 
@@ -59,7 +59,7 @@ describe("SnoozeUndos", () => {
     const undo = undos.add("a", ["a"], refused, () => expired++);
     assert.equal(undo.fail(), true);
     assert.equal(undo.undo(), null);
-    jest.advanceTimersByTime(UNDO_WINDOW_MS);
+    vi.advanceTimersByTime(UNDO_WINDOW_MS);
     assert.equal(expired, 0, "the error toast stays");
   });
 
@@ -104,7 +104,7 @@ describe("SnoozeUndos", () => {
       new Promise<boolean>((resolve) => (answer = resolve)),
       noop,
     );
-    jest.advanceTimersByTime(UNDO_WINDOW_MS + 1);
+    vi.advanceTimersByTime(UNDO_WINDOW_MS + 1);
     await Promise.resolve();
     const second = undos.add("a", ["a"], wrote, noop);
     answer(false);
@@ -115,7 +115,7 @@ describe("SnoozeUndos", () => {
   it("forgets a snooze once its window has ended and its write answered", async () => {
     const undos = new SnoozeUndos();
     undos.add("a", ["a"], wrote, noop);
-    jest.advanceTimersByTime(UNDO_WINDOW_MS);
+    vi.advanceTimersByTime(UNDO_WINDOW_MS);
     await Promise.resolve();
     // Nothing is left to replace, so the new toast's failure may say why.
     assert.equal(undos.add("a", ["a"], refused, noop).fail(), true);
@@ -133,7 +133,7 @@ describe("SnoozeUndos", () => {
     assert.deepEqual(closed, ["child"], "a taken Undo's toast is already gone");
     assert.equal(child.undo(), null);
     assert.equal(child.fail(), false, "a late failure takes no toast over");
-    jest.advanceTimersByTime(UNDO_WINDOW_MS);
+    vi.advanceTimersByTime(UNDO_WINDOW_MS);
     assert.deepEqual(closed, ["child"]);
   });
 });

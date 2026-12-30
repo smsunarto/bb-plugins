@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test } from "vite-plus/test";
 import type { AdoptOptions, AdoptResult } from "../contract/rpc.ts";
 import { adoptedDetail, openAdopt, type AdoptData } from "./adopt.tsx";
 import * as A from "../../test/app-fixtures.ts";

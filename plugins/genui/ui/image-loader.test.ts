@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 import { useImageLoader, useTextLoader, useVideoLoader } from "./useLoadedData";
 
 const call = vi.fn();

@@ -1,4 +1,4 @@
-import { onTestFinished } from "bun:test";
+import { onTestFinished } from "vite-plus/test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";

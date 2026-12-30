@@ -17,19 +17,19 @@ fi
 
 # Use the same Bun pin as CI, before either JavaScript runtime is installed.
 bun_version="$(python3 -c 'import json; print(json.load(open("package.json"))["packageManager"].split("@")[1])')"
-echo "[setup +${SECONDS}s] Preparing Bun $bun_version and Node 22.19+"
+echo "[setup +${SECONDS}s] Preparing Bun $bun_version and Node 24.11+"
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PWD/node_modules/.bin:$PATH"
 if ! command -v bun >/dev/null || [[ "$(bun --version)" != "$bun_version" ]]; then
   curl -fsSL --connect-timeout 10 --max-time 60 https://bun.sh/install | bash -s "bun-v$bun_version"
 fi
 
-# Node runs the BB CLI and the SQLite compatibility test.
+# Node runs Vite+, the BB CLI and the SQLite compatibility test.
 node_package_bin="$HOME/.bun/install/global/node_modules/node/bin"
 if [[ ! -x "$node_package_bin/node" ]] || ! "$node_package_bin/node" -e '
   const [major, minor] = process.versions.node.split(".").map(Number);
-  process.exit(major === 22 && minor >= 19 ? 0 : 1);
+  process.exit(major === 24 && minor >= 11 ? 0 : 1);
 '; then
-  bun install -g node@22
+  bun install -g node@24
 fi
 
 mkdir -p "$HOME/.local/bin"

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
 
 import {
@@ -27,15 +27,15 @@ function fixture() {
     element,
     options,
     rows: 20,
-    refresh: mock(() => {}),
+    refresh: vi.fn(() => {}),
     _addonManager: { _addons: [] as Array<{ instance: unknown }> },
   };
   const fit = {
     _terminal: terminal,
-    fit: mock(() => {
+    fit: vi.fn(() => {
       terminal.rows = 16;
     }),
-    proposeDimensions: mock(() => ({ cols: 80, rows: 16 })),
+    proposeDimensions: vi.fn(() => ({ cols: 80, rows: 16 })),
   };
   terminal._addonManager._addons.push({ instance: fit });
   const fiber = {
@@ -194,7 +194,7 @@ describe("terminal appearance ownership", () => {
   test("rolls back an application if the terminal becomes unavailable", () => {
     const { terminal } = fixture();
     const original = structuredClone(terminal.options);
-    const fit = mock(() => {
+    const fit = vi.fn(() => {
       throw new Error("disposed");
     });
     expect(() => applyTerminalAppearance({ terminal, fit }, appearance)).toThrow("disposed");

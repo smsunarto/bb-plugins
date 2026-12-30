@@ -6,7 +6,7 @@ import type {
   ExperimentalComposerInput,
   ExperimentalComposerRendererApi,
 } from "@get-bb/plugin-sdk/app";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { buildNewThreadRequestFromComposer } from "./build-request";
 import { advanceAfterThreadSend, resolveNextActionThreadId } from "./next-action";
 import {

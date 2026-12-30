@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { isolate } from "../../test/isolate.ts";
 import { git } from "../../test/repos.ts";
 import { aheadBehindCommits, compareCommitSides, countSides } from "./upstream.ts";

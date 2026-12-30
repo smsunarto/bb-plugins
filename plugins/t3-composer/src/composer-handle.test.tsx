@@ -2,7 +2,7 @@
 import { memo } from "react";
 import { fireEvent, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { ComposerHandleProvider, useComposerHandle, usePickerComposer } from "./composer-handle";
 
 describe("ComposerHandleProvider", () => {

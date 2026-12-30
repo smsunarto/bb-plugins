@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { chromium, type Browser } from "playwright-core";
 import { FRAME_BORDER_CSS } from "../app/frame-border.ts";

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { Editor } from "@tiptap/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { markdownExtensions } from "./engine";
 import { loadMarkdownBlocks, saveMarkdownBlocks } from "./markdown-blocks";
 

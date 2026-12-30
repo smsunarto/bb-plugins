@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import type { ForgeResult } from "../core/change.ts";
 import { changeKeySchema } from "../core/ids.ts";
 import { mergeAll, mergeAllText } from "./merge-all.ts";

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 const source = vi.hoisted(() => ({ template: "Name: {{name}}\nPlugin id: {{pluginId}}" }));
 const read = vi.hoisted(() => vi.fn(() => source.template));
 vi.mock("@bb-plugins/instructions", async (importOriginal) => ({

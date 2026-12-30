@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { machineColor } from "../lib/machine-colors";
 
 const rosterOf = (size: number, seed: number) =>

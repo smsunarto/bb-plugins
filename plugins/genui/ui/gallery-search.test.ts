@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { COMPONENTS, TAUGHT_COMPONENTS, type ComponentName } from "../core/catalog";
 import { GALLERY_ORDER, searchComponents } from "./gallery-search";
 

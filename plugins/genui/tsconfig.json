@@ -10,10 +10,7 @@
       "DOM",
       "DOM.Iterable"
     ],
-    "types": [
-      "node",
-      "bun-types/vitest"
-    ],
+    "types": ["node"],
     "paths": {
       "@/*": [
         "./*"

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
@@ -11,11 +11,11 @@ const { Dialog, DialogContent, DialogTitle } = await import("../src/dialog");
 
 afterEach(() => {
   cleanup();
-  jest.useRealTimers();
+  vi.useRealTimers();
 });
 
 /** The drawer renders its rows a frame or two after it opens. */
-const settle = () => act(() => void jest.advanceTimersByTime(300));
+const settle = () => act(() => void vi.advanceTimersByTime(300));
 
 function openDrawer(): HTMLElement | null {
   const drawers = document.querySelectorAll<HTMLElement>(
@@ -51,7 +51,7 @@ function openWithRightClick(target: HTMLElement) {
 
 describe("CompactLongPressMenu", () => {
   test("names the drawer with its label", () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     renderInRow(
       () => {},
       () => {},
@@ -64,7 +64,7 @@ describe("CompactLongPressMenu", () => {
     // A hold opens the drawer under a finger still down; iOS's selection hold
     // then lands on whatever is under it, and a selectable surface selects the
     // whole page (BBP-226). bb's host CSS keeps inputs inside selectable.
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     renderInRow(
       () => {},
       () => {},
@@ -82,7 +82,7 @@ describe("CompactLongPressMenu", () => {
   });
 
   test("leaves a compact dialog's panel selectable", () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     render(
       <CompactViewportOverrideProvider isCompactViewport>
         <Dialog open>
@@ -112,7 +112,7 @@ describe("CompactLongPressMenu", () => {
   });
 
   test("stops only the keys a row acts on, so the rest reach the app's shortcuts", () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     const rowKeys: string[] = [];
     const documentKeys: string[] = [];
     const onDocumentKey = (event: KeyboardEvent) => documentKeys.push(event.key);
@@ -136,7 +136,7 @@ describe("CompactLongPressMenu", () => {
   });
 
   test("closes only the drawer on one Escape, then the popover it opened from", () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     render(
       <Popover defaultOpen>
         <PopoverTrigger>Model</PopoverTrigger>
@@ -170,7 +170,7 @@ describe("CompactLongPressMenu", () => {
     ["Chromium", { isComposing: true }],
     ["Safari, after compositionend", { keyCode: 229 }],
   ])("keeps the drawer open on an Escape that cancels IME composition (%s)", (_name, init) => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     renderInRow(
       () => {},
       () => {},
@@ -188,7 +188,7 @@ describe("CompactLongPressMenu", () => {
   });
 
   test("closes only the drawer on Escape when focus has left it", () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     render(
       <Popover defaultOpen>
         <PopoverTrigger>Model</PopoverTrigger>
@@ -224,7 +224,7 @@ describe("CompactLongPressMenu", () => {
       document,
       Symbol.for("bb-plugins.compactLongPressMenu.scrollTimeStamps"),
     );
-    const added = jest.spyOn(document, "addEventListener");
+    const added = vi.spyOn(document, "addEventListener");
     try {
       render(
         <CompactLongPressMenu label="Star" disabled items={null}>

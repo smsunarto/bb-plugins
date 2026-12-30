@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { ago } from "../src/app/banner.tsx";
 import { advisorContract, type Advisor, type AdvisorModels } from "../src/shared/contract.ts";
 

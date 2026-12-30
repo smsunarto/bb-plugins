@@ -3,7 +3,7 @@ import {
   createFakePluginHost,
   makePluginAgentConfigurationContext,
 } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, onTestFinished, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
 import { ROUTINES_PER_CAPTAIN } from "../contract/routines.ts";
 import { Refusal } from "./output.ts";
 import plugin from "./server.ts";

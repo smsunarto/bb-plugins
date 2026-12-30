@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { Editor } from "@tiptap/core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { promptEditorExtensions } from "./prompt-editor-extensions";
 
 vi.hoisted(() => {

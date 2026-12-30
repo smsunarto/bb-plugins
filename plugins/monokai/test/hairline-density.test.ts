@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { mountHairlineDensity } from "../app/hairline-density.ts";
 
@@ -18,7 +18,7 @@ test("tracks the display's device pixel and clears it on abort", () => {
       return query;
     },
   });
-  const media = spyOn(view, "matchMedia");
+  const media = vi.spyOn(view, "matchMedia");
   const controller = new window.AbortController();
   const read = () => doc.documentElement.style.getPropertyValue("--monokai-device-pixel");
   const dispose = mountHairlineDensity({ document: doc, signal: controller.signal });

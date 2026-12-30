@@ -1,5 +1,5 @@
 import * as rungChecks from "./rung-checks.ts";
-import { expect, test, vi } from "vitest";
+import { expect, test, vi } from "vite-plus/test";
 import { V2Fake, v2Session } from "../../test/tasks-v2-fake.ts";
 import {
   makeShipProvider,

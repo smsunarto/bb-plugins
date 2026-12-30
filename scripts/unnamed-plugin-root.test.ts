@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+import { browserScript } from "@bb-plugins/testing/browser";
+import { afterEach, expect, test } from "vite-plus/test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,9 +20,7 @@ function scratchDir(): string {
 async function build(source: string): Promise<string> {
   const dir = scratchDir();
   writeFileSync(join(dir, "entry.ts"), source);
-  const result = await Bun.build({ entrypoints: [join(dir, "entry.ts")], minify: true });
-  if (!result.success) throw new AggregateError(result.logs, "fixture build failed");
-  return result.outputs[0]!.text();
+  return browserScript(join(dir, "entry.ts"), { minify: true });
 }
 
 const filler = "x".repeat(140);

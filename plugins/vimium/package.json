@@ -58,26 +58,26 @@
   "devDependencies": {
     "@bb-plugins/testing": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
-    "@get-bb/plugin-sdk": "0.6.343",
-    "@types/node": "^22.0.0",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "bun-types": "1.5.0",
-    "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
-    "jsdom": "31.3.0",
-    "sonner": "^1.7.4",
-    "tailwind-merge": "^3.4.0"
+    "@get-bb/plugin-sdk": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "class-variance-authority": "catalog:",
+    "clsx": "catalog:",
+    "jsdom": "catalog:",
+    "sonner": "catalog:",
+    "tailwind-merge": "catalog:",
+    "vite-plus": "catalog:"
   },
   "scripts": {
     "dev": "bb plugin dev .",
-    "build": "bb plugin build .",
-    "lint": "bun run --bun oxlint",
-    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-vimium.tsbuildinfo",
-    "test": "bun test --timeout=30000",
+    "build": "vp run bundle",
+    "lint": "vp lint",
+    "typecheck": "vp check --no-fmt --no-lint",
+    "test": "vp test run",
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@radix-ui/react-slot": "^1.5.0"
+    "@radix-ui/react-slot": "catalog:"
   }
 }

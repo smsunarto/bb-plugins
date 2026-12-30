@@ -1,6 +1,6 @@
 // The menu on a project's header: right-click, keyboard and the phone's sheet.
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "bun:test";
+import { afterEach, beforeEach, describe, it } from "vite-plus/test";
 import { failedRead } from "@bb-plugins/testing/unanswered";
 import type { ProjectFolder } from "../lib/rpc-contract.ts";
 import {

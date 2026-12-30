@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { execFile } from "node:child_process";
 import { cases } from "./cases.ts";
 import { inputKey, plan } from "./benchmark.ts";

@@ -1,6 +1,6 @@
 import "./helpers/dom.ts";
 import "./helpers/bb-keybindings.ts";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test } from "vite-plus/test";
 import { act } from "react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { mountLinkHints } from "../src/app/link-hints.ts";

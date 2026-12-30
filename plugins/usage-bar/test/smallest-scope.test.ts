@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { parseAntigravityUsage } from "../src/server/lib/antigravity.ts";
 import { builtinAccount, measurementSchema } from "../src/server/lib/builtin.ts";
 import { createMenuState } from "../src/server/lib/menu-state.ts";

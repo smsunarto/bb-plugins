@@ -1,3 +1,4 @@
+import { browserScript } from "@bb-plugins/testing/browser";
 /**
  * A select says by its colour whether something is chosen: the placeholder is muted, a value is in
  * full ink. In Chromium, with Tailwind's rules for the rendered classes, on a desktop and a phone,
@@ -5,8 +6,7 @@
  */
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
-import { build } from "bun";
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { compile } from "tailwindcss";
 import { chromium } from "playwright-core";
 
@@ -15,25 +15,12 @@ const MUTED = "rgb(120, 120, 120)";
 const OWN = "rgb(200, 100, 0)";
 
 test("an empty select is muted and a chosen value is in full ink, unless its caller says", async () => {
-  const built = await build({
-    entrypoints: [new URL("./fixtures/select-colour-entry.tsx", import.meta.url).pathname],
-    target: "browser",
-    define: { "process.env.NODE_ENV": '"production"' },
-    plugins: [
-      {
-        // bb's page supplies the icon set; a colour has no use for it.
-        name: "no-icons",
-        setup(builder) {
-          builder.onResolve({ filter: /^\.\/icon$/ }, () => ({ path: "icon", namespace: "stub" }));
-          builder.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
-            contents: "export const Icon = () => null;",
-            loader: "js",
-          }));
-        },
-      },
-    ],
-  });
-  const script = await built.outputs.find((output) => output.path.endsWith(".js"))!.text();
+  const script = await browserScript(
+    new URL("./fixtures/select-colour-entry.tsx", import.meta.url).pathname,
+    {
+      stub: { specifier: "./icon", source: "export const Icon = () => null;" },
+    },
+  );
   const path = createRequire(import.meta.url).resolve("tailwindcss/index.css");
   const { build: rules } = await compile(
     `@import "tailwindcss";

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentInfo } from "../../core/environments";
 import { type EnvironmentPull, type ForgeRead, type ThreadPullRequest } from "../../core/sourceControl";
 import { detailsDue, ENVIRONMENT_PAGE, LIVE_DETAIL_MS, pullToShow, shownEnvironments } from "./environments-logic";

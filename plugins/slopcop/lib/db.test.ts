@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 import { createStore, MIGRATIONS, repairIssueSchema, repairKeywordSchema } from "./db";
 import type { Run } from "./types";
 

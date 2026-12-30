@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { ComposerSelection, NewThreadComposerProps } from "@get-bb/plugin-sdk/app";
 import { useContext, useRef, type ComponentType } from "react";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
 import {
   BbComposer,
   BbHandle,

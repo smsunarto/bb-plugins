@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { parseDataFile } from "./data";
 import type { Value } from "./types";
 import { ancestry, readWaterfall, requestLabel, type Waterfall } from "./waterfall";

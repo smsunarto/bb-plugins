@@ -2,7 +2,7 @@ import { problem } from "./native-snapshots.ts";
 import { TasksError } from "./tasks-client.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, vi } from "vitest";
+import { expect, test, vi } from "vite-plus/test";
 import { crewSpawns, pendingInteraction, seedIssueThread } from "../../test/test-host.ts";
 import {
   otherScope,

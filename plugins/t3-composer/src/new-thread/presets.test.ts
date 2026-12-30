@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 import { chosenPreset, defaults, presetSelection, readPresets } from "./presets";
 
 const code = defaults[0]!;

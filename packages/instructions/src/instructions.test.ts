@@ -1,4 +1,4 @@
-import { afterAll, test } from "bun:test";
+import { afterAll, test } from "vite-plus/test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

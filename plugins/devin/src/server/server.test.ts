@@ -1,4 +1,4 @@
-import { afterAll, test } from "bun:test";
+import { afterAll, test } from "vite-plus/test";
 import assert from "node:assert/strict";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";

@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { brotliDecompressSync } from "node:zlib";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import {
   PATCH_FIXTURES_DIR,
   listPatchFixtures,

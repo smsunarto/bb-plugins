@@ -1,5 +1,5 @@
 // The per-project orientation default: what `defaults` stores and what `start` does with it.
-import { expect, onTestFinished, test } from "bun:test";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 
 import { MIGRATIONS, createDefaultsStore } from "../src/server/core.ts";

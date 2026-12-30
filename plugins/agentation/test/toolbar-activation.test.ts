@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { createElement, Profiler, useState } from "react";
 import type { AgentationProps } from "../vendor/agentation/dist/index.mjs";
@@ -142,7 +142,7 @@ test("hover identifies page content and excludes launcher children without searc
   const launcherIcon = view.getByText("Launcher");
   const hitTest = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
   Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => target });
-  const queries = spyOn(document, "querySelector");
+  const queries = vi.spyOn(document, "querySelector");
   try {
     fireEvent.mouseMove(target, { clientX: 20, clientY: 60 });
     expect(root.textContent).toContain("Inspect this");
@@ -180,7 +180,7 @@ test("a mounted idle toolbar skips scroll updates and still activates from a lat
   expect(commits).toBe(idle);
 
   const leaf = document.createElement("span");
-  const search = spyOn(leaf, "querySelector");
+  const search = vi.spyOn(leaf, "querySelector");
   const wrapper = document.createElement("div");
   const frame = document.createElement("iframe");
   wrapper.append(frame);

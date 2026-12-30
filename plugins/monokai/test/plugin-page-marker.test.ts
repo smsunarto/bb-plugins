@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { mountPluginPageMarker } from "../app/plugin-page-marker.ts";
 
@@ -269,7 +269,7 @@ test("a streaming main chat costs no search, and a marked panel is not written a
   const writes: MutationRecord[] = [];
   const watcher = new MutationObserver((records) => writes.push(...records));
   watcher.observe(element, { attributes: true });
-  const search = spyOn(Element.prototype, "querySelectorAll");
+  const search = vi.spyOn(Element.prototype, "querySelectorAll");
   try {
     for (let row = 0; row < 5; row++) {
       const added = document.createElement("p");

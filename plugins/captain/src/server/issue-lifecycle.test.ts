@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { captainSession, expectCliOk, seedIssueThread } from "../../test/test-host.ts";
 import { uuid, V2Fake } from "../../test/tasks-v2-fake.ts";
 import { liveStatusFromThread } from "./issues.ts";

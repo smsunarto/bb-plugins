@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 import { Gallery, ImageSearch } from "./webMedia";
 import { useImageSearch } from "../webLookups";
 import { useImageUrl } from "./media";

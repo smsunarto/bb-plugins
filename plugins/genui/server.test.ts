@@ -5,7 +5,7 @@ import {
   makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import plugin from "./server";
 
 it("serves the same pinned player with and without Brotli and revalidates each variant", async () => {

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { captainContract, CAPTAINS_TAG, HIDDEN_CAPTAINS_TAG } from "../contract/rpc.ts";
 import { captainHost, giveOwnProject, newCaptain } from "../../test/test-host.ts";
 

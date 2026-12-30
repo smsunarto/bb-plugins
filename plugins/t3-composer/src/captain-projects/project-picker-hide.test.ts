@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { publishHiddenProjectIds, resetHiddenProjects } from "./hidden-projects";
 import { mountProjectPickerHide } from "./project-picker-hide";
 

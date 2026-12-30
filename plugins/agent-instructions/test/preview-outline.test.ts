@@ -1,9 +1,9 @@
-/// <reference types="bun-types" />
+import { browserScript } from "@bb-plugins/testing/browser";
 /**
  * The outline beside the Preview's text, in Chromium: where a click stops, what the browser scrolls
  * by itself and when it says so are the whole subject, and jsdom has none of it.
  */
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -16,13 +16,10 @@ let browser: Browser;
 let script: string;
 
 beforeAll(async () => {
-  const built = await Bun.build({
-    entrypoints: [join(import.meta.dir, "preview-outline.page.tsx")],
-    target: "browser",
-    // The SDK's test page needs React's development build.
+  script = await browserScript(join(import.meta.dirname, "preview-outline.page.tsx"), {
+    format: "es",
     define: { "process.env.NODE_ENV": '"development"' },
   });
-  script = await built.outputs[0]!.text();
   browser = await chromium.launch();
 });
 afterAll(() => browser?.close());
@@ -35,7 +32,7 @@ async function styles(page: Page): Promise<string> {
   const file = createRequire(import.meta.url).resolve("tailwindcss/index.css");
   const loadStylesheet = async () => ({
     path: file,
-    base: import.meta.dir,
+    base: import.meta.dirname,
     content: readFileSync(file, "utf8"),
   });
   return (await compile('@import "tailwindcss";', { loadStylesheet })).build(

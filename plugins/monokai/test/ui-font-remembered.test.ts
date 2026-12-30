@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
@@ -40,10 +40,12 @@ test.each(["content script first", "slot first"])(
   "a reload keeps the setting's font when the old build ends its %s",
   async (order) => {
     localStorage.setItem("bb-monokai:ui-font", "SF Pro");
-    const load = (build: string): Promise<typeof import("../app/ui-font-bridge.ts")> =>
-      import(`../app/ui-font-bridge.ts?${order}-${build}`);
+    const load = () => {
+      vi.resetModules();
+      return import("../app/ui-font-bridge.ts");
+    };
     const settings = { settings: { uiFont: "SF Pro" } };
-    const [before, after] = [await load("old"), await load("new")];
+    const [before, after] = [await load(), await load()];
     const signal = new AbortController().signal;
 
     const oldScript = before.mountRememberedUiFont({ signal });

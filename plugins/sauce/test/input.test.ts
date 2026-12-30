@@ -1,5 +1,5 @@
 // Fast looks, text and keys, per-step frames, and browser failures that carry a code.
-import { expect, onTestFinished, test } from "bun:test";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 
 import { BrowserCommandError } from "../src/server/browser.ts";

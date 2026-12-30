@@ -4,7 +4,7 @@
  * press keeps the hover under it, a held touch keeps rest, an open trigger keeps
  * its open fill, a mouse click draws no ring, and the keyboard ring stays.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { chromium, type Browser, type Page } from "playwright-core";
 

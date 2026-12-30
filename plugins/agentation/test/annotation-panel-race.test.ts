@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test } from "vite-plus/test";
 import type { StoredAnnotation } from "../lib/afs.ts";
 import { installAgentationDom, makeStoredAnnotation } from "./fixtures.ts";
 

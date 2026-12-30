@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { FILES, plugin } from "../../test/fixture.ts";
 import { host } from "../../test/host.ts";
 

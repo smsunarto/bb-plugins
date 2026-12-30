@@ -1,25 +1,16 @@
+import { browserScript } from "@bb-plugins/testing/browser";
 /** Opens the real toolbar over a composer in Chromium and measures that Send stays free. */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { readFileSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { clearanceShift } from "../lib/toolbar-clearance.ts";
-
-// This package's types leave out Bun's globals, which clash with the DOM's here.
-declare const Bun: {
-  build(options: object): Promise<{ outputs: { text(): Promise<string> }[] }>;
-};
 
 const APP_CSS = readFileSync(new URL("../app.css", import.meta.url), "utf8");
 
 let browser: Browser;
 let script: string;
 beforeAll(async () => {
-  const built = await Bun.build({
-    entrypoints: [new URL("./toolbar-clearance-page.tsx", import.meta.url).pathname],
-    target: "browser",
-    define: { "process.env.NODE_ENV": '"production"' },
-  });
-  script = await built.outputs[0]!.text();
+  script = await browserScript(new URL("./toolbar-clearance-page.tsx", import.meta.url).pathname);
   browser = await chromium.launch();
 });
 afterAll(() => browser.close());

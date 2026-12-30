@@ -4,7 +4,7 @@ import {
   makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
-import { onTestFinished } from "vitest";
+import { onTestFinished } from "vite-plus/test";
 import plugin from "../src/server/server.ts";
 import type { Advisor } from "../src/shared/contract.ts";
 

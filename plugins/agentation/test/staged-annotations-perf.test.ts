@@ -1,14 +1,7 @@
-import { afterEach, expect, mock, test } from "bun:test";
-import { runIsolatedChildTest } from "./fixtures.ts";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 
 // Isolate module mocks in a child process so they never leak to other test files.
-if (
-  !runIsolatedChildTest(
-    "BB_AGENTATION_STAGED_PERF_CHILD",
-    import.meta.url,
-    "staged annotations empty-batch draft isolation and narrow observer",
-  )
-) {
+{
   const { installDom } = await import("@bb-plugins/testing");
   installDom();
   const { installTestPluginRuntime } = await import("@get-bb/plugin-sdk/testing/app");
@@ -79,7 +72,7 @@ if (
     },
   };
 
-  mock.module("@get-bb/plugin-sdk/app", () => ({
+  vi.doMock("@get-bb/plugin-sdk/app", () => ({
     ...realSdk,
     experimental_usePluginId: () => "agentation",
     useComposer: useTrackedComposer,

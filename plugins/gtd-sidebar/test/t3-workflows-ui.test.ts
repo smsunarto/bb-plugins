@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, it, mock } from "bun:test";
+import { afterEach, describe, it, vi } from "vite-plus/test";
 import type {
   PluginSidebarThread,
   PluginSidebarThreadsState,
@@ -12,17 +12,10 @@ import {
   makeSettledThread,
   makeSidebarProjects,
   makeSidebarThread,
-  runIsolatedBunSuite,
   withOpenGate,
 } from "./helpers.ts";
 
-if (process.env.GTD_T3_WORKFLOWS_UI_CHILD !== "1") {
-  it(
-    "T3 workflows UI passes the isolated React suite",
-    () => runIsolatedBunSuite(import.meta.url, "GTD_T3_WORKFLOWS_UI_CHILD"),
-    60_000,
-  );
-} else {
+{
   installInboxDomShims();
   const { act, cleanup, fireEvent, screen, waitFor, within } =
     await import("@testing-library/react");
@@ -98,7 +91,7 @@ if (process.env.GTD_T3_WORKFLOWS_UI_CHILD !== "1") {
   }
   fakeSdk = createFakeSdk();
 
-  mock.module("@get-bb/plugin-sdk/app", () => ({
+  vi.doMock("@get-bb/plugin-sdk/app", () => ({
     ...sdk,
     experimental_useSidebarThreads: () => sidebarState,
     experimental_useThreadActions: (thread: { id: string }) => [
@@ -168,8 +161,8 @@ if (process.env.GTD_T3_WORKFLOWS_UI_CHILD !== "1") {
   }));
 
   const openGate = await withOpenGate();
-  mock.module("../hooks/use-list-gate.ts", () => openGate);
-  mock.module("../hooks/use-lifecycle", () => ({
+  vi.doMock("../hooks/use-list-gate.ts", () => openGate);
+  vi.doMock("../hooks/use-lifecycle", () => ({
     useLifecycle: () => lifecycle,
   }));
 

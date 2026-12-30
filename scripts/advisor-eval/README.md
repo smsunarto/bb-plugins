@@ -14,7 +14,7 @@ Every case rests on a fact, not on taste: a planted bug, a part of the task that
 ## Check the cases
 
 ```sh
-bun test scripts/advisor-eval.test.ts
+vp test run scripts/advisor-eval.test.ts
 ```
 
 No model runs. Every case has a reference reply that passes and a near miss that fails for the reason given. The repository's test suite runs this too.

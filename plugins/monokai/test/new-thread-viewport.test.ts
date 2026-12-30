@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { mountNewThreadLayout } from "../app/new-thread-layout.ts";
 
@@ -71,7 +71,7 @@ test("only searches for desktop wrappers while the desktop media query matches",
   mountNewThreadLayout({ signal: controller.signal });
   const unrelated = document.createElement("div");
   unrelated.append(document.createElement("p"));
-  const search = mock(() => document.querySelectorAll("never-matches"));
+  const search = vi.fn(() => document.querySelectorAll("never-matches"));
   Object.defineProperty(unrelated, "querySelectorAll", { value: search });
   document.body.append(unrelated);
   const home = viewport();

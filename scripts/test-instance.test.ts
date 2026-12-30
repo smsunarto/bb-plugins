@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -551,7 +551,7 @@ describe("one verification at a time", () => {
       write(owned.state, JSON.stringify(busy));
       write(join(owned.data, "keep"), "data");
       const call = (command: string, thread: string) =>
-        spawnSync(process.execPath, [join(import.meta.dir, "test-instance.ts"), command], {
+        spawnSync("bun", [join(import.meta.dirname, "test-instance.ts"), command], {
           env: { ...process.env, BB_TEST_INSTANCE_ROOT: root, BB_THREAD_ID: thread },
           encoding: "utf8",
         });
@@ -758,14 +758,10 @@ describe("writes stay inside the instance", () => {
     return { root, owned };
   };
   const down = (root: string, extra: Record<string, string> = {}) =>
-    spawnSync(
-      process.execPath,
-      [join(import.meta.dir, "test-instance.ts"), "down", "--name", "thr_old"],
-      {
-        env: { ...process.env, BB_TEST_INSTANCE_ROOT: root, ...extra },
-        encoding: "utf8",
-      },
-    );
+    spawnSync("bun", [join(import.meta.dirname, "test-instance.ts"), "down", "--name", "thr_old"], {
+      env: { ...process.env, BB_TEST_INSTANCE_ROOT: root, ...extra },
+      encoding: "utf8",
+    });
 
   test.skipIf(!bus)("down removes a stopped instance whose bb package was pruned", () => {
     const { root, owned } = instance(LAYOUT);
@@ -832,14 +828,10 @@ describe("writes stay inside the instance", () => {
     );
     for (const layout of [undefined, 3, 4]) {
       const { root, owned } = instance(layout);
-      const result = spawnSync(
-        process.execPath,
-        [join(import.meta.dir, "test-instance.ts"), "gc"],
-        {
-          env: { ...process.env, BB_TEST_INSTANCE_ROOT: root, PATH: `${bin}:${process.env.PATH}` },
-          encoding: "utf8",
-        },
-      );
+      const result = spawnSync("bun", [join(import.meta.dirname, "test-instance.ts"), "gc"], {
+        env: { ...process.env, BB_TEST_INSTANCE_ROOT: root, PATH: `${bin}:${process.env.PATH}` },
+        encoding: "utf8",
+      });
       // gc skips it outright; it never reaches stop(), which would also refuse.
       if (bus) expect([result.status, result.stdout]).toEqual([0, ""]);
       expect(readFileSync(join(owned.data, "keep"), "utf8")).toBe("data");
@@ -855,15 +847,15 @@ describe("writes stay inside the instance", () => {
 });
 
 describe("source copy content", () => {
-  test("Moon cache writes never trigger a reload in the test mirror", () => {
+  test("Vite+ cache writes never trigger a reload in the test mirror", () => {
     const checkout = scratch("checkout");
     const src = scratch("mirror");
-    write(join(checkout, ".moon/workspace.yml"), "projects: []");
+    write(join(checkout, "vite.config.ts"), "export default {}");
     syncSource(src, checkout);
-    write(join(checkout, ".moon/cache/runReport.json"), "{}");
-    write(join(checkout, ".moon/docker/sources/plugins/a/server.ts"), "unused");
+    write(join(checkout, ".vite-plus/cache/runReport.json"), "{}");
+    write(join(checkout, "plugins/a/.vite-plus/cache/log"), "unused");
     expect(syncSource(src, checkout)).toEqual([]);
-    expect(readdirSync(join(src, ".moon"))).toEqual(["workspace.yml"]);
+    expect(existsSync(join(src, ".vite-plus"))).toBe(false);
   });
 
   test(".env files stay out at every depth, and ones copied earlier are removed", () => {
@@ -1046,7 +1038,8 @@ describe.skipIf(!systemdUserAvailable())("teardown", () => {
         maxSeconds: 60,
       },
     );
-    for (let i = 0; i < 100 && !existsSync(out); i++) Bun.sleepSync(50);
+    for (let i = 0; i < 100 && !existsSync(out); i++)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     expect(readFileSync(out, "utf8")).toBe("${HOME}/arg|${HOME}/env");
   });
 
@@ -1065,7 +1058,8 @@ describe.skipIf(!systemdUserAvailable())("teardown", () => {
       stopSeconds: 2,
     });
     try {
-      for (let i = 0; i < 200 && !existsSync(marker); i++) Bun.sleepSync(50);
+      for (let i = 0; i < 200 && !existsSync(marker); i++)
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
       const pid = Number(readFileSync(marker, "utf8"));
       expect(pidsIn(unit)).toContain(String(pid));
       // stat after "comm) ": state ppid pgrp session. Its own group and session.

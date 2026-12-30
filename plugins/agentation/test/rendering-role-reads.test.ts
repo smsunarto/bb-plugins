@@ -6,7 +6,7 @@
 // test file in this process. It only counts, and replaces one file's contents
 // while `edited` is set.
 
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import * as fs from "node:fs";
 
 import type { StoredAnnotation } from "../lib/afs.ts";
@@ -16,7 +16,7 @@ const realReadFileSync = fs.readFileSync;
 const reads = new Map<string, number>();
 let edited: { suffix: string; text: string } | null = null;
 
-mock.module("node:fs", () => ({
+vi.doMock("node:fs", () => ({
   ...fs,
   readFileSync: (...args: Parameters<typeof realReadFileSync>) => {
     const [path] = args;

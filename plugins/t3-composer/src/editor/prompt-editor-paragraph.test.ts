@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { getSchema } from "@tiptap/core";
 import { promptEditorExtensions } from "./prompt-editor-extensions";
 import { Node } from "@tiptap/pm/model";

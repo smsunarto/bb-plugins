@@ -73,7 +73,7 @@ export function rebuildPackedFrontend(pluginDir: string): string {
 
 export function selectFrontendDirectories(
   args: string[],
-  root = resolve(import.meta.dir, ".."),
+  root = resolve(import.meta.dirname, ".."),
 ): string[] {
   if (args.length === 1 && args[0] === "--all") {
     return publishableWorkspacePlugins(root)

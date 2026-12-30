@@ -1,6 +1,6 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { Effect } from "effect";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { changeKeySchema } from "../core/ids.ts";
 import type { ChangeDetail } from "../core/review.ts";
 import { createActions } from "./actions.ts";

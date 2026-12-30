@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "bun:test";
+import { afterEach, describe, it } from "vite-plus/test";
 import type { ExperimentalSidebarNavigationItem } from "@get-bb/plugin-sdk/app";
 import { installReactDom, makeNavItem as item, setWindowMatchMedia } from "./helpers.ts";
 

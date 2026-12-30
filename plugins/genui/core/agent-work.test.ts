@@ -2,7 +2,7 @@
 // compile and read back; readers order, raise and label what agents write.
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { examplesOf } from "../examples";
 import { checkSpec } from "../fallback";
 import { TAUGHT_COMPONENTS } from "./catalog";

@@ -11,7 +11,7 @@ import {
   Undo02Icon,
   Wrench01Icon,
 } from "@hugeicons/core-free-icons";
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ICONS } from "./icons.tsx";

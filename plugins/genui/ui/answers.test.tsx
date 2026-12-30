@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import type { ComposerDraftReplacement, ComposerDraftSnapshot, ComposerMention, PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { sheetFor } from "./answerSheet";
 import { SlotFence } from "./SlotFence";
 

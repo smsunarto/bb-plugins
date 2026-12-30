@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript6";
 
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { affected, readWorkspaces } from "./workspace-dependencies";
 import { touchedPluginDirs } from "./test-instance";
 
@@ -42,7 +42,10 @@ test("test support does not propagate into runtime reloads", () => {
 test("literal cross-workspace imports are covered by runtime or explicit test edges", () => {
   const missing: string[] = [];
   for (const workspace of graph) {
-    for (const local of new Bun.Glob("**/*.{ts,tsx,js,jsx,mjs,cjs,mts}").scanSync(workspace.dir)) {
+    for (const local of globSync("**/*.{ts,tsx,js,jsx,mjs,cjs,mts}", {
+      cwd: workspace.dir,
+      exclude: ["**/node_modules/**", "**/dist/**"],
+    })) {
       if (/(^|\/)(node_modules|dist|vendor|fixtures|gallery)\//.test(local)) continue;
       const file = join(workspace.dir, local);
       const testOnly = /(^|\/)(__tests__|tests|test)\/|\.(test|spec)\./.test(local);

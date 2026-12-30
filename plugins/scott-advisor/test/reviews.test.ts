@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vite-plus/test";
 import { start } from "./fake-bb.ts";
 
 /** Lets work the plugin does not wait for, such as a summary, finish. */

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { ComposerDraftSnapshot, ComposerMention } from "@get-bb/plugin-sdk/app";
 import {
   completedKeywords,

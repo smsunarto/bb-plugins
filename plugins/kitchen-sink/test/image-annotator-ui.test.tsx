@@ -1,9 +1,9 @@
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import type { PluginComposerScope } from "@get-bb/plugin-sdk/app";
 
 installDom();
-const { act, fireEvent, screen, waitFor, within } = await import("@testing-library/react");
+const { act, cleanup, fireEvent, screen, waitFor, within } = await import("@testing-library/react");
 const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { AnnotatorOverlay } = await import("../src/app/image-annotator/Annotator.tsx");
 const { annotateRequest, annotateTarget, closeAnnotator, openAnnotator } =
@@ -93,6 +93,7 @@ afterEach(async () => {
   act(() => closeAnnotator());
   // The closed editor gives back its text box's history entry a moment later.
   await waitFor(() => expect(window.history.state?.ksAnnotatorTextBox).toBeUndefined());
+  cleanup();
   // Tests that seed history leave on their own entry; the next test starts on a fresh one.
   window.history.pushState(null, "", "/");
   frameSize = { ...IMAGE };
@@ -705,11 +706,11 @@ test("typing is kept when the next press goes to the image or a button, with no 
 
   await waitFor(() => expect(annotateRequest()).toBeNull());
   const { draft, submits } = slot.inspection.composer;
-  expect(draft.text).toStartWith(
-    "Context first\n\nI annotated the attached image `shot-annotated.png`",
-  );
+  expect(
+    draft.text?.startsWith("Context first\n\nI annotated the attached image `shot-annotated.png`"),
+  ).toBe(true);
   expect(draft.text).toContain("1. at (20, 20) — Button is cut off on phones");
-  expect(draft.text).toEndWith("\n\nFix it");
+  expect(draft.text?.endsWith("\n\nFix it")).toBe(true);
   expect(draft.attachments.map(({ path }) => path)).toEqual(["attachments/shot-annotated.png"]);
   expect(submits).toEqual([]);
 });

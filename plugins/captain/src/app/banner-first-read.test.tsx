@@ -7,7 +7,7 @@
  */
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { useState, type ComponentType } from "react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import { activeTasksTag, asksTag, notesTag } from "../contract/rpc.ts";
 import type { ShipReviewResult, ShipSummary } from "../contract/ship.ts";

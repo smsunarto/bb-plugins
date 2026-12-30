@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, test, vi } from "vite-plus/test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -23,10 +23,10 @@ import { usageBarPlugin } from "../src/server/server.ts";
 async function startMenu(
   options: CreateFakePluginHostOptions,
   readAntigravity: AntigravityReader = async () => null,
-  prepare: (bb: ReturnType<typeof createFakePluginHost>["bb"]) => void = () => {},
+  prepare: (bb: ReturnType<typeof createFakePluginHost>["bb"]) => void | Promise<void> = () => {},
 ) {
   const { bb, harness } = createFakePluginHost({ pluginId: "usage-bar", ...options });
-  prepare(bb);
+  await prepare(bb);
   await usageBarPlugin({ readAntigravity })(bb);
   const service = harness.behavior.runService("menu-bar");
   return {
@@ -73,7 +73,8 @@ async function buildWith(
     }
     const helper = join(import.meta.dirname, "../src/host/helper.ts");
     const { stdout } = spawnSync(
-      process.execPath,
+      // This subprocess loads BB's native text imports with the pinned Bun runtime.
+      join(import.meta.dirname, "../../../node_modules/.bin/bun"),
       [
         "-e",
         `const { buildHelper } = await import(${JSON.stringify(helper)});
@@ -160,7 +161,7 @@ test("concurrent builds stage separately and leave one complete helper directory
     { builds: 3 },
   )) as Built;
   expect(result.built).toHaveLength(1);
-  expect(result.built[0]).toEndWith("/Library/Caches/bb-usage-bar/helper/UsageBar");
+  expect(result.built[0]?.endsWith("/Library/Caches/bb-usage-bar/helper/UsageBar")).toBe(true);
   expect(result.files).toEqual([
     "UsageBar",
     "UsageBar.swift",
@@ -187,7 +188,7 @@ test("a new revision rebuilds at the same path and removes per-revision builds",
       },
     },
   )) as Built;
-  expect(result.built[0]).toEndWith("/Library/Caches/bb-usage-bar/helper/UsageBar");
+  expect(result.built[0]?.endsWith("/Library/Caches/bb-usage-bar/helper/UsageBar")).toBe(true);
   expect(result.binary).toBe("bin");
   expect(result.revision).not.toBe("0000000000000000");
   // The running helper's lock stays; the legacy builds are gone.
@@ -680,7 +681,7 @@ test("dev bb instances idle instead of drawing a second menu bar", async () => {
 });
 
 /**
- * Bun's fake timers leave `setImmediate` real, and the Effect scheduler runs on it,
+ * The Effect scheduler runs on `setImmediate`. Keep it real
  * so flushing immediates lets every fiber and promise settle between timer steps.
  */
 async function settle() {
@@ -688,32 +689,40 @@ async function settle() {
 }
 async function advance(ms: number) {
   for (let elapsed = 0; elapsed < ms; elapsed += 1_000) {
-    jest.advanceTimersByTime(1_000);
+    vi.advanceTimersByTime(1_000);
     await settle();
   }
 }
 
 test("unchanged reads only redraw on the heartbeat and Refresh boundaries", async () => {
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   let reads = 0;
   let inFlight = 0;
   let offline = false;
-  const { harness, stop } = await startMenu({
-    dataDir: "/srv/bb",
-    sdk: {
-      hosts: { list: async () => [mac] },
-      plugins: {
-        experimental_discoverRpc: async () => [{ pluginId: "account-pool" }],
-        callRpc: async ({ method }) => {
-          if (method === "account.refreshUsage") return null;
-          reads++;
-          if (offline) throw new Error("offline");
-          return [{ ...poolAccount, inFlight }];
+  const { harness, stop } = await startMenu(
+    {
+      dataDir: "/srv/bb",
+      sdk: {
+        hosts: { list: async () => [mac] },
+        plugins: {
+          experimental_discoverRpc: async () => [{ pluginId: "account-pool" }],
+          callRpc: async ({ method }) => {
+            if (method === "account.refreshUsage") return null;
+            reads++;
+            if (offline) throw new Error("offline");
+            return [{ ...poolAccount, inFlight }];
+          },
         },
       },
+      experimental_callHostRpc: () => ({ status: "ok" }),
     },
-    experimental_callHostRpc: () => ({ status: "ok" }),
-  });
+    undefined,
+    // Antigravity answers independently. Start with its known absence so its
+    // first reply cannot race the quota and add a fourth, unrelated render.
+    (bb) => bb.storage.kv.set("last-had-account", { antigravity: false }),
+  );
   const send = async (type: "menuOpened" | "refresh") => {
     await harness.behavior.experimental_emitHostSignal("mac", "menu", { type });
     await settle();
@@ -756,7 +765,7 @@ test("unchanged reads only redraw on the heartbeat and Refresh boundaries", asyn
     ).toEqual(["Couldn't refresh usage. Showing the last reading.", null]);
   } finally {
     await stop();
-    jest.useRealTimers();
+    vi.useRealTimers();
   }
 });
 
@@ -792,7 +801,9 @@ test("a duplicate publication retries a failed host without redrawing its health
 });
 
 test("a late render drops queued work after disconnect and reconnect gets the current menu", async () => {
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   const mini = makeHostResponse({ id: "mini", status: "connected" });
   let connected = [mac, mini];
   let release!: () => void;
@@ -827,12 +838,14 @@ test("a late render drops queued work after disconnect and reconnect gets the cu
   } finally {
     release();
     await stop();
-    jest.useRealTimers();
+    vi.useRealTimers();
   }
 });
 
 test("every 15 seconds the menu lists hosts again and draws on newly connected Macs", async () => {
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   let lists = 0;
   const menu = await startMenu({
     dataDir: "/srv/bb",
@@ -852,12 +865,14 @@ test("every 15 seconds the menu lists hosts again and draws on newly connected M
     expect(renders(menu.harness, "mac").at(-1)).toEqual({ refreshing: false, error: null });
   } finally {
     await menu.stop();
-    jest.useRealTimers();
+    vi.useRealTimers();
   }
 });
 
 test("a source read that never answers neither stops polling nor piles up", async () => {
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   let lists = 0;
   let discoveries = 0;
   const menu = await startMenu({
@@ -885,12 +900,14 @@ test("a source read that never answers neither stops polling nor piles up", asyn
     expect(discoveries).toBe(1);
   } finally {
     await menu.stop();
-    jest.useRealTimers();
+    vi.useRealTimers();
   }
 });
 
 test("Refresh works again after Account Pooler never answers a refresh", async () => {
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   let refreshes = 0;
   const menu = await startMenu({
     dataDir: "/srv/bb",
@@ -912,7 +929,7 @@ test("Refresh works again after Account Pooler never answers a refresh", async (
     expect(refreshes).toBe(2);
   } finally {
     await menu.stop();
-    jest.useRealTimers();
+    vi.useRealTimers();
   }
 });
 
@@ -971,7 +988,9 @@ test("polls read Antigravity from cache and Refresh asks for a fresh read", asyn
 });
 
 test("a hung Antigravity read never holds Refresh", async () => {
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   let reads = 0;
   const menu = await startMenu(
     {
@@ -997,7 +1016,7 @@ test("a hung Antigravity read never holds Refresh", async () => {
     expect(reads).toBe(before + 1);
   } finally {
     await menu.stop();
-    jest.useRealTimers();
+    vi.useRealTimers();
   }
 });
 
@@ -1053,7 +1072,9 @@ test("a background Antigravity read is drawn as soon as it lands", async () => {
 });
 
 test("until a host list arrives, polls start no quota readers", async () => {
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   let reads = 0;
   let discoveries = 0;
   let listed = false;
@@ -1096,12 +1117,14 @@ test("until a host list arrives, polls start no quota readers", async () => {
     expect(discoveries).toBe(2);
   } finally {
     await menu.stop();
-    jest.useRealTimers();
+    vi.useRealTimers();
   }
 });
 
 test("an unknown host gets one probe and quota polling stops after an unsupported reply", async () => {
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   let reads = 0;
   let discoveries = 0;
   const menu = await startMenu(
@@ -1135,12 +1158,14 @@ test("an unknown host gets one probe and quota polling stops after an unsupporte
     expect(renders(menu.harness, "linux")).toHaveLength(1);
   } finally {
     await menu.stop();
-    jest.useRealTimers();
+    vi.useRealTimers();
   }
 });
 
 test("idle heartbeats keep looking for Macs without reading accounts, then resume on reconnect", async () => {
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   let lists = 0;
   let discoveries = 0;
   let accountReads = 0;
@@ -1199,7 +1224,7 @@ test("idle heartbeats keep looking for Macs without reading accounts, then resum
     expect(discoveries).toBe(5);
   } finally {
     await menu.stop();
-    jest.useRealTimers();
+    vi.useRealTimers();
   }
 });
 
@@ -1268,7 +1293,9 @@ test("a restart draws no item for a provider last known absent, even when its fi
 });
 
 test("a Mac that connects late first gets every provider that may have an account", async () => {
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   let connected: (typeof mac)[] = [];
   const menu = await startMenu(
     {
@@ -1297,12 +1324,14 @@ test("a Mac that connects late first gets every provider that may have an accoun
     ]);
   } finally {
     await menu.stop();
-    jest.useRealTimers();
+    vi.useRealTimers();
   }
 });
 
 test("a stored value that never answers neither holds back the menu nor the shutdown", async () => {
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   let writes = 0;
   const menu = await startMenu(
     {
@@ -1326,12 +1355,14 @@ test("a stored value that never answers neither holds back the menu nor the shut
   } finally {
     // Stopping waits for every fiber, the hung writes included.
     await menu.stop();
-    jest.useRealTimers();
+    vi.useRealTimers();
   }
 });
 
 test("a slow write of what each provider had never replaces a newer one", async () => {
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   let land: (provider: MenuProvider | null) => void = () => {};
   let writes = 0;
   let stored: unknown;
@@ -1362,6 +1393,6 @@ test("a slow write of what each provider had never replaces a newer one", async 
     expect(stored).toEqual({ codex: true, claude: false, antigravity: true });
   } finally {
     await menu.stop();
-    jest.useRealTimers();
+    vi.useRealTimers();
   }
 });

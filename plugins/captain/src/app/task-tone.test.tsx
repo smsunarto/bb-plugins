@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** What the colour of a task says, in the Overview and the banner's Running tab at once. */
 import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test } from "vite-plus/test";
 import { type CaptainTaskItem, CREW_STATES } from "../contract/rpc.ts";
 import * as A from "../../test/app-fixtures.ts";
 import { formatActiveTaskState } from "./task-status.tsx";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { onTestFinished, test } from "bun:test";
+import { onTestFinished, test } from "vite-plus/test";
 import {
   createFakePluginHost,
   experimental_scanPublicSdkOnly as scan,
@@ -11,10 +11,23 @@ import { parseModels } from "../shared/models.ts";
 
 test("the provider depends only on public bb APIs", () => {
   const report = scan(join(import.meta.dirname, "../.."), {
-    allow: [/^bun:test$/, /^@bb-plugins\/(?:instructions|testing)$/],
+    allow: [/^@bb-plugins\/(?:instructions|testing)$/],
   });
   assert.ok(report.files.includes(join("src", "host", "host.ts")));
-  assert.deepEqual(report.violations, []);
+  const unexpected = report.violations.filter(
+    ({ file, reason, specifier }) =>
+      !(
+        file === "vite.config.ts" &&
+        reason === "outside-package" &&
+        specifier === "../../vite.package.config.ts"
+      ) &&
+      !(
+        file.includes(".test.") &&
+        reason === "outside-allowlist" &&
+        specifier === "vite-plus/test"
+      ),
+  );
+  assert.deepEqual(unexpected, []);
   assert.deepEqual(report.privateDependencies, []);
 });
 

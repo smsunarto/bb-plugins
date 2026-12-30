@@ -107,7 +107,7 @@ export const SF_PRO_FACES: Face[] = (["Text", "Display"] as const).flatMap((opti
 );
 
 type Pin = { url: string; sha256: string; faces: Record<string, string> };
-const PIN_PATH = join(import.meta.dir, "ui-font.sf-pro.json");
+const PIN_PATH = join(import.meta.dirname, "ui-font.sf-pro.json");
 /** The reviewed Apple download: its SHA-256 and the SHA-256 of every face it holds. */
 export const SF_PRO_PIN = JSON.parse(readFileSync(PIN_PATH, "utf8")) as Pin;
 

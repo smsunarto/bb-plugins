@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { diagramPicture } from "./diagramPicture";
 
 // jsdom has no canvas and decodes no images.
@@ -7,12 +7,12 @@ const canvases: HTMLCanvasElement[] = [];
 const context = { fillRect: vi.fn(), drawImage: vi.fn() };
 
 beforeEach(() => {
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
-    function (this: HTMLCanvasElement) {
-      canvases.push(this);
-      return context as never;
-    },
-  );
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (
+    this: HTMLCanvasElement,
+  ) {
+    canvases.push(this);
+    return context as never;
+  });
   vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,AA");
   HTMLImageElement.prototype.decode = async () => {};
 });

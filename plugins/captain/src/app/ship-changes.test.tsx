@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Request changes on a ship question: the same box as on a plan, in the banner and the Overview. */
 import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import type { QueueItem } from "../contract/queue.ts";
 import * as A from "../../test/app-fixtures.ts";
 import { resetDraftCache } from "./other-drafts.ts";

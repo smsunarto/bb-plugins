@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from "bun:test";
+import { beforeEach, expect, test } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import type { LocalServer, McpHealth, McpServer, SignInStart } from "../mcp/contract.ts";
 import { GATEWAY } from "../shared/gateway.ts";

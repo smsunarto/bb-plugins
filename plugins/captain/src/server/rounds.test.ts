@@ -1,5 +1,5 @@
 import { localReviewRepo, setup, key, H1, H2, finding, checks } from "../../test/review-round.ts";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import {
   captainSession,
   expectCliOk,

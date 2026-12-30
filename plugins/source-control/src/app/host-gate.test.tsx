@@ -2,7 +2,7 @@
 import { act, cleanup } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { useLayoutEffect } from "react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test } from "vite-plus/test";
 import { vcsActionSchema, type VcsAction } from "../core/change.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { useVcsActions } from "./branch-actions.tsx";

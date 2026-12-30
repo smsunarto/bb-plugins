@@ -7,7 +7,7 @@ import type {
   ExperimentalComposerRendererApi,
 } from "@get-bb/plugin-sdk/app";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { CatalogModel, CatalogProvider, ModelCatalog } from "../model-picker/catalog";
 import { ModelPicker } from "../model-picker/ModelPicker";
 import { clearAllDispatchToasts } from "../background-fire/toast-store";

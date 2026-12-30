@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { experimental_execHostFileCallback as execFile } from "@get-bb/plugin-sdk/process";
 import { Effect, Result } from "effect";
 import { createGhClient } from "./gh";

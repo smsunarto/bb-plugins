@@ -3,7 +3,7 @@
  * that only a definite answer counts, bounded, remembered for a while, and
  * asked only about `origin`.
  */
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { githubRepo } from "../core/ids.ts";
 import type { Exec, RunResult } from "../forge/github.ts";
 import { stubForge, type Parents } from "../../test/forge.ts";

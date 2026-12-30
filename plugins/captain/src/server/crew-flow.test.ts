@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { captainSession, writeDrive, makeShipProvider } from "../../test/test-host.ts";
 
 type StatusJson = { counts: Record<string, number>; rows: Record<string, unknown>[] };

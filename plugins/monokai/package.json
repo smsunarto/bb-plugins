@@ -72,15 +72,15 @@
   ],
   "devDependencies": {
     "@bb-plugins/testing": "workspace:*",
-    "@pierre/diffs": "^1.2.9",
-    "@types/node": "^22.0.0",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "bun-types": "1.5.0",
-    "hono": "^4.11.9",
-    "react": "19.2.8",
-    "react-dom": "19.2.8",
-    "zod": "^4.3.6"
+    "@pierre/diffs": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "hono": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "vite-plus": "catalog:",
+    "zod": "catalog:"
   },
   "scripts": {
     "dev": "bun run generate:theme && bb plugin dev .",
@@ -88,15 +88,15 @@
     "sync:code-theme": "bun run scripts/sync-code-theme.ts",
     "check:code-theme": "bun run scripts/sync-code-theme.ts --check",
     "check:theme": "bun run scripts/generate-theme.ts --check",
-    "check": "bun run typecheck && bun run check:theme",
-    "build": "bun run check && bb plugin build .",
-    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-monokai.tsbuildinfo",
-    "test": "bun test test/*.test.ts",
+    "check": "vp run typecheck && vp run check:theme",
+    "build": "vp run bundle",
+    "typecheck": "vp check --no-fmt --no-lint",
+    "test": "vp test run",
     "clean": "rm -rf dist"
   },
   "dependencies": {
     "@bb-plugins/ui": "workspace:*",
-    "@get-bb/plugin-sdk": "0.6.343"
+    "@get-bb/plugin-sdk": "catalog:"
   },
   "bundledDependencies": [
     "@bb-plugins/ui"

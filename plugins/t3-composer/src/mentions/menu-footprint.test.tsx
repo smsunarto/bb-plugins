@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 import type { ExperimentalComposerMentionSuggestion } from "@get-bb/plugin-sdk/app";
 import { MentionMenu } from "./MentionMenu";
 import type { MentionMenuState } from "./typeahead-suggestions";

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { createMenuState, type LastHad } from "../src/server/lib/menu-state.ts";
 import type { Source } from "../src/server/lib/sources.ts";
 import type { MenuProvider } from "../src/server/lib/pool.ts";

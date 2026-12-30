@@ -1,3 +1,5 @@
+import { browserScript } from "@bb-plugins/testing/browser";
+import { resolve } from "node:path";
 import { installDom } from "@bb-plugins/testing";
 import {
   BB_SIDEBAR_FOOTER_CSS,
@@ -6,7 +8,7 @@ import {
   layOutBbFooter,
 } from "@bb-plugins/testing/bb-sidebar-footer";
 import { pageCss } from "@bb-plugins/testing/page-css";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { footerCss } from "../src/app/footer-text.ts";
@@ -18,15 +20,6 @@ installDom();
 const { cleanup } = await import("@testing-library/react");
 const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { createResetChip } = await import("../src/app/reset-chip.tsx");
-
-// This package's types leave out Bun's globals, which clash with the DOM's here.
-declare const Bun: {
-  build(options: object): Promise<{ outputs: { path: string; text(): Promise<string> }[] }>;
-};
-interface Builder {
-  onResolve(options: { filter: RegExp }, resolve: () => { path: string }): void;
-  onLoad(options: { filter: RegExp }, load: () => { contents: string; loader: string }): void;
-}
 
 const theme = await readFile(
   new URL("../../monokai/themes/bb-monokai.css", import.meta.url),
@@ -286,22 +279,9 @@ describe("when the reset's time comes", () => {
   const PAGE_URL = "http://bb.test/";
   let script: string;
   beforeAll(async () => {
-    const build = await Bun.build({
-      entrypoints: [new URL("./fixtures/footer-page.tsx", import.meta.url).pathname],
-      target: "browser",
-      plugins: [
-        {
-          name: "bb-runtime",
-          setup(builder: Builder) {
-            builder.onResolve({ filter: /^@get-bb\/plugin-sdk\/app$/ }, () => ({
-              path: new URL("./fixtures/sdk-app.tsx", import.meta.url).pathname,
-            }));
-            builder.onLoad({ filter: /\.css$/ }, () => ({ contents: "", loader: "js" }));
-          },
-        },
-      ],
+    script = await browserScript(resolve(import.meta.dirname, "fixtures/footer-page.tsx"), {
+      alias: { "@get-bb/plugin-sdk/app": resolve(import.meta.dirname, "fixtures/sdk-app.tsx") },
     });
-    script = await build.outputs.find((output) => output.path.endsWith(".js"))!.text();
   });
 
   const answer = (reading: object = {}, failed = true) => ({

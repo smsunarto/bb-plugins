@@ -1,5 +1,5 @@
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { createStore } from "../api";
 import type { Comment, Project, Task } from "../db";
 import { displayWidth } from "../shared/text-measure";

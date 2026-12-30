@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { afterEach } from "vitest";
+import { afterEach } from "vite-plus/test";
 import type { readStatus } from "../src/server/cli.ts";
 import { linearAgentPlugin } from "../src/server/server.ts";
 import { openStore } from "../src/server/store.ts";

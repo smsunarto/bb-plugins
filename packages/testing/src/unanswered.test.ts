@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test } from "vite-plus/test";
 import { installDom } from "./install-dom.ts";
 import { failedRead, mountUnanswered } from "./unanswered.ts";
 

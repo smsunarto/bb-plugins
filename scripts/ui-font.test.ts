@@ -1,4 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
+import { describe, expect, test } from "vite-plus/test";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -332,15 +334,16 @@ describe("ui-font download integrity", () => {
       [
         `import { mkdtempSync, writeFileSync } from "node:fs";`,
         `import { join } from "node:path";`,
-        `import { repairCache, withInstallLock } from ${JSON.stringify(join(import.meta.dir, "ui-font.ts"))};`,
+        `import { repairCache, withInstallLock } from ${JSON.stringify(join(import.meta.dirname, "ui-font.ts"))};`,
         `const staged = mkdtempSync(join(${JSON.stringify(root)}, "staged-"));`,
         `writeFileSync(join(staged, "A.otf"), "a");`,
         `const faces = { "A.otf": ${JSON.stringify(sha256("a"))} };`,
         `console.log(withInstallLock(${JSON.stringify(root)}, () => { Bun.sleepSync(300); return repairCache(staged, ${JSON.stringify(published)}, faces); }));`,
       ].join("\n"),
     );
-    const runs = [0, 1].map(() => Bun.spawn([process.execPath, script], { stdout: "pipe" }));
-    const results = await Promise.all(runs.map((run) => new Response(run.stdout).text()));
+    const results = await Promise.all(
+      [0, 1].map(async () => (await promisify(execFile)("bun", [script])).stdout),
+    );
     expect(results.map((r) => r.trim()).sort()).toEqual(["kept", "replaced"]);
     expect(readFileSync(join(published, "A.otf"), "utf8")).toBe("a");
   });
@@ -361,15 +364,11 @@ describe("ui-font download integrity", () => {
       const cache = join(root, "cache");
       mkdirSync(cache);
       chmodSync(cache, 0o555);
-      const result = Bun.spawnSync(
-        [process.execPath, join(import.meta.dir, "ui-font.ts"), "install"],
-        {
-          env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, XDG_CACHE_HOME: cache },
-          stderr: "pipe",
-        },
-      );
+      const result = spawnSync("bun", [join(import.meta.dirname, "ui-font.ts"), "install"], {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, XDG_CACHE_HOME: cache },
+      });
       expect(result.stderr.toString()).toBe("");
-      expect(result.exitCode).toBe(0);
+      expect(result.status).toBe(0);
       expect(result.stdout.toString()).toContain("every face installed");
     },
   );

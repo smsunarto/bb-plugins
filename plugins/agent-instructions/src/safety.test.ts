@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
@@ -842,7 +842,7 @@ test("R5 #2: an unnamed backup with source/ missing starts empty only once data.
   // Stopped part-way: the backups are gone but data.db remains, so boot stays blocked.
   await fsPromises.rm(backupDir, { recursive: true });
   current = await reboot(dataDir, current);
-  expect((await blockOfInstance(current)).blocked).toStartWith("source/ is missing in");
+  expect((await blockOfInstance(current)).blocked?.startsWith("source/ is missing in")).toBe(true);
   expect(existsSync(sourceDir)).toBe(false);
   await expectCatalogPublished(dataDir);
 
@@ -899,7 +899,7 @@ test("R5 #4: a drop marker with source/ missing restores, or starts empty only e
   // Only the marker deleted: the backup is still present, still blocked.
   await fsPromises.rm(markerPath);
   current = await reboot(dataDir, current);
-  expect((await blockOfInstance(current)).blocked).toStartWith("source/ is missing in");
+  expect((await blockOfInstance(current)).blocked?.startsWith("source/ is missing in")).toBe(true);
   await expectCatalogPublished(dataDir);
   // The restore step, even after the detour, brings the catalog back.
   await fsPromises.rename(backupDir, sourceDir);

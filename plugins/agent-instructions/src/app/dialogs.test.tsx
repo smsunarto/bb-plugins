@@ -1,10 +1,10 @@
-import { expect, mock, test } from "bun:test";
+import { expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
 const { render } = await import("@testing-library/react");
 const renderForm = ({ open }: { open: boolean }) => <div data-open={open} />;
-void mock.module("./new-dialogs.tsx", () => ({
+void vi.doMock("./new-dialogs.tsx", () => ({
   NewSkillDialog: renderForm,
   NameDialog: renderForm,
 }));

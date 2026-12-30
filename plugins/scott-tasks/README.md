@@ -44,7 +44,7 @@ Covered by the fork's own code:
   in a temporary directory (`scripts/test-tmp-root.mjs`).
 - [#8868](https://github.com/get-bb/bb/pull/8868) and
   [#8863](https://github.com/get-bb/bb/pull/8863): the workspace uses
-  better-sqlite3 13 and runs tests with Bun.
+  better-sqlite3 13 and runs tests through Vite+.
 - [#8910](https://github.com/get-bb/bb/pull/8910) only deletes upstream tests.
   The fork prunes its own suite separately.
 

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { saveProjectScriptInputSchema } from "../../shared/thread-details.ts";
 import { projectScripts } from "./project-scripts.ts";

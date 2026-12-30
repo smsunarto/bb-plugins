@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterAll, afterEach, beforeEach, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, it } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { setWindowMatchMedia } from "./helpers.ts";
 

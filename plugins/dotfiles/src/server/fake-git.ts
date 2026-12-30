@@ -1,4 +1,4 @@
-import { mock, type Mock } from "bun:test";
+import { type Mock, vi } from "vite-plus/test";
 import type { Checkout, ConnectedTarget, DotfilesGit, Repo } from "./git.ts";
 
 export interface FakeDotfilesGit extends DotfilesGit {
@@ -43,14 +43,14 @@ export function missingRepo(target: ConnectedTarget = serverTarget): Checkout {
 }
 
 export function createFakeGit(overrides: Partial<DotfilesGit> = {}): FakeDotfilesGit {
-  const target = mock<DotfilesGit["target"]>(
+  const target = vi.fn<DotfilesGit["target"]>(
     overrides.target ??
       (async (hostId) => ({
         state: "connected",
         ...(hostId === macTarget.hostId ? macTarget : serverTarget),
       })),
   );
-  const run = mock<DotfilesGit["run"]>(
+  const run = vi.fn<DotfilesGit["run"]>(
     overrides.run ?? (async () => ({ exitCode: 0, output: "ok" })),
   );
   return {

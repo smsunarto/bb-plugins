@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterEach, beforeEach, it, mock } from "bun:test";
+import { afterEach, beforeEach, it, vi } from "vite-plus/test";
 import { waitFor } from "@testing-library/react";
 import { installDom } from "@bb-plugins/testing";
 import {
@@ -12,7 +12,7 @@ installDom();
 
 let drawer: HTMLElement;
 let editor: HTMLElement;
-let insertText: ReturnType<typeof mock>;
+let insertText: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   drawer = document.createElement("main");
@@ -24,7 +24,7 @@ beforeEach(() => {
     </div>`;
   document.body.append(drawer);
   editor = drawer.querySelector<HTMLElement>('[contenteditable="true"]')!;
-  insertText = mock(() => assert.equal(document.activeElement, editor));
+  insertText = vi.fn(() => assert.equal(document.activeElement, editor));
   Object.defineProperty(document, "execCommand", { configurable: true, value: insertText });
 });
 
@@ -100,7 +100,7 @@ for (const [description, selectionEnd] of [
     selection.setBaseAndExtent(editor.firstChild!, 0, editor.firstChild!, selectionEnd);
 
     // A rich-text paste consumer can still act on its previously stored range.
-    const paste = mock((event: Event) => {
+    const paste = vi.fn((event: Event) => {
       event.preventDefault();
       editor.textContent = "First\nSecond" + draft.slice(selectionEnd);
     });
@@ -117,7 +117,7 @@ for (const [description, selectionEnd] of [
     });
 
     try {
-      const nativeInsert = mock((_command: string, _ui: boolean, text: string) => {
+      const nativeInsert = vi.fn((_command: string, _ui: boolean, text: string) => {
         const range = selection.getRangeAt(0);
         assert.equal(range.collapsed, true);
         assert.equal(range.endContainer, editor);
@@ -146,7 +146,7 @@ it("wakes on editor mount without probing a closed, idle drawer", async () => {
   const prompt = editor.parentElement!;
   editor.remove();
   drawer.setAttribute("data-sidebar-shelf", "closed");
-  const query = mock(drawer.querySelector.bind(drawer));
+  const query = vi.fn(drawer.querySelector.bind(drawer));
   drawer.querySelector = query;
 
   focusComposeEditorWithKeyboard(document);

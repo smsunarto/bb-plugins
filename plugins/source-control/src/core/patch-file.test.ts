@@ -1,5 +1,5 @@
 import { getSingularPatch } from "@pierre/diffs";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { readPatchFixture, rewriteGitPrefixes } from "../../test/patch-fixtures.ts";
 import {
   MAX_FILE_PATCH_CHARS,

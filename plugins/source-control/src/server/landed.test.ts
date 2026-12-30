@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { handWrittenLanded, type Landed } from "../core/watch.ts";
 import { createLanded } from "./landed.ts";

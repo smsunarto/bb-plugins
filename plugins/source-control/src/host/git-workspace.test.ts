@@ -5,7 +5,7 @@
  */
 import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeEach, expect, test } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, test } from "vite-plus/test";
 import type { VcsAction } from "../core/change.ts";
 import { isolate } from "../../test/isolate.ts";
 import { githubRemote, stubForge, type Parents } from "../../test/forge.ts";

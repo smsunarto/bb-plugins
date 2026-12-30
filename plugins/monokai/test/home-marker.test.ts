@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 
 import { markHome, markPage } from "../app/home-marker.ts";
 

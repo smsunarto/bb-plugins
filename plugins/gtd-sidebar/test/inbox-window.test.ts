@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import type { VisibleInboxRow } from "../lib/inbox-tree.ts";
 import { groupCollapseKey, SHELVED_GROUP_ID, type ProjectGroup } from "../lib/project-groups.ts";

@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { describeProblem, type Placement } from "../core/change.ts";
 import { callProblem, HostCallFailed, HostDeadline } from "./host-calls.ts";
 

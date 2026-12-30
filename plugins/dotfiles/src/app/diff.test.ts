@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { applyPatch, parsePatch } from "diff";
 import { buildDiff } from "./diff.ts";
 

@@ -1,5 +1,5 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished } from "vite-plus/test";
 import { appLibraries, APP_LIBRARIES } from "./core/appLibraries";
 import { buildPreviewSrcdoc, buildSrcdoc } from "./ui/appDocument";
 import { checkApp } from "./core/appLint";

@@ -1,9 +1,10 @@
+import { setTimeout as sleep } from "node:timers/promises";
 /**
  * Double taps on the banner's rows, in Chromium with a finger. Opening or closing a row slides the
  * list, so what is under the finger for the second tap is known only where there is layout.
  */
 import type { Page } from "playwright-core";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import {
   bannerPages,
   drawBanner,
@@ -73,7 +74,7 @@ describe.each([
     // Dated back by the gap, and long enough after the last two to be no third tap of theirs.
     const start = Math.max(Date.now() / 1000 - 1, lastTap + 0.7);
     lastTap = start + gap / 1000;
-    await Bun.sleep(Math.max(0, lastTap * 1000 - Date.now()));
+    await sleep(Math.max(0, lastTap * 1000 - Date.now()));
     await tap(start);
     await page.waitForFunction((clicks) => window.clicks === clicks, before + 1, { polling: 10 });
     await until(page, done, null, "what the first tap does");

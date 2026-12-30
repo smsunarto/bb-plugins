@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { PluginRpcHandlers } from "@get-bb/plugin-sdk";
 import { shortAge } from "../lib/age";
 import { feedbackContract, reviewTag, type ReviewDetail } from "../lib/feedback-contract";
@@ -67,7 +67,7 @@ async function mount(
 ) {
   const app = await loadPluginApp(() => import("../app"));
   const panel = app.navPanels[0]!;
-  const slot = renderSlot(
+  const slot = renderSlot<React.ComponentProps<typeof panel.component>, typeof feedbackContract>(
     panel,
     { subPath: "reviews/" + id, experimental_search: search },
     {

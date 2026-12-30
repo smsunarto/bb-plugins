@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, render, fireEvent, cleanup } from "@testing-library/react";
-import { it, expect, vi, afterEach } from "vitest";
+import { it, expect, vi, afterEach } from "vite-plus/test";
 import { Stage } from "./Compare";
 import { FIT_VIEW } from "./zoomMath";
 const calls: string[] = [];

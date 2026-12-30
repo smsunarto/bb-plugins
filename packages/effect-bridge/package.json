@@ -8,16 +8,16 @@
     ".": "./src/effect-bridge.ts"
   },
   "dependencies": {
-    "effect": "4.1.0"
+    "effect": "catalog:"
   },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.343",
-    "@types/node": "^22.0.0",
-    "bun-types": "1.5.0"
+    "@get-bb/plugin-sdk": "catalog:",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
   },
   "scripts": {
-    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-effect-bridge.tsbuildinfo",
-    "test": "bun test src",
-    "lint": "bun run --bun oxlint"
+    "typecheck": "vp check --no-fmt --no-lint",
+    "test": "vp test run",
+    "lint": "vp lint"
   }
 }

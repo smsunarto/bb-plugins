@@ -1,4 +1,4 @@
-import { it, expect, vi, afterEach } from "vitest";
+import { it, expect, vi, afterEach } from "vite-plus/test";
 import { WebCache } from "./cache";
 import { createWebLookups } from "./lookups";
 vi.mock("./net", async (original) => ({

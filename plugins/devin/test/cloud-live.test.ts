@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fixture, turn, type Fixture } from "./cloud-fixture.ts";
 import { eventually, text } from "./devin-service.ts";

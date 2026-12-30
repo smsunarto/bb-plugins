@@ -1,16 +1,11 @@
-import { test, expect } from "bun:test";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { test } from "vite-plus/test";
 import { join } from "node:path";
 
 // Only "run" can invoke a provider. CI exercises the offline grader.
 test("Captain behavior scenarios accept the reference and reject a near miss", async () => {
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, "captain-eval.ts"), "check"], {
-    stdout: "pipe",
-    stderr: "pipe",
+  await promisify(execFile)("bun", [join(import.meta.dirname, "captain-eval.ts"), "check"], {
+    timeout: 170_000,
   });
-  const [code, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  expect(code, stdout + "\n" + stderr).toBe(0);
 }, 180_000);

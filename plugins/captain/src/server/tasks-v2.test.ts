@@ -1,6 +1,6 @@
 import { getEventListeners } from "node:events";
 import { captainHost, newCaptain } from "../../test/test-host.ts";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import {
   bound,
   fresh,

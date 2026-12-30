@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { ExperimentalCodeFenceRendererProps } from "@get-bb/plugin-sdk/app";
 import { ReplyDirective, ReplyFence } from "./reply";
 import { rememberHeight } from "./reservedHeight";

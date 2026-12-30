@@ -1,5 +1,5 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { loadModels } from "../src/server/models.ts";
 
 const NEON = { providerId: "acp-antigravity", model: "gemini-4-neon", reasoningLevel: "high" };

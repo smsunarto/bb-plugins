@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { instructionFiles } from "@bb-plugins/instructions";
 import { createSummarizer, firstLine, isApproval } from "../src/server/summary.ts";
 

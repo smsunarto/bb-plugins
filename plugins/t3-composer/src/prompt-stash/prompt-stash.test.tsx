@@ -12,7 +12,7 @@ import type {
   PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import { useRef } from "react";
-import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vite-plus/test";
 import { ComposerHandleProvider } from "../composer-handle";
 import { isDraftEmpty } from "../composer-draft";
 import { resetUploadsInFlightForTest, restorePromptStash, stashComposerDraft } from "./events";

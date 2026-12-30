@@ -1,7 +1,7 @@
 // The logo on a bb harness row: whose model it is, which rows ask, and what
 // the backend reads to answer.
 import assert from "node:assert/strict";
-import { afterEach, describe, it, onTestFinished } from "bun:test";
+import { afterEach, describe, it, onTestFinished } from "vite-plus/test";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import {

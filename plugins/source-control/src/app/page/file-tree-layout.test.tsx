@@ -1,9 +1,9 @@
+import { browserScript } from "@bb-plugins/testing/browser";
 /** The file tree in Chromium: what a window of 2,000 files draws, and where its keys lead. */
-import { build } from "bun";
 import * as sdk from "@get-bb/plugin-sdk/app";
 import { readFileSync } from "node:fs";
 import { chromium, type Browser, type BrowserContextOptions, type Page } from "playwright-core";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { compileCss } from "../../../test/compile-css.ts";
 
 const at = (path: string) => new URL(path, import.meta.url);
@@ -13,34 +13,16 @@ let css: string;
 
 beforeAll(async () => {
   const names = Object.keys(sdk).filter((name) => name !== "experimental_Icon");
-  const built = await build({
-    entrypoints: [at("../../../test/file-tree-entry.tsx").pathname],
-    target: "browser",
-    define: { "process.env.NODE_ENV": '"production"' },
-    plugins: [
-      {
-        name: "bb-sdk",
-        setup(builder) {
-          // The tree reads nothing from bb but its icons, and any glyph measures the same.
-          builder.onResolve({ filter: /^@get-bb\/plugin-sdk\/app$/ }, () => ({
-            path: "sdk",
-            namespace: "bb",
-          }));
-          builder.onLoad({ filter: /.*/, namespace: "bb" }, () => ({
-            contents: `import { createElement } from "react";
+  script = await browserScript(at("../../../test/file-tree-entry.tsx").pathname, {
+    stub: {
+      specifier: "@get-bb/plugin-sdk/app",
+      source: `import { createElement } from "react";
               export const experimental_Icon = ({ name, className }) =>
                 createElement("svg", { "data-icon": name, className });
               const none = undefined;
               export { ${names.map((name) => `none as ${name}`).join(", ")} };`,
-            loader: "js",
-            resolveDir: at(".").pathname,
-          }));
-        },
-      },
-    ],
+    },
   });
-  if (!built.success) throw new AggregateError(built.logs, "file tree fixture build failed");
-  script = await built.outputs.find((output) => output.path.endsWith(".js"))!.text();
   const list = "../../../../../packages/ui/src/sidebar-list";
   const source = ["./file-tree.tsx", "./jump-list.tsx", "../file-cards.tsx", `${list}.tsx`]
     .map((path) => readFileSync(at(path), "utf8"))

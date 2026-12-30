@@ -122,7 +122,7 @@ function expectNoClaims(container: Element, reason: string): void {
  * found", "Offline", a bare 0), and returns the slot for further checks.
  *
  * To cover another plugin, add `"@bb-plugins/testing": "workspace:*"` to its
- * devDependencies and one test (under `bun test`, call `installDom()` first):
+ * devDependencies and one test (in the Node environment, call `installDom()` first):
  *
  *   test("the page claims nothing before its data arrives", async () => {
  *     const app = await loadPluginApp(() => import("./app.tsx"));

@@ -1,4 +1,4 @@
-import { onTestFinished, test } from "bun:test";
+import { onTestFinished, test } from "vite-plus/test";
 import assert from "node:assert/strict";
 import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testing";
 import {

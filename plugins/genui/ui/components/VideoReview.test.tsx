@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { act, fireEvent, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { UiRuntimeContext, type UiRuntime, type VideoUrl } from "../runtime";
 import type { Props } from "../values";
 import { VideoReview } from "./VideoReview";
@@ -49,17 +49,17 @@ beforeEach(() => {
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revoke });
   Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => "blob:copy" });
   // jsdom has no decoders. Drive the media clock and ready states explicitly.
-  vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(
-    function (this: HTMLMediaElement) {
-      Object.defineProperty(this, "paused", { configurable: true, value: false });
-      return play();
-    },
-  );
-  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(
-    function (this: HTMLMediaElement) {
-      Object.defineProperty(this, "paused", { configurable: true, value: true });
-    },
-  );
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (
+    this: HTMLMediaElement,
+  ) {
+    Object.defineProperty(this, "paused", { configurable: true, value: false });
+    return play();
+  });
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function (
+    this: HTMLMediaElement,
+  ) {
+    Object.defineProperty(this, "paused", { configurable: true, value: true });
+  });
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
 });
 

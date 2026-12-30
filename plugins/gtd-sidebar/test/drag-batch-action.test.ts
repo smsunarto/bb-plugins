@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { computeContiguousSelection } from "../lib/drag-batch-action.ts";
 import { pickNextActionThreadId } from "../lib/inbox.ts";
 import { buildInboxTree, visibleInboxRows, type InboxShelf } from "../lib/inbox-tree.ts";

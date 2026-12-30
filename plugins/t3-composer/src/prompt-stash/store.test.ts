@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import Database from "better-sqlite3";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 import { templateLibrary } from "./server";
 import { changeSchema, imports } from "./contract";
 import {

@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { GhError, type Exec } from "./github.ts";
 import { readTimeline } from "./timeline.ts";
 

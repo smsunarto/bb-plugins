@@ -1,6 +1,6 @@
 import "./helpers/dom.ts";
 import "./helpers/bb-keybindings.ts";
-import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
 import { mountLinkHints, setBbNavigation } from "../src/app/link-hints.ts";
 import { setProviderShortcuts } from "../src/app/provider-shortcuts.ts";
@@ -255,7 +255,7 @@ function markers(): string[] {
 // setImmediate stays real, so it lets promise continuations run between steps.
 async function wait(ms: number): Promise<void> {
   for (let elapsed = 0; elapsed < ms; elapsed += 10) {
-    jest.advanceTimersByTime(Math.min(10, ms - elapsed));
+    vi.advanceTimersByTime(Math.min(10, ms - elapsed));
     await new Promise((resolve) => setImmediate(resolve));
   }
 }
@@ -313,11 +313,13 @@ function installMenuTrigger(
 }
 
 beforeEach(() => {
-  jest.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
 });
 
 afterEach(() => {
-  jest.useRealTimers();
+  vi.useRealTimers();
   setBbNavigation(null);
   document.body.innerHTML = "";
 });
@@ -330,10 +332,10 @@ describe("mountLinkHints", () => {
     const span = document.querySelector("span")!;
     const controller = newController();
     mountLinkHints(contextWith(controller.signal));
-    const closest = spyOn(span, "closest");
+    const closest = vi.spyOn(span, "closest");
     try {
       const key = new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true });
-      const path = spyOn(key, "composedPath");
+      const path = vi.spyOn(key, "composedPath");
       expect(span.dispatchEvent(key)).toBe(true);
       expect(path).not.toHaveBeenCalled();
       expect(closest).not.toHaveBeenCalled();
@@ -371,7 +373,7 @@ describe("mountLinkHints", () => {
       expect([marker.style.left, marker.style.top]).toEqual(["23px", "45px"]);
       window.dispatchEvent(new window.Event("resize"));
       expect(markers()).toEqual([]);
-      const click = mock(() => {});
+      const click = vi.fn(() => {});
       settings.addEventListener("click", click);
       pressKey(",");
       expect(click).toHaveBeenCalledTimes(1);
@@ -395,7 +397,7 @@ describe("mountLinkHints", () => {
     document.getElementById("visible")!.checkVisibility = () => true;
     const controller = newController();
     mountLinkHints(contextWith(controller.signal));
-    const style = spyOn(window, "getComputedStyle");
+    const style = vi.spyOn(window, "getComputedStyle");
     try {
       pressKey("f");
       expect(markers()).toEqual(["dd", "df"]);
@@ -411,7 +413,7 @@ describe("mountLinkHints", () => {
     document.body.innerHTML =
       '<button>Other</button><button aria-label="Settings">Settings</button>';
     for (const button of document.querySelectorAll("button")) giveRect(button, 10, 10);
-    const click = mock(() => {});
+    const click = vi.fn(() => {});
     document.querySelector("button")!.addEventListener("click", click);
     const controller = newController();
     mountLinkHints(contextWith(controller.signal));
@@ -1590,7 +1592,7 @@ describe("mountLinkHints", () => {
     palette.loadDialog();
     await wait(100);
     // The main thread stalls: the clock moves, the pending timer has not fired.
-    jest.setSystemTime(Date.now() + 10_250);
+    vi.setSystemTime(Date.now() + 10_250);
     palette.loadBody();
     await wait(100);
     expect(palette.searchOpens()).toBe(0);
@@ -1607,7 +1609,7 @@ describe("mountLinkHints", () => {
     expect(pressKey("s")).toBe(false);
     await wait(100);
     // The renderer stalls past the deadline; another s arrives before the old timer fires.
-    jest.setSystemTime(Date.now() + 11_000);
+    vi.setSystemTime(Date.now() + 11_000);
     expect(pressKey("s")).toBe(false);
     expect(palette.paletteRequests()).toBe(2);
     palette.loadDialog();
@@ -1640,13 +1642,13 @@ describe("mountLinkHints", () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
     installLazyPalette(controller.signal);
-    const timersBefore = jest.getTimerCount();
+    const timersBefore = vi.getTimerCount();
 
     expect(pressKey("s")).toBe(false);
-    expect(jest.getTimerCount()).toBe(timersBefore + 1);
+    expect(vi.getTimerCount()).toBe(timersBefore + 1);
     void dispose();
     controller.abort();
-    expect(jest.getTimerCount()).toBe(timersBefore);
+    expect(vi.getTimerCount()).toBe(timersBefore);
   });
 });
 
@@ -1818,7 +1820,7 @@ describe("mountLinkHints", () => {
     document.body.innerHTML =
       '<div data-sidebar-thread-focused="false"><a data-sidebar-thread-shortcut-target data-sidebar-thread-id="parent" href="#">Parent</a><button id="parent-settle" aria-label="Settle"></button></div>' +
       '<div data-sidebar-thread-focused="true"><a data-sidebar-thread-shortcut-target data-sidebar-thread-id="child" href="#">Child</a><button id="child-settle" aria-label="Settle"></button></div>';
-    const settled = mock<(id: string) => void>(() => {});
+    const settled = vi.fn<(id: string) => void>(() => {});
     for (const id of ["parent", "child"]) {
       document.getElementById(`${id}-settle`)!.addEventListener("pointerdown", () => settled(id));
     }

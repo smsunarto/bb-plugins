@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "bun:test";
+import { test } from "vite-plus/test";
 import { Context, Deferred, Effect, Layer, Schema } from "effect";
 import { makePluginRuntime, type PluginRuntimeHost } from "./effect-bridge.ts";
 

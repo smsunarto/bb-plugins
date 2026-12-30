@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, jest } from "bun:test";
+import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 import type { PluginBrowserBbSdk, PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
 import type { ThreadLifecycleRow } from "../lib/lifecycle.ts";
@@ -76,13 +76,13 @@ function mountSnooze(until: number) {
 async function settle() {
   await act(async () => {});
   await act(async () => {
-    jest.advanceTimersByTime(1);
+    vi.advanceTimersByTime(1);
   });
 }
 
 // bb's cached reads answer, then TanStack Query notifies on a zero-delay
 // timer, which the fake clock holds until it moves.
-const flush = () => flushFakeTimers(act, (ms) => jest.advanceTimersByTime(ms));
+const flush = () => flushFakeTimers(act, (ms) => vi.advanceTimersByTime(ms));
 
 // Newer ICU puts a narrow no-break space before "AM".
 function toastTitles(): string[] {
@@ -92,14 +92,14 @@ function toastTitles(): string[] {
 }
 
 beforeEach(() => {
-  jest.useFakeTimers();
+  vi.useFakeTimers();
   configure({ reactStrictMode: false });
 });
 
 afterEach(() => {
   cleanup();
-  jest.clearAllTimers();
-  jest.useRealTimers();
+  vi.clearAllTimers();
+  vi.useRealTimers();
 });
 
 describe("review activity", () => {
@@ -189,7 +189,7 @@ describe("review activity", () => {
       change: async (kind = "status-changed") => {
         await act(async () => notify(kind));
         await act(async () => {
-          jest.advanceTimersByTime(250);
+          vi.advanceTimersByTime(250);
         });
       },
     };
@@ -208,24 +208,24 @@ describe("review activity", () => {
       for (let i = 0; i < 10; i++) signal();
     });
     await act(async () => {
-      jest.advanceTimersByTime(250);
+      vi.advanceTimersByTime(250);
     });
     assert.equal(calls, 3);
     response = Promise.resolve([]);
     await act(async () => pending.resolve([review()]));
     await act(async () => {
-      jest.advanceTimersByTime(250);
+      vi.advanceTimersByTime(250);
     });
     assert.equal(calls, 6);
     await act(async () => {
       for (let i = 0; i < 10; i++) signal();
     });
     await act(async () => {
-      jest.advanceTimersByTime(249);
+      vi.advanceTimersByTime(249);
     });
     assert.equal(calls, 6);
     await act(async () => {
-      jest.advanceTimersByTime(1);
+      vi.advanceTimersByTime(1);
     });
     assert.equal(calls, 9);
   });
@@ -347,7 +347,7 @@ describe("review activity", () => {
     await act(async () => resolve([review()]));
     assert.equal(slot.container.textContent, "other:nextAction:true,parent:waiting:false");
     await act(async () => {
-      jest.advanceTimersByTime(250);
+      vi.advanceTimersByTime(250);
     });
     assert.equal(slot.container.textContent, "other:nextAction:true,parent:nextAction:true");
     response = Promise.resolve([review()]);
@@ -365,7 +365,7 @@ describe("review activity", () => {
     for (let tick = 0; tick < 5; tick++) {
       await act(async () => signal());
       await act(async () => {
-        jest.advanceTimersByTime(200);
+        vi.advanceTimersByTime(200);
       });
     }
     assert.equal(calls, 6);
@@ -379,7 +379,7 @@ describe("review activity", () => {
     assert.equal(slot.container.textContent, "other:nextAction:true,parent:waiting:false");
     response = () => Promise.resolve([review("review", "idle")]);
     await act(async () => {
-      jest.advanceTimersByTime(1000);
+      vi.advanceTimersByTime(1000);
     });
     assert.equal(slot.container.textContent, "other:nextAction:true,parent:nextAction:true");
   });
@@ -396,13 +396,13 @@ describe("review activity", () => {
     reviews = [];
     await slot.behavior.setRealtimeConnectionState("connected");
     await act(async () => {
-      jest.advanceTimersByTime(250);
+      vi.advanceTimersByTime(250);
     });
     assert.equal(slot.container.textContent, "other:nextAction:true,parent:nextAction:true");
     slot.lifecycle.unmount();
     const before = calls;
     await act(async () => {
-      jest.advanceTimersByTime(60_000);
+      vi.advanceTimersByTime(60_000);
     });
     assert.equal(calls, before);
   });
@@ -426,7 +426,7 @@ describe("review activity", () => {
     // The retry that was due never runs.
     const before = calls;
     await act(async () => {
-      jest.advanceTimersByTime(60_000);
+      vi.advanceTimersByTime(60_000);
     });
     assert.equal(calls, before);
   });
@@ -549,15 +549,15 @@ describe("useLifecycle snooze toast", () => {
     assert.ok(toaster);
     fireEvent.mouseEnter(toaster);
     await act(async () => {
-      jest.advanceTimersByTime(SNOOZE_TOAST_MS + 1_000);
+      vi.advanceTimersByTime(SNOOZE_TOAST_MS + 1_000);
     });
     assert.ok(toastUndo(), "a hovered toast stays past its duration");
     await act(async () => {
-      jest.advanceTimersByTime(UNDO_WINDOW_MS - SNOOZE_TOAST_MS);
+      vi.advanceTimersByTime(UNDO_WINDOW_MS - SNOOZE_TOAST_MS);
     });
     await settle();
     await act(async () => {
-      jest.advanceTimersByTime(1_000);
+      vi.advanceTimersByTime(1_000);
     });
     assert.equal(toastUndo(), null);
     assert.deepEqual(toastTitles(), []);
@@ -621,7 +621,7 @@ describe("useLifecycle snooze toast", () => {
     await settle();
     // The first write is still pending when its Undo window ends.
     await act(async () => {
-      jest.advanceTimersByTime(UNDO_WINDOW_MS + 1);
+      vi.advanceTimersByTime(UNDO_WINDOW_MS + 1);
     });
     await settle();
     fireEvent.click(slot.getByRole("button", { name: "Snooze" }));
@@ -895,9 +895,9 @@ describe("useLifecycle", () => {
 
     // Nothing is snoozed, so no timer ever armed: the rendered clock is
     // still the mount-time one while the wall clock runs ahead.
-    jest.advanceTimersByTime(30_000);
+    vi.advanceTimersByTime(30_000);
     // bb's query cache keeps timers of its own.
-    const cacheTimers = jest.getTimerCount();
+    const cacheTimers = vi.getTimerCount();
 
     // Another window parked this thread at t+5s for a t+20s wake. The
     // refresh arrives at t+30s: past the wake in wall-clock terms, yet
@@ -906,7 +906,7 @@ describe("useLifecycle", () => {
     await slot.behavior.experimental_invalidateRpc(["lifecycle"]);
     await flush();
     assert.equal(slot.container.textContent, "active");
-    assert.equal(jest.getTimerCount(), cacheTimers);
+    assert.equal(vi.getTimerCount(), cacheTimers);
   });
 
   it("still arms a timer for a wake that is ahead of the wall clock", async () => {
@@ -921,7 +921,7 @@ describe("useLifecycle", () => {
     assert.equal(slot.container.textContent, "snoozed");
 
     await act(async () => {
-      jest.advanceTimersByTime(10_100);
+      vi.advanceTimersByTime(10_100);
     });
     assert.equal(slot.container.textContent, "active");
   });

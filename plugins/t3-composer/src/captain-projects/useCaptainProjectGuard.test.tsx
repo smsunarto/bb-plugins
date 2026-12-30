@@ -2,7 +2,7 @@
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { ComposerHandleProvider, usePickerComposer } from "../composer-handle";
 import {
   PERSONAL_PROJECT_ID,

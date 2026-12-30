@@ -1,11 +1,11 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const moduleUrl = pathToFileURL(resolve(import.meta.dir, "test-tmp-root.mjs")).href;
+const moduleUrl = pathToFileURL(resolve(import.meta.dirname, "test-tmp-root.mjs")).href;
 const OWNER_FILE = ".bbt-owner";
 const SEVEN_HOURS_AGO = new Date(Date.now() - 7 * 60 * 60 * 1000);
 
@@ -34,7 +34,7 @@ function deadPid(): number {
   return child.pid;
 }
 
-/** Claims and releases a root in a fresh Bun process; returns the root it claimed. */
+/** Claims and releases a root in a fresh Node process; returns the root it claimed. */
 function claimOnce(env: Record<string, string>, cwd: string): string {
   const script = `import(${JSON.stringify(moduleUrl)}).then((m) => {
     const release = m.claimTestTmpRoot();

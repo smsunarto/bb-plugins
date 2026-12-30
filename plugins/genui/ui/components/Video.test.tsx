@@ -2,7 +2,7 @@
 import { act } from "react";
 import { waitFor } from "@testing-library/react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { UiRuntimeContext, type UiRuntime, type VideoUrl } from "../runtime";
 import { Video } from "./Video";
 

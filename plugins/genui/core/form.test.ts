@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { compile, evaluate, formatDiagnostics, formMessage, initialState } from "./index";
 import { formFields } from "./form";
 import type { UiState } from "./types";

@@ -4,7 +4,7 @@
  * plugin as bb runs it, on a fake clock, against a GitHub and hosts that
  * count what they are asked.
  */
-import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vite-plus/test";
 import {
   createFakePluginHost,
   makeHostResponse,

@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, jest } from "bun:test";
-import { deferred, flushFakeTimers, installReactDom, runIsolatedBunSuite } from "./helpers.ts";
+import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
+import { deferred, flushFakeTimers, installReactDom } from "./helpers.ts";
 
 // The overlapping-read test invokes two concurrent `experimental_invalidateRpc`
 // calls, whose inner `act()` scopes overlap and leave React's process-global
 // `actQueue` dirty for sibling files.
-if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
-  it("useCollapsedThreads passes the isolated React suite", () => {
-    runIsolatedBunSuite(import.meta.url, "GTD_COLLAPSED_TEST_CHILD");
-  });
-} else {
+{
   installReactDom();
   const { act, cleanup, configure, fireEvent } = await import("@testing-library/react");
   const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
@@ -30,7 +26,7 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
     threadIds: families.filter((id) => !folded.includes(id)),
   });
 
-  const flush = () => flushFakeTimers(act, (ms) => jest.advanceTimersByTime(ms));
+  const flush = () => flushFakeTimers(act, (ms) => vi.advanceTimersByTime(ms));
 
   function FoldProbe({ familyIds = FAMILIES }: { familyIds?: readonly string[] }) {
     const { collapsedThreads, toggleThread } = useCollapsedThreads(familyIds);
@@ -90,14 +86,14 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
 
   beforeEach(() => {
     localStorage.clear();
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     configure({ reactStrictMode: false });
   });
 
   afterEach(() => {
     cleanup();
-    jest.clearAllTimers();
-    jest.useRealTimers();
+    vi.clearAllTimers();
+    vi.useRealTimers();
   });
 
   describe("useCollapsedThreads", () => {

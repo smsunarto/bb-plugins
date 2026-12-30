@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { Action } from "../../core/types";
 import { actionIntent, sendEffect } from "./action-logic";
 

@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { test } from "vite-plus/test";
 import assert from "node:assert/strict";
 import { createFakeContext } from "../fake-context.ts";
 import { saveFile } from "./save-file.ts";

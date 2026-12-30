@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { useEffect, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppBlock } from "./AppBlock";
 import { Code, Snippet } from "./components/code";
 import { GalleryFooter } from "./FrameFooter";

@@ -11,7 +11,7 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { readLine, stripQueries, type TunnelStatus } from "../src/server/hookdeck.ts";
 import { replayMissed } from "../src/server/hookdeck-replay.ts";
 import { settingsDescriptors } from "../src/server/settings.ts";

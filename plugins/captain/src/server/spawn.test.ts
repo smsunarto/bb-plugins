@@ -1,5 +1,5 @@
 import { V2Fake, target, uuid } from "../../test/tasks-v2-fake.ts";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vite-plus/test";
 import { resolveRoleDefaults } from "./roles.ts";
 import {
   buildSeedPrompt,

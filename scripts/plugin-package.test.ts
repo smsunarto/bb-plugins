@@ -2,7 +2,7 @@
 // If these scripts derive it differently from bb, they address
 // plugins by a name bb never had — so this suite pins the shared rule and the
 // invariant the rest of the repo leans on: directory name == plugin id.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -12,7 +12,7 @@ import {
   workspacePlugins,
 } from "./plugin-package";
 
-const ROOT = join(import.meta.dir, "..");
+const ROOT = join(import.meta.dirname, "..");
 
 describe("derivePluginId", () => {
   test("a scope changes nothing about the id", () => {

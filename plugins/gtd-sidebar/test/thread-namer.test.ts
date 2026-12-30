@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, onTestFinished, test } from "bun:test";
+import { describe, onTestFinished, test } from "vite-plus/test";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { createThreadNamer, loadProjectTitleInstructions } from "../thread-namer.ts";
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "bun:test";
+import { afterEach, describe, it } from "vite-plus/test";
 import { createElement, useEffect, useLayoutEffect, useState } from "react";
 import {
   beginSwipeDrag,
