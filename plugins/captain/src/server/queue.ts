@@ -22,7 +22,7 @@ import { answerLine } from "../contract/ask-answer.ts";
 import { withImageAddresses } from "../contract/item-images.ts";
 import { toShipPreview } from "../contract/ship.ts";
 import { SNOOZE_DEFAULT_MS, snoozeProblem } from "../contract/snooze.ts";
-import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
+import { ANSWER_MAX_ATTEMPTS, refuseReplaced } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import {
   crewThreadState,
@@ -677,6 +677,7 @@ export function deferItem(
     const ask = deps.store.ask(key.slice(4));
     if (ask === null || ask.captainId !== captainId)
       throw new Error(`no ask ${key} on ${captainId}`);
+    refuseReplaced(ask);
     deps.store.deferAsk(ask.id, patch);
     deps.bb.rpc.experimental_invalidate([asksTag(captainId)]);
     const after = deps.store.ask(ask.id);

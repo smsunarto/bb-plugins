@@ -13,13 +13,14 @@ import {
   askItem,
   askOrRefuse,
   askState,
+  checkAsk,
   openAsk,
   resolveAsk,
   splitOptions,
 } from "../asks.ts";
 import { resolveTask, tasksBlocker } from "../crew.ts";
 import { DRIVE_REF, readDriveText } from "./drive.ts";
-import { IMAGES_HELP, placeImages } from "../item-images.ts";
+import { IMAGES_HELP, readImages } from "../item-images.ts";
 import { ACTION_OPTIONS } from "../links.ts";
 import { Refusal, render, refuseWith } from "../output.ts";
 import { parseSteps, stepsReport } from "../steps.ts";
@@ -52,6 +53,13 @@ function checkAskKindFlags(
     refuseWith("--plan-file opens a plan ask", "add --kind plan, or pass --detail-file");
 }
 
+/** What `run` gives, or the refusal it throws, to be told with the draft's other blockers. */
+const caught = <T>(run: () => Promise<T>): Promise<T | Refusal> =>
+  run().catch((error: unknown) => {
+    if (error instanceof Refusal) return error;
+    throw error;
+  });
+
 export function askCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Open an ask: a decision for the user, answered with one click",
@@ -81,7 +89,7 @@ export function askCommand(deps: CommandDeps) {
         type: "string",
         repeatable: true,
         placeholder: "answer",
-        description: `A button label of ≤${ASK_OPTION_COLUMNS} columns (wide characters count 2) with no ⭐ or other marker, the recommended one first; repeat it. A decision ask needs two or more; a plan ask takes none. Add a one-line detail after |, as "Studio | Uses a team seat"; only the label counts toward the columns`,
+        description: `A button label of ≤${ASK_OPTION_COLUMNS} columns (wide characters count 2) with no ⭐ or other marker, the recommended one first; repeat it. Remind me later, Other… and Dismiss are always there, so never offer one. A decision ask needs two or more; a plan ask takes none. Add a one-line detail after |, as "Studio | Uses a team seat"; only the label counts toward the columns`,
       },
       ...detailOptions(
         `What is blocked and why you recommend the first option, in Markdown. ${IMAGES_HELP}`,
@@ -100,31 +108,29 @@ export function askCommand(deps: CommandDeps) {
       runCaptainCommand(deps, "captain ask", ctx, options, async ({ captain }) => {
         const kind = options.kind as AskKind;
         checkAskKindFlags(kind, options);
-        const action = await parseScopedAction(deps, captain.threadId, options, kind, {
-          kind: "access",
-          noun: "an access ask",
-        });
-        const detail = await textOption(
-          deps,
-          ctx,
-          options.detail,
-          options["detail-file"] ?? options["plan-file"],
-          "--detail-stdin",
-        )
-          .then((text) => placeImages(deps, ctx, captain.threadId, text))
-          .catch((e: unknown) => {
-            if (e instanceof Refusal) return e;
-            throw e;
-          });
+        const seen = deps.store.openAskIds(captain.threadId, kind, positionals.text.trim());
         const stepsFile = options["steps-file"];
-        const steps =
-          stepsFile === undefined
-            ? null
-            : parseSteps(
-                stepsFile.startsWith(DRIVE_REF)
-                  ? await readDriveText(deps, captain.threadId, stepsFile.slice(DRIVE_REF.length))
-                  : await textOption(deps, ctx, undefined, stepsFile, "--steps-file"),
-              );
+        const [action, images, steps] = await Promise.all([
+          caught(async () =>
+            parseScopedAction(deps, captain.threadId, options, kind, {
+              kind: "access",
+              noun: "an access ask",
+            }),
+          ),
+          caught(async () => {
+            const file = options["detail-file"] ?? options["plan-file"];
+            const text = await textOption(deps, ctx, options.detail, file, "--detail-stdin");
+            return readImages(deps, ctx, captain.threadId, text);
+          }),
+          caught(async () => {
+            if (stepsFile === undefined) return null;
+            return parseSteps(
+              stepsFile.startsWith(DRIVE_REF)
+                ? await readDriveText(deps, captain.threadId, stepsFile.slice(DRIVE_REF.length))
+                : await textOption(deps, ctx, undefined, stepsFile, "--steps-file"),
+            );
+          }),
+        ]);
         const taskKey = options.task?.trim().toUpperCase() || null;
         const resolved =
           taskKey === null && options.issue === undefined
@@ -134,16 +140,22 @@ export function askCommand(deps: CommandDeps) {
                 throw e;
               });
         const { options: labels, optionDetails } = splitOptions(options.option);
-        const { item, notes, changed } = await openAsk(deps, captain, {
+        const draft = {
           kind,
           task: "task" in resolved ? resolved.task : resolved.blocker,
           text: positionals.text,
-          detail,
+          detail: images instanceof Refusal ? images : images.text,
           options: labels,
           optionDetails,
-          ...action,
-          steps,
-        });
+          ...(action instanceof Refusal ? {} : action),
+          steps: steps instanceof Refusal ? null : steps,
+          refused: [action, steps].flatMap((r) => (r instanceof Refusal ? r.blockers : [])),
+          seen,
+        };
+        // Everything is checked before an image is stored, and again as the ask is.
+        checkAsk(deps, captain, draft);
+        if (!(images instanceof Refusal)) await images.store();
+        const { item, notes, changed } = await openAsk(deps, captain, draft);
         if (changed)
           await recordOutcome(
             deps,

@@ -930,12 +930,8 @@ describe("bb captain ask", () => {
     const rerun = (...options: string[]) => s.asOk(cacheAskArgs(...options));
 
     const same = await rerun(long, "Move to Redis");
-    const changed = await rerun("Keep", "Redis");
     expect(same.stdout).toBe(`a1  exists  decision  ${T1}  Pick the cache backend\n`);
     expect([same.stderr, s.notifyPushes().length]).toEqual(["", 1]);
-    expect(changed.stderr).toBe(
-      "note: a1 is already open, so it keeps its options; the new --option values were ignored\n",
-    );
     expect(await s.rpc("asks", { captainId: s.captainId })).toMatchObject({
       items: [{ key: "ask:a1", options: [long, "Move to Redis"] }],
     });
@@ -943,15 +939,9 @@ describe("bb captain ask", () => {
       state: "answered",
       warnings: [],
     });
-    // A rerun that gives no options gets no ignored-options note.
-    const accessArgv = askArgs("Grant the Unity key", { kind: "access", detail: "Cloud crew." });
-    await s.as([...accessArgv, "--option", "Grant", "--option", "Deny"]);
-    const again = await s.asOk(accessArgv);
-    expect(again.stdout).toBe("a2  exists  access  -  Grant the Unity key\n");
-    expect(again.stderr).toBe("");
   });
 
-  test("identical legacy options can retry a push, and a refusing rerun skips the column check", async () => {
+  test("identical legacy options can retry a push, and a refusing rerun with new ones changes nothing", async () => {
     const s = await crewHost();
     const options = ["Keep\nthe in-memory cache", "Redis"];
     openLegacyCacheAsk(s, options);
@@ -964,6 +954,7 @@ describe("bb captain ask", () => {
     expect(json(refused.stdout).blockers.map((b) => b.reason)).toEqual([
       expect.stringContaining("an ask needs detail"),
       expect.stringContaining("spans lines"),
+      expect.stringContaining("is 15 columns"),
     ]);
     expect(s.captainAsks().map((a) => a.options)).toEqual([options]);
   });

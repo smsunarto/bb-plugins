@@ -458,18 +458,13 @@ test("images no open item shows are dropped after 30 days", async () => {
   expect(existsSync(s.file(open))).toBe(false);
 });
 
-test("a second reason or detail for an open question says it was not used", async () => {
+test("a second detail opens a new question, and a second ship reason says it was not used", async () => {
   const s = await session();
   const ask = (detail: string) => s.as([...ASK, "--detail", detail]);
   expectCliOk(await ask("First words"));
   expect(expectCliOk(await ask("First words")).stderr).not.toContain("keeps");
-  const again = expectCliOk(await ask("Second words")).stderr;
-  expect(again).toContain("a1 is already open, so it keeps its text");
-  expect(again).toContain("bb captain ask resolve a1 --answer Replaced");
-  // What it says to do works.
-  expectCliOk(await s.as(["ask", "resolve", "a1", "--answer", "Replaced"]));
-  expectCliOk(await ask("Second words"));
-  expect((await s.items<AskItem>("asks")).at(-1)!.detail).toBe("Second words");
+  expect(expectCliOk(await ask("Second words")).stderr).toContain("a2 open, replaces a1");
+  expect(await s.items<AskItem>("asks")).toMatchObject([{ id: "a2", detail: "Second words" }]);
 });
 
 test("a ship question shows the reason and its image, and none of Captain's own sentences", async () => {
