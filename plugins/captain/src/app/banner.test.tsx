@@ -631,7 +631,7 @@ function layOut(layout: { lines: number; content: number }) {
   for (const [k, get] of Object.entries(props))
     Object.defineProperty(HTMLElement.prototype, k, { configurable: true, get });
   const ro = A.mockResizeObserver({
-    onObserve: (target, cb, obs) => cb([{ target } as ResizeObserverEntry], obs),
+    onObserve: (target, cb, obs) => cb([A.entryOf(target)], obs),
   });
   const restore = () => {
     vi.unstubAllGlobals();

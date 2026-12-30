@@ -8,7 +8,7 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import {
   bannerPages,
   drawBanner,
-  drawn,
+  nextFrame,
   pass,
   until,
   type BannerPages,
@@ -672,17 +672,17 @@ test(
     expect((await looksIn(page, 1000)).reads, size).toBeGreaterThan(0);
     for (const round of [1, 2]) {
       await paneShows(page, false);
-      await drawn(page);
+      await nextFrame(page);
       expect(await looksIn(page, 3000), `hidden ${round}, ${size}`).toEqual(NONE);
       await paneShows(page, true);
-      await drawn(page);
+      await nextFrame(page);
       expect((await looksIn(page, 0)).reads, `shown ${round}, ${size}`).toBeGreaterThan(0);
       expect((await looksIn(page, 1000)).timers, `on, ${size}`).toBeGreaterThanOrEqual(9);
     }
 
     // Nor as the page is left and come back to while the pane is hidden.
     await paneShows(page, false);
-    await drawn(page);
+    await nextFrame(page);
     await hide(page, true);
     await pass(page, 100);
     await hide(page, false);

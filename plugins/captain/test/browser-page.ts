@@ -46,7 +46,7 @@ const words = ["plugins/captain/src/app", "packages/ui/src"].flatMap((dir) =>
  * Waits for the page's next frame, which the browser draws by its own clock: a `ResizeObserver`
  * hears of a change only then, and this one, being the last made, hears of it after all others.
  */
-export const drawn = (page: Page) =>
+export const nextFrame = (page: Page) =>
   page.evaluate(
     () =>
       new Promise<void>((resolve) => {
@@ -62,7 +62,7 @@ const FRAME_MS = 17;
 
 /** Lets the page's clock go on for `ms`, and what slides arrive. */
 export async function pass(page: Page, ms: number) {
-  if (ms >= FRAME_MS) await drawn(page);
+  if (ms >= FRAME_MS) await nextFrame(page);
   await page.clock.runFor(ms);
   await page.evaluate(() => document.getAnimations().forEach((each) => each.finish()));
 }
