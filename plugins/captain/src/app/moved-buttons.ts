@@ -23,10 +23,10 @@ const hasStayed = (was: Stand, { box, inList }: Stand, scrolled: boolean): boole
 /**
  * Drops a press on a button that answers or dismisses, when it was made within half a second of
  * the button coming to where it is: it was aimed at what stood there before. The buttons are looked
- * at ten times a second while `on`, so nothing here has to know what can move them, and once more
- * at each press. The user's own scroll is no such move, and a press from the keyboard always
- * counts. What the banner is first drawn with has not moved, nor has what shows as the user comes
- * back to the page or the pane.
+ * at ten times a second while `on` and their pane shows, so nothing here has to know what can move
+ * them, and once more at each press. The user's own scroll is no such move, and a press from the
+ * keyboard always counts. What the banner is first drawn with has not moved, nor has what shows as
+ * the user comes back to the page or the pane.
  */
 export function useMovedButtons(root: HTMLElement | null, on: boolean) {
   const seen = useRef(new Map<Element, Stand>());
@@ -39,6 +39,11 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
   /** The next look is the first one, or the first since the page or the pane was hidden. */
   const first = useRef(true);
   const visible = usePageVisible();
+  /** Whether the pane shows, null until the browser tells, and what to do as that changes. */
+  const pane = useRef<{ shows: boolean | null; changed: () => void }>({
+    shows: null,
+    changed: () => {},
+  });
   const look = useCallback(() => {
     const now = performance.now();
     const isAwaited = (button: Element) => {
@@ -47,7 +52,7 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
     };
     const last = seen.current;
     seen.current = new Map();
-    // A hidden pane has no width, and nothing in it is read.
+    // Hidden, and the observer below has yet to hear of it: nothing in it is read.
     if (!root?.offsetWidth) {
       first.current = true;
       return;
@@ -77,25 +82,50 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
     first.current = false;
   }, [root]);
   useEffect(() => {
-    if (!visible) {
-      first.current = true;
-      return;
-    }
-    if (root === null) return;
-    if (!on) {
-      seen.current.clear();
-      first.current = false;
-      return;
-    }
+    if (root === null || typeof IntersectionObserver === "undefined") return;
+    const now = pane.current;
+    // Not `root` in bb, which hides the banner's card while there is nothing in it: what the card
+    // stands in, past the plugin's root, which has no box.
+    const mount = root.parentElement?.closest('[data-bb-plugin="captain"]');
+    const around = mount?.parentElement ?? root;
+    // It tells only whether the pane shows: where the buttons are is for the timer below to read.
+    // bb hides one by `display` or, beside a maximized pane, by `content-visibility`, which leaves
+    // it its size.
+    const sight = new IntersectionObserver((entries) => {
+      const shows = entries.at(-1)!.isIntersecting;
+      if (shows === now.shows) return;
+      now.shows = shows;
+      now.changed();
+    });
+    sight.observe(around);
+    return () => {
+      sight.disconnect();
+      now.shows = null;
+    };
+  }, [root]);
+  useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     const next = () => {
       look();
       timer = setTimeout(next, LOOK_MS);
     };
-    // Not while the banner is being drawn.
-    timer = setTimeout(next, 0);
+    const start = () => {
+      clearTimeout(timer);
+      const { shows } = visible ? pane.current : { shows: false };
+      if (shows && on) {
+        // Not while the banner is being drawn.
+        timer = setTimeout(next, 0);
+        return;
+      }
+      seen.current.clear();
+      if (shows !== null) first.current = !shows;
+      // Nothing to answer yet, so what comes is new, unless the browser tells of a hidden pane.
+      else if (!on) first.current = false;
+    };
+    pane.current.changed = start;
+    start();
     return () => clearTimeout(timer);
-  }, [visible, root, on, look]);
+  }, [visible, on, look]);
 
   return (press: MouseEvent) => {
     const target = press.target as Element;

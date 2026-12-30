@@ -70,6 +70,27 @@ export function useDropEarly(value: string): (press: MouseEvent) => void {
   };
 }
 
+/** Two taps this close, in CSS pixels, are at one place. */
+const FINGER_PX = 44;
+/**
+ * For `onClickCapture`: drops the second press of a double tap, which lands on whatever came under
+ * the finger as the first one moved things: same place, moments later. `moves` tells whether a
+ * press does. One meant for another control lands somewhere else, and one from the keyboard is
+ * always meant.
+ */
+export function useDropSecondPress(moves: (press: MouseEvent) => boolean) {
+  const moved = useRef({ x: 0, y: 0, at: Number.NEGATIVE_INFINITY });
+  return (press: MouseEvent) => {
+    const { detail, clientX: x, clientY: y, timeStamp: at } = press;
+    if (detail === 0) return;
+    const last = moved.current;
+    if (at - last.at < SETTLE_MS && Math.hypot(x - last.x, y - last.y) < FINGER_PX) {
+      press.preventDefault();
+      press.stopPropagation();
+    } else if (moves(press)) moved.current = { x, y, at };
+  };
+}
+
 type Failure = { code: string; message: string } | null;
 export type Read<T> = {
   data: T | undefined;

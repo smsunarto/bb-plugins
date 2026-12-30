@@ -2,6 +2,7 @@
  * The real banner, live in a page: `double-tap.test.ts` bundles this file and taps on what it draws.
  * It takes the reads of a fake server and keeps the calls the banner makes.
  */
+import { createElement } from "react";
 import * as A from "./app-fixtures.ts";
 
 const slots = A.loadCaptainSlots();
@@ -27,25 +28,53 @@ const plans = Array.from({ length: 12 }, (_, index) => index + 1).map((n) =>
   }),
 );
 
-const guided = A.makeAsk({
-  id: "a6",
-  key: "ask:a6",
-  task: "BBP-6",
-  since: 6,
-  askKind: "access",
-  text: "Set up the project",
-  options: [],
-  steps: ["One", "Two", "Three"].map((label) => ({
-    title: `Step ${label}`,
-    // One is longer than the others, so the row grows and shrinks.
-    body: label === "Two" ? "Read this first.\n\nThen this.\n\nAnd this." : "Read this.",
-    action: { kind: "confirm" as const, label },
-  })),
+const guidedBy = (two: string, one = "Read this.") =>
+  A.makeAsk({
+    id: "a6",
+    key: "ask:a6",
+    task: "BBP-6",
+    since: 6,
+    askKind: "access",
+    text: "Set up the project",
+    options: [],
+    steps: ["One", "Two", "Three"].map((label) => ({
+      title: `Step ${label}`,
+      // One is longer than the others, so the row grows and shrinks.
+      body: { One: one, Two: two }[label] ?? "Read this.",
+      action: { kind: "confirm" as const, label },
+    })),
+  });
+const guided = guidedBy("Read this first.\n\nThen this.\n\nAnd this.");
+const LINES =
+  "Open the settings of the repository in your browser, go to its environments and secrets, " +
+  "check that the certificate and the webhook secret are those of the deployed environment, " +
+  "and look at the rules that protect its branches before you go on.";
+const guidedLong = guidedBy(LINES);
+const guidedLongFirst = guidedBy(
+  "Read this.",
+  `${LINES}\n\nThen open the last three releases, and check for each of them that what it says is ` +
+    "what was deployed, and that nobody has changed it since.",
+);
+
+type Banner = Awaited<typeof slots>["banner"];
+/** As bb draws it: the plugin's root has no box, and the card goes while there is nothing in it. */
+const inCard = (banner: Banner): Banner => ({
+  ...banner,
+  component: () =>
+    createElement(
+      "div",
+      { "data-bb-plugin-root": "", "data-bb-plugin": "captain", className: "contents" },
+      createElement(
+        "section",
+        { "aria-label": "captain", className: "rounded-lg border border-border empty:hidden" },
+        createElement(banner.component),
+      ),
+    ),
 });
 
 type Scene = {
-  /** Guided steps come last. */
-  steps?: boolean;
+  /** Guided steps come last; `long`, or `first`, is one of many lines on a phone. */
+  steps?: boolean | "long" | "first";
   /** Three plans, or as many as it says up to 12, in place of the changes and the questions. */
   plans?: boolean | number;
   /** Leaves a phone at the rows it shows by itself, where it otherwise shows all. */
@@ -68,6 +97,10 @@ type Scene = {
   reread?: boolean;
   /** So does all there is: the banner is drawn with nothing. */
   empty?: boolean;
+  /** The tasks are still being read, for good, so an empty banner has nothing in it at all. */
+  reading?: boolean;
+  /** The banner stands in the card bb gives it, which goes while the banner is empty. */
+  card?: boolean;
   /** A side panel's tab in place of the banner: `state` tells only what it has sent. */
   tab?: "overview" | "plan";
 };
@@ -84,6 +117,8 @@ async function mount(scene: Scene = {}): Promise<void> {
     ready = false,
     late = false,
     empty = false,
+    reading = false,
+    card = false,
     unreviewed = false,
     plans: onlyPlans = 0,
     steps = false,
@@ -95,7 +130,7 @@ async function mount(scene: Scene = {}): Promise<void> {
   const asks = onlyPlans
     ? plans.slice(0, onlyPlans === true ? 3 : onlyPlans)
     : [...ships.map(({ item }) => item), ...questions.slice(0, ready ? 2 : 1)];
-  if (steps) asks.push(guided);
+  if (steps) asks.push({ true: guided, long: guidedLong, first: guidedLongFirst }[`${steps}`]);
   if (refused) {
     const detail = Array.from({ length: refused }, (_, n) => `Line ${n} of the text.`).join("\n\n");
     asks[2] = { ...asks[2]!, detail };
@@ -119,6 +154,7 @@ async function mount(scene: Scene = {}): Promise<void> {
       return running;
     },
     rpc: {
+      ...(reading && { activeTasks: () => new Promise<never>(() => {}) }),
       resolveAsk: () => {
         if (refuses) throw new Error("a1 was already answered");
         return { state: "answered", warnings: [] };
@@ -174,7 +210,7 @@ async function mount(scene: Scene = {}): Promise<void> {
         { threadId: A.CAPTAIN, environment: null, params: { askId: "a1" } },
         { pluginId: "captain", rpc: A.buildBannerRpc(fake) as never },
       ),
-    banner: () => A.renderCaptainBanner(banner, fake).slot,
+    banner: () => A.renderCaptainBanner(card ? inCard(banner) : banner, fake).slot,
   };
   const slot = draw[scene.tab ?? "banner"]();
   const calls = slot.inspection.rpcCalls;
