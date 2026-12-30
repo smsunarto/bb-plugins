@@ -582,7 +582,7 @@ describe("asking", () => {
       asked++;
       return overview([{ ...devPc, reading: { ...devPc.reading!, cpu } }]);
     });
-    const { behavior } = await footerIcon(store);
+    const { behavior, button } = await footerIcon(store);
     const Panel = createPanel(store);
     const panel = renderSlot({ ...page, component: () => <Panel dismiss={() => {}} /> }, {
       subPath: "",
@@ -596,7 +596,8 @@ describe("asking", () => {
     panel.unmount();
     act(() => vi.advanceTimersByTime(300_000));
     expect(asked).toBe(0);
-    expect(store.getView().machines).toHaveLength(1);
+    // Numbers that nobody can renew must not pass for current ones.
+    expect(wordsOf(button)).toBe("Dev PC: CPU 46%, memory 76%, 5m ago");
     cpu = 0.9;
     await behavior.setRealtimeConnectionState("connected");
     expect(asked).toBe(1);

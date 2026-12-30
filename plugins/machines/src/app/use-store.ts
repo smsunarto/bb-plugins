@@ -9,6 +9,6 @@ import type { Store, View } from "./store.ts";
 export function useView(store: Store, detail: boolean): View {
   // A connection that is still opening for the first time has lost nothing.
   const isLost = useRealtimeConnectionState() === "reconnecting";
-  useEffect(() => (isLost ? undefined : store.watch(detail)), [store, detail, isLost]);
+  useEffect(() => (isLost ? store.age() : store.watch(detail)), [store, detail, isLost]);
   return useSyncExternalStore(store.subscribe, store.getView, store.getView);
 }

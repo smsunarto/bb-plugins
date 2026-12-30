@@ -52,7 +52,7 @@ async function call<Method extends keyof MachinesContract & string>(
 export function createStore({
   ask = (detail, signal) => call("overview", { detail }, signal),
   askRetry = (machineId, signal) => call("retry", { machineId }, signal),
-  now = Date.now,
+  now = () => Date.now(),
 }: StoreDeps = {}) {
   const listeners = new Set<() => void>();
   let answer: Overview | null = null;
@@ -125,6 +125,13 @@ export function createStore({
         if (watchers === 0) clearTimeout(timer);
       };
     },
+    /** Ask nothing, as while bb is away, but let the numbers grow old, until the returned function is called. */
+    age() {
+      const aging = setInterval(() => {
+        if (running && visible) show();
+      }, GLANCE_MS);
+      return () => clearInterval(aging);
+    },
     /** Read one machine again. Until that is answered, its row shows no failure, whatever else is asked. */
     async retry(machineId: string) {
       const signal = running;
@@ -151,6 +158,7 @@ export function createStore({
         visible = document.visibilityState === "visible";
         clearTimeout(timer);
         if (isPolling()) void refresh();
+        else if (visible && answer) show();
       };
       document.addEventListener("visibilitychange", onVisibility);
       signal.addEventListener(
