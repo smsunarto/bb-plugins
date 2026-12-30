@@ -584,6 +584,42 @@ it.each(["Send", "Send and stay here"])(
   },
 );
 
+it("reopens a failed Cloud request on Cloud but starts the next popup on the host", async () => {
+  const open = await mount();
+  savePicks({}, { providerId: "devin", model: "host-model" });
+  const selection = { ...options, providerId: "devin-cloud", model: "devin-default" };
+  act(
+    () =>
+      void offerFailedSend({
+        prompt: { text: "Retry me", ...noExtras },
+        selection,
+        targets: [],
+        picked: {},
+        error: "Disconnected",
+      }),
+  );
+  fireEvent.click(await screen.findByText("Reopen", {}, { timeout: 5000 }));
+  expect((await screen.findByDisplayValue("Retry me")).dataset.model).toBe(
+    "devin-cloud/devin-default",
+  );
+  mutate.mockRejectedValueOnce(new Error("Disconnected again"));
+  fireEvent.click(screen.getByText("Send"));
+  await screen.findByText("Disconnected again");
+  expect(mutate).toHaveBeenCalledWith(
+    "startThread",
+    expect.objectContaining({
+      providerId: "devin-cloud",
+      environment: { type: "project-default" },
+    }),
+  );
+  await open();
+  expect((await screen.findByLabelText("Prompt")).dataset.model).toBe("devin/host-model");
+  fireEvent.click(screen.getByText("Reopen"));
+  expect((await screen.findByDisplayValue("Retry me")).dataset.model).toBe(
+    "devin-cloud/devin-default",
+  );
+});
+
 it.each(["the New thread page", "a phone-sized window"])(
   "offers a prompt that %s could not send, with everything in it",
   async (where) => {

@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useEffectEvent } from "react";
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
+import { pickerParentId } from "../model-picker/catalog";
 import { pickByHand } from "./pick-by-hand";
 import { applySelection, refusedSettingMessage } from "../composer-settings/apply-selection";
 
@@ -56,7 +57,8 @@ function savedFor(providerId: string): Execution {
  * the caller passes once the composer has resolved it.
  */
 export function savedPicks(projectProviderId?: string): Execution {
-  const providerId = read(PROVIDER_KEY) ?? projectProviderId;
+  const saved = read(PROVIDER_KEY) ?? projectProviderId;
+  const providerId = pickerParentId(saved) ?? saved;
   return providerId ? savedFor(providerId) : {};
 }
 
@@ -71,7 +73,7 @@ export function savePicks(
   requested: ComposerSelection = after,
 ) {
   const { providerId, model, reasoningLevel, serviceTier } = after;
-  if (!providerId) return;
+  if (!providerId || pickerParentId(providerId)) return;
   const switched = Boolean(requested.providerId) && providerId !== before.providerId;
   const newModel = requested.model && model && (switched || model !== before.model);
   // A model picked under the project's own provider leaves the provider unset, as in bb.
@@ -103,7 +105,9 @@ type Settable = Pick<PluginComposerApi, "setSelection">;
 
 /** Puts the saved picks back where bb reset the popup to its opening ones or a default. */
 async function follow(composer: Settable, popup: PopupPicks, current: ComposerSelection) {
-  if (!popup.following || popup.applying > 0) return current;
+  // A plugin can toggle a variant directly through composer.setSelection. Reapplying the
+  // saved parent when its models arrive would silently undo that draft's choice.
+  if (!popup.following || popup.applying > 0 || pickerParentId(current.providerId)) return current;
   const saved = savedPicks(current.providerId);
   const stale = (["providerId", ...FIELD_NAMES] as const).some(
     (field) => saved[field] !== undefined && saved[field] !== current[field],

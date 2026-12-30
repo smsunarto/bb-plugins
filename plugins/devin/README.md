@@ -2,43 +2,79 @@
 
 **Run [Devin](https://devin.ai/cli) in a bb thread, locally or on a Devin Cloud VM.**
 
-The plugin registers Devin as a bb provider. It runs `devin acp` through the
-plugin SDK's generic ACP bridge, so models, reasoning, tool calls, and
-permission prompts come from Devin itself.
+Choose **Devin** once in the provider picker. Local threads run the signed-in
+CLI on the checkout machine. On a personal bb with external session support,
+**Cloud** uses the bb server’s connection to Devin. Cloud work stays available
+on a phone or desktop when the checkout machine is offline.
 
 ## Install
-
-Install the Devin CLI and sign in once:
-
-```sh
-curl -fsSL https://cli.devin.ai/install.sh | bash
-devin auth login
-```
-
-Then install the plugin:
 
 ```sh
 bb marketplace add git:github.com/smsunarto/bb-plugins
 bb plugin install devin
 ```
 
-## Usage
+For local threads, install the [Devin CLI](https://cli.devin.ai/docs) and
+run `devin auth login` on each machine you want to use.
 
-Pick **Devin** in bb's provider list and start a thread.
+## Connect Devin Cloud
 
-### Local and Cloud
+1. On a single-owner bb, open **Settings → Devin**. The server holds one
+   connection. Use a [personal access token](https://docs.devin.ai/api-reference/personal-access-tokens)
+   from **Devin API → PATs** in the workspace you want to sync. A token has
+   your account permissions. Use only the secret setting to supply it.
+2. If the suggested workspace is wrong or absent, enter the workspace’s
+   `org-` identifier. The server verifies your identity and workspace. It
+   refuses to merge data from a different account or workspace.
+3. Run `bb devin status` to check connectivity and pending operations.
+   Use `bb devin sync` to retry or reconcile the whole workspace. If the
+   import project is missing, restore the same private project before retrying.
 
-Devin runs in the bb environment's working directory by default. To run a
-thread on a Devin Cloud VM, press **Cloud** above the new-thread composer, then
-send the first prompt. The toggle shows only while Devin is selected, and an
-armed toggle expires after 10 minutes.
+The server discovers sessions you started, sessions assigned to you and
+runs of automations you own. It needs session view and management permissions
+and permission to view automations. The optional **Limit sync to sessions**
+setting takes comma-separated `devin-` IDs on a fresh test connection.
+It also disables new Cloud jobs.
 
-Local or Cloud is fixed for the life of the thread. A Cloud thread shows a bar
-above the composer with a link to the session in the Devin web app and a
-copyable `devin --cloud -r <session>` command to attach from a terminal.
+## Work with a session
 
-A Cloud thread's first prompt tells Devin which repository the bb project has
-open, so Devin clones it on its VM. Projects without a git remote send nothing.
+- **Start in bb.** Switch on **Cloud** in the draft before sending, or use
+  `bb thread spawn --project <id> --provider devin-cloud --prompt <text>`.
+  Each draft has its own switch. The new thread stays in that project. If
+  the project has a Git remote, bb checks the repository against Devin’s
+  choices before sending. With no remote, Devin uses its workspace defaults.
+- **Start elsewhere.** New and historical jobs arrive in the private
+  **Devin Cloud** project. Opening a thread or searching history sends
+  no prompt. The plugin uses [ACP v2](https://docs.devin.ai/api-reference/acp)
+  for live work and REST v3 to reconcile messages, access and archives.
+  Devin labels the live interface unstable.
+- **Reply or steer.** Send text in the native composer. Follow live tools,
+  answer questions and review permissions in the timeline. A blocked job
+  may just need a normal reply. When a decision is answered elsewhere,
+  bb withdraws it. Check the original in Devin before clearing a delivery
+  warning or retrying a message.
+- **Stop.** Interrupt the foreground run. Background tasks can continue.
+  The thread keeps the same session ID. Start a new thread if you need
+  a fresh context.
+- **Settle.** This archives the job and its descendants in Devin and puts
+  running members of that tree to sleep, including children outside bb.
+  Use Undo from any connected client within ten seconds, or run
+  `bb devin undo --operation <id>` with the operation ID from status.
+  Reopening later unarchives only the selected job. Work resumes on a new
+  prompt.
+
+With GTD Sidebar, unarchived finished jobs stay in Next Action until manually
+settled. An archive or reactivation in Devin updates the same bb thread.
+Reassignment away from you pauses sync and keeps previously authorized
+history in Settled if you can still view the job. Losing access removes that
+history from bb.
+
+## Local and legacy CLI behavior
+
+On older bb releases without external session support, Cloud still runs
+`devin acp --cloud` through the checkout machine. Its one-shot switch expires
+after ten minutes. Existing CLI Cloud threads retain their original target.
+The following model and mode settings apply to CLI threads.
 
 ### Models
 
@@ -46,7 +82,7 @@ Devin lists its models in no particular order, so the plugin orders the
 picker. It starts with Fusion pairs whose primary is the latest Astra or
 Sol, paired with the highest SWE-2 reasoning level that Devin actually
 offers for that primary. Other Fusion pairs are omitted. The reasoning
-selector controls the primary model independently; the sidekick's fixed
+selector controls the primary model independently. The sidekick's fixed
 effort stays in the model name. A standalone SWE-2 effort is not assumed to
 be available in Fusion.
 
@@ -75,6 +111,11 @@ turn returns to the permission mode's Devin mode. A mode picked in the
 or a plan turn is sent.
 
 ## Known limits
+
+- Attach files in Devin. bb sends text to the server-backed Cloud provider.
+  Use Open in Devin for interaction types that bb cannot represent safely.
+- REST can recover chat history. Tool detail depends on what Devin replays
+  or streams for that session.
 
 - `devin acp --cloud` can answer the prompt before it streams Devin's final
   message. The plugin holds the end of a Cloud turn for up to 1.5 seconds so

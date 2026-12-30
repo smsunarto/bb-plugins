@@ -204,6 +204,18 @@ describe("auto-settle row rule", () => {
         assert.equal(rowKeepReason(makeSweepThread("a", { [field]: state }), context), reason);
   });
 
+  it("keeps Cloud outcomes and their family out of the automatic archive", () => {
+    const cloud = makeSweepThread("cloud", { providerId: "devin-cloud" });
+    assert.equal(rowKeepReason(cloud, context), "opted out");
+    assert.deepEqual(
+      abandonedFamilies(
+        [makeSweepThread("parent"), { ...cloud, parentThreadId: "parent" }],
+        context,
+      ),
+      [],
+    );
+    assert.equal(rowKeepReason({ ...cloud, providerId: "devin" }, context), null);
+  });
   it("takes families whole, from the thread at their top", () => {
     const child = (id: string, parentThreadId: string, change: Partial<SweepThread> = {}) =>
       makeSweepThread(id, { parentThreadId, ...change });

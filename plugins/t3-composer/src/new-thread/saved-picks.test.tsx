@@ -38,6 +38,17 @@ function composerWith(selection: ComposerSelection) {
 }
 const popup = (following = true): PopupPicks => ({ following, applying: 0 });
 
+it("keeps a Cloud pick local to its draft and never restores one into the next", async () => {
+  bbSaves("provider", "devin");
+  const cloud = { providerId: "devin-cloud", model: "devin-default" };
+  const target = composerWith(claude);
+  const result = await applyPick(target, popup(), claude, cloud);
+  expect(result.applied?.providerId).toBe("devin-cloud");
+  expect(savedPicks().providerId).toBe("devin");
+  bbSaves("provider", "devin-cloud");
+  expect(savedPicks().providerId).toBe("devin");
+});
+
 function clear() {
   localStorage.clear();
   sessionStorage.clear();
@@ -156,4 +167,17 @@ it("leaves a popup opened on its own selection alone", () => {
   const { composer, rerender } = follow({ providerId: "codex", model: "sol" }, popup(false));
   rerender({ ready: true });
   expect(composer.setSelection).not.toHaveBeenCalled();
+});
+
+it("does not undo a direct Cloud toggle when its models load or the project changes", () => {
+  saveClaude();
+  const { composer, rerender } = follow({ ...claude, projectId: "a" }, popup());
+  rerender({ ready: true });
+  composer.selection = { providerId: "devin-cloud", model: "devin-default", projectId: "a" };
+  rerender({ ready: false });
+  rerender({ ready: true });
+  composer.selection = { ...composer.selection, projectId: "b" };
+  rerender({ ready: true });
+  expect(composer.setSelection).not.toHaveBeenCalled();
+  expect(savedPicks()).toEqual(claude);
 });

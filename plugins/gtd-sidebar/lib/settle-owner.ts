@@ -90,7 +90,7 @@ export class SettleOwner {
    */
   settle(thread: PluginSidebarThread, candidate: boolean): void {
     if (this.isBusy(thread.id)) return;
-    if (!candidate) {
+    if (!candidate || thread.providerId === "devin-cloud") {
       this.runNative(thread);
       return;
     }

@@ -40,6 +40,9 @@ const configuration = (
 
 async function loaded() {
   const host = createFakePluginHost({ pluginId: "devin" });
+  Object.defineProperty(host.bb.providers, "experimental_supportsExternalSessions", {
+    value: false,
+  });
   // Disposed after the file's tests; disposing removes the fake host's storage dir.
   hosts.push(host.harness);
   await plugin(host.bb);
@@ -143,4 +146,31 @@ test("a Cloud thread opens with the project's repository, a local thread with no
     env: {},
   });
   assert.deepEqual(await harness.resolveAgentConfiguration(configuration("thr_local")), empty);
+});
+
+test("a native host registers one local provider and a server sibling without ever claiming the global switch", async () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "devin" });
+  hosts.push(harness);
+  Object.defineProperty(bb.providers, "experimental_supportsExternalSessions", { value: true });
+  await plugin(bb);
+  const registrations = harness.inspection.registrations.providerRegistrations;
+  assert.deepEqual(
+    registrations.map((p) => p.id),
+    ["devin", "devin-cloud"],
+  );
+  assert.equal(registrations[1]?.experimental_placement, "server");
+  assert.deepEqual(await harness.callRpc("cloudIntent"), {
+    armed: false,
+    expiresInMs: null,
+    native: true,
+  });
+  await assert.rejects(
+    harness.callRpc("setCloudIntent", { armed: true }),
+    /individual composer draft/,
+  );
+  const status = await harness.callRpc("cloudStatus");
+  assert.ok(
+    typeof status === "object" && status !== null && "online" in status && status.online === false,
+  );
+  assert.ok(!JSON.stringify(status).includes("cloudToken"));
 });

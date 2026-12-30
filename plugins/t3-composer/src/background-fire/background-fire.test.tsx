@@ -504,6 +504,50 @@ describe("composer integration: send-and-advance and background fire", () => {
     }
   });
 
+  it.each(["success", "failure"] as const)(
+    "resets the full-page Cloud draft only on a successful background send (%s)",
+    async (outcome) => {
+      const startThreadRpc = vi.fn(async () => {
+        if (outcome === "failure") throw new Error("Disconnected");
+        return { threadId: "thr_bg_cloud" };
+      });
+      const { slot, proseMirror } = await mountComposerSlot({
+        surface: "new-thread",
+        selection: {
+          projectId: "proj_1",
+          providerId: "devin-cloud",
+          model: "devin-default",
+          reasoningLevel: "medium",
+          permissionMode: "auto",
+          environment: { type: "project-default" },
+        },
+        startThreadRpc,
+      });
+      try {
+        act(() => proseMirror.focus());
+        fireEvent.keyDown(proseMirror, { key: "Enter", code: "Enter", metaKey: true });
+        await waitFor(() =>
+          expect(startThreadRpc).toHaveBeenCalledWith(
+            expect.objectContaining({
+              providerId: "devin-cloud",
+              environment: { type: "project-default" },
+            }),
+          ),
+        );
+        if (outcome === "failure") {
+          await waitFor(() => expect(proseMirror.textContent).toBe("Ship this feature"));
+          expect(slot.composer.selections).toHaveLength(0);
+        } else {
+          await waitFor(() =>
+            expect(slot.composer.selections.at(-1)).toMatchObject({ providerId: "devin" }),
+          );
+        }
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    },
+  );
+
   it("renders BackgroundFireToastHost with error details and dismisses on click", async () => {
     const app = await loadPluginApp(() => import("../../app"));
     const overlaySlot = renderSlot(
