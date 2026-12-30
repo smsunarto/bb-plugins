@@ -50,6 +50,14 @@ Card("Work", [Slider($n, 0, 9), $n > 3 ? Metric("Big", $n) : Metric("Small", \`\
     expect(Object.keys(usage.components)).toEqual(["Card", "Choice"]);
   });
 
+  it("counts a block past the limits as broken, without parsing it whole", async () => {
+    const deep = `Card("A", [Text(${"`${".repeat(3_900)}1${"}`".repeat(3_900)})])`;
+    const long = `Card("${"x".repeat(200_000)}")`;
+    for (const spec of [deep, long]) {
+      expect(await replyUsage(fence(spec), none)).toMatchObject({ ui: 1, broken: 1 });
+    }
+  });
+
   it("keeps names and counts, never what a block says", async () => {
     const usage = await replyUsage(
       fence(

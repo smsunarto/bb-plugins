@@ -16,7 +16,8 @@ was last compared with upstream `main` on 2026-12-29, at 0.4.0
   `bb genui stats`. Here `check_ui` and `ui` blocks stay, for places without the
   tool. A stored UI lives as long as its thread instead of being evicted, only
   its thread and that thread's forks can read it, and a thread may store 8 MiB.
-  Usage is counted from the replies themselves, so older threads count too.
+  Usage is counted from the replies themselves, so older threads count too, and
+  side chats with them.
 - **Not ported:** compressed snapshots in SQLite, since their caps (200 rows,
   8 MB, 30 days) would drop changes that old replies still show. The shorter
   timeouts, smaller caches and 50-file patch limit. Skipping a stored snapshot's

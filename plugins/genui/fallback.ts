@@ -30,7 +30,7 @@ import {
   type SearchedImage,
 } from "./core/markdown";
 import { projectRequestKey, type ProjectRequest, type ProjectResult } from "./core/project";
-import { replyBlocks, type FindUi, type StoredUi } from "./core/reply";
+import { replyBlocks, UI_ID, type FindUi, type StoredUi } from "./core/reply";
 import type { UiNode } from "./core/types";
 
 /** Fetches one file a spec reads: parsed for Load, raw text for Snippet. */
@@ -65,17 +65,19 @@ async function rootsMarkdown(roots: readonly UiNode[], find: ImageFinder | undef
 /**
  * Local (bb-plugins): the reply's blocks that show an error or drop part of
  * themselves, numbered from 1 in reply order (apps left out), each with why: a
- * ```ui block's compile errors, or a `::ui` line `findUi` finds nothing for.
+ * ```ui block's compile errors, or a `::ui` line the thread has no UI for.
  * Warnings and unclosed fences don't count.
  */
-export async function brokenBlocks(text: string, findUi: FindUi): Promise<{ readonly block: number; readonly errors: string }[]> {
+export async function brokenBlocks(text: string, hasUi: (id: string) => Promise<boolean>): Promise<{ readonly block: number; readonly errors: string }[]> {
   // An unclosed fence is a cut-off reply, not a broken block.
   const blocks = replyBlocks(text).filter((block) => block.kind === "directive" || (block.language === "ui" && block.closed));
   const errors = await Promise.all(
     blocks.map(async (block) => {
       if (block.kind === "directive") {
+        // The id goes into a prompt, and a reply can quote anyone: only one of render_ui's form is repeated.
+        if (!UI_ID.test(block.id)) return "This ::ui line has no id, or one render_ui never returns.";
         // What render_ui stored has passed its checks.
-        return (await findUi(block.id)) === null ? `This thread has no UI with the id "${block.id}".` : "";
+        return (await hasUi(block.id)) ? "" : `This thread has no UI with the id "${block.id}".`;
       }
       return formatDiagnostics(compile(block.source).diagnostics.filter((diagnostic) => diagnostic.severity === "error"));
     }),

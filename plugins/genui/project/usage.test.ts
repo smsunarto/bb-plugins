@@ -17,6 +17,11 @@ const PAGE = 2;
 function world() {
   const threads = new Map<string, { thread: Thread; replies: Reply[] }>();
   const reads: string[] = [];
+  const scans = { started: 0 };
+  /** Timelines being read now, and the most there were at once: a count reads two. */
+  const reading = { now: 0, most: 0 };
+  /** Runs once, as bb is about to read a thread's timeline. */
+  let onRead: (() => void) | null = null;
   let failing: string | null = null;
   let status = 500;
   let hold: Promise<void> | null = null;
@@ -24,9 +29,20 @@ function world() {
     pluginId: "genui",
     sdk: {
       threads: {
-        list: async ({ offset = 0, limit }: { offset?: number; limit: number }) => {
+        list: async (args: {
+          offset?: number;
+          limit: number;
+          includeHidden?: boolean;
+          threadIds?: readonly string[];
+        }) => {
           if (failing === "list") throw new Error("bb is restarting");
-          return [...threads.values()].map(({ thread }) => thread).slice(offset, offset + limit);
+          const { offset = 0, limit, includeHidden, threadIds } = args;
+          if (threadIds === undefined && offset === 0) scans.started += 1;
+          return [...threads.values()]
+            .map(({ thread }) => thread)
+            .filter((thread) => includeHidden === true || thread.visibility === "visible")
+            .filter((thread) => threadIds === undefined || threadIds.includes(thread.id))
+            .slice(offset, offset + limit);
         },
         timeline: async ({
           threadId,
@@ -36,7 +52,12 @@ function world() {
           beforeAnchorSeq?: number;
         }) => {
           reads.push(threadId);
-          await hold;
+          const run = onRead;
+          onRead = null;
+          run?.();
+          reading.most = Math.max(reading.most, ++reading.now);
+          await (hold ?? new Promise((resolve) => setImmediate(resolve)));
+          reading.now -= 1;
           if (failing === threadId) throw Object.assign(new Error("unreadable"), { status });
           const { replies } = threads.get(threadId)!;
           const end = beforeAnchorSeq ?? replies.length;
@@ -58,6 +79,9 @@ function world() {
   return {
     host,
     reads,
+    scans,
+    reading,
+    onRead: (run: () => void) => (onRead = run),
     usage: createUsage(host.bb, createDatabase(host.bb), async () => null),
     thread(id: string, replies: string[], overrides: Partial<Thread> = {}) {
       clock += 10;
@@ -70,6 +94,22 @@ function world() {
       clock += 10;
       const entry = threads.get(id)!;
       entry.replies.push({ id: `${id}-t${clock}`, text, createdAt: clock });
+      entry.thread = { ...entry.thread, updatedAt: clock, status };
+    },
+    /** Puts `text` in the thread's newest reply `id`, as a turn does while it runs. */
+    write(id: string, reply: string, text: string, status: Thread["status"]) {
+      const entry = threads.get(id)!;
+      const at = entry.replies.findIndex((one) => one.id === reply);
+      entry.replies.splice(at === -1 ? entry.replies.length : at, 1, {
+        id: reply,
+        text,
+        createdAt: clock,
+      });
+      this.touch(id, status);
+    },
+    touch(id: string, status: Thread["status"] = "idle") {
+      clock += 10;
+      const entry = threads.get(id)!;
       entry.thread = { ...entry.thread, updatedAt: clock, status };
     },
     /** Edits an earlier message: the replies from `from` on are gone, another takes their place. */
@@ -148,6 +188,47 @@ describe("counting component use", () => {
     expect(await blocks()).toEqual({ Card: 1 });
     bb.edit("a", 1, block('Text("Done")'));
     expect(await blocks()).toEqual({ Card: 1, Text: 1 });
+  });
+
+  it("doesn't take a reply for counted when it was read while being written", async () => {
+    bb.thread("a", ["Before."]);
+    // Idle when listed; its next turn starts before its timeline is read, or runs all through.
+    for (const status of ["active", "idle"] as const) {
+      const id = `${status}-reply`;
+      bb.onRead(() => bb.write("a", id, "Here:\n\n```ui\nCard(", status));
+      bb.touch("a");
+      expect(await blocks()).toEqual(status === "active" ? {} : { Card: 1 });
+      bb.write("a", id, block('Card("Done", [])'), "idle");
+      expect((await bb.usage.count({ force: false })).report!.blocks).toMatchObject({
+        ui: status === "active" ? 1 : 2,
+        broken: 0,
+      });
+    }
+  });
+
+  it("counts side chats, and no other hidden thread", async () => {
+    bb.thread("a", [block('Card("A")')]);
+    const hidden = { visibility: "hidden", originKind: "fork" } as const;
+    bb.thread("chat", [block('Text("Chat")')], {
+      ...hidden,
+      originPluginId: "side-chat",
+      createdAt: 1,
+    });
+    bb.thread("worker", [block('Badge("Job")')], { ...hidden, originPluginId: "workflows" });
+    const { report } = await bb.usage.count({ force: false });
+    expect(report).toMatchObject({ threads: 2, blocks: { ui: 2 } });
+    expect(await blocks()).toEqual({ Card: 1, Text: 1 });
+  });
+
+  it("counts a thread with a block nothing can parse, as broken", async () => {
+    bb.thread("a", [
+      block('Card("A", [])'),
+      block("`${".repeat(6_000)),
+      block("x".repeat(500_000)),
+    ]);
+    const { report, error } = await bb.usage.count({ force: false });
+    expect(error).toBeNull();
+    expect(report!.blocks).toMatchObject({ ui: 3, broken: 2 });
   });
 
   it("counts a fork's own replies, not those it copied", async () => {
@@ -242,7 +323,62 @@ describe("counting component use", () => {
   });
 });
 
+describe("one count at a time", () => {
+  /** A held count of two threads, and what lets it go on. */
+  function holdCount() {
+    bb.thread("a", [block('Card("A")')]);
+    bb.thread("b", [block('Card("B")')]);
+    let release!: () => void;
+    bb.hold(new Promise((resolve) => (release = resolve)));
+    void bb.usage.read({ refresh: false });
+    return release;
+  }
+
+  it("is shared by everyone who asks while it runs", async () => {
+    const release = holdCount();
+    const counts = [1, 2, 3].map(() => bb.usage.count({ force: false }));
+    void bb.usage.read({ refresh: true });
+    release();
+    for (const { report } of await Promise.all(counts)) expect(report!.blocks.ui).toBe(2);
+    expect(bb.scans.started).toBe(1);
+    expect([...bb.reads].sort()).toEqual(["a", "b"]);
+  });
+
+  it("is followed by a forced one, never joined by it", async () => {
+    const release = holdCount();
+    const forced = [1, 2].map(() => bb.usage.count({ force: true }));
+    await expect.poll(() => bb.reads.length).toBe(2);
+    expect(bb.scans.started).toBe(1);
+    release();
+    await Promise.all(forced);
+    expect(bb.scans.started).toBe(3);
+    expect(bb.reading.most).toBe(2);
+  });
+});
+
 describe("what the page is told", () => {
+  it("keeps the last numbers until the next are complete", async () => {
+    const many = Array.from({ length: 60 }, (_, index) => `t${index}`);
+    for (const id of many) bb.thread(id, [block('Card("A")')]);
+    await blocks();
+    for (const id of many) bb.reply(id, block('Text("New")'));
+    let release!: () => void;
+    let read = 0;
+    const waitAt55 = () => {
+      read += 1;
+      if (read === 55) bb.hold(new Promise((resolve) => (release = resolve)));
+      bb.onRead(waitAt55);
+    };
+    bb.onRead(waitAt55);
+    const counting = bb.usage.count({ force: false });
+    await expect.poll(() => read).toBeGreaterThanOrEqual(55);
+    const meanwhile = await bb.usage.read({ refresh: false });
+    expect(meanwhile.scan!.done).toBeGreaterThan(50);
+    expect(meanwhile.report!.blocks.ui).toBe(60);
+    release();
+    expect((await counting).report!.blocks.ui).toBe(120);
+  });
+
   it("has no numbers until the first count is done, then how far it is", async () => {
     bb.thread("a", [block('Card("A")')]);
     bb.thread("b", [block('Card("B")')]);

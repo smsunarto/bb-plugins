@@ -339,6 +339,7 @@ export default async function plugin(bb: BbPluginApi) {
   });
   const storedUis = createStoredUis(bb, database);
   const usage = createUsage(bb, database, storedUis.read);
+  bb.events.on("thread.created", ({ thread }) => storedUis.inherit(thread));
   bb.events.on("thread.deleted", async ({ thread }) => {
     selections.clear(thread.id);
     usage.forget(thread.id);
@@ -346,7 +347,9 @@ export default async function plugin(bb: BbPluginApi) {
   });
   storedUis
     .sweep()
-    .catch((error: unknown) => bb.log.warn(`could not drop deleted threads' UI: ${String(error)}`));
+    .catch((error: unknown) =>
+      bb.log.warn(`could not catch up on threads made or deleted meanwhile: ${String(error)}`),
+    );
   bb.events.on("thread.archived", ({ thread }) => selections.clear(thread.id));
   bb.agents.registerTool({
     name: "ui_state",
@@ -520,7 +523,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (lastAssistantText === null || reply === null || !mayHaveBlocks(lastAssistantText)) return;
     if (!(await repairSettings.get()).uiRepair) return;
     try {
-      const broken = await brokenBlocks(lastAssistantText, (id) => storedUis.read(thread.id, id));
+      const broken = await brokenBlocks(lastAssistantText, (id) => storedUis.has(thread.id, id));
       if (broken.length === 0) return;
       const [latest] = await bb.sdk.threads.events.list({
         threadId: thread.id,

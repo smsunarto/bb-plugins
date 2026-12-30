@@ -2,10 +2,7 @@
 // or path from a block leaves this module.
 import type { Expr, Statement } from "./ast";
 import { COMPONENTS, type ComponentGroup, type ComponentName } from "./catalog";
-import { DiagnosticList } from "./diagnostics";
 import { compile } from "./index";
-import { tokenize } from "./lexer";
-import { parse } from "./parser";
 import { replyBlocks, type FindUi, type StoredUi } from "./reply";
 
 /** What some replies used. Counts from separate replies add up. */
@@ -109,10 +106,8 @@ function eachCall(expr: Expr, visit: (call: Extract<Expr, { type: "call" }>) => 
   expr.named.forEach((arg) => walk(arg.value));
 }
 
-/** The names a spec calls, once per call. A spec that doesn't parse gives those it can. */
-function calledNames(source: string): string[] {
-  const diagnostics = new DiagnosticList();
-  const statements: Statement[] = parse(tokenize(source, diagnostics), diagnostics);
+/** The names a spec calls, once per call. */
+function calledNames(statements: readonly Statement[]): string[] {
   const names: string[] = [];
   for (const statement of statements) eachCall(statement.value, (call) => names.push(call.name));
   return names;
@@ -120,18 +115,14 @@ function calledNames(source: string): string[] {
 
 function blockUsage({ source, language }: StoredUi, tool: number): Usage {
   if (language === "app") return { ...NO_USAGE, app: 1, tool };
+  // A broken spec still counts the components in the statements that parse.
+  const { program, statements } = compile(source);
   const components: Record<string, ComponentCount> = {};
-  for (const name of calledNames(source)) {
+  for (const name of calledNames(statements)) {
     if (!Object.hasOwn(COMPONENTS, name)) continue;
     components[name] = { calls: (components[name]?.calls ?? 0) + 1, blocks: 1 };
   }
-  return {
-    ui: 1,
-    app: 0,
-    tool,
-    broken: compile(source).program === null ? 1 : 0,
-    components,
-  };
+  return { ui: 1, app: 0, tool, broken: program === null ? 1 : 0, components };
 }
 
 /** What one reply's blocks use. A `::ui` line whose UI is gone counts as nothing. */
@@ -140,7 +131,13 @@ export async function replyUsage(text: string, findUi: FindUi): Promise<Usage> {
   for (const block of replyBlocks(text)) {
     const shown = block.kind === "fence" ? block : await findUi(block.id);
     if (shown === null) continue;
-    usage = addUsage(usage, blockUsage(shown, block.kind === "directive" ? 1 : 0));
+    const tool = block.kind === "directive" ? 1 : 0;
+    try {
+      usage = addUsage(usage, blockUsage(shown, tool));
+    } catch {
+      // Whatever a reply holds, it costs its own block and never the whole count.
+      usage = addUsage(usage, { ...NO_USAGE, ui: 1, tool, broken: 1 });
+    }
   }
   return usage;
 }
@@ -154,7 +151,7 @@ export function asksUser({ source, language }: StoredUi): boolean {
   if (language === "app") return /\bgenui\.answer\b/.test(source);
   return (
     WAITS_IN_DATA.test(source) ||
-    calledNames(source).some(
+    calledNames(compile(source).statements).some(
       (name) =>
         name === "Plan" ||
         name === "Decision" ||

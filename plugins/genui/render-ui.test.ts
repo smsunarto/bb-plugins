@@ -101,6 +101,31 @@ describe("render_ui", () => {
     expect(await read(id)).toBeNull();
   });
 
+  it("shows in a fork and a side chat from the moment they are made", async () => {
+    const { host, render, read } = await setup();
+    const before = await render({ spec: ASKS });
+    for (const [id, visibility] of [
+      ["thr_fork", "visible"],
+      ["thr_chat", "hidden"],
+    ] as const) {
+      await host.harness.emitThreadEvent("thread.created", {
+        thread: makeThreadResponse({
+          id,
+          sourceThreadId: "thr_a",
+          originKind: "fork",
+          visibility,
+          createdAt: Date.now() + 1,
+        }),
+      });
+      expect(await read(before.id, id)).toMatchObject({ language: "ui" });
+    }
+    await host.harness.emitThreadEvent("thread.deleted", {
+      thread: makeThreadResponse({ id: "thr_a", sourceThreadId: null }),
+    });
+    expect(await read(before.id, "thr_fork")).not.toBeNull();
+    expect(await read(before.id, "thr_a")).toBeNull();
+  });
+
   it("shows in the reply's markdown, for its own thread", async () => {
     const { host, render } = await setup();
     const { text } = await render({ spec: 'Metric("Requests", 18, source: "illustrative")' });

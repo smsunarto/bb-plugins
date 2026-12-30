@@ -20,8 +20,10 @@ The internals behind [the README](../README.md): how agents learn the language, 
    it answers with into its reply. The tool checks the UI as `check_ui` does
    and stores it only when it passes, so the reader never sees a failure.
    - `project/stored-ui.ts` keeps the UI by thread and id. `get_ui` finds it
-     for its own thread, or for a fork whose copied replies hold its line.
-     Deleting a thread removes its UIs, after handing them to its forks. A
+     for its own thread. A fork or side chat gets every UI its source could
+     read when it was made (`thread.created`; a sweep at start catches up on
+     those made meanwhile), so it can also show one its copied replies stop
+     short of. Deleting a thread removes the UIs no other thread has. A
      thread may store 8 MiB; a full one makes the tool say to use a block.
      Nothing is evicted, so a line works as long as its reply does.
    - The line carries `status="your turn"` when the UI waits for an answer, so
@@ -608,12 +610,16 @@ which recorded no thread.
 
 ## Usage
 
-`project/usage.ts` counts components in replies. For each thread it remembers
+`project/usage.ts` counts components in the replies of visible threads and side
+chats. For each thread it remembers
 the last reply it counted and that thread's totals, so opening the page reads
 only new replies. When that reply is gone, because a message was edited, it
 counts the thread again. Threads it couldn't read make the numbers incomplete,
-which the page and the command say. A running thread waits until it stops, and a fork's
-copied replies count for the original only. It stores component names and
+which the page and the command say. A running thread waits until it stops, and
+one that changed while it was read is read again by the next count, since bb's
+timeline doesn't mark a reply still being written. One count runs at a time;
+the last numbers stay until it is done. A fork's copied replies count for the
+original only. It stores component names and
 counts, no text. The Usage page (`ui/UsagePanel.tsx`), the `usage_stats` RPC and
 `bb genui stats` share one report.
 
@@ -638,7 +644,8 @@ counts, no text. The Usage page (`ui/UsagePanel.tsx`), the `usage_stats` RPC and
     token classes only.
   - `GalleryPanel.tsx`: the gallery page; `GalleryHeader.tsx` its title,
     search and component directory, with the search itself in
-    `gallery-search.ts`; `UsagePanel.tsx` the Usage page.
+    `gallery-search.ts`; `UsagePanel.tsx` the Usage page, loaded when it is
+    opened, and `UsageSkeleton.tsx` its shape until then.
   - `UiDirective.tsx`: the `::ui` line, drawn by `Fence.tsx`.
 - Backend:
   - `server.ts`: scopes the instructions and registers the tools, the RPCs
@@ -647,6 +654,7 @@ counts, no text. The Usage page (`ui/UsagePanel.tsx`), the `usage_stats` RPC and
     diagram font in `assets/fonts/`.
   - `db.ts`: the one SQLite database and its ordered migrations;
     `project/stored-ui.ts` and `project/usage.ts` own their tables in it.
+  - `project/threads.ts`: whole lists of bb's threads, and a thread's replies.
   - `web/`: web lookups (address-checked fetches, Commons search, Wikipedia
     lead photos, Photon, OSM tiles, the cache).
   - `fallback.ts`: renders replies as markdown; `examples.ts`: `ui_examples`.

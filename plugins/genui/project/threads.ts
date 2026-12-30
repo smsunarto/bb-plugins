@@ -1,9 +1,14 @@
-// A thread's replies as bb's timeline has them, newest first. Shared by the
-// count of component use and by what a fork may show.
+// Reads bb's threads whole: every page of a list, and a thread's replies.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
-/** The most bb's timeline reads at once. */
+type Threads = BbPluginApi["sdk"]["threads"];
+export type Thread = Awaited<ReturnType<Threads["list"]>>[number];
+
+/** The most threads one list answers with. */
+export const LIST_PAGE = 200;
+/** The most replies bb's timeline reads at once, and how many its own page opens with, which it caches. */
 const TIMELINE_PAGE = 100;
+const LATEST_PAGE = 20;
 
 type Cursor = { readonly anchorId: string; readonly anchorSeq: number } | null;
 
@@ -14,14 +19,34 @@ export interface Reply {
   readonly createdAt: number;
 }
 
+/** Every thread `args` asks for, hidden ones included. */
+export async function listThreads(
+  sdk: BbPluginApi["sdk"],
+  args: Omit<Parameters<Threads["list"]>[0], "limit" | "offset" | "includeHidden"> = {},
+): Promise<Thread[]> {
+  const threads: Thread[] = [];
+  for (;;) {
+    const page = await sdk.threads.list({
+      ...args,
+      includeHidden: true,
+      limit: LIST_PAGE,
+      offset: threads.length,
+    });
+    threads.push(...page);
+    if (page.length < LIST_PAGE) return threads;
+  }
+}
+
 /** Whether a read failed because the thread is deleted. */
 export function isGone(error: unknown): boolean {
   return error instanceof Error && "status" in error && error.status === 404;
 }
 
+/** A thread's replies, newest first. `few` when the caller expects to stop soon. */
 export async function* newestReplies(
   sdk: BbPluginApi["sdk"],
   threadId: string,
+  few: boolean,
 ): AsyncGenerator<Reply, void, void> {
   let before: Cursor = null;
   for (;;) {
@@ -29,7 +54,7 @@ export async function* newestReplies(
     // react-doctor-disable-next-line react-doctor/async-await-in-loop
     const page: Awaited<ReturnType<typeof sdk.threads.timeline>> = await sdk.threads.timeline({
       threadId,
-      segmentLimit: TIMELINE_PAGE,
+      segmentLimit: few && before === null ? LATEST_PAGE : TIMELINE_PAGE,
       deferContent: true,
       ...(before === null
         ? {}

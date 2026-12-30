@@ -1,74 +1,97 @@
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createDatabase } from "../db";
-import { uiDirective } from "../core/reply";
 import { createStoredUis } from "./stored-ui";
 
 type Thread = ReturnType<typeof makeThreadResponse>;
 
-/** One reply: the id of the UI whose line it holds, and when bb recorded it. */
-type Line = readonly [ui: string, createdAt: number];
-
-/** A bb with these threads and their replies, copied ones included. */
+/** A bb with these threads. Reading a timeline fails: no answer may need one. */
 function world(maxThreadBytes?: number) {
   const threads = new Map<string, Thread>();
-  const replies = new Map<string, readonly Line[]>();
-  const gone = () => Object.assign(new Error("Thread not found"), { status: 404 });
+  let hold: Promise<void> | null = null;
   const host = createFakePluginHost({
     pluginId: "genui",
     sdk: {
       threads: {
         get: async ({ threadId }: { threadId: string }) => {
           const thread = threads.get(threadId);
-          if (thread === undefined) throw gone();
+          if (thread === undefined)
+            throw Object.assign(new Error("Thread not found"), { status: 404 });
           return thread;
         },
-        list: async (args: { sourceThreadId?: string; threadIds?: readonly string[] }) =>
-          [...threads.values()].filter(
-            (thread) =>
-              (args.sourceThreadId === undefined ||
-                thread.sourceThreadId === args.sourceThreadId) &&
-              (args.threadIds === undefined || args.threadIds.includes(thread.id)),
-          ),
-        timeline: async (args: { threadId: string; beforeAnchorSeq?: number }) => {
-          if (!threads.has(args.threadId)) throw gone();
-          const all = replies.get(args.threadId) ?? [];
-          const end = args.beforeAnchorSeq ?? all.length;
-          const start = Math.max(0, end - 100);
-          return {
-            rows: all.slice(start, end).map(([ui, createdAt], index) => ({
-              kind: "conversation",
-              role: "assistant",
-              id: `row-${start + index}`,
-              text: `Done.\n\n${uiDirective(ui, false)}`,
-              createdAt,
-            })),
-            timelinePage: {
-              olderCursor: start === 0 ? null : { anchorId: `a${start}`, anchorSeq: start },
-            },
-          };
+        list: async (args: {
+          sourceThreadId?: string;
+          originKind?: string;
+          threadIds?: readonly string[];
+          includeHidden?: boolean;
+          offset?: number;
+          limit: number;
+        }) => {
+          await hold;
+          return [...threads.values()]
+            .filter(
+              (thread) =>
+                (args.includeHidden === true || thread.visibility === "visible") &&
+                (args.originKind === undefined || thread.originKind === args.originKind) &&
+                (args.sourceThreadId === undefined ||
+                  thread.sourceThreadId === args.sourceThreadId) &&
+                (args.threadIds === undefined || args.threadIds.includes(thread.id)),
+            )
+            .reverse()
+            .slice(args.offset ?? 0, (args.offset ?? 0) + args.limit);
+        },
+        timeline: async () => {
+          throw new Error("read a timeline");
         },
       },
     } as never,
   });
   const database = createDatabase(host.bb);
-  const uis = createStoredUis(host.bb, database, maxThreadBytes);
+  let uis = createStoredUis(host.bb, database, maxThreadBytes);
+  /** Whether the plugin runs, so bb's events reach it. */
+  let on = true;
+  /** bb drops a deleted thread and clears it from its forks. */
+  const drop = (id: string) => {
+    const thread = threads.get(id)!;
+    threads.delete(id);
+    for (const fork of threads.values()) {
+      if (fork.sourceThreadId === id) threads.set(fork.id, { ...fork, sourceThreadId: null });
+    }
+    return thread;
+  };
   return {
     host,
-    uis,
     database,
-    thread(id: string, sourceThreadId: string | null = null, lines: readonly Line[] = []) {
-      const thread = makeThreadResponse({ id, sourceThreadId, createdAt: Date.now() });
+    read: (threadId: string, id: string) => uis.read(threadId, id),
+    save: (threadId: string, block: Parameters<typeof uis.save>[1]) => uis.save(threadId, block),
+    has: (threadId: string, id: string) => uis.has(threadId, id),
+    /** Makes a thread, or with a source a fork of it. */
+    thread(id: string, sourceThreadId: string | null = null, overrides: Partial<Thread> = {}) {
+      vi.setSystemTime(Date.now() + 10);
+      const thread = makeThreadResponse({
+        id,
+        sourceThreadId,
+        originKind: sourceThreadId === null ? null : "fork",
+        createdAt: Date.now(),
+        ...overrides,
+      });
       threads.set(id, thread);
-      replies.set(id, lines);
-      return thread;
+      if (on) uis.inherit(thread);
     },
     async remove(id: string) {
-      const thread = threads.get(id)!;
-      threads.delete(id);
-      await uis.release(thread);
+      const thread = drop(id);
+      if (on) await uis.release(thread);
     },
-    forget: (id: string) => threads.delete(id),
+    stop: () => (on = false),
+    /** Starts the plugin again; the promise ends with its sweep. */
+    start() {
+      on = true;
+      uis = createStoredUis(host.bb, database, maxThreadBytes);
+      return uis.sweep();
+    },
+    hold: (until: Promise<void> | null) => (hold = until),
+    stored: () =>
+      (database().prepare("SELECT COUNT(*) AS n FROM stored_ui").get() as { n: number }).n,
   };
 }
 
@@ -84,7 +107,7 @@ afterEach(async () => {
 
 const ui = (text: string) => ({ source: `Card("${text}", [])`, language: "ui" as const });
 async function save(threadId: string, text: string): Promise<string> {
-  const id = await bb.uis.save(threadId, ui(text));
+  const id = await bb.save(threadId, ui(text));
   if (id === null) throw new Error("the thread is full");
   return id;
 }
@@ -93,9 +116,9 @@ describe("a stored UI", () => {
   it("reads back in the thread that rendered it, in the order rendered", async () => {
     bb.thread("a");
     const first = await save("a", "One — ünïcode");
-    const second = (await bb.uis.save("a", { source: "<p>Two</p>", language: "app" }))!;
-    const one = await bb.uis.read("a", first);
-    const two = await bb.uis.read("a", second);
+    const second = (await bb.save("a", { source: "<p>Two</p>", language: "app" }))!;
+    const one = await bb.read("a", first);
+    const two = await bb.read("a", second);
     expect(one).toMatchObject(ui("One — ünïcode"));
     expect(two).toMatchObject({ source: "<p>Two</p>", language: "app" });
     expect(two!.order).toBeGreaterThan(one!.order);
@@ -105,9 +128,9 @@ describe("a stored UI", () => {
     bb.thread("a");
     bb.thread("b");
     const id = await save("a", "Private");
-    expect(await bb.uis.read("b", id)).toBeNull();
-    expect(await bb.uis.read("a", "0000000000")).toBeNull();
-    expect(await bb.uis.read("a", "not an id")).toBeNull();
+    expect(await bb.read("b", id)).toBeNull();
+    expect(await bb.read("a", "0000000000")).toBeNull();
+    expect(await bb.read("a", "not an id")).toBeNull();
   });
 
   it("goes with its thread, and leaves other threads' alone", async () => {
@@ -116,8 +139,8 @@ describe("a stored UI", () => {
     await save("a", "Gone");
     const kept = await save("b", "Kept");
     await bb.remove("a");
-    expect(await bb.uis.read("b", kept)).toMatchObject(ui("Kept"));
-    expect(bb.database().prepare("SELECT COUNT(*) AS n FROM stored_ui").get()).toEqual({ n: 1 });
+    expect(await bb.read("b", kept)).toMatchObject(ui("Kept"));
+    expect(bb.stored()).toBe(1);
   });
 
   it("goes when its thread was deleted while the plugin was off", async () => {
@@ -125,10 +148,11 @@ describe("a stored UI", () => {
     bb.thread("b");
     await save("a", "Gone");
     const kept = await save("b", "Kept");
-    bb.forget("a");
-    await bb.uis.sweep();
-    expect(bb.database().prepare("SELECT COUNT(*) AS n FROM stored_ui").get()).toEqual({ n: 1 });
-    expect(await bb.uis.read("b", kept)).not.toBeNull();
+    bb.stop();
+    await bb.remove("a");
+    await bb.start();
+    expect(bb.stored()).toBe(1);
+    expect(await bb.read("b", kept)).not.toBeNull();
   });
 
   it("is refused, dropping nothing, once the thread's space is used up", async () => {
@@ -137,138 +161,144 @@ describe("a stored UI", () => {
     bb.thread("a");
     bb.thread("b");
     const noise = () => Array.from({ length: 200 }, () => Math.random().toString(36)[2]).join("");
-    const first = (await bb.uis.save("a", ui(noise())))!;
+    const first = (await bb.save("a", ui(noise())))!;
     const saved = [first];
-    for (let id = await bb.uis.save("a", ui(noise())); id !== null;) {
+    for (let id = await bb.save("a", ui(noise())); id !== null;) {
       saved.push(id);
-      id = await bb.uis.save("a", ui(noise()));
+      id = await bb.save("a", ui(noise()));
     }
     expect(saved.length).toBeLessThan(5);
-    for (const id of saved) expect(await bb.uis.read("a", id)).not.toBeNull();
-    expect(await bb.uis.save("b", ui("Another thread"))).not.toBeNull();
+    for (const id of saved) expect(await bb.read("a", id)).not.toBeNull();
+    expect(await bb.save("b", ui("Another thread"))).not.toBeNull();
   });
 
   it("of the show_ui pilot reads in any thread, as it always did", async () => {
     bb.thread("a");
     await bb.host.bb.storage.kv.set("ui:pilot00001", ui("Pilot"));
-    expect(await bb.uis.read("a", "pilot00001")).toMatchObject({ ...ui("Pilot"), order: 0 });
+    expect(await bb.read("a", "pilot00001")).toMatchObject({ ...ui("Pilot"), order: 0 });
   });
 });
 
 describe("a fork or side chat", () => {
-  /** A source with a UI in its first reply (at 2,000) and one in its second (at 3,000). */
-  async function source() {
-    bb.thread("source");
-    const early = await save("source", "Early");
-    vi.setSystemTime(2_500);
-    const late = await save("source", "Late");
-    vi.setSystemTime(4_000);
-    return { early, late };
-  }
-
-  it("shows the UIs in the replies it copied", async () => {
-    const { early, late } = await source();
-    bb.thread("fork", "source", [
-      [early, 2_000],
-      [late, 3_000],
-    ]);
-    expect(await bb.uis.read("fork", early)).toMatchObject(ui("Early"));
-    expect(await bb.uis.read("fork", late)).toMatchObject(ui("Late"));
+  it("shows what its source had when it was made, and nothing later", async () => {
+    bb.thread("a");
+    const early = await save("a", "Early");
+    bb.thread("fork", "a");
+    const late = await save("a", "Late");
+    expect(await bb.read("fork", early)).toMatchObject(ui("Early"));
+    expect(await bb.read("fork", late)).toBeNull();
+    expect(await bb.has("fork", early)).toBe(true);
+    expect(await bb.has("fork", late)).toBe(false);
   });
 
-  it("from an earlier turn doesn't show what came after it", async () => {
-    const { early, late } = await source();
-    bb.thread("fork", "source", [[early, 2_000]]);
-    expect(await bb.uis.read("fork", early)).toMatchObject(ui("Early"));
-    expect(await bb.uis.read("fork", late)).toBeNull();
+  it("works for a hidden side chat, also one made while the plugin was off", async () => {
+    const hidden = { visibility: "hidden", originPluginId: "side-chat" } as const;
+    bb.thread("a");
+    const id = await save("a", "One");
+    bb.thread("chat", "a", hidden);
+    bb.stop();
+    bb.thread("later chat", "a", hidden);
+    await bb.start();
+    expect(await bb.read("chat", id)).toMatchObject(ui("One"));
+    expect(await bb.read("later chat", id)).toMatchObject(ui("One"));
   });
 
-  it("doesn't show a UI its source edited away before the fork", async () => {
-    const { early, late } = await source();
-    bb.thread("fork", "source", [[late, 3_000]]);
-    expect(await bb.uis.read("fork", late)).toMatchObject(ui("Late"));
-    expect(await bb.uis.read("fork", early)).toBeNull();
-  });
-
-  it("can't get one of its source's by writing its line itself", async () => {
-    const { late } = await source();
-    bb.thread("fork", "source", [[late, 5_000]]);
-    expect(await bb.uis.read("fork", late)).toBeNull();
-  });
-
-  it("can't show another thread's whose line its source only repeated", async () => {
-    await source();
-    bb.thread("other");
-    const others = await save("other", "Private");
-    bb.thread("fork", "source", [[others, 3_000]]);
-    expect(await bb.uis.read("fork", others)).toBeNull();
-  });
-
-  it("finds the replies it copied behind many of its own", async () => {
-    const { early, late } = await source();
-    const own = Array.from({ length: 250 }, (_, index): Line => ["own0000000", 5_000 + index]);
-    bb.thread("fork", "source", [[early, 2_000], ...own]);
-    expect(await bb.uis.read("fork", early)).toMatchObject(ui("Early"));
-    expect(await bb.uis.read("fork", late)).toBeNull();
-  });
-
-  it("keeps them once the source is deleted, read before or not", async () => {
-    const { early, late } = await source();
-    bb.thread("fork", "source", [[early, 2_000]]);
-    await bb.remove("source");
-    expect(await bb.uis.read("fork", early)).toMatchObject(ui("Early"));
-    expect(await bb.uis.read("fork", late)).toBeNull();
-    await bb.remove("fork");
-    expect(bb.database().prepare("SELECT COUNT(*) AS n FROM stored_ui").get()).toEqual({ n: 0 });
-  });
-
-  it("of a fork shows what both copied", async () => {
-    const { early, late } = await source();
-    bb.thread("fork", "source", [
-      [early, 2_000],
-      [late, 3_000],
-    ]);
-    vi.setSystemTime(6_000);
-    bb.thread("fork of fork", "fork", [[early, 2_000]]);
-    expect(await bb.uis.read("fork of fork", early)).toMatchObject(ui("Early"));
-    expect(await bb.uis.read("fork of fork", late)).toBeNull();
-  });
-
-  it("of a deleted fork nobody opened still shows what it copied", async () => {
-    const { early } = await source();
-    bb.thread("fork", "source", [[early, 2_000]]);
-    bb.thread("fork of fork", "fork", [[early, 2_000]]);
-    await bb.remove("fork");
-    await bb.remove("source");
-    expect(await bb.uis.read("fork of fork", early)).toMatchObject(ui("Early"));
-  });
-
-  it.each(["there", "deleted"])(
-    "of a fork can't show what that fork only wrote the line of, with the fork %s",
-    async (middle) => {
-      bb.thread("source");
-      const early = await save("source", "Early");
-      vi.setSystemTime(2_500);
-      const late = await save("source", "Late");
-      // Forked before Late, the middle one then writes Late's line itself.
-      vi.setSystemTime(2_100);
-      const lines: Line[] = [
-        [early, 2_000],
-        [late, 2_600],
-      ];
-      bb.thread("fork", "source", lines);
-      vi.setSystemTime(3_000);
-      bb.thread("fork of fork", "fork", lines);
-      if (middle === "deleted") await bb.remove("fork");
-      expect(await bb.uis.read("fork of fork", late)).toBeNull();
-      expect(await bb.uis.read("fork of fork", early)).toMatchObject(ui("Early"));
-    },
-  );
-
-  it("doesn't share its own UIs with its source", async () => {
-    const { early } = await source();
-    bb.thread("fork", "source", [[early, 2_000]]);
+  it("shares nothing back, nor with an unrelated thread or fork", async () => {
+    bb.thread("a");
+    const id = await save("a", "Private");
+    bb.thread("b");
+    const others = await save("b", "Other");
+    bb.thread("fork", "b");
     const own = await save("fork", "Own");
-    expect(await bb.uis.read("source", own)).toBeNull();
+    expect(await bb.read("fork", id)).toBeNull();
+    expect(await bb.read("b", own)).toBeNull();
+    expect(await bb.read("a", others)).toBeNull();
+    expect(await bb.read("fork", others)).toMatchObject(ui("Other"));
+  });
+
+  it("goes with its last thread", async () => {
+    bb.thread("a");
+    const id = await save("a", "One");
+    bb.thread("fork", "a");
+    await bb.remove("a");
+    expect(await bb.read("fork", id)).toMatchObject(ui("One"));
+    await bb.remove("fork");
+    expect(bb.stored()).toBe(0);
+  });
+
+  describe("of a fork, whose sources are deleted", () => {
+    let one: string;
+    let two: string;
+    /** a has One; b, forked from it, adds Two; c is forked from b. Nobody opens b or c. */
+    beforeEach(async () => {
+      bb.thread("a");
+      one = await save("a", "One");
+      bb.thread("b", "a");
+      two = await save("b", "Two");
+      bb.thread("c", "b");
+    });
+    const expectBoth = async () => {
+      expect(await bb.read("c", one)).toMatchObject(ui("One"));
+      expect(await bb.read("c", two)).toMatchObject(ui("Two"));
+      expect(bb.stored()).toBe(2);
+    };
+
+    it.each([
+      ["a", "b"],
+      ["b", "a"],
+    ])("%s before %s, still shows what both had", async (first, second) => {
+      await bb.remove(first);
+      await bb.remove(second);
+      await expectBoth();
+    });
+
+    it("both at once", async () => {
+      await Promise.all([bb.remove("b"), bb.remove("a")]);
+      await expectBoth();
+    });
+
+    it.each([
+      ["a", "b"],
+      ["b", "a"],
+    ])("%s while the plugin is off and %s after", async (first, second) => {
+      bb.stop();
+      await bb.remove(first);
+      await bb.start();
+      await bb.remove(second);
+      await expectBoth();
+    });
+
+    it("both while the plugin is off", async () => {
+      bb.stop();
+      await bb.remove("b");
+      await bb.remove("a");
+      await bb.start();
+      await expectBoth();
+    });
+
+    it("while the plugin still catches up on forks made while it was off", async () => {
+      bb.stop();
+      bb.thread("d", "c");
+      bb.thread("e", "d");
+      let release!: () => void;
+      bb.hold(new Promise((resolve) => (release = resolve)));
+      const started = bb.start();
+      // Asked before the plugin has seen the fork, it waits for that and doesn't answer "gone".
+      const early = bb.read("e", one);
+      release();
+      const removed = ["a", "b"].map((id) => bb.remove(id));
+      await Promise.all([started, ...removed]);
+      expect(await early).toMatchObject(ui("One"));
+      expect(await bb.read("e", two)).toMatchObject(ui("Two"));
+    });
+  });
+
+  it("finds nothing for a missing id without asking bb", async () => {
+    bb.thread("a");
+    await save("a", "One");
+    bb.thread("fork", "a");
+    expect(await bb.read("fork", "0000000000")).toBeNull();
+    expect(bb.host.harness.inspection.sdk.callsTo("threads.get")).toEqual([]);
+    expect(bb.host.harness.inspection.sdk.callsTo("threads.list")).toEqual([]);
   });
 });

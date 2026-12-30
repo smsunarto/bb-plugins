@@ -1,6 +1,7 @@
-// How often agents used each component, counted from the replies in this bb's
-// threads. Each thread is read once and then only from its last counted reply
-// on. The database holds names and counts, never what a block said.
+// How often agents used each component, counted from the replies in the threads
+// a person reads: this bb's visible ones and side chats. Each thread is read
+// once and then only from its last counted reply on. The database holds names
+// and counts, never what a block said.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { OpenDatabase } from "../db";
 import { COMPONENTS, TAUGHT_COMPONENTS, type ComponentName } from "../core/catalog";
@@ -10,13 +11,14 @@ import {
   addUsage,
   NO_USAGE,
   replyUsage,
+  type ComponentCount,
   type ComponentUsage,
   type Usage,
   type UsageReport,
   type UsageStats,
 } from "../core/usage";
 import { mapLimit } from "./map-limit";
-import { isGone, newestReplies } from "./replies";
+import { isGone, listThreads, newestReplies, type Thread } from "./threads";
 
 export const USAGE_MIGRATION = `CREATE TABLE usage_threads (
     thread_id TEXT PRIMARY KEY,
@@ -28,14 +30,12 @@ export const USAGE_MIGRATION = `CREATE TABLE usage_threads (
 /** Set once every thread was counted: until then the numbers are only part of them, and say so. */
 const COUNTED_KEY = "usage:counted";
 
-const LIST_PAGE = 200;
 /** Threads read at a time. The first count reads every thread, while bb is in use. */
 const READS = 2;
+/** Threads checked and written together. */
+const BATCH = 50;
 /** Opening the page again this soon shows the numbers it has. */
 const FRESH_MS = 15_000;
-
-type Sdk = BbPluginApi["sdk"];
-type Thread = Awaited<ReturnType<Sdk["threads"]["list"]>>[number];
 
 interface Row {
   readonly thread_id: string;
@@ -48,9 +48,14 @@ interface Row {
 export interface UsageSource {
   /** The numbers as they stand, starting a count of what changed; without `refresh`, not when one just ran. */
   read(options: { readonly refresh: boolean }): Promise<UsageStats>;
-  /** The numbers once a count has finished; `force` reads every thread again. */
+  /** The numbers once a count has finished, one already running included; `force` reads every thread again. */
   count(options: { readonly force: boolean }): Promise<UsageStats>;
   forget(threadId: string): void;
+}
+
+/** A side chat is hidden, yet a person reads it. Other hidden threads belong to plugins. */
+function isRead({ visibility, originPluginId }: Thread): boolean {
+  return visibility === "visible" || originPluginId === "side-chat";
 }
 
 export function createUsage(
@@ -62,16 +67,19 @@ export function createUsage(
   let progress = { done: 0, total: 0 };
   let error: string | null = null;
   let finishedAt = 0;
-  /** The report for the rows as they stand; dropped when one changes. */
+  /** The last finished count's report, shown until the next one finishes. */
   let report: UsageReport | null = null;
+  let counted = false;
 
-  async function listThreads(): Promise<Thread[]> {
-    const threads: Thread[] = [];
-    for (;;) {
-      const page = await bb.sdk.threads.list({ limit: LIST_PAGE, offset: threads.length });
-      threads.push(...page);
-      if (page.length < LIST_PAGE) return threads;
-    }
+  const isCounted = async () =>
+    (counted ||= (await bb.storage.kv.get<boolean>(COUNTED_KEY)) === true);
+
+  function currentReport(): UsageReport {
+    return (report ??= reportOf(
+      (database().prepare("SELECT usage FROM usage_threads").all() as Pick<Row, "usage">[]).map(
+        (row) => JSON.parse(row.usage) as Usage,
+      ),
+    ));
   }
 
   /**
@@ -79,10 +87,10 @@ export function createUsage(
    * edited message drops the replies after it, so when that reply is gone the
    * read reaches the start and the thread is counted afresh.
    */
-  async function countThread(thread: Thread, before: Row | undefined): Promise<void> {
+  async function countThread(thread: Thread, before: Row | undefined): Promise<Row> {
     let usage = NO_USAGE;
     let newest: string | null = null;
-    for await (const reply of newestReplies(bb.sdk, thread.id)) {
+    for await (const reply of newestReplies(bb.sdk, thread.id, before !== undefined)) {
       if (before !== undefined && reply.id === before.last_reply) {
         usage = addUsage(JSON.parse(before.usage) as Usage, usage);
         newest ??= reply.id;
@@ -94,54 +102,85 @@ export function createUsage(
       newest ??= reply.id;
       usage = addUsage(usage, await replyUsage(reply.text, (id) => findUi(thread.id, id)));
     }
-    database()
-      .prepare(
-        `INSERT INTO usage_threads (thread_id, updated_at, last_reply, usage) VALUES (?, ?, ?, ?)
-         ON CONFLICT (thread_id) DO UPDATE SET updated_at = excluded.updated_at,
-           last_reply = excluded.last_reply, usage = excluded.usage`,
-      )
-      .run(thread.id, thread.updatedAt, newest, JSON.stringify(usage));
-    report = null;
+    return {
+      thread_id: thread.id,
+      updated_at: thread.updatedAt,
+      last_reply: newest,
+      usage: JSON.stringify(usage),
+    };
+  }
+
+  /**
+   * Keeps the counts of threads that are as they were before they were read.
+   * One that changed meanwhile may have been read halfway through a reply,
+   * which its timeline doesn't tell; the next count reads it again.
+   */
+  async function keep(rows: ReadonlyMap<string, Row>): Promise<void> {
+    if (rows.size === 0) return;
+    const now = await listThreads(bb.sdk, { threadIds: [...rows.keys()] });
+    const db = database();
+    const write = db.prepare(
+      `INSERT INTO usage_threads (thread_id, updated_at, last_reply, usage)
+       VALUES (@thread_id, @updated_at, @last_reply, @usage)
+       ON CONFLICT (thread_id) DO UPDATE SET updated_at = excluded.updated_at,
+         last_reply = excluded.last_reply, usage = excluded.usage`,
+    );
+    db.transaction(() => {
+      for (const thread of now) {
+        const row = rows.get(thread.id);
+        if (row?.updated_at === thread.updatedAt && !RUNNING[thread.status]) write.run(row);
+      }
+    })();
   }
 
   async function countAll(force: boolean): Promise<void> {
     const db = database();
-    const threads = await listThreads();
+    // What shows until this count is done has none of its numbers.
+    if (await isCounted()) currentReport();
+    const threads = (await listThreads(bb.sdk)).filter(isRead);
     const rows = new Map(
       (db.prepare("SELECT * FROM usage_threads").all() as Row[]).map((row) => [row.thread_id, row]),
     );
     const listed = new Set(threads.map((thread) => thread.id));
-    for (const id of rows.keys()) if (!listed.has(id)) forget(id);
+    const drop = db.prepare("DELETE FROM usage_threads WHERE thread_id = ?");
+    for (const id of rows.keys()) if (!listed.has(id)) drop.run(id);
     // A running turn's messages aren't its reply yet: the thread counts once it stops.
     const changed = threads.filter(
       (thread) =>
         !RUNNING[thread.status] && (force || rows.get(thread.id)?.updated_at !== thread.updatedAt),
     );
     progress = { done: 0, total: changed.length };
-    const failures = await mapLimit(changed, READS, async (thread) => {
-      try {
-        await countThread(thread, force ? undefined : rows.get(thread.id));
-        return 0;
-      } catch (cause) {
-        if (isGone(cause)) return 0;
-        bb.log.warn(`could not count the UI in ${thread.id}: ${messageOf(cause)}`);
-        return 1;
-      } finally {
-        progress = { ...progress, done: progress.done + 1 };
-      }
-    });
-    const failed = failures.reduce<number>((sum, one) => sum + one, 0);
+    let failed = 0;
+    for (let at = 0; at < changed.length; at += BATCH) {
+      const read = new Map<string, Row>();
+      // Each batch is kept before the next is read.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
+      await mapLimit(changed.slice(at, at + BATCH), READS, async (thread) => {
+        try {
+          read.set(thread.id, await countThread(thread, force ? undefined : rows.get(thread.id)));
+        } catch (cause) {
+          if (isGone(cause)) return;
+          failed += 1;
+          bb.log.warn(`could not count the UI in ${thread.id}: ${messageOf(cause)}`);
+        } finally {
+          progress = { ...progress, done: progress.done + 1 };
+        }
+      });
+      await keep(read);
+    }
     if (failed > 0) {
       throw new Error(
         `${failed.toLocaleString()} of ${threads.length.toLocaleString()} threads couldn't be read`,
       );
     }
     await bb.storage.kv.set(COUNTED_KEY, true);
+    counted = true;
   }
 
+  /** Starts a count. Only one runs at a time: callers check `running` first. */
   function start(force: boolean): Promise<void> {
     progress = { done: 0, total: 0 };
-    const run = countAll(force)
+    return (running = countAll(force)
       .then(
         () => (error = null),
         (cause: unknown) => {
@@ -150,29 +189,22 @@ export function createUsage(
         },
       )
       .then(() => {
+        report = null;
         finishedAt = Date.now();
-        if (running === run) running = null;
-      });
-    running = run;
-    return run;
-  }
-
-  function forget(threadId: string): void {
-    database().prepare("DELETE FROM usage_threads WHERE thread_id = ?").run(threadId);
-    report = null;
+        running = null;
+      }));
   }
 
   async function stats(): Promise<UsageStats> {
-    const complete = (await bb.storage.kv.get<boolean>(COUNTED_KEY)) === true;
-    report ??= reportOf(
-      (database().prepare("SELECT usage FROM usage_threads").all() as Pick<Row, "usage">[]).map(
-        (row) => JSON.parse(row.usage) as Usage,
-      ),
-    );
+    const complete = await isCounted();
+    const scan = running === null ? null : progress;
+    // Before a first count has ended there are no numbers to work out.
+    if (!complete && error === null) return { report: null, scan, error: null };
+    const shown = currentReport();
     return {
       // A first count that missed threads shows what it has, beside its error.
-      report: complete || (error !== null && report.threads > 0) ? report : null,
-      scan: running === null ? null : progress,
+      report: complete || shown.threads > 0 ? shown : null,
+      scan,
       error: running === null ? error : null,
     };
   }
@@ -184,11 +216,16 @@ export function createUsage(
     },
     async count({ force }) {
       // A count already running may have passed threads that `force` must read again.
-      if (running !== null) await running;
-      await start(force);
+      while (force && running !== null) await running;
+      await (running ?? start(force));
       return stats();
     },
-    forget,
+    forget(threadId) {
+      const { changes } = database()
+        .prepare("DELETE FROM usage_threads WHERE thread_id = ?")
+        .run(threadId);
+      if (changes > 0) report = null;
+    },
   };
 }
 
@@ -198,26 +235,37 @@ function messageOf(cause: unknown): string {
 
 /** Adds up every thread's counts. */
 export function reportOf(threads: readonly Usage[]): UsageReport {
-  const { components, ...blocks } = threads.reduce(addUsage, NO_USAGE);
-  const inThreads = new Map<string, number>();
+  const blocks = { ui: 0, app: 0, tool: 0, broken: 0 };
+  let threadsWithUi = 0;
+  const components = new Map<string, ComponentCount & { threads: number }>();
   for (const thread of threads) {
-    for (const name of Object.keys(thread.components)) {
-      inThreads.set(name, (inThreads.get(name) ?? 0) + 1);
+    if (thread.ui + thread.app > 0) threadsWithUi += 1;
+    blocks.ui += thread.ui;
+    blocks.app += thread.app;
+    blocks.tool += thread.tool;
+    blocks.broken += thread.broken;
+    for (const [name, count] of Object.entries(thread.components)) {
+      const had = components.get(name);
+      components.set(name, {
+        calls: count.calls + (had?.calls ?? 0),
+        blocks: count.blocks + (had?.blocks ?? 0),
+        threads: 1 + (had?.threads ?? 0),
+      });
     }
   }
   const taught = new Set<string>(TAUGHT_COMPONENTS);
   const rows: ComponentUsage[] = (Object.keys(COMPONENTS) as ComponentName[])
-    .filter((name) => taught.has(name) || components[name] !== undefined)
+    .filter((name) => taught.has(name) || components.has(name))
     .map((name) => ({
       name,
       group: COMPONENTS[name].group,
-      calls: components[name]?.calls ?? 0,
-      blocks: components[name]?.blocks ?? 0,
-      threads: inThreads.get(name) ?? 0,
+      calls: components.get(name)?.calls ?? 0,
+      blocks: components.get(name)?.blocks ?? 0,
+      threads: components.get(name)?.threads ?? 0,
     }));
   return {
     threads: threads.length,
-    threadsWithUi: threads.filter(({ ui, app }) => ui + app > 0).length,
+    threadsWithUi,
     blocks,
     components: rows.sort(
       (a, b) => b.blocks - a.blocks || b.calls - a.calls || a.name.localeCompare(b.name),
