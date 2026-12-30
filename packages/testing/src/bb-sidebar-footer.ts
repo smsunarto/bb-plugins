@@ -85,7 +85,7 @@ export const BB_SIDEBAR_FOOTER_CSS = `
     .fill { flex: 1; min-width: 32px; }
     .cell { flex-shrink: 0; min-width: 0; }
     [data-sidebar="menu-button"] { display: flex; width: 32px; height: 28px; align-items: center; justify-content: center; gap: 8px; overflow: hidden; padding: 0; font-size: 13px; }
-    [data-icon-root] { display: inline-flex; flex-shrink: 0; width: 16px; height: 16px; opacity: 0.8; }
+    [data-sidebar="menu-button"] > [data-icon-root] { display: inline-flex; flex-shrink: 0; width: 16px; height: 16px; opacity: 0.8; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     @media (pointer: fine) {
       [data-sidebar="footer"] [data-sidebar="menu"] { gap: 2px; }
@@ -93,7 +93,7 @@ export const BB_SIDEBAR_FOOTER_CSS = `
     }
     @media (max-width: 767px) and (pointer: coarse) {
       [data-sidebar="menu-button"] { width: 36px; height: 36px; }
-      [data-icon-root] { width: 20px; height: 20px; }
+      [data-sidebar="menu-button"] > [data-icon-root] { width: 20px; height: 20px; }
     }
   }
 `;
