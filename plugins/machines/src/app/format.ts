@@ -28,12 +28,15 @@ export function busiest(machines: readonly Machine[]): Machine | null {
   return found;
 }
 
-/** "Personal Mac: CPU 14%, memory 94%" */
-export function inWords({ name, reading }: Machine): string | null {
+/** "Personal Mac: CPU 14%, memory 94%", with the age of numbers that are old. */
+export function inWords(machine: Machine, now: number): string | null {
+  const { name, reading } = machine;
   if (!reading) return null;
+  const old = staleness(machine, now);
   const parts = [
     reading.cpu !== null && `CPU ${percent(reading.cpu)}`,
     reading.memory && `memory ${percent(fill(reading.memory))}`,
   ].filter(Boolean);
-  return parts.length > 0 ? `${name}: ${parts.join(", ")}` : null;
+  if (parts.length === 0) return null;
+  return `${name}: ${parts.join(", ")}${old ? `, ${old} ago` : ""}`;
 }

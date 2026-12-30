@@ -2,15 +2,13 @@ import { execFile } from "node:child_process";
 import { cpus } from "node:os";
 import { promisify } from "node:util";
 import type { Folder, HostLoad } from "../shared/host-contract.ts";
-import { Attribution, type Claim, type Proc } from "./attribution.ts";
-import { Paced } from "./paced.ts";
+import { agentsOf, Attribution, type Claim, type Proc } from "./attribution.ts";
+import { Held } from "./held.ts";
 import type { SystemNumbers, SystemReader } from "./reader.ts";
 
-/** Of one core, for memory and GPU. They come from tools, so they are read less often than the CPU. */
-const TOOLS_SHARE = 0.0005;
-
 const run = promisify(execFile);
-const TIMEOUT_MS = 10_000;
+/** Two tools in a row, twice for the first reading, still end before the server stops waiting. */
+const TIMEOUT_MS = 3_000;
 /** A Mac answers `ps` for a thousand processes with well under this. */
 const MAX_OUTPUT = 8 * 1024 * 1024;
 /** Decimal points, not commas, whatever the person's language. */
@@ -18,14 +16,14 @@ const ENV = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" };
 
 export type Run = (command: string, args: readonly string[]) => Promise<string>;
 
-/** `lsof` ends with 1 when one of the processes it was asked about is gone, and still answers. */
-const runTool: Run = async (command, args) => {
+/** `lsof` ends with 1 when it can't tell about a process it was asked about. That is an answer. */
+export const runTool: Run = async (command, args) => {
   try {
     const options = { env: ENV, timeout: TIMEOUT_MS, maxBuffer: MAX_OUTPUT };
     return (await run(command, args, options)).stdout;
   } catch (cause) {
-    const { stdout, killed } = cause as { stdout?: string; killed?: boolean };
-    if (command.endsWith("lsof") && stdout && !killed) return stdout;
+    const { code, stdout } = cause as { code?: unknown; stdout?: string };
+    if (command.endsWith("lsof") && code === 1) return stdout ?? "";
     // The cause holds the whole output, and nobody has a use for that.
     // oxlint-disable-next-line preserve-caught-error
     throw new Error(`${command.split("/").at(-1)} failed`);
@@ -74,16 +72,17 @@ export function parseGpu(ioreg: string): Pick<SystemNumbers, "gpu" | "gpuNote"> 
     : { gpu: null, gpuNote: "This driver doesn’t tell" };
 }
 
-/** `ps` columns: pid, ppid, pgid, resident KB, CPU time, start (five words), name. */
-export const PS_COLUMNS = "pid=,ppid=,pgid=,rss=,time=,lstart=,comm=";
+/** `ps` columns: user, pid, ppid, pgid, resident KB, CPU time, start (five words), name. */
+export const PS_COLUMNS = "uid=,pid=,ppid=,pgid=,rss=,time=,lstart=,comm=";
 const PS_LINE =
-  /^ *(\d+) +(\d+) +(\d+) +(\d+) +(?:(\d+)-)?([\d:.]+) +(\S+ +\S+ +\d+ +[\d:]+ +\d+) +(.+?) *$/;
+  /^ *(\d+) +(\d+) +(\d+) +(\d+) +(\d+) +(?:(\d+)-)?([\d:.]+) +(\S+ +\S+ +\d+ +[\d:]+ +\d+) +(.+?) *$/;
 
-export function parsePs(output: string): Proc[] {
+/** The processes of one user. */
+export function parsePs(output: string, ofUid: number): Proc[] {
   return output.split("\n").flatMap((line) => {
     const match = PS_LINE.exec(line);
-    if (!match) return [];
-    const [, pid, ppid, pgid, rss, days, time, start, name] = match;
+    if (!match || Number(match[1]) !== ofUid) return [];
+    const [, , pid, ppid, pgid, rss, days, time, start, name] = match;
     // "minutes:seconds.hundredths", and hours in front in some versions.
     const seconds = time!.split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
     return [
@@ -114,8 +113,7 @@ export function parseLsof(output: string): Map<number, string> {
 
 /**
  * The thread folder a process works in. An agent starts in its thread's folder
- * itself. A folder below it counts only where the checkout is the thread's own,
- * since in any other the person's own programs work as well.
+ * itself. A folder below it counts only where the checkout is the thread's own.
  */
 export function folderOf(cwd: string, folders: readonly Folder[]): string | null {
   let best: Folder | null = null;
@@ -126,65 +124,48 @@ export function folderOf(cwd: string, folders: readonly Folder[]): string | null
   return best && best.id;
 }
 
+/** Its parent has ended, or was launchd from the start. */
+const isLeft = (proc: Proc) => proc.ppid === 1;
+
 /**
  * macOS gives these numbers to programs of its own, so each read starts a few
  * small ones. None of them is asked for arguments or for an environment: `ps -c`
- * prints a program's bare name.
+ * prints a program's bare name. Only the processes of the user bb runs as count.
  */
 export class MacReader implements SystemReader {
   readonly cores = cpus().length;
   private readonly run: Run;
   private readonly selfPid: number;
-  private readonly slow = new Paced(
-    () => this.memoryAndGpu(),
-    TOOLS_SHARE,
-    () => this.spentMs,
+  private readonly uid: number;
+  private readonly gpu = new Held(() =>
+    this.run("/usr/sbin/ioreg", ["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]).then(parseGpu),
   );
-  private spentMs = 0;
   private cpuBefore: { busy: number; total: number } | null = null;
   private readonly attribution: Attribution;
   private cwds = new Map<string, string | null>();
   private folders: readonly Folder[] = [];
 
-  constructor(run: Run = runTool, selfPid = process.pid) {
+  constructor(run: Run = runTool, selfPid = process.pid, uid = process.getuid!()) {
     this.run = run;
     this.selfPid = selfPid;
+    this.uid = uid;
     this.attribution = new Attribution({ selfPid, claim: (proc) => this.claim(proc) });
   }
 
-  /** How long the tools ran. They mostly compute, so it is close to their CPU time, and never below. */
-  cost = () => this.spentMs;
-
-  private async tool(command: string, args: readonly string[]): Promise<string> {
-    const start = performance.now();
-    try {
-      return await this.run(command, args);
-    } finally {
-      this.spentMs += performance.now() - start;
-    }
-  }
-
-  async numbers(at: number): Promise<SystemNumbers> {
-    const slow = await this.slow.get(at, 0);
-    return { cpu: this.cpuShare(), ...slow, swapInPerSecond: null };
-  }
-
-  private async memoryAndGpu(): Promise<Omit<SystemNumbers, "cpu" | "swapInPerSecond">> {
+  async numbers(at: number, everyMs: number): Promise<SystemNumbers> {
     const [memory, gpu] = await Promise.all([
-      this.tool("/usr/sbin/sysctl", MEMORY_KEYS).then(parseMemory, () => ({
-        memory: null,
-        memoryCritical: null,
-      })),
-      this.tool("/usr/sbin/ioreg", ["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]).then(
-        parseGpu,
+      this.run("/usr/sbin/sysctl", MEMORY_KEYS).catch(() => ""),
+      this.gpu.get(at, everyMs).then(
+        ({ value }) => value,
         () => ({ gpu: null, gpuNote: "Not readable" }),
       ),
     ]);
-    return { ...memory, ...gpu };
+    return { cpu: this.cpuShare(), ...parseMemory(memory), ...gpu, swapInPerSecond: null };
   }
 
   forget() {
     this.cpuBefore = null;
+    this.attribution.forget();
   }
 
   private cpuShare(): number | null {
@@ -203,18 +184,17 @@ export class MacReader implements SystemReader {
 
   async top(at: number, folders: readonly Folder[]): Promise<HostLoad[]> {
     this.folders = folders;
-    const procs = parsePs(await this.tool("/bin/ps", ["-Aceo", PS_COLUMNS]));
+    const procs = parsePs(await this.run("/bin/ps", ["-Aceo", PS_COLUMNS]), this.uid);
     await this.findFolders(procs);
     return this.attribution.update(procs, at, this.cores);
   }
 
-  /** The working folders of bb's sessions and of programs left behind, each asked for once. */
+  /** The working folders of bb's agents and of programs left behind, each asked for once. */
   private async findFolders(procs: readonly Proc[]) {
-    const daemonPid = procs.find((proc) => proc.pid === this.selfPid)?.ppid;
+    const agents = [...agentsOf(procs, this.selfPid).values()].flat();
     const cwds = new Map<string, string | null>();
     const unknown = new Map<number, string>();
-    for (const proc of procs) {
-      if (proc.ppid !== 1 && proc.ppid !== daemonPid) continue;
+    for (const proc of [...agents, ...procs.filter(isLeft)]) {
       const key = `${proc.pid}:${proc.start}`;
       const known = this.cwds.get(key);
       if (known === undefined) unknown.set(proc.pid, key);
@@ -223,16 +203,22 @@ export class MacReader implements SystemReader {
     if (unknown.size > 0) {
       const args = ["-a", "-d", "cwd", "-F", "pn", "-w", "-n", "-p", [...unknown.keys()].join()];
       // Without the folders threads can't be named, but the rest still counts.
-      const found = await this.tool("/usr/sbin/lsof", args).then(parseLsof, () => null);
+      const found = await this.run("/usr/sbin/lsof", args).then(parseLsof, () => null);
       if (found) for (const [pid, key] of unknown) cwds.set(key, found.get(pid) ?? null);
     }
     this.cwds = cwds;
   }
 
-  /** A folder that is no thread's now can become one's, as when its thread is new. */
+  /**
+   * bb started its agents, so they are the thread's wherever they are. The person's own
+   * programs work in a shared checkout too, so what is left behind counts only in one
+   * made for threads. A folder that is no thread's now can become one's, so "none" is
+   * never final.
+   */
   private claim(proc: Proc): Claim | undefined {
     const cwd = this.cwds.get(`${proc.pid}:${proc.start}`);
-    const id = cwd ? folderOf(cwd, this.folders) : null;
+    const folders = isLeft(proc) ? this.folders.filter((folder) => folder.own) : this.folders;
+    const id = cwd ? folderOf(cwd, folders) : null;
     return id === null ? undefined : `folder:${id}`;
   }
 }

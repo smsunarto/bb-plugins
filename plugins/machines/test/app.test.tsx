@@ -12,7 +12,7 @@ const { createPage } = await import("../src/app/page.tsx");
 const { createPanel } = await import("../src/app/panel.tsx");
 const { createStore } = await import("../src/app/store.ts");
 const { failedRead, mountUnanswered } = await import("@bb-plugins/testing/unanswered");
-const { render } = await import("@testing-library/react");
+const { useEffect, useState } = await import("react");
 type Overview = import("../src/shared/contract.ts").Overview;
 type Machine = import("../src/shared/contract.ts").Machine;
 type Store = import("../src/app/store.ts").Store;
@@ -59,6 +59,23 @@ const renderPanel = async (store: Store) => {
   await settle();
   return { ...slot, dismissed };
 };
+/** A window that listens to nothing but what a test does to it. */
+function fakeWindow() {
+  let visibility = "visible";
+  const listeners = new Set<() => void>();
+  const page = {
+    get visibilityState() {
+      return visibility;
+    },
+    addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+  } as unknown as Document;
+  const turn = (to: "visible" | "hidden") => {
+    visibility = to;
+    for (const listener of listeners) listener();
+  };
+  return { page, listeners, turn };
+}
 const sectionOf = (name: string) => screen.getByRole("heading", { name }).closest("section")!;
 
 describe("before bb answers", () => {
@@ -90,7 +107,10 @@ describe("before bb answers", () => {
     const { read, retry } = failedRead();
     const store = await storeOf(read);
     const slot = surface === "page" ? await renderPage(store) : await renderPanel(store);
-    await retry(slot.container);
+    // The helper waits on real renders, which `act` would hold back until it is done.
+    const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    environment.IS_REACT_ACT_ENVIRONMENT = false;
+    await retry(slot.container).finally(() => (environment.IS_REACT_ACT_ENVIRONMENT = true));
     expect(slot.container.querySelector(".animate-pulse")).not.toBeNull();
   });
 });
@@ -131,18 +151,56 @@ describe("the page", () => {
   test("only the number that is short turns amber, with words for it", async () => {
     await renderPage(await showing(personalMac));
     const section = sectionOf("Personal Mac");
-    const amber = [...section.querySelectorAll("span.text-warning")].map(
+    const amber = [...section.querySelectorAll("span.text-warning-text")].map(
       (element) => element.textContent,
     );
     expect(amber).toEqual(["Memory nearly gone", "94%"]);
+    // The colour of warning marks is too pale for text in light mode.
+    expect(document.querySelector(".text-warning")).toBeNull();
   });
 
-  test("a machine that is away keeps its numbers and says since when", async () => {
-    await renderPage(await showing(devMac));
+  test("a machine that is away keeps its numbers and says how old they are", async () => {
+    // Its numbers can be older than its absence, and bb may not know since when it is gone.
+    const reading = { ...devMac.reading!, at: NOW - 50 * 60_000 };
+    const never = { ...devMac, id: "h9", name: "New Mac", reading: null, top: null };
+    await renderPage(await showing({ ...devMac, seenAt: null, reading }, never));
     const section = sectionOf("Dev Mac");
-    expect(section.textContent).toContain("Offline for 38m");
+    expect(section.textContent).toContain("Offline, numbers from 50m ago");
+    expect(sectionOf("New Mac").textContent).toContain("Offline for 38m");
     expect(section.textContent).toContain("44%");
     expect(section.querySelector(".animate-pulse")).toBeNull();
+  });
+
+  test("old numbers stay as readable as other quiet text, and Retry is not dimmed", async () => {
+    const reading = { ...devPc.reading!, at: NOW - 5 * 60_000 };
+    await renderPage(await showing(devMac, { ...devPc, reading, topProblem: "ps failed" }));
+    expect(document.querySelector('[class*="opacity-"]')).toBeNull();
+    const button = within(sectionOf("Dev PC")).getByRole("button", { name: "Retry" });
+    expect(button.closest(".text-muted-foreground")).not.toBeNull();
+  });
+
+  test("what a phone taps is 44 pixels wide, however short its title, and states take one line", async () => {
+    const load = { ...devPc.top!.threads[0]!, threads: [{ id: "thr_ci", title: "CI" }] };
+    await renderPage(
+      await showing({ ...devPc, pressure: "cpu", top: { ...devPc.top!, threads: [load] } }),
+    );
+    const link = within(sectionOf("Dev PC")).getByRole("link", { name: "CI" });
+    expect(link.className).toContain("max-md:min-w-11");
+    expect(link.className).toContain("pointer-coarse:min-w-11");
+    const state = within(sectionOf("Dev PC")).getByText("CPU full for minutes");
+    expect(state.className).toContain("truncate");
+    expect(state.getAttribute("title")).toBe("CPU full for minutes");
+  });
+
+  test("says in one line that there is no machine", async () => {
+    const store = await showing();
+    expect((await renderPage(store)).container.textContent).toBe(
+      "No machines of your own are connected to bb.",
+    );
+    cleanup();
+    const { container } = await renderPanel(store);
+    expect(container.textContent).toContain("No machines of your own are connected to bb.");
+    expect(container.querySelector("ul")).toBeNull();
   });
 
   test("old numbers of a machine that is there are marked with their age", async () => {
@@ -170,10 +228,39 @@ describe("the page", () => {
     await settle();
     expect(asked).toEqual(["host_pc"]);
     expect(section.textContent).not.toContain("Couldn’t read");
+    // Whatever is asked meanwhile still holds the old failure, and must not bring it back.
+    await act(() => store.reload());
+    expect(section.textContent).not.toContain("Couldn’t read");
+    problem = "it is still asleep";
+    done();
+    await settle();
+    expect(section.textContent).toContain("Couldn’t read: it is still asleep");
+    fireEvent.click(within(section).getByRole("button", { name: "Retry" }));
     problem = null;
     done();
     await settle();
     expect(section.textContent).not.toContain("Couldn’t read");
+  });
+
+  test("a machine never read shimmers until its Retry has answered, not until the next poll", async () => {
+    const cold = { ...devPc, reading: null, history: null, top: null };
+    let done = () => {};
+    const store = await storeOf(
+      async () => overview([{ ...cold, problem: "it is asleep" }]),
+      () => new Promise<void>((resolve) => (done = resolve)),
+    );
+    await renderPage(store);
+    const section = sectionOf("Dev PC");
+    fireEvent.click(within(section).getByRole("button", { name: "Retry" }));
+    for (let poll = 0; poll < 3; poll++) {
+      await act(() => store.reload());
+      expect(section.querySelector(".animate-pulse")).not.toBeNull();
+      expect(section.textContent).not.toContain("asleep");
+    }
+    done();
+    await settle();
+    expect(section.querySelector(".animate-pulse")).toBeNull();
+    expect(section.textContent).toContain("Couldn’t read: it is asleep");
   });
 
   test("processes that can't be read say why, beside good numbers, with the age of the last list", async () => {
@@ -227,6 +314,31 @@ describe("the page", () => {
     await act(() => store.reload());
     expect(scroller.scrollTop).toBe(20);
   });
+
+  test("opens at the same machine again after the plain page", async () => {
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetTop")!;
+    Object.defineProperty(HTMLElement.prototype, "offsetTop", {
+      configurable: true,
+      get: () => 700,
+    });
+    stops.push(() => Object.defineProperty(HTMLElement.prototype, "offsetTop", original));
+    const store = await showing(devPc, personalMac);
+    const Page = createPage(store);
+    let go: (subPath: string) => void = () => {};
+    function At() {
+      const [subPath, setSubPath] = useState("host_mac");
+      useEffect(() => void (go = setSubPath), []);
+      return <Page subPath={subPath} />;
+    }
+    renderSlot({ ...page, component: At } as never, { subPath: "" } as never);
+    await settle();
+    const scroller = document.querySelector<HTMLElement>(".\\@container")!;
+    expect(scroller.scrollTop).toBe(700);
+    act(() => go(""));
+    scroller.scrollTop = 0;
+    act(() => go("host_mac"));
+    expect(scroller.scrollTop).toBe(700);
+  });
 });
 
 describe("the footer's panel", () => {
@@ -260,39 +372,56 @@ describe("the footer's panel", () => {
 
   test("makes only the short number amber", async () => {
     const { container } = await renderPanel(await showing(devPc, personalMac));
-    const amber = [...container.querySelectorAll(".text-warning")];
+    const amber = [...container.querySelectorAll(".text-warning-text")];
     expect(amber.map((element) => element.textContent)).toEqual(["94%"]);
   });
 });
 
-/** bb's own button around the icon, which draws its tooltip into the body. */
-async function footerIcon(store: Store) {
+/** bb's own control around the icon: its footer button, or its line in the More menu. */
+async function footerIcon(store: Store, place: "button" | "menuitem" = "button", late = false) {
   const words = createFooterWords(store);
   const script = new AbortController();
   const Icon = createFooterIcon(store, words);
-  const draw = (tick: number) => (
-    <div data-footer-item="plugin:machines/machines">
-      <button type="button" aria-label="Machines" data-tick={tick}>
-        <span aria-hidden="true">
-          <Icon />
-        </span>
-        <span className="sr-only">Machines</span>
-      </button>
-    </div>
+  const icon = (
+    <span aria-hidden="true">
+      <Icon />
+    </span>
   );
-  const { container, rerender } = render(draw(0));
-  words.start(script.signal);
+  let rerender = () => {};
+  function Footer() {
+    const [tick, setTick] = useState(0);
+    useEffect(() => void (rerender = () => act(() => setTick((last) => last + 1))), []);
+    return place === "menuitem" ? (
+      <div role="menuitem" data-tick={tick}>
+        {icon}
+        Machines
+      </div>
+    ) : (
+      <div data-footer-item="plugin:machines/machines">
+        <button type="button" aria-label="Machines" data-tick={tick}>
+          {icon}
+          <span className="sr-only">Machines</span>
+        </button>
+      </div>
+    );
+  }
+  if (late) words.start(script.signal);
+  const slot = renderSlot({ ...page, component: Footer } as never, { subPath: "" } as never);
+  if (!late) words.start(script.signal);
   await settle();
   return {
-    container,
-    button: container.querySelector("button")!,
-    rerender: () => rerender(draw(1)),
+    behavior: slot.behavior,
+    container: slot.container,
+    button: slot.container.querySelector<HTMLElement>('button, [role="menuitem"]')!,
+    rerender: () => rerender(),
     stopScript: () => script.abort(),
   };
 }
 const wordsOf = (button: Element) => button.getAttribute("aria-description");
 const amberMeters = (container: Element) =>
-  [...container.querySelectorAll("g")].map((meter) => meter.classList.contains("text-warning"));
+  [...container.querySelectorAll("g")].map((meter) =>
+    meter.classList.contains("text-warning-text"),
+  );
 
 describe("the footer icon", () => {
   test("shows the machine that is short, amber on that meter alone, and says it in words", async () => {
@@ -320,6 +449,46 @@ describe("the footer icon", () => {
     const { container, button } = await footerIcon(await storeOf(() => new Promise(() => {})));
     expect(wordsOf(button)).toBeNull();
     expect(container.querySelector(".animate-pulse")).not.toBeNull();
+  });
+
+  test("stays easy to see with every machine away, and claims no number", async () => {
+    const { container, button } = await footerIcon(await showing(devMac));
+    expect(wordsOf(button)).toBeNull();
+    expect(container.querySelector('[class*="opacity-"]')).toBeNull();
+    const meters = [...container.querySelectorAll("rect")];
+    expect(
+      meters.map((meter) => [meter.getAttribute("fill"), meter.getAttribute("stroke")]),
+    ).toEqual([
+      ["none", "currentColor"],
+      ["none", "currentColor"],
+    ]);
+    expect(meters.every((meter) => !meter.hasAttribute("opacity"))).toBe(true);
+  });
+
+  test("says how old its numbers are once that matters", async () => {
+    const reading = { ...devPc.reading!, at: NOW - 5 * 60_000 };
+    const { button } = await footerIcon(await showing({ ...devPc, reading }));
+    expect(wordsOf(button)).toBe("Dev PC: CPU 46%, memory 76%, 5m ago");
+  });
+
+  test.each(["button", "menuitem"] as const)(
+    "has its words on bb's %s too when that is drawn after the script began",
+    async (place) => {
+      const { button, stopScript } = await footerIcon(await showing(devPc), place, true);
+      expect(wordsOf(button)).toBe("Dev PC: CPU 46%, memory 76%");
+      stopScript();
+      expect(wordsOf(button)).toBeNull();
+    },
+  );
+
+  test("writes nothing into the page while there is nothing to say", async () => {
+    const store = await storeOf(() => new Promise(() => {}));
+    const setText = jest.spyOn(Node.prototype, "textContent", "set");
+    stops.push(() => setText.mockRestore());
+    await footerIcon(store);
+    const before = setText.mock.calls.length;
+    await act(async () => void store.reload());
+    expect(setText.mock.calls.slice(before)).toEqual([]);
   });
 
   test("puts its words into bb's tooltip, once, for as long as that is open", async () => {
@@ -371,15 +540,7 @@ describe("asking", () => {
       },
     });
     const stop = new AbortController();
-    let visibility = "visible";
-    const listeners = new Set<() => void>();
-    const page = {
-      get visibilityState() {
-        return visibility;
-      },
-      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
-      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
-    } as unknown as Document;
+    const { page, listeners, turn } = fakeWindow();
     const pass = async (seconds: number) => {
       for (let index = 0; index < seconds; index++) {
         jest.advanceTimersByTime(1000);
@@ -389,26 +550,111 @@ describe("asking", () => {
       return asked.splice(0);
     };
     store.start(page, stop.signal);
+    // The footer can have the icon in its More menu, where nobody sees it.
+    expect(await pass(61)).toEqual([]);
+    const hide = store.watch(false);
     expect(await pass(61)).toEqual([false, false, false]);
-    const leave = store.look();
+    const leave = store.watch(true);
     expect(await pass(16)).toEqual([true, true, true, true]);
     leave();
     await pass(10);
     expect(await pass(60)).toEqual([false, false]);
-    visibility = "hidden";
-    for (const listener of listeners) listener();
+    turn("hidden");
     expect(await pass(300)).toEqual([]);
-    visibility = "visible";
-    for (const listener of listeners) listener();
+    turn("visible");
+    expect(await pass(1)).toEqual([false]);
+    hide();
+    expect(await pass(300)).toEqual([]);
+    store.watch(false);
     expect(await pass(1)).toEqual([false]);
     stop.abort();
     expect(await pass(300)).toEqual([]);
     expect(listeners.size).toBe(0);
   });
 
+  test("stops while bb is disconnected, and is done at once when it is back", async () => {
+    let asked = 0;
+    let cpu = 0.46;
+    const store = await storeOf(async () => {
+      asked++;
+      return overview([{ ...devPc, reading: { ...devPc.reading!, cpu } }]);
+    });
+    const { behavior } = await footerIcon(store);
+    const Panel = createPanel(store);
+    const panel = renderSlot(
+      { ...page, component: () => <Panel dismiss={() => {}} /> } as never,
+      { subPath: "" } as never,
+    );
+    await settle();
+    jest.useFakeTimers();
+    await behavior.setRealtimeConnectionState("reconnecting");
+    await panel.behavior.setRealtimeConnectionState("reconnecting");
+    asked = 0;
+    // The panel closes meanwhile, which must not start it again.
+    panel.unmount();
+    act(() => jest.advanceTimersByTime(300_000));
+    expect(asked).toBe(0);
+    expect(store.getView().machines).toHaveLength(1);
+    cpu = 0.9;
+    await behavior.setRealtimeConnectionState("connected");
+    expect(asked).toBe(1);
+    expect(store.getView().machines![0]!.reading!.cpu).toBe(0.9);
+  });
+
+  test("ends for good with its window: no late answer, Retry or reload changes anything", async () => {
+    const answers: ((overview: Overview) => void)[] = [];
+    const store = createStore({
+      ask: () => new Promise((resolve) => answers.push(resolve)),
+      askRetry: async () => {},
+    });
+    const stop = new AbortController();
+    store.start(document, stop.signal);
+    store.watch(false);
+    answers[0]!(overview([{ ...devPc, problem: "asleep" }]));
+    await settle();
+    void store.reload();
+    const before = store.getView();
+    let changes = 0;
+    store.subscribe(() => changes++);
+    stop.abort();
+    answers[1]!(overview([]));
+    await store.retry("host_pc");
+    await store.reload();
+    store.watch(true);
+    await settle();
+    expect([changes, answers.length]).toEqual([0, 2]);
+    expect(store.getView()).toBe(before);
+  });
+
+  test("reads what bb says only when it is bb that answers", async () => {
+    const real = globalThis.fetch;
+    stops.push(() => void (globalThis.fetch = real));
+    let parsed = 0;
+    const answer = (ok: boolean, body: unknown) =>
+      (globalThis.fetch = (async () => ({
+        ok,
+        status: ok ? 200 : 502,
+        json: async () => {
+          parsed++;
+          return body;
+        },
+      })) as never);
+    const store = createStore();
+    const stop = new AbortController();
+    stops.push(() => stop.abort());
+    store.start(document, stop.signal);
+    answer(false, {});
+    await store.reload();
+    expect([parsed, store.getView().failed]).toEqual([0, true]);
+    answer(true, { ok: true, result: overview([devPc]) });
+    await store.reload();
+    expect([store.getView().failed, store.getView().machines!.length]).toEqual([false, 1]);
+  });
+
   test("a late answer does not replace a newer one", async () => {
     const answers: ((overview: Overview) => void)[] = [];
     const store = await storeOf(() => new Promise((resolve) => answers.push(resolve)));
+    store.watch(false);
     void store.reload();
     answers[1]!(overview([personalMac]));
     await settle();
@@ -418,6 +664,26 @@ describe("asking", () => {
   });
 });
 
-test("the app registers one page and one footer item that share a store", () => {
+test("the app registers its page, its footer item with an icon and a panel, and its script", async () => {
   expect(app.navPanels.map(({ path, title }) => [path, title])).toEqual([["machines", "Machines"]]);
+  const [icon, ...moreIcons] = app.icons;
+  const [item, ...moreItems] = app.experimentalSidebarFooterItems;
+  const [script, ...moreScripts] = app.contentScripts;
+  expect([moreIcons, moreItems, moreScripts]).toEqual([[], [], []]);
+  expect(item).toMatchObject({ kind: "disclosure", label: "Machines", icon: icon!.name });
+  expect(script!.id).toBe("machines");
+  // They share one store: the script starts it, and the page then shows what it learned.
+  const real = globalThis.fetch;
+  const stop = new AbortController();
+  stops.push(
+    () => stop.abort(),
+    () => void (globalThis.fetch = real),
+  );
+  globalThis.fetch = (async () =>
+    Response.json({ ok: true, result: overview([devPc]) })) as unknown as typeof fetch;
+  const dispose = await script!.mount({ pluginId: "machines", generation: 1, signal: stop.signal });
+  renderSlot(page, { subPath: "" } as never);
+  await settle();
+  expect(sectionOf("Dev PC").textContent).toContain("46%");
+  await dispose?.();
 });

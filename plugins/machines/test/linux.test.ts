@@ -54,6 +54,11 @@ describe("the machine's own numbers", () => {
       total: 65278132 * 1024,
       used: (65278132 - 16612040) * 1024,
     });
+    // A container's own limit can be below what the machine has to give.
+    expect(parseMemory("MemTotal: 100 kB\nMemAvailable: 200 kB\n")).toEqual({
+      total: 100 * 1024,
+      used: 0,
+    });
     expect(parseMemory("MemTotal: 100 kB\n")).toBeNull();
     expect(parseMemory("")).toBeNull();
   });
@@ -153,6 +158,21 @@ describe("processes", () => {
     ]);
   });
 
+  test("start over after a sleep, and keep their threads", async () => {
+    const { folder, put, drop } = tree(files(machine));
+    const reader = new LinuxReader(folder, tree({}).folder, 101, uid);
+    await reader.top(0);
+    // The build's own shell ends, so only what was seen before says whose it is.
+    drop("201");
+    put({ "202/stat": statOf(202, { ...machine[202]!, ppid: 1, ticks: 90_000 }) });
+    reader.forget();
+    const cpuOf = async (at: number) =>
+      (await reader.top(at)).find(({ owner }) => owner.kind === "thread")!.cpu;
+    expect(await cpuOf(8 * 3_600_000)).toBe(0);
+    put({ "202/stat": statOf(202, { ...machine[202]!, ppid: 1, ticks: 90_100 }) });
+    expect(await cpuOf(8 * 3_600_000 + 1_000)).toBeCloseTo(1 / reader.cores, 10);
+  });
+
   test("give up nothing of their environment or arguments", async () => {
     const { folder } = tree(files(machine));
     const reader = new LinuxReader(folder, tree({}).folder, 101, uid);
@@ -249,30 +269,53 @@ describe("the GPU", () => {
     expect(share).toBeCloseTo(0.25, 10);
   });
 
-  const card = { "class/drm/card1/dev": "", "class/drm/card1-DP-1/status": "connected" };
+  /** /sys with one card, run by `driver`. */
+  const card = (driver: string, more: Record<string, string> = {}) =>
+    tree(
+      { "class/drm/card1/dev": "", "class/drm/card1-DP-1/status": "connected", ...more },
+      { "class/drm/card1/device/driver": `../../../bus/pci/drivers/${driver}` },
+    ).folder;
 
   test("counts a device a program opened twice once, and says whose work it is", async () => {
     const proc = tree(
       { "9/fdinfo/3": I915(1, 0), "9/fdinfo/4": I915(1, 0), "9/fdinfo/5": "pos:	0\n" },
       { "9/fd/3": "/dev/dri/renderD128", "9/fd/4": "/dev/dri/card1", "9/fd/5": "/tmp/x" },
     );
-    const gpu = new LinuxGpu(proc.folder, tree(card).folder);
+    const gpu = new LinuxGpu(proc.folder, card("i915"));
     expect(await gpu.read(0)).toEqual({ share: null, note: null });
     proc.put({ "9/fdinfo/3": I915(1, 2e9), "9/fdinfo/4": I915(1, 2e9) });
     expect(await gpu.read(10_000)).toEqual({ share: 0.2, note: "your programs" });
   });
 
   test("comes from the driver where that says it, and says so when nothing does", async () => {
-    const amd = tree({ ...card, "class/drm/card1/device/gpu_busy_percent": "37\n" });
-    expect(await new LinuxGpu(tree({}).folder, amd.folder).read(0)).toEqual({
+    const amd = card("amdgpu", { "class/drm/card1/device/gpu_busy_percent": "37\n" });
+    expect(await new LinuxGpu(tree({}).folder, amd).read(0)).toEqual({
       share: 0.37,
       note: null,
     });
-    const nvidia = tree(card);
-    expect(await new LinuxGpu(tree({}).folder, nvidia.folder).read(0)).toEqual({
+    expect(await new LinuxGpu(tree({}).folder, card("i915")).read(0)).toEqual({
       share: null,
       note: "This driver doesn’t tell",
     });
+  });
+
+  test("is searched for only where the driver counts it", async () => {
+    // Even a program that seems to count: nobody looks.
+    const proc = tree({ "9/fdinfo/3": I915(1, 0) }, { "9/fd/3": "/dev/dri/card1" });
+    for (const [driver, note] of [
+      ["nvidia", "This driver doesn’t tell"],
+      ["xe", null],
+    ] as const)
+      expect((await new LinuxGpu(proc.folder, card(driver)).read(0)).note).toBe(note);
+  });
+
+  test("starts over after a sleep", async () => {
+    const proc = tree({ "9/fdinfo/3": I915(1, 0) }, { "9/fd/3": "/dev/dri/card1" });
+    const gpu = new LinuxGpu(proc.folder, card("i915"));
+    await gpu.read(0);
+    gpu.forget();
+    proc.put({ "9/fdinfo/3": I915(1, 9e12) });
+    expect(await gpu.read(9e6)).toEqual({ share: null, note: null });
   });
 });
 

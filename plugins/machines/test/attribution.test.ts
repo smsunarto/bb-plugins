@@ -215,6 +215,17 @@ describe("everything else", () => {
     expect([loads["make"]!.cpu, loads["systemd"]!.cpu]).toEqual([share(4000), 0]);
   });
 
+  test("a bb the user runs shares the line of bb's own", () => {
+    const { scan } = machine();
+    expect(scan([60, 1, "fish"], [61, 60, "bb"])["bb"]).toMatchObject({
+      processes: 4,
+      memory: 40 * MB,
+    });
+    const attribution = new Attribution({ selfPid: SELF, claim: () => null });
+    const loads = attribution.update([...BB, [61, 1, "bb"] as Row].map(proc), 0, CORES);
+    expect(loads.map(nameOf).toSorted()).toEqual(["bb", "systemd"]);
+  });
+
   test("a terminal opened in bb is the user's, a plugin's worker is bb's", () => {
     const { scan } = machine();
     const loads = scan(

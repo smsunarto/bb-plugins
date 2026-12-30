@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { History } from "../src/server/lib/history.ts";
 import { PressureWatch } from "../src/server/lib/pressure.ts";
+import { duration } from "../src/shared/format.ts";
 import type { Reading } from "../src/shared/contract.ts";
 import type { HostSample } from "../src/shared/host-contract.ts";
 import { HISTORY_STEP_MS, HISTORY_STEPS } from "../src/shared/limits.ts";
@@ -98,6 +99,25 @@ describe("amber", () => {
     wait(8 * 60 * MINUTE);
     expect(run({ cpu: 1 }, 2)).toEqual([]);
   });
+
+  test("one that was short before a long silence is judged anew after it", () => {
+    const { run, wait } = watch();
+    run({ memory: 0.95 }, 3);
+    wait(60 * MINUTE);
+    // 92% is where a shortage neither begins nor ends.
+    expect(run({ memory: 0.92 }, 3)).toEqual([[0.5, null]]);
+  });
+});
+
+test("ages round to the whole unit they are nearest below", () => {
+  expect([0, 59_400, 59_500, 119_000, 59.9 * MINUTE, 47 * 60 * MINUTE].map(duration)).toEqual([
+    "1s",
+    "59s",
+    "1m",
+    "1m",
+    "59m",
+    "47h",
+  ]);
 });
 
 describe("the last hour", () => {

@@ -8,7 +8,7 @@ const amount = z.object({ used: z.number(), total: z.number() });
 const reading = z.object({
   /** On the server's clock, like every other time here. */
   at: z.number(),
-  cores: z.number(),
+  cores: z.number().nullable(),
   /** Of the whole machine: 1 is every core busy. */
   cpu: share.nullable(),
   /** `used` is what programs cannot have, so a cache that would be given up is not in it. */
@@ -35,6 +35,7 @@ const load = z.object({
 /**
  * On Linux this is one thread. On macOS threads in one checkout can't be told
  * apart, so one entry names all it can be. `folder` stands in when even that is a guess.
+ * No two folders on a machine have the same name here.
  */
 const threadLoad = load.extend({
   threads: z.array(z.object({ id: z.string(), title: z.string() })),

@@ -1,4 +1,5 @@
 import { HISTORY_STEP_MS, HISTORY_STEPS } from "../../shared/limits.ts";
+import { fill } from "../../shared/format.ts";
 import type { Machine, Reading } from "../../shared/contract.ts";
 
 type Line = "cpu" | "memory" | "gpu";
@@ -30,7 +31,7 @@ export class History {
     this.readAt = at;
     const shares: Record<Line, number | null> = {
       cpu: reading.cpu,
-      memory: reading.memory && reading.memory.used / reading.memory.total,
+      memory: reading.memory && fill(reading.memory),
       gpu: reading.gpu,
     };
     for (let step = stepOf(from); step <= stepBefore(at); step++) {

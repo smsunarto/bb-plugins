@@ -1,9 +1,10 @@
 import type { Pressure, Reading } from "../../shared/contract.ts";
 import type { HostSample } from "../../shared/host-contract.ts";
+import { fill } from "../../shared/format.ts";
 
 const MINUTE = 60_000;
 const MB = 1024 * 1024;
-/** After a gap nobody knows what happened in between, so every wait starts again. */
+/** After a gap nobody knows what happened in between, so nothing from before it counts. */
 const GAP_MS = 90_000;
 
 interface Rule {
@@ -24,7 +25,7 @@ const RULES: readonly Rule[] = [
     reason: "memory",
     isShort: ({ memory }, { memoryCritical }) => {
       if (memoryCritical) return true;
-      return memory && between(memory.used / memory.total, 0.9, 0.94);
+      return memory && between(fill(memory), 0.9, 0.94);
     },
     showAfterMs: MINUTE,
     hideAfterMs: 2 * MINUTE,
@@ -45,17 +46,20 @@ const RULES: readonly Rule[] = [
   },
 ];
 
+const calm = () => RULES.map(() => ({ shown: false, since: null as number | null }));
+
 /**
  * Whether a machine is really short of something. A rule has to hold for
  * minutes, and to be clearly over for as long again, so a build's peak never
- * shows and nothing goes on and off.
+ * shows and nothing goes on and off. Each reading must be a new measurement of
+ * CPU, memory and swap: one value given twice would count as lasting.
  */
 export class PressureWatch {
-  private readonly states = RULES.map(() => ({ shown: false, since: null as number | null }));
+  private states = calm();
   private at = -Infinity;
 
   update(reading: Reading, sample: HostSample): Pressure | null {
-    const isGap = reading.at - this.at > GAP_MS;
+    if (reading.at - this.at > GAP_MS) this.states = calm();
     this.at = reading.at;
     let found: Pressure | null = null;
     for (const [index, rule] of RULES.entries()) {
@@ -63,7 +67,7 @@ export class PressureWatch {
       const isShort = rule.isShort(reading, sample) ?? state.shown;
       if (isShort === state.shown) state.since = null;
       else {
-        if (state.since === null || isGap) state.since = reading.at;
+        state.since ??= reading.at;
         const wait = isShort ? rule.showAfterMs : rule.hideAfterMs;
         if (reading.at - state.since >= wait) {
           state.shown = isShort;

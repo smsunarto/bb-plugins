@@ -1,48 +1,33 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { createMachine, readDisk } from "../src/host/host.ts";
-import { Paced } from "../src/host/paced.ts";
+import { Held } from "../src/host/held.ts";
 import type { SystemReader } from "../src/host/reader.ts";
 
-describe("a paced read", () => {
-  test("runs as often as asked while it is cheap, and gives the last value in between", async () => {
+describe("a held read", () => {
+  test("runs again once it is old enough, whatever it cost, and at once when asked to", async () => {
     let reads = 0;
-    const paced = new Paced(
-      () => ++reads,
-      0.001,
-      () => reads * 5,
-    );
-    expect(await paced.get(0, 10_000)).toBe(1);
-    expect(await paced.get(9_999, 10_000)).toBe(1);
-    expect(await paced.get(10_000, 10_000)).toBe(2);
-    expect(paced.readAt).toBe(10_000);
+    const held = new Held(async () => {
+      await sleep(5);
+      return ++reads;
+    });
+    expect(await held.get(0, 10_000)).toEqual({ at: 0, value: 1 });
+    expect(await held.get(9_999, 10_000)).toEqual({ at: 0, value: 1 });
+    expect(await held.get(10_000, 10_000)).toEqual({ at: 10_000, value: 2 });
+    expect(await held.get(10_001, 0)).toEqual({ at: 10_001, value: 3 });
   });
 
-  test("waits longer by itself where it costs more", async () => {
+  test("holds a failure as long as a value, and no longer", async () => {
     let reads = 0;
-    // 50 ms each at a thousandth of a core is once in 50 seconds.
-    const paced = new Paced(
-      () => ++reads,
-      0.001,
-      () => reads * 50,
-    );
-    for (let at = 0; at <= 600_000; at += 5_000) await paced.get(at, 10_000);
-    expect(reads).toBe(13);
-  });
-
-  test("a failed read is tried again at the next call", async () => {
-    let fails = true;
-    const paced = new Paced(
-      () => {
-        if (fails) throw new Error("no");
-        return "value";
-      },
-      0.001,
-      () => 0,
-    );
-    await expect(paced.get(0, 10_000)).rejects.toThrow("no");
-    fails = false;
-    expect(await paced.get(1, 10_000)).toBe("value");
+    const held = new Held(() => {
+      if (++reads === 1) throw new Error("no");
+      return "value";
+    });
+    await expect(held.get(0, 10_000)).rejects.toThrow("no");
+    await expect(held.get(9_999, 10_000)).rejects.toThrow("no");
+    expect(reads).toBe(1);
+    expect((await held.get(10_000, 10_000)).value).toBe("value");
   });
 });
 
@@ -53,7 +38,6 @@ function start(more: Partial<SystemReader> = {}, disk = async () => ({ used: 1, 
   let hasBefore = false;
   const reader: SystemReader = {
     cores: 8,
-    cost: () => 0,
     async numbers() {
       const cpu = hasBefore ? 0.5 : null;
       hasBefore = true;
@@ -86,7 +70,7 @@ function start(more: Partial<SystemReader> = {}, disk = async () => ({ used: 1, 
   return {
     clock,
     log,
-    sample: (looking = false) => sample({ looking, folders: [] }, "/data"),
+    sample: (looking = false, fresh = false) => sample({ looking, fresh, folders: [] }, "/data"),
   };
 }
 
@@ -97,7 +81,7 @@ describe("a sample", () => {
     expect(log).toEqual(["forget", "numbers@0", "top@0", "numbers@1000", "top@1000"]);
   });
 
-  test("scans processes once a minute at rest, and every ten seconds for someone who looks", async () => {
+  test("scans processes once a minute at rest, and twice for someone who looks", async () => {
     const { sample, clock, log } = start();
     await sample();
     const tops = () => log.filter((line) => line.startsWith("top")).length;
@@ -110,7 +94,51 @@ describe("a sample", () => {
       return tops() - before;
     };
     expect(await run(10, 30_000, false)).toBe(5);
-    expect(await run(12, 5_000, true)).toBe(6);
+    expect(await run(12, 5_000, true)).toBe(2);
+  });
+
+  test("a failed scan waits a normal turn, and Retry reads at once", async () => {
+    let fails = true;
+    let scans = 0;
+    const top = async () => {
+      scans++;
+      if (fails) throw new Error("ps failed");
+      return [];
+    };
+    const { sample, clock } = start({ top });
+    expect((await sample()).topProblem).toBe("ps failed");
+    fails = false;
+    const before = scans;
+    clock.at += 5_000;
+    expect((await sample(true)).topProblem).toBe("ps failed");
+    expect(scans).toBe(before);
+    expect((await sample(true, true)).topProblem).toBeNull();
+    fails = true;
+    clock.at += 60_000;
+    expect((await sample()).topProblem).toBe("ps failed");
+    fails = false;
+    clock.at += 60_000;
+    expect((await sample()).topProblem).toBeNull();
+  });
+
+  test("Retry does not take a reading that began without it", async () => {
+    const waiting: ((fails: boolean) => void)[] = [];
+    const top = () =>
+      new Promise<never[]>((resolve, reject) =>
+        waiting.push((fails) => (fails ? reject(new Error("old")) : resolve([]))),
+      );
+    const { sample } = start({ top });
+    const first = sample();
+    const answer = async (fails: boolean) => {
+      while (waiting.length === 0) await sleep(1);
+      waiting.shift()!(fails);
+    };
+    const retried = sample(false, true);
+    await answer(true);
+    await answer(true);
+    expect((await first).topProblem).toBe("old");
+    await answer(false);
+    expect((await retried).topProblem).toBeNull();
   });
 
   test("starts over after a night asleep, so the night is not averaged into now", async () => {
@@ -119,7 +147,14 @@ describe("a sample", () => {
     clock.at += 8 * 3_600_000;
     log.length = 0;
     expect(await sample()).toMatchObject({ cpu: 0.5 });
-    expect(log.slice(0, 2)).toEqual(["forget", "numbers@28801000"]);
+    // The processes too: a second of work must not be spread over the night.
+    expect(log).toEqual([
+      "forget",
+      "numbers@28801000",
+      "top@28801000",
+      "numbers@28802000",
+      "top@28802000",
+    ]);
   });
 
   test("is shared by two callers at once", async () => {
@@ -127,6 +162,10 @@ describe("a sample", () => {
     const [one, two] = await Promise.all([sample(), sample()]);
     expect(one).toBe(two);
     expect(log.filter((line) => line === "forget")).toHaveLength(1);
+  });
+
+  test("does not say 0 cores where the system does not tell", async () => {
+    expect((await start({ cores: 0 }).sample()).cores).toBeNull();
   });
 
   test("still has the machine's numbers when its processes or its disk can't be read", async () => {

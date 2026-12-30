@@ -88,7 +88,7 @@ function ThreadRow({ load }: { load: ThreadLoad }) {
             <a
               href={navigate.experimental_threadHref(thread.id)}
               title={thread.title}
-              className="flex h-full min-w-0 items-center rounded-sm underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="flex h-full min-w-0 items-center rounded-sm underline-offset-2 max-md:min-w-11 pointer-coarse:min-w-11 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
               <Title>{thread.title}</Title>
             </a>

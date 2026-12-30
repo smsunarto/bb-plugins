@@ -1,4 +1,5 @@
 import { Button } from "@bb-plugins/ui/button";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
@@ -8,12 +9,12 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import type { Machine, Pressure, Reading } from "../shared/contract.ts";
-import { bytes, duration, fill, percent, PRESSURE_TEXT } from "../shared/format.ts";
+import { bytes, duration, fill, NO_MACHINES, percent, PRESSURE_TEXT } from "../shared/format.ts";
 import { staleness } from "./format.ts";
 import { Graph, stepAge } from "./graph.tsx";
 import type { Store } from "./store.ts";
 import { ListLoading, OtherList, ThreadList } from "./top-list.tsx";
-import { useLook } from "./use-store.ts";
+import { useView } from "./use-store.ts";
 
 const METRICS = ["cpu", "memory", "gpu", "disk"] as const;
 type Metric = (typeof METRICS)[number];
@@ -35,7 +36,7 @@ function valueOf(metric: Metric, reading: Reading): Value | null {
   if (metric === "cpu")
     return reading.cpu === null
       ? null
-      : { share: reading.cpu, detail: `of ${reading.cores} cores` };
+      : { share: reading.cpu, detail: reading.cores ? `of ${reading.cores} cores` : "" };
   if (metric === "gpu")
     return reading.gpu === null ? null : { share: reading.gpu, detail: reading.gpuNote ?? "" };
   const amount = reading[metric];
@@ -78,7 +79,7 @@ function MetricView({ metric, machine }: { metric: Metric; machine: Machine }) {
       <h3 className="truncate text-xs text-muted-foreground">{LABEL[metric]}</h3>
       <p className="mt-0.5 mb-2 flex h-6 min-w-0 items-baseline gap-1.5 whitespace-nowrap">
         {value && (
-          <span className={cn("text-lg font-medium tabular-nums", isShort && "text-warning")}>
+          <span className={cn("text-lg font-medium tabular-nums", isShort && "text-warning-text")}>
             {percent(past ?? value.share)}
           </span>
         )}
@@ -93,7 +94,7 @@ function MetricView({ metric, machine }: { metric: Metric; machine: Machine }) {
         (metric === "disk" ? (
           <DiskBar share={value.share} />
         ) : (
-          <div className={isShort ? "text-warning" : "text-muted-foreground"}>
+          <div className={isShort ? "text-warning-text" : "text-muted-foreground"}>
             <Graph
               label={`${LABEL[metric]} over the last hour`}
               line={line}
@@ -130,11 +131,12 @@ function NumbersLoading() {
 
 /** One quiet line about a machine whose numbers are missing, old, or bad news. */
 function stateOf(machine: Machine, now: number): { text: string; amber?: boolean } | null {
-  if (!machine.online) {
-    const offline = machine.seenAt ? `Offline for ${duration(now - machine.seenAt)}` : "Offline";
-    return { text: offline };
-  }
   const old = staleness(machine, now);
+  if (!machine.online) {
+    // Its numbers can be older than its absence, so they say their own age.
+    if (old) return { text: `Offline, numbers from ${old} ago` };
+    return { text: machine.seenAt ? `Offline for ${duration(now - machine.seenAt)}` : "Offline" };
+  }
   if (old) return { text: `Numbers from ${old} ago` };
   return machine.pressure ? { text: PRESSURE_TEXT[machine.pressure], amber: true } : null;
 }
@@ -199,9 +201,10 @@ function MachineSection({ machine, now, store }: { machine: Machine; now: number
         {state && (
           <span
             className={cn(
-              "shrink-0 text-xs",
-              state.amber ? "text-warning" : "text-muted-foreground",
+              "max-w-3/5 shrink-0 truncate text-xs",
+              state.amber ? "text-warning-text" : "text-muted-foreground",
             )}
+            title={state.text}
           >
             {state.text}
           </span>
@@ -211,7 +214,7 @@ function MachineSection({ machine, now, store }: { machine: Machine; now: number
         <Problem onRetry={() => void store.retry(machine.id)}>Couldn’t read: {problem}</Problem>
       )}
       {reading ? (
-        <div className={cn("flex flex-col gap-4", isPast && "opacity-60")}>
+        <div className={cn("flex flex-col gap-4", isPast && "text-muted-foreground")}>
           <div className={METRIC_GRID}>
             {METRICS.map((metric) => (
               <MetricView key={metric} metric={metric} machine={machine} />
@@ -235,6 +238,8 @@ function useOpenedMachine(machineId: string, machines: readonly Machine[] | null
   const shown = useRef("");
   const isThere = machines?.some((machine) => machine.id === machineId) ?? false;
   useLayoutEffect(() => {
+    // Back at the plain page, the same address can be opened anew.
+    if (!machineId) shown.current = "";
     if (!isThere || shown.current === machineId || !ref.current) return;
     shown.current = machineId;
     const section = ref.current.querySelector<HTMLElement>(
@@ -247,7 +252,7 @@ function useOpenedMachine(machineId: string, machines: readonly Machine[] | null
 
 export function createPage(store: Store) {
   return function MachinesPage({ subPath }: PluginNavPanelProps) {
-    const { machines, now, failed } = useLook(store);
+    const { machines, now, failed } = useView(store, true);
     const ref = useOpenedMachine(subPath, machines);
     return (
       <div ref={ref} className={cn("@container relative bg-background text-foreground", SCROLL)}>
@@ -262,6 +267,7 @@ export function createPage(store: Store) {
           {machines?.map((machine) => (
             <MachineSection key={machine.id} machine={machine} now={now} store={store} />
           ))}
+          {machines?.length === 0 && <EmptyState message={NO_MACHINES} className="py-6" />}
           {!machines && !failed && (
             <output aria-label="Loading machines" className="flex flex-col gap-4 py-6">
               <Skeleton className="my-1 h-4 w-40" />

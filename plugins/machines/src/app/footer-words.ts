@@ -42,10 +42,10 @@ export function createFooterWords(store: Store) {
       else if (line.parentElement !== tooltip) tooltip.append(line);
     };
     const update = () => {
-      const { machines } = store.getView();
+      const { machines, now } = store.getView();
       const machine = machines && busiest(machines);
-      const words = machine && inWords(machine);
-      if (words !== line.textContent) line.textContent = words ?? "";
+      const words = machine && inWords(machine, now);
+      if ((words ?? "") !== line.textContent) line.textContent = words ?? "";
       describe(words ?? before);
       addLine();
     };

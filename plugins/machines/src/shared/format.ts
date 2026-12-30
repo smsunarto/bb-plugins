@@ -17,8 +17,9 @@ export function bytes(count: number): string {
 const MINUTE = 60_000;
 /** The largest whole unit: "40s", "12m", "5h", "3d". */
 export function duration(ms: number): string {
-  if (ms < MINUTE) return `${Math.max(1, Math.round(ms / 1000))}s`;
-  if (ms < 60 * MINUTE) return `${Math.floor(ms / MINUTE)}m`;
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  if (ms < 60 * MINUTE) return `${Math.max(1, Math.floor(ms / MINUTE))}m`;
   if (ms < 48 * 60 * MINUTE) return `${Math.floor(ms / (60 * MINUTE))}h`;
   return `${Math.floor(ms / (24 * 60 * MINUTE))}d`;
 }
@@ -31,3 +32,6 @@ export const PRESSURE_TEXT: Record<Pressure, string> = {
   swap: "Swapping",
   cpu: "CPU full for minutes",
 };
+
+/** Cloud machines are left out, so there can be some even then. */
+export const NO_MACHINES = "No machines of your own are connected to bb.";

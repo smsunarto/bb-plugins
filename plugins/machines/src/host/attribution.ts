@@ -35,7 +35,7 @@ export interface AttributionOptions {
   selfPid: number;
   /**
    * Which thread or folder a process says it belongs to, or null for none. Asked once
-   * per process. Undefined is "not known yet", and is asked again at the next scan.
+   * per process. Undefined is "can't tell", and is asked again at the next scan.
    */
   claim: (proc: Proc) => Claim | null | undefined;
 }
@@ -86,25 +86,18 @@ function heaviest(loads: readonly HostLoad[]): HostLoad[] {
 }
 
 /**
- * An agent's bridge does not carry the thread itself, its child does. A bridge
- * that serves several threads is left out, and so stays bb's.
+ * The agents bb runs, by the bridge that runs them. bb's daemon starts a bridge
+ * from its own program, as the leader of a group of its own. The daemon's other
+ * children are its workers, which stay in its group, and terminals, which run a shell.
  */
-function bridgeOwners(
-  procs: readonly Proc[],
-  owners: ReadonlyMap<number, Owner>,
-  bridgeOf: (proc: Proc) => number | null,
-): Map<number, Owner> {
-  const threads = new Map<number, Set<Owner>>();
-  for (const proc of procs) {
-    const owner = owners.get(proc.pid) ?? OUTSIDE;
-    const bridge = owner === BB || owner === OUTSIDE ? null : bridgeOf(proc);
-    if (bridge !== null) threads.set(bridge, (threads.get(bridge) ?? new Set()).add(owner));
-  }
-  return new Map(
-    [...threads].flatMap(([bridge, [only, ...more]]) =>
-      more.length === 0 ? [[bridge, only!] as const] : [],
-    ),
-  );
+export function agentsOf(procs: readonly Proc[], selfPid: number): Map<number, Proc[]> {
+  const self = procs.find((proc) => proc.pid === selfPid);
+  const bridges = new Map<number, Proc[]>();
+  if (!self) return bridges;
+  for (const { pid, ppid, pgid, name } of procs)
+    if (ppid === self.ppid && pgid === pid && name === self.name) bridges.set(pid, []);
+  for (const proc of procs) bridges.get(proc.ppid)?.push(proc);
+  return bridges;
 }
 
 /**
@@ -127,6 +120,11 @@ export class Attribution {
     this.options = options;
   }
 
+  /** Count time from the next scan on. What belongs to whom is kept. */
+  forget() {
+    this.scannedAt = null;
+  }
+
   /** `at` is in milliseconds, on any clock that only goes forward. */
   update(procs: readonly Proc[], at: number, cores: number): HostLoad[] {
     const programs = new Set(procs.map(program));
@@ -136,7 +134,8 @@ export class Attribution {
     const next = new Map<string, Seen>();
     const groups = new Map<string, Group>();
     const groupOf = (owner: Owner, name: string) => {
-      const key = owner ?? `name:${name}`;
+      // A `bb` the person runs is a bb as well, so it shares the line of bb's own.
+      const key = owner === OUTSIDE || owner === BB ? `name:${owner ?? name}` : owner;
       let group = groups.get(key);
       if (!group) {
         group = { owner, name, memory: 0, processes: 0, usedMs: 0 };
@@ -194,13 +193,13 @@ export class Attribution {
     return counted;
   }
 
-  private ask(proc: Proc): Claim | null {
+  private ask(proc: Proc): Claim | null | undefined {
     const key = program(proc);
     const known = this.asked.get(key);
     if (known !== undefined) return known;
     const claim = this.options.claim(proc);
     if (claim !== undefined) this.asked.set(key, claim);
-    return claim ?? null;
+    return claim;
   }
 
   private resolve(procs: readonly Proc[]) {
@@ -229,20 +228,30 @@ export class Attribution {
     };
     for (const proc of procs) ownerOf(proc);
 
-    /** The bridge a process belongs under, if it is an agent of one. */
-    const bridgeOf = (proc: Proc) => {
-      const parent = byPid.get(proc.ppid);
-      return parent?.ppid === daemonPid && owners.get(proc.ppid) === BB ? proc.ppid : null;
-    };
-    for (const [pid, owner] of bridgeOwners(procs, owners, bridgeOf)) owners.set(pid, owner);
+    return { owners, agents: this.placeBridges(procs, owners) };
+  }
 
+  /**
+   * A bridge does not say whom it serves, its agents do. Unless they all name one
+   * thread, it stays bb's. Returns how many agents run in each folder.
+   */
+  private placeBridges(procs: readonly Proc[], owners: Map<number, Owner>): Map<string, number> {
     const agents = new Map<string, number>();
-    for (const { pid, ppid } of procs) {
-      const owner = owners.get(pid);
-      if (ppid === daemonPid && owner?.startsWith("folder:"))
-        agents.set(owner, (agents.get(owner) ?? 0) + 1);
+    for (const [bridge, children] of agentsOf(procs, this.options.selfPid)) {
+      const served = new Set<Claim | undefined>();
+      for (const child of children) {
+        const owner = owners.get(child.pid)!;
+        const isPlaced = owner !== BB && owner !== OUTSIDE;
+        if (isPlaced) served.add(owner);
+        // One that says it has no thread is a helper. One that can't tell may have another's.
+        else if (this.ask(child) === undefined) served.add(undefined);
+        if (isPlaced && owner.startsWith("folder:"))
+          agents.set(owner, (agents.get(owner) ?? 0) + 1);
+      }
+      const [only] = served;
+      if (served.size === 1 && only) owners.set(bridge, only);
     }
-    return { owners, agents };
+    return agents;
   }
 
   private decide(

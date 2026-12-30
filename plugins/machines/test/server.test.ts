@@ -6,6 +6,8 @@ import {
 } from "@get-bb/plugin-sdk/testing";
 import plugin from "../src/server/server.ts";
 import { setTimeout as sleep } from "node:timers/promises";
+import { Fleet } from "../src/server/lib/fleet.ts";
+import { infoOf } from "../src/server/lib/sampler.ts";
 import { nameLoads, type ThreadBook } from "../src/server/lib/threads.ts";
 import type { Machine, Overview } from "../src/shared/contract.ts";
 import type { HostLoad, HostSample } from "../src/shared/host-contract.ts";
@@ -59,6 +61,8 @@ afterEach(async () => {
 
 interface World {
   hosts: Host[];
+  /** bb's answer to which machines there are, in place of `hosts`. */
+  listHosts?: () => Promise<Host[]>;
   answers: Record<string, () => HostSample | Promise<HostSample>>;
   /** bb can't list its threads. */
   noThreads?: boolean;
@@ -67,20 +71,27 @@ interface World {
 /** The plugin with its service running, on machines that answer what `world` says. */
 async function start(world: World) {
   const asked: { hostId: string; looking: boolean }[] = [];
+  /** How each machine was asked, whole. */
+  const inputs: { fresh: boolean; folders: unknown[] }[] = [];
+  const listed: { hostId?: string; threadIds?: string[] }[] = [];
   const { bb, harness } = createFakePluginHost({
     pluginId: "machines",
     experimental_callHostRpc: (call) => {
       const { hostId, input } = call as unknown as { hostId: string; input: { looking: boolean } };
       asked.push({ hostId, looking: input.looking });
+      inputs.push(input as never);
       return world.answers[hostId]!();
     },
     sdk: {
-      hosts: { list: async () => world.hosts },
+      hosts: { list: () => world.listHosts?.() ?? Promise.resolve(world.hosts) },
       threads: {
-        list: (async (query: { threadIds?: string[]; archived?: boolean }) => {
+        list: (async (query: { hostId?: string; threadIds?: string[]; archived?: boolean }) => {
+          listed.push(query);
           if (world.noThreads) throw new Error("busy");
-          if (!query.threadIds) return [thread("thr_a", "[Shop] Secret launch plan")];
-          return query.archived ? [thread("thr_archived", "Old one")] : [];
+          const all = query.archived
+            ? [thread("thr_archived", "Old one")]
+            : [thread("thr_a", "[Shop] Secret launch plan")];
+          return all.filter(({ id }) => !query.threadIds || query.threadIds.includes(id));
         }) as never,
       },
     },
@@ -101,6 +112,8 @@ async function start(world: World) {
   return {
     harness,
     asked,
+    inputs,
+    listed,
     overview,
     /** The answer once `met` holds for a machine. */
     async machine(id: string, met: (machine: Machine) => boolean): Promise<Machine> {
@@ -114,6 +127,7 @@ async function start(world: World) {
   };
 }
 const never = () => new Promise<HostSample>(() => {});
+const LINUX = { family: "linux", id: "arch", idLike: [], name: "Arch", version: null } as const;
 
 describe("the machines", () => {
   test("one that hangs holds up neither the others nor the list", async () => {
@@ -206,6 +220,124 @@ describe("the machines", () => {
     expect([top, topProblem, reading?.cpu]).toEqual([null, "bb didn’t list its threads", 0.25]);
   });
 
+  test("one that answers nonsense loses those values, and the others lose nothing", async () => {
+    const bad = {
+      cores: 0,
+      cpu: 7,
+      memory: { used: 200, total: 100 },
+      disk: { used: 0, total: 0 },
+      swapInPerSecond: -1,
+      top: {
+        ageMs: 0,
+        loads: [
+          { ...load({ kind: "other", name: "bad" }), cpu: -1 },
+          ...Array.from({ length: 500 }, (_, index) => load({ kind: "other", name: `p${index}` })),
+        ],
+      },
+    } as unknown as Partial<HostSample>;
+    const { machine, overview } = await start({
+      hosts: [host("h1", "Bad"), host("h2", "Good")],
+      answers: { h1: () => sample(bad), h2: sample },
+    });
+    const good = await machine("h2", ({ top }) => top !== null);
+    const found = await machine("h1", ({ top }) => top !== null);
+    expect(found.reading).toMatchObject({ cores: null, cpu: null, memory: null, disk: null });
+    expect(found.reading!.gpu).toBe(0.03);
+    expect(found.problem).toBeNull();
+    expect(found.top!.others.map(({ name }) => name)).not.toContain("bad");
+    expect(found.top!.others.length).toBeLessThanOrEqual(60);
+    expect(good.reading?.memory).toEqual({ used: 30 * GB, total: 60 * GB });
+    expect((await overview()).machines).toHaveLength(2);
+  });
+
+  test("one short of memory that drops and comes back well is not amber", async () => {
+    const short = () => sample({ memory: { used: 99, total: 100 } });
+    const fleet = new Fleet();
+    const info = (online: boolean) => ({ ...infoOf(host("h1", "Mac")), online });
+    const top = { at: 0, threads: [], others: [] };
+    fleet.setMachines([info(true)]);
+    for (const at of [0, 30_000, 60_000]) fleet.succeeded("h1", short(), top, at);
+    expect(fleet.overview(60_000, false)[0]!.pressure).toBe("memory");
+    fleet.setMachines([info(false)]);
+    fleet.setMachines([info(true)]);
+    // Within the 90 seconds that a silence may last, and between short and clear.
+    fleet.succeeded("h1", sample({ memory: { used: 92, total: 100 } }), top, 80_000);
+    expect(fleet.overview(80_000, false)[0]!.pressure).toBeNull();
+  });
+
+  test("a first list of machines that failed is asked for again at once", async () => {
+    for (const ask of ["overview", "cli"]) {
+      let lists = 0;
+      const { harness } = await start({
+        hosts: [],
+        listHosts: async () => {
+          if (++lists === 1) throw new Error("busy");
+          return [host("h1", "Mac")];
+        },
+        answers: { h1: sample },
+      });
+      await sleep(20);
+      expect(lists).toBe(1);
+      const from = performance.now();
+      if (ask === "overview") await harness.callRpc("overview", { detail: true });
+      else expect((await harness.behavior.runCli([])).stdout).toContain("Mac");
+      expect(performance.now() - from).toBeLessThan(1_000);
+      await stop!();
+      stop = null;
+    }
+  });
+
+  test("Retry ends a reading that hangs and begins a new one, which takes nothing old", async () => {
+    const world: World = { hosts: [host("h1", "Mac")], answers: { h1: never } };
+    const { harness, inputs, machine } = await start(world);
+    await sleep(20);
+    world.answers["h1"] = sample;
+    const from = performance.now();
+    expect(await harness.callRpc("retry", { machineId: "h1" })).toEqual({ ok: true });
+    expect(performance.now() - from).toBeLessThan(1_000);
+    expect(inputs.map(({ fresh }) => fresh)).toEqual([false, true]);
+    expect((await machine("h1", () => true)).reading?.cpu).toBe(0.25);
+  });
+
+  test("a caller that leaves is not waited for", async () => {
+    const { harness } = await start({ hosts: [host("h1", "Mac")], answers: { h1: never } });
+    await sleep(20);
+    const caller = new AbortController();
+    const from = performance.now();
+    const asked = harness.callRpc("retry", { machineId: "h1" }, { signal: caller.signal });
+    setTimeout(() => caller.abort(), 50);
+    await Promise.resolve(asked).catch(() => {});
+    expect(performance.now() - from).toBeLessThan(1_000);
+  });
+
+  test("only a Mac is told the folders of its threads, and Linux's are not listed", async () => {
+    const { inputs, listed, machine } = await start({
+      hosts: [host("h1", "PC", { os: LINUX })],
+      answers: { h1: sample },
+    });
+    const { top } = await machine("h1", (found) => found.top !== null);
+    expect(top!.threads).toHaveLength(2);
+    expect(inputs[0]!.folders).toEqual([]);
+    expect(listed.every(({ threadIds }) => threadIds !== undefined)).toBe(true);
+    await stop!();
+    const mac = await start({ hosts: [host("h1", "Mac")], answers: { h1: sample } });
+    await mac.machine("h1", (found) => found.top !== null);
+    expect(mac.inputs[0]!.folders).toEqual([{ id: "env_1", path: "/git/shop", own: false }]);
+  });
+
+  test("a thread bb does not know is asked for once, and only on its own machine", async () => {
+    const { harness, listed, machine } = await start({
+      hosts: [host("h1", "PC", { os: LINUX })],
+      answers: { h1: sample },
+    });
+    await machine("h1", (found) => found.top !== null);
+    for (let turn = 0; turn < 4; turn++) await harness.callRpc("retry", { machineId: "h1" });
+    const unknown = listed.filter(({ threadIds }) => threadIds?.includes("thr_other_bb"));
+    // Once among those in use, and once among the archived.
+    expect(unknown).toHaveLength(2);
+    expect(listed.every(({ hostId }) => hostId === "h1")).toBe(true);
+  });
+
   test("is asked for closer readings only while someone looks", async () => {
     const { asked, overview } = await start({
       hosts: [host("h1", "Mac")],
@@ -230,6 +362,27 @@ describe("names", () => {
       [{ id: "thr_archived", title: "Old one" }],
     ]);
     expect(top!.others.map(({ name }) => name)).toEqual(["chrome", "Unknown threads"]);
+  });
+
+  test("no two lines have the same name", () => {
+    const folder = (id: string, path: string) => ({ id, path, own: true });
+    const loads = [
+      load({ kind: "folder", id: "e1", agents: 1 }),
+      load({ kind: "folder", id: "e2", agents: 1 }),
+      load({ kind: "folder", id: "e3", agents: 1 }),
+      load({ kind: "other", name: "Unknown threads" }),
+      load({ kind: "thread", id: "gone" }),
+    ];
+    const folders = [
+      folder("e1", "/trees/one/shop"),
+      folder("e2", "/trees/two/shop"),
+      folder("e3", "/git/api"),
+    ];
+    const top = nameLoads(loads, { threads: new Map(), folders }, 0);
+    expect(top.threads.map((line) => line.folder)).toEqual(["one/shop", "two/shop", "api"]);
+    expect(top.others).toEqual([
+      { name: "Unknown threads", cpu: 0.2, memory: 2 * GB, processes: 6 },
+    ]);
   });
 
   const book = (...running: boolean[]): ThreadBook => ({
@@ -313,14 +466,56 @@ describe("bb machines", () => {
     expect(stdout).toContain("25% of 16 cores");
   });
 
+  test("says why the processes are missing when there are none to list", async () => {
+    const top = { ageMs: 0, loads: [] };
+    const empty = world();
+    empty.answers["h1"] = () => sample({ top });
+    const { harness } = await start(empty);
+    await harness.behavior.runCli(["--top"]);
+    empty.answers["h1"] = () => sample({ top: null, topProblem: "ps failed" });
+    const { stdout } = await harness.behavior.runCli(["--top"]);
+    expect(stdout).toContain("couldn't read the processes: ps failed");
+  });
+
+  test("prints nothing that could steer a terminal", async () => {
+    const evil = "\u001b]52;c;aGk=\u0007x\r\ny\u009b2J\u202e";
+    const { harness } = await start({
+      hosts: [host("h1", `PC${evil}`)],
+      answers: {
+        h1: () =>
+          sample({
+            gpuNote: evil,
+            top: { ageMs: 0, loads: [load({ kind: "other", name: `Web Content (1)${evil}` })] },
+          }),
+      },
+    });
+    for (const args of [["--top"], ["--top", "--json"]]) {
+      const { stdout } = await harness.behavior.runCli(args);
+      expect(stdout).toContain("Web Content (1)");
+      // oxlint-disable-next-line no-control-regex -- this is what must not be there.
+      expect(stdout!.replaceAll("\n", "")).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u202e]/);
+    }
+    // One line for the header and the machine, a blank one, its name, and the process.
+    expect((await harness.behavior.runCli(["--top"])).stdout!.trim().split("\n")).toHaveLength(5);
+  });
+
+  test("says so when there is no machine", async () => {
+    const { harness } = await start({ hosts: [], answers: {} });
+    expect((await harness.behavior.runCli([])).stdout).toBe(
+      "No machines of your own are connected to bb.\n",
+    );
+  });
+
   test("--machine picks one by name or id, and says which there are", async () => {
     const { harness } = await start(world());
     for (const wanted of ["dev pc", "h1"]) {
       const { stdout } = await harness.behavior.runCli(["--machine", wanted]);
       expect(stdout!.trim().split("\n")).toHaveLength(2);
     }
-    const wrong = await harness.behavior.runCli(["--machine", "Toaster"]);
-    expect(wrong.exitCode).not.toBe(0);
-    expect(wrong.stderr).toContain("Dev PC, Mac");
+    for (const name of ["Toaster", ""]) {
+      const wrong = await harness.behavior.runCli(["--machine", name]);
+      expect(wrong.exitCode).not.toBe(0);
+      expect(wrong.stderr).toContain("Dev PC, Mac");
+    }
   });
 });

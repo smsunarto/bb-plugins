@@ -1,11 +1,14 @@
+import { useRealtimeConnectionState } from "@get-bb/plugin-sdk/app";
 import { useEffect, useSyncExternalStore } from "react";
 import type { Store, View } from "./store.ts";
 
-export const useView = (store: Store): View =>
-  useSyncExternalStore(store.subscribe, store.getView, store.getView);
-
-/** For a surface someone opened: detailed numbers, read often while it is on screen. */
-export function useLook(store: Store): View {
-  useEffect(() => store.look(), [store]);
-  return useView(store);
+/**
+ * The numbers, kept fresh while the surface is on screen and bb is connected. A
+ * surface someone opened asks for `detail`: everything, and often.
+ */
+export function useView(store: Store, detail: boolean): View {
+  // A connection that is still opening for the first time has lost nothing.
+  const isLost = useRealtimeConnectionState() === "reconnecting";
+  useEffect(() => (isLost ? undefined : store.watch(detail)), [store, detail, isLost]);
+  return useSyncExternalStore(store.subscribe, store.getView, store.getView);
 }

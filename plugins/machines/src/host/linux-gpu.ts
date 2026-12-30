@@ -1,9 +1,11 @@
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { basename, join } from "node:path";
-import { ownCpuMs, Paced } from "./paced.ts";
+import { Held } from "./held.ts";
 
-const CLIENTS_SHARE = 0.0004;
-const CLIENTS_EVERY_MS = 60_000;
+/** A search through every open file of every process, by far the costliest read here. */
+const CLIENTS_EVERY_MS = 120_000;
+/** The drivers that count each program's work in `fdinfo` in a way that is known to be right. */
+const COUNTED_DRIVERS = new Set(["i915", "xe"]);
 
 interface Client {
   /** Busy time of each engine. */
@@ -15,6 +17,8 @@ export interface Gpu {
   share: number | null;
   note: string | null;
 }
+
+const UNTOLD: Gpu = { share: null, note: "This driver doesn’t tell" };
 
 const NUMBER_LINE = /^drm-(engine|cycles|total-cycles|engine-capacity)-(\S+):\s+(\d+)/gm;
 
@@ -49,7 +53,9 @@ export function parseFdinfo(text: string): {
 export class LinuxGpu {
   private readonly busyFile: string | null = null;
   private readonly hasCard: boolean;
-  private readonly clients: Paced<string[]>;
+  /** False for a card whose programs can't be counted, so nobody searches for them. */
+  private readonly isCounted: boolean;
+  private readonly clients = new Held(() => this.findClients());
   private before: { at: number; clients: Map<string, Client> } | null = null;
 
   private readonly proc: string;
@@ -62,7 +68,13 @@ export class LinuxGpu {
       const file = join(sys, "class/drm", card, "device/gpu_busy_percent");
       if (read(file) !== null) this.busyFile ??= file;
     }
-    this.clients = new Paced(() => this.findClients(), CLIENTS_SHARE, ownCpuMs);
+    this.isCounted = cards.some((card) =>
+      COUNTED_DRIVERS.has(linkName(join(sys, "class/drm", card, "device/driver")) ?? ""),
+    );
+  }
+
+  forget() {
+    this.before = null;
   }
 
   async read(at: number): Promise<Gpu> {
@@ -71,16 +83,17 @@ export class LinuxGpu {
       if (percent >= 0) return { share: Math.min(1, percent / 100), note: null };
     }
     if (!this.hasCard) return { share: null, note: "None found" };
+    if (!this.isCounted) return UNTOLD;
     const now = new Map<string, Client>();
     const capacity = new Map<string, number>();
-    for (const file of await this.clients.get(at, CLIENTS_EVERY_MS)) {
+    for (const file of (await this.clients.get(at, CLIENTS_EVERY_MS)).value) {
       const text = read(file);
       const found = text && parseFdinfo(text);
-      if (!found || (found.driver !== "i915" && found.driver !== "xe")) continue;
+      if (!found || !COUNTED_DRIVERS.has(found.driver)) continue;
       now.set(found.id, found.client);
       for (const [engine, count] of found.capacity) capacity.set(engine, count);
     }
-    if (now.size === 0) return { share: null, note: "This driver doesn’t tell" };
+    if (now.size === 0) return UNTOLD;
     const { before } = this;
     this.before = { at, clients: now };
     if (!before) return { share: null, note: null };
@@ -90,7 +103,7 @@ export class LinuxGpu {
     };
   }
 
-  /** Every open graphics device this user can see. Costly, so it runs about once in two minutes. */
+  /** Every open graphics device this user can see. */
   private findClients(): string[] {
     const files: string[] = [];
     for (const pid of list(this.proc)) {
@@ -148,11 +161,15 @@ function read(file: string): string | null {
   }
 }
 
-/** The name of the program behind a process whose own name was cut short or renamed. */
-export function programName(proc: string, pid: number): string | null {
+/** The name at the end of what a link points to. */
+function linkName(link: string): string | null {
   try {
-    return basename(readlinkSync(join(proc, String(pid), "exe"))).replace(/ \(deleted\)$/, "");
+    return basename(readlinkSync(link));
   } catch {
     return null;
   }
 }
+
+/** The name of the program behind a process whose own name was cut short or renamed. */
+export const programName = (proc: string, pid: number): string | null =>
+  linkName(join(proc, String(pid), "exe"))?.replace(/ \(deleted\)$/, "") ?? null;

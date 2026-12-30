@@ -3,7 +3,6 @@ import { cpus } from "node:os";
 import { join } from "node:path";
 import { Attribution, type Proc } from "./attribution.ts";
 import { type Gpu, LinuxGpu, programName } from "./linux-gpu.ts";
-import { ownCpuMs } from "./paced.ts";
 import type { SystemReader, SystemNumbers } from "./reader.ts";
 import { readThreadId } from "./thread-id.ts";
 
@@ -46,7 +45,7 @@ export function parseMemory(meminfo: string): { used: number; total: number } | 
   const kb = (name: string) => Number(new RegExp(`^${name}: +(\\d+)`, "m").exec(meminfo)?.[1]);
   const total = kb("MemTotal") * 1024;
   const available = kb("MemAvailable") * 1024;
-  return total > 0 && available >= 0 ? { total, used: total - available } : null;
+  return total > 0 && available >= 0 ? { total, used: Math.max(0, total - available) } : null;
 }
 
 /** `pid (name) state ppid pgrp …`; a name can hold spaces and brackets of its own. */
@@ -78,7 +77,6 @@ function pageSizeOf(proc: string): number {
 
 /** Everything comes from files under /proc and /sys. No process is started. */
 export class LinuxReader implements SystemReader {
-  readonly cost = ownCpuMs;
   private readonly pageSize: number;
   private readonly gpu: LinuxGpu;
   private readonly attribution: Attribution;
@@ -119,6 +117,8 @@ export class LinuxReader implements SystemReader {
   forget() {
     this.cpuBefore = null;
     this.swapBefore = null;
+    this.gpu.forget();
+    this.attribution.forget();
   }
 
   private cpuShare(): number | null {

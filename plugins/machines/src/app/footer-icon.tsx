@@ -13,10 +13,23 @@ const FLOOR = 13.5;
 const HEIGHT = 11;
 
 function Meter({ x, share, isShort }: { x: number; share: number | null; isShort: boolean }) {
+  // Not known is a hollow meter, which is as easy to see as a full one and is not a zero.
+  if (share === null)
+    return (
+      <rect
+        x={x + 0.5}
+        y={FLOOR - HEIGHT + 0.5}
+        width="3.5"
+        height={HEIGHT - 1}
+        rx="1"
+        fill="none"
+        stroke="currentColor"
+      />
+    );
   // A machine at rest still shows a floor, so the icon reads as two meters.
-  const height = share === null ? 0 : Math.max(1, share * HEIGHT);
+  const height = Math.max(1, share * HEIGHT);
   return (
-    <g className={isShort ? "text-warning" : undefined} fill="currentColor">
+    <g className={isShort ? "text-warning-text" : undefined} fill="currentColor">
       <rect x={x} y={FLOOR - HEIGHT} width="4.5" height={HEIGHT} rx="1.25" opacity="0.25" />
       <rect x={x} y={FLOOR - height} width="4.5" height={height} rx={Math.min(1.25, height / 2)} />
     </g>
@@ -31,12 +44,12 @@ function Meter({ x, share, isShort }: { x: number; share: number | null; isShort
  */
 export function createFooterIcon(store: Store, words: FooterWords) {
   return function FooterIcon({ className }: { className?: string }) {
-    const view = useView(store);
+    const view = useView(store, false);
     const machine = view.machines && busiest(view.machines);
     const reading = machine?.reading;
     const pressure = machine?.pressure ?? null;
     const isLoading = !view.machines && !view.failed;
-    const isOld = !machine || staleness(machine, view.now) !== null;
+    const isOld = machine !== null && staleness(machine, view.now) !== null;
     const ref = useRef<HTMLSpanElement>(null);
     useLayoutEffect(() => words.lend(ref.current!), []);
     return (
@@ -49,11 +62,7 @@ export function createFooterIcon(store: Store, words: FooterWords) {
         <svg
           viewBox="0 0 16 16"
           aria-hidden="true"
-          className={cn(
-            "size-full",
-            isLoading && "animate-pulse",
-            !isLoading && isOld && "opacity-50",
-          )}
+          className={cn("size-full", isLoading && "animate-pulse", isOld && "opacity-70")}
         >
           <Meter x={2.5} share={reading?.cpu ?? null} isShort={pressure === "cpu"} />
           <Meter

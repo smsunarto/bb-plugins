@@ -7,8 +7,8 @@
  * - `SYSCTL_SHORT`: a Mac with 16 GB, in jonbaldie/type-db, preflight.log, beside
  *   "System-wide memory free percentage: 24%". Only the level is filled in from that line.
  * - The start times, groups and parents in `PS`: macOS 27, in HSpector1/The-Movies, PS.txt.
- *   Memory, CPU time and the bare names are filled in the way `ps(1)` describes them.
- * - `LSOF`: the shape bb's own reader of `lsof -F pn` expects.
+ *   Users, memory, CPU time and the bare names are filled in the way `ps(1)` describes them.
+ * - `LSOF`: written by hand, in the shape bb's own reader of `lsof -F pn` expects.
  */
 export const SYSCTL_CALM = `hw.memsize: 34359738368
 kern.memorystatus_level: 48
@@ -31,22 +31,29 @@ export const IOREG = `+-o AGXAcceleratorG14X  <class AGXAcceleratorG14X, id 0x10
 /** The other name, of an AMD card, in autonomous-ai/openharness. */
 export const IOREG_AMD = `      "PerformanceStatistics" = {"GPU Activity(%)"=7,"Fan Speed(%)"=20}\n`;
 
-/** 9500 is bb's daemon and 9501 this plugin's worker. Two agents run, in 9510 and 9520. */
-export const PS = `    1     0     1  21504   3:41.08 Thu Oct  8 16:10:56 2026     launchd
-   87     1    87  48896 1-02:11:09.50 Thu Oct  8 16:11:05 2026     logd
- 9500     1  9500 210944  12:00.00 Thu Oct  8 16:20:00 2026     node
- 9501  9500  9500  90112   0:03.20 Thu Oct  8 16:20:05 2026     node
- 9510  9500  9510 120000   0:10.00 Fri Oct  9 09:00:00 2026     node
- 9511  9510  9511 400000   1:00.00 Fri Oct  9 09:00:01 2026     claude
- 9512  9511  9511  50000   0:00.50 Fri Oct  9 09:30:00 2026     swift-frontend
- 9520  9500  9520 110000   0:11.00 Fri Oct  9 09:10:00 2026     node
-  700     1   700 800000  44:01.75 Thu Oct  8 17:00:00 2026     Google Chrome Helper (Renderer)
+/** The person bb runs as. */
+export const UID = 501;
+/**
+ * 9500 is bb's daemon and 9501 this plugin's worker. The bridges 9510 and 9520 each
+ * run an agent, as bb's processes stand on Dev PC.
+ */
+export const PS = `    0     1     0     1  21504   3:41.08 Thu Oct  8 16:10:56 2026     launchd
+    0    87     1    87  48896 1-02:11:09.50 Thu Oct  8 16:11:05 2026     logd
+   88   391     1   391 900000 9-00:00:00.00 Thu Oct  8 16:11:09 2026     WindowServer
+  501  9500     1  9500 210944  12:00.00 Thu Oct  8 16:20:00 2026     node
+  501  9501  9500  9500  90112   0:03.20 Thu Oct  8 16:20:05 2026     node
+  501  9510  9500  9510 120000   0:10.00 Fri Oct  9 09:00:00 2026     node
+  501  9511  9510  9510 400000   1:00.00 Fri Oct  9 09:00:01 2026     claude
+  501  9512  9511  9512  50000   0:00.50 Fri Oct  9 09:30:00 2026     swift-frontend
+  501  9520  9500  9520 110000   0:11.00 Fri Oct  9 09:10:00 2026     node
+  501  9521  9520  9520 300000   0:20.00 Fri Oct  9 09:10:01 2026     codex
+  501   700     1   700 800000 1-02:44:01.75 Thu Oct  8 17:00:00 2026     Google Chrome Helper (Renderer)
 `;
 
-export const LSOF = `p9510
+export const LSOF = `p9511
 fcwd
 n/Users/me/git/shop
-p9520
+p9521
 fcwd
 n/Users/me/git/shop
 p700

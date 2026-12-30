@@ -34,18 +34,20 @@ async function call<Method extends keyof MachinesContract & string>(
     body: JSON.stringify(input),
     signal: AbortSignal.any([signal, AbortSignal.timeout(ASK_TIMEOUT_MS)]),
   });
+  // What stands in front of bb answers with a page of its own when bb is away.
+  if (!response.ok) throw new Error(`${method} failed (${response.status})`);
   const envelope = (await response.json()) as {
     ok?: boolean;
     result?: PluginRpcResult<MachinesContract[Method]>;
   };
-  if (!response.ok || !envelope.ok || !envelope.result)
-    throw new Error(`${method} failed (${response.status})`);
+  if (!envelope.ok || !envelope.result) throw new Error(`${method} failed`);
   return envelope.result;
 }
 
 /**
  * The window's one copy of the numbers, with its one timer, for the footer icon,
- * its panel and the page. A hidden window asks nothing; showing it again catches up.
+ * its panel and the page. It asks only while one of them is on screen in a visible
+ * window that is connected to bb, and at once when that becomes true again.
  */
 export function createStore({
   ask = (detail, signal) => call("overview", { detail }, signal),
@@ -57,17 +59,28 @@ export function createStore({
   let answeredAt = 0;
   let failed = false;
   let view: View = { machines: null, now: 0, failed: false };
+  /**
+   * Machines being read again, with the number of the first question whose answer
+   * can hold the outcome. Until then an answer only repeats the old failure.
+   */
+  const retrying = new Map<string, number>();
 
   let running: AbortSignal | null = null;
   let visible = false;
+  /** Surfaces on screen, and those of them that show everything. */
+  let watchers = 0;
   let lookers = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** Only the newest question may answer. */
   let latest = 0;
+  const isPolling = () => running !== null && visible && watchers > 0;
 
   const show = () => {
+    const machines = answer?.machines.map((machine) =>
+      retrying.has(machine.id) ? { ...machine, problem: null, topProblem: null } : machine,
+    );
     view = {
-      machines: answer?.machines ?? null,
+      machines: machines ?? null,
       now: answer ? answer.now + (now() - answeredAt) : 0,
       failed,
     };
@@ -76,22 +89,20 @@ export function createStore({
 
   async function refresh(): Promise<void> {
     const signal = running;
-    if (!signal || signal.aborted) return;
+    if (!signal) return;
     const mine = ++latest;
     clearTimeout(timer);
     const detail = lookers > 0;
-    try {
-      const next = await ask(detail, signal);
-      if (mine !== latest || signal.aborted) return;
+    const next = await ask(detail, signal).catch(() => null);
+    if (mine !== latest || signal.aborted) return;
+    failed = next === null;
+    if (next) {
       answer = next;
       answeredAt = now();
-      failed = false;
-    } catch {
-      if (mine !== latest || signal.aborted) return;
-      failed = true;
     }
+    for (const [machineId, first] of retrying) if (mine >= first) retrying.delete(machineId);
     show();
-    if (visible) timer = setTimeout(() => void refresh(), lookers > 0 ? LOOK_MS : GLANCE_MS);
+    if (isPolling()) timer = setTimeout(() => void refresh(), lookers > 0 ? LOOK_MS : GLANCE_MS);
   }
 
   return {
@@ -100,44 +111,46 @@ export function createStore({
       return () => void listeners.delete(listener);
     },
     getView: () => view,
-    /** Ask for everything, and often, until the returned function is called. */
-    look() {
-      if (++lookers === 1 && visible) void refresh();
+    /** Keep the numbers fresh until the returned function is called. `detail` asks for everything, and often. */
+    watch(detail: boolean) {
+      watchers++;
+      if (detail) lookers++;
+      if (isPolling() && (watchers === 1 || (detail && lookers === 1))) void refresh();
       let done = false;
       return () => {
         if (done) return;
         done = true;
-        lookers--;
+        watchers--;
+        if (detail) lookers--;
+        if (watchers === 0) clearTimeout(timer);
       };
     },
-    /** Read one machine again. While the newest attempt has not answered, its failure is not shown. */
+    /** Read one machine again. Until that is answered, its row shows no failure, whatever else is asked. */
     async retry(machineId: string) {
-      if (!running) return;
       const signal = running;
-      if (answer) {
-        const machines = answer.machines.map((machine) =>
-          machine.id === machineId ? { ...machine, problem: null, topProblem: null } : machine,
-        );
-        answer = { ...answer, machines };
-      }
+      if (!signal || retrying.has(machineId)) return;
+      retrying.set(machineId, Infinity);
       show();
       await askRetry(machineId, signal).catch(() => {});
+      if (signal.aborted) return;
+      retrying.set(machineId, latest + 1);
       await refresh();
     },
     /** Ask bb again after it did not answer. With nothing to show, everything goes back to loading. */
     async reload() {
+      if (!running) return;
       failed = false;
       show();
       await refresh();
     },
-    /** Run while the window is visible, until `signal` aborts. */
+    /** Run until `signal` aborts. Nothing changes after that. */
     start(document: Document, signal: AbortSignal) {
       if (signal.aborted) return;
       running = signal;
       const onVisibility = () => {
         visible = document.visibilityState === "visible";
         clearTimeout(timer);
-        if (visible) void refresh();
+        if (isPolling()) void refresh();
       };
       document.addEventListener("visibilitychange", onVisibility);
       signal.addEventListener(
@@ -145,7 +158,8 @@ export function createStore({
         () => {
           document.removeEventListener("visibilitychange", onVisibility);
           clearTimeout(timer);
-          visible = false;
+          running = null;
+          retrying.clear();
         },
         { once: true },
       );

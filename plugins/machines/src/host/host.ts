@@ -1,25 +1,28 @@
 import { statfs } from "node:fs/promises";
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
-import {
-  type Folder,
-  type HostLoad,
-  type HostSample,
-  machinesHostContract,
-} from "../shared/host-contract.ts";
+import { type Folder, type HostSample, machinesHostContract } from "../shared/host-contract.ts";
+import { Held } from "./held.ts";
 import { LinuxReader } from "./linux.ts";
 import { MacReader } from "./macos.ts";
-import { Paced } from "./paced.ts";
 import type { SystemReader } from "./reader.ts";
 
-/** Of one core. With what the readers spend on the rest this stays under 0.2%. */
-const PROCESSES_SHARE = 0.0008;
-const LOOKING_EVERY_MS = 10_000;
+/**
+ * How often the processes, and a GPU that takes a tool, are read. A scan of Dev PC's
+ * processes takes 17 ms, so these keep the whole plugin under 0.2% of one core there.
+ */
+const LOOKING_EVERY_MS = 30_000;
 const RESTING_EVERY_MS = 60_000;
 /** A longer gap can hold a night asleep, so the time in it says nothing about now. */
 const LONGEST_WINDOW_MS = 90_000;
 /** Without an earlier reading to compare with, one is made this long before. */
 const FIRST_WINDOW_MS = 1_000;
 const DISK_TIMEOUT_MS = 5_000;
+
+export interface SampleInput {
+  looking: boolean;
+  fresh: boolean;
+  folders: readonly Folder[];
+}
 
 export interface MachineDeps {
   reader: SystemReader;
@@ -52,48 +55,54 @@ export function createMachine(deps: MachineDeps) {
   const disk = deps.disk ?? readDisk;
   let folders: readonly Folder[] = [];
   let numbersAt = -Infinity;
-  const processes = new Paced(
-    () => reader.top(now(), folders),
-    PROCESSES_SHARE,
-    () => reader.cost(),
-  );
-  let running: Promise<HostSample> | null = null;
+  const processes = new Held(() => reader.top(now(), folders));
+  let running: { fresh: boolean; sample: Promise<HostSample> } | null = null;
 
-  async function read(looking: boolean, dataDir: string): Promise<HostSample> {
+  async function read({ looking, fresh }: SampleInput, dataDir: string): Promise<HostSample> {
     if (now() - numbersAt > LONGEST_WINDOW_MS) {
       reader.forget();
-      await reader.numbers(now());
-      // The same goes for the very first look at the processes.
-      if (processes.readAt === -Infinity) await reader.top(now(), folders).catch(() => {});
+      await Promise.all([
+        reader.numbers(now(), RESTING_EVERY_MS),
+        reader.top(now(), folders).catch(() => {}),
+      ]);
       await sleep(FIRST_WINDOW_MS);
     }
-    const every = looking ? LOOKING_EVERY_MS : RESTING_EVERY_MS;
-    const system = await reader.numbers(now());
-    numbersAt = now();
-    // The machine's own numbers matter more than who uses it, so they never wait on that.
-    let loads: HostLoad[] | null = null;
-    let topProblem: string | null = null;
-    try {
-      loads = await processes.get(now(), every);
-    } catch (cause) {
-      topProblem = cause instanceof Error ? cause.message : "unknown reason";
-    }
-    return {
-      cores: reader.cores,
-      ...system,
-      disk: await orNull(disk(dataDir), DISK_TIMEOUT_MS),
-      top: loads && { ageMs: Math.max(0, now() - processes.readAt), loads },
-      topProblem,
-    };
+    const every = fresh ? 0 : looking ? LOOKING_EVERY_MS : RESTING_EVERY_MS;
+    const at = now();
+    // The machine's own numbers matter more than who uses it, so they never fail with that.
+    const [system, top, space] = await Promise.all([
+      reader.numbers(at, every),
+      processes.get(at, every).then(
+        ({ at: readAt, value: loads }) => ({
+          top: { ageMs: Math.max(0, now() - readAt), loads },
+          topProblem: null,
+        }),
+        (cause) => ({
+          top: null,
+          topProblem: cause instanceof Error ? cause.message : "unknown reason",
+        }),
+      ),
+      orNull(disk(dataDir), DISK_TIMEOUT_MS),
+    ]);
+    numbersAt = at;
+    return { cores: reader.cores || null, ...system, disk: space, ...top };
   }
 
-  /** Two callers at once share one reading: each reading is the change since the one before. */
-  return (input: { looking: boolean; folders: readonly Folder[] }, dataDir: string) => {
-    folders = input.folders;
-    running ??= read(input.looking, dataDir).finally(() => {
-      running = null;
-    });
-    return running;
+  /**
+   * Two callers at once share one reading: each reading is the change since the one
+   * before. A Retry waits for one that began without it and then reads anew, since
+   * that one can still hold the failure it was pressed for.
+   */
+  return async function sample(input: SampleInput, dataDir: string): Promise<HostSample> {
+    if (running && input.fresh && !running.fresh) await running.sample.catch(() => {});
+    if (!running) {
+      folders = input.folders;
+      const reading = read(input, dataDir).finally(() => {
+        running = null;
+      });
+      running = { fresh: input.fresh, sample: reading };
+    }
+    return running.sample;
   };
 }
 

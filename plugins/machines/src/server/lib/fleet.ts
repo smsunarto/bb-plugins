@@ -14,7 +14,6 @@ interface Entry {
   pressure: Pressure | null;
   top: Top | null;
   topProblem: string | null;
-  /** When the newest attempt ended, well or not. */
   triedAt: number;
   history: History;
   watch: PressureWatch;
@@ -48,6 +47,8 @@ export class Fleet {
         entry.problem = null;
         entry.topProblem = null;
         entry.pressure = null;
+        // What was short before it left says nothing about when it is back.
+        entry.watch = new PressureWatch();
       }
       this.entries.set(info.id, entry);
     }
@@ -57,8 +58,20 @@ export class Fleet {
     return [...this.entries.values()].flatMap(({ info }) => (info.online ? [info.id] : []));
   }
 
+  /** When the newest attempt that ended was begun. */
   triedAt(id: string): number {
     return this.entries.get(id)?.triedAt ?? 0;
+  }
+
+  /** A turn at reading a machine ended, begun `at` that time. */
+  tried(id: string, at: number): void {
+    const entry = this.entries.get(id);
+    if (entry) entry.triedAt = at;
+  }
+
+  /** Whether a machine needs to be told the threads' folders. Linux knows threads by their id. */
+  needsFolders(id: string): boolean {
+    return this.entries.get(id)?.info.icon.os?.family !== "linux";
   }
 
   /** `top` is who uses the machine, or why that is not known. The list from before then stays. */
@@ -68,7 +81,6 @@ export class Fleet {
     const { cores, cpu, memory, disk, gpu, gpuNote } = sample;
     entry.reading = { at, cores, cpu, memory, disk, gpu, gpuNote };
     entry.problem = null;
-    entry.triedAt = at;
     entry.topProblem = typeof top === "string" ? top : null;
     if (typeof top !== "string") entry.top = top;
     entry.history.add(entry.reading);
@@ -76,11 +88,9 @@ export class Fleet {
   }
 
   /** The numbers from before stay, and say how old they are. */
-  failed(id: string, problem: string, at: number): void {
+  failed(id: string, problem: string): void {
     const entry = this.entries.get(id);
-    if (!entry) return;
-    entry.problem = problem;
-    entry.triedAt = at;
+    if (entry) entry.problem = problem;
   }
 
   overview(now: number, detail: boolean): Overview["machines"] {

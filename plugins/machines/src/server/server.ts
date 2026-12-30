@@ -16,13 +16,15 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   const sampler = createSampler(bb);
   bb.background.service("sampler", { start: runtime.service(sampler.service) });
   bb.rpc.register(machinesContract, {
-    async overview({ detail }) {
+    async overview({ detail }, { experimental_signal: signal }) {
       // An empty list would read as "no machines", which nobody knows yet.
-      if (!(await sampler.whenKnown(FIRST_LIST_MS)))
+      if (!(await sampler.whenKnown(FIRST_LIST_MS, signal)))
         throw new Error("bb has not listed its machines yet");
       return sampler.overview(detail);
     },
-    retry: async ({ machineId }) => ({ ok: await sampler.refresh(RETRY_MS, { machineId }) }),
+    retry: async ({ machineId }, { experimental_signal: signal }) => ({
+      ok: await sampler.refresh(RETRY_MS, { machineId, signal, retry: true }),
+    }),
   });
   bb.cli.register(machinesCli(sampler));
 }

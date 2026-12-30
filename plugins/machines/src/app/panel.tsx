@@ -7,10 +7,10 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import type { ReactNode } from "react";
 import type { Machine } from "../shared/contract.ts";
-import { duration, fill, percent } from "../shared/format.ts";
+import { duration, fill, NO_MACHINES, percent } from "../shared/format.ts";
 import { staleness } from "./format.ts";
 import type { Store } from "./store.ts";
-import { useLook } from "./use-store.ts";
+import { useView } from "./use-store.ts";
 
 export const PAGE_PATH = "machines";
 
@@ -54,16 +54,16 @@ function MachineRow(props: { machine: Machine; now: number; onOpen: (pressed: El
           {machine.name}
         </span>
         {state ? (
-          <span className="shrink-0 text-muted-foreground">{state}</span>
+          <span className="shrink-0 whitespace-nowrap text-muted-foreground">{state}</span>
         ) : reading ? (
           <>
-            <span className={cn(NUMBER, pressure === "cpu" && "text-warning")}>
+            <span className={cn(NUMBER, pressure === "cpu" && "text-warning-text")}>
               {reading.cpu === null ? "–" : percent(reading.cpu)}
             </span>
             <span
               className={cn(
                 NUMBER,
-                (pressure === "memory" || pressure === "swap") && "text-warning",
+                (pressure === "memory" || pressure === "swap") && "text-warning-text",
               )}
             >
               {reading.memory ? percent(fill(reading.memory)) : "–"}
@@ -105,7 +105,7 @@ function closeDrawer(within: Element) {
 /** What the footer icon opens above its row: every machine on one line. */
 export function createPanel(store: Store) {
   return function Panel({ dismiss }: ExperimentalSidebarFooterDisclosureProps) {
-    const { machines, now, failed } = useLook(store);
+    const { machines, now, failed } = useView(store, true);
     const navigate = useBbNavigate();
     const open = (pressed: Element, machineId?: string) => {
       closeDrawer(pressed);
@@ -122,7 +122,13 @@ export function createPanel(store: Store) {
               Mem<span className="@max-[13rem]:hidden">ory</span>
             </span>
           </div>
-          {machines ? (
+          {machines?.length === 0 ? (
+            <p className={cn(ROW, "text-muted-foreground")}>
+              <span className="truncate" title={NO_MACHINES}>
+                {NO_MACHINES}
+              </span>
+            </p>
+          ) : machines ? (
             <ul>
               {machines.map((machine) => (
                 <MachineRow
