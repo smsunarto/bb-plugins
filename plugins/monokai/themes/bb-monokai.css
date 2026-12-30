@@ -1523,7 +1523,8 @@
 
   /* workaround:usage-bar/footer-text
    * Usage Bar's footer chip reads "Reset 21h", wider than this column. Here
-   * it leaves out the word and stands in a tile as tall as the icons'. Its
+   * it leaves out the word and part of its padding, so "59m" is about as wide
+   * as an icon's tile, and stands in a tile as tall as the icons'. Its
    * plugin holds the chip (reset-chip.tsx) and sizes bb's button to it; its own
    * rules (footer-text.ts) are weaker than these, and the `width` above takes
    * back the room they reserve in a row. */
@@ -1541,7 +1542,15 @@
     [data-footer-item="plugin:usage-bar/codex-reset"]
     > [data-sidebar="menu-button"] {
     width: auto;
+    max-width: 46px;
     height: auto;
+  }
+
+  .dark
+    [data-testid="sidebar-footer-body"]
+    [data-footer-item="plugin:usage-bar/codex-reset"]
+    [data-slot="badge"] {
+    padding-inline: 3px;
   }
 
   .dark

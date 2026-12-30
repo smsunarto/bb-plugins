@@ -52,10 +52,18 @@ function chip(view: ResetView): string {
   const store = { subscribe: () => () => {}, getView: () => view } as unknown as ResetStore;
   const html = renderSlot({ component: createResetChip(store) }, {}).container.innerHTML;
   cleanup();
-  return html;
+  // The SDK's test icon is an empty span; bb draws this.
+  return html.replaceAll(
+    /<span [^>]*(data-icon="\w+")><\/span>/g,
+    '<svg $1 data-icon-root="" viewBox="0 0 24 24"></svg>',
+  );
 }
-/** About as wide a character as SF Pro's widest here (0.577em), on any machine. */
-const TEXT_CSS = `[data-slot="badge"] { font-family: monospace; letter-spacing: -0.02em; }`;
+/**
+ * Characters about as wide as SF Pro's widest here, on any machine: 0.577em
+ * for "Reset 59m", and 0.728em for "59m" alone.
+ */
+const textCss = (isShort: boolean) =>
+  `[data-slot="badge"] { font-family: monospace; letter-spacing: ${isShort ? 0.13 : -0.02}em; }`;
 const CHIP_CSS = await pageCss(chip(COUNTDOWN));
 
 const plain = (key: string): BbFooterItem => ({ key, icon: "<svg></svg>" });
@@ -86,7 +94,7 @@ async function footer(
   });
   const style = (text: string) => `<style>${text}</style>`;
   await page.setContent(
-    `<html class="dark"><head><meta name="viewport" content="width=device-width">${style(CHIP_CSS)}${style(BB_SIDEBAR_FOOTER_CSS)}${style(TEXT_CSS)}${
+    `<html class="dark"><head><meta name="viewport" content="width=device-width">${style(CHIP_CSS)}${style(BB_SIDEBAR_FOOTER_CSS)}${style(textCss(themed))}${
       themed ? style(theme) : ""
     }${style(css)}</head><body>${bbSidebarFooter(sidebar)}</body></html>`,
   );
@@ -132,6 +140,7 @@ describe("in bb's footer row", () => {
     expect([text, isCut]).toEqual(["Reset 21h", false]);
     expect(badge!.height).toBe(16);
     expect(middle(badge!)).toBeCloseTo(middle(icon), 0);
+    expect([glyph!.width, glyph!.height]).toEqual([10, 10]);
     expect(glyph!.left).toBeGreaterThan(badge!.left);
     expect(words!.left).toBeGreaterThanOrEqual(glyph!.right);
     expect(words!.right).toBeLessThan(badge!.right);
@@ -240,8 +249,10 @@ describe("in Monokai's phone column", () => {
     expect(words!.left).toBeGreaterThanOrEqual(glyph!.right);
     // Centred over bb's icons, and inside the rail.
     expect(badge!.left + badge!.width / 2).toBeCloseTo(icon.left + icon.width / 2, 0);
-    expect(badge!.left).toBeGreaterThan(2);
-    expect(badge!.right).toBeLessThan(rail - 2);
+    expect(glyph!.width).toBe(10);
+    expect(words!.width).toBeGreaterThan(value.length * 7);
+    expect(badge!.left).toBeGreaterThanOrEqual(1);
+    expect(badge!.right).toBeLessThanOrEqual(rail - 1);
     expect(Math.min(...target)).toBeGreaterThanOrEqual(44);
     // Its target ends before the icons' above and below.
     expect(middle(badge!) - 22).toBeGreaterThanOrEqual(icon.bottom);
@@ -326,7 +337,7 @@ describe("when the reset's time comes", () => {
         await page.waitForSelector("[data-usage-bar-details]");
       },
       end: async () => {
-        await page.clock.runFor(TARGET - NOW - 1_000);
+        await page.clock.pauseAt(TARGET - 1_000);
         expect(await page.locator("#chip").count()).toBe(folded ? 0 : 1);
         if (!folded) expect(await page.locator("#chip").isVisible()).toBe(true);
         await page.clock.runFor(1_001);
