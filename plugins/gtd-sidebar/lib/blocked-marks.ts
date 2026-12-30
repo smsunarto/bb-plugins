@@ -48,11 +48,20 @@ export function createBlockedMarks(bb: BbPluginApi, db: Database, onChange: () =
 
   const list = () => selectAll.all() as BlockedMark[];
 
-  const clear = (...threadIds: readonly string[]): boolean => {
+  /** Marks still reading their place in the thread's events, oldest first. */
+  const pending = new Set<{ threadId: string; superseded: boolean }>();
+
+  /** Takes the threads' marks back without telling anyone, so it can join a caller's transaction. */
+  const remove = (threadIds: readonly string[]): boolean => {
+    for (const write of pending) if (threadIds.includes(write.threadId)) write.superseded = true;
     let changes = 0;
     for (const threadId of threadIds) changes += deleteMark.run(threadId).changes;
-    if (changes > 0) onChange();
     return changes > 0;
+  };
+  const clear = (...threadIds: readonly string[]): boolean => {
+    const removed = remove(threadIds);
+    if (removed) onChange();
+    return removed;
   };
 
   /** Whether a turn of the thread's own began after event `seq`. A provider's subagents start turns too. */
@@ -71,21 +80,17 @@ export function createBlockedMarks(bb: BbPluginApi, db: Database, onChange: () =
     }
   }
 
-  /** Drops the thread's mark when a later turn has begun. A failed read keeps it for the next check. */
+  /** Drops the thread's mark when a later turn has begun. */
   async function dropSpent(threadId: string): Promise<void> {
     const mark = selectSeq.get(threadId) as { seq: number } | undefined;
-    if (mark === undefined) return;
-    try {
-      if (!(await turnStartedAfter(threadId, mark.seq))) return;
-      // Only the mark that was checked: the new turn may have made its own.
-      if (deleteMarkAt.run(threadId, mark.seq).changes > 0) onChange();
-    } catch (error) {
-      bb.log.warn(`could not check the blocked mark of ${threadId}: ${String(error)}`);
-    }
+    if (mark === undefined || !(await turnStartedAfter(threadId, mark.seq))) return;
+    // Only the mark that was checked: the new turn may have made its own.
+    if (deleteMarkAt.run(threadId, mark.seq).changes > 0) onChange();
   }
 
-  /** Catches up on what happened while the plugin was not running. */
+  /** Checks every mark against what bb has now. One that can't be checked stays, and fails the run. */
   async function reconcile(): Promise<void> {
+    const failures: unknown[] = [];
     const ids = list().map(({ threadId }) => threadId);
     for (let start = 0; start < ids.length; start += THREADS_PAGE) {
       const threadIds = ids.slice(start, start + THREADS_PAGE);
@@ -97,26 +102,51 @@ export function createBlockedMarks(bb: BbPluginApi, db: Database, onChange: () =
       });
       const openIds = new Set(open.map(({ id }) => id));
       clear(...threadIds.filter((id) => !openIds.has(id)));
-      for (const threadId of openIds) await dropSpent(threadId);
+      for (const threadId of openIds)
+        await dropSpent(threadId).catch((error: unknown) => failures.push(error));
     }
+    if (failures.length > 0) throw failures[0];
   }
 
+  // True from the start, to catch up on what happened while the plugin was not running.
+  let unchecked = true;
+  let wake = () => {};
+  const failed = (error: unknown) => {
+    unchecked = true;
+    bb.log.warn(`could not check the blocked marks: ${String(error)}`);
+  };
+
   for (const event of ["thread.active", "thread.idle", "thread.failed"] as const)
-    bb.events.on(event, ({ thread }) => dropSpent(thread.id));
+    bb.events.on(event, ({ thread }) =>
+      dropSpent(thread.id).catch((error: unknown) => {
+        failed(error);
+        wake();
+      }),
+    );
   bb.events.on("thread.archived", ({ thread }) => void clear(thread.id));
   bb.events.on("thread.deleted", ({ thread }) => void clear(thread.id));
   bb.background.service("blocked-marks", {
     async start(signal) {
-      while (!signal.aborted) {
-        try {
-          return await reconcile();
-        } catch (error) {
-          bb.log.warn(`could not check the blocked marks: ${String(error)}`);
-        }
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, RECONCILE_RETRY_MS);
-          signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
+      const pause = (ms?: number) =>
+        new Promise<void>((resolve) => {
+          const end = () => {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", end);
+            resolve();
+          };
+          const timer = ms === undefined ? undefined : setTimeout(end, ms);
+          if (ms === undefined) wake = end;
+          signal.addEventListener("abort", end);
+          if (signal.aborted) end();
         });
+      while (!signal.aborted) {
+        if (!unchecked) {
+          await pause();
+          continue;
+        }
+        unchecked = false;
+        await reconcile().catch(failed);
+        if (unchecked) await pause(RECONCILE_RETRY_MS);
       }
     },
   });
@@ -124,18 +154,34 @@ export function createBlockedMarks(bb: BbPluginApi, db: Database, onChange: () =
   return {
     list,
     clear,
-    /** Marks the thread in the turn it is running, over any mark it has. */
-    async mark(threadId: string, reason: string, signal: AbortSignal): Promise<void> {
-      // bb stores a turn's start before it runs that turn's tool calls.
-      const [newest] = await bb.sdk.threads.events.list({
-        threadId,
-        order: "desc",
-        limit: 1,
-        signal,
-      });
-      signal.throwIfAborted();
-      upsert.run(threadId, reason, Date.now(), newest?.seq ?? 0);
+    remove,
+    /**
+     * Marks the thread in the turn it is running, over any mark it has. False
+     * when a later mark or removal got there first, which then stands.
+     */
+    async mark(threadId: string, reason: string, signal: AbortSignal): Promise<boolean> {
+      const write = { threadId, superseded: false };
+      pending.add(write);
+      try {
+        // bb stores a turn's start before it runs that turn's tool calls.
+        const [newest] = await bb.sdk.threads.events.list({
+          threadId,
+          order: "desc",
+          limit: 1,
+          signal,
+        });
+        signal.throwIfAborted();
+        if (write.superseded) return false;
+        upsert.run(threadId, reason, Date.now(), newest?.seq ?? 0);
+        for (const earlier of pending) {
+          if (earlier === write) break;
+          if (earlier.threadId === threadId) earlier.superseded = true;
+        }
+      } finally {
+        pending.delete(write);
+      }
       onChange();
+      return true;
     },
   };
 }

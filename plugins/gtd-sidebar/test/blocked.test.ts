@@ -1,7 +1,7 @@
 // The Blocked marks: who can make one, what ends it, and what outlives a restart.
 // Where a marked thread is drawn is in blocked-list.test.ts.
 import assert from "node:assert/strict";
-import { describe, it } from "bun:test";
+import { afterEach, describe, it, jest } from "bun:test";
 import {
   makePluginAgentConfigurationContext,
   makeThreadResponse,
@@ -78,6 +78,12 @@ const withWorld = (world: World, run: (harness: Harness) => Promise<void>) =>
     ({ harness }) => run(harness),
   );
 
+afterEach(() => void jest.useRealTimers());
+/** Lets every promise already under way finish, under fake timers too. */
+const settle = async () => {
+  for (let round = 0; round < 200; round++) await Promise.resolve();
+};
+
 const mark = (harness: Harness, threadId: string, reason: string) =>
   harness.behavior.callAgentTool("mark_blocked", { reason }, { threadId });
 const marks = async (harness: Harness) =>
@@ -97,6 +103,14 @@ const endTurn = async (world: World, harness: Harness, threadId: string) => {
     lastAssistantText: null,
   });
 };
+
+/** Runs the service that checks the marks, and lets its first round end. */
+async function checkOnce(harness: Harness) {
+  const service = harness.behavior.runService("blocked-marks");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  service.controller.abort();
+  await service.done;
+}
 
 /** A thread that marked itself in its first turn, which then ended. */
 async function block(world: World, harness: Harness, threadId = "thr_a", reason = "A review") {
@@ -233,6 +247,29 @@ describe("a mark", () => {
     });
   });
 
+  for (const [what, later, left] of [
+    ["replacement", "The deploy", { thr_a: "The deploy" }],
+    ["withdrawal", "", {}],
+  ] as const) {
+    it(`gives way to a later ${what}, however late the earlier call lands`, async () => {
+      const world = makeWorld("thr_a", "thr_b");
+      await withWorld(world, async (harness) => {
+        await block(world, harness, "thr_a", "Before");
+        const release = deferred();
+        world.duringEvents = async () => {
+          world.duringEvents = async () => {};
+          await release.promise;
+        };
+        const slow = mark(harness, "thr_a", "A review");
+        await mark(harness, "thr_a", later);
+        await mark(harness, "thr_b", "Its own");
+        release.resolve();
+        assert.match(String(await slow), /^Not marked/);
+        assert.deepEqual(await reasons(harness), { ...left, thr_b: "Its own" });
+      });
+    });
+  }
+
   it("is not made by a call that was stopped", async () => {
     const world = makeWorld("thr_a");
     await withWorld(world, async (harness) => {
@@ -277,6 +314,25 @@ describe("a mark", () => {
     });
   });
 
+  it("stays, with no snooze written, when the two can't be written together", async () => {
+    const world = makeWorld("thr_a");
+    await withGtdPlugin({ sdk: world.sdk as never }, async ({ bb, harness }) => {
+      await block(world, harness);
+      bb.storage.database().exec(
+        `CREATE TRIGGER keep BEFORE DELETE ON thread_blocked
+           BEGIN SELECT RAISE(ABORT, 'disk full'); END`,
+      );
+      const told = harness.inspection.experimental_rpcInvalidations.length;
+      const snoozedUntil = Date.now() + 60_000;
+      await assert.rejects(async () =>
+        harness.behavior.callRpc("snooze", { threadId: "thr_a", snoozedUntil }),
+      );
+      assert.deepEqual(await harness.behavior.callRpc("listLifecycle", {}), { rows: [] });
+      assert.deepEqual(await reasons(harness), { thr_a: "A review" });
+      assert.equal(harness.inspection.experimental_rpcInvalidations.length, told);
+    });
+  });
+
   // Settling is bb's archive, so this is Settle, Archive and Delete alike.
   for (const event of ["thread.archived", "thread.deleted"] as const) {
     it(`goes with ${event}`, async () => {
@@ -303,7 +359,7 @@ describe("a mark", () => {
         ["thr_c", "thr_b", "thr_a"],
       );
       const { harness } = await first.lifecycle.reload(plugin);
-      await harness.behavior.runService("blocked-marks").done;
+      await checkOnce(harness);
       assert.deepEqual(await marks(harness), before);
     });
   });
@@ -316,25 +372,52 @@ describe("a mark", () => {
       world.thread("thr_archived").archivedAt = 5;
       world.threads.pop();
       const { harness } = await first.lifecycle.reload(plugin);
-      await harness.behavior.runService("blocked-marks").done;
+      await checkOnce(harness);
       assert.deepEqual(Object.keys(await reasons(harness)), ["thr_a"]);
     });
   });
 
-  it("stays when bb can't be asked, and the service stops cleanly", async () => {
+  it("stays when its own check fails, which is tried again without another turn", async () => {
+    const world = makeWorld("thr_a", "thr_b", "thr_c");
+    await withWorld(world, async (harness) => {
+      for (const { id } of world.threads) await block(world, harness, id);
+      world.record("thr_a", "turn/started");
+      world.record("thr_b", "turn/started");
+      // The thread list answers; one thread's events don't, once.
+      let failures = 0;
+      world.duringEvents = async () => {
+        if (failures++ === 0) throw new Error("offline");
+      };
+      jest.useFakeTimers();
+      const service = harness.behavior.runService("blocked-marks");
+      await settle();
+      assert.equal((await marks(harness)).length, 2);
+      jest.advanceTimersByTime(30_000);
+      await settle();
+      assert.deepEqual(Object.keys(await reasons(harness)), ["thr_c"]);
+
+      // The same for the check a turn's own start makes, long after the first round.
+      world.record("thr_c", "turn/started");
+      world.offline = true;
+      await harness.behavior.emitThreadEvent("thread.active", { thread: world.thread("thr_c") });
+      await settle();
+      assert.deepEqual(Object.keys(await reasons(harness)), ["thr_c"]);
+      world.offline = false;
+      jest.advanceTimersByTime(30_000);
+      await settle();
+      assert.deepEqual(await reasons(harness), {});
+      service.controller.abort();
+      await service.done;
+    });
+  });
+
+  it("stops being checked at once when the plugin stops during an outage", async () => {
     const world = makeWorld("thr_a");
     await withWorld(world, async (harness) => {
       await block(world, harness);
-      world.record("thr_a", "turn/started");
       world.offline = true;
-      const service = harness.behavior.runService("blocked-marks");
-      await harness.behavior.emitThreadEvent("thread.active", { thread: world.thread("thr_a") });
+      await checkOnce(harness);
       assert.deepEqual(Object.keys(await reasons(harness)), ["thr_a"]);
-      service.controller.abort();
-      await service.done;
-      world.offline = false;
-      await harness.behavior.runService("blocked-marks").done;
-      assert.deepEqual(await reasons(harness), {});
     });
   });
 });

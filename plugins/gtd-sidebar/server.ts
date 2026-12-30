@@ -453,12 +453,15 @@ export default async function plugin(bb: BbPluginApi) {
           }
           const ids = await familyIds(threadId);
           const snoozedAt = Date.now();
-          db.transaction(() => {
+          const unblocked = db.transaction(() => {
             for (const id of ids) writeSnooze.run(id, snoozedUntil, snoozedAt);
+            // A parked thread comes back to Next Action, not to an old mark.
+            return blockedMarks.remove(ids);
           })();
-          bb.rpc.experimental_invalidate([GTD_TAGS.lifecycle]);
-          // A parked thread comes back to Next Action, not to an old mark.
-          blockedMarks.clear(...ids);
+          bb.rpc.experimental_invalidate([
+            GTD_TAGS.lifecycle,
+            ...(unblocked ? [GTD_TAGS.blocked] : []),
+          ]);
           return { ok: true, rows: readAll() };
         }),
       unsnooze: ({ threadId }) =>
