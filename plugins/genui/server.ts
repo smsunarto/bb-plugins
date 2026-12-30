@@ -1,4 +1,4 @@
-import videoPlayerSource, { VIDEO_PLAYER_ETAG } from "@bb-plugins/video-player";
+import { videoPlayerResponse } from "@bb-plugins/video-player";
 import { previewThreadVideo, createVideoChecker } from "./video-source";
 // Local fork: tool descriptions are loaded from instructions/tools/.
 import { instructionFiles } from "@bb-plugins/instructions";
@@ -509,14 +509,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
   });
 
-  bb.http.route("GET", "/video-player.js", (context) => {
-    const headers = { etag: VIDEO_PLAYER_ETAG, "cache-control": "no-cache" };
-    if (context.req.header("if-none-match") === VIDEO_PLAYER_ETAG)
-      return new Response(null, { status: 304, headers });
-    return new Response(videoPlayerSource, {
-      headers: { ...headers, "content-type": "text/javascript; charset=utf-8" },
-    });
-  });
+  bb.http.route("GET", "/video-player.js", (context) => videoPlayerResponse(context.req.raw));
 
   bb.rpc.register(rpcContract, {
     app_library: ({ name }) => appLibrary(name),
