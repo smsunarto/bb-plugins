@@ -1,54 +1,70 @@
-import { chipText, isMarked, USUAL_TEXT } from "./chip-text.ts";
 import type { ResetStore, ResetView } from "./reset-store.ts";
 
 /** The footer item and the icon it draws share this name. */
 export const RESET_ITEM_ID = "codex-reset";
 export const RESET_ICON = "usage-bar/codex-reset";
 
-const KEY = "plugin:usage-bar/codex-reset";
-
 /* workaround:usage-bar/footer-text begin */
+const KEY = "plugin:usage-bar/codex-reset";
+const CELL = `[data-footer-item="${KEY}"]`;
+const MENU = `:is([role="menu"], [data-persistent-drawer-content])`;
+const MENU_ITEM = `[role="menuitem"]:has([data-icon="${RESET_ICON}"])`;
+
 /** bb's icon button with a mouse, its smallest. */
 const ICON_REM = 1.75;
-const PADDING_REM = 0.3125;
-/** A little over the widest average character of the chip's 12px medium text in SF Pro, that of "Reset 100%". */
-const CHARACTER_REM = 0.45;
-/** The marking glyph and its gap. */
-const GLYPH_REM = 1.25;
+/** The small Badge without its words: padding, edge, glyph and gap. */
+const CHIP_REM = 1.625;
+/** A little over the widest average character of the chip's words in SF Pro, that of "Reset 59m". */
+const CHARACTER_EM = 0.6;
 
 /**
  * bb draws a footer item as a square icon button. The chip is an icon whose
- * component holds text, so it stays bb's own button, with bb's tooltip, focus
- * ring, order and "Hide from footer". These rules only let that one button be
- * as wide as its text. They depend on bb 0.52.1's `[data-sidebar="footer"]`
- * row, its `[data-footer-item]` cells and `[data-icon-root]`. If those change,
- * the text stays hidden and a plain icon with the same details is left.
+ * component holds a Badge, so it stays bb's own button, with bb's tooltip, order
+ * and "Hide from footer". These rules give that one button the Badge's size and
+ * round ends, so bb's hover, open and focus styles follow the chip's edge; its
+ * `::after` keeps the tap area as tall as an icon's, or 44px on touch. They
+ * depend on bb 0.52.1's `[data-sidebar="footer"]` row, its `[data-footer-item]`
+ * cells and `[data-icon-root]`. If those change, the Badge stays hidden and a
+ * plain icon with the same details is left.
  *
  * bb fits as many items as there are icon widths in the row, so the row gives
  * up the chip's extra width. That width follows from the words, never from
  * whether the chip is in the row: if it did, folding the chip into More would
- * make room for it again, and it would flicker. The glyph takes room only when
- * it says something, on an old or missing reading, so a countdown and two
- * icons fit bb's narrowest sidebar.
+ * make room for it again, and it would flicker.
  *
  * `:where()` keeps these rules weaker than a theme's, because Monokai stacks
  * the footer in a column on phones and draws the chip as a tile there. Both
  * still win over bb's own classes, which are in a cascade layer.
  */
-const shown = (chipRem: number) => `
+const shown = (value: string) => {
+  const words = `${`Reset ${value}`.length * CHARACTER_EM} * var(--text-2xs, 0.625rem)`;
+  return `
 :where([data-sidebar="footer"] > [data-sidebar="menu"] > [data-sidebar="menu-item"]) > [data-sidebar="menu"] {
-  width: calc(100% - ${(chipRem - ICON_REM).toFixed(3)}rem);
+  width: calc(100% - (${CHIP_REM - ICON_REM}rem + ${words}));
 }
-[data-footer-item="${KEY}"] {
-  --usage-bar-reset-long: block;
+${CELL} {
+  --usage-bar-reset-chip: inline-flex;
   --usage-bar-reset-glyph: none;
 }
-:where([data-footer-item="${KEY}"]) > [data-sidebar="menu-button"] {
+:where(${CELL}) > [data-sidebar="menu-button"] {
+  position: relative;
   width: auto;
-  max-width: ${chipRem.toFixed(3)}rem;
-  padding-inline: ${PADDING_REM}rem;
+  max-width: calc(${CHIP_REM}rem + ${words});
+  height: auto;
+  overflow: visible;
+  border-radius: 9999px;
 }
-:where([data-footer-item="${KEY}"] > [data-sidebar="menu-button"]) > [data-icon-root] {
+:where(${CELL}) > [data-sidebar="menu-button"]::after {
+  content: "";
+  position: absolute;
+  inset: min(0px, calc((100% - 1.75rem) / 2));
+}
+@media (max-width: 767px), (pointer: coarse) {
+  :where(${CELL}) > [data-sidebar="menu-button"]::after {
+    inset: min(0px, calc((100% - 2.75rem) / 2));
+  }
+}
+:where(${CELL} > [data-sidebar="menu-button"]) > [data-icon-root] {
   width: auto;
   min-width: 0;
   height: auto;
@@ -56,37 +72,73 @@ const shown = (chipRem: number) => `
   opacity: 1;
 }
 `;
+};
 
 /**
- * Registration is fixed at load, so the setting hides the item wherever bb
- * lists it: the row, the editor behind "Customize footer", and the More menu,
- * which is a drawer on phones. Each `:has()` stays inside one of those.
+ * Registration is fixed at load, so with no countdown these rules take the item
+ * out of the row and the More menu, with the menu's divider when nothing else
+ * is above it. bb still counts the item as one of the icons that fit. The row
+ * gets that place back, an icon and its gap, only while the item holds one:
+ * beyond the row's end it takes none. `!important`, because a theme may lay out
+ * the cell. A theme with other sizes on a phone names its own as
+ * `--usage-bar-footer-step`.
  */
-const HIDDEN = `
-[data-footer-item="${KEY}"],
+const ABSENT = `
+${CELL},
+${MENU} ${MENU_ITEM},
+${MENU} ${MENU_ITEM}:first-child + :is([role="separator"], hr) {
+  display: none !important;
+}
+:where([data-sidebar="menu-item"]) > [data-sidebar="menu"]:has(> ${CELL}) {
+  --usage-bar-reset-place: 36px;
+  width: calc(100% + var(--usage-bar-reset-place));
+}
+@media (pointer: fine) {
+  :where([data-sidebar="menu-item"]) > [data-sidebar="menu"]:has(> ${CELL}) {
+    --usage-bar-reset-place: 30px;
+  }
+}
+@media (max-width: 767px) and (pointer: coarse) {
+  :where([data-sidebar="menu-item"]) > [data-sidebar="menu"]:has(> ${CELL}) {
+    --usage-bar-reset-place: var(--usage-bar-footer-step, 40px);
+  }
+}
+`;
+
+/** Turned off, the item also leaves the editor behind "Customize footer". */
+const OFF = `${ABSENT}
 [data-footer-more-item="${KEY}"],
-[data-testid="sidebar-footer-customize-inline"] li:has(> [data-footer-icon="${KEY}"]),
-:is([role="menu"], [data-persistent-drawer-content]) [role="menuitem"]:has([data-icon="${RESET_ICON}"]) {
-  display: none;
+[data-testid="sidebar-footer-customize-inline"] li:has(> [data-footer-icon="${KEY}"]) {
+  display: none !important;
 }
 `;
 
 /** The footer's styles for what the chip now shows. */
 export function footerCss(view: ResetView): string {
-  if (view.status === "off") return HIDDEN;
-  const characters = (chipText(view) ?? USUAL_TEXT).long.length;
-  const glyph = isMarked(view) ? GLYPH_REM : 0;
-  return shown(2 * PADDING_REM + characters * CHARACTER_REM + glyph);
+  if (view.status === "countdown") return shown(view.countdown.value);
+  return view.status === "off" ? OFF : ABSENT;
 }
 
-/** Keeps the footer's styles in step with the setting until `signal` aborts. */
+/** Hands focus on before the chip, its details or its menu entry goes away with it. */
+function moveFocus(document: Document): void {
+  const focused = document.activeElement;
+  const next = focused?.closest(`${CELL}, [data-usage-bar-details]`)
+    ? document.getElementById("sidebar-footer-more")
+    : focused?.closest(MENU_ITEM)?.closest<HTMLElement>(MENU);
+  next?.focus({ preventScroll: true });
+}
+
+/** Keeps the footer's styles in step with the store until `signal` aborts. */
 export function mountFooterText(document: Document, store: ResetStore, signal: AbortSignal): void {
   if (signal.aborted) return;
   const style = document.createElement("style");
   style.setAttribute("data-usage-bar-footer", "");
   const update = () => {
-    const css = footerCss(store.getView());
-    if (style.textContent !== css) style.textContent = css;
+    const view = store.getView();
+    const css = footerCss(view);
+    if (style.textContent === css) return;
+    if (view.status !== "countdown") moveFocus(document);
+    style.textContent = css;
   };
   update();
   const unsubscribe = store.subscribe(update);

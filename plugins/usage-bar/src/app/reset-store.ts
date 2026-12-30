@@ -4,7 +4,7 @@ import type {
   ResetReading,
 } from "../shared/codex-reset-contract.ts";
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
-import { type ChipState, chipState, oldFrom } from "./chip-state.ts";
+import { type Countdown, countdown, oldFrom } from "./countdown.ts";
 
 /**
  * How often a visible window asks the bb server. The server decides when to read
@@ -15,22 +15,21 @@ const ASK_EVERY_MS = 5 * 60_000 + 15_000;
 /** Sooner when the bb server itself did not answer, as during its restart. */
 const ASK_AGAIN_MS = 30_000;
 const ASK_TIMEOUT_MS = 30_000;
-/** Timers hold at most this long; a later change is reached in steps. */
-const LONGEST_TIMER_MS = 24 * 60 * 60_000;
+/** A timer stands still while the machine sleeps, so a visible window looks at the clock this often. */
+const LONGEST_TIMER_MS = 60_000;
 const OFF_KEY = "usage-bar:codex-reset-off";
 
 export type ResetView =
-  | { status: "loading" }
   | { status: "off" }
-  /** No reading, ever. */
-  | { status: "unread" }
+  /** No reset with a time lies ahead, as far as this window knows. */
+  | { status: "none" }
   | {
-      status: "ready";
+      status: "countdown";
       reading: ResetReading;
       readAt: number;
       /** The time this view was made for. */
       at: number;
-      chip: ChipState;
+      countdown: Countdown;
       isOld: boolean;
       /** The latest attempt failed, so this is an earlier reading. */
       isFailed: boolean;
@@ -66,6 +65,7 @@ async function askServer(
  * The window's one copy of the reading, with its one clock. Every place that
  * draws the chip reads this, so none has a timer or a request of its own. A
  * hidden window has neither: both stop, and showing it again catches up.
+ * Listeners hear in the order they subscribed.
  */
 export function createResetStore({
   ask = askServer,
@@ -78,13 +78,12 @@ export function createResetStore({
   let isFailed = false;
   let isOff = false;
   try {
-    // Someone who turned the chip off should not see it load first.
+    // Someone who turned the chip off should not find it in "Customize footer" first.
     isOff = storage.getItem(OFF_KEY) !== null;
   } catch {
     // Storage can be blocked; the server's answer settles it.
   }
-  let isAnswered = false;
-  let view: ResetView = isOff ? { status: "off" } : { status: "loading" };
+  let view: ResetView = { status: isOff ? "off" : "none" };
 
   let running: AbortSignal | null = null;
   let isVisible = false;
@@ -94,26 +93,27 @@ export function createResetStore({
   /** Only the newest question may answer. */
   let latest = 0;
 
+  const showAt = (time: number) => {
+    const wake = () => (now() >= time ? show() : showAt(time));
+    tickTimer = setTimeout(wake, Math.min(time - now(), LONGEST_TIMER_MS));
+  };
+
   const show = () => {
     clearTimeout(tickTimer);
-    const time = now();
-    if (isOff) view = { status: "off" };
-    else if (reading === null) view = { status: isAnswered ? "unread" : "loading" };
+    const at = now();
+    const current = reading && countdown(reading, at);
+    if (isOff || !reading || !current) view = { status: isOff ? "off" : "none" };
     else {
-      const chip = chipState(reading, time);
       const from = oldFrom(reading, readAt);
-      const isOld = time > from;
-      view = { status: "ready", reading, readAt, at: time, chip, isOld, isFailed };
-      const next = Math.min(chip.changesAt, isOld ? Infinity : from + 1);
-      if (isVisible && next !== Infinity) {
-        tickTimer = setTimeout(show, Math.min(Math.max(0, next - time), LONGEST_TIMER_MS));
-      }
+      const isOld = at > from;
+      view = { status: "countdown", reading, readAt, at, countdown: current, isOld, isFailed };
+      const next = Math.min(current.changesAt, isOld ? Infinity : from + 1);
+      if (isVisible) showAt(next);
     }
     for (const listener of listeners) listener();
   };
 
   const accept = (answer: ResetAnswer) => {
-    isAnswered = true;
     isOff = !answer.enabled;
     try {
       if (isOff) storage.setItem(OFF_KEY, "1");
@@ -122,8 +122,11 @@ export function createResetStore({
       // As above.
     }
     if (answer.enabled) {
-      reading = answer.reading;
-      readAt = now() - (answer.ageMs ?? 0);
+      // A server that lost its reading and cannot read the site has none; this window's still holds.
+      if (answer.reading) {
+        reading = answer.reading;
+        readAt = now() - (answer.ageMs ?? 0);
+      }
       isFailed = answer.failed;
     }
     show();
@@ -154,7 +157,6 @@ export function createResetStore({
       if (!isCurrent()) return;
       // Turned off, there is nothing on screen to bring back sooner.
       nextAskAt = now() + (isOff ? ASK_EVERY_MS : ASK_AGAIN_MS);
-      isAnswered = true;
       isFailed = true;
       show();
     }
@@ -171,14 +173,8 @@ export function createResetStore({
     getView: () => view,
     /** Ask the server again now, as when the setting changed. */
     refresh: () => refresh(),
-    /** Read again after a failure. With nothing to show, the chip goes back to loading. */
-    retry() {
-      if (reading === null) {
-        isAnswered = false;
-        show();
-      }
-      return refresh(true);
-    },
+    /** Read again after a failure. */
+    retry: () => refresh(true),
     /** Run while the window is visible, until `signal` aborts. */
     start(document: Document, signal: AbortSignal) {
       if (signal.aborted) return;

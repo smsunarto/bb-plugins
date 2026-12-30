@@ -355,7 +355,7 @@
       "defect": "bb's sidebar footer API draws an item only as a square icon with a tooltip. An item cannot show text, and bb counts how many items fit as if each were one icon wide.",
       "verifiedOn": "0.52.1",
       "files": [],
-      "manual": "Once a footer item can hold text, give it the words of plugins/usage-bar/src/app/chip-text.ts. Delete the fenced block in plugins/usage-bar/src/app/footer-text.ts and its mount in app.tsx, the registered icon component in reset-chip.tsx, and footer-text.test.ts. In plugins/monokai/themes/bb-monokai.css delete the column's two Usage Bar rules and the `width: 100%` beside them. Keep a way to hide the item when the setting is off.",
+      "manual": "Once a footer item can hold text, give it the words of plugins/usage-bar/src/app/reset-chip.tsx. Delete the fenced block in plugins/usage-bar/src/app/footer-text.ts and its mount in app.tsx, the registered icon component in reset-chip.tsx, footer-text.test.tsx and its two fixtures. In plugins/monokai/themes/bb-monokai.css delete the column's two Usage Bar rules and the `--usage-bar-*` widths beside them. Keep a way to hide the item when there is no countdown and when the setting is off.",
       "probe": {
         "needed": null,
         "fixed": null
@@ -364,7 +364,7 @@
         "cd plugins/usage-bar && bun run typecheck && bun run test",
         "cd plugins/monokai && bun run typecheck && bun run test"
       ],
-      "verify": "At 1440px drag the sidebar from its widest to its narrowest: the countdown stays on one line beside the other icons, no icon flickers, and none runs into the update badge. In the phone drawer it is a 44px tile in the column. Turn the setting off and on: the item leaves the footer, the More menu and Customize footer, and comes back."
+      "verify": "At 1440px drag the sidebar from its widest to its narrowest: the countdown stays on one line beside the other icons, no icon flickers, and none runs into the update badge. In the phone drawer it is a chip in a 44px tile. With no countdown the item leaves the footer and the More menu without a gap, and Customize footer still lists it. With the setting off it leaves that too."
     }
   ]
 }

@@ -249,7 +249,7 @@ export function registerCodexReset(
       type: "boolean",
       label: "Codex reset countdown",
       description:
-        "Show the next announced Codex reset, or the chance of one, in the sidebar footer. While bb is open, the bb server reads codex-reset.com at most every 5 minutes.",
+        "Count down to an announced Codex reset in the sidebar footer. The chip shows only while the reset is ahead. While bb is open, the bb server reads codex-reset.com at most every 5 minutes.",
       default: true,
     },
   });

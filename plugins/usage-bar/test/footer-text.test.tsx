@@ -1,0 +1,393 @@
+import { installDom } from "@bb-plugins/testing";
+import {
+  BB_SIDEBAR_FOOTER_CSS,
+  type BbFooterItem,
+  bbSidebarFooter,
+  layOutBbFooter,
+} from "@bb-plugins/testing/bb-sidebar-footer";
+import { pageCss } from "@bb-plugins/testing/page-css";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { type Browser, chromium, type Page } from "playwright-core";
+import { footerCss } from "../src/app/footer-text.ts";
+import type { ResetStore, ResetView } from "../src/app/reset-store.ts";
+import { parseForecast } from "../src/server/lib/codex-reset.ts";
+import feed from "./fixtures/codex-reset-forecast.json";
+
+installDom();
+const { cleanup } = await import("@testing-library/react");
+const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
+const { createResetChip } = await import("../src/app/reset-chip.tsx");
+
+// This package's types leave out Bun's globals, which clash with the DOM's here.
+declare const Bun: {
+  build(options: object): Promise<{ outputs: { path: string; text(): Promise<string> }[] }>;
+};
+interface Builder {
+  onResolve(options: { filter: RegExp }, resolve: () => { path: string }): void;
+  onLoad(options: { filter: RegExp }, load: () => { contents: string; loader: string }): void;
+}
+
+const theme = await readFile(
+  new URL("../../monokai/themes/bb-monokai.css", import.meta.url),
+  "utf8",
+);
+const KEY = "plugin:usage-bar/codex-reset";
+const CELL = `[data-footer-item="${KEY}"]`;
+
+const saying = (value: string, isOld = false): ResetView => ({
+  status: "countdown",
+  reading: {} as never,
+  readAt: 0,
+  at: 0,
+  countdown: { value, changesAt: Infinity, promise: {} as never },
+  isOld,
+  isFailed: false,
+});
+const COUNTDOWN = saying("21h");
+const NONE: ResetView = { status: "none" };
+
+/** What the chip really renders for `view`. */
+function chip(view: ResetView): string {
+  const store = { subscribe: () => () => {}, getView: () => view } as unknown as ResetStore;
+  const html = renderSlot({ component: createResetChip(store) }, {}).container.innerHTML;
+  cleanup();
+  return html;
+}
+/** About as wide a character as SF Pro's widest here (0.577em), on any machine. */
+const TEXT_CSS = `[data-slot="badge"] { font-family: monospace; letter-spacing: -0.02em; }`;
+const CHIP_CSS = await pageCss(chip(COUNTDOWN));
+
+const plain = (key: string): BbFooterItem => ({ key, icon: "<svg></svg>" });
+const OTHERS = ["builtin:mobile", ...["a", "b", "c", "d", "e", "f"].map((id) => `plugin:${id}/x`)];
+/** bb puts a new item last, so the chip follows two others here, as on a bb that has some. */
+function items(view: ResetView): BbFooterItem[] {
+  const all = OTHERS.map(plain);
+  all.splice(2, 0, { key: KEY, icon: chip(view) });
+  return all;
+}
+
+let browser: Browser;
+beforeAll(async () => {
+  browser = await chromium.launch();
+});
+afterAll(async () => {
+  await browser?.close();
+});
+
+async function footer(
+  sidebar: number,
+  { themed = false, touch = false, css = footerCss(COUNTDOWN) } = {},
+): Promise<Page> {
+  const page = await browser.newPage({
+    viewport: { width: touch ? 390 : 1440, height: 844 },
+    hasTouch: touch,
+    isMobile: touch,
+  });
+  const style = (text: string) => `<style>${text}</style>`;
+  await page.setContent(
+    `<html class="dark"><head><meta name="viewport" content="width=device-width">${style(CHIP_CSS)}${style(BB_SIDEBAR_FOOTER_CSS)}${style(TEXT_CSS)}${
+      themed ? style(theme) : ""
+    }${style(css)}</head><body>${bbSidebarFooter(sidebar)}</body></html>`,
+  );
+  expect(
+    await page.evaluate(() => matchMedia("(max-width: 767px) and (pointer: coarse)").matches),
+  ).toBe(touch);
+  return page;
+}
+
+const setWidth = (page: Page, sidebar: number) =>
+  page.evaluate((width) => {
+    document.querySelector<HTMLElement>('[data-sidebar="panel"]')!.style.width = `${width}px`;
+  }, sidebar);
+
+const measure = (page: Page) =>
+  page.evaluate((cell) => {
+    const box = (selector: string) =>
+      document.querySelector(selector)?.getBoundingClientRect().toJSON() as DOMRect | undefined;
+    const words = document.querySelector<HTMLElement>(`${cell} [data-slot="badge"] > :last-child`);
+    const button = document.querySelector(`${cell} button`);
+    const target = button && getComputedStyle(button, "::after");
+    return {
+      button: box(`${cell} button`),
+      badge: box(`${cell} [data-slot="badge"]`),
+      glyph: box(`${cell} [data-slot="badge"] > [data-icon]`),
+      words: box(`${cell} [data-slot="badge"] > :last-child`),
+      text: words?.innerText,
+      lines: words?.getClientRects().length,
+      icon: box('[data-footer-item="builtin:mobile"] button')!,
+      isCut: words ? words.scrollWidth > words.clientWidth : false,
+      target: [target?.width, target?.height].map((size) => Math.round(Number.parseFloat(size!))),
+      end: box("#more")!.right,
+      updates: box("#updates-badge")!.left,
+    };
+  }, CELL);
+const middle = (box: DOMRect) => box.top + box.height / 2;
+
+describe("in bb's footer row", () => {
+  test("the badge's edge holds glyph and words on one line, centred on bb's icons", async () => {
+    const page = await footer(320);
+    await page.evaluate(layOutBbFooter, items(COUNTDOWN));
+    const { button, badge, glyph, words, text, icon, isCut, target } = await measure(page);
+    expect([text, isCut]).toEqual(["Reset 21h", false]);
+    expect(badge!.height).toBe(16);
+    expect(middle(badge!)).toBeCloseTo(middle(icon), 0);
+    expect(glyph!.left).toBeGreaterThan(badge!.left);
+    expect(words!.left).toBeGreaterThanOrEqual(glyph!.right);
+    expect(words!.right).toBeLessThan(badge!.right);
+    // bb's button is the badge's size, so bb's hover fill and focus ring follow its edge.
+    expect(button).toEqual(badge!);
+    // Its hit area is as tall as an icon's.
+    expect(target).toEqual([Math.round(badge!.width), icon.height]);
+    const at = [badge!.left + 9, middle(badge!) - icon.height / 2 + 1] as const;
+    const hit = await page.evaluate(
+      ([x, y]) => document.elementFromPoint(x, y)?.closest("[data-footer-item]")?.outerHTML,
+      at,
+    );
+    expect(hit).toContain(KEY);
+    await page.close();
+  });
+
+  test.each([
+    ["a countdown", COUNTDOWN],
+    ["the last minutes", saying("59m")],
+    ["an old reading", saying("59m", true)],
+    ["a reset far away", saying("30d")],
+  ])(
+    "for %s it never flickers, is cut, or runs into bb's update badge, at any sidebar width",
+    async (_, view) => {
+      const page = await footer(240, { css: footerCss(view) });
+      for (let sidebar = 240; sidebar <= 460; sidebar += 4) {
+        await setWidth(page, sidebar);
+        const shown = await page.evaluate(layOutBbFooter, items(view));
+        const { end, updates, isCut } = await measure(page);
+        // At the narrowest widths bb's update badge takes the chip's place in the row.
+        if (sidebar >= 320) expect(shown).toContain(KEY);
+        expect(end).toBeLessThanOrEqual(updates);
+        expect(isCut).toBe(false);
+      }
+      await setWidth(page, 240);
+      await page.evaluate(() => document.querySelector("#updates-badge")!.remove());
+      expect(await page.evaluate(layOutBbFooter, items(view))).toContain(KEY);
+      await page.close();
+    },
+  );
+
+  test("with no countdown the row is the one it would be without the item", async () => {
+    const page = await footer(240, { css: footerCss(NONE) });
+    const boxes = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll("#items > li")]
+          .map((cell) => [cell.getAttribute("data-footer-item"), cell.getBoundingClientRect().x])
+          .filter(([, x]) => x !== 0),
+      );
+    const without = OTHERS.map(plain);
+    // Growing, then shrinking: a row that settles by its earlier width would differ.
+    for (const step of [4, -4]) {
+      for (let sidebar = step > 0 ? 200 : 460; sidebar >= 200 && sidebar <= 460; sidebar += step) {
+        await setWidth(page, sidebar);
+        const shown = await page.evaluate(layOutBbFooter, items(NONE));
+        const row = await boxes();
+        const control = await page.evaluate(layOutBbFooter, without);
+        expect([sidebar, shown.filter((key) => key !== KEY)]).toEqual([sidebar, control]);
+        expect(row).toEqual(await boxes());
+      }
+    }
+    await page.close();
+  });
+
+  test("the same holds on a touch screen without a theme, with a 44px target", async () => {
+    const page = await footer(335, { touch: true });
+    const shown = await page.evaluate(layOutBbFooter, items(COUNTDOWN));
+    const { end, updates, isCut, target } = await measure(page);
+    expect(shown).toContain(KEY);
+    expect(end).toBeLessThanOrEqual(updates);
+    expect(isCut).toBe(false);
+    expect(Math.min(...target)).toBeGreaterThanOrEqual(44);
+    await page.close();
+    const empty = await footer(335, { touch: true, css: footerCss(NONE) });
+    const kept = await empty.evaluate(layOutBbFooter, items(NONE));
+    const control = await empty.evaluate(layOutBbFooter, OTHERS.map(plain));
+    expect(kept.filter((key) => key !== KEY)).toEqual(control);
+    await empty.close();
+  });
+
+  test("without these rules, a plain icon is left", async () => {
+    const page = await footer(320, { css: "" });
+    await page.evaluate(layOutBbFooter, items(COUNTDOWN));
+    const { button, icon, badge } = await measure(page);
+    expect([button!.width, button!.height]).toEqual([icon.width, icon.height]);
+    expect(badge!.width).toBe(0);
+    await page.close();
+  });
+});
+
+describe("in Monokai's phone column", () => {
+  const phone = (view: ResetView) =>
+    footer(335, { themed: true, touch: true, css: footerCss(view) });
+
+  test.each(["21h", "59m", "30d", "9h"])("%s is a chip in a 44px tile", async (value) => {
+    const view = saying(value);
+    const page = await phone(view);
+    const all = items(view);
+    const shown = await page.evaluate(layOutBbFooter, all);
+    const { button, badge, glyph, words, text, icon, isCut, target } = await measure(page);
+    const rail = await page.evaluate(
+      () => document.querySelector(".rail")!.getBoundingClientRect().width,
+    );
+    expect([text, isCut]).toEqual([value, false]);
+    expect(button).toEqual(badge!);
+    expect(words!.left).toBeGreaterThanOrEqual(glyph!.right);
+    // Centred over bb's icons, and inside the rail.
+    expect(badge!.left + badge!.width / 2).toBeCloseTo(icon.left + icon.width / 2, 0);
+    expect(badge!.left).toBeGreaterThan(2);
+    expect(badge!.right).toBeLessThan(rail - 2);
+    expect(Math.min(...target)).toBeGreaterThanOrEqual(44);
+    // Its target ends before the icons' above and below.
+    expect(middle(badge!) - 22).toBeGreaterThanOrEqual(icon.bottom);
+    // Monokai's column fits 8 items; the room this chip takes in a row must not shrink that.
+    expect(shown).toHaveLength(all.length);
+    await page.close();
+  });
+
+  test("with no countdown the column is the one it would be without the item", async () => {
+    const page = await phone(NONE);
+    const others = [...OTHERS, "plugin:g/x", "plugin:h/x"].map(plain);
+    const column = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll("#items > li > button")]
+          .map((button) => button.getBoundingClientRect())
+          .filter(({ width }) => width > 0)
+          .map(({ x, y }) => [x, y]),
+      );
+    await page.evaluate(layOutBbFooter, others.toSpliced(2, 0, { key: KEY, icon: chip(NONE) }));
+    const shown = await column();
+    await page.evaluate(layOutBbFooter, others);
+    expect(shown).toEqual(await column());
+    await page.close();
+  });
+});
+
+describe("when the reset's time comes", () => {
+  const NOW = Date.parse("2026-12-30T07:58:30Z");
+  const TARGET = Date.parse("2026-12-30T07:59:59.999Z");
+  const PAGE_URL = "http://bb.test/";
+  let script: string;
+  beforeAll(async () => {
+    const build = await Bun.build({
+      entrypoints: [new URL("./fixtures/footer-page.tsx", import.meta.url).pathname],
+      target: "browser",
+      plugins: [
+        {
+          name: "bb-runtime",
+          setup(builder: Builder) {
+            builder.onResolve({ filter: /^@get-bb\/plugin-sdk\/app$/ }, () => ({
+              path: new URL("./fixtures/sdk-app.tsx", import.meta.url).pathname,
+            }));
+            builder.onLoad({ filter: /\.css$/ }, () => ({ contents: "", loader: "js" }));
+          },
+        },
+      ],
+    });
+    script = await build.outputs.find((output) => output.path.endsWith(".js"))!.text();
+  });
+
+  async function open(folded = false) {
+    const page = await browser.newPage();
+    let asked = 0;
+    await page.clock.install({ time: NOW });
+    await page.route(`${PAGE_URL}**`, async (route) => {
+      if (route.request().method() === "GET")
+        return route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html><div id="root"></div><script>${script.replaceAll("</script", "<\\/script")}</script>`,
+        });
+      asked++;
+      const reading = { ...parseForecast(feed), updatedAt: NOW };
+      await route.fulfill({
+        json: {
+          ok: true,
+          result: { enabled: true, reading, ageMs: 0, failed: true, pending: false },
+        },
+      });
+    });
+    await page.goto(folded ? `${PAGE_URL}?folded` : PAGE_URL);
+    await page.waitForFunction(() =>
+      document.querySelector("[data-usage-bar-footer]")?.textContent?.includes("reset-chip"),
+    );
+    const focused = () =>
+      page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+    return {
+      page,
+      focused,
+      asked: () => asked,
+      openDetails: async () => {
+        await page.click(folded ? "#entry" : "#chip");
+        await page.waitForSelector("[data-usage-bar-details]");
+      },
+      end: async () => {
+        await page.clock.runFor(TARGET - NOW - 1_000);
+        expect(await page.locator("#chip").count()).toBe(folded ? 0 : 1);
+        if (!folded) expect(await page.locator("#chip").isVisible()).toBe(true);
+        await page.clock.runFor(1_001);
+        await page.waitForSelector("#details", { state: "detached" });
+      },
+    };
+  }
+
+  test("the chip leaves by itself, with no new read, for Tab and screen readers too", async () => {
+    const { page, end, focused, asked } = await open();
+    await page.focus("#composer");
+    await page.keyboard.press("Tab");
+    expect(await focused()).toBe("chip");
+    await page.focus("#composer");
+    const button = page.getByRole("button", { name: "Codex reset" });
+    expect(await button.count()).toBe(1);
+    await end();
+    expect([await page.locator("#chip").isVisible(), await button.count(), asked()]).toEqual([
+      false,
+      0,
+      1,
+    ]);
+    expect(await focused()).toBe("composer");
+    await page.keyboard.press("Tab");
+    expect(await focused()).toBe("sidebar-footer-more");
+    await page.close();
+  });
+
+  test("focus on the chip, or inside its open details, goes to More", async () => {
+    for (const where of ["#chip", "[data-usage-bar-details] button"]) {
+      const { page, openDetails, end, focused } = await open();
+      await openDetails();
+      await page.focus(where);
+      await end();
+      expect([where, await focused()]).toEqual([where, "sidebar-footer-more"]);
+      await page.close();
+    }
+  });
+
+  test("focus elsewhere stays there, with the chip in the row or folded into More", async () => {
+    for (const folded of [false, true]) {
+      const { page, openDetails, end, focused } = await open(folded);
+      await openDetails();
+      await page.focus("#composer");
+      await end();
+      expect([folded, await focused()]).toEqual([folded, "composer"]);
+      await page.close();
+    }
+  });
+
+  test("a window in the background has lost it when it is shown again", async () => {
+    const { page } = await open();
+    const setState = (state: string) =>
+      page.evaluate((value) => {
+        Object.defineProperty(document, "visibilityState", { value, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        return document.querySelector("#chip")!.checkVisibility();
+      }, state);
+    expect(await setState("hidden")).toBe(true);
+    await page.clock.runFor(3 * 60 * 60_000);
+    expect(await setState("visible")).toBe(false);
+    await page.close();
+  });
+});
