@@ -54,7 +54,9 @@ test("the answer and its words reach the Captain, the task and ask show, and nev
     captainId: s.captainId,
     askIds: [s.id],
   })) as { results: unknown[] };
-  expect(results).toEqual([{ askId: s.id, state: "stopped", reason: "Already answered" }]);
+  expect(results).toEqual([
+    { askId: s.id, state: "stopped", reason: "Already answered", at: expect.any(Number) },
+  ]);
   // No later Ship can turn it around, and the task does not read as approved.
   expectCliRefused(await s.resolve("Ship"), "already answered");
   const { tasks } = (await s.host.callRpc("activeTasks", { captainId: s.captainId })) as {

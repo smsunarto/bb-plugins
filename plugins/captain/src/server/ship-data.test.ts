@@ -8,12 +8,11 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import {
-  cannotShip,
-  isShipCaution,
   type ShipCheckItem,
   type ShipChecks,
   type ShipPullRequest,
   type ShipReviewResult,
+  shipOver,
   type ShipSummary,
 } from "../contract/ship.ts";
 import {
@@ -415,7 +414,7 @@ describe("snapshot-only shipReview", () => {
     expect(review.summary!.files.map((f) => f.path)).toEqual(["plugins/captain/src/a.ts"]);
 
     // M2: When live checks error after TTL expires, keep the last live result ("failed") labeled stale
-    // instead of reverting to capture-time "passed", and isShipCaution treats checksStale as caution.
+    // instead of reverting to capture-time "passed".
     checksFail = true;
     host.setNow(host.now() + 20_000);
     expect((await shipReview()).summary).toMatchObject({
@@ -423,18 +422,6 @@ describe("snapshot-only shipReview", () => {
       checksStale: true,
       checksCapturedAt: expect.any(Number),
     });
-    const okChecks = makeChecks([
-      ["Lint", "passed"],
-      ["Test", "passed"],
-    ]);
-    expect(
-      isShipCaution({
-        checks: okChecks,
-        checksStale: true,
-        headMoved: null,
-        unavailableReason: null,
-      }),
-    ).toBe(true);
   });
 
   test("direct-path reads crew branch from real SDK threads.list environmentBranchName and detects headMoved", async () => {
@@ -501,6 +488,31 @@ describe("snapshot-only shipReview", () => {
     }
   });
 
+  test.each(["merged", "closed"] as const)(
+    "shipReady never ships a %s pull request, whatever the user had read",
+    async (state) => {
+      const head = "1".repeat(40);
+      let now: "open" | typeof state = "open";
+      const { host, captainId, ask, expectShipOk } = await shipSession("3", {
+        pr: makePr(285, head, { title: "Live state test" }),
+        title: "Live state test",
+        description: PR_DESC,
+        provider: {
+          readPullRequest: async () => makePr(285, head, { title: "Live state test", state: now }),
+          readCompare: async () => fileCompare(head, "plugins/captain/src/a.ts"),
+        },
+      });
+      await expectShipOk(head);
+      now = state;
+      const reason = `Already ${state}`;
+      for (const seen of [{}, { seen: reason }, { seen: "Blocker" }])
+        expect(
+          await host.callRpc("shipReady", { captainId, askIds: ["a1"], ...seen }),
+        ).toMatchObject({ results: [{ askId: "a1", state: "stopped", reason, over: true }] });
+      expect(ask()!.answer).toBeNull();
+    },
+  );
+
   test("shipReview has the pull request's state of now, and the stored one when it cannot be read", async () => {
     const head = "1".repeat(40);
     let state: "open" | "draft" | "merged" | "closed" | null = "open";
@@ -526,7 +538,10 @@ describe("snapshot-only shipReview", () => {
       state = now;
       host.setNow(host.now() + 20_000);
       const { summary, liveHead } = await shipReview();
-      expect([summary?.pr?.state, cannotShip(summary, liveHead)], `${now}`).toEqual([seen, over]);
+      expect([summary?.pr?.state, shipOver(summary, liveHead) !== null], `${now}`).toEqual([
+        seen,
+        over,
+      ]);
     }
   });
 

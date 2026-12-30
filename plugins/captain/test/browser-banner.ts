@@ -57,6 +57,15 @@ type Scene = {
   ready?: boolean;
   /** The first change comes only with `arrive`. */
   late?: boolean;
+  /** No live review is in until `review`, and the server is still at every check it is asked for. */
+  unreviewed?: boolean;
+  /**
+   * Nor does a review come at all: the server refuses the third change for its two failed checks,
+   * unless the press says the user had read that. Its question has so many lines of text.
+   */
+  refused?: number;
+  /** Its reviews do come: at once, and after each refusal only with `review`. */
+  reread?: boolean;
   /** So does all there is: the banner is drawn with nothing. */
   empty?: boolean;
   /** A side panel's tab in place of the banner: `state` tells only what it has sent. */
@@ -75,8 +84,11 @@ async function mount(scene: Scene = {}): Promise<void> {
     ready = false,
     late = false,
     empty = false,
+    unreviewed = false,
     plans: onlyPlans = 0,
     steps = false,
+    refused = 0,
+    reread = false,
   } = scene;
   A.cleanupBannerTest();
   const { app, banner, overview } = await slots;
@@ -84,10 +96,17 @@ async function mount(scene: Scene = {}): Promise<void> {
     ? plans.slice(0, onlyPlans === true ? 3 : onlyPlans)
     : [...ships.map(({ item }) => item), ...questions.slice(0, ready ? 2 : 1)];
   if (steps) asks.push(guided);
+  if (refused) {
+    const detail = Array.from({ length: refused }, (_, n) => `Line ${n} of the text.`).join("\n\n");
+    asks[2] = { ...asks[2]!, detail };
+  }
   let [refuses, unread, failing] = [false, false, false];
   const first = asks[0]!;
   if (late) asks.shift();
   if (empty) asks.length = 0;
+  let reviewed = A.deferred<void>();
+  let readAt = 1;
+  if (reread || (!unreviewed && !refused)) reviewed.resolve();
   const done: null[] = [null, null, null];
   let running = Array.from({ length: tasks }, (_, n) =>
     A.makeTaskItem({ key: `RUN-${n}`, title: `Under way ${n}` }),
@@ -109,19 +128,37 @@ async function mount(scene: Scene = {}): Promise<void> {
         return { progress: { at, outcomes: [...done] } };
       },
       finishSteps: () => ({ state: "answered", warnings: [] }),
-      shipReview: ({ askId }: { askId: string }) => ({
-        summary:
-          failing && askId === "a2"
-            ? ships[2]!.summary
-            : ready
-              ? ships[0]!.summary
-              : ships.find(({ item }) => item.id === askId)!.summary,
-        unavailableReason: null,
-        liveHead: "matched",
-      }),
-      shipReady: ({ askIds }: { askIds: string[] }) => ({
-        results: askIds.map((askId) => ({ askId, state: "answered", reason: null })),
-      }),
+      shipReview: async ({ askId }: { askId: string }) => (
+        await reviewed.promise,
+        {
+          summary:
+            failing && askId === "a2"
+              ? ships[2]!.summary
+              : ready
+                ? ships[0]!.summary
+                : ships.find(({ item }) => item.id === askId)!.summary,
+          unavailableReason: null,
+          liveHead: "matched",
+          readAt,
+        }
+      ),
+      shipReady: ({ askIds, seen }: { askIds: string[]; seen?: string }) => {
+        if (reread) {
+          [reviewed, readAt] = [A.deferred<void>(), 5];
+          setTimeout(() => void slot.experimental_invalidateRpc(null));
+        }
+        return refused && seen !== "2 checks failed"
+          ? {
+              results: askIds.map((askId) => {
+                return { askId, state: "stopped", reason: "2 checks failed", failed: true, at: 5 };
+              }),
+            }
+          : unreviewed
+            ? new Promise(() => {})
+            : {
+                results: askIds.map((askId) => ({ askId, state: "answered", reason: null, at: 1 })),
+              };
+      },
     },
   };
   // A tab is read from its top, where the banner stands on the composer.
@@ -153,6 +190,9 @@ async function mount(scene: Scene = {}): Promise<void> {
   ]);
   window.captain.state = () => ({
     sent: calls.map(({ method }) => method).filter((method) => answers.has(method)),
+    seen: calls
+      .filter(({ method }) => method === "shipReady")
+      .map(({ input }) => (input as { seen?: string }).seen ?? null),
     open: A.ui.openKey(),
     all: A.ui.fold()?.ariaExpanded === "true",
   });
@@ -169,6 +209,8 @@ async function mount(scene: Scene = {}): Promise<void> {
     fail: change(() => (failing = !failing)),
     unread: change(() => (unread = !unread)),
     finish: change(() => (running = [])),
+    review: () => reviewed.resolve(),
+    unfold: () => A.ui.fold()!.click(),
     close: () => A.cleanupBannerTest(),
   });
   if (few || scene.tab || !matchMedia("(max-width: 767px)").matches) return;
@@ -196,10 +238,22 @@ declare global {
       unread: () => void;
       /** Every task under way is done. */
       finish: () => void;
+      /** The live reviews of an `unreviewed` banner come in. */
+      review: () => void;
+      /** Shows the rows a phone leaves out. */
+      unfold: () => void;
       /** Takes the banner off the page. */
       close: () => void;
-      /** The answers the banner has sent, the row that is open, and whether a phone shows all. */
-      state: () => { sent: string[]; open: string | null; all: boolean };
+      /**
+       * The answers the banner has sent, what each Ship said the user had read, the row that is
+       * open, and whether a phone shows all.
+       */
+      state: () => {
+        sent: string[];
+        seen: (string | null)[];
+        open: string | null;
+        all: boolean;
+      };
     };
   }
 }

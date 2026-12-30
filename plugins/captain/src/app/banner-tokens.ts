@@ -27,7 +27,7 @@ export const TOUCH_ROW = "max-md:min-h-11 pointer-coarse:min-h-11";
 
 /** High-contrast primary banner button fill and visible focus ring. */
 export const BANNER_PRIMARY =
-  "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid";
+  "aria-disabled:cursor-default aria-disabled:bg-(--foreground)! bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid";
 
 /**
  * A visible keyboard outline for a plugin-drawn control that sets

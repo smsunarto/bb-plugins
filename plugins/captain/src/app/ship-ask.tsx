@@ -7,13 +7,18 @@
  */
 import { parsePullRequestUrl, requestPullRequestReview } from "@bb-plugins/review-request";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref, RefCallback } from "react";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import {
   FULL_SHA_RE,
   githubCompareUrl,
+  BLOCKED,
+  shipHold,
+  shipOver,
   shortSha,
+  UNREADABLE,
   type ShipChecks,
+  type ShipHold,
   type ShipPreview,
   type ShipReviewResult,
   type ShipSummary,
@@ -53,6 +58,8 @@ export type ShipReviewQueryState = {
   error: { message: string } | null;
   isFetching: boolean;
   refetch: () => unknown;
+  /** Its `data` is no longer said, and offered to read the checks again (see `offersRetry`). */
+  offered?: boolean;
 };
 
 /** The live review has neither answered nor failed yet. */
@@ -77,6 +84,25 @@ function reviewedPrDiffUrl(preview: ShipSummary | ShipPreview, prUrl: string): s
     : null;
 }
 
+const openExternal = (url: string, openUrl: (url: string) => boolean) =>
+  void (!openUrl(url) && window.open(url, "_blank", "noopener,noreferrer"));
+
+/** Opens the change as it is now: its pull request, or for a direct ship its diff. */
+export function shipOpener(
+  captainId: string,
+  preview: ShipSummary | ShipPreview | null,
+  openUrl: (url: string) => boolean,
+): (() => void) | undefined {
+  const url = preview && preview.path !== "direct" ? preview.pr?.url : undefined;
+  if (url !== undefined)
+    return () => {
+      if (!requestPullRequestReview({ url, threadId: captainId, navigating: false }))
+        openExternal(url, openUrl);
+    };
+  const compareHref = preview && reviewedCompareUrl(preview);
+  return compareHref ? () => openExternal(compareHref, openUrl) : undefined;
+}
+
 /** What View diff opens: null when there is nothing to open, undefined while that is not known. */
 function buildDiffOpener(
   captainId: string,
@@ -84,8 +110,6 @@ function buildDiffOpener(
   openUrl: (url: string) => boolean,
 ): (() => void) | null | undefined {
   if (preview === null) return unread ? undefined : null;
-  const openExternal = (url: string) =>
-    void (!openUrl(url) && window.open(url, "_blank", "noopener,noreferrer"));
   if (preview.path !== "direct" && preview.pr !== null) {
     if (unread) return undefined;
     const { url: prUrl, headSha } = preview.pr;
@@ -94,16 +118,12 @@ function buildDiffOpener(
       preview.headMoved === null &&
       (headSha === null || headSha.toLowerCase() === preview.head.toLowerCase())
     ) {
-      return () => {
-        if (!requestPullRequestReview({ url: prUrl, threadId: captainId, navigating: false }))
-          openExternal(prUrl);
-      };
+      return shipOpener(captainId, preview, openUrl);
     }
     const pinnedHref = reviewedPrDiffUrl(preview, prUrl);
-    return pinnedHref ? () => openExternal(pinnedHref) : null;
+    return pinnedHref ? () => openExternal(pinnedHref, openUrl) : null;
   }
-  const compareHref = reviewedCompareUrl(preview);
-  return compareHref ? () => openExternal(compareHref) : null;
+  return shipOpener(captainId, preview, openUrl) ?? null;
 }
 
 function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | null): boolean {
@@ -123,6 +143,25 @@ const FACTS =
   "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 @lg:grid-cols-[minmax(0,1fr)_auto_auto]";
 /** The row that holds the PR link and View diff: 44px on touch. */
 const ACTION_ROW = "h-5 max-md:h-11 pointer-coarse:h-11";
+
+/** A blocker the crew reported on the same task, folded into this item. */
+export const hasBlocker = (item: QueueItem): boolean =>
+  item.related?.some((note) => note.noteKind === "blocker") === true;
+
+/**
+ * What speaks against shipping a change, null when nothing does, and undefined while its review is
+ * unread and the question itself knows of nothing: a blocker, or that Ship can lead nowhere.
+ */
+export function readHold(
+  item: AskItem,
+  { data, error }: Pick<ShipReviewQueryState, "data" | "error">,
+): ShipHold | null | undefined {
+  const stored = data?.summary ? null : shipOver(item.ship ?? null, data?.liveHead);
+  if (stored) return stored;
+  if (data) return shipHold(data, hasBlocker(item));
+  if (hasBlocker(item)) return BLOCKED;
+  return error ? UNREADABLE : undefined;
+}
 
 /** What is known of a ship ask: its live review, else what was stored with it, else its verdict. */
 function readFacts(item: AskItem, review: ShipReviewQueryState) {
@@ -145,6 +184,7 @@ function readFacts(item: AskItem, review: ShipReviewQueryState) {
     verdict: preview?.verdict ?? item.verdict ?? null,
     headMatched: isLiveHeadMatched(review, summary),
     headUnknown: review.data?.liveHead === "unknown",
+    offered: review.offered === true,
   };
 }
 
@@ -160,7 +200,7 @@ export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
   const facts = readFacts(item, review);
   const { preview, unread, loading, error, head } = facts;
   const openDiff = buildDiffOpener(captainId, facts, openUrl);
-  const { passed, retry } = readStatuses(facts);
+  const { passed } = readStatuses(facts);
   return (
     <div className="@container min-w-0">
       <LoadingStatus busy={unread} label={LOADING} />
@@ -198,18 +238,16 @@ export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
             className="h-5 shrink-0 gap-1 px-0 text-xs hover:text-foreground"
           />
         </div>
-        {unread || retry || passed.length > 0 ? (
-          <div
-            className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-3"
-            data-testid="ship-verification-strip"
-          >
-            {passed.map((status) => (
-              <Status key={status["data-testid"]} {...status} />
-            ))}
-            {unread ? <StillSkeleton className="h-3 w-24" /> : null}
-            {retry ? <RetryChecks review={review} className="h-5 shrink-0" /> : null}
-          </div>
-        ) : null}
+        {/* Always one line, whatever the review has for it, so that the answers under it stay. */}
+        <div
+          className="flex h-5 min-w-0 items-center gap-x-3"
+          data-testid="ship-verification-strip"
+        >
+          {passed.map((status) => (
+            <Status key={status["data-testid"]} {...status} />
+          ))}
+          {unread ? <StillSkeleton className="h-3 w-24" /> : null}
+        </div>
       </div>
     </div>
   );
@@ -250,7 +288,7 @@ function RetryChecks({ review, className }: { review: ShipReviewQueryState; clas
     <BannerButton
       action
       tone="muted"
-      className={cn(SMALL_BOX, "px-0 text-xs", className, isFetching && "opacity-50")}
+      className={cn("px-0 text-xs", className, isFetching && "pointer-events-none opacity-50")}
       // Not `disabled`, which would drop the focus of whoever just pressed it.
       aria-disabled={isFetching}
       onClick={() => !isFetching && void refetch()}
@@ -260,29 +298,56 @@ function RetryChecks({ review, className }: { review: ShipReviewQueryState; clas
   );
 }
 
-/** What is not right with the change. It sits beside the answers, where nothing scrolls. */
-export function ShipTrouble({ item, review }: Omit<ShipFactsProps, "captainId">) {
+/**
+ * What speaks against shipping, with a way to read it again, after a press that got no answer. In
+ * the banner, `lines`: one each, above the reason to ship. In the Overview it goes under the
+ * answers: it comes with the live review, and Ship must not move for it.
+ */
+export function ShipTrouble(
+  props: Omit<ShipFactsProps, "captainId"> & {
+    hold: ShipHold | null | undefined;
+    failed: string | undefined;
+    readRef: RefCallback<HTMLElement>;
+    lines?: boolean;
+  },
+) {
+  const { item, review, hold, failed, readRef, lines = false } = props;
   const facts = readFacts(item, review);
-  const { wrong } = readStatuses(facts);
-  if (facts.error === null && wrong.length === 0) return null;
+  const { wrong, again, says } = readStatuses(facts, hold, failed);
+  const { error } = facts;
+  if (error === null && wrong.length === 0) return null;
   return (
     <div
-      className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs leading-5"
+      className={cn(
+        "flex min-w-0",
+        lines
+          ? // Right over the answers where these do not stay in view by themselves.
+            "flex-col gap-1 text-sm [@media(max-height:34rem)]:order-1"
+          : "flex-wrap items-center gap-x-3 text-xs leading-5 max-md:items-start",
+      )}
       data-testid="ship-trouble"
     >
       {wrong.map((status) => (
-        <Status key={status["data-testid"]} {...status} />
+        <Status
+          key={status["data-testid"]}
+          {...status}
+          ref={status === says ? readRef : undefined}
+        />
       ))}
-      {facts.error === null ? null : (
+      {error ? (
         <p
+          ref={says ? undefined : readRef}
           data-captain-prose=""
           className="m-0 line-clamp-2 min-w-0 wrap-anywhere text-warning-text"
           data-testid="ship-error-reason"
-          title={facts.error}
+          title={error}
         >
-          {facts.error}
+          {error}
         </p>
-      )}
+      ) : null}
+      {again ? (
+        <RetryChecks review={review} className={lines ? cn(SMALL_BOX, "self-start") : TAP} />
+      ) : null}
     </div>
   );
 }
@@ -315,31 +380,6 @@ export function ShipFacts({ item, review }: Omit<ShipFactsProps, "captainId">) {
         ))}
       </span>
     </>
-  );
-}
-
-/** Everything that speaks against shipping, one line each, above the reason to ship. */
-export function ShipProblems({ item, review }: Omit<ShipFactsProps, "captainId">) {
-  const facts = readFacts(item, review);
-  const { wrong, again } = readStatuses(facts);
-  if (facts.error === null && wrong.length === 0) return null;
-  return (
-    <div className="flex min-w-0 flex-col gap-1 text-sm" data-testid="ship-trouble">
-      {wrong.map((status) => (
-        <Status key={status["data-testid"]} {...status} />
-      ))}
-      {facts.error === null ? null : (
-        <p
-          data-captain-prose=""
-          className="m-0 line-clamp-2 min-w-0 wrap-anywhere text-warning-text"
-          data-testid="ship-error-reason"
-          title={facts.error}
-        >
-          {facts.error}
-        </p>
-      )}
-      {again ? <RetryChecks review={review} className="self-start" /> : null}
-    </div>
   );
 }
 
@@ -388,17 +428,22 @@ export function ShipLinks({ captainId, item, review }: ShipFactsProps) {
   );
 }
 
+const warning = (id: string, label: string) => ({
+  tone: "warning" as const,
+  icon: "AlertTriangle",
+  label,
+  "data-testid": id,
+});
+
 /** The review, the checks and a head that moved since. */
-function readStatuses({
-  preview,
-  unread,
-  error,
-  headUnknown,
-  ...facts
-}: ReturnType<typeof readFacts>) {
+function readStatuses(
+  { preview, unread, error, headUnknown, ...facts }: ReturnType<typeof readFacts>,
+  hold?: ShipHold | null,
+  failed?: string,
+) {
   const verdict = formatVerdict(facts.verdict);
   const rounds = verdict?.tone === "success" ? preview?.reviewRounds : null;
-  const live = unread ? null : preview;
+  const live = unread || error === "" ? null : preview;
   const stale = live !== null && (live.checksStale || error !== null);
   const moved = live?.headMoved;
   const statuses = [
@@ -414,38 +459,42 @@ function readStatuses({
       "data-testid": "ship-checks-badge",
       "data-check-status": live.checks.status,
     },
-    moved && {
-      tone: "warning" as const,
-      icon: "AlertTriangle",
-      label: `${moved.source === "pr" ? "PR" : "Branch"} moved to ${shortSha(moved.currentHead)} after this review`,
-      "data-testid": "ship-head-moved",
-    },
-    headUnknown &&
-      !error && {
-        tone: "warning" as const,
-        icon: "AlertTriangle",
-        label: "Head not checked",
-        "data-testid": "ship-head-unknown",
-      },
+    moved &&
+      warning(
+        "ship-head-moved",
+        `${moved.source === "pr" ? "PR" : "Branch"} moved to ${shortSha(moved.currentHead)} after this review`,
+      ),
+    headUnknown && !error && warning("ship-head-unknown", "Head not checked"),
   ].filter((status) => !!status);
-  const checks = live?.checks.status;
-  const retry = error !== null || stale || checks === "unavailable";
+  const passed = statuses.filter(({ tone }) => tone === "success");
+  const wrong = statuses.filter(({ tone }) => tone !== "success");
+  const reason = hold?.reason ?? "";
+  const about = /review/i.test(reason)
+    ? "verdict"
+    : /\bchecks?\b/i.test(reason)
+      ? "checks"
+      : /commit/i.test(reason) && "head";
+  // What says the reason of the row: one of these, the error under them, or a line of its own.
+  let says = about ? wrong.find((status) => status["data-testid"].includes(about)) : undefined;
+  if (reason && !says && !(error && reason === UNREADABLE.reason))
+    wrong.unshift((says = warning("ship-hold", reason)));
+  if (failed) wrong.unshift((says = warning("ship-failed", failed)));
   return {
-    passed: statuses.filter(({ tone }) => tone === "success"),
-    wrong: statuses.filter(({ tone }) => tone !== "success"),
-    retry,
-    /** An opened question also offers it for checks that failed or still run. */
-    again: retry || checks === "failed" || checks === "pending",
+    passed,
+    wrong,
+    says,
+    again:
+      error !== null ||
+      stale ||
+      // The server refused for the checks: a line gone until they are read would move the reason.
+      (facts.offered && about === "checks") ||
+      (live !== null && !["passed", "none"].includes(live.checks.status)),
   };
 }
 
-/** Which lines stand above the answers: they move when one comes or goes, not when its words change. */
-export function shipLines(item: AskItem, review: ShipReviewQueryState): string {
-  const facts = readFacts(item, review);
-  const { passed, wrong, retry, again } = readStatuses(facts);
-  const wrongOnes = [facts.error, ...wrong.map((status) => status["data-testid"])].join("");
-  return [facts.unread || retry || passed.length > 0, wrongOnes, wrongOnes && again].join();
-}
+/** Whether what a review says of a change comes with a way to read its checks again. */
+export const offersRetry = (item: AskItem, review: ShipReviewQueryState): boolean =>
+  readStatuses(readFacts(item, review)).again;
 
 /** What ships and where. The branch gives way first; the row's tooltip holds it whole. */
 function ShipPath(props: { preview: ShipSummary | ShipPreview | null; direct: boolean }) {
@@ -480,6 +529,17 @@ function ShipPath(props: { preview: ShipSummary | ShipPreview | null; direct: bo
   );
 }
 
+/** The lines a change adds and takes away. */
+export function ShipLines(props: { of: ShipSummary | ShipPreview; className?: string }) {
+  const [added, gone] = [`+${props.of.totalAdditions}`, `−${props.of.totalDeletions}`];
+  return (
+    <span className={cn("truncate font-mono", props.className)} title={`${added} ${gone}`}>
+      <span className="text-success-foreground">{added}</span>
+      <span className="ms-1.5 text-destructive-text">{gone}</span>
+    </span>
+  );
+}
+
 /** How big the change is. `known`: the review was read, so no files means none changed. */
 function ShipSize({ preview, known }: { preview: ShipSummary | ShipPreview; known: boolean }) {
   const files = "files" in preview ? preview.files.length : preview.fileCount;
@@ -491,10 +551,7 @@ function ShipSize({ preview, known }: { preview: ShipSummary | ShipPreview; know
         {files}
         {preview.filesTruncated ? "+" : ""} {files === 1 ? "file" : "files"}
       </span>
-      <span className="inline-flex items-center gap-1.5 font-mono">
-        <span className="text-success-foreground">+{preview.totalAdditions}</span>
-        <span className="text-destructive-text">−{preview.totalDeletions}</span>
-      </span>
+      <ShipLines of={preview} />
     </>
   );
 }
@@ -524,7 +581,12 @@ function Status({
   tooltip,
   children,
   ...rest
-}: StatusDisplay & { children?: ReactNode; "data-testid"?: string; "data-check-status"?: string }) {
+}: StatusDisplay & {
+  ref?: Ref<HTMLElement> | undefined;
+  children?: ReactNode;
+  "data-testid"?: string;
+  "data-check-status"?: string;
+}) {
   return (
     <span
       {...rest}

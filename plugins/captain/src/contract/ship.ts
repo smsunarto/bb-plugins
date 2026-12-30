@@ -389,24 +389,6 @@ export function toShipPreview(summary: ShipSummary): ShipPreview {
   };
 }
 
-/** Whether Ship should lose its recommendation (never its fill) due to failed/stale checks, moved head, or missing data. */
-export function isShipCaution(
-  ship:
-    | Pick<ShipPreview, "checks" | "checksStale" | "headMoved" | "unavailableReason">
-    | null
-    | undefined,
-  extraError?: string | null,
-): boolean {
-  if (extraError != null && extraError !== "") return true;
-  if (ship == null) return false;
-  return (
-    ship.checks.status === "failed" ||
-    ship.checksStale ||
-    ship.headMoved !== null ||
-    ship.unavailableReason !== null
-  );
-}
-
 export const shipLiveHeadStateSchema = z.enum(["matched", "moved", "unknown"]);
 export type ShipLiveHeadState = z.infer<typeof shipLiveHeadStateSchema>;
 
@@ -415,39 +397,59 @@ export const shipReviewResultSchema = z
     summary: shipSummarySchema.nullable(),
     unavailableReason: z.string().nullable(),
     liveHead: shipLiveHeadStateSchema.optional(),
+    /** When the server began to read it, by its own clock: of two answers this tells the newer. */
+    readAt: z.number().optional(),
   })
   .strict();
 export type ShipReviewResult = z.infer<typeof shipReviewResultSchema>;
 
-/**
- * Why a change needs a look before it ships, in the few words a row has; null when it does not.
- * Ship N ready, and Ship on a row that says nothing, go by this rule, and the server applies it
- * again to a fresh read before it records the answer. Where a row or an opened question says why,
- * Ship is the user's own call.
- */
-export type ShipHold = { reason: string; failed: boolean };
+/** What speaks against shipping a change, in the few words a row has. */
+export type ShipHold = {
+  reason: string;
+  failed?: boolean | undefined;
+  /** Ship can lead nowhere, whatever the user says to it. */
+  over?: boolean | undefined;
+};
 
 const holdFor = (reason: string, failed = false): ShipHold => ({ reason, failed });
+export const BLOCKED = holdFor("Blocker");
+export const UNREADABLE = holdFor("Couldn’t load");
 
-export function shipHold(review: ShipReviewResult): ShipHold | null {
+/**
+ * What speaks first against shipping a change, or null when nothing does. The page shows it, and
+ * the server goes by it on a fresh read: it ships what has none, or one that the user had read.
+ * `blocked`: the crew reported a blocker on its task.
+ */
+export function shipHold(review: ShipReviewResult, blocked = false): ShipHold | null {
   const { summary, liveHead } = review;
+  const over = shipOver(summary, liveHead);
+  if (over || blocked) return over ?? BLOCKED;
   if (summary === null || (review.unavailableReason ?? summary.unavailableReason) !== null)
-    return holdFor("Couldn’t load");
-  if (summary.headMoved !== null || liveHead === "moved") return holdFor("New commit");
+    return UNREADABLE;
   if (summary.verdict !== "passed")
     return holdFor(summary.verdict === "skipped" ? "Review skipped" : "Not reviewed");
-  return checksHold(summary, liveHead === "matched") ?? pullRequestHold(summary);
+  const noPullRequest = summary.path !== "direct" && summary.pr === null;
+  return (
+    checksHold(summary, liveHead === "matched") ??
+    (noPullRequest ? holdFor("No pull request") : null)
+  );
 }
 
 /**
- * Whether Ship can lead nowhere: its answer covers the reviewed commit alone, which is no longer
- * the change's newest, or whose pull request is already merged or closed.
+ * Why Ship can lead nowhere, or null: its answer covers the reviewed commit alone, which is no
+ * longer the change's newest, or whose pull request is already merged or closed.
  */
-export const cannotShip = (
+export function shipOver(
   ship: Pick<ShipPreview, "headMoved" | "path" | "pr"> | null,
   liveHead?: ShipLiveHeadState,
-): boolean =>
-  liveHead === "moved" || (ship !== null && (ship.headMoved !== null || isPullRequestOver(ship)));
+): ShipHold | null {
+  if (liveHead === "moved" || (ship !== null && ship.headMoved !== null))
+    return { reason: "New commit", over: true };
+  // A draft is no reason: most changes ship from one.
+  return ship !== null && isPullRequestOver(ship)
+    ? { reason: `Already ${ship.pr!.state}`, over: true }
+    : null;
+}
 
 const isPullRequestOver = ({ path, pr }: Pick<ShipPreview, "path" | "pr">) =>
   path !== "direct" && (pr?.state === "merged" || pr?.state === "closed");
@@ -461,11 +463,4 @@ function checksHold(summary: ShipSummary, headMatched: boolean): ShipHold | null
   if (!headMatched) return holdFor("Commit not checked");
   // A direct ship often has no CI at all. On a pull request, none may mean none has started.
   return status === "none" && summary.path !== "direct" ? holdFor("No checks yet") : null;
-}
-
-function pullRequestHold(summary: ShipSummary): ShipHold | null {
-  if (summary.path === "direct") return null;
-  if (summary.pr === null) return holdFor("No pull request");
-  // A draft is no reason: most changes ship from one.
-  return isPullRequestOver(summary) ? holdFor(`Already ${summary.pr.state}`) : null;
 }

@@ -1,64 +1,85 @@
 /**
- * Ship on one click, from a banner row or Ship N ready. The click may come long after the page
- * last read a change, so each is read again here and only one that still passes `shipHold` is
- * answered; the others stay open with the reason.
+ * Ship, wherever the user presses it. The press may come long after the page last read a change, so
+ * each is read again here, and this alone decides: one that nothing speaks against is answered, and
+ * so is one with just the reason the user had read. The others stay open and say why.
  */
 import { asksTag } from "../contract/rpc.ts";
-import { isShipApproval, SHIP_ANSWER, shipHold } from "../contract/ship.ts";
+import { isShipApproval, SHIP_ANSWER, shipHold, type ShipHold } from "../contract/ship.ts";
 import { resolveAsk } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { errorMessage, mapLimit } from "./deadline.ts";
 import type { Captain } from "./registry.ts";
 
-export type ShipReadyResult = {
+export type ShipReadyResult = Omit<ShipHold, "reason"> & {
   askId: string;
   state: "answered" | "undelivered" | "stopped";
   reason: string | null;
+  at: number;
 };
 
 /** Live reads at once: each asks GitHub for a head and its checks. */
 const READS = 6;
+/** The longest reason the page may send back as read. */
+const SEEN_MAX = 64;
 
 export async function shipReady(
   deps: CommandDeps,
   captain: Captain,
   askIds: readonly string[],
+  /** What the user had read against the one change that was pressed. */
+  seen?: string,
 ): Promise<ShipReadyResult[]> {
-  const results = new Map<string, ShipReadyResult>();
-  const settle = (askId: string, state: ShipReadyResult["state"], reason: string | null = null) =>
-    results.set(askId, { askId, state, reason });
-  const blocked = new Set(
+  const isBlocked = (taskKey: string | null) =>
     deps.notes
       .onBannerOf(captain.threadId, deps.now())
-      .flatMap((note) => (note.kind === "blocker" && note.taskKey ? [note.taskKey] : [])),
-  );
+      .some((note) => note.kind === "blocker" && note.taskKey === taskKey && taskKey !== null);
   const ids = [...new Set(askIds)];
-  await mapLimit(ids, READS, async (askId) => {
+  // It was read about one change, and says nothing of another.
+  const read = ids.length === 1 ? seen : undefined;
+  /** The question if it still waits for an answer, or else what became of it. */
+  const waiting = (askId: string) => {
     const ask = deps.store.ask(askId);
     if (ask === null || ask.captainId !== captain.threadId || ask.kind !== "ship")
-      return void settle(askId, "stopped", "No longer waiting");
-    // The same click sent twice, as after a lost reply.
+      return { reason: "No longer waiting" };
+    // The same press sent twice, as after a lost reply, is no reason.
     if (ask.answer !== null)
-      return void (isShipApproval(ask.answer)
-        ? settle(askId, "answered")
-        : settle(askId, "stopped", "Already answered"));
-    if (ask.taskKey !== null && blocked.has(ask.taskKey))
-      return void settle(askId, "stopped", "Blocker");
-    deps.ship.evict(askId);
-    const hold = shipHold(await deps.ship.review(deps, captain, ask));
-    if (hold !== null) settle(askId, "stopped", hold.reason);
-  });
-  // One at a time: each answer posts to its task and wakes the same Captain.
-  for (const askId of ids) {
-    if (results.has(askId)) continue;
+      return { reason: isShipApproval(ask.answer) ? null : "Already answered" };
+    // Remind me later was pressed after Ship, while this read the change.
+    return (ask.snoozedUntil ?? 0) > deps.now() ? { reason: "Put off until later" } : ask;
+  };
+  const reads = new Map(
+    await mapLimit(ids, READS, async (askId) => {
+      const ask = waiting(askId);
+      if ("reason" in ask) return [askId, undefined] as const;
+      deps.ship.evict(askId);
+      return [askId, await deps.ship.review(deps, captain, ask)] as const;
+    }),
+  );
+  const ship = async (askId: string): Promise<ShipReadyResult> => {
+    const stopped = (hold: ShipHold, at = deps.now()) =>
+      ({ askId, state: "stopped", ...hold, at }) as const;
+    // Again, as the answers before this one took their time.
+    const ask = waiting(askId);
+    const review = reads.get(askId);
+    if ("reason" in ask || !review) {
+      const reason = "reason" in ask ? ask.reason : "No longer waiting";
+      if (reason === null) return { askId, state: "answered", reason, at: deps.now() };
+      return stopped({ reason });
+    }
+    const hold = shipHold(review, isBlocked(ask.taskKey));
+    if (hold !== null && (hold.over || hold.reason !== read)) return stopped(hold, review.readAt);
     try {
       const { state, notes } = await resolveAsk(deps, askId, SHIP_ANSWER, null);
-      settle(askId, state, state === "undelivered" ? notes.join("; ") : null);
+      const reason = state === "undelivered" ? notes.join("; ") : null;
+      return { askId, state, reason, at: deps.now() };
     } catch (error) {
-      settle(askId, "stopped", errorMessage(error));
+      return stopped({ reason: `Not recorded: ${errorMessage(error)}`.slice(0, SEEN_MAX) });
     }
-  }
+  };
+  // One at a time: each answer posts to its task and wakes the same Captain.
+  const results: ShipReadyResult[] = [];
+  for (const askId of ids) results.push(await ship(askId));
   // A stopped change shows its new facts on the banner at once.
   deps.bb.rpc.experimental_invalidate([asksTag(captain.threadId)]);
-  return ids.map((askId) => results.get(askId)!);
+  return results;
 }
