@@ -210,6 +210,9 @@ test.each(Object.entries(SHIP_CASES))(
       "true",
     ]);
     expect(inks(), how).toEqual(both(colour));
+    if (colour === "red")
+      for (const list of [inBanner, inOverview])
+        expect(inkOf(within(list.container).getByTestId("ship-failed"))).toEqual([COLOUR.red]);
   },
 );
 

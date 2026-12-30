@@ -529,7 +529,7 @@ export const bannerIcon = (item: QueueItem) => ({
  * loads.
  */
 export function shipTone(
-  stands: Partial<Pick<ReturnType<typeof useShipAskReview>, "hold" | "failed" | "sending">>,
+  stands: Pick<ReturnType<typeof useShipAskReview>, "hold" | "failed" | "sending">,
 ): string | undefined {
   const { hold, failed, sending } = stands;
   if (sending) return TASK_TONE_CLASS.muted;

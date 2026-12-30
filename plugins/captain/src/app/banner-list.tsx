@@ -81,6 +81,7 @@ import { hasBlocker, isShipAsk, ShipLines } from "./ship-ask.tsx";
 import { shipStore, useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
 import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
+import { TASK_TONE_CLASS } from "./task-tone.ts";
 import { isStopped } from "./stopped.tsx";
 
 /** A read that failed: what is missing, why, and how to read it again. */
@@ -1245,7 +1246,7 @@ function SentRow({ item, sent }: { item: QueueItem; sent: "sending" | "sent" }) 
     <div className={cn(TOUCH_ROW, "flex min-w-0 items-center pe-2")} data-captain-sent={sent}>
       <span className={ROW_GRID}>
         <RowLine
-          icon={glyph(item, shipTone({ sending: true }))}
+          icon={glyph(item, TASK_TONE_CLASS.muted)}
           title={bannerTitle(item)}
           taskKey={item.task}
           fact={
