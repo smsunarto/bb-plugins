@@ -923,7 +923,9 @@ export function Acceptance({ props }: { props: Props }) {
   const gapsOnly = filter === "gaps" && filterable;
   const list = gapsOnly ? gaps : data.criteria;
   const { first, rest } = splitCriteria(list);
-  const visible = all ? [...first, ...rest] : first;
+  // Open, a failed check still to come would land above rows on screen, so "Show all" waits for the whole list.
+  const foldable = rest.length > 0 && !halfWritten;
+  const visible = all && foldable ? [...first, ...rest] : first;
   const toggle = (key: string) => setOpened((current) => (current === key ? null : key));
   const cellCounts = verdict.cells?.counts ?? null;
   const cells = cellsLine(verdict);
@@ -975,7 +977,7 @@ export function Acceptance({ props }: { props: Props }) {
               ))}
             </ul>
           )}
-          {rest.length > 0 ? <ShowAll count={list.length} noun="checks" open={all} onClick={() => setAll(!all)} /> : null}
+          {foldable ? <ShowAll count={list.length} noun="checks" open={all} onClick={() => setAll(!all)} /> : null}
         </div>
         {/* After the list, and only once every criterion is in, so it moves no row that is on screen. */}
         {halfWritten ? null : <NeedsYouBox items={verdict.needsYou} />}

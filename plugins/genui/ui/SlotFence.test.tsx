@@ -322,6 +322,31 @@ describe("long evidence lists", () => {
     expect(before).toEqual([...first, "Check 8"]);
   });
 
+  it.each([
+    ["list", (checks: string) => `Acceptance([${checks}`, "])"],
+    ["matrix", (checks: string) => `Acceptance({columns: ["Chrome"], criteria: [${checks.replace(/status: ("\w+")/g, "cells: [$1]")}`, "]})"],
+  ])("offers Show all under a streaming %s only once all of it is in, so no later failure lands above a row", (_, open, close) => {
+    const control = () => within(container).queryByRole("button", { name: /^Show/ });
+    const checks = list(7, { 6: 'status: "failed"' });
+    let before: string[] = [];
+    for (let end = checks.indexOf("}"); end <= checks.length; end++) {
+      render("ui", "streaming", `Card("Fixes", [${open(checks.slice(0, end))}`);
+      expect(control()).toBeNull();
+      expect(rows().slice(0, before.length)).toEqual(before);
+      before = rows();
+    }
+    expect(before).toEqual([...first, "Check 6"]);
+    // The list is whole, though the card around it is still being written.
+    render("ui", "streaming", `Card("Fixes", [${open(checks)}${close}, Text("And`);
+    expect(rows()).toEqual(before);
+    press("Show all 7 checks");
+    expect(rows()).toEqual([...before, "Check 4", "Check 5", "Check 7"]);
+    render("ui", "closed", `Card("Fixes", [${open(checks)}${close}, Text("And a note")])`);
+    expect(rows()).toEqual([...before, "Check 4", "Check 5", "Check 7"]);
+    press("Show fewer");
+    expect(rows()).toEqual(before);
+  });
+
   it("waits for a half-written check instead of calling it untested, until the reply ends", () => {
     const start = `Acceptance([${check(1)}, `;
     render("ui", "streaming", `${start}{name: "Check 2",`);
