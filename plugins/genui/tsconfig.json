@@ -38,6 +38,7 @@
     "hooks",
     "web",
     "preview",
-    "project"
+    "project",
+    "test"
   ]
 }
