@@ -3,13 +3,14 @@
 //
 // Active threads are grouped by who acts next. Every section orders by when
 // each thread arrived on it, most recent first.
-import { definePluginApp } from "@get-bb/plugin-sdk/app";
+import { definePluginApp, experimental_THREAD_INFO_ROW_GROUPS } from "@get-bb/plugin-sdk/app";
 import "./app.css";
 import { ThreadInbox } from "./components/inbox/thread-inbox";
 import { mountNewThreadFabStyle } from "./components/inbox/new-thread-fab-style";
 import { LinearRail } from "./components/nav/linear-rail";
 import { RailHeader } from "./components/nav/rail-header";
 import { CapyNavigation } from "./components/nav/capy-navigation";
+import { BLOCKED_ICON, BlockedCardRow, BlockedInfoRow } from "./components/blocked-details";
 import { ThreadHeaderTitle } from "./components/thread-header-title";
 import { archiveThread, canSettleThread } from "./lib/sidebar-actions-bridge";
 import { newThreadHeaderAction, settleHeaderAction } from "./lib/header-actions";
@@ -57,6 +58,19 @@ export default definePluginApp((app) => {
   app.slots.experimental_threadHeaderTitle({
     id: "scoped-title",
     component: ThreadHeaderTitle,
+  });
+
+  // A blocked thread's reason in its details: bb's context card on a wide pane, else the Info tab.
+  app.experimental_icons.register(BLOCKED_ICON);
+  app.slots.experimental_threadContextCardRow({
+    id: "blocked",
+    group: experimental_THREAD_INFO_ROW_GROUPS.thread,
+    component: BlockedCardRow,
+  });
+  app.slots.experimental_threadInfoRow({
+    id: "blocked",
+    group: experimental_THREAD_INFO_ROW_GROUPS.thread,
+    component: BlockedInfoRow,
   });
 
   // On a phone, New thread and Settle are rows of the open thread's "…" menu.

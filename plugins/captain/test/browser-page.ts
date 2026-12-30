@@ -1,7 +1,7 @@
+import { browserScript } from "@bb-plugins/testing/browser";
 /** The real banner in Chromium, for tests of what only a page with layout can show. */
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { build } from "bun";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { CAPTAIN_EMPTY_HIDE_CSS } from "../src/app/overview-default.ts";
 import { compileClasses, CONTROLS_CSS, ROOT, TOUCH_TYPE } from "./browser-css.ts";
@@ -10,30 +10,10 @@ const CAPTAIN = resolve(ROOT, "plugins/captain");
 
 /** The page's script: the banner and its fixtures, which only name `vitest` for their checks. */
 async function bundle(): Promise<string> {
-  const built = await build({
-    entrypoints: [resolve(CAPTAIN, "test/browser-banner.ts")],
-    target: "browser",
-    format: "iife",
+  return await browserScript(resolve(CAPTAIN, "test/browser-banner.ts"), {
     define: { __BB_PLUGIN_ID__: '"captain"', "process.env.NODE_ENV": '"test"' },
-    plugins: [
-      {
-        name: "browser-fixture",
-        setup(builder) {
-          builder.onResolve({ filter: /^vitest$/ }, () => ({
-            path: "vitest",
-            namespace: "fixture",
-          }));
-          builder.onLoad({ filter: /^vitest$/, namespace: "fixture" }, () => ({
-            contents: "export const expect = null, vi = null;",
-            loader: "js",
-          }));
-        },
-      },
-    ],
+    stub: { specifier: "vite-plus/test", source: "export const expect = null, vi = null;" },
   });
-  const script = built.outputs.find((output) => output.kind === "entry-point");
-  if (!script) throw new Error("Missing browser banner bundle");
-  return script.text();
 }
 
 /** Every word of the sources that draw the banner: its classes are among them. */

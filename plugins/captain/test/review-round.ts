@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect } from "vite-plus/test";
 import type { BaseMove, BaseMoveResult } from "../src/server/base-move.ts";
 import { testGit } from "./git.ts";
 import {

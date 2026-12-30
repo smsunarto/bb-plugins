@@ -1,5 +1,5 @@
 import type { ExecFileException } from "node:child_process";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { runResult } from "./exec-gh.ts";
 import {
   accountExec,

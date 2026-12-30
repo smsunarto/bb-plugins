@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { createCheckoutChat } from "./checkout-chat.ts";
 import type { Store } from "./store.ts";
 

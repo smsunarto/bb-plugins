@@ -1,5 +1,5 @@
 // The look, act, wait loop: frame ids, condition waits, changed-only looks, and batches.
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 
 import { parseReply } from "../src/server/browser.ts";
 import { dragMoves, SauceError } from "../src/server/live.ts";
@@ -132,8 +132,8 @@ test("a batch runs its steps in order and stops at the first failure", async () 
   expect((ran.steps[1] as { met: boolean }).met).toBe(true);
   expect(ran.steps[2]).toMatchObject({ frame: 2 });
   // The run is saved for a caller that was killed before the command printed anything.
-  expect(ran.record).toEndWith("-batch.json");
-  expect(world.saved.at(-1)).toEndWith("-batch.json");
+  expect(ran.record?.endsWith("-batch.json")).toBe(true);
+  expect(world.saved.at(-1)?.endsWith("-batch.json")).toBe(true);
 });
 
 test("a batch's frame id guards its gestures until a look inside it sets a new frame", async () => {

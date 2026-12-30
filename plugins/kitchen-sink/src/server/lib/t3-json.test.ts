@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from "bun:test";
+import { beforeEach, expect, test } from "vite-plus/test";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   clearT3JsonCache,

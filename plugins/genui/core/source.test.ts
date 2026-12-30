@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { compile, dataKey, evaluate, formatDiagnostics, initialState, parseDataFile, type LoadedData, type Program } from "./index";
 import { toMarkdown } from "./markdown";
 import type { UiNode } from "./types";

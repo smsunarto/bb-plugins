@@ -3,7 +3,7 @@
  * pointer, and checks what phoneLayoutIssues reports. Each defect fixture is
  * shaped like the Tasks list that shipped with it (BBP backlog, 2026-11-30).
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { chromium, type Browser, type Page } from "playwright-core";
 import {
   parsePhoneLayoutArgs,

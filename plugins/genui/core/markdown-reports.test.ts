@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { galleryData, markdown, specMarkdown } from "./markdown-test-helpers";
 
 describe("toMarkdown: Findings", () => {

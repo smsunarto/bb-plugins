@@ -3,7 +3,7 @@
 import { Editor } from "@tiptap/core";
 import { experimental_readPromptMentionClipboard as readPill } from "@get-bb/plugin-sdk/app";
 import { TextSelection } from "@tiptap/pm/state";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 import { promptEditorExtensions } from "./prompt-editor-extensions";
 import { findActiveTrigger } from "../mentions/find-active-trigger";
 import {

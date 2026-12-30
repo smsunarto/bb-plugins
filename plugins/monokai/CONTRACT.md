@@ -696,7 +696,7 @@ grammar nor the language server exposes:
 Some renderings need cooperation from language servers, not theme rules:
 
 - `"[typescript][typescriptreact]": { "editor.language.colorizedBracketPairs":
-[["(",")"],["[","]"],["{","}"]] }` — TypeScript opts `<`/`>` into bracket
+  [["(",")"],["[","]"],["{","}"]] }` — TypeScript opts `<`/`>` into bracket
   colorization (Go does not); they are absent from its own `brackets` list, so
   colorizing them buys no matching behavior while an unpaired `>` in a
   comparison can render as `unexpectedBracket` red on correct code. Narrowing

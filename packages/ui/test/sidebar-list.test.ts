@@ -1,11 +1,11 @@
+import { browserScript } from "@bb-plugins/testing/browser";
 /**
  * The sidebar list in Chromium, under the real Tailwind and its own stylesheet:
  * the columns, heights, keys, focus, folds and touch targets every sidebar
  * built from it shares. The numbers are the main sidebar's.
  */
 import { createRequire } from "node:module";
-import { build } from "bun";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { readFileSync } from "node:fs";
 import { compile } from "tailwindcss";
 import { chromium, type Browser, type BrowserContextOptions, type Page } from "playwright-core";
@@ -26,32 +26,14 @@ let script: string;
 let css: string;
 
 beforeAll(async () => {
-  const built = await build({
-    entrypoints: [new URL("./fixtures/sidebar-entry.tsx", import.meta.url).pathname],
-    target: "browser",
+  script = await browserScript(new URL("./fixtures/sidebar-entry.tsx", import.meta.url).pathname, {
     minify: true,
-    define: { "process.env.NODE_ENV": '"production"' },
-    plugins: [
-      {
-        name: "bb-icon",
-        setup(builder) {
-          // bb draws its icons at runtime; any glyph measures the same.
-          builder.onResolve({ filter: /^@get-bb\/plugin-sdk\/app$/ }, () => ({
-            path: "icon",
-            namespace: "bb",
-          }));
-          builder.onLoad({ filter: /.*/, namespace: "bb" }, () => ({
-            contents: `import { createElement } from "react";
+    stub: {
+      specifier: "@get-bb/plugin-sdk/app",
+      source: `import { createElement } from "react";
               export const experimental_Icon = ({ name }) => createElement("svg", { "data-icon": name });`,
-            loader: "js",
-            resolveDir: import.meta.dir,
-          }));
-        },
-      },
-    ],
+    },
   });
-  if (!built.success) throw new AggregateError(built.logs, "sidebar fixture build failed");
-  script = await built.outputs.find((output) => output.path.endsWith(".js"))!.text();
   const tailwind = await compile('@import "tailwindcss";', {
     loadStylesheet: async (id, base) => {
       const path = resolve(id === "tailwindcss" ? "tailwindcss/index.css" : id);

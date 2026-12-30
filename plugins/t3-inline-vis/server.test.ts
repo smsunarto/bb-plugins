@@ -1,6 +1,6 @@
 import { experimental_BbHttpError } from "@get-bb/plugin-sdk";
 import { posix as path } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import plugin, {
   MAX_PREVIEW_BYTES,

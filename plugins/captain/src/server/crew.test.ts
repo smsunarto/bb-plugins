@@ -8,7 +8,7 @@ import { UNBOUND } from "./native-bindings.ts";
 import { TasksError } from "./tasks-client.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vite-plus/test";
 import { isShipApproval } from "../contract/ship.ts";
 import { activeTasksTag, asksTag } from "../contract/rpc.ts";
 import {

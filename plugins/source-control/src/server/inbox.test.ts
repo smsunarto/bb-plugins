@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { reviewReadSchema } from "../contract/host.ts";
 import type { Exec } from "../forge/github.ts";
 import { readInbox, runReviewRead } from "../forge/review.ts";

@@ -1,4 +1,4 @@
-import { beforeEach, afterEach, test, expect } from "bun:test";
+import { beforeEach, afterEach, test, expect } from "vite-plus/test";
 import { fixture, type Fixture, turn } from "./cloud-fixture.ts";
 import { chat, created, who, text, eventually } from "./devin-service.ts";
 import { repoForGitRemote } from "../src/server/cloud/metadata.ts";

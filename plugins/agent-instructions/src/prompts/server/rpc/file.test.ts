@@ -1,8 +1,13 @@
 import * as fs from "node:fs";
 import { join } from "node:path";
-import { expect, spyOn, test } from "bun:test";
+import { expect, test, vi } from "vite-plus/test";
 import { FILES, plugin } from "../../test/fixture.ts";
 import { host } from "../../test/host.ts";
+
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
+});
 
 test("reads one agent file of an installed plugin", async () => {
   const { call } = await host([plugin(FILES)]);
@@ -19,7 +24,7 @@ test("reads one agent file of an installed plugin", async () => {
 test("listing reads each prompt once and opening or saving reads only the selected content", async () => {
   const installed = plugin(FILES);
   const { call } = await host([installed]);
-  const reads = spyOn(fs, "readFileSync");
+  const reads = vi.mocked(fs.readFileSync).mockClear();
   const paths = () =>
     reads.mock.calls
       .map(([path]) => String(path))
@@ -44,6 +49,6 @@ test("listing reads each prompt once and opening or saving reads only the select
     await call("save", { ...ref, previous, content: previous + "More." });
     expect(paths()).toEqual([join(installed.rootDir, ref.path)]);
   } finally {
-    reads.mockRestore();
+    reads.mockClear();
   }
 });

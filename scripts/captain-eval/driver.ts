@@ -1,10 +1,10 @@
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import { benchmark, plan } from "./benchmark.ts";
 import { deadlineMs } from "./provider.ts";
 import { cases } from "./cases.ts";
 
 // This file only runs through the explicit list/run entry point. It isn't
-// discoverable as a test by Bun or the Captain package.
+// included in the workspace test projects.
 const config = JSON.parse(process.env.CAPTAIN_EVAL ?? "{}");
 if (config.action === "list") {
   test("list cases", () => {

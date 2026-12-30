@@ -1,5 +1,5 @@
 import { act, cleanup, createEvent, fireEvent, waitFor, within } from "@testing-library/react";
-import { expect, vi } from "vitest";
+import { expect, vi } from "vite-plus/test";
 import { loadPluginApp, renderSlot, type RenderSlotOptions } from "@get-bb/plugin-sdk/testing/app";
 import {
   noteExpiresAt,

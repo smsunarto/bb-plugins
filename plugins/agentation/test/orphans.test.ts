@@ -3,7 +3,7 @@
 // neither is visible until it happens to a real annotation.
 
 import assert from "node:assert/strict";
-import { test } from "bun:test";
+import { test } from "vite-plus/test";
 
 import { selectOrphans } from "../lib/annotation-hygiene.ts";
 

@@ -1,5 +1,5 @@
 import { Effect, Fiber } from "effect";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import type { ChangeKey } from "../core/ids.ts";
 import {
   createSettleGates,

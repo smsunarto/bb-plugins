@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import type { NoteItem, NoteKind, QueueItem } from "../contract/queue.ts";
 import { notesTag } from "../contract/rpc.ts";
 import * as A from "../../test/app-fixtures.ts";

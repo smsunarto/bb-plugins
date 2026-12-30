@@ -1,4 +1,4 @@
-import { expect, mock, spyOn, test } from "bun:test";
+import { expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
@@ -91,11 +91,11 @@ async function renderWorkspace(
   const registration = app.threadContextCardRows.find((row) => row.id === "workspace");
   const overlay = app.appOverlays.find((entry) => entry.id === "script-editor");
   if (!registration || !overlay) throw new Error("Missing workspace rows or script editor");
-  const create = mock(createTerminal);
-  const gitRead = mock(async () => {
+  const create = vi.fn(createTerminal);
+  const gitRead = vi.fn(async () => {
     throw new Error("Workspace rows must not query Git");
   });
-  const save = mock(async (input: unknown) => ({ scripts: saved(input) }));
+  const save = vi.fn(async (input: unknown) => ({ scripts: saved(input) }));
   // bb's harness copies the sidebar state but keeps this array, so edits reach the rows.
   const threads: object[] = [thread, shown];
   const props = {
@@ -417,7 +417,7 @@ test("a saved script still runs in the owning thread's terminal", async () => {
 });
 
 test("a synchronous failure to close an unopened terminal releases the launch guard", async () => {
-  const closeTerminal = mock((_args: unknown): never => {
+  const closeTerminal = vi.fn((_args: unknown): never => {
     throw new Error("unavailable");
   });
   const { slot, create } = await renderWorkspace(
@@ -496,7 +496,7 @@ test("closing the editor returns focus to the scripts menu button", async () => 
 
 test("deleting the last script returns focus to the row and Undo restores it in place", async () => {
   const devServer = { id: "s1", name: "Dev server", command: "bun run dev" };
-  const success = spyOn(toast, "success");
+  const success = vi.spyOn(toast, "success");
   const { slot, save } = await renderWorkspace([devServer], (input) =>
     (input as { edit: { kind: string } }).edit.kind === "delete" ? [] : [devServer],
   );
@@ -551,7 +551,7 @@ test("closed project script menus skip the other script labels until opened", as
   const other = cached?.scripts[1];
   if (!other) throw new Error("Expected the second script in the project cache");
   const name = other.name;
-  const read = mock(() => name);
+  const read = vi.fn(() => name);
   Object.defineProperty(other, "name", { get: read, configurable: true });
   showRows(true);
   expect(read).not.toHaveBeenCalled();

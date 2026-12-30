@@ -19,7 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { transform, type Rule, type Selector } from "lightningcss";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const REPO_ROOT = resolve(ROOT, "../..");

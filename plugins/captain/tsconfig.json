@@ -2,8 +2,8 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "target": "es2023",
-    "lib": ["es2023", "dom", "dom.iterable"],
-    "types": ["node", "bun-types/vitest"],
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "types": ["node"],
     "jsx": "react-jsx",
     "erasableSyntaxOnly": true,
     "noUncheckedIndexedAccess": true,

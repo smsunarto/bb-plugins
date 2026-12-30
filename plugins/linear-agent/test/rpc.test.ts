@@ -7,7 +7,7 @@ import { BURST, STREAM_RESERVE } from "../src/server/rate-gate.ts";
  * read fails, and never spends the rate gate's reserve. A session that links
  * a thread marks the thread's reads stale.
  */
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vite-plus/test";
 import { STATE_TTL_MS } from "../src/server/rpc.ts";
 import { SECRETS } from "./fixtures.ts";
 import {

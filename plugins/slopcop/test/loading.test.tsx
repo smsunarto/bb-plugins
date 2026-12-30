@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -249,7 +249,22 @@ async function mountInbox(listReviews: (input: { query: string }) => unknown, rp
   const slot = renderSlot(
     panel,
     { subPath: "reviews/first", experimental_search: "q=zzz" },
-    { rpc: { reviewDetail: held, listReviews, ...rpc } },
+    {
+      rpc: {
+        reviewDetail: held,
+        listReviews: (input) => {
+          if (
+            !input ||
+            typeof input !== "object" ||
+            !("query" in input) ||
+            typeof input.query !== "string"
+          )
+            throw new Error("Expected a search query");
+          return listReviews({ query: input.query });
+        },
+        ...rpc,
+      },
+    },
   );
   const Panel = panel.component;
   const search = (value: string) =>

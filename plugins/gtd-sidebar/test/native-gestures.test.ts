@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, it, jest, mock } from "bun:test";
+import { afterEach, describe, it, vi } from "vite-plus/test";
 import type {
   PluginSidebarThread,
   PluginSidebarThreadsState,
@@ -15,17 +15,10 @@ import {
   makeLifecycleApi,
   makeSidebarProjects,
   makeSidebarThread,
-  runIsolatedBunSuite,
   withOpenGate,
 } from "./helpers.ts";
 
-if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
-  it(
-    "gtd-sidebar native gestures pass the isolated React suite",
-    () => runIsolatedBunSuite(import.meta.url, "GTD_NATIVE_GESTURES_TEST_CHILD"),
-    60_000,
-  );
-} else {
+{
   const { setCoarsePointer, setReducedMotion } = installInboxDomShims({
     coarsePointer: true,
     reducedMotion: true,
@@ -68,7 +61,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
   }
 
   const fakeSdkByCalls = new WeakMap<HostCalls, Record<string, unknown>>();
-  mock.module("@get-bb/plugin-sdk/app", () => ({
+  vi.doMock("@get-bb/plugin-sdk/app", () => ({
     ...sdk,
     experimental_useSidebarThreads: () => useHost().sidebar,
     experimental_useRpcRefresh: () => {
@@ -129,12 +122,12 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     }),
   }));
   const openGate = await withOpenGate();
-  mock.module("../hooks/use-list-gate.ts", () => openGate);
-  mock.module("../hooks/use-lifecycle.ts", () => ({ useLifecycle: () => useHost().lifecycle }));
+  vi.doMock("../hooks/use-list-gate.ts", () => openGate);
+  vi.doMock("../hooks/use-lifecycle.ts", () => ({ useLifecycle: () => useHost().lifecycle }));
   const { isLongLivedThread } = await import("../lib/long-lived.ts");
   const EMPTY_NEEDS_YOU: Readonly<Record<string, number>> = {};
   const NO_HIDDEN: ReadonlySet<string> = new Set();
-  mock.module("../hooks/use-captain.ts", () => ({
+  vi.doMock("../hooks/use-captain.ts", () => ({
     useCaptainRoster: () => {
       const host = useHost();
       const available =
@@ -545,7 +538,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
         read + SWIPE_LABEL_FADE_MS <= SWIPE_SETTLE_MS,
         "Read's fade ends within the settle",
       );
-      jest.useFakeTimers();
+      vi.useFakeTimers();
       try {
         act(() => {
           dispatchTouch(row, "touchend", 130, 20);
@@ -553,25 +546,25 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
         assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
         assert.deepEqual(swipeParts(row).labels(), ["1", "0", "0"]);
         act(() => {
-          jest.advanceTimersByTime(pin - 1);
+          vi.advanceTimersByTime(pin - 1);
         });
         assert.deepEqual(swipeParts(row).labels(), ["1", "0", "0"], "Pin is still covered");
         act(() => {
-          jest.advanceTimersByTime(1);
+          vi.advanceTimersByTime(1);
         });
         assert.deepEqual(swipeParts(row).labels(), ["1", "1", "0"]);
         assert.deepEqual(fading(), [false, true, false]);
         act(() => {
-          jest.advanceTimersByTime(read - pin - 1);
+          vi.advanceTimersByTime(read - pin - 1);
         });
         assert.deepEqual(swipeParts(row).labels(), ["1", "1", "0"], "Read is still covered");
         act(() => {
-          jest.advanceTimersByTime(1);
+          vi.advanceTimersByTime(1);
         });
         assert.deepEqual(swipeParts(row).labels(), ["1", "1", "1"]);
         assert.deepEqual(fading(), [false, true, true]);
         act(() => {
-          jest.advanceTimersByTime(SWIPE_SETTLE_MS);
+          vi.advanceTimersByTime(SWIPE_SETTLE_MS);
         });
         assert.deepEqual(swipeParts(row).labels(), ["1", "1", "1"]);
         // The settle's end leaves the fades running.
@@ -582,7 +575,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
         });
         assert.deepEqual(fading(), [false, false, false], "a drag sets labels at once");
       } finally {
-        jest.useRealTimers();
+        vi.useRealTimers();
       }
     });
 
@@ -595,7 +588,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
       const pin = labelRevealDelayMs(1, 100, 192, 192)!;
       const read = labelRevealDelayMs(2, 100, 192, 192)!;
-      jest.useFakeTimers();
+      vi.useFakeTimers();
       try {
         act(() => {
           dispatchTouch(row, "touchstart", 20, 20);
@@ -605,19 +598,19 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
         assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
         assert.deepEqual(swipeParts(row).labels(), ["0", "0", "0"]);
         act(() => {
-          jest.advanceTimersByTime(0);
+          vi.advanceTimersByTime(0);
         });
         assert.deepEqual(swipeParts(row).labels(), ["1", "0", "0"], "Archive is already uncovered");
         act(() => {
-          jest.advanceTimersByTime(pin);
+          vi.advanceTimersByTime(pin);
         });
         assert.deepEqual(swipeParts(row).labels(), ["1", "1", "0"]);
         act(() => {
-          jest.advanceTimersByTime(read - pin);
+          vi.advanceTimersByTime(read - pin);
         });
         assert.deepEqual(swipeParts(row).labels(), ["1", "1", "1"]);
       } finally {
-        jest.useRealTimers();
+        vi.useRealTimers();
       }
     });
 

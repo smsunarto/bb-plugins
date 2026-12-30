@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
-const { fireEvent, waitFor } = await import("@testing-library/react");
+const { cleanup, fireEvent, waitFor } = await import("@testing-library/react");
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { WORKSPACE_CHANGED_CHANNEL } = await import("../src/shared/contract.ts");
 
@@ -126,6 +126,8 @@ function installBrowserLocks() {
 }
 
 beforeEach(() => {
+  // Node 24 has real Web Locks. Only the fake browser election test should use locks.
+  Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
   played = [];
   chimed = [];
   fetched = [];
@@ -147,6 +149,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   expect(mediaPlays).toBe(0);
   HTMLMediaElement.prototype.play = originalPlay;
   globalThis.fetch = originalFetch;

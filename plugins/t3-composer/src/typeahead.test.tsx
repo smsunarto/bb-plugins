@@ -3,7 +3,7 @@
 import { useEffect, useReducer } from "react";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { useComposer } from "@get-bb/plugin-sdk/app";

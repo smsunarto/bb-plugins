@@ -1,12 +1,12 @@
+import { browserScript } from "@bb-plugins/testing/browser";
 /**
  * Menus, submenus, right-click menus, popovers and select lists in a window too short for them,
  * measured in Chromium with real Tailwind CSS and native scrollbars on: the box ends 8px inside the
  * window, its last row can be reached, and a box away from the edges does not move.
  */
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
-import { build, Glob } from "bun";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { globSync, readFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { compile } from "tailwindcss";
 import { chromium, type Browser, type Page } from "playwright-core";
 
@@ -17,47 +17,29 @@ const overlays = ["menu", "submenu", "right-click menu", "popover", "select"];
 const CALLER_CLASSES = ["max-h-[120px]", "overflow-visible"];
 
 let browser: Browser;
-let server: ReturnType<typeof Bun.serve>;
+let markup: string;
 
 beforeAll(async () => {
-  const built = await build({
-    entrypoints: [new URL("./fixtures/overlay-scroll-entry.tsx", import.meta.url).pathname],
-    target: "browser",
-    define: { "process.env.NODE_ENV": '"production"' },
-    plugins: [
-      {
-        // bb's page supplies the icon set; the rows here have no use for it.
-        name: "no-icons",
-        setup(builder) {
-          builder.onResolve({ filter: /^\.\/icon$/ }, () => ({ path: "icon", namespace: "stub" }));
-          builder.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
-            contents: "export const Icon = () => null;",
-            loader: "js",
-          }));
-        },
-      },
-    ],
-  });
-  if (!built.success) throw new AggregateError(built.logs, "overlay fixture build failed");
-  const script = await built.outputs.find((output) => output.path.endsWith(".js"))!.text();
-  const page = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>${await css()}</style><body><div id="root"></div><script type="module">${script.replaceAll("</script", "<\\/script")}</script></body>`;
-  server = Bun.serve({
-    port: 0,
-    fetch: () => new Response(page, { headers: { "content-type": "text/html" } }),
-  });
+  const script = await browserScript(
+    new URL("./fixtures/overlay-scroll-entry.tsx", import.meta.url).pathname,
+    {
+      stub: { specifier: "./icon", source: "export const Icon = () => null;" },
+    },
+  );
+  markup = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>${await css()}</style><body><div id="root"></div><script type="module">${script.replaceAll("</script", "<\\/script")}</script></body>`;
+
   browser = await chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
 }, 120_000);
 
 afterAll(async () => {
   await browser?.close();
-  await server?.stop(true);
 });
 
 /** Tailwind for every class the kit names. */
 async function css(): Promise<string> {
   const src = new URL("../src/", import.meta.url).pathname;
   const names = new Set([...CALLER_CLASSES, "block", "h-8"]);
-  for (const file of new Glob("**/*.{ts,tsx}").scanSync(src))
+  for (const file of globSync("**/*.{ts,tsx}", { cwd: src }))
     for (const [name] of readFileSync(src + file, "utf8").matchAll(/[^\s"'`]+/g)) names.add(name);
   const path = createRequire(import.meta.url).resolve("tailwindcss/index.css");
   const compiler = await compile('@import "tailwindcss";', {
@@ -87,7 +69,10 @@ async function withOpen(
     const query = new URLSearchParams({ rows: String(options.rows), at: options.at ?? "top" });
     if (options.class) query.set("class", options.class);
     if (options.padding !== undefined) query.set("padding", String(options.padding));
-    await page.goto(`${server.url}?${query}`);
+    await page.route("http://overlays.test/**", (route) =>
+      route.fulfill({ contentType: "text/html", body: markup }),
+    );
+    await page.goto(`http://overlays.test/?${query}`);
     const trigger =
       overlay === "select"
         ? page.getByRole("combobox")

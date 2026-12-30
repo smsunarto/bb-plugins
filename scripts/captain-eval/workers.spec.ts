@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { cases } from "./cases.ts";
 import { bb, cmd, prepare } from "./grade.ts";
 import { HEAD, NEXT, PR } from "./world.ts";

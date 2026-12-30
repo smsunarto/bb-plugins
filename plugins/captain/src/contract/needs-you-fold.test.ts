@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { foldNeedsYou, NEEDS_YOU_CAP, type QueueItem } from "./queue.ts";
 import { makeAsk } from "../../test/app-fixtures.ts";
 

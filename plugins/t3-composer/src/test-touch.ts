@@ -1,7 +1,7 @@
 // Touch helpers for long-press tests. They advance fake timers: call vi.useFakeTimers() after
 // any async mount and before the first hold.
 import { act, fireEvent } from "@testing-library/react";
-import { vi } from "vitest";
+import { vi } from "vite-plus/test";
 
 /** bb's CompactLongPressMenu hold. */
 export const LONG_PRESS_MS = 700;

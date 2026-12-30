@@ -1,7 +1,7 @@
 // The Archived shelf: what it reads and when, what it leaves out, and what a
 // row does. The list under it is the real one, gate included.
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import {
   deferred,
@@ -24,7 +24,7 @@ const { buildInboxWindow } = await import("../lib/inbox-window.ts");
 // Counts the rows drawn: each one draws this once.
 const { ModelLogo } = await import("../components/inbox/model-logo.tsx");
 let drawn: string[] = [];
-mock.module("../components/inbox/model-logo.tsx", () => ({
+vi.doMock("../components/inbox/model-logo.tsx", () => ({
   ModelLogo: (props: Parameters<typeof ModelLogo>[0]) => {
     drawn.push(props.thread.id);
     return ModelLogo(props);
@@ -110,6 +110,7 @@ const slotOptions = (threads: readonly PluginSidebarThread[]) => ({
     listExpandedThreads: () => ({ threadIds: [] }),
     listAutomationThreads: () => ({ threadIds: ["shelved-automation"] }),
     listAutoSettle: () => ({ overrides: {} }),
+    listBlocked: () => ({ marks: [] }),
     listGroups: () => ({ groups: [] }),
   },
   sdk: {

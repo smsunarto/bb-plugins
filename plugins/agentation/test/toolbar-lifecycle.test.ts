@@ -1,8 +1,7 @@
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { setImmediate as settle } from "node:timers/promises";
 import type { ToolbarView } from "../lib/toolbar.ts";
 import type { AgentationProps, Annotation } from "../vendor/agentation/dist/index.mjs";
-import { runIsolatedChildTest } from "./fixtures.ts";
 
 type Timer = { at: number; interval: number; callback: () => void };
 type SessionSnapshot = {
@@ -12,14 +11,7 @@ type SessionSnapshot = {
   config: { toolbarEnabled: boolean };
 };
 
-// Bun module mocks survive mock.restore(). Isolate the vendor storage and RPC fakes.
-if (
-  !runIsolatedChildTest(
-    "BB_AGENTATION_LIFECYCLE_CHILD",
-    import.meta.url,
-    "toolbar lifecycle contract",
-  )
-) {
+{
   let active: ReturnType<typeof harness>;
   const originals = new Map<string, PropertyDescriptor | undefined>();
 
@@ -102,7 +94,7 @@ if (
       config: { toolbarEnabled },
     });
     let opening: Promise<SessionSnapshot> | null = null;
-    const call = mock(async (method: string, input: Record<string, unknown>) => {
+    const call = vi.fn(async (method: string, input: Record<string, unknown>) => {
       const route = String(input.sessionId ?? "").replace("session:", "");
       if (method === "openSession") return opening ?? snapshot(String(input.route));
       if (method === "pushAnnotations") {
@@ -168,7 +160,7 @@ if (
       intervalCalls: () => intervalCalls,
       opens: () => call.mock.calls.filter(([method]) => method === "openSession").length,
       pulls: () => call.mock.calls.filter(([method]) => method === "pullSession").length,
-      setView: mock((snapshot: ToolbarView) => {
+      setView: vi.fn((snapshot: ToolbarView) => {
         view = snapshot?.props ?? null;
       }),
       view: () => view,
@@ -205,14 +197,14 @@ if (
     };
   }
 
-  mock.module("../vendor/agentation/dist/index.mjs", () => ({
+  vi.doMock("../vendor/agentation/dist/index.mjs", () => ({
     Agentation: () => null,
     loadAnnotations: (route: string) =>
       JSON.parse(localStorage.getItem(`annotations:${route}`) ?? "[]"),
     saveAnnotations: (route: string, annotations: Annotation[]) =>
       localStorage.setItem(`annotations:${route}`, JSON.stringify(annotations)),
   }));
-  mock.module("../lib/plugin-rpc.ts", () => ({ createRpcClient: () => ({ call: active.call }) }));
+  vi.doMock("../lib/plugin-rpc.ts", () => ({ createRpcClient: () => ({ call: active.call }) }));
 
   async function mount() {
     const { startAnnotationToolbar } = await import("../lib/toolbar.ts");

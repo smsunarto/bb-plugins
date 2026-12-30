@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
@@ -243,8 +243,12 @@ test("the Cloud toggle shows only while the composer's selected provider is Devi
         rpc: TOGGLE_RPC,
       },
     );
-    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-    expect(slot.queryByRole("button", { name: /Cloud/ }) !== null).toBe(visible);
+    if (visible) {
+      expect(await slot.findByRole("button", { name: /Cloud/ })).toBeTruthy();
+    } else {
+      expect(slot.queryByRole("button", { name: /Cloud/ })).toBeNull();
+      expect(slot.inspection.rpcCalls).toHaveLength(0);
+    }
     slot.unmount();
   }
 });
@@ -270,8 +274,7 @@ test("pressing Cloud arms the thread for a Devin Cloud VM", async () => {
       },
     },
   );
-  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-  const button = slot.getByRole("button", { name: "Cloud" });
+  const button = await slot.findByRole("button", { name: "Cloud" });
   expect(button.getAttribute("aria-pressed")).toBe("false");
   await act(async () => fireEvent.click(button));
   expect(button.getAttribute("aria-pressed")).toBe("true");
@@ -326,8 +329,7 @@ test("a failed arm reverts the toggle and says the thread will run locally", asy
       },
     },
   );
-  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-  const button = slot.getByRole("button", { name: "Cloud" });
+  const button = await slot.findByRole("button", { name: "Cloud" });
   await act(async () => fireEvent.click(button));
   await waitFor(() =>
     expect(slot.getByRole("alert").textContent).toBe(

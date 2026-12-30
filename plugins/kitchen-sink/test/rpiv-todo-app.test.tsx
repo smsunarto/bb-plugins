@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { RPIV_TODO_CHANNEL } from "../src/shared/rpiv-todo.ts";
 installDom();
@@ -347,7 +347,7 @@ test("a failing running thread backs off instead of retrying every 1.2s", async 
 
 test("draft edits and unchanged refreshes skip task rows, then only the edited task renders", async () => {
   const icons = await import("../src/app/rpiv-todo/icons.tsx");
-  const pending = spyOn(icons, "SquareIcon");
+  const pending = vi.spyOn(icons, "SquareIcon");
   const threadId = "task-renders";
   let text = "Original";
   const slot = renderSlot(

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react
 import { useLayoutEffect } from "react";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 import {
   deferred,
   makeBranch,

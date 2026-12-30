@@ -3,7 +3,7 @@ import type { experimental_copyToClipboard } from "@get-bb/plugin-sdk/app";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { act, fireEvent } from "@testing-library/react";
 import { toast } from "sonner";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { compile } from "../core";
 import { LiveUi } from "./LiveUi";
 

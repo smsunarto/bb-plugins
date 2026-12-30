@@ -283,7 +283,7 @@
       },
       "afterRemoval": [
         "cd plugins/t3-composer && bun run typecheck && bun run test",
-        "bun test scripts/prompt-banner-contract.test.ts"
+        "vp test run scripts/prompt-banner-contract.test.ts"
       ],
       "verify": "Run on every bb version change, whatever the probe reports: the probe proves only that bb's bundle still renders the shell with the stack grid as its direct child, the PromptStackCard section, the four labels, and the needs-input markers. On a test instance with live's plugins, open a thread with a running background command and a working child, and one with a running background agent: neither card shows after load, and the composer sits where it does in a thread with neither. Give a child a pending question and another a pending permission: the parent's Active child threads card shows collapsed, expanded, and with the question open. The Captain banner, thread context, queued messages, and the parent's own question cards still show. If anything differs, recapture the stacks into scripts/fixtures/bb-0.51-prompt-stack and update hidden-prompt-stack-cards.css."
     },

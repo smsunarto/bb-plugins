@@ -1,5 +1,5 @@
 import { installDom } from "@bb-plugins/testing";
-import { afterEach, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, vi, test } from "vite-plus/test";
 
 installDom();
 const { act, cleanup, fireEvent } = await import("@testing-library/react");
@@ -26,7 +26,7 @@ const announced = parseForecast(feed);
 
 beforeAll(() => {
   process.env.TZ = "America/New_York";
-  setSystemTime(NOW);
+  vi.setSystemTime(NOW);
 });
 afterEach(cleanup);
 
@@ -377,7 +377,7 @@ describe("the app entry", () => {
       await act(async () => {});
       expect([styles(), asked]).toEqual([1, 1]);
       dispose();
-      setSystemTime(NOW + 3_600_000);
+      vi.setSystemTime(NOW + 3_600_000);
       wake();
       expect([styles(), asked]).toEqual([0, 1]);
       const scripts = await mountPluginContentScripts(app, { pluginId: "usage-bar" });
@@ -386,7 +386,7 @@ describe("the app entry", () => {
       expect(styles()).toBe(0);
     } finally {
       globalThis.fetch = realFetch;
-      setSystemTime(NOW);
+      vi.setSystemTime(NOW);
       localStorage.clear();
     }
   });

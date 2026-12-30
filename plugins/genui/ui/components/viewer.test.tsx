@@ -4,7 +4,7 @@
 // offers its picture to the annotator, and leaves a dialog over it alone.
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { ANNOTATE_VIEWER_EVENT, type AnnotatableViewer } from "../annotate";
 import { FullScreen } from "./viewer";
 

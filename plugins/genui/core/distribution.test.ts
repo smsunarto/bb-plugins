@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { autoEdges, boxSummary, histogram, leftOutNote, quantile, readSample } from "./distribution";
 
 describe("quantile: Hyndman & Fan type 7 (R, NumPy, Excel QUARTILE.INC)", () => {

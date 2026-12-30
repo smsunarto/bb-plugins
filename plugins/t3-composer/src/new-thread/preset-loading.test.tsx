@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, screen, waitFor, render } from "@testing-libra
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { useContext, useEffect, type ReactNode } from "react";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
 import { stubMatchMedia } from "../../test-setup";
 import { bbWorld } from "../../test/bb-composer";
 import { ComposerHandleProvider, usePickerComposer } from "../composer-handle";

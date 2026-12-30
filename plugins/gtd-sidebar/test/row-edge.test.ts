@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { describe, it } from "bun:test";
+import { describe, it } from "vite-plus/test";
 import { compactShelfInset, depthStep, grid, shelfInset } from "../lib/inbox-window.ts";
 import { mountPhoneDrawerStyle } from "../lib/phone-drawer-style.ts";
 import { installDom } from "@bb-plugins/testing";

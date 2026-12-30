@@ -71,72 +71,57 @@ This is the route for unreleased work. It puts each plugin in as a **local path 
 git clone https://github.com/smsunarto/bb-plugins
 cd bb-plugins
 bun install                              # one hoisted node_modules at the repo root
-bun run build                            # bb plugin build for every plugin
+bunx --no-install vp run build           # bb plugin build for every plugin
 bb plugin install ./plugins/<id>         # from the repo root
 ```
 
 ## Run workspace checks
 
-`bun install --frozen-lockfile` installs the workspace versions of Bun and
-[Moon](https://moonrepo.dev/). Use `bun run` to pick up those versions even if
-your shell has an older Bun. The first Moon run downloads its JavaScript and
-Bun toolchains. Keep Node 22 on PATH for BB and the SQLite compatibility test.
-The SQLite and canvas packages ship their own native binaries.
-Postinstall prunes packages outside the lockfile, then restores the shared
-UI links BB uses to scan Tailwind classes. This clears stale nested versions
-when switching branches and keeps Bun's download cache intact.
-
-All workspaces use the root TypeScript 7 compiler. Three source checks import
-`typescript6` for the JavaScript compiler API they use to inspect syntax trees.
-
-All workspace suites run on Bun. Existing `vitest` imports and jsdom annotations
-use Bun 1.5's built-in compatibility API and `bun-types/vitest` declarations.
-New tests can import `bun:test` directly. The SDK's fake host and database
-tests use the same `better-sqlite3` driver on Bun and Node. Its test dependency
-and types live at the workspace root.
+Use Node 24.11+ and the Bun version in `package.json`. Run `bun install --frozen-lockfile`
+to install Vite+, prune stale dependencies, and restore the UI links BB scans for Tailwind.
+Use `bunx --no-install vp` wherever the examples say `vp` if you have no global CLI.
 
 ```sh
-bun run check:affected                   # working tree, including downstream consumers
-bun run check:affected --base origin/main --head HEAD
-bun run check                            # lint, typecheck and test everything
-bun run moon run genui:test genui:typecheck  # one plugin, from the repo root
-bun run moon run genui:build                 # restore or rebuild its complete dist/
-bun run test --force                     # rerun every suite without cache hits
+vp check                                  # format, lint, and type checking
+vp run knip                               # unused files and unresolved imports
+vp run check                              # static checks plus all tests
+vp run test:cached                        # reuse successful, isolated library tests
+vp run check:affected                     # branch, working tree, and dependents
+vp run check:affected --base origin/main --head HEAD
+vp test run plugins/genui/core/acceptance.test.ts
+vp test run --project genui
+vp run --filter ./plugins/genui build
+vp run package:check                      # pack and inspect publishable plugins locally
 ```
 
-`bun run test`, `bun run typecheck`, and `bun run build` reuse successful tasks.
-For a focused test, run the package’s own script,
-for example `(cd plugins/genui && bun run test core/acceptance.test.ts)`.
-Use `MOON_CONCURRENCY=2 BUN_TEST_WORKERS=1 bun run check` on a busy machine.
-Checks default to three jobs. The larger suites use two Bun workers per job.
-The browser suites need Chromium and Firefox
-(`bunx playwright-core install --only-shell chromium firefox`). Builds and some tests
-also need the BB CLI.
+Import test helpers from `vite-plus/test`. Each workspace uses the shared
+[project configuration](vite.package.config.ts). The BB SDK isolates temp
+directories and Git configuration for each test run. The browser suites need
+Chromium and Firefox (`bunx playwright-core install --only-shell chromium firefox`).
+Run `vp test run --maxWorkers=2` on a busy machine. Builds and some tests need the BB CLI.
 
-`bun run doctor` and the pre-commit hook run the pinned React Doctor CLI from
-Bun's shared cache. The first scan needs network access to download it.
-
-Moon discovers projects from `plugins/*/package.json` and `packages/*/package.json`.
-Declare shared packages with `workspace:*`. For a test that imports a different
-plugin directly, declare a development dependency in the consumer's `moon.yml`
-as in [GTD Sidebar](plugins/gtd-sidebar/moon.yml). The pre-push hook uses the
-pushed revisions and the same relationships. Test-only imports never trigger
-runtime reloads or pull another plugin into a bundle.
+Vite+ runs staged lint and format checks. React Doctor remains advisory and
+downloads on the first run. The pre-push hook follows local dependencies
+from the pushed revisions. Deleting a workspace input, changing a manifest or
+pushing an unknown range widens the check to the full repository.
 
 Repository documentation keeps the root checks without adding plugin checks.
 This covers top-level Markdown, the plugin and package indexes, Markdown in
 `docs/` and `.agents/skills/`, and the README's hero image. A mixed push still
 checks the affected workspaces and their dependents. Markdown inside a workspace
 can be a runtime input, such as a plugin's instructions.
+`vp run check:affected` also checks formatting on edited repository Markdown.
 
-Linked worktrees share cached checks. On a cache miss, overlapping Moon tests,
-typechecks and lint runs with the same task hash share one execution. Each caller
-gets the output and exit status. A failed check can be retried immediately.
-Use `--force` for an independent run.
-
-BB source maps contain absolute paths, so
-build results stay specific to the checkout. If a direct BB build overwrites
-the files in `dist/`, the next Moon build verifies and restores them.
+Pin shared versions in the root Bun catalog. The two editors use different
+major versions of Tiptap and keep those ranges local. Libraries under `packages/`
+export source directly. Extend [the library TypeScript config](packages/tsconfig.base.json)
+for erasable syntax. Use explicit subpaths for separate entry points.
+Declare local dependencies with `workspace:*`. A plugin may import another
+plugin only in tests. Declare it in `devDependencies` as in
+[GTD Sidebar](plugins/gtd-sidebar/package.json). These edges affect checks
+but never cause runtime reloads. Vite+ schedules BB builds after the UI links
+are in place. BB's watcher can overwrite `dist/` and source maps embed
+checkout paths, so bundles are rebuilt locally.
 
 ## Develop a plugin
 
@@ -188,7 +173,7 @@ This repository does not manage BB checkouts, ports, or server processes.
 ## Amp orbs
 
 Fresh orbs run `.agents/setup`: it installs missing native-build prerequisites,
-uses the Bun version in `package.json` and Node 22.19+, installs the latest BB CLI,
+uses the Bun version in `package.json` and Node 24.11+, installs the latest BB CLI,
 checks its native modules, and installs the frozen workspace lockfile. Repeated
 runs reuse installed tools and dependencies. If the registry is unavailable,
 setup keeps an already installed BB release; a fresh install requires network access.

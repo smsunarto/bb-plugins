@@ -2,7 +2,7 @@
 // The composer's touch controls whose tooltip never shows on a phone open bb's long-press
 // drawer: the context chip and the file tile, mounted in the real composer.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
   ComposerAttachment,

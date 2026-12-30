@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "bun:test";
+import { describe, it } from "vite-plus/test";
 import { relativeTimeLabel } from "../lib/relative-time.ts";
 
 const NOW = 1_000_000_000;

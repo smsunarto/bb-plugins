@@ -1,10 +1,14 @@
 /** The stylesheet a page in Chromium needs to lay out a plugin's markup, which jsdom cannot do. */
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { createRequire } from "node:module";
 import { compile } from "tailwindcss";
 
 const require = createRequire(import.meta.url);
-const CONTROLS_CSS = readFileSync(new URL("../../ui/src/controls.css", import.meta.url), "utf8");
+const CONTROLS_CSS = readFileSync(
+  resolve(import.meta.dirname, "../../ui/src/controls.css"),
+  "utf8",
+);
 
 /** bb's type scale where it differs from Tailwind's, larger on a phone (its theme.css). */
 const BB_THEME = `@theme {

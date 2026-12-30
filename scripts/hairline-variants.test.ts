@@ -9,9 +9,8 @@
  * This finds every such variant the workspace's plugins and packages use and
  * fails until bb-monokai.css restates it (see its "Hairline edges" section).
  */
-import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { Glob } from "bun";
+import { describe, expect, test } from "vite-plus/test";
+import { globSync, readFileSync } from "node:fs";
 
 const theme = readFileSync("plugins/monokai/themes/bb-monokai.css", "utf8");
 
@@ -31,7 +30,9 @@ function cssClass(name: string): string {
 
 function conditionalBorderUtilities(): Map<string, string> {
   const found = new Map<string, string>();
-  for (const file of new Glob("{plugins,packages}/*/**/*.{ts,tsx}").scanSync(".")) {
+  for (const file of globSync("{plugins,packages}/*/**/*.{ts,tsx}", {
+    exclude: ["**/node_modules/**", "**/dist/**"],
+  })) {
     if (/(^|\/)(node_modules|dist)\//.test(file) || file.endsWith(".test.ts")) continue;
     for (const match of readFileSync(file, "utf8").matchAll(UTILITY)) {
       if (!found.has(match[1]!)) found.set(match[1]!, file);

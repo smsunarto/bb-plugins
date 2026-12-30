@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
@@ -225,7 +225,7 @@ test("touch needs a screenshot to fix the coordinate frame", async () => {
   expect(await code(tools.tap(a, { x: 0.5, y: 0.5 }))).toBe("no_frame");
   const shot = (await tools.look(a, { label: "Title Screen" })) as Record<string, unknown>;
   expect(shot).toMatchObject({ width: 2340, height: 1080, rotation: 90 });
-  expect(saved.at(-1)).toEndWith("-title-screen.png");
+  expect(saved.at(-1)?.endsWith("-title-screen.png")).toBe(true);
 
   await tools.drag(a, { x: 0.18, y: 0.8, toX: 0.26, toY: 0.8, holdMs: 2000 });
   await tools.tap(a, { x: 0.5, y: 0.5 });
@@ -297,8 +297,8 @@ test("the device log is saved and grep returns matching lines", async () => {
   expect(log.matches[0]).toBe("Unity boom");
   // Long logcat lines are cut so one payload cannot flood the tool result.
   expect(log.matches[1]).toHaveLength(401);
-  expect(log.path).toEndWith("-device.log");
-  expect(saved.at(-1)).toEndWith("-device.log");
+  expect(log.path?.endsWith("-device.log")).toBe(true);
+  expect(saved.at(-1)?.endsWith("-device.log")).toBe(true);
 });
 
 test("a slow save to one thread's host does not hold up other threads", async () => {

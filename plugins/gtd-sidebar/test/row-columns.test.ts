@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, it } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { chromium, type Browser } from "playwright-core";
 import { compile } from "tailwindcss";
@@ -176,6 +176,7 @@ function mount({
         listExpandedThreads: () => ({ threadIds: PARENTS }),
         listAutomationThreads: () => ({ threadIds: onShelf("automation") }),
         listAutoSettle: () => ({ overrides: {} }),
+        listBlocked: () => ({ marks: [] }),
         listGroups: () => ({ groups: [GROUP] }),
         captains: () => ({ ids: CAPTAINS }),
         hiddenCaptains: () => (captainsPlaced ? { ids: SHELVED } : held()),

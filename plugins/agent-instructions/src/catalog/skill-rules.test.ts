@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { parseFrontmatter, pathProblems, SKILL_NAME_PATTERN } from "./skill-rules.ts";
 
 describe("skill names follow bb's contract", () => {

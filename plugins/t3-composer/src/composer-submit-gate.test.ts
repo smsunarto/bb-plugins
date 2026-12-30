@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { ExperimentalComposerAction } from "@get-bb/plugin-sdk/app";
 import { canRunAction, type ComposerSubmitContext } from "./composer-submit-gate";
 

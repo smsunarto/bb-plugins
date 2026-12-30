@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { gallery, galleryJson, markdown, markdownWithValues } from "./markdown-test-helpers";
 
 // Board, Roadmap, and Status read today from the clock; every case runs on 2026-10-10 at noon.

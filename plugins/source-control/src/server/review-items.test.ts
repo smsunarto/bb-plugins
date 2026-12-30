@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { succeeded, type Problem, type PullRequest } from "../core/change.ts";
 import type { ChangeKey } from "../core/ids.ts";

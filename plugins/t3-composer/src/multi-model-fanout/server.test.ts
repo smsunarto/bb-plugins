@@ -1,6 +1,6 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { NewThreadRequest } from "@get-bb/plugin-sdk";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import plugin from "../../server";
 import type { StartThreadsRequest } from "../new-thread/contract";
 

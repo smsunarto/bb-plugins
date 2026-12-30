@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** A ship question's facts lie flat on the banner, and each shows once. */
 import { waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vite-plus/test";
 import { surface } from "@bb-plugins/ui/surface";
 import type { ShipReviewResult, ShipSummary } from "../contract/ship.ts";
 import { shipAskTitle } from "./ship-ask.tsx";

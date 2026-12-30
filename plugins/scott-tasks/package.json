@@ -53,18 +53,20 @@
   ],
   "scripts": {
     "dev": "bb plugin dev .",
-    "build": "bb plugin build .",
-    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-scott-tasks.tsbuildinfo",
-    "test": "bun test --isolate --timeout=20000"
+    "build": "vp run bundle",
+    "typecheck": "vp check --no-fmt --no-lint",
+    "test": "vp test run"
   },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.343",
-    "@types/markdown-it": "^14.1.2",
-    "@types/node": "^22.0.0",
-    "bun-types": "1.5.0"
+    "@get-bb/plugin-sdk": "catalog:",
+    "@smsunarto/bb-plugin-captain": "workspace:*",
+    "@smsunarto/bb-plugin-linear-agent": "workspace:*",
+    "@types/markdown-it": "catalog:",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
   },
   "dependencies": {
-    "markdown-it": "^14.3.3",
-    "zod": "^4.3.6"
+    "markdown-it": "catalog:",
+    "zod": "catalog:"
   }
 }

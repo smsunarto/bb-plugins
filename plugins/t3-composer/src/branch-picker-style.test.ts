@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { BRANCH_PICKER_CSS, mountBranchPickerStyle } from "./branch-picker-style";
 
 const styles = () => document.head.querySelectorAll("style[data-t3-branch-picker-style]");

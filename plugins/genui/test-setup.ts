@@ -1,4 +1,4 @@
-import { afterAll, vi } from "vitest";
+import { afterAll, vi } from "vite-plus/test";
 
 // Some browser features are read at module load, before a test can stub them.
 if (typeof matchMedia === "undefined") {

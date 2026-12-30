@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { groupDirective, parseDirective, parseGroup } from "./directive.ts";
 import { changeKeySchema } from "./ids.ts";
 

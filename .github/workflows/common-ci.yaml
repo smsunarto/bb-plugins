@@ -8,11 +8,6 @@ on:
 permissions:
   contents: read
 
-# Reserve 5 GB of each 25 GB runner cache for Bun, apt and browser downloads.
-env:
-  MOON_CACHE_CAS_MAX_SIZE: 20gb
-  MOON_PIPELINE_CACHE_LIFETIME: 90 days
-
 # A second push to a branch makes the first run's verdict irrelevant.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -21,8 +16,6 @@ concurrency:
 jobs:
   # Each job needs its own cache volume. Concurrent jobs on the same volume
   # would only retain the last finisher's results. Keep forks separate.
-  # Moon resolves the PR base even on full runs. Fetch the base refs and
-  # merge history from the Namespace Git mirror in all three jobs.
   lint:
     name: Lint
     runs-on: namespace-profile-linux-8vcpu-16gb-cached;overrides.cache-tag=bb-plugins-${{ github.event.pull_request.head.repo.id || github.repository_id }}-lint
@@ -35,10 +28,13 @@ jobs:
           bb-cli: "false"
 
       - name: Check generated plugin icons
-        run: bun run icons:check
+        run: vp run icons:check
 
       - name: Lint and typecheck
-        run: bun run moon run :lint :typecheck --concurrency 6
+        run: vp check --quiet
+
+      - name: Find unused files and unresolved imports
+        run: vp run knip
 
   test:
     name: Test
@@ -55,7 +51,7 @@ jobs:
         run: bunx playwright-core install --with-deps --only-shell chromium firefox
 
       - name: Test
-        run: bun run test
+        run: vp run --concurrency-limit 2 test:cached
 
   build:
     name: Build
@@ -67,7 +63,7 @@ jobs:
       - uses: ./.github/actions/setup
 
       - name: Build
-        run: bun run build
+        run: vp run build
 
       - name: Check initial and total JavaScript budgets
         run: bun scripts/bundle-budget.ts
@@ -89,7 +85,7 @@ jobs:
       # pack. bb stats plugin bb.* paths at install time, so an omitted path
       # ships a package that installs nowhere.
       - name: Check npm packages
-        run: bun run package:check
+        run: vp run package:check
 
       - name: Rebuild all publishable frontends with production dependencies
         run: bun scripts/plugin-frontend-check.ts --all

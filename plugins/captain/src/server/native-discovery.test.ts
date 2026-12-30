@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { bound, refusal, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 
 test.each(["collision", "rate_limited", "failed continuation"])(

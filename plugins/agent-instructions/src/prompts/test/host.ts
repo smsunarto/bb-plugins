@@ -1,5 +1,5 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { onTestFinished } from "bun:test";
+import { onTestFinished } from "vite-plus/test";
 import type { InstalledPlugin } from "../server/lib/agent-text.ts";
 import plugin from "../../server/server.ts";
 

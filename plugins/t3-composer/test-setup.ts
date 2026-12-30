@@ -1,5 +1,5 @@
 import { installTestPluginRuntime } from "@get-bb/plugin-sdk/testing/app";
-import { afterAll, vi } from "vitest";
+import { afterAll, vi } from "vite-plus/test";
 
 installTestPluginRuntime();
 

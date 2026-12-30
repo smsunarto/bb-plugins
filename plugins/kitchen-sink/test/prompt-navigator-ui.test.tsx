@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import { useSyncExternalStore } from "react";
 import { installDom } from "@bb-plugins/testing";
 import type {
@@ -40,7 +40,7 @@ const subscribe = (listener: () => void) => {
   return () => hooks.listeners.delete(listener);
 };
 const sdk = { ...(await import("@get-bb/plugin-sdk/app")) };
-void mock.module("@get-bb/plugin-sdk/app", () => ({
+void vi.doMock("@get-bb/plugin-sdk/app", () => ({
   ...sdk,
   experimental_useConversationOutline: (
     _threadId: string,

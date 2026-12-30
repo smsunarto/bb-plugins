@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import type { PublishReport } from "../../catalog/publish.ts";
 import type { Rule } from "../../shared/rules.ts";
 import { publishFindings } from "./publish.ts";

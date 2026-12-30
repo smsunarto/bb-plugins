@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { formatAmount, formatDelta, formatPercent, niceTicks, significant, unitInfo } from "./perf-units";
 
 describe("unitInfo", () => {

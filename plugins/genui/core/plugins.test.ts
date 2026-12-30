@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { compile, evaluate, formatDiagnostics, initialState } from "./index";
 import { projectProblems, projectRequests, toMarkdown, toMarkdownWithProject } from "./markdown";
 import {

@@ -78,28 +78,28 @@
   "dependencies": {
     "@bb-plugins/instructions": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
-    "@get-bb/plugin-sdk": "0.6.343",
-    "@radix-ui/react-slot": "^1.5.0",
-    "@radix-ui/react-toggle": "^1.2.1",
-    "@radix-ui/react-toggle-group": "^1.2.1",
-    "zod": "^4.3.6"
+    "@get-bb/plugin-sdk": "catalog:",
+    "@radix-ui/react-slot": "catalog:",
+    "@radix-ui/react-toggle": "catalog:",
+    "@radix-ui/react-toggle-group": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@bb-plugins/testing": "workspace:*",
-    "@radix-ui/react-popover": "^1.1.19",
-    "@types/node": "^22.0.0",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "bun-types": "1.5.0",
-    "react": "19.2.8",
-    "react-dom": "19.2.8",
-    "sonner": "^1.7.4"
+    "@radix-ui/react-popover": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "sonner": "catalog:",
+    "vite-plus": "catalog:"
   },
   "scripts": {
     "dev": "bb plugin dev .",
-    "build": "bb plugin build .",
-    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-agentation.tsbuildinfo",
-    "test": "bun test --timeout=30000 test/*.test.ts",
+    "build": "vp run bundle",
+    "typecheck": "vp check --no-fmt --no-lint",
+    "test": "vp test run",
     "clean": "rm -rf dist"
   },
   "bundledDependencies": [

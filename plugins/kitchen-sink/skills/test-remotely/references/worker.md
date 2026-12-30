@@ -42,7 +42,7 @@ lists arguments. Preserve the run ID across capacity reservations and reports.
    through 1Password. Reacquire the setup reservation for shared machine changes.
    Never reset another test's checkout or silently switch to the latest branch tip.
 4. Acquire a test reservation with `claim --run <run-id> --cpus <budget>
---memory-gib <budget>`, plus repeated `--resource <shared-resource>` when needed.
+   --memory-gib <budget>`, plus repeated `--resource <shared-resource>` when needed.
    Desktop capture requires `--resource desktop`. Give every browser session,
    profile, port, database, output directory, and local app instance a unique run
    namespace. Honor the CPU/memory budget in build/test worker flags. If no slot
@@ -68,5 +68,5 @@ lists arguments. Preserve the run ID across capacity reservations and reports.
    manifest JSON to the parent, which runs `receive` locally. Retain originals
    until the parent confirms receipt. Show media inline using media:demo.
 8. Stop only your servers, browsers, displays, and recorders, then `release --run
-<run-id>`. Preserve evidence. On failure, report remaining processes and the
+   <run-id>`. Preserve evidence. On failure, report remaining processes and the
    reservation so the parent can arrange cleanup. Never clear someone else's work.

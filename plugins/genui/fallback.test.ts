@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { DataRequest, LoadedData } from "./core";
 import { brokenUiBlocks, checkSpec, mayHaveUiBlock, renderReplyMarkdown } from "./fallback";
 import { compile, evaluate, initialState } from "./core";

@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { prepare } from "./grade.ts";
 import { inputKey } from "./benchmark.ts";
 import { cases } from "./cases.ts";

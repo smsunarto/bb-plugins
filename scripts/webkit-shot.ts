@@ -23,6 +23,7 @@
  * input, and `pointer: coarse` does not match. A defect it shows is real in
  * WebKit; a clean result is not proof for a phone.
  */
+import { setTimeout as sleep } from "node:timers/promises";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -219,7 +220,7 @@ export async function main(argv: string[]): Promise<number> {
     env: { ...process.env, XDG_CACHE_HOME: join(scratch, "cache") },
   });
   try {
-    for (let i = 0; i < 50 && !existsSync(`/tmp/.X11-unix/X${display}`); i++) await Bun.sleep(100);
+    for (let i = 0; i < 50 && !existsSync(`/tmp/.X11-unix/X${display}`); i++) await sleep(100);
     const job = {
       url: args.url,
       out,

@@ -2,7 +2,7 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
-    "types": ["bun", "bun-types/vitest"]
+    "types": ["bun", "node"]
   },
-  "include": ["scripts"]
+  "include": ["scripts", "vite*.ts"]
 }

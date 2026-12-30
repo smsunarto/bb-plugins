@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { readFileSync } from "node:fs";
 import { installDom } from "@bb-plugins/testing";
 
@@ -41,7 +41,7 @@ function bbCard() {
   };
   draw();
   saved.draw.add(draw);
-  const pressed = mock(() => setOpen(!saved.open));
+  const pressed = vi.fn(() => setOpen(!saved.open));
   toggle.addEventListener("click", pressed);
   const isOpen = () => toggle.getAttribute("aria-expanded") === "true";
   return { holder, card, section, line, toggle, isOpen, pressed };

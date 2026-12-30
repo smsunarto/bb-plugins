@@ -1,0 +1,3 @@
+# Isolate tests that initialize their own Git repositories from the checkout.
+unset $(git rev-parse --local-env-vars)
+exec bun scripts/pre-push.ts

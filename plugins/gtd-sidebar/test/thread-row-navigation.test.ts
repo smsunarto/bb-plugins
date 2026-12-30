@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { afterAll, afterEach, beforeEach, describe, it, jest, mock, spyOn } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 import type {
   BbNavigate,
   PluginBoundThreadAction,
@@ -29,18 +29,11 @@ import {
   makeSettledThread,
   makeSidebarProjects,
   makeSidebarThread,
-  runIsolatedBunSuite,
   withElementAnimate,
   withOpenGate,
 } from "./helpers.ts";
 
-if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
-  it(
-    "thread row navigation passes the isolated React suite",
-    () => runIsolatedBunSuite(import.meta.url, "GTD_ROW_NAVIGATION_TEST_CHILD"),
-    60_000,
-  );
-} else {
+{
   const { window: domWindow, layout, setCoarsePointer, setReducedMotion } = installInboxDomShims();
   const { act, cleanup, configure, fireEvent, screen, waitFor, within } =
     await import("@testing-library/react");
@@ -151,8 +144,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   // single client across CapyNavigation and ThreadInbox.
   const fakeSdkByActions = new WeakMap<HostActions, Record<string, unknown>>();
   // InboxList reads the sidebar once per render, including render-phase retries.
-  const inboxRender = mock(() => {});
-  mock.module("@get-bb/plugin-sdk/app", () => ({
+  const inboxRender = vi.fn(() => {});
+  vi.doMock("@get-bb/plugin-sdk/app", () => ({
     ...sdk,
     experimental_useSidebarThreads: () => {
       inboxRender();
@@ -238,10 +231,10 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     },
   }));
   const openGate = await withOpenGate();
-  mock.module("../hooks/use-list-gate.ts", () => openGate);
-  mock.module("../hooks/use-lifecycle.ts", () => ({ useLifecycle: () => useHost().lifecycle }));
+  vi.doMock("../hooks/use-list-gate.ts", () => openGate);
+  vi.doMock("../hooks/use-lifecycle.ts", () => ({ useLifecycle: () => useHost().lifecycle }));
   // Every row body calls this once per render, and nothing else does.
-  const rowBodyRender = spyOn(
+  const rowBodyRender = vi.spyOn(
     await import("../components/inbox/status-slot.tsx"),
     "useRowDescribedBy",
   );
@@ -285,8 +278,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     return makeLifecycleApi(
       snoozedIds,
       {
-        snooze: mock<LifecycleApi["snooze"]>(() => {}),
-        unsnooze: mock<LifecycleApi["unsnooze"]>(() => {}),
+        snooze: vi.fn<LifecycleApi["snooze"]>(() => {}),
+        unsnooze: vi.fn<LifecycleApi["unsnooze"]>(() => {}),
       },
       wakeAt,
     );
@@ -298,15 +291,15 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
    */
   function actions() {
     return {
-      open: mock<BbNavigate["toThread"]>(() => {}),
-      openNewThread: mock<BbNavigate["toCompose"]>(() => {}),
-      rename: mock(async (_threadId: string, _title: string) => {}),
-      copyLink: mock((_threadId: string) => {}),
-      setPinned: mock((_threadId: string, _pinned: boolean) => {}),
-      setRead: mock((_threadId: string, _read: boolean) => {}),
-      setNotifications: mock((_threadId: string, _level: string | undefined) => {}),
-      archive: mock((_threadId: string) => {}),
-      requestDelete: mock((_threadId: string) => {}),
+      open: vi.fn<BbNavigate["toThread"]>(() => {}),
+      openNewThread: vi.fn<BbNavigate["toCompose"]>(() => {}),
+      rename: vi.fn(async (_threadId: string, _title: string) => {}),
+      copyLink: vi.fn((_threadId: string) => {}),
+      setPinned: vi.fn((_threadId: string, _pinned: boolean) => {}),
+      setRead: vi.fn((_threadId: string, _read: boolean) => {}),
+      setNotifications: vi.fn((_threadId: string, _level: string | undefined) => {}),
+      archive: vi.fn((_threadId: string) => {}),
+      requestDelete: vi.fn((_threadId: string) => {}),
     };
   }
   type HostActions = ReturnType<typeof actions>;
@@ -565,17 +558,17 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
    * press reach its menu early.
    */
   function onHeldClock(hold: (advance: (ms: number) => void) => void) {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     const advance = (ms: number) =>
       act(() => {
-        jest.advanceTimersByTime(ms);
+        vi.advanceTimersByTime(ms);
       });
     try {
       advance(300); // Start beyond the drag click guard's first 200ms.
       hold(advance);
     } finally {
       cleanup();
-      jest.useRealTimers();
+      vi.useRealTimers();
     }
   }
 
@@ -842,7 +835,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         settledAgo("under-open", 20, { parentThreadId: "active" }),
         thread("active"),
       ]);
-      const unarchive = mock(host.unarchive);
+      const unarchive = vi.fn(host.unarchive);
       const view = mount({ ...host, unarchive });
       open(view.slot);
       // The family comes first: `deep` is its newest settle.
@@ -876,7 +869,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           thread("hidden-mine", { parentThreadId: "mine" }),
         ].map((entry) => [entry.id, entry]),
       );
-      const readThreads = mock(async ({ threadIds = [] }: { threadIds?: readonly string[] }) =>
+      const readThreads = vi.fn(async ({ threadIds = [] }: { threadIds?: readonly string[] }) =>
         threadIds.flatMap((id) => unlisted.get(id) ?? []),
       );
       const host = {
@@ -918,7 +911,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
 
     it("reads parents once connected, stops an outdated read, and skips threads already left out", async () => {
       const signals: AbortSignal[] = [];
-      const readThreads = mock(
+      const readThreads = vi.fn(
         ({ signal }: { threadIds?: readonly string[]; signal?: AbortSignal }) => {
           signals.push(signal!);
           return new Promise<never>(() => {});
@@ -955,7 +948,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         [1, 1],
         [3 * 24 * 60, 0],
       ] as const) {
-        const fetchNextPage = mock(async () => {});
+        const fetchNextPage = vi.fn(async () => {});
         const host = hostState([settledAgo("crew", minutes, { originPluginId: "captain" })]);
         const experimental_archived = {
           status: "ready" as const,
@@ -973,7 +966,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
 
     it("leaves a thread out while its parent is still being read, and retries", async () => {
       let failures = 1;
-      const readThreads = mock(async () => {
+      const readThreads = vi.fn(async () => {
         if (failures-- > 0) throw new Error("offline");
         return [thread("hidden-crew", { parentThreadId: "captain" })];
       });
@@ -1272,7 +1265,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         cancel() {},
       }),
       async () => {
-        const measure = mock((_element: HTMLButtonElement | null) => {});
+        const measure = vi.fn((_element: HTMLButtonElement | null) => {});
         function Content({ open }: { open: boolean }) {
           return createElement(
             SlidingDisclosure,
@@ -1332,7 +1325,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
 
   it("folds at once under reduced motion: no fade, slide, mask or exit copy", async () => {
     const { SlidingDisclosure } = await import("../components/inbox/sliding-disclosure");
-    const animate = mock(() => ({ finished: new Promise<void>(() => {}), cancel() {} }));
+    const animate = vi.fn(() => ({ finished: new Promise<void>(() => {}), cancel() {} }));
     await withElementAnimate(animate, () => {
       function Content({ open }: { open: boolean }) {
         return createElement(
@@ -1345,7 +1338,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const slot = renderSlot({ component: Content }, { open: true });
       try {
         const panel = slot.container.querySelector<HTMLDivElement>("[data-gtd-disclosure]")!;
-        const cloneNode = spyOn(panel, "cloneNode");
+        const cloneNode = vi.spyOn(panel, "cloneNode");
         slot.lifecycle.rerender(createElement(Content, { open: false }));
         assert.equal(cloneNode.mock.calls.length, 0, "no exit snapshot is taken");
         assert.equal(panel.childElementCount, 0, "no exit copy");
@@ -1694,9 +1687,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       "keeps event identity while committing new callbacks with strict mode=%s",
       (reactStrictMode) => {
         configure({ reactStrictMode });
-        const first = mock(() => {});
-        const second = mock(() => {});
-        const observe = mock<EventProbeProps["observe"]>(() => {});
+        const first = vi.fn(() => {});
+        const second = vi.fn(() => {});
+        const observe = vi.fn<EventProbeProps["observe"]>(() => {});
         const slot = renderSlot({ component: EventBoundary }, { callback: first, observe });
         const event = observe.mock.calls.at(-1)![0];
         slot.lifecycle.rerender(createElement(EventBoundary, { callback: second, observe }));
@@ -1714,10 +1707,10 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     );
 
     it("keeps a suspended render's callback out of the committed event", async () => {
-      const committed = mock(() => {});
-      const speculative = mock(() => {});
-      const final = mock(() => {});
-      const observe = mock<EventProbeProps["observe"]>(() => {});
+      const committed = vi.fn(() => {});
+      const speculative = vi.fn(() => {});
+      const final = vi.fn(() => {});
+      const observe = vi.fn<EventProbeProps["observe"]>(() => {});
       const slot = renderSlot({ component: EventBoundary }, { callback: committed, observe });
       const event = observe.mock.calls.at(-1)![0];
       observe.mockClear();
@@ -2254,7 +2247,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       "opens a project's composer from its group header, mobile=%s",
       (mobile) => {
         const currentActions = actions();
-        const onNavigate = mock(() => {});
+        const onNavigate = vi.fn(() => {});
         const view = mount(
           {
             ...hostState([thread("a"), thread("b", { projectId: "two" })]),
@@ -2504,7 +2497,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     >[0];
     const target = (id: string, archivedAt: number | null = null) =>
       ({ id, projectId: "one", archivedAt }) as HeaderItemInput["thread"];
-    const toCompose = mock(() => {});
+    const toCompose = vi.fn(() => {});
     const itemInput = <Data>(id: string, data: Data, archivedAt: number | null = null) => {
       const context = makeActionContext();
       return {
@@ -2750,8 +2743,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
 
     it("opens and drags with current host callbacks without redrawing an unchanged row", () => {
       const previousActions = actions();
-      const previousNavigate = mock(() => {});
-      const previousPointer = mock<HostState["onSplitPointerDown"]>(() => {});
+      const previousNavigate = vi.fn(() => {});
+      const previousPointer = vi.fn<HostState["onSplitPointerDown"]>(() => {});
       const host = {
         ...hostState([thread("a")]),
         actions: previousActions,
@@ -2759,8 +2752,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       };
       const view = mount(host, { onNavigate: previousNavigate });
       const currentActions = actions();
-      const currentNavigate = mock(() => {});
-      const currentPointer = mock<HostState["onSplitPointerDown"]>(() => {});
+      const currentNavigate = vi.fn(() => {});
+      const currentPointer = vi.fn<HostState["onSplitPointerDown"]>(() => {});
       rowBodyRender.mockClear();
       view.update({
         host: { ...host, actions: currentActions, onSplitPointerDown: currentPointer },
@@ -2784,7 +2777,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
 
     it("settles against the current selection and shelf, then repairs the compose route, leaving the sidebar open", async () => {
       const currentActions = actions();
-      const archiveRequest = mock(() => new Promise<never>(() => {}));
+      const archiveRequest = vi.fn(() => new Promise<never>(() => {}));
       const host = {
         confirmThreadArchive: false,
         archiveRequest,
@@ -2797,8 +2790,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         ]),
         actions: currentActions,
       };
-      const oldNavigate = mock(() => {});
-      const navigate = mock(() => {});
+      const oldNavigate = vi.fn(() => {});
+      const navigate = vi.fn(() => {});
       const view = mount(host, { activeThreadId: "c", onNavigate: oldNavigate });
       view.updateInbox({ activeThreadId: "a", onNavigate: navigate });
       view.setGrouping(false);
@@ -3047,20 +3040,20 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
 
     it("uses current lifecycle actions and general navigation for settled mobile rows", () => {
       const oldLifecycle = lifecycle(["snoozed"]);
-      const oldRestore = mock<HostState["unarchive"]>(async () => ({ ok: true }));
+      const oldRestore = vi.fn<HostState["unarchive"]>(async () => ({ ok: true }));
       const host = {
         ...hostState([thread("active"), thread("snoozed"), settledThread("settled")]),
         lifecycle: oldLifecycle,
         unarchive: oldRestore,
       };
-      const oldNavigate = mock(() => {});
+      const oldNavigate = vi.fn(() => {});
       const view = mount(host, { isCompactViewport: true, onNavigate: oldNavigate });
       expandParked(view.slot);
       const currentLifecycle = lifecycle(["snoozed"]);
-      const currentRestore = mock<HostState["unarchive"]>(async () => ({ ok: true }));
+      const currentRestore = vi.fn<HostState["unarchive"]>(async () => ({ ok: true }));
       const currentActions = actions();
-      const toThread = mock<BbNavigate["toThread"]>(() => {});
-      const onNavigate = mock(() => {});
+      const toThread = vi.fn<BbNavigate["toThread"]>(() => {});
+      const onNavigate = vi.fn(() => {});
       rowBodyRender.mockClear();
       view.update({
         host: {
@@ -3183,7 +3176,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         // A menu per row gave each row its own Radix root, and each root a
         // capturing keydown listener on the document: every key typed
         // anywhere in bb ran one handler per mounted row.
-        const added = spyOn(document, "addEventListener");
+        const added = vi.spyOn(document, "addEventListener");
         const keyListeners = (ids: string[]) => {
           added.mockClear();
           mount(hostState(ids.map((id) => thread(id))), { isCompactViewport });
@@ -3818,7 +3811,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
 
     it("scrolls and changes the active pin in one render each without re-estimating the list", async () => {
-      const estimates = spyOn(await import("../lib/inbox-window.ts"), "estimateInboxItemSize");
+      const estimates = vi.spyOn(await import("../lib/inbox-window.ts"), "estimateInboxItemSize");
       try {
         layout.viewport = 200;
         layout.rowHeight = 36;
@@ -3863,10 +3856,10 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       // Enable the real disclosure start events. Reverse 100ms into a
       // 170ms slide, regardless of how long jsdom takes to render the rows.
       setReducedMotion(false);
-      jest.useFakeTimers();
+      vi.useFakeTimers();
       const advance = (ms: number) =>
         act(() => {
-          jest.advanceTimersByTime(ms);
+          vi.advanceTimersByTime(ms);
         });
       try {
         advance(300); // Start beyond the drag click guard's first 200ms.
@@ -3887,7 +3880,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         );
       } finally {
         cleanup();
-        jest.useRealTimers();
+        vi.useRealTimers();
       }
     });
 
@@ -3933,13 +3926,13 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           reject: (error: Error) => void;
         }
       >();
-      const archiveRequest = mock(
+      const archiveRequest = vi.fn(
         ({ threadId }: { threadId: string }) =>
           new Promise<{ ok: true; archivedThreadIds: string[] }>((resolve, reject) => {
             requests.set(threadId, { resolve, reject });
           }),
       );
-      const unarchive = mock(async ({ threadId }: { threadId: string }) => {
+      const unarchive = vi.fn(async ({ threadId }: { threadId: string }) => {
         serverArchived.delete(threadId);
         return { ok: true as const };
       });
@@ -4047,7 +4040,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
 
     it("puts the row back with a message when bb's archive fails", async () => {
-      const error = spyOn(toast, "error");
+      const error = vi.spyOn(toast, "error");
       try {
         const bb = fakeArchive([thread("a"), thread("b")]);
         const { slot } = bb.view;
@@ -4235,7 +4228,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       it("waits on Settle while an un-settle is on its way, then reads the setting afresh", async () => {
         let finish: () => void = () => {};
         const bb = fakeArchive([thread("a"), thread("b")], {
-          unarchive: mock(
+          unarchive: vi.fn(
             () =>
               new Promise<{ ok: true }>((resolve) => {
                 finish = () => resolve({ ok: true });
@@ -4275,7 +4268,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       });
 
       it("says a settle never started when the list closed before bb's Archive could run", async () => {
-        const error = spyOn(toast, "error");
+        const error = vi.spyOn(toast, "error");
         try {
           let reply: (value: unknown) => void = () => {};
           const bb = fakeArchive([thread("a"), thread("b")]);
@@ -4310,7 +4303,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       });
 
       it("draws what bb reports when the archive's answer is lost", async () => {
-        const error = spyOn(toast, "error");
+        const error = vi.spyOn(toast, "error");
         try {
           const bb = fakeArchive([thread("a"), thread("b")]);
           const { slot } = bb.view;
@@ -4382,7 +4375,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       });
 
       it("restores every thread bb archived from the toast's Undo", async () => {
-        const message = spyOn(toast, "message");
+        const message = vi.spyOn(toast, "message");
         try {
           const bb = fakeArchive([thread("a"), thread("b")]);
           await settleRow(bb.view.slot, "a");
@@ -4403,7 +4396,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
 
     it("restores the row at once from the toast's Undo", async () => {
-      const message = spyOn(toast, "message");
+      const message = vi.spyOn(toast, "message");
       try {
         const bb = fakeArchive([thread("a"), thread("b")]);
         const { slot } = bb.view;
@@ -4425,7 +4418,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
 
     it("keeps the toast's Undo working after the sidebar is reopened", async () => {
-      const message = spyOn(toast, "message");
+      const message = vi.spyOn(toast, "message");
       try {
         const bb = fakeArchive([thread("a"), thread("b")]);
         await settleRow(bb.view.slot, "a");
@@ -4446,7 +4439,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
 
     it("offers no Undo when bb reports another client had already archived it", async () => {
-      const message = spyOn(toast, "message");
+      const message = vi.spyOn(toast, "message");
       try {
         const bb = fakeArchive([thread("a"), thread("b")]);
         await settleRow(bb.view.slot, "a");
@@ -5123,7 +5116,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
 
     it("clicking New Captain in sidebar navigation shares one plugins.list read, opens the dialog, and starts a Captain", async () => {
       const sent: unknown[] = [];
-      const listPlugins = mock(async () => ({ plugins: CAPTAIN_RUNNING }));
+      const listPlugins = vi.fn(async () => ({ plugins: CAPTAIN_RUNNING }));
       const host: HostState = {
         ...hostState([thread("t1"), thread("t2", { projectId: "two" })]),
         listPlugins,

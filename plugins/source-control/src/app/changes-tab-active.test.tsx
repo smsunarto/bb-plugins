@@ -6,7 +6,7 @@
  */
 import { act, cleanup } from "@testing-library/react";
 import type { ComponentType } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { PluginRealtimeConnectionState } from "@get-bb/plugin-sdk/app";
 import { makeBranch, makeCheckoutChange, makeWorkspace } from "../../test/builders.ts";

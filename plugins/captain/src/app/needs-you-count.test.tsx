@@ -5,7 +5,7 @@
  */
 import { experimental_useRpcKeyedQuery as useRpcKeyedQuery } from "@get-bb/plugin-sdk/app";
 import { cleanup, waitFor } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test } from "vite-plus/test";
 import { crewTag, captainContract } from "../contract/rpc.ts";
 import * as A from "../../test/app-fixtures.ts";
 import { captainSession, newCaptain, pendingInteraction } from "../../test/test-host.ts";

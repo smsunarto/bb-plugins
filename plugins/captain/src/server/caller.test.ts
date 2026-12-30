@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BbPluginApi, PluginCliContext } from "@get-bb/plugin-sdk";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import { readCallerFile } from "./caller.ts";
 import { DRIVE_FILE_MAX_BYTES } from "./drive.ts";
 import { Refusal } from "./output.ts";

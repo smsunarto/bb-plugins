@@ -2,7 +2,7 @@
 import { act, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { PluginSettingsState } from "@get-bb/plugin-sdk/app";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 /** The plugin's settings as BB serves them: a store its subscribers re-render from, like BB's query. */
 const settings = vi.hoisted(() => {

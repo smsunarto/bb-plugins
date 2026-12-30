@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
@@ -8,7 +8,7 @@ const { Popover, PopoverContent, PopoverTrigger } = await import("../src/popover
 
 afterEach(() => {
   cleanup();
-  jest.useRealTimers();
+  vi.useRealTimers();
 });
 
 function drawer(): HTMLElement {
@@ -21,7 +21,7 @@ describe("compact drawer entry", () => {
   // A bottom sheet that drew a short placeholder and then its body grew upward after it was on
   // screen (BBP-246). The body is laid out below the screen before the sheet slides in.
   test("lays its body out below the screen, then slides in at its final height", () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     render(
       <CompactViewportOverrideProvider isCompactViewport>
         <Popover open>
@@ -40,7 +40,7 @@ describe("compact drawer entry", () => {
     expect(panel.style.transform).toBe("translate3d(0px, 100%, 0px)");
     expect(panel.getAttribute("data-state")).toBe("open");
 
-    act(() => void jest.advanceTimersByTime(200));
+    act(() => void vi.advanceTimersByTime(200));
     expect(drawer().style.transform).toBe("translate3d(0px, 0px, 0px)");
   });
 });

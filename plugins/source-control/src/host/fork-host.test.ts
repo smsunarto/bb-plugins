@@ -9,7 +9,7 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { githubRemote } from "../../test/forge.ts";
 import { isolate } from "../../test/isolate.ts";

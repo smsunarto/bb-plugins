@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { MAX_PROJECT_SCRIPTS, projectScriptsKey } from "../../shared/thread-details.ts";
 import { editProjectScripts } from "./project-scripts.ts";

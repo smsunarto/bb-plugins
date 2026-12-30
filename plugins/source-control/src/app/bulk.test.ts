@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { makeChangeDetail, makeChangeRow, makeKey } from "../../test/builders.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import type { ChangeDetail, ChangeRow } from "../core/review.ts";

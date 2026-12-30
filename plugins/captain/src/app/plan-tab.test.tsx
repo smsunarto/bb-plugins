@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** A plan question in the side panel: opening it from the banner, and the tab itself. */
 import { act, waitFor } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import type { JsonValue } from "@get-bb/plugin-sdk/app";
 import type { AskItem, QueueItem } from "../contract/queue.ts";

@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { makeBranch as buildBranch, makeChangeFile } from "../../test/builders.ts";
 import type { Branch, Placement, WorkspaceValue } from "../core/change.ts";

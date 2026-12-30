@@ -1,5 +1,5 @@
 // `bb sauce` through the plugin host: argument parsing, the thread rule, and result shapes.
-import { expect, onTestFinished, test } from "bun:test";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 
 import { fraction, milliseconds, parseStep, render } from "../src/server/cli.ts";
@@ -47,7 +47,7 @@ test("the loop runs end to end: start, look, tap with a frame, wait, look, end",
 
   const look = await json(["look", "--label", "title"]);
   expect(look.value).toMatchObject({ frame: 1, width: 2340, height: 1080 });
-  expect(look.value.path).toEndWith("-title.png");
+  expect(look.value.path?.endsWith("-title.png")).toBe(true);
 
   world.onGesture = () => void (world.gray = 200);
   const tap = await json(["tap", "0.93", "0.07", "--frame", "1", "--wait", "stable", "--look"]);
@@ -111,7 +111,7 @@ test("a batch prints every finished step and exits 1 when one fails", async () =
   ]);
   expect(ok.exitCode).toBe(0);
   expect(ok.value).toMatchObject({ ok: true, completed: 3, total: 3 });
-  expect(ok.value.steps[2].path).toEndWith("-lobby.png");
+  expect(ok.value.steps[2].path?.endsWith("-lobby.png")).toBe(true);
   expect(world.sent).toEqual(["tap 0.5 0.9 hold 500"]);
 
   const failed = await json(["batch", "device rotate", "tap 0.1 0.1", "look"]);
@@ -141,7 +141,7 @@ test("shell passes the command through, and log greps the saved device log", asy
 
   const log = await json(["log", "--grep", "unity"]);
   expect(log.value.matches).toEqual(["Unity boom"]);
-  expect(log.value.path).toEndWith("-device.log");
+  expect(log.value.path?.endsWith("-device.log")).toBe(true);
 });
 
 test("plain output is readable key: value lines", async () => {

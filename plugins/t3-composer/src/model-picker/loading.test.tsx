@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { Profiler } from "react";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 import { ComposerHandleProvider, usePickerComposer } from "../composer-handle";
 import { starKey } from "../starred-models/contract";
 import { resetStarredModelsForTest } from "../starred-models/useStarredModels";

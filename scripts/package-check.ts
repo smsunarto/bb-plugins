@@ -1,6 +1,6 @@
 /** Build and inspect every npm tarball without publishing it. */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, globSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -366,8 +366,8 @@ export function packedFrontendProblems(dir: string, manifest: PluginManifest): s
   // BB first accepted v2 artifacts in 0.51. Require the explicit lower bound
   // used by workspace plugins in every alternative of the advertised range.
   const supported = manifest.engines?.bb?.split("||").every((range) => {
-    const floor = /(?:^|\s)>=\s*(\d+\.\d+\.\d+)(?:\s|$)/.exec(range)?.[1];
-    return floor && Bun.semver.order(floor, "0.51.0") >= 0;
+    const floor = /(?:^|\s)>=\s*(\d+)\.(\d+)\.\d+(?:\s|$)/.exec(range);
+    return floor && (Number(floor[1]) > 0 || Number(floor[2]) >= 51);
   });
   if (!supported)
     problems.push("a split frontend requires engines.bb to specify >=0.51.0 or newer");
@@ -397,8 +397,9 @@ export function bundledDependencyRoots(dir: string, manifest: PluginManifest): s
       // installer resolves it from node_modules.
       if (target.label.endsWith(".source")) continue;
       const present = target.entry.includes("*")
-        ? !new Bun.Glob(target.entry).scanSync({ cwd: join(dir, root), onlyFiles: true }).next()
-            .done
+        ? globSync(target.entry, { cwd: join(dir, root), withFileTypes: true }).some((file) =>
+            file.isFile(),
+          )
         : existsSync(join(dir, root, target.entry));
       if (!present) throw new Error(`Missing bundled export ${root}/${target.entry}`);
     }
@@ -431,7 +432,11 @@ function main(): void {
   const plugins = publishableWorkspacePlugins(ROOT);
   console.log(`checking ${plugins.length} plugins\n`);
 
-  run("bun", ["run", "moon", "run", ...plugins.map((plugin) => `${plugin.directory}:build`)], ROOT);
+  run(
+    join(ROOT, "node_modules/.bin/vp"),
+    ["run", ...plugins.flatMap((plugin) => ["--filter", plugin.name]), "bundle"],
+    ROOT,
+  );
 
   for (const plugin of plugins) {
     const { directory: id, dir, manifest } = plugin;

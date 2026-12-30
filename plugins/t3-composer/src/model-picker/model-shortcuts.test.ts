@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { cycleValue, matchModelShortcut, modelShortcutBindings } from "./model-shortcuts";
 
 const when = (all: string[] = [], none: string[] = []) =>

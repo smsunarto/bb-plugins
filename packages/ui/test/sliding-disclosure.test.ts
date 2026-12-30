@@ -1,6 +1,6 @@
 /** The panel every fold in the sidebar slides through: its motion, its exit copy, its clip. */
 import assert from "node:assert/strict";
-import { afterAll, afterEach, beforeEach, describe, it, mock, spyOn } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 import { createElement, type ComponentType } from "react";
 import { installDom } from "@bb-plugins/testing";
 
@@ -79,7 +79,7 @@ it("unmounts live rows before a disclosure exits and ignores an obsolete exit af
       cancel() {},
     }),
     async () => {
-      const measure = mock((_element: HTMLButtonElement | null) => {});
+      const measure = vi.fn((_element: HTMLButtonElement | null) => {});
       function Content({ open }: { open: boolean }) {
         return createElement(
           SlidingDisclosure,
@@ -138,7 +138,7 @@ it("unmounts live rows before a disclosure exits and ignores an obsolete exit af
 });
 
 it("folds at once under reduced motion: no fade, slide, mask or exit copy", async () => {
-  const animate = mock(() => ({ finished: new Promise<void>(() => {}), cancel() {} }));
+  const animate = vi.fn(() => ({ finished: new Promise<void>(() => {}), cancel() {} }));
   await withElementAnimate(animate, () => {
     function Content({ open }: { open: boolean }) {
       return createElement(
@@ -150,7 +150,7 @@ it("folds at once under reduced motion: no fade, slide, mask or exit copy", asyn
     const slot = mount(Content, true);
     try {
       const panel = slot.container.querySelector<HTMLDivElement>("[data-sidebar-disclosure]")!;
-      const cloneNode = spyOn(panel, "cloneNode");
+      const cloneNode = vi.spyOn(panel, "cloneNode");
       slot.lifecycle.rerender(createElement(Content, { open: false }));
       assert.equal(cloneNode.mock.calls.length, 0, "no exit snapshot is taken");
       assert.equal(panel.childElementCount, 0, "no exit copy");

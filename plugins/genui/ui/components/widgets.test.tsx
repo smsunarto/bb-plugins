@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { Profiler } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { Timer } from "./widgets";
 
 let hidden = false;

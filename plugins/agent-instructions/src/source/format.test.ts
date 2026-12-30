@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { ANYWHERE, MAX_INSTRUCTIONS_LENGTH, type Rule } from "../shared/rules.ts";
 import {
   compareOrdered,

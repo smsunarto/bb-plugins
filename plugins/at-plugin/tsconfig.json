@@ -1,7 +1,7 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "types": ["node", "bun-types/vitest"]
+    "types": ["node"]
   },
   "include": ["*.ts"]
 }

@@ -6,7 +6,7 @@ import { BURST, STREAM_RESERVE } from "../src/server/rate-gate.ts";
  * the reserve the tools never spend), and what may reach Linear or the agent.
  */
 import type { PluginAgentToolResult } from "@get-bb/plugin-sdk";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { SECRETS } from "./fixtures.ts";
 import {
   agentLinear,

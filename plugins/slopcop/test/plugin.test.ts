@@ -1,5 +1,5 @@
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { createStore, MIGRATIONS } from "../lib/db";
 import { coverageCode } from "../lib/coverage";
 import { AWAITING_CHILDREN_MARKER } from "../lib/dispatch";

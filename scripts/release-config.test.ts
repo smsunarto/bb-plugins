@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
@@ -121,6 +121,7 @@ test("no private package reaches npm publish", () => {
 
 test("release checks the selected frontend before either publish", () => {
   const workflow = readFileSync(`${ROOT}/.github/workflows/release.yaml`, "utf8");
+  expect(workflow).toContain('vp run --filter "$package_name" --fail-if-no-match build');
   const check = workflow.indexOf("- name: Verify packed frontend before publishing");
   expect(check).toBeGreaterThan(0);
   const step = workflow.slice(check, workflow.indexOf("- name:", check + 8));

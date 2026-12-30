@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "bun:test";
+import { describe, it } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { buildInboxTree, createShelfArrivals, visibleInboxRows } from "../lib/inbox-tree.ts";
 import { isLongLivedThread } from "../lib/long-lived.ts";
@@ -786,6 +786,113 @@ describe("Captains shelf", () => {
       [
         ["cap-pinned", "pinned"],
         ["cap-idle", "nextAction"],
+      ],
+    );
+  });
+});
+
+describe("Blocked shelf", () => {
+  const active = () => "active" as const;
+  const at = (...ids: string[]) => new Map(ids.map((id, i) => [id, { markedAt: 1_000 - i }]));
+  const shelves = (
+    threads: PluginSidebarThread[],
+    sort: Partial<Parameters<typeof buildInboxTree>[2]> = {},
+  ) => buildInboxTree(threads, active, sort as never).map((node) => [node.thread.id, node.shelf]);
+
+  it("stands above Next Action, newest first, whichever way the threads are listed", () => {
+    const threads = ["old", "free", "new"].map((id) => thread({ id }));
+    for (const listed of [threads, [...threads].reverse()])
+      assert.deepEqual(shelves(listed, { blocked: at("new", "old") }), [
+        ["new", "blocked"],
+        ["old", "blocked"],
+        ["free", "nextAction"],
+      ]);
+  });
+
+  it("orders by the end of the turn that marked, for a turn that went on past its mark", () => {
+    const threads = [
+      thread({ id: "early", latestAttentionAt: 5_000 }),
+      thread({ id: "late", latestAttentionAt: 2_000 }),
+    ];
+    assert.deepEqual(shelves(threads, { blocked: at("late", "early") }), [
+      ["early", "blocked"],
+      ["late", "blocked"],
+    ]);
+  });
+
+  it("keeps a marked thread in Waiting while anything of it works, itself or a subthread", () => {
+    const working = thread({ id: "a", indicator: "runtime", runtimeStatus: "active" });
+    assert.deepEqual(shelves([working], { blocked: at("a") }), [["a", "waiting"]]);
+    const family = [
+      thread({ id: "a" }),
+      thread({ id: "child", parentThreadId: "a", indicator: "runtime" }),
+    ];
+    assert.deepEqual(shelves(family, { blocked: at("a") }), [["a", "waiting"]]);
+  });
+
+  it("gives a thread that asks the user something to Next Action, mark or no mark", () => {
+    for (const asks of [
+      { hasPendingInteraction: true },
+      { indicator: "waiting-for-input" },
+    ] as const) {
+      const family = [
+        thread({ id: "a" }),
+        thread({ id: "child", parentThreadId: "a", ...asks }),
+        thread({ id: "own", ...asks }),
+      ];
+      assert.deepEqual(
+        new Map(shelves(family, { blocked: at("a", "own") }) as never),
+        new Map([
+          ["a", "nextAction"],
+          ["own", "nextAction"],
+        ]) as never,
+      );
+    }
+  });
+
+  it("leaves a pinned thread in Pinned, a Captain in Captains, and a parked one parked", () => {
+    const threads = [
+      thread({ id: "pin", isPinned: true }),
+      thread({ id: "parent" }),
+      thread({ id: "pinned-child", parentThreadId: "parent", isPinned: true }),
+      thread({ id: "cap", originPluginId: "captain" }),
+      thread({ id: "snoozed" }),
+      thread({ id: "settled", isArchived: true, archivedAt: 5 }),
+    ];
+    const tree = buildInboxTree(threads, ({ id }) => (id === "snoozed" ? "snoozed" : "active"), {
+      captainIds: new Set(["cap"]),
+      blocked: at(...threads.map(({ id }) => id)),
+    });
+    assert.deepEqual(Object.fromEntries(tree.map((node) => [node.thread.id, node.shelf])), {
+      pin: "pinned",
+      parent: "pinned",
+      cap: "captains",
+      snoozed: "snoozed",
+      settled: "settled",
+    });
+  });
+
+  it("moves a family only when its parent marks itself", () => {
+    const family = [thread({ id: "a" }), thread({ id: "child", parentThreadId: "a" })];
+    assert.deepEqual(shelves(family, { blocked: at("child") }), [["a", "nextAction"]]);
+    assert.deepEqual(shelves(family, { blocked: at("a") }), [["a", "blocked"]]);
+  });
+
+  it("shows a blocked SlopCop or Automation thread, which a folded shelf would hide", () => {
+    const threads = [
+      thread({ id: "slop", originPluginId: "slopcop" }),
+      thread({ id: "auto" }),
+      thread({ id: "quiet" }),
+    ];
+    assert.deepEqual(
+      shelves(threads, {
+        automationIds: new Set(["auto", "quiet"]),
+        blocked: at("slop", "auto"),
+      }),
+      [
+        ["slop", "blocked"],
+        ["auto", "blocked"],
+        ["quiet", "automation"],
       ],
     );
   });

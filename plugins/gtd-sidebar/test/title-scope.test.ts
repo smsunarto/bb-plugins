@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, it, mock } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, it, vi } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { chromium, type Browser } from "playwright-core";
 import { compile } from "tailwindcss";
@@ -116,6 +116,7 @@ async function drawList(title: string, phone = false): Promise<HTMLElement> {
         listExpandedThreads: () => ({ threadIds: ["thr_captain", "thr_next"] }),
         listAutomationThreads: () => ({ threadIds: [] }),
         listAutoSettle: () => ({ overrides: {} }),
+        listBlocked: () => ({ marks: [] }),
         listGroups: () => ({ groups: [] }),
         captains: () => ({ ids: ["thr_captain", "thr_shelved"] }),
         hiddenCaptains: () => ({ ids: ["thr_shelved"] }),
@@ -202,7 +203,7 @@ describe("a row's title", () => {
 });
 
 describe("the open thread's title", () => {
-  const drawHeader = (title: string, run = mock(() => Promise.resolve())) => {
+  const drawHeader = (title: string, run = vi.fn(() => Promise.resolve())) => {
     const thread = { id: "thr_a", title, titleFallback: null };
     const slot = renderSlot(
       header,

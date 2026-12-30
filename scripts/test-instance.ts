@@ -62,6 +62,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  accessSync,
+  constants,
   closeSync,
   openSync,
   existsSync,
@@ -70,6 +72,7 @@ import {
   readdirSync,
   renameSync,
   realpathSync,
+  statSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -908,11 +911,24 @@ async function healthy(state: State): Promise<boolean> {
   }
 }
 
+function executable(name: string, env: NodeJS.ProcessEnv): string | undefined {
+  for (const directory of env.PATH?.split(":") ?? []) {
+    if (!isAbsolute(directory)) continue;
+    const file = join(directory, name);
+    try {
+      accessSync(file, constants.X_OK);
+      if (statSync(file).isFile()) return file;
+    } catch {
+      // Continue searching the test instance's PATH.
+    }
+  }
+}
+
 async function launch(state: State): Promise<State> {
   const { dir, data } = dirs(state.name);
   mkdirSync(data, { recursive: true });
   const env = serverEnv(prepareHome(state.name));
-  const node = Bun.which("node", { PATH: env.PATH ?? "" });
+  const node = executable("node", env);
   if (!node) throw new Error("node is not on PATH");
   startUnit(
     unitName(state.name),
@@ -973,8 +989,9 @@ export function syncSource(src: string, checkout = CHECKOUT): string[] {
     "--exclude=/packages/*/dist",
     "--exclude=node_modules",
     "--exclude=/.git",
-    "--exclude=/.moon/cache",
-    "--exclude=/.moon/docker",
+    "--exclude=/.moon",
+    "--exclude=.vite-plus",
+    "--exclude=/.vite-hooks/_",
     "--exclude=/.claude/",
     "--exclude=/.scratch/",
     "--include=/.bb/plugins.json",
@@ -1002,7 +1019,7 @@ function installDependencies(name: string, pending: string[]): void {
   if (!needsInstall(existsSync(depsOk), pending)) return;
   rmSync(depsOk, { force: true });
   const env = childEnv(prepareHome(name));
-  // Dependency install scripts stay off: lefthook's would repoint the checkout's git hooks.
+  // Run only the workspace postinstall. The mirror does not own Git hooks.
   const install = run("bun", ["install", "--frozen-lockfile", "--ignore-scripts"], {
     cwd: src,
     env,
@@ -1048,7 +1065,7 @@ const shellLiteral = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'"
  */
 export function serverEnv(home: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env = childEnv(home, base);
-  const gh = Bun.which("gh", { PATH: env.PATH ?? "" });
+  const gh = executable("gh", env);
   if (!gh) throw new Error("gh is required for the shared GitHub login");
   const config =
     base.GH_CONFIG_DIR ?? join(base.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "gh");

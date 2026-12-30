@@ -1,6 +1,6 @@
 import "./helpers/dom.ts";
 import "./helpers/bb-keybindings.ts";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "vite-plus/test";
 import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { CHEATSHEET } from "../src/app/cheatsheet.ts";

@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test } from "vite-plus/test";
 import type { ComposerMention } from "@get-bb/plugin-sdk/app";
 import { createElement, Fragment } from "react";
 import { installAgentationDom, makeStoredAnnotation } from "./fixtures.ts";

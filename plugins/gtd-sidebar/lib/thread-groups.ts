@@ -88,6 +88,8 @@ const ACTIVE_SHELF_PRIORITY: readonly InboxShelf[] = [
   "waiting",
   "slopcop",
   "automation",
+  // Last, so a group stands in Blocked only when each of its threads put itself there.
+  "blocked",
 ];
 
 function highestPriorityShelf(shelves: ReadonlySet<InboxShelf>): InboxShelf {
@@ -117,6 +119,7 @@ export function partitionCustomGroups(
   const customGroupsByShelf: Record<InboxShelf, ProjectGroup[]> = {
     pinned: [],
     captains: [],
+    blocked: [],
     nextAction: [],
     waiting: [],
     slopcop: [],
@@ -128,6 +131,7 @@ export function partitionCustomGroups(
   const remainingShelves: Record<InboxShelf, VisibleInboxRow[]> = {
     pinned: [],
     captains: [],
+    blocked: [],
     nextAction: [],
     waiting: [],
     slopcop: [],

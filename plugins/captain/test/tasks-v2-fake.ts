@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { expect, vi } from "vitest";
+import { expect, vi } from "vite-plus/test";
 import { bindings } from "../src/server/native-bindings.ts";
 import { nativeSnapshots } from "../src/server/native-snapshots.ts";
 import { nativeTasks } from "../src/server/native-tasks.ts";

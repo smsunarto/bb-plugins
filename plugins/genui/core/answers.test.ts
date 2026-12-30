@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { answersText, dropWrittenLines, orderEntries, sameBlock, trackBlock, writeBlock, type StagedEntry, type Tracked, type WrittenBlock } from "./answers";
 
 function entry(text: string, at: Partial<StagedEntry> = {}): StagedEntry {

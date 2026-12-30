@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vite-plus/test";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { installDom } from "@bb-plugins/testing";
@@ -98,8 +98,8 @@ describe("the tags", () => {
 
   test("are worked out once per batch and written only when they change", async () => {
     const { toast, update } = await show(FAILED);
-    const writes = spyOn(Element.prototype, "setAttribute");
-    const scans = spyOn(toast, "querySelectorAll");
+    const writes = vi.spyOn(Element.prototype, "setAttribute");
+    const scans = vi.spyOn(toast, "querySelectorAll");
     // A new title, action and icon: three records in one batch, the same tags.
     await update({ title: "Could not wake", actions: ["Again"], icon: "AlertTriangle" });
     const written = writes.mock.calls.map(([name]) => name);

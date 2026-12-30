@@ -1,6 +1,6 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { experimental_execHostFileCallback as execFile } from "@get-bb/plugin-sdk/process";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createStore } from "../lib/db";
 import { feedbackContract, MAX_NOTE, PAGE_SIZE } from "../lib/feedback-contract";
 import type { Run, RunComment } from "../lib/types";

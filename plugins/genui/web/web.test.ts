@@ -1,6 +1,6 @@
 import { imageByteLimit, MAX_REMOTE_IMAGE_BYTES } from "./lookups";
 import Database from "better-sqlite3";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { CACHE_MIGRATIONS, WebCache } from "./cache";
 import { findWikiPhoto, pickImage } from "./commons";
 import { pickLocation } from "./geocode";

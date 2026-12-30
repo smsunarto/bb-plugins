@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
@@ -10,7 +10,7 @@ const PENDING_TIMEOUT_MS = 10_000;
 let settles: Array<() => void>;
 
 beforeEach(() => {
-  jest.useFakeTimers();
+  vi.useFakeTimers();
   settles = [];
   (window as { bb?: unknown }).bb = {
     native: {
@@ -25,12 +25,12 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  jest.clearAllTimers();
-  jest.useRealTimers();
+  vi.clearAllTimers();
+  vi.useRealTimers();
   Reflect.deleteProperty(window as { bb?: unknown }, "bb");
 });
 
-const advance = (ms: number) => act(() => void jest.advanceTimersByTime(ms));
+const advance = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
 
 const settleFirst = async () => {
   await act(async () => {
@@ -59,11 +59,11 @@ test("a share that never settles accepts a tap again after the pending timeout",
   await settleFirst();
   fireEvent.click(button);
   expect(settles).toHaveLength(1);
-  expect(jest.getTimerCount()).toBe(1);
+  expect(vi.getTimerCount()).toBe(1);
 
   // A settled share clears its timer and accepts the next tap at once.
   await settleFirst();
-  expect(jest.getTimerCount()).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
   fireEvent.click(button);
   expect(settles).toHaveLength(1);
 });
@@ -71,7 +71,7 @@ test("a share that never settles accepts a tap again after the pending timeout",
 test("unmounting clears a pending share's timeout", () => {
   const { unmount } = render(<ShareButton payload={{ url: "https://example.com/t" }} />);
   fireEvent.click(screen.getByRole("button", { name: "Share" }));
-  expect(jest.getTimerCount()).toBe(1);
+  expect(vi.getTimerCount()).toBe(1);
   unmount();
-  expect(jest.getTimerCount()).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
 });

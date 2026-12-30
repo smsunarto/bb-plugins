@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 import { resolveIconName } from "./icons";
 
 it("knows the icons bb added in 0.52, by bb's name and by the names models write", () => {

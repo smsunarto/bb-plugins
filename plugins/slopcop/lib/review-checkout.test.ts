@@ -1,5 +1,5 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 import { registerReviewCheckout } from "./review-checkout";
 
 const HEAD = "3".repeat(40);

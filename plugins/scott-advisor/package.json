@@ -46,25 +46,25 @@
   ],
   "dependencies": {
     "@bb-plugins/instructions": "workspace:*",
-    "@get-bb/plugin-sdk": "0.6.343",
-    "zod": "^4.4.3"
+    "@get-bb/plugin-sdk": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@bb-plugins/ui": "workspace:*",
-    "@testing-library/react": "16.3.3",
-    "@types/node": "^22.0.0",
-    "@types/react": "^19.0.0",
-    "bun-types": "1.5.0",
-    "jsdom": "31.3.0",
-    "react": "19.2.8",
-    "react-dom": "19.2.8"
+    "@testing-library/react": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "jsdom": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "vite-plus": "catalog:"
   },
   "scripts": {
     "dev": "bb plugin dev .",
-    "build": "bb plugin build .",
-    "lint": "bun run --bun oxlint",
-    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-scott-advisor.tsbuildinfo",
-    "test": "bun test --isolate",
+    "build": "vp run bundle",
+    "lint": "vp lint",
+    "typecheck": "vp check --no-fmt --no-lint",
+    "test": "vp test run",
     "clean": "rm -rf dist"
   }
 }

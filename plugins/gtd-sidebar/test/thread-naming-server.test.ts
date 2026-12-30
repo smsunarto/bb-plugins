@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, onTestFinished, test } from "bun:test";
+import { describe, onTestFinished, test } from "vite-plus/test";
 import { defineCli } from "@get-bb/plugin-sdk";
 import {
   createFakePluginHost,
@@ -78,6 +78,7 @@ function setup(options: { enabled?: boolean; projectRules?: string; title?: stri
   });
   const { renameCommand } = registerThreadNaming(host.bb, {
     settings,
+    tools: [],
   });
   host.bb.cli.register(
     defineCli({ name: "gtd-sidebar", summary: "test", commands: { rename: renameCommand } }),

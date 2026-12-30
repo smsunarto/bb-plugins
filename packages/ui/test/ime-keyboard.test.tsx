@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
@@ -36,7 +36,7 @@ describe("isNonImeKey", () => {
   });
 
   test("reads composition state through React keyboard events", () => {
-    const seen = jest.fn();
+    const seen = vi.fn();
     render(
       <input
         aria-label="field"

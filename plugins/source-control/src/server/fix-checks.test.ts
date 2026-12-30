@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import type { CheckRow, ChecksValue, Facet, ForgeValue, PullRequest } from "../core/change.ts";
 import { changeKeySchema } from "../core/ids.ts";
 import type { JobLog } from "../forge/job-logs.ts";

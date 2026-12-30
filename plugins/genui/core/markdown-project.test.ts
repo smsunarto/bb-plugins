@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentDetail, EnvironmentInfo } from "./environments";
 import { projectRequests, toMarkdown } from "./markdown";
 import { markdownWithProject, roots } from "./markdown-test-helpers";

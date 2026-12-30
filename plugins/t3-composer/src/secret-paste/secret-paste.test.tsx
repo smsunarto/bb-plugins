@@ -6,7 +6,7 @@ import type {
   ExperimentalComposerRendererApi,
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { PENDING_SECRETS_SUBMIT_BLOCKED_REASON } from "./useSecretPaste";
 
 const ANTHROPIC_KEY = ["sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz1234"].join("-");

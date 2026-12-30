@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { type AccountSummary, accountListSchema, poolProviders } from "../src/server/lib/pool.ts";
 
 const NO_FAMILIES = { fable: null, sonnet: null, opus: null, haiku: null, other: null };

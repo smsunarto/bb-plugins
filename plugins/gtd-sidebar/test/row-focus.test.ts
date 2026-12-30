@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "bun:test";
+import { afterEach, beforeEach, describe, it } from "vite-plus/test";
 import { focusRowWhenBack, handOffRowFocus, neighbourFocusTarget } from "../lib/row-focus.ts";
 import { installReactDom } from "./helpers.ts";
 
@@ -79,6 +79,28 @@ describe("handOffRowFocus", () => {
     document.querySelector('section[aria-label="Next Action"] ul')!.append(back);
     await frames(2);
     assert.equal(document.activeElement?.getAttribute("data-sidebar-thread-id"), "s");
+  });
+
+  it("returns focus to a row that stays", async () => {
+    const item = document.createElement("div");
+    item.setAttribute("role", "menu");
+    item.tabIndex = -1;
+    document.body.append(item);
+    item.focus();
+    handOffRowFocus(document, "a", false);
+    item.remove();
+    await frames(2);
+    assert.equal(document.activeElement?.getAttribute("data-sidebar-thread-id"), "a");
+  });
+
+  it("lets go of a row that stays as soon as it has the focus", async () => {
+    const link = document.querySelector<HTMLElement>('a[data-sidebar-thread-id="a"]')!;
+    link.focus();
+    handOffRowFocus(document, "a", false);
+    await frames(2);
+    link.blur();
+    await frames(2);
+    assert.equal(document.activeElement, document.body);
   });
 
   it("leaves focus alone when it was elsewhere, as after a pointer click", async () => {

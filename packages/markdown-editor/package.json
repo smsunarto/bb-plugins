@@ -15,8 +15,8 @@
   },
   "dependencies": {
     "@bb-plugins/ui": "workspace:*",
-    "@radix-ui/react-label": "^2.1.17",
-    "@radix-ui/react-toggle-group": "^1.2.1",
+    "@radix-ui/react-label": "catalog:",
+    "@radix-ui/react-toggle-group": "catalog:",
     "@tiptap/core": "^2.27.2",
     "@tiptap/extension-image": "^2.27.2",
     "@tiptap/extension-link": "^2.27.2",
@@ -29,7 +29,7 @@
     "@tiptap/extension-task-list": "^2.27.2",
     "@tiptap/pm": "^2.27.2",
     "@tiptap/starter-kit": "^2.27.2",
-    "markdown-it": "^14.3.3",
+    "markdown-it": "catalog:",
     "tiptap-markdown": "^0.8.10"
   },
   "peerDependencies": {
@@ -37,15 +37,15 @@
   },
   "devDependencies": {
     "@bb-plugins/testing": "workspace:*",
-    "@types/markdown-it": "^14.1.2",
-    "@types/react": "^19.0.0",
-    "bun-types": "1.5.0",
-    "jsdom": "31.3.0",
-    "react": "19.2.8",
-    "react-dom": "19.2.8"
+    "@types/markdown-it": "catalog:",
+    "@types/react": "catalog:",
+    "jsdom": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "vite-plus": "catalog:"
   },
   "scripts": {
-    "test": "bun test --isolate --environment=jsdom",
-    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-markdown-editor.tsbuildinfo"
+    "test": "vp test run",
+    "typecheck": "vp check --no-fmt --no-lint"
   }
 }

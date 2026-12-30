@@ -5,7 +5,7 @@ import type {
   ExperimentalComposerThreadLinkTarget,
 } from "@get-bb/plugin-sdk/app";
 import { Editor } from "@tiptap/core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { promptEditorExtensions } from "./prompt-editor-extensions";
 import {
   promptEditorContentFromValue,

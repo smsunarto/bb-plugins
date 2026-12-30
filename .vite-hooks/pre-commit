@@ -1,0 +1,3 @@
+vp staged || exit $?
+# React Doctor stays advisory, just as it is on pull requests.
+vp run doctor --staged --blocking warning || echo "React Doctor found staged regressions. Run vp run doctor --staged --blocking warning to inspect." >&2

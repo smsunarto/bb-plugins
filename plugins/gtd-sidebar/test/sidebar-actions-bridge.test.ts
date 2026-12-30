@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { beforeEach, describe, it } from "bun:test";
+import { beforeEach, describe, it } from "vite-plus/test";
 import {
   archiveThread,
   canSettleThread,

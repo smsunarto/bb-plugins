@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { secretValueErrors, sudoPasswordError } from "../src/shared/validate.ts";
 
 test("each failing value gets its own message naming the variable", () => {

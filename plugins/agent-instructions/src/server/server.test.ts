@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { expect, onTestFinished, test } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -394,7 +394,9 @@ test("preview shows only what fits in bb's instruction limit", async () => {
   await instructionsFor(harness, { thread: "thr_3" });
   const { stdout } = await harness.runCli(["preview", "--thread", "thr_3"]);
   expect(stdout).not.toContain("Cut off.");
-  expect(stdout).toEndWith(
-    `${"a".repeat(32768)}\n\n(truncated: the agent gets 32768 of 32778 characters)\n`,
-  );
+  expect(
+    stdout?.endsWith(
+      `${"a".repeat(32768)}\n\n(truncated: the agent gets 32768 of 32778 characters)\n`,
+    ),
+  ).toBe(true);
 });

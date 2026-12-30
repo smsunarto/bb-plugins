@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { expect, test, vi } from "vite-plus/test";
 import { checks, finding, H1, H2, key, setup } from "../../test/review-round.ts";
 import {
   captainSession,

@@ -34,9 +34,9 @@ bb slopcop rules add \
 ```
 
 - Flags: `--name --repo --project --provider --model --reasoning --permission
---prompt --paths --base --label --skip-label --trust --dedupe --strategy
---trigger --keyword --requester-trust --live --shadow --disabled --hidden
---visible`.
+  --prompt --paths --base --label --skip-label --trust --dedupe --strategy
+  --trigger --keyword --requester-trust --live --shadow --disabled --hidden
+  --visible`.
 
 - Use `--exclude-author "username,dependabot[bot]"` to replace excluded PR authors, or `--exclude-author ""` to clear them. Matching ignores case and an optional `@`.
 - Author exclusions also apply to comment-triggered PR reviews; issue rules are unaffected. `dispatch --force` can override the filter.

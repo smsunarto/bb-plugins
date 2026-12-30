@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { test } from "vite-plus/test";
 import assert from "node:assert/strict";
 import type { TaskResult } from "../../shared/domain.ts";
 import { createFakeContext } from "../fake-context.ts";

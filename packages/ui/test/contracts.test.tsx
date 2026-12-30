@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Button, BorderedButton, CompactButton } from "../src/button";
 import { Input, BorderedInput } from "../src/input";
@@ -16,7 +16,7 @@ describe("shared control compatibility", () => {
         <a href="#target">Open</a>
       </Button>,
     );
-    expect(html).toStartWith("<a ");
+    expect(html?.startsWith("<a ")).toBe(true);
     expect(html).not.toContain("<button");
   });
   test("cn resolves conflicting utilities", () => {

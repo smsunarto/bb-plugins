@@ -13,6 +13,16 @@ export function activeSectionFor(thread: PluginSidebarThread): ActiveSection {
   return thread.hasPendingInteraction || !isThreadWorking(thread) ? "next-action" : "waiting";
 }
 
+/** The thread waits on an answer: a question, an approval, a form. */
+export function asksUser(thread: PluginSidebarThread): boolean {
+  return thread.hasPendingInteraction || thread.indicator === "waiting-for-input";
+}
+
+/** What speaks for a thread over its own blocked mark: a question, a failed turn, live work. */
+export function outranksBlocked(thread: PluginSidebarThread): boolean {
+  return asksUser(thread) || thread.indicator === "unread-error" || isThreadWorking(thread);
+}
+
 /**
  * The row that should receive focus when the active thread leaves its section.
  *

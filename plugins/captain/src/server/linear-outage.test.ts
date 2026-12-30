@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { LINEAR_OUTAGES } from "../../test/linear-outages.ts";
 import { refusal, v2Session, type V2Fake } from "../../test/tasks-v2-fake.ts";
 import type { Failure } from "./tasks-v2-contract.ts";

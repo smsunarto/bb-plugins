@@ -2,7 +2,7 @@ import { Data } from "./data";
 import samples from "../shared/v2-fixtures/methods.json";
 import { stateMap } from "../../linear-agent/src/server/state-map";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { describe, test, expect, onTestFinished, vi } from "vitest";
+import { describe, test, expect, onTestFinished, vi } from "vite-plus/test";
 import { dataContract } from "../../linear-agent/src/server/data-contract";
 import {
   BURST,

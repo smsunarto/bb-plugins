@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { comparable, comparableLines, differingLines, withoutLine } from "./model.ts";
 
 const LINE = "Use pnpm for every install in this repository.";

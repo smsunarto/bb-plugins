@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { mountPanelDepth } from "../app/panel-depth.ts";
 
@@ -158,7 +158,7 @@ test("desktop style churn skips panel depth while crossing the breakpoint preser
   mountPanelDepth({ signal: controller.signal });
   const row = document.createElement("div");
   inset.append(row);
-  const checks = spyOn(row, "matches");
+  const checks = vi.spyOn(row, "matches");
   row.style.translate = "100px";
   await flush();
   expect(checks).not.toHaveBeenCalled();

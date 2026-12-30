@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { DROPDOWN_ALPHABET, HINT_ALPHABET } from "./hint-labels.ts";
 import {
   activeTransition,

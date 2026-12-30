@@ -10,7 +10,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { MIGRATIONS, openStore } from "../src/server/store.ts";
 import P4_MIGRATIONS from "./fixtures/migrations-p4.json" with { type: "json" };
 import { registerCleanups } from "./fixtures.ts";

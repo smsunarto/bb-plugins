@@ -1,14 +1,6 @@
-import { afterEach, expect, mock, test } from "bun:test";
-import { runIsolatedChildTest } from "./fixtures.ts";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 
-// Isolate module mocks in a child process so they never leak to other test files.
-if (
-  !runIsolatedChildTest(
-    "BB_AGENTATION_LAZY_INIT_CHILD",
-    import.meta.url,
-    "toolbar overlay lazy initialization",
-  )
-) {
+{
   const { installDom } = await import("@bb-plugins/testing");
   installDom();
   const jsdomWindow = window as unknown as {
@@ -45,7 +37,7 @@ if (
 
   const { getStorageKey, loadAnnotations, saveAnnotations } =
     await import("../vendor/agentation/dist/index.mjs");
-  mock.module("../vendor/agentation/dist/index.mjs", () => ({
+  vi.doMock("../vendor/agentation/dist/index.mjs", () => ({
     Agentation: (props: { active?: boolean }) => {
       agentationRenderCount += 1;
       lastAgentationActive = props.active;
@@ -58,7 +50,7 @@ if (
     saveAnnotations,
   }));
 
-  mock.module("../lib/plugin-rpc.ts", () => ({
+  vi.doMock("../lib/plugin-rpc.ts", () => ({
     createRpcClient: () => ({
       call: async (method: string, input: Record<string, unknown>) => {
         if (method === "openSession") {

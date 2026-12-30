@@ -4,7 +4,7 @@ import { join } from "node:path";
 // The package check decides whether a tarball can be installed at all, so the
 // checks that matter get a test each — most of all the one that reads the
 // manifest's bb.* paths back out of the packed file list.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import {
   sourceClosureProblems,
   bundledDependencyRoots,
@@ -82,6 +82,10 @@ test("a split frontend ships every startup and deferred chunk and needs BB 0.51+
     }
     expect(packedFrontendProblems(root, manifest)).toEqual([]);
     metadata({ chunks });
+    manifest.engines.bb = ">=0.51.0 <1.0.0 || >=1.0.0";
+    expect(packedFrontendProblems(root, manifest)).toEqual([]);
+    manifest.engines.bb = ">=0.50.99";
+    expect(packedFrontendProblems(root, manifest).join()).toContain("engines.bb");
     manifest.engines.bb = ">=0.52.1 <1.0.0 || >=0.50.0";
     expect(packedFrontendProblems(root, manifest).join()).toContain("engines.bb");
     delete manifest.engines;
@@ -275,6 +279,7 @@ describe("nonRegistryProtocol", () => {
     expect(nonRegistryProtocol(">=1.0.0 <2.0.0")).toBeNull();
     expect(nonRegistryProtocol("npm:other@^1")).toBeNull();
     expect(nonRegistryProtocol("workspace:*")).toBe("workspace");
+    expect(nonRegistryProtocol("catalog:")).toBe("catalog");
     expect(nonRegistryProtocol("file:./vendor/stub")).toBe("file");
     expect(nonRegistryProtocol("link:../peer")).toBe("link");
     expect(nonRegistryProtocol("portal:../peer")).toBe("portal");

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, waitFor } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test } from "vite-plus/test";
 import type { Rung } from "../contract/ladder.ts";
 import * as A from "../../test/app-fixtures.ts";
 

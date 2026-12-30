@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { createTodoReader, todoArgsFromEvent } from "../src/server/lib/rpiv-todos.ts";
 import { replayTodoArgs } from "../src/server/lib/rpiv-todo-replay.ts";

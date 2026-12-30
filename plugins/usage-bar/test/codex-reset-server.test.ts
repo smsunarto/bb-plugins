@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { Effect } from "effect";
 import { createForecast, parseForecast, safeLink } from "../src/server/lib/codex-reset.ts";

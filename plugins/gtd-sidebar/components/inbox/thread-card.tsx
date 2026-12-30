@@ -33,6 +33,7 @@ import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useDragBatchSelected, useStartDragBatch } from "../../hooks/use-drag-batch-action";
 import { useNestRow, type SidebarDragApi } from "../../hooks/use-nest-drag";
 import type { DragBatchActionKind } from "../../lib/drag-batch-action";
+import { blockedLine } from "../../lib/blocked-line";
 import { isLongLivedThread } from "../../lib/long-lived";
 import {
   FamilyColumns,
@@ -78,6 +79,8 @@ interface ThreadCardProps {
   dropAllowed: boolean;
   /** Items in this Captain's Needs you banner, undefined until read; 0 for every other thread. */
   needsYou: number | undefined;
+  /** Why the thread marked itself blocked, on whichever shelf it is. */
+  blockedReason: string | undefined;
 }
 
 export const ThreadCard = memo(function ThreadCard(props: ThreadCardProps) {
@@ -150,6 +153,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
   nestIsOver,
   setNestRef,
   needsYou,
+  blockedReason,
 }: ThreadCardProps & {
   isOpenInSplit: boolean;
   isFocusedInSplit: boolean | undefined;
@@ -160,13 +164,14 @@ const ThreadCardBody = memo(function ThreadCardBody({
   nestIsOver: boolean;
   setNestRef: (node: HTMLDivElement | null) => void;
 }) {
-  const rowState = useThreadRowState(thread, statusThread, isUnread);
+  const rowState = useThreadRowState(thread, statusThread, isUnread, blockedReason);
   const settleWait = useSettleWait(thread.id);
   const batchSelected = useDragBatchSelected(thread.id);
   const { title: titleText, rename, menuState, shortcut, statusId } = rowState;
   // A Captain stays open (lib/long-lived), so its row offers no Snooze or
   // Settle at all; the right-click menu still lists them, disabled with why.
-  const showActions = !isLongLivedThread(thread) && (shelf === "nextAction" || canPark);
+  const showActions =
+    !isLongLivedThread(thread) && (shelf === "nextAction" || shelf === "blocked" || canPark);
   const rowClassName = cn(
     "group/card",
     threadRowBaseClass({
@@ -185,6 +190,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
       <ThreadTitle
         editor={rename.editor}
         title={titleText}
+        note={blockedReason === undefined ? undefined : blockedLine(blockedReason)}
         isActive={isActive}
         isUnread={isUnread && thread.isUnread}
         isChild={depth > 0}
@@ -289,6 +295,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
             shortcut={shortcut}
             activity={thread.activity}
             needsYou={needsYou}
+            isBlocked={blockedReason !== undefined}
             statusId={statusId}
           />
         ) : (
@@ -304,6 +311,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
             canPark={canPark}
             activity={thread.activity}
             needsYou={needsYou}
+            isBlocked={blockedReason !== undefined}
             statusId={statusId}
           />
         )}
@@ -338,6 +346,7 @@ function RowMetadata({ thread, hidden }: { thread: PluginSidebarThread; hidden: 
 function ThreadTitle({
   editor,
   title,
+  note,
   isActive,
   isUnread,
   isChild,
@@ -346,6 +355,8 @@ function ThreadTitle({
   /** The in-place rename editor, drawn instead of the title while open. */
   editor: ReactNode;
   title: string;
+  /** What the tooltip says besides a cut title. */
+  note: string | undefined;
   isActive: boolean;
   isUnread: boolean;
   isChild: boolean;
@@ -377,7 +388,7 @@ function ThreadTitle({
   }
   return (
     <span className={typography}>
-      <ThreadTitleText title={title} />
+      <ThreadTitleText title={title} note={note} />
     </span>
   );
 }
@@ -395,6 +406,7 @@ function MobileThreadSummary({
   shortcut,
   activity,
   needsYou,
+  isBlocked,
   statusId,
 }: {
   title: ReactNode;
@@ -405,6 +417,7 @@ function MobileThreadSummary({
   shortcut: PluginSidebarThreadShortcut | null;
   activity: PluginSidebarThread["activity"];
   needsYou: number | undefined;
+  isBlocked: boolean;
   /** The slot's id, which the row's link names as its description. */
   statusId: string;
 }) {
@@ -416,7 +429,13 @@ function MobileThreadSummary({
         <NeedsYouCount count={needsYou} />
         <ActivityCounts activity={activity} />
         <span id={statusId} className={STATUS_SLOT_CLASS}>
-          <StatusOrTime thread={thread} isUnread={isUnread} shortcut={shortcut} isCompactViewport />
+          <StatusOrTime
+            thread={thread}
+            isUnread={isUnread}
+            shortcut={shortcut}
+            isBlocked={isBlocked}
+            isCompactViewport
+          />
         </span>
       </span>
     </>
@@ -435,6 +454,7 @@ function DesktopThreadSummary({
   canPark,
   activity,
   needsYou,
+  isBlocked,
   statusId,
 }: {
   threadId: string;
@@ -449,6 +469,7 @@ function DesktopThreadSummary({
   canPark: boolean;
   activity: PluginSidebarThread["activity"];
   needsYou: number | undefined;
+  isBlocked: boolean;
   /** The slot's id, which the row's link names as its description. */
   statusId: string;
 }) {
@@ -462,7 +483,12 @@ function DesktopThreadSummary({
         <NeedsYouCount count={needsYou} />
         <ActivityCounts activity={activity} />
         <span id={statusId} className={STATUS_SLOT_CLASS}>
-          <StatusOrTime thread={thread} isUnread={isUnread} shortcut={shortcut} />
+          <StatusOrTime
+            thread={thread}
+            isUnread={isUnread}
+            shortcut={shortcut}
+            isBlocked={isBlocked}
+          />
         </span>
       </span>
       {showActions ? (

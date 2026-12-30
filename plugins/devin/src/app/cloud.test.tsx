@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
@@ -161,7 +161,8 @@ test("a provider the picker declined never looks selected and can be retried", a
     useEffect(() => {
       // The SDK test composer accepts every provider. BB can reconcile back
       // to the original one or reject a selection that is no longer possible.
-      const pick = spyOn(composer, "setSelection")
+      const pick = vi
+        .spyOn(composer, "setSelection")
         .mockResolvedValueOnce({ providerId: "devin" })
         .mockRejectedValueOnce(new Error("no longer available"));
       return () => {

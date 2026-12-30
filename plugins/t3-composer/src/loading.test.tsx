@@ -6,7 +6,7 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { renderWithPortals } from "../test/portals";
 import { useEffect } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { AttachmentPreview } from "./AttachmentPreview";
 import { clearAllDispatchToasts, pushDispatchToast } from "./background-fire/toast-store";
 import { ComposerHandleProvider } from "./composer-handle";

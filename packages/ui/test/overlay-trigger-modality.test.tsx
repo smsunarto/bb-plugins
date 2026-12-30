@@ -1,9 +1,10 @@
+import { spawnSync } from "node:child_process";
 /**
  * Input-modality tracking (overlay-trigger.ts). bb 0.52+ shares one tracker per page under
  * Symbol.for("bb.overlay-trigger.input-modality"); without it, the kit falls back to its own
  * document listener pair, held only while a trigger that reads it is mounted.
  */
-import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
@@ -11,8 +12,8 @@ const { installTestPluginRuntime } = await import("@get-bb/plugin-sdk/testing/ap
 installTestPluginRuntime();
 
 type ListenerCall = [type: string, listener: unknown, options?: unknown];
-const added = spyOn(document, "addEventListener");
-const removed = spyOn(document, "removeEventListener");
+const added = vi.spyOn(document, "addEventListener");
+const removed = vi.spyOn(document, "removeEventListener");
 const isCapture = (options: unknown) =>
   typeof options === "boolean" ? options : Boolean((options as AddEventListenerOptions)?.capture);
 /** Document keydown/pointerdown capture registrations, optionally only the given callbacks. */
@@ -72,9 +73,9 @@ describe("input modality tracking without bb's shared tracker", () => {
   test("importing the kit adds no document listeners", () => {
     // A fresh process, so no earlier import of overlay-trigger can hide import-time listeners.
     const fixture = new URL("./fixtures/overlay-trigger-cold-import.ts", import.meta.url).pathname;
-    const run = Bun.spawnSync([process.execPath, fixture], { stderr: "pipe" });
+    const run = spawnSync("bun", [fixture]);
     expect(run.stderr.toString()).not.toContain("error:");
-    expect(run.exitCode).toBe(0);
+    expect(run.status).toBe(0);
     expect(JSON.parse(run.stdout.toString())).toEqual([]);
   });
 

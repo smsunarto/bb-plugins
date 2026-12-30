@@ -9,7 +9,7 @@ import type {
   PluginCommandContext,
   PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
-import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vite-plus/test";
 import { stubMatchMedia } from "../../test-setup";
 import { isDraftEmpty } from "../composer-draft";
 import { copyPromptLink } from "./copy";

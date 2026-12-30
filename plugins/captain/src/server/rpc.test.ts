@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vite-plus/test";
 import { PluginContextStaleError } from "@get-bb/plugin-sdk/testing";
 import {
   activeTasksTag,

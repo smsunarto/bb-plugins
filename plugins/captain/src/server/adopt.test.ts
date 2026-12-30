@@ -1,5 +1,5 @@
 import { uuid, v2Session } from "../../test/tasks-v2-fake.ts";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import type { AdoptOptions, AdoptResult } from "../contract/rpc.ts";
 import {
   writeDrive,

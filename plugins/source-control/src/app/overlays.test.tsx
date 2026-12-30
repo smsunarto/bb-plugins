@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useState } from "react";
 import { installTestPluginRuntime } from "@get-bb/plugin-sdk/testing/app";
-import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, expect, test, vi } from "vite-plus/test";
 import { resetEscapeLayers } from "./escape.ts";
 import { Button } from "@bb-plugins/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@bb-plugins/ui/dialog";

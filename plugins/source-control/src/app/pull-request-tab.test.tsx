@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { useState, type ComponentType } from "react";
 import {

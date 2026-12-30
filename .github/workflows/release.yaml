@@ -96,7 +96,7 @@ jobs:
       - name: Install release tools
         run: |
           npm install --global npm@12.0.2 node-gyp
-          bun install --frozen-lockfile
+          VP_GIT_HOOKS=0 bun install --frozen-lockfile
           bun install --global bb-app@latest
 
       - name: Build released package
@@ -104,7 +104,7 @@ jobs:
           RELEASE_PATH: ${{ matrix.path }}
         run: |
           package_name="$(bun -p "require('./$RELEASE_PATH/package.json').name")"
-          bun run --filter "$package_name" build
+          bunx --no-install vp run --filter "$package_name" --fail-if-no-match build
 
       - name: Verify packed frontend before publishing
         env:

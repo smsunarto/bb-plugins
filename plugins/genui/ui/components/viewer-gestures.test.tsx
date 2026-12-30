@@ -4,7 +4,7 @@
 // events on a laid-out 390×700 pane, with animation frames run by hand.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { ZoomPane } from "./viewer";
 
 vi.mock("@get-bb/plugin-sdk/app", () => ({

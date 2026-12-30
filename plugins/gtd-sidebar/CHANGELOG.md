@@ -4,6 +4,13 @@
 
 ### Minor Changes
 
+- **Blocked** is a new section above Next Action for threads that can't go on
+  until something outside them changes. An agent puts its own thread there with
+  the new `mark_blocked` tool and one line saying why, which shows in the row's
+  tooltip and menu and in the thread's details. A new turn, a question for you,
+  **Not blocked** in the row's menu, or a snooze or settle takes the thread out.
+  Auto-settle leaves it alone, and `bb gtd-sidebar blocked` lists the blocked
+  threads. The section shows only while a thread is in it.
 - **Archived** is a new last shelf with your archived threads older than the day
   Settled shows. It starts folded and reads bb's archive only while it is open,
   50 at a time, with **Show more** for older ones. A row opens its thread, and

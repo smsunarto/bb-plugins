@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
 import { builtinAccount, measurementSchema } from "../src/server/lib/builtin.ts";
 import { type ExtrasUpdate, NO_EXTRAS } from "../src/server/lib/extras.ts";

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { isSafeSyncPath, sha256Bytes, type FileDigest } from "./paths.ts";
 import { planSync } from "./reconcile.ts";
 

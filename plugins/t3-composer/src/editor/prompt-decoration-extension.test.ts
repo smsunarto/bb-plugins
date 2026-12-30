@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { Editor } from "@tiptap/core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   PROMPT_DECORATION_LARGE_DOC_REBUILD_DELAY_MS,
   PROMPT_DECORATION_LARGE_DOC_SIZE,

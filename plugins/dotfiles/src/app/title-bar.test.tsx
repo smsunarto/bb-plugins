@@ -1,5 +1,5 @@
 /** The title bar's machine line, drawn in Chromium at a phone's width: jsdom cuts nothing. */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test } from "vite-plus/test";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { installDom } from "@bb-plugins/testing";

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** The banner's lists: which tab shows, how rows open, and shipping from a row. */
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { SHIP_ANSWER, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";

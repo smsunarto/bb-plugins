@@ -1,4 +1,4 @@
-import { describe, test } from "bun:test";
+import { describe, test } from "vite-plus/test";
 import assert from "node:assert/strict";
 import { makePluginAgentConfigurationContext } from "@get-bb/plugin-sdk/testing";
 import plugin from "../server.ts";
@@ -6,7 +6,7 @@ import { withGtdPlugin } from "./helpers.ts";
 
 describe("public feature opt-ins", () => {
   test("new installs keep optional enhancements off", async () => {
-    await withGtdPlugin(async ({ harness }) => {
+    await withGtdPlugin({ agentSkillIds: ["configure-gtd-naming"] }, async ({ harness }) => {
       const descriptors = harness.inspection.registrations.settingsDescriptors;
       for (const key of ["mobileHaptics", "automaticallyNameThreads"]) {
         assert.equal(descriptors[key]?.default, false, key);
@@ -19,7 +19,10 @@ describe("public feature opt-ins", () => {
       const config = await harness.behavior.resolveAgentConfiguration(
         makePluginAgentConfigurationContext(),
       );
-      assert.deepEqual(config.tools, []);
+      assert.deepEqual(
+        config.tools.map(({ name }) => name),
+        ["mark_blocked"],
+      );
       assert.equal(harness.inspection.sdk.callsTo("environments.get").length, 0);
       assert.equal(harness.inspection.sdk.callsTo("threads.spawn").length, 0);
     });
@@ -27,7 +30,10 @@ describe("public feature opt-ins", () => {
 
   test("saved Projects opt-ins cannot restore the removed feature after reload", async () => {
     await withGtdPlugin(
-      { settings: { projectsEnabled: true, subscriptionsEnabled: true } },
+      {
+        agentSkillIds: ["configure-gtd-naming"],
+        settings: { projectsEnabled: true, subscriptionsEnabled: true },
+      },
       async ({ harness: initial }) => {
         let harness = initial;
         for (let reload = 0; reload < 2; reload++) {
@@ -35,7 +41,10 @@ describe("public feature opt-ins", () => {
           for (const key of ["projectsEnabled", "subscriptionsEnabled", "slackBotToken"]) {
             assert.equal(registrations.settingsDescriptors[key], undefined);
           }
-          assert.deepEqual(registrations.agentTools, []);
+          assert.deepEqual(
+            registrations.agentTools.map(({ name }) => name),
+            ["mark_blocked"],
+          );
           assert.equal(registrations.rpcMethods.includes("listInitiatives"), false);
           assert.equal(registrations.rpcMethods.includes("createInitiative"), false);
           assert.equal(registrations.rpcMethods.includes("runSubscriptionNow"), false);
@@ -46,7 +55,10 @@ describe("public feature opt-ins", () => {
           const config = await harness.behavior.resolveAgentConfiguration(
             makePluginAgentConfigurationContext(),
           );
-          assert.deepEqual(config.tools, []);
+          assert.deepEqual(
+            config.tools.map(({ name }) => name),
+            ["mark_blocked"],
+          );
           if (reload === 0) ({ harness } = await harness.lifecycle.reload(plugin));
         }
       },

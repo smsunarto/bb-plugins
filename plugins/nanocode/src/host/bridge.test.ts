@@ -11,7 +11,7 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { onTestFinished, test } from "bun:test";
+import { onTestFinished, test } from "vite-plus/test";
 import { text as body } from "node:stream/consumers";
 import { setTimeout as wait } from "node:timers/promises";
 import {

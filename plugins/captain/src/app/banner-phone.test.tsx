@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** The banner on a phone: two rows of a list until the user asks for all, and what holds that. */
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import type { NoteItem, QueueItem } from "../contract/queue.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { phoneChose, phoneExpanded } from "./banner-list.tsx";
@@ -58,11 +58,10 @@ type View = ReturnType<typeof render>;
 
 /** The rows on show, by title, and an open one by its key. */
 const rows = () =>
-  [...document.querySelectorAll<HTMLElement>("[data-captain-rows] > li:not([hidden])")].map(
-    (row) =>
-      row.dataset["open"] === ""
-        ? `open ${row.dataset["captainItem"]}`
-        : row.querySelector("[data-captain-title]")!.textContent,
+  [...document.querySelectorAll<HTMLElement>("[data-captain-rows] > li:not([hidden])")].map((row) =>
+    row.dataset["open"] === ""
+      ? `open ${row.dataset["captainItem"]}`
+      : row.querySelector("[data-captain-title]")!.textContent,
   );
 const shows = (...titles: string[]) => waitFor(() => expect(rows()).toEqual(titles));
 const list = () => U.selectedTab();

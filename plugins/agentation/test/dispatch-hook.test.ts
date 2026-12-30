@@ -2,7 +2,7 @@
 // creates the thread assigns it and re-stages it when that turn ends.
 
 import assert from "node:assert/strict";
-import { test } from "bun:test";
+import { test } from "vite-plus/test";
 
 import {
   createFakePluginHost,

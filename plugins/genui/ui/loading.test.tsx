@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { failedRead } from "@bb-plugins/testing/unanswered";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { EnvironmentDetail, EnvironmentInfo } from "../core/environments";
 import { threadTag } from "../core/sourceControl";
 // workaround:genui/lazy-markdown-height begin

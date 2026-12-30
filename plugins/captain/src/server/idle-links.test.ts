@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { asksTag, notesTag } from "../contract/rpc.ts";
 import { createIdleLinker } from "./ship-links.ts";
 import { deferred, timelineTurnRows } from "../../test/test-host.ts";

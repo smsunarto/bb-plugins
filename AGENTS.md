@@ -3,15 +3,15 @@
 ## Dev Commands
 
 - Run `bb plugin dev <test-plugin-path>` against the separate test instance described under Environment; reuse a watcher only when its instance and source path match this task.
-- Lint: `bunx oxlint --fix --format=agent`
-- Formatting: `bunx oxfmt`.
+- Run `vp check` for format, lint and types, `vp test run <file>` for a focused test, and `vp run check:affected` before handoff. Use `bunx --no-install vp` if the global CLI is absent.
+- Import tests from `vite-plus/test`. Keep shared dependency versions in the root catalog. Declare cross-plugin test dependencies as `workspace:*` devDependencies.
 
 ## Dev Preferences
 
 - Author plugins directly against `@get-bb/plugin-sdk`: `defineRpcContract` + `bb.rpc.register`, `cliCommand`/`defineCli` + `bb.cli.register`, `bb.agents.registerTool`, and `useRpc` with TanStack Query in the app. Read `plugins/source-control` for the reference layout. Workspace packages under `packages/` export source, never `dist/`.
 - If something can be done through bb-plugin, do it through bb-plugin. When the SDK has no slot or prop for it, a DOM hack that follows [DOM hacks](#dom-hacks) is allowed without asking; flag any other hacky approach to the user for approval first.
 - If an implementation is ONLY possible through modification of bb's core app, flag to the user for approval first. DO NOT start work on bb core app without explicit approval.
-- UI components: import every shared UI component, hook, and helper directly from `@bb-plugins/ui/*` (for example `@bb-plugins/ui/button`, `@bb-plugins/ui/dialog`, `@bb-plugins/ui/select`, `@bb-plugins/ui/surface`, `@bb-plugins/ui/lib/portal-scope`, `@bb-plugins/ui/lib/native-shell`, `@bb-plugins/ui/hooks/use-compact-viewport`) instead of vendoring copies into a plugin's `components/ui/`. `packages/ui/package.json` declares `bb.pluginTailwindContent` (`src/**/*.{ts,tsx}`), and root `postinstall` / `bun run build` (`bun scripts/link-ui-package.ts`) symlinks `@bb-plugins/ui` into each consuming plugin's `node_modules` so `bb plugin build` scans `packages/ui/src` and scopes its Tailwind utilities automatically (run `bun install` or `bun scripts/link-ui-package.ts` in a checkout before reloading live plugins). Private plugins declare `@bb-plugins/ui` in `devDependencies`; published plugins declare it in `dependencies` and `bundledDependencies`. When `@bb-plugins/ui` lacks a component, add it to `packages/ui/src/` (starting from bb's or shadcn's version restyled to match the kit), export it from `packages/ui/package.json`, and list any new Radix/third-party primitive as an optional peer dependency.
+- UI components: import every shared UI component, hook, and helper directly from `@bb-plugins/ui/*` (for example `@bb-plugins/ui/button`, `@bb-plugins/ui/dialog`, `@bb-plugins/ui/select`, `@bb-plugins/ui/surface`, `@bb-plugins/ui/lib/portal-scope`, `@bb-plugins/ui/lib/native-shell`, `@bb-plugins/ui/hooks/use-compact-viewport`) instead of vendoring copies into a plugin's `components/ui/`. `packages/ui/package.json` declares `bb.pluginTailwindContent` (`src/**/*.{ts,tsx}`), and root `postinstall` / `vp run build` (`bun scripts/link-ui-package.ts`) symlinks `@bb-plugins/ui` into each consuming plugin's `node_modules` so `bb plugin build` scans `packages/ui/src` and scopes its Tailwind utilities automatically (run `bun install` or `bun scripts/link-ui-package.ts` in a checkout before reloading live plugins). Private plugins declare `@bb-plugins/ui` in `devDependencies`; published plugins declare it in `dependencies` and `bundledDependencies`. When `@bb-plugins/ui` lacks a component, add it to `packages/ui/src/` (starting from bb's or shadcn's version restyled to match the kit), export it from `packages/ui/package.json`, and list any new Radix/third-party primitive as an optional peer dependency.
 - Before adding, composing, or restyling shadcn components, read [shadcn](.agents/skills/shadcn/SKILL.md). Where it differs from the bullet above, such as which registry to add from, this file wins.
 - `scripts/style-contract.test.ts` fails on new style drift (hand-picked edges, raw colors, local primitive copies, CSS selecting bb's DOM by Tailwind class) and names the fix. After removing drift, run `bun scripts/style-contract.ts --update plugins/<id>`.
 - Code diffs, syntax highlighting: https://diffs.com
@@ -85,7 +85,7 @@ Plugin code that compensates for a bb defect is registered in `workarounds.json`
 
 - **When adding one:** add an entry with the defect, `verifiedOn` (the bb version), owned `files`, a `probe`, `afterRemoval` commands, and a `verify` step. Fence code in shared files with `workaround:<id> begin` / `workaround:<id> end` comment lines. A design choice, such as matching another app's motion, is not a workaround.
 - **Probes:** `fixed` is a regex for a positive sign of bb's fix; `needed` is one for the defect. Leave either `null` rather than guess.
-- **After a bb upgrade:** run `bun run workarounds check`. For each `fixed` entry, run `bun run workarounds remove <id>` and then its `verify` step. For `unknown` entries, run the `verify` step against bb without the workaround before removing it. Update `verifiedOn` for entries that are still needed.
+- **After a bb upgrade:** run `vp run workarounds check`. For each `fixed` entry, run `vp run workarounds remove <id>` and then its `verify` step. For `unknown` entries, run the `verify` step against bb without the workaround before removing it. Update `verifiedOn` for entries that are still needed.
 
 ## Resizable thread side-panel tabs
 

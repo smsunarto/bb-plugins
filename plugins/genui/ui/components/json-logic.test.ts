@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { Value } from "../../core/types";
 import { CHILD_PAGE, childPath, copyText, defaultOpen, sizeText, visibleRows, type JsonRow } from "./json-logic";
 

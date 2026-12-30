@@ -3,7 +3,7 @@
  * comes from Linear into bb. Every credential here is synthetic, built by
  * concatenation, and never a real secret.
  */
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 import { redact } from "../src/server/activities.ts";
 import { redactInbound } from "../src/server/inbound-redact.ts";
 

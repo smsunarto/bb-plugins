@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { ExperimentalComposerMentionSuggestion } from "@get-bb/plugin-sdk/app";
 import { MentionMenu, typeaheadAnnouncement, typeaheadOptionId } from "./MentionMenu";
 import type { TypeaheadMenuState } from "./typeahead-suggestions";

@@ -8,7 +8,7 @@
  */
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { Effect } from "effect";
-import { expect } from "vitest";
+import { expect } from "vite-plus/test";
 import { Linear } from "../src/server/linear.ts";
 import { threadMirror } from "../src/server/mirror.ts";
 import { linearAgentPlugin } from "../src/server/server.ts";

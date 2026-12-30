@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import Database from "better-sqlite3";
 import { attributeBody, buildMarker, decorateBody, hasVisibleHeader, parseMarker } from "./marker";
 import {

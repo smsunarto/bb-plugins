@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 
 import { applyUiFontPreference } from "../app/ui-font-bridge.ts";
 

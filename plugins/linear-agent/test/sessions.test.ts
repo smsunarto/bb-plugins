@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { Effect } from "effect";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vite-plus/test";
 import { final } from "../src/server/activities.ts";
 import { issueStart } from "../src/server/agent-api.ts";
 import { questionNotice } from "../src/server/conversation.ts";

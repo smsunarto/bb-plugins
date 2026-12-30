@@ -55,16 +55,16 @@
     "@bb-plugins/instructions": "workspace:*"
   },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.343",
-    "@types/node": "^22.0.0",
-    "bun-types": "1.5.0"
+    "@get-bb/plugin-sdk": "catalog:",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
   },
   "scripts": {
     "dev": "bb plugin dev .",
-    "build": "bb plugin build .",
-    "lint": "bun run --bun oxlint",
-    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-sauce.tsbuildinfo",
-    "test": "bun test --isolate src test --timeout=30000",
+    "build": "vp run bundle",
+    "lint": "vp lint",
+    "typecheck": "vp check --no-fmt --no-lint",
+    "test": "vp test run",
     "clean": "rm -rf dist"
   }
 }

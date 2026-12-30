@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { mountDiffHeader, readHeaderKind } from "../app/diff-header.ts";
 
@@ -75,7 +75,7 @@ test("diff discovery skips timeline header searches and finds a late nested pane
     const row = document.createElement("div");
     row.innerHTML =
       '<div class="bg-background"><div class="flex"><span><button aria-expanded="false"></button></span></div></div>';
-    const searches = spyOn(row, "querySelector");
+    const searches = vi.spyOn(row, "querySelector");
     document.body.append(row);
     await frame();
     expect(searches.mock.calls.filter(([selector]) => selector.includes(":has("))).toHaveLength(0);
