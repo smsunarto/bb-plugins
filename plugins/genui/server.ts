@@ -370,6 +370,11 @@ export default async function plugin(bb: BbPluginApi) {
               projectReader(project, environments, plugins, ctx.threadId),
               (path) => loadThreadImage(bb, ctx.threadId, path),
               (path) => checkThreadVideo(ctx.threadId, path),
+              async (url) => {
+                const checked = await web.checkImage(url);
+                // With web lookups off the block says so itself: not the agent's mistake.
+                return checked.ok || checked.off ? { ok: true } : checked;
+              },
             );
       return { content: [{ type: "text", text: report }], isError: !ok };
     },
@@ -594,6 +599,10 @@ export default async function plugin(bb: BbPluginApi) {
               type: "string",
               description: "Provider ID; omitted, the project's remembered provider",
             },
+            reasoning: {
+              type: "string",
+              description: "Reasoning level, such as low or high; omitted, the model's default",
+            },
             title: { type: "string", description: "Subthread title" },
           },
           positionals: [{ name: "prompt", description: "The message to send", required: true }],
@@ -618,6 +627,7 @@ export default async function plugin(bb: BbPluginApi) {
               title: input.options.title,
               providerId: input.options.provider,
               model: input.options.model,
+              reasoningLevel: input.options.reasoning,
               pluginMetadata: { audience: "person", trial: true },
             });
             return { exitCode: 0, stdout: `${thread.id}\n` };

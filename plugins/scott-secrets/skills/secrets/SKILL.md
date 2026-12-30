@@ -1,13 +1,9 @@
 ---
 name: secrets
-description: "Request user-supplied credentials securely into a dotenv file, or run a command with sudo after the user approves it, without exposing values to the agent."
+description: "Asks the user for API keys, tokens, or passwords through a secure form that writes a dotenv file, or runs a command with sudo after the user approves it. Use instead of asking for a credential in chat, and when sudo needs a password."
 ---
 
 # Request secrets securely
-
-Use `bb secret request` when the user needs to supply a credential. Do not ask the user to paste a secret into chat.
-
-Batch every currently known variable into one request. Inspect documentation or `.env.example` to identify variable names, but do not read or print an existing secret-bearing env file.
 
 ```bash
 bb secret request OPENAI_API_KEY RESEND_API_KEY \
@@ -17,29 +13,49 @@ bb secret request OPENAI_API_KEY RESEND_API_KEY \
   --write-env .env.local
 ```
 
-For a thread with no execution environment (such as a bb harness thread), name the destination
-machine and an absolute path on that machine. The machine running the CLI is _not_ automatically
-the destination. Pass the machine id when several machines share a name (the CLI refuses an
-ambiguous name and lists the ids). A thread that has a host may name only that host, so leave
-`--host` off there:
+1. Find the variable names in the docs or `.env.example`. Don't open an existing
+   env file that holds secrets.
+2. Ask for every variable you know of in one request, each with a short plain
+   description, plus a purpose and the exact file to write.
+3. The command waits until the user submits or cancels.
+4. Trust its result: the path, the names, and the added, updated, and unchanged
+   counts. Never check with `cat`, `sed`, `env`, or anything else that shows the
+   file.
+
+Never put a secret value in a command argument, prompt, comment, log, or message.
+
+A relative `--write-env` starts at the current directory; an absolute one can be
+anywhere on the thread's machine.
+
+## Without an environment
+
+A bb harness thread must name the destination machine and an absolute path. The
+machine running the CLI is _not_ automatically the destination:
 
 ```bash
-bb secret request OPENAI_API_KEY --host dev-pc \
+bb secret request OPENAI_API_KEY --host <machine> \
   --purpose "Configure application credentials" \
   --describe OPENAI_API_KEY "OpenAI API key used by the server" \
   --write-env /home/me/my-app/.env.local
 ```
 
-Always provide the exact `--write-env` destination, a concise purpose, and one short plain-language description per variable. Relative destinations resolve from the CLI working directory; absolute destinations may point anywhere on the thread's host. Never place secret values in argv, prompts, comments, logs, or follow-up messages.
+- When several machines share a name, the CLI refuses it and lists the ids. Pass
+  the id.
+- A thread that has a machine can write only there, so leave `--host` off.
 
-SDK callers can use `plugins.callRpc({ pluginId: "scott-secrets", method: "request", input: { threadId, names: ["OPENAI_API_KEY"], host: "dev-pc", writeEnv: "/absolute/path/.env.local" }, outputSchema })`; the RPC opens the same secure form and returns only metadata.
+A plugin calls the same form through
+`plugins.callRpc({ pluginId: "scott-secrets", method: "request", input: { threadId, names: ["OPENAI_API_KEY"], host: "<machine>", writeEnv: "/absolute/path/.env.local" }, outputSchema })`
+and gets only metadata back.
 
-The command blocks until the user submits or cancels the form. Secret values
-never appear in command arguments, model-visible output, or persisted
-interaction data. After success, trust the command's path, variable names, and
-added/updated/unchanged counts. Never verify by running `cat`, `sed`, `env`, or another command that would reveal the completed file.
+## When it fails
 
-If the command reports duplicate dotenv assignments, fix the file structure without reading values and rerun the request. If it reports repeated write conflicts, rerun the same request; do not ask the user to paste values. Under the folder sandbox (Accept Edits / Approve for me), Claude's macOS sandbox permits the loopback access plugin CLI commands need; Linux and other provider sandboxes may still require escalation approval.
+- **Duplicate assignments in the file**: fix the structure without reading the
+  values, then run the request again.
+- **Repeated write conflicts**: run the same request again. Don't fall back to
+  asking in chat.
+- **Blocked by a sandbox**: the CLI needs loopback access to the bb server.
+  Claude's macOS folder sandbox allows it; Linux and other sandboxes may ask for
+  approval.
 
 ## Run a command as root
 

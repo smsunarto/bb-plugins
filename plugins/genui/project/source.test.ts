@@ -162,7 +162,7 @@ function fakeBb(overrides: Fake = {}) {
     set: async (key: string, value: unknown) => void kv.set(key, structuredClone(value)),
   };
   const source = createProjectSource({ sdk } as unknown as BbPluginApi, storage);
-  return { source, calls, kv, threads };
+  return { source, calls, kv, threads, sdk };
 }
 
 function thread(id: string, projectId: string, status: string, parentThreadId: string | null = null) {
@@ -213,6 +213,43 @@ describe("Changes", () => {
     expect(refreshed.ok && refreshed.files[0]!.additions).not.toBe(first.ok && first.files[0]!.additions);
     // The refresh replaced what later renders show.
     expect(await source.changes("thr_mine00", { kind: "uncommitted" }, null, keep)).toEqual(refreshed);
+  });
+
+  // 200 changed files come in batches of 25; the first ten patches arrive inline.
+  it.each([
+    [80_000, 1],
+    [10_000, 1],
+    [2_000, 5],
+    [100, 8],
+  ])("stops asking for patches of %i bytes once a snapshot is full: %i reads", async (size, reads) => {
+    const { source, sdk } = fakeBb();
+    const list = Array.from({ length: 200 }, (_, index) => ({
+      path: `f${String(index).padStart(3, "0")}.ts`,
+      previousPath: null, kind: "modified", additions: 1, deletions: 1, binary: false, untracked: false,
+    }));
+    const patchOf = ({ path }: { path: string }) => ({ path, patch: "x".repeat(size), truncated: false });
+    let asked = 0;
+    const other = sdk.plugins.callRpc;
+    const checkout = pluginReads({
+      "source-control.checkoutFiles": () => ({
+        ok: true,
+        value: {
+          files: list,
+          patches: list.slice(0, 10).map((file) => ({ ...patchOf(file), patch: "x".repeat(200), kind: "modified", previousPath: null })),
+          truncated: false,
+        },
+      }),
+      "source-control.checkoutPatches": ({ files }: { files: { path: string }[] }) => {
+        asked += 1;
+        return { ok: true, value: { patches: files.map(patchOf) } };
+      },
+    }).callRpc;
+    sdk.plugins.callRpc = (call) => (call.method === "checkoutStatus" ? other(call) : checkout(call));
+    const view = await source.changes("thr_mine00", { kind: "uncommitted" }, null, { blockKey: "full", refresh: false });
+    if (!view.ok) throw new Error(view.message);
+    expect(asked).toBe(reads);
+    expect(view.patches.slice(0, 11).map((patch) => patch.path)).toEqual(list.slice(0, 11).map((file) => file.path));
+    expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThanOrEqual(240_000);
   });
 
   it("coalesces cold reads for a kept block", async () => {
@@ -434,6 +471,23 @@ describe("Threads", () => {
     expect(count("threads.get", "thr_work01")).toBe(1);
     // Interactions are live: read on every poll.
     expect(count("interactions.list", "thr_child0")).toBe(2);
+  });
+
+  it("reads a long list a few threads at a time, in order", async () => {
+    let open = 0;
+    let most = 0;
+    const { source, threads, sdk } = fakeBb();
+    const ids = Array.from({ length: 40 }, (_, index) => `thr_many${String(index).padStart(2, "0")}`);
+    for (const id of ids) threads[id] = thread(id, "proj_a", "idle");
+    sdk.threads.output = async () => {
+      most = Math.max(most, ++open);
+      await new Promise((done) => setTimeout(done, 1));
+      open -= 1;
+      return { output: null };
+    };
+    const view = await source.threads("thr_mine00", ids);
+    expect(view.ok && view.threads.map((entry) => entry.id)).toEqual(ids);
+    expect(most).toBe(8);
   });
 
   it("shows what it has when BB can't read a thread's message or interactions", async () => {

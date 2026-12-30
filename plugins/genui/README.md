@@ -2,9 +2,22 @@
 
 This package is maintained in `smsunarto/bb-plugins`. It imports
 [ComicBit/bb-plugin-genui](https://github.com/ComicBit/bb-plugin-genui) version
-0.3.2 at commit `d8cac8d1781bac336214cc38981aba4a58d9c1c0` (2026-11-07; last
-synced with upstream `main` on 2026-11-28, still at
-`d8cac8d1781bac336214cc38981aba4a58d9c1c0` with no newer commits on `main`).
+0.3.2 at commit `d8cac8d1781bac336214cc38981aba4a58d9c1c0` (2026-11-07), and
+was last compared with upstream `main` on 2026-12-29, at 0.4.0
+(`f39bc20e6c33fa3ce3488529e3a8cff191324d52`):
+
+- **Ported from 0.3.3 and 0.4.0:** a `$name` declared by a later input counts as
+  declared, a slider without a default starts at its `min`, `check_ui` fetches
+  https images, compressed JSON lookups unpacked off the main thread, web cache
+  statements compiled once with fewer writes, at most eight threads read at a
+  time, snapshot patches read only while they fit, and `bb genui ask --reasoning`.
+- **Not ported:** the `render_ui` tool with its `::ui` directive and rewritten
+  instructions, and the Usage page with `bb genui stats`, which change how the
+  plugin is used. Compressed snapshots in SQLite, since their caps (200 rows,
+  8 MB, 30 days) would drop changes that old replies still show. The shorter
+  timeouts, smaller caches and 50-file patch limit. Skipping a stored snapshot's
+  re-read on remount, since this fork shows the cached one at once.
+
 The upstream Apache-2.0 license and bundled font license are preserved.
 
 Local changes: workspace package metadata and dependency management, local
@@ -153,7 +166,7 @@ This fork requires BB 0.52 or later. Agent sessions started after the install pi
 To try it, ask an agent something with a shape: _"Compare Postgres, SQLite and DuckDB for a local analytics tool"_, _"Plan a two-day trip to Lisbon"_, _"Run the tests and show me what failed"_. Or let the plugin open a subthread for you:
 
 ```sh
-bb genui ask "Plan a two-day trip to Lisbon"
+bb genui ask "Plan a two-day trip to Lisbon" --reasoning low
 ```
 
 ## What it costs, and what it touches
@@ -163,7 +176,7 @@ bb genui ask "Plan a two-day trip to Lisbon"
 - **Offline libraries.** Start an app with `<!-- genui: chart, konva, three -->`, listing only the libraries needed. The globals are `Chart`, `Konva` and `THREE`. BB loads pinned packages on demand and embeds them in standalone downloads. The app has no network access.
 - **Visual preview.** On the BB server install the matching Chromium shell once with `bunx playwright-core install --only-shell chromium` from this checkout. The plugin needs its workspace dependencies and built app stylesheet. `preview_ui` renders ui and app blocks offline, by default at 768 and 390 CSS pixels, and returns screenshots, dimensions, layout hints and console output. It can also take a width from 240 to 1440 and a dark or light appearance. The screenshot stops at 1,600 px and 1.5 MB. Use the actual BB client to check live data, remote media, host controls and device behavior. Static `check_ui` stays available without Chromium.
 - **Web lookups**, on by default and controlled by the plugin's _Web lookups_ setting. They run on the BB server, never in the page: photo search on Wikimedia Commons (ImageSearch), the lead photo of a Wikipedia article a Map place names (en.wikipedia.org and Commons), place names to coordinates with Photon (Map), map tiles from OpenStreetMap, and https images a UI shows, fetched through a proxy that refuses private addresses. Each service sees your IP address and what is looked up (the search words, the article titles, the place names, the map area), never the rest of the thread. With the setting off, nothing is fetched and the components say so.
-- **Files.** Components read only the thread's workspace, its thread storage and `/tmp`. Screenshots returned from external tool/cache directories must first be copied into one of those locations. `check_ui` verifies local images in Image, Gallery, Compare, Hotspots and Entity with the same sandboxed image loader as the renderer, including missing-file and size failures.
+- **Files.** Components read only the thread's workspace, its thread storage and `/tmp`. Screenshots returned from external tool/cache directories must first be copied into one of those locations. `check_ui` verifies local images in Image, Gallery, Compare, Hotspots and Entity with the same sandboxed image loader as the renderer, including missing-file and size failures. It also fetches the https images they show and reports each that does not load; with _Web lookups_ off it skips that. An `http://` image always fails, since only https images render.
 - **Elsewhere.** `bb genui render` prints a thread's last reply with every UI turned into plain markdown, for the terminal or for tools that read BB's SDK.
 
 ## How it fits into BB

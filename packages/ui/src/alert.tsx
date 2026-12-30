@@ -1,6 +1,7 @@
 import type * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 
+import "./controls.css";
 import { cn } from "./utils";
 import { plainText } from "./single-line";
 

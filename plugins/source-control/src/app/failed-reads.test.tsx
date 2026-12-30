@@ -294,12 +294,15 @@ test("a hidden tab, which reads nothing yet, takes no other thread's failure for
 function fakeScreen() {
   const watched = new Map<Element, (on: boolean) => void>();
   globalThis.IntersectionObserver = class {
-    private readonly tell: (entries: { isIntersecting: boolean }[]) => void;
-    constructor(tell: (entries: { isIntersecting: boolean }[]) => void) {
+    private readonly tell: (entries: { target: Element; isIntersecting: boolean }[]) => void;
+    constructor(tell: (entries: { target: Element; isIntersecting: boolean }[]) => void) {
       this.tell = tell;
     }
     observe(element: Element) {
-      watched.set(element, (on) => this.tell([{ isIntersecting: on }]));
+      watched.set(element, (on) => this.tell([{ target: element, isIntersecting: on }]));
+    }
+    unobserve(element: Element) {
+      watched.delete(element);
     }
     disconnect() {}
   } as never;

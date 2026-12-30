@@ -1,12 +1,8 @@
 import MarkdownIt from "markdown-it";
 import { Editor, Extension, InputRule, type EditorOptions, type Extensions } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
-import StarterKit from "@tiptap/starter-kit";
-import Link from "@tiptap/extension-link";
 import Image from "@tiptap/extension-image";
-import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
-import Table from "@tiptap/extension-table";
 import TableCell from "@tiptap/extension-table-cell";
 import TableHeader from "@tiptap/extension-table-header";
 import TableRow from "@tiptap/extension-table-row";
@@ -19,6 +15,13 @@ import {
   type MarkdownBlocks,
 } from "./markdown-blocks";
 import { parseMarkdownDocument } from "./markdown-document";
+import {
+  isAllowedLink,
+  MarkdownLink,
+  MarkdownStarterKit,
+  MarkdownTable,
+  TightTaskList,
+} from "./markdown-syntax";
 import { HtmlBlock, HtmlSource } from "./raw-html";
 
 const MarkdownTaskInput = Extension.create({
@@ -40,12 +43,17 @@ const MarkdownTaskInput = Extension.create({
 
 export function markdownExtensions(placeholder = "Start writing…"): Extensions {
   return [
-    StarterKit,
-    Link.configure({ openOnClick: false, autolink: true }),
+    MarkdownStarterKit,
+    MarkdownLink.configure({
+      openOnClick: false,
+      autolink: true,
+      isAllowedUri: (href, { defaultValidate }) =>
+        isAllowedLink(href, (value) => !!defaultValidate(value)),
+    }),
     Image.configure({ allowBase64: false }),
-    TaskList,
+    TightTaskList,
     TaskItem.configure({ nested: true }),
-    Table.configure({ resizable: true, lastColumnResizable: false }),
+    MarkdownTable.configure({ resizable: true, lastColumnResizable: false }),
     TableRow,
     TableHeader,
     TableCell,
@@ -59,7 +67,7 @@ export function markdownExtensions(placeholder = "Start writing…"): Extensions
 
 export interface MarkdownSession {
   getMarkdown(doc?: Node): string;
-  load(value: string, refreshMedia?: boolean): void;
+  load(value: string): void;
   hasHiddenContent(): boolean;
 }
 
@@ -85,8 +93,8 @@ export function bindMarkdown(
     getMarkdown: (doc = editor.state.doc) =>
       parseMarkdownDocument(source).frontmatter +
       saveMarkdownBlocks({ state: { doc } }, loaded, serialize),
-    load(next, refreshMedia = false) {
-      if (loaded && next === session.getMarkdown() && !refreshMedia) {
+    load(next) {
+      if (loaded && next === session.getMarkdown()) {
         source = next;
         return;
       }
@@ -95,7 +103,7 @@ export function bindMarkdown(
         parseMarkdownDocument(next).body,
         display,
         false,
-        loaded && { loaded, serialize, refreshMedia },
+        loaded && { loaded, serialize },
       );
       source = next;
     },

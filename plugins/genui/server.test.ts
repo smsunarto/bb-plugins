@@ -56,6 +56,33 @@ it("check_ui accepts a running Handoff and its unfinished work", async () => {
   expect(JSON.stringify(result)).toContain("▶️ Inputs, Field, Choices");
 });
 
+it("bb genui ask passes the model and reasoning level it was given, and neither when left out", async () => {
+  const spawned: Record<string, unknown>[] = [];
+  const host = createFakePluginHost({
+    pluginId: "genui",
+    sdk: {
+      threads: {
+        get: async () => makeThreadResponse({ id: "thr_parent" }),
+        spawn: async (input) => {
+          spawned.push(input as unknown as Record<string, unknown>);
+          return makeThreadResponse({ id: "thr_trial" });
+        },
+      },
+    },
+  });
+  onTestFinished(() => host.harness.lifecycle.dispose());
+  await plugin(host.bb);
+  const ask = (...options: string[]) =>
+    host.harness.runCli(["ask", "Plan a day", ...options], { threadId: "thr_parent" });
+  expect((await ask("--model", "opus", "--reasoning", "low")).exitCode).toBe(0);
+  expect((await ask()).exitCode).toBe(0);
+  expect(spawned).toMatchObject([
+    { model: "opus", reasoningLevel: "low" },
+    { prompt: "Plan a day" },
+  ]);
+  expect(spawned[1]).toMatchObject({ model: undefined, reasoningLevel: undefined });
+});
+
 describe("check_ui local images", () => {
   it("rejects inaccessible evidence before publishing, and accepts a storage copy", async () => {
     const host = createFakePluginHost({
