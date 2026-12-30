@@ -578,7 +578,7 @@ function InboxList({
           foldingThreads,
           {
             grouped,
-            besideFolders: key === shelfKey(shelf) && !THREAD_COLUMN_SHELVES.has(shelf),
+            besideFolders: startsBesideFolders(shelf, key, grouped),
             captainIds,
           },
           (row) => renderRow(shelf, row),
@@ -619,7 +619,6 @@ function InboxList({
   };
   const renderGroups = (shelf: InboxShelf, groups: readonly ProjectGroupRows[]) => {
     const shelvedContext: ShelvedGroupContext = {
-      grouped,
       isGroupCollapsed,
       toggleGroup,
       isCompactViewport,
@@ -910,7 +909,7 @@ function InboxList({
                         >
                           {shelf === "captains" && !captainsPlaced ? (
                             <PlaceholderRows
-                              columns={threadColumns(grouped)}
+                              columns="shelf"
                               count={shelves.captains.length}
                               isCompactViewport={isCompactViewport}
                             />
@@ -1042,7 +1041,6 @@ function DragBatchIndicator() {
 }
 
 interface ShelvedGroupContext {
-  grouped: boolean;
   isGroupCollapsed: (key: string) => boolean;
   toggleGroup: (key: string) => void;
   isCompactViewport: boolean;
@@ -1062,7 +1060,6 @@ function renderShelvedGroup(
   return (
     <ShelvedGroup
       key={key}
-      grouped={context.grouped}
       families={group.families}
       expanded={!context.isGroupCollapsed(key)}
       onToggle={() => context.toggleGroup(key)}
@@ -1481,13 +1478,24 @@ function isParked(shelf: InboxShelf): shelf is ParkedShelf {
   return shelf === "snoozed" || shelf === "settled" || shelf === "archived";
 }
 
-/** The live shelves: every root here starts in the thread column, under a folder or not. */
+/** The live shelves whose roots all start in the thread column, under a folder or not. */
 const THREAD_COLUMN_SHELVES: ReadonlySet<InboxShelf> = new Set([
-  "captains",
   "blocked",
   "nextAction",
   "waiting",
 ]);
+
+/**
+ * Whether the rows under `key` start at the folders' names. A Captain does, with
+ * projects grouped or not: it has no icon to leave room for. A shelved one starts
+ * in the thread column, one in from its divider. A user's own group keeps one
+ * column for everything in it, and Blocked, Next Action and Waiting one for
+ * every root, under a folder or not.
+ */
+function startsBesideFolders(shelf: InboxShelf, key: string, grouped: boolean): boolean {
+  if (key !== shelfKey(shelf)) return false;
+  return shelf === "captains" || (grouped && !THREAD_COLUMN_SHELVES.has(shelf));
+}
 
 /** The machine a row marks when it is not the main one. A Captain's row marks none. */
 function markedHost(thread: PluginSidebarThread, captainIds: ReadonlySet<string>) {
@@ -1496,7 +1504,7 @@ function markedHost(thread: PluginSidebarThread, captainIds: ReadonlySet<string>
 
 interface FamilyLayout {
   grouped: boolean;
-  /** Outside any group on another shelf, where a root starts in the folders' column. */
+  /** A root starts at the folders' names (`startsBesideFolders`). */
   besideFolders: boolean;
   captainIds: ReadonlySet<string>;
 }
@@ -1514,7 +1522,7 @@ function Family({
 }) {
   const remote = useRemoteMachine(markedHost(root.thread, layout.captainIds));
   const columns = () => {
-    if (!layout.grouped || !layout.besideFolders) return threadColumns(layout.grouped);
+    if (!layout.besideFolders) return threadColumns(layout.grouped);
     if (root.children.length === 0) return "shelf";
     // This title's column hangs on the machine, so the family's rows wait for it.
     if (remote === null) return "waiting";
@@ -1611,11 +1619,11 @@ function windowedRows(
 function useFocusedRow() {
   const [focusedThreadId, setFocusedThreadId] = useState<string | null>(null);
   const onFocus = (event: React.FocusEvent) => {
-    const row = (event.target as Element).closest("[data-gtd-row]");
+    const row = event.target.closest("[data-gtd-row]");
     setFocusedThreadId(row?.getAttribute("data-gtd-row") ?? null);
   };
   const onBlur = (event: React.FocusEvent) => {
-    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+    if (!event.currentTarget.contains(event.relatedTarget)) {
       setFocusedThreadId(null);
     }
   };

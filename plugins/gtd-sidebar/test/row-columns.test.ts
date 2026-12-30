@@ -1,5 +1,5 @@
 // Where the rows of the list start, measured in a browser: jsdom draws the real
-// list, and Chromium lays that markup out under app.css and Tailwind (BBP-240, BBP-255).
+// list, and Chromium lays that markup out under app.css and Tailwind (BBP-240, BBP-285).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -37,6 +37,8 @@ const captain = (id: string, more: Partial<PluginSidebarThread> = {}) =>
 const child = (id: string, parentThreadId: string, more: Partial<PluginSidebarThread> = {}) =>
   thread(id, { projectId: "one", parentThreadId, ...more });
 const working = { indicator: "runtime" } as const;
+const settledThread = (id: string, more: Partial<PluginSidebarThread> = {}) =>
+  makeSettledThread(`thr_${id}`, { host: on("local"), ...more });
 
 /** Each kind of root, alone and with a family, on this machine and on another. */
 const THREADS = [
@@ -66,14 +68,26 @@ const THREADS = [
   child("group-crew", "group-captain-parent"),
   thread("group-parent", { projectId: "two" }),
   child("group-child", "group-parent"),
+  thread("group-far-parent", { projectId: "two", host: on("other") }),
+  child("group-far-child", "group-far-parent"),
+  thread("group-alone"),
+  thread("group-alone-far", { host: on("other") }),
+  captain("group-captain"),
   thread("waiting", working),
   thread("waiting-parent", { projectId: "two", host: on("other"), ...working }),
   child("waiting-child", "waiting-parent"),
   thread("waiting-loose", { projectId: "captains", ...working }),
   thread("waiting-loose-parent", { projectId: "captains", host: on("other"), ...working }),
   child("waiting-loose-child", "waiting-loose-parent"),
+  thread("blocked"),
+  thread("blocked-parent", { projectId: "two" }),
+  child("blocked-child", "blocked-parent"),
+  thread("blocked-loose", { projectId: "captains" }),
+  thread("blocked-loose-parent", { projectId: "captains", host: on("other") }),
+  child("blocked-loose-child", "blocked-loose-parent"),
   thread("pinned", { isPinned: true }),
   thread("pinned-loose", { projectId: "captains", isPinned: true }),
+  thread("pinned-loose-far", { projectId: "captains", isPinned: true, host: on("other") }),
   thread("pinned-loose-parent", { projectId: "captains", isPinned: true, host: on("other") }),
   child("pinned-loose-child", "pinned-loose-parent"),
   child("pinned-loose-grandchild", "pinned-loose-child"),
@@ -83,23 +97,41 @@ const THREADS = [
   child("pinned-loose-local-child", "pinned-loose-local-parent"),
   thread("pinned-parent", { projectId: "two", isPinned: true }),
   child("pinned-child", "pinned-parent"),
-  ...["snoozed", "slopcop", "automation"].flatMap((shelf) => [
-    thread(shelf, shelf === "slopcop" ? { originPluginId: "slopcop" } : {}),
-    thread(`${shelf}-loose`, {
+  ...["snoozed", "slopcop", "automation"].flatMap((shelf) => {
+    const loose = {
       projectId: "captains",
-      ...(shelf === "slopcop" ? { originPluginId: "slopcop" } : {}),
-    }),
-  ]),
-  makeSettledThread("thr_settled"),
+      originPluginId: shelf === "slopcop" ? "slopcop" : null,
+    };
+    return [
+      thread(shelf, { originPluginId: loose.originPluginId }),
+      thread(`${shelf}-loose`, loose),
+      thread(`${shelf}-loose-far`, { ...loose, host: on("other") }),
+    ];
+  }),
+  settledThread("settled"),
+  settledThread("settled-parent"),
+  settledThread("settled-child", { parentThreadId: "thr_settled-parent" }),
+  settledThread("settled-far", { host: on("other") }),
+  settledThread("settled-far-parent", { host: on("other") }),
+  settledThread("settled-far-child", { parentThreadId: "thr_settled-far-parent" }),
   // Nothing says whose work this is until bb finds its parent.
   makeSettledThread("thr_undecided", { parentThreadId: "thr_gone" }),
 ];
+/** The shelves whose loose rows start beside the folders, with a loose row on another machine. */
+const PARKED = ["pinned", "snoozed", "slopcop", "automation"];
 /** The user's own group, whose rows sit under its header in both modes. */
 const GROUP = {
   id: "group",
   name: "Group",
   icon: "Layers",
-  threadIds: ["thr_group-captain-parent", "thr_group-parent"],
+  threadIds: [
+    "thr_group-captain-parent",
+    "thr_group-parent",
+    "thr_group-far-parent",
+    "thr_group-alone",
+    "thr_group-alone-far",
+    "thr_group-captain",
+  ],
   createdAt: 1,
   updatedAt: 1,
 };
@@ -176,7 +208,13 @@ function mount({
         listExpandedThreads: () => ({ threadIds: PARENTS }),
         listAutomationThreads: () => ({ threadIds: onShelf("automation") }),
         listAutoSettle: () => ({ overrides: {} }),
-        listBlocked: () => ({ marks: [] }),
+        listBlocked: () => ({
+          marks: onShelf("blocked").map((threadId) => ({
+            threadId,
+            reason: "Waits on a key.",
+            markedAt: 1,
+          })),
+        }),
         listGroups: () => ({ groups: [GROUP] }),
         captains: () => ({ ids: CAPTAINS }),
         hiddenCaptains: () => (captainsPlaced ? { ids: SHELVED } : held()),
@@ -241,12 +279,12 @@ function styles(html: string): string {
   return `${tailwind.build(classes)}\n${appCss}`;
 }
 
-/** Left edges in px from the list's own edge; null for what a row does not draw. */
+/** Px from the list's own edge: a glyph's middle, a text's start. Null for what a row does not draw. */
 interface Edges {
   chevron: number | null;
   /** From the chevron's right edge to what follows it: the globe, or the title. */
   gap: number | null;
-  /** From the chevron's middle to the guide line its children draw, on a pointer's list. */
+  /** The guide line its children draw, on a pointer's list. */
   guide: number | null;
   /** From the button's edges to the chevron's, which the focus ring shows. */
   ring: { left: number; right: number } | null;
@@ -261,7 +299,10 @@ interface Measured {
   loading: Record<string, number[]>;
   /** The bar of each row that waits on its own, by thread. */
   waiting: Record<string, number>;
-  folder: number | null;
+  /** The middles of the icons on project folders and on the user's own groups. */
+  folderIcons: number[];
+  /** Where their names start. */
+  folderNames: number[];
   shelvedDivider: number | null;
 }
 
@@ -274,7 +315,7 @@ afterAll(() => browser?.close());
 async function measure(options: Options): Promise<Measured> {
   const html = await drawn(options);
   const context = await browser.newContext({
-    viewport: options.phone ? { width: 390, height: 4000 } : { width: 1440, height: 4000 },
+    viewport: options.phone ? { width: 390, height: 6000 } : { width: 1440, height: 6000 },
     hasTouch: options.phone || options.touch === true,
     isMobile: options.phone,
   });
@@ -282,7 +323,7 @@ async function measure(options: Options): Promise<Measured> {
     const page = await context.newPage();
     await page.setContent(
       `<meta name="viewport" content="width=device-width"><style>${styles(html)}</style>
-       <div style="width:320px;height:4000px;display:flex">${html}</div>`,
+       <div style="width:320px;height:6000px;display:flex">${html}</div>`,
     );
     return await page.evaluate(() => {
       const edge = document
@@ -290,10 +331,13 @@ async function measure(options: Options): Promise<Measured> {
         .getBoundingClientRect().left;
       const left = (element: Element | null | undefined) =>
         element ? element.getBoundingClientRect().left - edge : null;
+      const middle = (element: Element | null | undefined) =>
+        element ? left(element)! + element.getBoundingClientRect().width / 2 : null;
       const rows: Record<string, Edges> = {};
       for (const row of document.querySelectorAll("[data-gtd-row]")) {
         const button = row.querySelector("button.gtd-disclosure");
-        const chevron = button?.querySelector("svg")?.getBoundingClientRect();
+        const glyph = button?.querySelector("svg");
+        const chevron = glyph?.getBoundingClientRect();
         const box = button?.getBoundingClientRect();
         const hits = (x: number, y: number) =>
           document.elementFromPoint(x, y)?.closest("button") === button;
@@ -303,7 +347,7 @@ async function measure(options: Options): Promise<Measured> {
           x: reach(edge - 20, 160, (x) => hits(x, box.top + box.height / 2)),
           y: reach(box.top - 10, box.height + 20, (y) => hits(box.left + box.width / 2, y)),
         };
-        const globe = left(row.querySelector(".gtd-host-lead svg"));
+        const globe = row.querySelector(".gtd-host-lead svg");
         const title = left(row.querySelector(".gtd-fading-text"));
         const guide = left(
           document
@@ -311,10 +355,9 @@ async function measure(options: Options): Promise<Measured> {
             ?.querySelector(".gtd-tree-line:last-child"),
         );
         rows[row.getAttribute("data-gtd-row")!.replace("thr_", "")] = {
-          chevron: chevron ? chevron.left - edge : null,
-          gap: chevron ? (globe ?? title)! - (chevron.right - edge) : null,
-          guide:
-            chevron && guide !== null ? guide - (chevron.left + chevron.width / 2 - edge) : null,
+          chevron: middle(glyph),
+          gap: chevron ? (left(globe) ?? title)! - (chevron.right - edge) : null,
+          guide,
           ring:
             box && chevron
               ? { left: chevron.left - box.left, right: box.right - chevron.right }
@@ -326,7 +369,7 @@ async function measure(options: Options): Promise<Measured> {
                 height: tapped.y.length,
               }
             : null,
-          globe,
+          globe: middle(globe),
           title,
         };
       }
@@ -342,7 +385,12 @@ async function measure(options: Options): Promise<Measured> {
         rows,
         loading,
         waiting,
-        folder: left(document.querySelector(".gtd-project-group-name")),
+        folderIcons: [...document.querySelectorAll("span.gtd-project-group-icon svg")].map((icon) =>
+          middle(icon)!,
+        ),
+        folderNames: [...document.querySelectorAll(".gtd-project-group-name")].map((name) =>
+          left(name)!,
+        ),
         shelvedDivider: left(
           document.querySelector("[data-gtd-shelved-group] .gtd-project-group-toggle > span"),
         ),
@@ -363,192 +411,198 @@ afterEach(() => {
 });
 
 const STEP = 16;
+/** `folder` and `icon` are the two columns glyphs center in; `names` and `title` the texts beside them. */
+const DESKTOP = { phone: false, folder: 16, names: 32 };
+const PHONE = { phone: true, folder: 20, names: 40 };
 const LAYOUTS = [
-  {
-    name: "desktop, grouped",
-    phone: false,
-    grouped: true,
-    title: 48,
-    chevron: 10,
-    globe: 30,
-    folders: 32,
-  },
-  {
-    name: "desktop, flat",
-    phone: false,
-    grouped: false,
-    title: 42,
-    chevron: 10,
-    globe: 24,
-    folders: 42,
-  },
-  {
-    name: "phone, grouped",
-    phone: true,
-    grouped: true,
-    title: 56,
-    chevron: 12,
-    globe: 34,
-    folders: 40,
-  },
-  {
-    name: "phone, flat",
-    phone: true,
-    grouped: false,
-    title: 50,
-    chevron: 12,
-    globe: 28,
-    folders: 50,
-  },
+  { ...DESKTOP, name: "desktop, grouped", grouped: true, icon: 36, title: 48 },
+  { ...DESKTOP, name: "desktop, flat", grouped: false, icon: 30, title: 42 },
+  { ...PHONE, name: "phone, grouped", grouped: true, icon: 40, title: 56 },
+  { ...PHONE, name: "phone, flat", grouped: false, icon: 34, title: 50 },
 ];
 
-describe.each(LAYOUTS)(
-  "row columns: $name",
-  ({ phone, grouped, title, chevron, globe, folders }) => {
-    it("lines Captains up with Next Action and Waiting, and shelves the hidden one step in", async () => {
-      const { rows, folder, shelvedDivider } = await measure({ phone, grouped });
-      const at = (id: string, edge: keyof Edges) => rows[id]![edge];
+describe.each(LAYOUTS)("row columns: $name", ({ phone, grouped, folder, names, icon, title }) => {
+  /** Where a loose row on a parked shelf starts: at the folders' names, if there are folders. */
+  const loose = grouped ? names : title;
 
-      const roots = ["captain", "captain-parent", "captain-asks"];
-      roots.push(
-        ...Object.keys(rows).filter((id) => /^(next|waiting)(-far)?(-loose)?(-parent)?$/.test(id)),
-      );
-      assert.equal(roots.length, 13);
-      assert.deepEqual(
-        Object.fromEntries(roots.map((id) => [id, at(id, "title")])),
-        Object.fromEntries(roots.map((id) => [id, title])),
-      );
-      // A globe on each root of another machine, and on no other; a Captain never has one.
-      const far = new Set([
-        "next-far",
-        "next-far-parent",
-        "next-loose-parent",
-        "waiting-parent",
-        "waiting-loose-parent",
-      ]);
-      assert.deepEqual(
-        Object.fromEntries(roots.map((id) => [id, at(id, "globe")])),
-        Object.fromEntries(roots.map((id) => [id, far.has(id) ? globe : null])),
-      );
-      assert.equal(at("crew-far", "globe"), globe + STEP);
-      // The chevron sits before the title, or before the globe where there is one.
-      const beside = title - (phone ? 28 : 22);
-      for (const id of roots) {
-        const left = !id.endsWith("parent") ? null : far.has(id) ? chevron : beside;
-        assert.equal(at(id, "chevron"), left, `${id}'s chevron`);
+  it("starts each root's title in its section's one column", async () => {
+    const { rows, folderIcons, folderNames, shelvedDivider } = await measure({ phone, grouped });
+    const titles = (ids: string[]) => Object.fromEntries(ids.map((id) => [id, rows[id]!.title]));
+    const all = (ids: string[], at: number) => Object.fromEntries(ids.map((id) => [id, at]));
+
+    // One of the user's own groups, and each project's folder on each shelf that draws them.
+    assert.equal(folderIcons.length > 3, grouped);
+    assert.deepEqual([...new Set(folderIcons)], [folder]);
+    assert.deepEqual([...new Set(folderNames)], [names]);
+
+    const live = Object.keys(rows).filter((id) =>
+      /^(next|waiting|blocked)(-far)?(-loose)?(-parent)?$/.test(id),
+    );
+    assert.equal(live.length, 14);
+    // A Captain that waits for an answer is among them.
+    live.push("captain-asks");
+    assert.deepEqual(titles(live), all(live, title));
+    // A Captain has no icon, so its name starts where a folder's does.
+    const captains = ["captain", "captain-parent"];
+    assert.deepEqual(titles(captains), all(captains, names));
+    // Its divider on the Captains' names, and the Captains it holds in the threads' column.
+    assert.equal(shelvedDivider, names);
+    const shelved = ["shelved", "shelved-parent"];
+    assert.deepEqual(titles(shelved), all(shelved, title));
+    const settled = ["settled", "settled-parent", "settled-far"];
+    assert.deepEqual(titles(settled), all(settled, loose));
+    for (const shelf of PARKED) {
+      assert.equal(rows[shelf]!.title, title, shelf);
+      assert.equal(rows[`${shelf}-loose`]!.title, loose, `${shelf}-loose`);
+    }
+    // A machine beside the folders stands under their icons, where an arrow would.
+    for (const id of ["settled-far", ...PARKED.map((shelf) => `${shelf}-loose-far`)]) {
+      const { globe, title } = rows[id]!;
+      assert.deepEqual({ globe, title }, { globe: grouped ? folder : icon, title: loose }, id);
+    }
+    // Room for a chevron beside a machine.
+    for (const id of ["pinned-loose-parent", "settled-far-parent"]) {
+      assert.equal(rows[id]!.title, grouped ? names + 10 : loose, id);
+    }
+    // A Captain in the user's own group starts where the group's threads do.
+    assert.deepEqual(rows["group-captain-parent"], rows["group-parent"]);
+    assert.deepEqual(rows["group-captain-parent"], rows["next-parent"]);
+    // So does a row with a machine, or with nothing before its title.
+    assert.deepEqual(rows["group-far-parent"], rows["next-far-parent"]);
+    assert.deepEqual(rows["group-alone-far"], rows["next-far"]);
+    assert.deepEqual(rows["group-alone"], rows["next"]);
+    assert.deepEqual(rows["group-captain"], rows["next"]);
+  }, 30_000);
+
+  it("centers each root's chevron under the folders, or in the icon column behind them", async () => {
+    const { rows } = await measure({ phone, grouped });
+    const chevrons = Object.fromEntries(
+      Object.entries(rows)
+        .filter(([id, row]) => row.chevron !== null && !/crew|child/.test(id))
+        .map(([id, { chevron, globe }]) => [id, { chevron, globe }]),
+    );
+    const alone = (chevron: number) => ({ chevron, globe: null });
+    assert.deepEqual(chevrons, {
+      "captain-parent": alone(folder),
+      "settled-parent": alone(grouped ? folder : icon),
+      "pinned-loose-local-parent": alone(grouped ? folder : icon),
+      // A globe takes the icon column, and the chevron stands before it.
+      "next-far-parent": { chevron: folder, globe: icon },
+      "next-loose-parent": { chevron: folder, globe: icon },
+      "waiting-parent": { chevron: folder, globe: icon },
+      "waiting-loose-parent": { chevron: folder, globe: icon },
+      "blocked-loose-parent": { chevron: folder, globe: icon },
+      "group-far-parent": { chevron: folder, globe: icon },
+      "pinned-loose-parent": { chevron: folder, globe: grouped ? icon - 6 : icon },
+      "settled-far-parent": { chevron: folder, globe: grouped ? icon - 6 : icon },
+      // Titles that start further in leave the icon column free for it.
+      "next-parent": alone(icon),
+      "blocked-parent": alone(icon),
+      "pinned-parent": alone(icon),
+      "group-parent": alone(icon),
+      "group-captain-parent": alone(icon),
+      "shelved-parent": alone(icon),
+    });
+  }, 30_000);
+
+  it("steps a family in under its parent, with one column for its globes, chevrons and line", async () => {
+    const { rows } = await measure({ phone, grouped });
+    const parentOf = new Map(
+      THREADS.flatMap(({ id, parentThreadId }) =>
+        parentThreadId ? [[id.replace("thr_", ""), parentThreadId.replace("thr_", "")]] : [],
+      ),
+    );
+    const lead = phone ? 16 : 12;
+    let nested = 0;
+    for (const [id, row] of Object.entries(rows)) {
+      const parent = rows[parentOf.get(id) ?? ""];
+      if (parent === undefined) continue;
+      nested++;
+      assert.equal(row.title, parent.title! + STEP, `${id}'s title`);
+      const own = row.title - lead;
+      const outer = parent.globe ?? (parentOf.has(parentOf.get(id)!) ? own - STEP : parent.chevron);
+      if (row.globe !== null) assert.equal(row.globe, own, `${id}'s globe`);
+      if (row.chevron !== null) {
+        assert.equal(row.chevron, row.globe === null ? own : outer, `${id}'s chevron`);
       }
-      assert.deepEqual(rows["captain-parent"], rows["next-parent"]);
+      if (!phone) assert.equal(parent.guide, outer, `the line down to ${id}`);
+    }
+    assert.equal(nested, PARENTS.filter((id) => id !== "thr_gone").length);
+  }, 30_000);
 
-      // Crew steps in as any other thread's children do, at every level.
-      for (const [crew, other] of [
-        ["crew", "next-child"],
-        ["crew-far", "next-child-far"],
-        ["crew-of-crew", "next-grandchild"],
-      ] as const) {
-        assert.deepEqual(rows[crew], rows[other], crew);
-      }
-      assert.equal(at("crew", "title"), title + STEP);
+  it("leaves no empty slot after any chevron, on every shelf and at every depth", async () => {
+    const { rows } = await measure({ phone, grouped });
+    const parents = Object.entries(rows).filter(([, { chevron }]) => chevron !== null);
+    assert.deepEqual(
+      parents.map(([id]) => `thr_${id}`).sort(),
+      [...new Set(PARENTS)].filter((id) => id !== "thr_gone").sort(),
+    );
+    for (const [id, row] of parents) {
+      // Narrower than the 16px slot a globe takes.
+      assert.ok(row.gap! >= 0 && row.gap! <= 14, `${id}: ${row.gap}px after the chevron`);
+      if (row.globe === null) assert.ok(row.gap! <= 12, `${id}: ${row.gap}px to its title`);
+      assert.deepEqual(row.ring, { left: 6, right: 6 }, `${id}'s chevron in its button`);
+      // The button starts in the row, so nothing clips its ring.
+      assert.ok(row.chevron! - (phone ? 14 : 12) >= 0, `${id}'s button`);
+    }
+  }, 30_000);
 
-      // A Captain in the user's own group starts where the group's threads do.
-      assert.deepEqual(rows["group-captain-parent"], rows["captain-parent"]);
-      assert.deepEqual(rows["group-captain-parent"], rows["group-parent"]);
-      assert.deepEqual(rows["group-crew"], rows["group-child"]);
+  it("draws loading rows where the loaded ones land", async () => {
+    const first = await measure({ phone, grouped, status: "loading" });
+    assert.deepEqual([...new Set(first.loading[""])], [title]);
+    cleanup();
+    localStorage.clear();
+    const { rows, loading } = await measure({
+      phone,
+      grouped,
+      captainsPlaced: false,
+      settledKnown: false,
+    });
+    assert.deepEqual([...new Set(loading["Captains"])], [names]);
+    assert.deepEqual(loading["Settled"], [loose]);
+    assert.equal(rows["settled"]!.title, loose);
+  }, 30_000);
 
-      // Shelved: its divider on the Captains' titles, its Captains a step in.
-      assert.equal(shelvedDivider, title);
-      assert.deepEqual(rows["shelved"], { ...rows["captain"], title: title + STEP });
-      assert.equal(at("shelved-parent", "title"), title + STEP);
-      assert.equal(at("shelved-parent", "chevron"), beside + STEP);
-      assert.equal(at("shelved-crew", "title"), title + 2 * STEP);
+  it("gives a finger 44px on each chevron and leaves the title to the row", async () => {
+    const { rows } = await measure({ phone, grouped, touch: true });
+    for (const [id, { target, title: start, chevron, globe }] of Object.entries(rows)) {
+      if (target === null) continue;
+      assert.equal(target.right - target.left, 44, `${id}'s touch width`);
+      assert.ok(target.height >= 44, `${id}'s touch height`);
+      assert.ok(target.left >= 0, `${id} starts at ${target.left}`);
+      // The list clips at the row's edge, and a desktop title beside the folders' column
+      // starts 32px from it.
+      const over = !phone && chevron === folder && globe === null ? 12 : 4;
+      assert.ok(target.right - start! <= over, `${id}: ${target.right - start!}px of the title`);
+    }
+  }, 30_000);
 
-      // The other shelves stay where they were.
-      if (grouped) assert.equal(folder, folders);
-      for (const shelf of ["pinned", "snoozed", "slopcop", "automation"]) {
-        assert.equal(at(shelf, "title"), title, shelf);
-        assert.equal(at(`${shelf}-loose`, "title"), folders, `${shelf}-loose`);
-      }
-      assert.equal(at("settled", "title"), folders);
-      // Room for a chevron beside a machine.
-      assert.equal(at("pinned-loose-parent", "title"), grouped ? folders + 10 : folders);
-    }, 30_000);
-
-    it("leaves no empty slot after any chevron, on every shelf and at every depth", async () => {
-      const { rows } = await measure({ phone, grouped });
-      const parents = Object.entries(rows).filter(([, { chevron }]) => chevron !== null);
-      assert.deepEqual(
-        parents.map(([id]) => `thr_${id}`).sort(),
-        [...new Set(PARENTS)].filter((id) => id !== "thr_gone").sort(),
-      );
-      for (const [id, row] of parents) {
-        // Narrower than the 16px slot a globe takes.
-        assert.ok(row.gap! >= 0 && row.gap! <= 12, `${id}: ${row.gap}px after the chevron`);
-        assert.deepEqual(row.ring, { left: 6, right: 6 }, `${id}'s chevron in its button`);
-        // The button starts in the row, so nothing clips its ring.
-        assert.ok(row.chevron! - 6 >= 0, `${id}'s button`);
-        // Without a globe, the children's guide line starts under the chevron. A loose
-        // family with a machine keeps the folders' guides, 10px left of its titles.
-        if (phone || row.globe !== null) continue;
-        assert.equal(row.guide, grouped && id === "pinned-loose-child" ? -10 : 0, `${id}'s guide`);
-      }
-    }, 30_000);
-
-    it("draws loading rows where the loaded ones land", async () => {
-      const first = await measure({ phone, grouped, status: "loading" });
-      assert.deepEqual([...new Set(first.loading[""])], [title]);
+  it("draws parents at once, without a globe, while the main machine is unknown", async () => {
+    const loaded = await measure({ phone, grouped });
+    // Beside the folders, a loose family with children is `shelf` or `shared`.
+    const waits = (id: string) => grouped && /^(pinned-loose|settled)-(?!far$)/.test(id);
+    for (const machine of ["held", "fails"] as const) {
       cleanup();
       localStorage.clear();
-      const { rows, loading } = await measure({
-        phone,
-        grouped,
-        captainsPlaced: false,
-        settledKnown: false,
-      });
-      assert.deepEqual([...new Set(loading["Captains"])], [title]);
-      assert.deepEqual(loading["Settled"], [folders]);
-      assert.equal(rows["settled"]!.title, folders);
-    }, 30_000);
-
-    it("gives a finger 44px on each chevron and leaves the title to the row", async () => {
-      const { rows } = await measure({ phone, grouped, touch: true });
-      for (const [id, { target, title: start }] of Object.entries(rows)) {
-        if (target === null) continue;
-        // The list clips at the row's edge, and 44px from there would cover 12px of a
-        // title in the folders' column. A globe moves the title out of the way.
-        const beside = !phone && grouped && id === "pinned-loose-local-parent";
-        assert.equal(target.right - target.left, beside ? 36 : 44, `${id}'s touch width`);
-        assert.ok(target.height >= 44, `${id}'s touch height`);
-        assert.ok(target.right - start! <= 4, `${id}: ${target.right - start!}px of the title`);
-        assert.ok(target.left >= 0, `${id} starts at ${target.left}`);
+      const { rows, waiting } = await measure({ phone, grouped, machine });
+      // Its titles hang on the machine, so it waits, until the read has failed.
+      assert.deepEqual(
+        Object.keys(waiting).sort(),
+        machine === "held" ? Object.keys(rows).filter(waits).sort() : [],
+      );
+      for (const [id, known] of Object.entries(loaded.rows)) {
+        if (id in waiting) continue;
+        const row = rows[id]!;
+        // It keeps the folders' column until a globe needs the 10px.
+        const moves = waits(id) && !/local|settled-(parent|child)/.test(id) ? 10 : 0;
+        assert.equal(row.title, known.title! - moves, `${id}'s title, ${machine}`);
+        assert.equal(row.globe, null, `${id}'s globe, ${machine}`);
+        assert.equal(row.chevron === null, known.chevron === null, id);
+        if (row.chevron === null) continue;
+        const own = row.title === names ? folder : row.title - (phone ? 16 : 12);
+        assert.equal(row.chevron, own, `${id}'s chevron, ${machine}`);
+        if (!phone) assert.equal(row.guide, own, `${id}'s guide, ${machine}`);
       }
-    }, 30_000);
-
-    it("draws parents at once, without a globe, while the main machine is unknown", async () => {
-      const loaded = await measure({ phone, grouped });
-      const beside = phone ? 28 : 22;
-      // Beside the folders, a loose family with children is `shelf` or `shared`.
-      const loose = (id: string) => grouped && id.startsWith("pinned-loose-");
-      for (const machine of ["held", "fails"] as const) {
-        cleanup();
-        localStorage.clear();
-        const { rows, waiting } = await measure({ phone, grouped, machine });
-        // Its titles hang on the machine, so it waits, until the read has failed.
-        assert.deepEqual(
-          Object.keys(waiting).sort(),
-          machine === "held" ? Object.keys(rows).filter(loose).sort() : [],
-        );
-        for (const [id, known] of Object.entries(loaded.rows)) {
-          if (id in waiting) continue;
-          const row = rows[id]!;
-          // It keeps the folders' column until a globe needs the 10px.
-          const moves = loose(id) && !id.includes("local") ? 10 : 0;
-          assert.equal(row.title, known.title! - moves, `${id}'s title, ${machine}`);
-          assert.equal(row.globe, null, `${id}'s globe, ${machine}`);
-          assert.equal(row.chevron === null, known.chevron === null, id);
-          if (row.chevron === null) continue;
-          assert.equal(row.chevron, row.title! - beside, `${id}'s chevron, ${machine}`);
-          if (!phone) assert.equal(row.guide, 0, `${id}'s guide, ${machine}`);
-        }
-      }
-    }, 30_000);
-  },
-);
+    }
+  }, 30_000);
+});
