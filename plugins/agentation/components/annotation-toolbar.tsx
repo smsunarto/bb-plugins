@@ -26,7 +26,7 @@ export function AnnotationToolbarOverlay() {
   const [Toolbar, setToolbar] = useState<Toolbar>();
   useEffect(() => {
     if (Toolbar) return;
-    let live = true;
+    let cancelled = false;
     let loading = false;
     const engage = async () => {
       if (loading || (!feedbackModeSnapshot() && !mayHaveAnnotations(window.location.pathname)))
@@ -34,15 +34,13 @@ export function AnnotationToolbarOverlay() {
       loading = true;
       try {
         const module = await import("./active-toolbar.tsx");
-        // A route change, dismissal or plugin reload may have overtaken the import.
-        if (
-          !live ||
-          (!feedbackModeSnapshot() && !module.hasLocalAnnotations(window.location.pathname))
-        )
+        if (cancelled) return;
+        // Check the current route in case navigation or dismissal overtook the import.
+        if (!feedbackModeSnapshot() && !module.hasLocalAnnotations(window.location.pathname))
           return;
         setToolbar(() => module.ActiveToolbar);
       } catch {
-        if (!live || !feedbackModeSnapshot()) return;
+        if (cancelled || !feedbackModeSnapshot()) return;
         setFeedbackModeActive(false);
         toast.error("Could not load the annotation toolbar", {
           action: { label: "Retry", onClick: activateFeedbackMode },
@@ -70,7 +68,7 @@ export function AnnotationToolbarOverlay() {
     const stopRoute = subscribeRouteChange(() => void engage());
     void engage();
     return () => {
-      live = false;
+      cancelled = true;
       document.removeEventListener("keydown", onKeyDown);
       stopFeedback();
       stopRoute();
