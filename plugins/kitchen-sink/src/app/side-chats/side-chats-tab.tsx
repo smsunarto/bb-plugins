@@ -272,7 +272,6 @@ function ActiveSideChatView({
   chat,
   promoting,
   promoted,
-  deleting,
   focusRequest,
   onPromote,
   onDelete,
@@ -280,10 +279,9 @@ function ActiveSideChatView({
   chat: SideChatSummary;
   promoting: boolean;
   promoted: boolean;
-  deleting: boolean;
   focusRequest: number | undefined;
   onPromote: (chat: SideChatSummary) => void;
-  onDelete: (chatId: string) => void;
+  onDelete: (chat: SideChatSummary) => void;
 }) {
   return (
     <>
@@ -302,7 +300,7 @@ function ActiveSideChatView({
             type="button"
             variant="secondary"
             size="sm"
-            disabled={promoting || deleting}
+            disabled={promoting}
             aria-label="Add side chat answer to parent chat"
             className="shrink-0 whitespace-nowrap max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
             onClick={() => onPromote(chat)}
@@ -315,12 +313,11 @@ function ActiveSideChatView({
             variant="ghost"
             tone="danger"
             size="sm"
-            disabled={deleting}
             aria-label="Delete side chat"
             className="shrink-0 whitespace-nowrap max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-            onClick={() => onDelete(chat.id)}
+            onClick={() => onDelete(chat)}
           >
-            {deleting ? <Spinner className="size-3.5" /> : <TrashIcon />}
+            <TrashIcon />
             <span className="truncate">Delete</span>
           </Button>
         </div>
@@ -471,10 +468,9 @@ function SideChatView({
                 chat={chat}
                 promoting={state.promotingId === chat.id}
                 promoted={state.promotedId === chat.id}
-                deleting={state.deletingId === chat.id}
                 focusRequest={focusRequest}
                 onPromote={(item) => void controller.promoteToParent(item)}
-                onDelete={(chatId) => void controller.deleteChat(chatId)}
+                onDelete={controller.deleteChat}
               />
             ) : null}
           </div>

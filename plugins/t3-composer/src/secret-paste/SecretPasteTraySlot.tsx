@@ -46,7 +46,7 @@ export function SecretPasteTraySlot({ state }: { state: SecretPasteController })
             {state.stagedSecrets.map(({ id }) => (
               <Skeleton
                 key={id}
-                className="h-9.5 w-80 max-w-full rounded-lg max-md:h-14.5 pointer-coarse:h-14.5"
+                className="h-9.5 w-80 max-w-full rounded-lg max-md:h-25.5 md:pointer-coarse:h-14.5"
               />
             ))}
           </div>

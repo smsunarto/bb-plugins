@@ -268,3 +268,79 @@ describe("the permission mode's place in the action row", () => {
     expect(gap).toBe(4);
   });
 });
+
+/** The row as PromptBoxToolbar draws it now, with every button a draft can bring. */
+function fullRow({ draft, save, chip }: { draft: boolean; save: boolean; chip: boolean }) {
+  const text = (value: string) =>
+    `<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${value}</span>`;
+  return `
+    <form data-t3-composer data-promptbox>
+      <div class="row" data-promptbox-action-row>
+        <div class="left" data-promptbox-expanded-only data-promptbox-standard-actions>
+          <button class="circle" data-t3-composer-actions-menu></button>
+          <div data-t3-composer-controls>
+            <button data-t3-model-picker-trigger>
+              <span style="display:flex;min-width:0;gap:4px">
+                <span aria-hidden="true" style="flex:none;width:16px"></span>${text("GPT-5.6-Terra")}
+              </span>
+            </button>
+            <button data-t3-traits-trigger>${text("Extra High")}</button>
+          </div>
+          <span class="perm" data-t3-permission><button>${text("Edits")}</button></span>
+          <span data-plugin-composer-action><span data-bb-plugin-root>${
+            chip ? "<button>3</button>" : "<span hidden></span>"
+          }</span></span>
+        </div>
+        <div class="right" data-promptbox-standard-actions>
+          <span class="contents">${save ? "<button data-t3-composer-save-draft></button>" : ""}</span>
+          <span class="contents">
+            <button style="height:40px;padding:0 12px" data-t3-prompt-stash-trigger></button>
+          </span>
+          ${draft ? "<span><button data-t3-composer-voice></button></span>" : ""}
+          <div class="submit">
+            <button data-promptbox-submit-action ${draft ? "" : "data-t3-composer-voice"}></button>
+          </div>
+        </div>
+      </div>
+    </form>`;
+}
+
+describe.each([320, 360, 375, 390, 440])("the action row of a %ipx phone", (width) => {
+  it.each([
+    { name: "a draft", save: false, chip: false },
+    { name: "Save draft", save: true, chip: false },
+    { name: "another plugin's button", save: false, chip: true },
+    { name: "both", save: true, chip: true },
+  ])("overlaps nothing with $name, and typing keeps its lines", async ({ save, chip }) => {
+    const page = await openPage("phone", width);
+    const measure = async (draft: boolean) => {
+      await layOut(page, fullRow({ draft, save, chip }));
+      return page.evaluate(() => {
+        const row = document.querySelector("[data-promptbox-action-row]")!.getBoundingClientRect();
+        const boxes = [...document.querySelectorAll("button")].map((button) =>
+          button.getBoundingClientRect(),
+        );
+        const shared = (a: DOMRect, b: DOMRect) =>
+          Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 &&
+          Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+        return {
+          lines: new Set(boxes.map((box) => Math.round(box.top))).size,
+          smallest: Math.min(...boxes.map((box) => Math.min(box.width, box.height))),
+          overlaps: boxes.filter((box, index) =>
+            boxes.slice(index + 1).some((other) => shared(box, other)),
+          ).length,
+          outside: boxes.filter((box) => box.left < row.left - 0.5 || box.right > row.right + 0.5)
+            .length,
+        };
+      });
+    };
+    const empty = await measure(false);
+    const typed = await measure(true);
+
+    expect(typed).toMatchObject({ overlaps: 0, outside: 0 });
+    // Another plugin's button keeps its own 40px floor.
+    expect(typed.smallest).toBeGreaterThanOrEqual(chip ? 40 : 44);
+    expect(typed.lines).toBe(empty.lines);
+    if (width >= 360 && !save && !chip) expect(typed.lines).toBe(1);
+  });
+});

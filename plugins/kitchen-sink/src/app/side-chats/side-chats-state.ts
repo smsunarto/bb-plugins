@@ -68,7 +68,6 @@ export interface SideChatsState {
   quotedText: string | null;
   promotingId: string | null;
   promotedId: string | null;
-  deletingId: string | null;
   /** The last target acted on. bb numbers targets from 1 again once one is cleared, so two can share
    * a sequence. */
   handledTarget: SideChatTabTarget | null;
@@ -77,6 +76,8 @@ export interface SideChatsState {
 
 export type SideChatsAction =
   | { type: "list_loaded"; sideChats: SideChatSummary[] }
+  /** A delete here, or its Undo, changed what is known of the list without reading it. */
+  | { type: "list_edited"; sideChats: SideChatSummary[] }
   | { type: "list_requested" }
   | { type: "list_failed"; message: string }
   | { type: "error_cleared" }
@@ -101,9 +102,6 @@ export type SideChatsAction =
       canCompose: boolean;
       takeFocus: boolean;
     }
-  | { type: "delete_started"; chatId: string }
-  | { type: "delete_succeeded"; chatId: string }
-  | { type: "delete_failed"; message: string }
   | { type: "promote_started"; chatId: string }
   | { type: "promote_succeeded"; chatId: string }
   | { type: "promote_badge_cleared" }
@@ -125,7 +123,6 @@ export function initialSideChatsState(cached: SideChatSummary[] | undefined): Si
     quotedText: null,
     promotingId: null,
     promotedId: null,
-    deletingId: null,
     handledTarget: null,
     pendingCreateTarget: null,
   };
@@ -219,6 +216,7 @@ const ACTION_HANDLERS: { [T in SideChatsAction["type"]]: ActionHandler<T> } = {
     const next = { ...withSideChats(state, sideChats), list: "read" as const, error: null };
     return next.view.phase === "loading" ? { ...next, view: firstView(sideChats) } : next;
   },
+  list_edited: (state, { sideChats }) => withSideChats(state, sideChats),
   list_failed: (state, { message }) => ({
     ...state,
     // The list says itself that it was never read, with a way to try again.
@@ -271,15 +269,6 @@ const ACTION_HANDLERS: { [T in SideChatsAction["type"]]: ActionHandler<T> } = {
     const composing = openComposer(next, canCompose);
     return takeFocus ? withFocus(composing, NEW_CHAT) : { ...composing, focus: null };
   },
-  delete_started: (state, { chatId }) => ({ ...state, deletingId: chatId, error: null }),
-  delete_succeeded: (state, { chatId }) => ({
-    ...withSideChats(
-      state,
-      state.sideChats.filter((item) => item.id !== chatId),
-    ),
-    deletingId: null,
-  }),
-  delete_failed: (state, { message }) => ({ ...state, deletingId: null, error: message }),
   promote_started: (state, { chatId }) => ({ ...state, promotingId: chatId, error: null }),
   promote_succeeded: (state, { chatId }) => ({ ...state, promotingId: null, promotedId: chatId }),
   promote_badge_cleared: (state) => ({ ...state, promotedId: null }),
