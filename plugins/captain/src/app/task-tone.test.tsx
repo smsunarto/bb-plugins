@@ -167,7 +167,7 @@ test.each([
     // The icon goes by the read its line had already.
     expect(A.ui.inputsOf(inOverview, "shipReview")).toHaveLength(1);
     if (A.ui.openKey() !== ship.key) A.ui.toggleRow(ship.key);
-    fireEvent.click(row);
+    if (A.ui.expanded(row) === "false") fireEvent.click(row);
     await A.ui.settle(20);
     expect(row.getAttribute("aria-expanded")).toBe("true");
     await waitFor(() => expect(A.ui.openKey()).toBe(ship.key));
