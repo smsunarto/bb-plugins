@@ -71,6 +71,9 @@ export function createStore({
   let watchers = 0;
   let lookers = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Surfaces on screen while bb is away, and the one timer they share. */
+  let agers = 0;
+  let aging: ReturnType<typeof setInterval> | undefined;
   /** Only the newest question may answer. */
   let latest = 0;
   const isPolling = () => running !== null && visible && watchers > 0;
@@ -85,6 +88,10 @@ export function createStore({
       failed,
     };
     for (const listener of listeners) listener();
+  };
+
+  const growOlder = () => {
+    if (running && visible && answer) show();
   };
 
   async function refresh(): Promise<void> {
@@ -127,10 +134,14 @@ export function createStore({
     },
     /** Ask nothing, as while bb is away, but let the numbers grow old, until the returned function is called. */
     age() {
-      const aging = setInterval(() => {
-        if (running && visible) show();
-      }, GLANCE_MS);
-      return () => clearInterval(aging);
+      growOlder();
+      if (agers++ === 0) aging = setInterval(growOlder, GLANCE_MS);
+      let done = false;
+      return () => {
+        if (done) return;
+        done = true;
+        if (--agers === 0) clearInterval(aging);
+      };
     },
     /** Read one machine again. Until that is answered, its row shows no failure, whatever else is asked. */
     async retry(machineId: string) {
@@ -158,7 +169,7 @@ export function createStore({
         visible = document.visibilityState === "visible";
         clearTimeout(timer);
         if (isPolling()) void refresh();
-        else if (visible && answer) show();
+        else growOlder();
       };
       document.addEventListener("visibilitychange", onVisibility);
       signal.addEventListener(

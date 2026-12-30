@@ -45,16 +45,19 @@ async function storeOf(
 const showing = (...machines: Machine[]) => storeOf(async () => overview(machines));
 
 const renderPage = async (store: Store, subPath = "") => {
-  const slot = renderSlot({ ...page, component: createPage(store) }, { subPath } as never);
+  const slot = renderSlot({ ...page, component: createPage(store) }, { subPath });
   await settle();
   return slot;
 };
 const renderPanel = async (store: Store) => {
   const dismissed = vi.fn();
   const Panel = createPanel(store);
-  const slot = renderSlot({ ...page, component: () => <Panel dismiss={dismissed} /> }, {
-    subPath: "",
-  } as never);
+  const slot = renderSlot(
+    { ...page, component: () => <Panel dismiss={dismissed} /> },
+    {
+      subPath: "",
+    },
+  );
   await settle();
   return { ...slot, dismissed };
 };
@@ -333,7 +336,7 @@ describe("the page", () => {
       useEffect(() => void (go = setSubPath), []);
       return <Page subPath={subPath} />;
     }
-    renderSlot({ ...page, component: At }, { subPath: "" } as never);
+    renderSlot({ ...page, component: At }, { subPath: "" });
     await settle();
     const scroller = document.querySelector<HTMLElement>(".\\@container")!;
     expect(scroller.scrollTop).toBe(700);
@@ -409,7 +412,7 @@ async function footerIcon(store: Store, place: "button" | "menuitem" = "button",
     );
   }
   if (late) words.start(script.signal);
-  const slot = renderSlot({ ...page, component: Footer }, { subPath: "" } as never);
+  const slot = renderSlot({ ...page, component: Footer }, { subPath: "" });
   if (!late) words.start(script.signal);
   await settle();
   return {
@@ -584,9 +587,12 @@ describe("asking", () => {
     });
     const { behavior, button } = await footerIcon(store);
     const Panel = createPanel(store);
-    const panel = renderSlot({ ...page, component: () => <Panel dismiss={() => {}} /> }, {
-      subPath: "",
-    } as never);
+    const panel = renderSlot(
+      { ...page, component: () => <Panel dismiss={() => {}} /> },
+      {
+        subPath: "",
+      },
+    );
     await settle();
     vi.useFakeTimers();
     await behavior.setRealtimeConnectionState("reconnecting");
@@ -602,6 +608,32 @@ describe("asking", () => {
     await behavior.setRealtimeConnectionState("connected");
     expect(asked).toBe(1);
     expect(store.getView().machines![0]!.reading!.cpu).toBe(0.9);
+  });
+
+  test("numbers are old at once on what opens while bb is disconnected, with one timer for all", async () => {
+    const store = await storeOf(async () => overview([devPc]));
+    const leave = store.watch(false);
+    await settle();
+    leave();
+    vi.useFakeTimers();
+    vi.advanceTimersByTime(600_000);
+    const old = store.getView().now;
+    let shown = 0;
+    store.subscribe(() => shown++);
+    const closeIcon = store.age();
+    expect(store.getView().now - old).toBeGreaterThanOrEqual(600_000);
+    const closePanel = store.age();
+    shown = 0;
+    vi.advanceTimersByTime(30_000);
+    expect(shown).toBe(1);
+    closeIcon();
+    closeIcon();
+    vi.advanceTimersByTime(30_000);
+    expect(shown).toBe(2);
+    closePanel();
+    vi.advanceTimersByTime(300_000);
+    expect(shown).toBe(2);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   test("ends for good with its window: no late answer, Retry or reload changes anything", async () => {
