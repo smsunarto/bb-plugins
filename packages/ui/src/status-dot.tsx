@@ -1,5 +1,6 @@
 import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
+import { useActivityMotion } from "./hooks/use-activity-motion";
 import { cn } from "./utils";
 
 // A small filled circle that marks a row's or a badge's status. It is decorative unless the
@@ -22,23 +23,24 @@ const statusDotVariants = cva("inline-block shrink-0 rounded-full", {
       default: "size-2",
       sm: "size-1.5",
     },
-    pulse: { false: "", true: "animate-pulse motion-reduce:animate-none" },
   },
-  defaultVariants: { tone: "neutral", size: "default", pulse: false },
+  defaultVariants: { tone: "neutral", size: "default" },
 });
 
 function StatusDot({
   className,
   tone,
   size,
-  pulse,
+  pulse = false,
   ...props
-}: React.ComponentProps<"span"> & VariantProps<typeof statusDotVariants>) {
+}: React.ComponentProps<"span"> & VariantProps<typeof statusDotVariants> & { pulse?: boolean }) {
+  const motion = useActivityMotion("pulse", pulse);
   return (
     <span
+      ref={motion.ref}
       data-slot="status-dot"
       aria-hidden={props["aria-label"] ? undefined : true}
-      className={cn(statusDotVariants({ tone, size, pulse }), className)}
+      className={cn(statusDotVariants({ tone, size }), motion.className, className)}
       {...props}
     />
   );

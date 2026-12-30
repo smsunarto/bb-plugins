@@ -2,6 +2,7 @@ import * as React from "react";
 import { Slot } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";
 
+import "./controls.css";
 import { cn } from "./utils";
 import { LIST_HOVER_TRANSITION } from "./motion";
 import { Separator } from "./separator";
