@@ -1,4 +1,3 @@
-import { MarkdownEditor } from "@bb-plugins/markdown-editor/deferred";
 import { deferredEditor } from "@bb-plugins/markdown-editor/deferred-editor";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { useSyncExternalStore } from "react";
@@ -66,10 +65,10 @@ export function TextBody({
         className="min-h-[60vh] resize-none border-0 bg-background p-0 font-mono leading-6 shadow-none [field-sizing:content] focus-visible:ring-0"
       />
     );
-  const Editor = placeholders ? PromptEditor : MarkdownEditor;
   return (
-    <Editor
+    <PromptEditor
       key={id}
+      placeholders={placeholders}
       className="ai-text"
       aria-label={label}
       mode={mode}

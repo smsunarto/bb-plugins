@@ -19,15 +19,10 @@ const { queryClient } = await import("./query.ts");
 const { issuesOf } = await import("./attention.ts");
 const { resetDraftsForTest } = await import("./drafts.ts");
 const { setSourceMode } = await import("./text.tsx");
-const { forgetFormsForTest } = await import("./dialogs.tsx");
 const { GoProvider, RouteLink } = await import("./page.tsx");
 const { setChoice } = await import("./pages/preview.tsx");
 // The parts the app loads on first use. A busy machine can take longer than a test waits for them.
-await Promise.all([
-  import("./prompt-editor.tsx"),
-  import("./diff-card.tsx"),
-  import("./new-dialogs.tsx"),
-]);
+await Promise.all([import("./prompt-editor.tsx"), import("./diff-card.tsx")]);
 
 const HOST = "host_desk";
 const SHA = "a".repeat(64);
@@ -492,10 +487,9 @@ for (const [menuName, item, subPath, compact] of [
   };
   const where = `${item}${compact ? " on a phone" : ""}`;
 
-  test(`${where}: closing the form hands the focus back, the time it loads too`, async () => {
-    forgetFormsForTest();
+  test(`${where}: closing the form hands the focus back on first and later opens`, async () => {
     const { slot, menu, pick } = await openForm();
-    for (const _ of ["loads", "loaded"]) {
+    for (const _ of ["first", "again"]) {
       await pick();
       await slot.findAllByRole("textbox");
       fireEvent.keyDown(document.activeElement!, { key: "Escape" });
