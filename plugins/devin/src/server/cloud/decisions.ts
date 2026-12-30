@@ -20,6 +20,7 @@ const permission = z.object({
     .optional(),
   options: z.array(option).min(1),
 });
+const shellInput = z.strictObject({ command: z.string().min(1), cwd: z.string().nullish() });
 const choices = z.array(z.string().min(1)).min(1).max(4);
 const property = z.object({
   type: z.enum(["string", "boolean", "number", "integer", "array"]),
@@ -68,16 +69,33 @@ function permissionDecision(id: RpcId, params: Notification["params"]): Decision
   const once = options.find((o) => o.kind === "allow_once");
   const deny = options.find((o) => o.kind === "reject_once");
   if (once && deny && options.length === 2) {
+    const itemId = tool ? "tool:" + tool.toolCallId : "permission-" + id;
+    const shell = shellInput.safeParse(tool?.rawInput).data;
+    const reason = shell
+      ? [name, tool?.title !== name ? tool?.title : null, description].filter(Boolean).join("\n")
+      : detail;
     return {
       payload: {
         kind: "approval",
-        subject: {
-          kind: "tool_use",
-          tool: name,
-          itemId: tool ? "tool:" + tool.toolCallId : "permission-" + id,
-          presentation: { label: { pending: name, completed: name }, icon: { glyph: "Shield" } },
-        },
-        reason: detail || null,
+        subject: shell
+          ? {
+              kind: "command",
+              itemId,
+              command: shell.command,
+              cwd: shell.cwd ?? null,
+              actions: [],
+              sessionGrant: null,
+            }
+          : {
+              kind: "tool_use",
+              tool: name,
+              itemId,
+              presentation: {
+                label: { pending: name, completed: name },
+                icon: { glyph: "Shield" },
+              },
+            },
+        reason: reason || null,
         availableDecisions: ["allow_once", "deny"],
       },
       answer: (a) =>

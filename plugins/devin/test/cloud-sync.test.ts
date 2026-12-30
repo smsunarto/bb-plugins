@@ -75,6 +75,7 @@ test("assignment is independent of creator and automation ownership, reassignmen
   expect(store.archives()).toEqual([]);
   expect(f.questions[0]?.signal?.aborted).toBe(true);
   expect(sync.view(ref.threadId)?.access).toBe("assigned-away");
+  expect(() => sync.archives.reopen(ref)).toThrow(/reassigned/i);
   expect(() => sync.archives.undo(action.operationId)).toThrow();
   await expect(sync.send(turn(ref))).rejects.toThrow();
   expect(service.writes).toEqual([]);

@@ -185,6 +185,38 @@ test("resuming a genuinely pending form with an idle state keeps the form, never
   expect(service.count("session/close")).toBe(0);
 });
 
+test("an approval previews a shell command without dropping other tool arguments", () => {
+  const request = (rawInput: unknown) =>
+    decisionFor({
+      method: "session/request_permission",
+      id: 44,
+      params: {
+        toolCall: { toolCallId: "build", title: "Run the check", rawInput },
+        options: [
+          { kind: "allow_once", optionId: "ok", name: "Run once" },
+          { kind: "reject_once", optionId: "no", name: "Skip" },
+        ],
+      },
+    });
+  const simple = request({ command: "printf hello", cwd: "/workspace/example" });
+  expect(simple?.payload).toMatchObject({
+    kind: "approval",
+    reason: "Run the check",
+    subject: {
+      kind: "command",
+      command: "printf hello",
+      cwd: "/workspace/example",
+      sessionGrant: null,
+    },
+  });
+  const other = request({ command: "printf hello", env: { OPTION: "enabled" } });
+  expect(other?.payload).toMatchObject({
+    kind: "approval",
+    reason: JSON.stringify({ command: "printf hello", env: { OPTION: "enabled" } }),
+    subject: { kind: "tool_use" },
+  });
+});
+
 test("unsupported or ambiguous permission choices never become an allow", () => {
   const req = {
     method: "session/request_permission",

@@ -78,6 +78,10 @@ export class Archives {
   }
   private safeRow(ref: Identity) {
     const row = this.owner.store.get(ref.providerThreadId);
+    if (row?.threadId === ref.threadId && row.access === "assigned-away")
+      throw new CloudError(
+        "This session was reassigned. Sync resumes when it’s assigned to you again.",
+      );
     if (!row || row.threadId !== ref.threadId || row.access !== "eligible" || row.readOnly)
       throw new CloudError("This Devin session can’t be changed.");
     return row;

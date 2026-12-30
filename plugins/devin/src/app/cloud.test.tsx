@@ -13,7 +13,7 @@ const { useEffect } = await import("react");
 const { act, cleanup, fireEvent, render, waitFor, within } = await import("@testing-library/react");
 const { toast, Toaster } = await import("sonner");
 const app = await loadPluginApp(() => import("./app.tsx"));
-const { CloudRowMark } = await import("./app.tsx");
+const { CloudRowMark, CloudThreadMark } = await import("./app.tsx");
 
 afterEach(() => {
   cleanup();
@@ -105,6 +105,21 @@ test("the Cloud mark distinguishes synced jobs from local threads without a per-
   expect(slot.inspection.rpcCalls).toEqual([]);
   const local = renderSlot({ component: CloudRowMark }, { thread: { providerId: "devin" } });
   expect(local.container.childElementCount).toBe(0);
+});
+
+test("the thread header explains why a reassigned job stays settled without a composer", async () => {
+  let current: Session = { ...session, access: "assigned-away", readOnly: true };
+  const slot = renderSlot(
+    { component: CloudThreadMark },
+    { threadId: "thr_a" },
+    options({ synchronized: () => current }),
+  );
+  await slot.findByText("Reassigned");
+  expect(slot.getByTitle(/Saved history only/)).toBeTruthy();
+  current = session;
+  await slot.behavior.experimental_invalidateRpc([sessionTag("thr_a")]);
+  await waitFor(() => expect(slot.queryByText("Reassigned")).toBeNull());
+  expect(slot.getByTitle("Devin Cloud")).toBeTruthy();
 });
 
 test("native Cloud changes only this draft, keeps its button and never reads or writes an intent", async () => {

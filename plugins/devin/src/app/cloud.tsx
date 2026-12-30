@@ -25,12 +25,12 @@ export function useCloudStatus() {
   return useRead({ contract, method: "cloudStatus", input: null });
 }
 
-function useSession(threadId: string) {
+export function useSyncedSession(threadId: string) {
   return useRead({ contract, method: "synchronized", input: { threadId } });
 }
 
 type StatusRead = ReturnType<typeof useCloudStatus>;
-type SessionRead = ReturnType<typeof useSession>;
+type SessionRead = ReturnType<typeof useSyncedSession>;
 type Session = NonNullable<PluginRpcResult<typeof contract.synchronized>>;
 type Reads = { status: StatusRead; session?: SessionRead };
 
@@ -316,7 +316,7 @@ function DeliveryWarning({ threadId }: { threadId: string }) {
 
 export function SyncedBanner({ threadId, logo }: { threadId: string; logo: ReactNode }) {
   const status = useCloudStatus();
-  const session = useSession(threadId);
+  const session = useSyncedSession(threadId);
   const data = session.data;
   const { selection, setInputLock } = useComposer();
   const locked =

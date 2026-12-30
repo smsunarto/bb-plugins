@@ -26,7 +26,13 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-pl
 import { queryClient } from "./query.ts";
 import { queryKey, useRpcMutation, useRpcQuery } from "./rpc.ts";
 import { ArchiveNotices } from "./archive-notices.tsx";
-import { CLOUD_PILL, DraftCloud, SyncedBanner, useCloudStatus } from "./cloud.tsx";
+import {
+  CLOUD_PILL,
+  DraftCloud,
+  SyncedBanner,
+  useCloudStatus,
+  useSyncedSession,
+} from "./cloud.tsx";
 import { CLOUD_PROVIDER_ID } from "../shared/cloud.ts";
 import "./devin.css";
 
@@ -129,11 +135,25 @@ export function CloudRowMark({ thread }: { thread: { providerId: string } }) {
   return thread.providerId === CLOUD_PROVIDER_ID ? <CloudMark /> : null;
 }
 
+export function CloudThreadMark({ threadId }: { threadId: string }) {
+  const { data } = useSyncedSession(threadId);
+  if (data?.access !== "assigned-away") return <CloudMark />;
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-muted-foreground"
+      title="Saved history only. Sync resumes if this session is assigned to you again."
+    >
+      <DevinIcon />
+      Reassigned
+    </span>
+  );
+}
+
 const cloudIcon = {
   providerKind: "agent",
   providerId: CLOUD_PROVIDER_ID,
   icon: DevinIcon,
-  threadHeader: CloudMark,
+  threadHeader: CloudThreadMark,
 } as const;
 
 /** A press, or the new thread's first command consuming an armed intent,
