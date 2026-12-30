@@ -132,14 +132,17 @@ export type Press = { detail: number };
 export const DismissButton = ({
   of,
   bare = false,
+  fits,
   onDismiss,
   className,
   ...rest
-}: Pick<ComponentProps<typeof BannerButton>, "className" | "onKeyDown"> & {
+}: Pick<ComponentProps<typeof BannerButton>, "className" | "onKeyDown" | "size" | "variant"> & {
   /** The item, in the few words that tell it from the others on show. */
   of: string;
   /** An X, where a lane has no room for the word. */
   bare?: boolean;
+  /** Where the word gives way to that X: a class that hides the one, and one that shows the other. */
+  fits?: { word: string; cross: string } | undefined;
   onDismiss: (press: Press) => void;
 }) => (
   <BannerButton
@@ -147,12 +150,13 @@ export const DismissButton = ({
     tone="muted"
     className={cn("px-2.5 text-xs", className)}
     aria-label={`Dismiss ${of}`}
-    title={bare ? "Dismiss" : "Take this off the banner"}
+    title={bare || fits ? "Dismiss" : "Take this off the banner"}
     data-captain-dismiss=""
     onClick={onDismiss}
     {...rest}
   >
-    {bare ? <Icon name="X" aria-hidden className="size-3.5!" /> : "Dismiss"}
+    {bare || fits ? <Icon name="X" aria-hidden className={cn("size-3.5!", fits?.cross)} /> : null}
+    {bare ? null : fits ? <span className={fits.word}>Dismiss</span> : "Dismiss"}
   </BannerButton>
 );
 

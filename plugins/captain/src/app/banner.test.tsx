@@ -1028,6 +1028,7 @@ test("Ship is primary when its review is unavailable, and beside a leading link"
     "ShipRecommended",
     "Request changes",
     "Remind me later",
+    "Dismiss BBP-282",
   ]);
 });
 

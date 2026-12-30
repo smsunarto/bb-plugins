@@ -2036,7 +2036,7 @@ test.each<[width: number, pointer: "mouse" | "touch", window: number]>([
   [728, "touch", 760],
   [1024, "touch", 1280],
 ])(
-  "at %ipx with a %s, window %i, an open row's chevron is clear of Dismiss, and of its closed row's buttons",
+  "at %ipx with a %s, window %i, an open row's chevron is clear of its closed row's buttons, and the end of its title closes it",
   async (width, pointer, window) => {
     // In a tall window the list's head slides to where the chevron was, with its Ship N ready.
     const lists = SURFACES.find(({ name }) => name.startsWith("banner: three lists"))!;
@@ -2075,19 +2075,17 @@ test.each<[width: number, pointer: "mouse" | "touch", window: number]>([
         const li = document.querySelector(`[data-captain-item="${key}"]`)!;
         const row = li.getBoundingClientRect();
         const chevron = li.querySelector('[data-icon="ChevronUp"]')!.getBoundingClientRect();
-        const dismiss = li.querySelector("[data-captain-dismiss]")!.getBoundingClientRect();
         return {
-          gap: dismiss.x - chevron.right,
           left: row.right - chevron.left,
           right: row.right - chevron.right,
           y: (chevron.top + chevron.bottom) / 2 - row.y,
         };
       }, ship.key);
-      expect(seen.gap).toBeGreaterThanOrEqual(16);
       // A finger that aims for it lands up to half its width to either side.
       const middle = (seen.left + seen.right) / 2;
       const around = await pressed(page, {
-        xs: [22, 14, 0, -14, -22].map((n) => middle + n),
+        // The last two are where Dismiss once was.
+        xs: [...[22, 14, 0, -14, -22].map((n) => middle + n), 60, 12],
         y: seen.y,
       });
       expect(new Set(around)).toEqual(new Set(["toggles"]));
@@ -2170,21 +2168,81 @@ test.each([1200, 512, BANNER, 328])(
   60_000,
 );
 
+/** How an open item's Dismiss stands among its buttons. Runs in the page. */
+const readDismiss = () => {
+  const row = document.querySelector("[data-captain-item][data-open]")!;
+  const title = row.querySelector("[data-captain-title]")!;
+  const button = row.querySelector<HTMLElement>("[data-captain-dismiss]:not(details *)")!;
+  const line = [...button.parentElement!.querySelectorAll<HTMLElement>("button, a")];
+  const boxes = line.map((each) => each.getBoundingClientRect());
+  const box = button.getBoundingClientRect();
+  const view = document.querySelector("[data-captain-body]")!.getBoundingClientRect();
+  const clock = line.find((each) => each.matches("[data-captain-snooze]"));
+  const sees = (each: Element, x: number, y: number) =>
+    each.contains(document.elementFromPoint(x, y));
+  const word = [...button.querySelectorAll("span"), button].some(
+    (each) => each.offsetWidth > 0 && each.innerText.trim() === "Dismiss",
+  );
+  const cross = button.querySelector("[data-icon=X]")?.getBoundingClientRect().width ?? 0;
+  const toggle = title.closest("[data-captain-toggle]")!;
+  const { right } = title.getBoundingClientRect();
+  const end = toggle.querySelector("[data-icon=ChevronUp]")?.getBoundingClientRect().left;
+  const { paddingRight } = getComputedStyle(toggle);
+  return {
+    inTitle: toggle.parentElement!.querySelectorAll("[data-captain-dismiss]").length,
+    last: line.at(-1) === button,
+    lines: new Set(boxes.map(({ y }) => Math.round(y))).size,
+    heights: new Set(boxes.map(({ height }) => Math.round(height))).size,
+    apart: boxes.every((each, n) => n === 0 || each.left >= boxes[n - 1]!.right - 0.5),
+    cut: line.flatMap((each) =>
+      [...each.querySelectorAll<HTMLElement>(".truncate")]
+        .filter((text) => text.scrollWidth > text.clientWidth)
+        .map((text) => text.textContent),
+    ),
+    inside: box.right <= view.right && boxes[0]!.left >= view.left - 4,
+    says: word
+      ? cross === 0
+      : button.title === "Dismiss" &&
+        button.ariaLabel!.startsWith("Dismiss ") &&
+        cross > 0 &&
+        Math.abs(box.width - clock!.getBoundingClientRect().width) < 0.5,
+    short: matchMedia("(pointer: coarse)").matches
+      ? [clock, button]
+          .filter((each) => each !== undefined)
+          .filter((each) => {
+            const { left, right: to, top, height } = each.getBoundingClientRect();
+            const middle = (left + to) / 2;
+            return ![-21, 21].every((by) => sees(each, middle + by, top + height / 2));
+          })
+          .map((each) => each.ariaLabel)
+      : [],
+    inView: box.top >= view.top - 0.5 && box.bottom <= view.bottom + 0.5,
+    titleGap: (end ?? toggle.getBoundingClientRect().right - parseFloat(paddingRight)) - right,
+  };
+};
+
 describe("Dismiss has a place of its own", () => {
   test.each<[string, Queue, string]>([
     ["a question", { asks: [decision] }, decision.key],
+    ["a question with a long text", { asks: [{ ...decision, detail: LONG_TEXT }] }, decision.key],
     ["access", { asks: [F.access] }, F.access.key],
     ["an improvement", { asks: [F.improve] }, F.improve.key],
     ["a plan", { asks: [{ ...F.plan, detail: LONG_TEXT }] }, F.plan.key],
     ["guided steps", { asks: [F.steps] }, F.steps.key],
     ["a ship question", { asks: [ship] }, ship.key],
     ["a crew thread's form", { crew: [F.sudo] }, F.sudo.key],
+    ["a crew thread's plan", { crew: [F.planRequest] }, F.planRequest.key],
     ["a Captain problem", { asks: [health] }, health.key],
     ["a blocker", { notes: [F.note("n3", "blocker")] }, "note:n3"],
     ["an update", { notes: [F.note("n1", "answer")] }, "note:n1"],
+    [
+      "an update that leads nowhere",
+      { notes: [F.note("n1", "answer", { task: null, messageSeq: null })] },
+      "note:n1",
+    ],
     ["one of many", EVERY_KIND, ship.key],
   ])(
-    "beside the open title: %s",
+    "last of an open item's buttons: %s",
     async (_, queue, key) => {
       const { body, style } = await openMarkup(queue, key, undefined, {
         ...A.imageRpc,
@@ -2192,45 +2250,95 @@ describe("Dismiss has a place of its own", () => {
       });
       for (const size of [
         [1280, 900],
+        [844, 700],
         [390, 844],
+        [360, 740],
         [320, 568],
       ] as const) {
         const at = size.join("×");
         await inThread(body, style, size, async (page) => {
-          await scrollItem(page, "nearest");
-          const row = page.locator("[data-captain-item][data-open]");
-          const button = row.locator("[data-captain-dismiss]").first();
-          const box = (await button.boundingBox())!;
-          const view = (await page.locator("[data-captain-body]").boundingBox())!;
-          expect(await button.textContent(), at).toBe("Dismiss");
-          expect(box.y, `${at}, in view as it opens`).toBeGreaterThanOrEqual(view.y);
-          expect(box.y + box.height, at).toBeLessThanOrEqual(view.y + view.height);
-          const title = (await row.locator("[data-captain-title]").boundingBox())!;
-          expect(meet(box, title), `${at}, over the title`).toBe(false);
-          const chevron = row.locator('[data-icon="ChevronUp"]').first();
-          if ((await row.locator("button[data-captain-toggle]").count()) > 0) {
-            const mark = (await chevron.boundingBox())!;
-            // At the edge where a closed row has its X, so closing leaves no pointer over that X.
-            if (size[0] >= 1000) expect(mark.x + mark.width, at).toBeLessThan(box.x);
-            else expect(mark.x, at).toBeGreaterThan(box.x + box.width);
-            // A finger that closes the row has 44px beside Dismiss to do it in.
-            if (size[0] < 768)
-              expect(view.x + view.width - box.x - box.width, at).toBeGreaterThanOrEqual(43.5);
+          for (const block of ["nearest", "end"] as const) {
+            await scrollItem(page, block);
+            const seen = await page.evaluate(readDismiss);
+            expect(seen, `${at}, ${block}`).toMatchObject({
+              inTitle: 0,
+              // It is the last on a line of buttons as tall as it is, none cut or over another.
+              last: true,
+              lines: 1,
+              heights: 1,
+              apart: true,
+              cut: [],
+              inside: true,
+              // The word, or an X as wide as the clock beside it that has the word for a tooltip.
+              says: true,
+              // A finger has 44px of each, whatever it has beside it.
+              short: [],
+              inView: true,
+              // The title has all the room up to its chevron.
+              titleGap: expect.any(Number),
+            });
+            expect(seen.titleGap, at).toBeLessThanOrEqual(6.5);
           }
-          // No answer is within a finger's width of it.
-          const answers = await row
-            .locator("[data-captain-steps] button, [data-captain-answers] :is(button, a)")
-            .all();
-          expect(answers.length, at).toBeGreaterThan(0);
-          for (const answer of answers) {
-            const other = (await answer.boundingBox())!;
-            expect(other.y - box.y - box.height, at).toBeGreaterThanOrEqual(8);
-          }
+          expect(await sideways(page), at).toEqual([]);
         });
       }
     },
     60_000,
   );
+
+  test("the X takes the word's place only where a row has no room for it", async () => {
+    const word = async (item: AskItem | typeof F.sudo, size: readonly [number, number]) => {
+      const queue = item.kind === "ask" ? { asks: [item] } : { crew: [item] };
+      const { body, style } = await openMarkup(queue, item.key, undefined, reviews);
+      return inThread(body, style, size, (page) =>
+        page.getByText("Dismiss", { exact: true }).isVisible(),
+      );
+    };
+    const sizes = [
+      [320, 568],
+      [390, 844],
+      [1280, 900],
+    ] as const;
+    const across = async (item: Parameters<typeof word>[0]) => {
+      const seen: boolean[] = [];
+      for (const size of sizes) seen.push(await word(item, size));
+      return seen;
+    };
+    expect(await across(ship)).toEqual([false, false, true]);
+    expect(await across({ ...F.plan, detail: PAIR })).toEqual([false, false, true]);
+    expect(await across(F.sudo)).toEqual([false, true, true]);
+    expect(await across(decision)).toEqual([true, true, true]);
+    expect(await across(F.steps)).toEqual([true, true, true]);
+  }, 60_000);
+
+  test("guided steps keep it in view over a long step, with word of a refusal under it", async () => {
+    const steps = F.STEPS.map((step) => ({ ...step, body: LONG_TEXT }));
+    const { body, style } = await openMarkup(
+      { asks: [{ ...F.steps, steps }] },
+      F.steps.key,
+      async (slot) => {
+        fireEvent.click(document.querySelector("[data-step=now] [data-captain-answer]")!);
+        await slot.findByText(/no such step/u);
+      },
+      { moveSteps: () => Promise.reject(new Error("no such step")) },
+    );
+    for (const size of [
+      [1280, 900],
+      [390, 844],
+    ] as const)
+      await inThread(body, style, size, async (page) => {
+        for (const block of ["start", "end"] as const) {
+          await scrollItem(page, block);
+          const at = `${size.join("×")}, ${block}`;
+          expect((await page.evaluate(readDismiss)).inView, at).toBe(true);
+          const said = (await page.getByText("no such step").boundingBox())!;
+          const button = (await page.locator("[data-captain-dismiss]").boundingBox())!;
+          const view = (await page.locator("[data-captain-body]").boundingBox())!;
+          expect(said.y, at).toBeGreaterThanOrEqual(button.y + button.height);
+          expect(said.y + said.height, at).toBeLessThanOrEqual(view.y + view.height);
+        }
+      });
+  }, 30_000);
 
   const closed = <T,>(width: number, by: Pointer, use: (page: Page) => Promise<T>) =>
     withRenderedPage(
@@ -2655,10 +2763,18 @@ test.each([
         async (page) => {
           const row = page.locator("[data-captain-ship-answers]");
           const { buttons, spill, pageSpill } = await row.evaluate((el) => ({
-            spill: el.scrollWidth - el.clientWidth,
+            // Not `scrollWidth`: a small button's touch area reaches into the row's padding.
+            spill: Math.max(
+              0,
+              ...[...el.querySelectorAll("button")].map((each) =>
+                Math.round(each.getBoundingClientRect().right - el.getBoundingClientRect().right),
+              ),
+            ),
             pageSpill: document.documentElement.scrollWidth - innerWidth,
-            // The banner's clock, an icon alone, is the row's last.
-            buttons: [...el.querySelectorAll("button:not([data-captain-snooze])")].map((b) => {
+            // After the answers the banner's row has its clock and Dismiss.
+            buttons: [
+              ...el.querySelectorAll("button:not([data-captain-snooze], [data-captain-dismiss])"),
+            ].map((b) => {
               const r = b.getBoundingClientRect();
               const texts = [
                 ...b.querySelectorAll<HTMLElement>("span:not(.sr-only, :has(*))"),
@@ -2689,8 +2805,8 @@ test.each([
           expect(ship!.top, name).toBe(hold!.top);
           expect(ship!.height, name).toBe(hold!.height);
           expect(ship!.right, name).toBeLessThan(hold!.left);
-          // Equal halves on a phone, as long as the longer label fits in one.
-          if (inBanner && box < 512 && box > 320)
+          // Equal halves in a narrow panel. A phone has no room for that beside the clock and Dismiss.
+          if (inBanner && !touch && box < 512 && box > 320)
             expect(ship!.width, name).toBeCloseTo(hold!.width, 1);
           // Where both words do not fit, the longer ends in an ellipsis, with its title whole.
           const tight = width === 240 || (width === 320 && name.includes("third option"));
@@ -3646,17 +3762,18 @@ test.each([
         if (!touch) return;
         const answers = (await page.locator("[data-captain-answers]").boundingBox())!;
         const inner = answers.width - 28;
-        const [approve, changes, hold, later, read] = await Promise.all(
-          ["Approve", "Request changes", "Hold", "Remind me later", "Read plan"].map(
+        const [approve, changes, hold, later, dismiss, read] = await Promise.all(
+          ["Approve", "Request changes", "Hold", "Remind me later", /^Dismiss/u, "Read plan"].map(
             async (name) => (await page.getByRole("button", { name, exact: true }).boundingBox())!,
           ),
         );
         // Approve leads on a line of its own, and so does Read plan, last.
         expect([approve!.width, read!.width]).toEqual([inner, inner]);
-        expect([hold!.y, later!.y]).toEqual([changes!.y, changes!.y]);
+        expect([hold!.y, later!.y, dismiss!.y]).toEqual(Array(3).fill(changes!.y));
         expect(changes!.x + changes!.width).toBeLessThan(hold!.x);
         expect(hold!.x + hold!.width).toBeLessThan(later!.x);
-        expect(later!.x + later!.width).toBeCloseTo(approve!.x + inner, 0);
+        expect(later!.x + later!.width).toBeLessThan(dismiss!.x);
+        expect(dismiss!.x + dismiss!.width).toBeCloseTo(approve!.x + inner, 0);
         expect(approve!.y).toBeLessThan(changes!.y);
         expect(read!.y).toBeGreaterThan(changes!.y);
         expect(await layoutIssues(page)).toEqual([]);

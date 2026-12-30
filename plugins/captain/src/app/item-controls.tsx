@@ -645,7 +645,11 @@ function ActionWord(props: {
       {action.recommended ? (
         <Icon
           name={bannerKind === "ship" ? "GitMerge" : "Star"}
-          className={cn("size-3! shrink-0", bannerKind !== "ship" && "fill-current")}
+          // Beside three more buttons on the narrowest phone, Ship keeps its word alone.
+          className={cn(
+            "size-3! shrink-0",
+            bannerKind === "ship" ? "@max-xs:hidden" : "fill-current",
+          )}
           aria-hidden
           data-icon="inline-start"
         />

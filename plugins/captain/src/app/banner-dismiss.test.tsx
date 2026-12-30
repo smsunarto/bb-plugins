@@ -121,7 +121,7 @@ type View = Awaited<ReturnType<typeof render>>;
 const openItem = (key: string) => {
   if (U.openKey() !== key) U.toggleRow(key);
 };
-/** Dismisses an item from beside its open title. */
+/** Dismisses an item from its open row. */
 function dismiss(item: QueueItem) {
   openItem(item.key);
   U.dismiss(item.key);
@@ -168,10 +168,12 @@ describe("every item can be dismissed", () => {
     const row = U.row(item.key);
     const button = U.dismissBtn(item.key);
     expect(button.getAttribute("aria-label")).toMatch(/^Dismiss ./u);
-    // With the title, before the text and every answer, so nothing has to be scrolled past.
-    U.follows(row.querySelector("[data-captain-title]")!, button);
-    U.follows(button, U.byId(row, "captain-meta"));
-    expect(button.closest("[data-captain-answers]")).toBeNull();
+    // The last of the item's buttons, on their line, and the only one it has.
+    expect(row.querySelectorAll("[data-captain-dismiss]")).toHaveLength(1);
+    const line = button.parentElement!;
+    expect(line.closest("[data-captain-answers], [data-captain-step-nav]")).not.toBeNull();
+    expect([...line.querySelectorAll("button, a")].at(-1)).toBe(button);
+    if (item.kind !== "note") U.follows(U.btn(line, "Remind me later"), button);
     U.noBtns(row, /Got it/u);
     U.dismiss(item.key);
     await sent(view, [told(item)]);

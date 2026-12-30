@@ -18,7 +18,14 @@ import {
   type RefCallback,
 } from "react";
 import { beforeImages, hasImages } from "../contract/item-images.ts";
-import { age, isNote, type AskItem, type BlockedItem, type QueueItem } from "../contract/queue.ts";
+import {
+  age,
+  isNote,
+  type AskItem,
+  type BlockedItem,
+  type NoteItem,
+  type QueueItem,
+} from "../contract/queue.ts";
 import { buildReviewLink } from "../contract/ship.ts";
 import type { SendShip } from "./ship-check.ts";
 import { openTitle, taskLink } from "../contract/task-url.ts";
@@ -29,10 +36,11 @@ import {
   useSessionState,
   useSplitLayoutReader,
 } from "./banner-actions.tsx";
-import { BannerButton, type Press } from "./banner-dismiss.tsx";
+import { BannerButton, DismissButton, type Press } from "./banner-dismiss.tsx";
 import { GuidedSteps, isStepsAsk } from "./banner-steps.tsx";
 import {
   FOCUS_OUTLINE,
+  IN_VIEW,
   LINK_REACH,
   LINK_ROOM,
   PROSE,
@@ -41,6 +49,7 @@ import {
 import {
   ActionButton,
   bannerKind,
+  bannerTitle,
   isPlanAsk,
   itemActions,
   ItemAnswerEditor,
@@ -178,6 +187,9 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
 }
 type OpenModel = ReturnType<typeof useOpenItem>;
 
+/** The few words that tell an item's own buttons from its neighbours'. */
+export const nameOf = (item: QueueItem) => item.task ?? bannerTitle(item);
+
 /** Under the title, the row's own indent: everything else lines up with the title. */
 const INDENT = "ps-9.5 pe-3.5 @max-lg:ps-3.5";
 
@@ -240,6 +252,10 @@ function OpenAny(props: BodyProps) {
           onError={setError}
           onWarning={onNotice}
           onAnswered={onAnswered}
+          banner={{
+            dismiss: <Away {...props} quiet className="-ms-1.5" />,
+            feedback: <Feedback ui={props.state.ui} />,
+          }}
         />
       ) : null}
     </Layout>
@@ -304,7 +320,7 @@ function OpenPlan(props: BodyProps & { item: AskItem }) {
     <Layout
       {...props}
       answers={
-        <PlanButtons {...props} model={model}>
+        <PlanButtons {...props} model={model} dismiss={<Away {...props} fits={WIDE} />}>
           {read}
         </PlanButtons>
       }
@@ -339,9 +355,9 @@ function Layout(props: FooterProps & { children: ReactNode }) {
         {...props}
         className={cn(
           INDENT,
-          "sticky bottom-0 -mb-3.5 bg-popover pb-3.5 [@media(max-height:34rem)]:static",
-          // Text that scrolls under the answers fades into them, in the gap above.
-          "before:pointer-events-none before:absolute before:inset-x-0 before:-top-3 before:h-3 before:bg-linear-to-b before:from-popover/0 before:to-popover",
+          IN_VIEW,
+          // The narrowest phones need more of their width for the answers' words.
+          "@max-[21.5rem]:px-1.5",
         )}
       />
     </div>
@@ -361,8 +377,8 @@ function Footer(props: FooterProps) {
   const { ui } = state;
   const { commands, draft, setDraft, cancelWriting, send } = model;
   const editing = ui.editing && item.kind === "ask";
-  const feedback = ui.error ?? ui.note;
-  if (answers === null && !editing && feedback === null) return null;
+  // Guided steps have their own buttons, with what came of these under them.
+  if (answers === null && !editing) return null;
   return (
     <div data-captain-answers="" className={cn("flex min-w-0 flex-col gap-2", className)}>
       {editing ? (
@@ -376,18 +392,26 @@ function Footer(props: FooterProps) {
             onSend={(answer, feedback) => send(item.id, answer, feedback)}
           />
           {links === null ? null : (
-            <div className="-mx-3 flex min-w-0 items-center @max-lg:justify-between">{links}</div>
+            <div className="-mx-3 flex min-w-0 items-center @max-lg:justify-between @max-[21.5rem]:-mx-1.5">
+              {links}
+            </div>
           )}
         </div>
       ) : (
         answers
       )}
-      {feedback === null ? null : (
-        <Alert variant={ui.error ? "destructive" : undefined} role="none" className="min-w-0">
-          <AlertDescription className="break-words">{feedback}</AlertDescription>
-        </Alert>
-      )}
+      <Feedback ui={ui} />
     </div>
+  );
+}
+
+/** What came of the last answer or action. */
+function Feedback({ ui }: { ui: ItemUi }) {
+  const said = ui.error ?? ui.note;
+  return said === null ? null : (
+    <Alert variant={ui.error ? "destructive" : undefined} role="none" className="min-w-0">
+      <AlertDescription className="break-words">{said}</AlertDescription>
+    </Alert>
   );
 }
 
@@ -559,8 +583,49 @@ function LongText(props: {
 }
 
 const ROW = "flex min-w-0 flex-wrap items-center gap-1.5 max-sm:gap-2";
-const TRAILING = "ms-auto -me-3 flex min-w-0 items-center @max-lg:-ms-3";
+const TRAILING = "ms-auto -me-3 flex min-w-0 items-center";
 const ANSWER = "h-8 px-3";
+/** The buttons of a row that never leave each other's line. */
+const TOGETHER = "flex min-w-0 items-center gap-1.5 max-sm:gap-2";
+/** Two answers, the clock and Dismiss on a phone's one line: the answers' words come first. */
+const TIGHT = "@max-sm:px-1.5 @max-xs:px-1";
+const TIGHT_GAPS = "@max-xs:gap-1 @max-xs:[&>[data-captain-dismiss]]:ms-1";
+/** A button with an icon alone. On the narrowest phones half of the gap beside it is of its 44px. */
+const ICON_ONLY = "w-8 px-0 max-md:@max-[21.5rem]:min-w-9! pointer-coarse:@max-[21.5rem]:min-w-9!";
+
+/** The widths that have no room for the word Dismiss: a phone's narrowest, or all but a wide pane. */
+type Fits = { word: string; cross: string; box: string };
+const PHONE: Fits = {
+  word: "@max-[21.5rem]:hidden",
+  cross: "@[21.5rem]:hidden",
+  box: "@max-[21.5rem]:w-8 @max-[21.5rem]:px-0 max-md:@max-[21.5rem]:min-w-9! pointer-coarse:@max-[21.5rem]:min-w-9!",
+};
+const WIDE: Fits = {
+  word: "@max-2xl:hidden",
+  cross: "@2xl:hidden",
+  box: "@max-2xl:w-8 @max-2xl:px-0 max-md:@max-[21.5rem]:min-w-9! pointer-coarse:@max-[21.5rem]:min-w-9!",
+};
+
+/** Dismiss, the last of an opened item's buttons: outlined as they are, or `quiet` beside quiet ones. */
+function Away(
+  props: Pick<OpenItemProps, "item" | "onDismiss"> & {
+    fits?: Fits;
+    quiet?: boolean;
+    className?: string;
+  },
+) {
+  const { item, onDismiss, fits, quiet = false, className } = props;
+  return (
+    <DismissButton
+      of={nameOf(item)}
+      size="sm"
+      variant={quiet ? "ghost" : "outline"}
+      fits={fits}
+      className={cn(ANSWER, className, fits?.box)}
+      onDismiss={(press) => onDismiss(item, press)}
+    />
+  );
+}
 
 /** Remind me later. A ship or plan row shows the clock alone. */
 function Later(props: { onLater: (until: number) => void; label?: boolean }) {
@@ -574,7 +639,7 @@ function Later(props: { onLater: (until: number) => void; label?: boolean }) {
           size="sm"
           variant={label ? "ghost" : "outline"}
           tone={label ? "muted" : undefined}
-          className={cn(ANSWER, !label && "w-8 px-0")}
+          className={cn(ANSWER, !label && ICON_ONLY)}
           aria-label="Remind me later"
           title="Remind me later"
           data-captain-snooze=""
@@ -604,19 +669,24 @@ const answerButton = (
 );
 
 /** A plan's fixed answers: Approve leads, and Request changes takes what a phone has left. */
-function PlanButtons(props: ModelProps & { children?: ReactNode }) {
-  const { model, children } = props;
+function PlanButtons(props: ModelProps & { children?: ReactNode; dismiss?: ReactNode }) {
+  const { model, children, dismiss } = props;
+  // Approve, and before it a link to read first.
+  const leading = model.actions.findIndex((action) => !action.direct) + 1;
   return (
     <div className={ROW}>
-      {model.actions.map((action, index) =>
-        answerButton(
-          props,
-          model,
-          action,
-          index === 0 ? "max-sm:w-full" : index === 1 ? "max-sm:flex-1" : undefined,
-        ),
-      )}
-      <Later onLater={model.commands.later} />
+      {model.actions
+        .slice(0, leading)
+        .map((action) => answerButton(props, model, action, "max-sm:w-full"))}
+      <div className={cn(TOGETHER, TIGHT_GAPS, "max-sm:w-full")}>
+        {model.actions
+          .slice(leading)
+          .map((action, index) =>
+            answerButton(props, model, action, cn(TIGHT, index === 0 && "max-sm:flex-1")),
+          )}
+        <Later onLater={model.commands.later} />
+        {dismiss}
+      </div>
       {children ? (
         <div className={cn(TRAILING, "max-sm:mx-0 max-sm:w-full")}>{children}</div>
       ) : null}
@@ -624,23 +694,26 @@ function PlanButtons(props: ModelProps & { children?: ReactNode }) {
   );
 }
 
-/** Every other kind's buttons. */
-function Answers(props: ModelProps & { ship: AskItem | null }) {
-  const { captainId, item, model, ship, onSeen } = props;
-  const { actions, commands, review } = model;
-  const later = (label = false) => <Later label={label} onLater={commands.later} />;
-  if (isNote(item)) {
-    const link = buildReviewLink({
-      captainId,
-      captainProjectId: item.captainProjectId,
-      messageSeq: item.messageSeq,
-      taskKey: item.task,
-      taskUrl: item.taskUrl,
-    });
-    return (
-      <div className={cn(ROW, "empty:hidden")}>
-        {actions.map((action) => answerButton(props, model, action))}
-        {link === null ? null : (
+/** A note's: what it leads to, and Dismiss, which may stand there alone. */
+function NoteButtons(props: BodyProps & { item: NoteItem }) {
+  const { captainId, item, model, onSeen, onDismiss } = props;
+  const { actions } = model;
+  const link = buildReviewLink({
+    captainId,
+    captainProjectId: item.captainProjectId,
+    messageSeq: item.messageSeq,
+    taskKey: item.task,
+    taskUrl: item.taskUrl,
+  });
+  const alone = link === null && actions.length === 0;
+  /** On a phone the last of them shares its line with Dismiss, and any before it has its own. */
+  const lineOf = (index: number) =>
+    link === null && index === actions.length - 1 ? "min-w-0 max-sm:flex-1" : "max-sm:w-full";
+  return (
+    <div className={cn(ROW, alone && "-ms-3 @max-[21.5rem]:-ms-1.5")}>
+      {actions.map((action, index) => answerButton(props, model, action, lineOf(index)))}
+      {link === null ? null : (
+        <span className="flex min-w-0 max-sm:flex-1">
           <ReviewLinkItem
             review={link}
             label="Open message"
@@ -648,10 +721,23 @@ function Answers(props: ModelProps & { ship: AskItem | null }) {
             title="Jump to the Captain’s message"
             onClick={() => onSeen(item)}
           />
-        )}
-      </div>
-    );
-  }
+        </span>
+      )}
+      <Away
+        {...{ item, onDismiss }}
+        quiet={alone}
+        className="text-muted-foreground hover:text-foreground"
+      />
+    </div>
+  );
+}
+
+/** Every other kind's buttons. */
+function Answers(props: BodyProps & { ship: AskItem | null }) {
+  const { captainId, item, model, ship, onDismiss } = props;
+  const { actions, commands, review } = model;
+  const later = (label = false) => <Later label={label} onLater={commands.later} />;
+  if (isNote(item)) return <NoteButtons {...props} item={item} />;
   if (ship) {
     const [answers, direct] = [
       actions.filter((action) => action.shipAnswer),
@@ -660,10 +746,7 @@ function Answers(props: ModelProps & { ship: AskItem | null }) {
     return (
       <div className={ROW}>
         {direct.map((action) => answerButton(props, model, action, "@max-lg:w-full"))}
-        <div
-          data-captain-ship-answers=""
-          className="flex min-w-0 items-center gap-1.5 max-sm:gap-2 @max-lg:w-full"
-        >
+        <div data-captain-ship-answers="" className={cn(TOGETHER, TIGHT_GAPS, "@max-lg:w-full")}>
           {answers.map((action, index) =>
             answerButton(
               props,
@@ -671,33 +754,46 @@ function Answers(props: ModelProps & { ship: AskItem | null }) {
               action,
               // Equal halves, until Request changes, the last, needs more for its words than Ship.
               cn(
-                "min-w-0 @max-xs:px-1.5 @max-lg:flex-1 @max-lg:justify-center",
+                TIGHT,
+                "min-w-0 @max-lg:flex-1 @max-lg:justify-center",
                 index === 1 && answers.length === 2 && "@max-lg:min-w-fit!",
               ),
             ),
           )}
           {later()}
+          <Away {...{ item, onDismiss }} fits={WIDE} />
         </div>
-        <div className={cn(TRAILING, "@max-lg:grow @max-lg:basis-full @max-lg:justify-between")}>
+        <div
+          className={cn(
+            TRAILING,
+            "@max-lg:-ms-3 @max-lg:grow @max-lg:basis-full @max-lg:justify-between @max-[21.5rem]:-mx-1.5",
+          )}
+        >
           <ShipLinks captainId={captainId} item={ship} review={review} />
         </div>
       </div>
     );
   }
   if (item.kind !== "ask") {
+    const last = actions.at(-1);
     return (
       <div className={ROW}>
-        {actions.map((action) => answerButton(props, model, action, "max-sm:flex-1"))}
-        {later()}
+        {actions.slice(0, -1).map((action) => answerButton(props, model, action, "max-sm:w-full"))}
+        <div className={cn(TOGETHER, "max-sm:w-full")}>
+          {last ? answerButton(props, model, last, "min-w-0 max-sm:flex-1") : null}
+          {later()}
+          <Away {...{ item, onDismiss }} fits={PHONE} />
+        </div>
       </div>
     );
   }
   return (
     <>
       <Choices {...props} />
-      <div className="-ms-3 flex min-w-0 items-center">
+      <div className="-ms-3 flex min-w-0 items-center @max-[21.5rem]:-ms-1.5">
         <OtherButton draft={model.draft} opener={model.opener} write={model.write} />
         {later(true)}
+        <Away {...{ item, onDismiss }} quiet />
       </div>
     </>
   );

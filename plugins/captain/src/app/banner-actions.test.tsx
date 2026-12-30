@@ -242,7 +242,7 @@ const blockedCard = (row: BlockedItem, opts?: Parameters<typeof render>[1]) =>
   renderCard({ crew: [row] }, opts);
 const deskCard = (sdk: unknown) => renderCard({ asks: [localAsk("desktop")] }, { sdk });
 
-const ACCESS_BUTTONS = ["DoneRecommended", "Can't now", "Other…", "Later"];
+const ACCESS_BUTTONS = ["DoneRecommended", "Can't now", "Other…", "Later", "Dismiss"];
 
 test("an access link opens without answering and Done still answers", async () => {
   const open = spyOpen();
@@ -304,7 +304,7 @@ test("access ask without link, blocker note link, colliding label, and look-alik
       }),
     ],
   });
-  expect(U.answerNames(noteView.card)).toEqual(["Sign in to Expoexpo.dev"]);
+  expect(U.answerNames(noteView.card)).toEqual(["Sign in to Expoexpo.dev", "Dismiss"]);
   U.clickBtn(noteView.slot, /Sign in to Expo/u);
   expectOpened(open, "https://expo.dev/login");
   cleanup();
@@ -566,6 +566,7 @@ test("task-linked and blocked-crew browser sessions offer Open browser", async (
     "Open browser",
     "Open thread",
     "Remind me later",
+    "Dismiss",
   ]);
 });
 

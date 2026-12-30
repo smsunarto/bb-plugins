@@ -38,6 +38,7 @@ import {
   useState,
   type ComponentProps,
   type FormEvent,
+  type ReactNode,
 } from "react";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";
@@ -59,6 +60,7 @@ import {
 import {
   BANNER_PRIMARY,
   FOCUS_OUTLINE,
+  IN_VIEW,
   TAP,
   TEXT_ACTION_PRESS,
   TOUCH_ROW,
@@ -205,8 +207,13 @@ export function GuidedSteps(props: {
   onError: (message: string | null) => void;
   onWarning?: (message: string) => void;
   onAnswered?: (askId: string, answer: string) => void;
+  /**
+   * In the banner the buttons under the list stay in view, as other items' answers do: Dismiss last,
+   * and under them what came of the last press.
+   */
+  banner?: { dismiss: ReactNode; feedback: ReactNode };
 }) {
-  const { item, later, captainId, home, onError, onWarning = onError, onAnswered } = props;
+  const { item, later, captainId, home, onError, onWarning = onError, onAnswered, banner } = props;
   const { steps } = item;
   const { progress, move: show } = useProgress(item);
   const at = Math.min(progress.at, steps.length - 1);
@@ -411,34 +418,38 @@ export function GuidedSteps(props: {
           );
         })}
       </ol>
-      <div data-captain-step-nav="" className="flex min-w-0 items-center gap-1.5">
-        {complete ? (
-          <StepButton
-            ref={last ? onward : undefined}
-            primary={last}
-            variant={last ? "default" : "outline"}
-            icon="Check"
-            onClick={() => void onFinish()}
-          >
-            Finish
-          </StepButton>
-        ) : null}
-        <SnoozeMenu
-          onSnooze={later}
-          trigger={
+      <div className={cn("flex min-w-0 flex-col gap-2", banner && IN_VIEW)}>
+        <div data-captain-step-nav="" className="flex min-w-0 items-center gap-1.5">
+          {complete ? (
             <StepButton
-              variant="ghost"
-              tone="muted"
-              icon="Clock"
-              className={cn(TEXT_ACTION_PRESS, !complete && "-ms-3")}
-              aria-label="Remind me later"
-              title="Remind me later"
-              data-captain-snooze=""
+              ref={last ? onward : undefined}
+              primary={last}
+              variant={last ? "default" : "outline"}
+              icon="Check"
+              onClick={() => void onFinish()}
             >
-              Later
+              Finish
             </StepButton>
-          }
-        />
+          ) : null}
+          <SnoozeMenu
+            onSnooze={later}
+            trigger={
+              <StepButton
+                variant="ghost"
+                tone="muted"
+                icon="Clock"
+                className={cn(TEXT_ACTION_PRESS, !complete && "-ms-3")}
+                aria-label="Remind me later"
+                title="Remind me later"
+                data-captain-snooze=""
+              >
+                Later
+              </StepButton>
+            }
+          />
+          {banner?.dismiss}
+        </div>
+        {banner?.feedback}
       </div>
     </section>
   );

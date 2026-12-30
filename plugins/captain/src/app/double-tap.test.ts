@@ -28,13 +28,14 @@ const ROWS = ["ask:a1", "ask:a2", "ask:a3", "ask:a4"];
 
 /**
  * `low`: a window where the list scrolls, open or closed, so its rows keep their place at the top.
- * `end`: how far along a closed row is beside its Ship, and over an open title's Dismiss.
+ * `end`: how far along a closed row is beside its Ship, and over the end of an open title, where
+ * Dismiss once was. `gone`: over the Dismiss of the last row, a question, as it opens upward.
  */
 describe.each([
-  { width: 360, low: 380, end: 0.68 },
-  { width: 512, low: 384, end: 0.898 },
-  { width: 728, low: 400, end: 0.929 },
-])("in a banner $width px wide", ({ width, low, end }) => {
+  { width: 360, low: 380, end: 0.68, gone: 0.6 },
+  { width: 512, low: 384, end: 0.898, gone: 0.39 },
+  { width: 728, low: 400, end: 0.929, gone: 0.31 },
+])("in a banner $width px wide", ({ width, low, end, gone }) => {
   async function openPage(height: number): Promise<Page> {
     const page = await pages.open(width, {
       viewport: { width: width < 500 ? 392 : 1024, height },
@@ -229,6 +230,52 @@ describe.each([
     });
   }
 
+  test("the second tap on what has become Dismiss leaves the item", async () => {
+    const page = await openPage(844);
+    for (const gap of [150, 450]) {
+      const target = '[data-captain-item="ask:a4"]';
+      const came = await doubleTap(page, { target, across: gone, gap });
+      expect(came, `${gap} ms`).toMatchObject({ sent: [], open: "ask:a4" });
+      expect(came.under, `${gap} ms`).toBe("Dismiss BBP-4");
+    }
+    await page.context().close();
+  }, 60_000);
+
+  test("two taps on an open row's Dismiss take one item off, and answer nothing", async () => {
+    for (const height of [844, low]) {
+      const page = await openPage(height);
+      for (const key of ["ask:a1", "ask:a2", "ask:a4"])
+        for (const gap of [150, 450]) {
+          await mount(page);
+          await page
+            .locator(`[data-captain-item="${key}"] [data-captain-toggle]`)
+            .evaluate((toggle: HTMLElement) => toggle.click());
+          const target = `[data-captain-item="${key}"] [data-captain-dismiss]`;
+          await page.locator(target).scrollIntoViewIfNeeded();
+          await pass(page, 1000);
+          const came = await tapTwice(
+            page,
+            { target, gap },
+            () => window.captain.state().sent.length > 0,
+          );
+          expect(came.sent, `${key}, ${gap} ms, ${height}`).toEqual(["dismiss"]);
+        }
+      await page.context().close();
+    }
+  }, 120_000);
+
+  test("two taps where an open title had its Dismiss only close the row", async () => {
+    for (const height of [844, low]) {
+      const page = await openPage(height);
+      for (const gap of [150, 450]) {
+        const target = '[data-captain-item="ask:a1"] [data-captain-toggle]';
+        const came = await doubleTap(page, { target, across: end, gap, open: "ask:a1" });
+        expect(came, `${gap} ms, ${height}`).toMatchObject({ sent: [], open: null });
+      }
+      await page.context().close();
+    }
+  }, 60_000);
+
   // A phone's list has more room once a row is open, so its answers are there in a taller window.
   const answers = width < 512 ? 480 : low;
   test.each([...new Set([844, answers, low])])(
@@ -278,7 +325,6 @@ describe.each([
       // Each was there to be pressed.
       const names = [
         ...(height === low && width < 512 ? [/^Ship BBP-1$/u] : []),
-        ...(height === low ? [/^Dismiss/u] : []),
         ...(height === answers ? [/^(?:Request changes|Redis)/u] : []),
       ];
       for (const name of names) expect(under).toContainEqual(expect.stringMatching(name));

@@ -79,26 +79,26 @@ test("an opened update shows its text and only the link to its message", async (
   U.toggleRow(answer.key);
   const row = U.row(answer.key);
   U.hasText(row, "Tasks reads use one index", "The Overview and the banner share");
-  expect(U.answerNames(row)).toEqual(["Open message"]);
+  expect(U.answerNames(row)).toEqual(["Open message", "Dismiss"]);
   expect(U.attr(U.byId(row, "note-jump-to-message"), "href")).toBe(MESSAGE);
   U.noBtns(row, /Remind me later/u, /Other/u);
 });
 
-test("until its message is known an update links its task, and one with neither has no buttons", async () => {
+test("until its message is known an update links its task, and one with neither has Dismiss alone", async () => {
   const view = await render([], [result, note("n7", "answer", "No link yet")]);
   U.toggleRow(result.key);
-  expect(U.answerNames()).toEqual(["Open BBP-12"]);
+  expect(U.answerNames()).toEqual(["Open BBP-12", "Dismiss"]);
   expect(U.byId(view.slot, "note-open-task")).toBeDefined();
   U.toggleRow("note:n7");
   expect(U.openKey()).toBe("note:n7");
-  expect(U.answerNames()).toEqual([]);
+  expect(U.answerNames()).toEqual(["Dismiss"]);
 });
 
 test("a blocker takes Dismiss, and the question left alone then opens by itself", async () => {
   const blockers = [{ ...blocker, messageSeq: 42 }, note("n4", "blocker", "Expo is signed out")];
   const view = await render([decision], [...blockers]);
   U.toggleRow(blocker.key);
-  expect(U.answerNames()).toEqual(["Open message"]);
+  expect(U.answerNames()).toEqual(["Open message", "Dismiss"]);
   U.dismiss(blocker.key);
   await waitFor(() => expect(rows(view)).toEqual([decision.key, "note:n4"]));
   // Two are left, so nothing opens on its own.

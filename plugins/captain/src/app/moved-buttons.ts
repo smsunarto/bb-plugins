@@ -66,7 +66,7 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
       if (box.width === 0) continue;
       const row = button.closest(ROW);
       // An open row's answers stick to the list's end for a part of the way, so they go by the row.
-      const sticks = button.closest("[data-captain-answers]") !== null;
+      const sticks = button.closest("[data-captain-answers], [data-captain-step-nav]") !== null;
       const { top } = sticks && row ? row.getBoundingClientRect() : box;
       const stand = { box, inList: top + scroll, at: now };
       const was = last.get(button);

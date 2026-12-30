@@ -679,9 +679,11 @@ export const ui = {
     fireEvent.click(
       ui.row(key).querySelector("button[aria-expanded]") ?? missing(`${key} does not toggle`),
     ),
-  /** An item's own Dismiss, on its row or beside its open title: the word, or an X that says it. */
+  /** An item's own Dismiss, not a related note's: the word, or an X that says it. */
   dismissBtn: (key: string): HTMLButtonElement => {
-    const button = ui.row(key).querySelector<HTMLButtonElement>("[data-captain-dismiss]");
+    const button = ui
+      .row(key)
+      .querySelector<HTMLButtonElement>("[data-captain-dismiss]:not(details *)");
     expect(button?.textContent || button?.title).toBe("Dismiss");
     return button!;
   },

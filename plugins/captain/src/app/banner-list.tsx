@@ -71,7 +71,7 @@ import {
   useShipHold,
   type BannerKind,
 } from "./item-controls.tsx";
-import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
+import { nameOf, OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural } from "./rpc-hooks.ts";
 import { SETTLE_MS, useMeant } from "./loading.tsx";
@@ -909,19 +909,15 @@ function OpenGlyph({ captainId, item }: Pick<ShownRow, "captainId" | "item">) {
   return glyph(item, shipTone(useShipHold(captainId, item).hold));
 }
 
-/** The few words that tell an item's own buttons from its neighbours'. */
-const nameOf = (item: QueueItem) => item.task ?? bannerTitle(item);
-
 /**
- * An opened item's title, and Dismiss beside it: in the same place for every kind, in view before
- * any of the text, and at the far end from the answers. Where a closed row has its X at the edge,
- * so has this one its Dismiss. The chevron then follows the title, never within 13.5rem of the edge:
- * closing slides the closed row's button, which can be Ship, or the list's Ship N ready to there,
- * and whoever presses once more where the chevron was must not ship. A small window's list has
- * its More there too, so the chevron is a rem further in.
+ * An opened item's title; pressing it closes the row. Where a closed row has its X, the chevron
+ * follows the title, never within 13.5rem of the edge: closing slides the closed row's buttons,
+ * which can ship or dismiss, or the list's Ship N ready to there, and whoever presses once more
+ * where the chevron was must do neither. A small window's list has its More there too, so the
+ * chevron is a rem further in.
  */
 function OpenHead(props: ShownRow) {
-  const { captainId, item, closable, onToggle, onDismiss, body, focusReturnRef } = props;
+  const { captainId, item, closable, onToggle, body, focusReturnRef } = props;
   const title = bannerTitle(item);
   const className = cn(
     FOCUS_OUTLINE,
@@ -945,8 +941,8 @@ function OpenHead(props: ShownRow) {
       className={cn(
         "grid min-w-0 gap-x-1.5",
         closable
-          ? "grid-cols-[minmax(0,1fr)_auto_auto] @lg:grid-cols-[fit-content(calc(100%-15rem))_auto_minmax(0,1fr)_auto] max-md:@lg:grid-cols-[fit-content(calc(100%-16rem))_auto_minmax(0,1fr)_auto] @lg:pe-2"
-          : "grid-cols-[minmax(0,1fr)_auto] pe-1",
+          ? "grid-cols-[minmax(0,1fr)_auto] @lg:grid-cols-[fit-content(calc(100%-14.75rem))_auto_minmax(0,1fr)] max-md:@lg:grid-cols-[fit-content(calc(100%-16.5rem))_auto_minmax(0,1fr)]"
+          : "grid-cols-[minmax(0,1fr)]",
       )}
     >
       {closable ? (
@@ -955,14 +951,14 @@ function OpenHead(props: ShownRow) {
           data-captain-toggle=""
           aria-expanded
           aria-controls={body}
-          className={cn(className, "@lg:-me-2")}
+          className={className}
           onClick={onToggle}
         >
           {inside}
           <Icon
             name="ChevronUp"
             aria-hidden
-            className="col-start-3 size-3.5 text-muted-foreground @lg:col-start-2"
+            className="col-start-2 size-3.5 text-muted-foreground"
           />
         </button>
       ) : (
@@ -971,16 +967,6 @@ function OpenHead(props: ShownRow) {
           {inside}
         </h3>
       )}
-      <DismissButton
-        of={nameOf(item)}
-        className={cn(
-          ROW_BUTTON,
-          "col-start-2 row-start-1 mt-2.5 self-start",
-          // A finger that aims for the chevron has 44px of its own.
-          closable && "@max-lg:max-md:me-2.5 @max-lg:pointer-coarse:me-2.5 @lg:col-start-4",
-        )}
-        onDismiss={(press) => onDismiss(item, press)}
-      />
     </div>
   );
 }
