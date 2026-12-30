@@ -7,6 +7,8 @@ import {
   type PluginSidebarThreadShortcut,
 } from "@get-bb/plugin-sdk/app";
 import { cn } from "@bb-plugins/ui/utils";
+import { Icon } from "../hugeicon";
+import { outranksBlocked } from "../../lib/inbox";
 import { relativeTimeLabel } from "../../lib/relative-time";
 import { useMinuteClock } from "../../hooks/use-minute-clock";
 
@@ -36,6 +38,7 @@ export function StatusOrTime({
   thread,
   isUnread = thread.isUnread,
   shortcut = null,
+  isBlocked = false,
   isCompactViewport = false,
 }: {
   thread: PluginSidebarThread;
@@ -43,11 +46,17 @@ export function StatusOrTime({
   isUnread?: boolean;
   /** bb's jump key for this row while the command modifier is held. */
   shortcut?: PluginSidebarThreadShortcut | null;
+  /** The row's own thread marked itself blocked, whichever thread the slot draws. */
+  isBlocked?: boolean;
   /** A phone, where the age has to read at arm's length. */
   isCompactViewport?: boolean;
 }) {
   const rowStatus = useSidebarThreadRowStatus(thread.id);
   if (shortcut) return <ShortcutPill shortcut={shortcut} />;
+  // The row's description says it with the reason (thread-row-frame).
+  if (isBlocked && !outranksBlocked(thread)) {
+    return <Icon name="Blocked" className="size-3.5 text-muted-foreground" aria-hidden />;
+  }
   if (drawsStatusGlyph(thread, rowStatus)) {
     return <ThreadStatusGlyph indicator={thread.indicator} rowStatus={rowStatus} size="compact" />;
   }

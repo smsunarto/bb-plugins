@@ -31,20 +31,19 @@ function observeOverflow(element: HTMLElement) {
     const measured = entries.map((entry) => {
       const target = entry.target as HTMLElement;
       const fades = isCut(target);
-      const { fullText } = target.dataset;
+      const { fullText, note } = target.dataset;
+      const cut = fades || (fullText !== undefined && isScopeCut(target));
+      const title = cut ? (fullText ?? target.textContent ?? "") : "";
       return {
         target,
         overflowing: String(fades),
-        tooltip:
-          fades || (fullText !== undefined && isScopeCut(target))
-            ? (fullText ?? target.textContent ?? "")
-            : null,
+        tooltip: [title, note].filter(Boolean).join("\n"),
       };
     });
     for (const { target, overflowing, tooltip } of measured) {
       if (target.dataset.overflowing !== overflowing) target.dataset.overflowing = overflowing;
       const owner = tooltipTarget(target);
-      if (tooltip !== null) {
+      if (tooltip !== "") {
         if (owner.title !== tooltip) owner.title = tooltip;
       } else if (owner.hasAttribute("title")) {
         owner.removeAttribute("title");
@@ -61,11 +60,14 @@ function observeOverflow(element: HTMLElement) {
 export function FadingText({
   text,
   fullText,
+  note,
   className,
 }: {
   text: string;
   /** What the tooltip says, when `text` is only the end of it. */
   fullText?: string;
+  /** A line the tooltip always says, under a title that is cut. */
+  note?: string | undefined;
   className?: string;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -76,24 +78,29 @@ export function FadingText({
     if (!element) return;
     return observeOverflow(element);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- see above: a text change re-observes.
-  }, [text, fullText]);
+  }, [text, fullText, note]);
   return (
-    <span ref={ref} data-full-text={fullText} className={cn("gtd-fading-text", className)}>
+    <span
+      ref={ref}
+      data-full-text={fullText}
+      data-note={note}
+      className={cn("gtd-fading-text", className)}
+    >
       {text}
     </span>
   );
 }
 
 /** A thread's title on a row: its leading `[Scope]` as a chip, then the rest. */
-export function ThreadTitleText({ title }: { title: string }) {
+export function ThreadTitleText({ title, note }: { title: string; note?: string | undefined }) {
   const scoped = splitTitleScope(title);
-  if (scoped === null) return <FadingText text={title} />;
+  if (scoped === null) return <FadingText text={title} note={note} />;
   // The text takes all the room the chip leaves, so its box changes, and is
   // measured again, whenever the chip's does.
   return (
     <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
       <ScopeChip scope={scoped.scope} />
-      <FadingText text={scoped.rest} fullText={title} className="flex-1" />
+      <FadingText text={scoped.rest} fullText={title} note={note} className="flex-1" />
     </span>
   );
 }

@@ -18,6 +18,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { Icon } from "../hugeicon";
 import { cn } from "@bb-plugins/ui/utils";
+import { blockedLine } from "../../lib/blocked-line";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { compactShelfInset, depthStep } from "../../lib/inbox-window";
 import { useThreadRename, type ThreadRename } from "./inline-rename";
@@ -46,12 +47,16 @@ export interface ThreadRowState {
   unreadId: string;
   statusId: string;
   describedBy: string;
+  /** Why the thread marked itself blocked. */
+  blockedReason: string | undefined;
+  blockedId: string;
 }
 
 export function useThreadRowState(
   thread: PluginSidebarThread,
   statusThread: PluginSidebarThread,
   isUnread: boolean,
+  blockedReason?: string,
 ): ThreadRowState {
   const title = thread.displayTitle;
   const rename = useThreadRename(thread.id, title);
@@ -59,12 +64,23 @@ export function useThreadRowState(
   const shortcut = useSidebarThreadShortcut(thread.id);
   const unreadId = useId();
   const statusId = useId();
-  const describedBy = useRowDescribedBy(statusId, unreadId, {
+  const blockedId = useId();
+  const status = useRowDescribedBy(statusId, unreadId, {
     thread: statusThread,
     isUnread,
     shortcut,
   });
-  return { title, rename, menuState, shortcut, unreadId, statusId, describedBy };
+  return {
+    title,
+    rename,
+    menuState,
+    shortcut,
+    unreadId,
+    statusId,
+    describedBy: blockedReason === undefined ? status : `${status} ${blockedId}`,
+    blockedReason,
+    blockedId,
+  };
 }
 
 /**
@@ -312,7 +328,7 @@ export function ThreadRowFrame({
   containerProps,
   children,
 }: ThreadRowFrameProps) {
-  const { title, rename, shortcut, unreadId, describedBy } = rowState;
+  const { title, rename, shortcut, unreadId, describedBy, blockedReason, blockedId } = rowState;
   const columns = useContext(FamilyColumns);
   const isShelved = useContext(ShelvedRows);
   if (columns === "waiting") {
@@ -382,6 +398,11 @@ export function ThreadRowFrame({
           {thread.isUnread ? "Unread response" : "Unread response in subthreads"}
         </span>
       ) : null}
+      {blockedReason === undefined ? null : (
+        <span id={blockedId} className="sr-only">
+          {blockedLine(blockedReason)}
+        </span>
+      )}
       {children}
     </div>
   );
