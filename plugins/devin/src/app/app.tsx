@@ -116,6 +116,26 @@ export function DevinIcon({ className = "devin-cloud-logo" }: { className?: stri
   );
 }
 
+function CloudMark() {
+  return (
+    <span className="inline-flex shrink-0 items-center text-muted-foreground" title="Devin Cloud">
+      <span className="sr-only">Devin Cloud</span>
+      <DevinIcon />
+    </span>
+  );
+}
+
+export function CloudRowMark({ thread }: { thread: { providerId: string } }) {
+  return thread.providerId === CLOUD_PROVIDER_ID ? <CloudMark /> : null;
+}
+
+const cloudIcon = {
+  providerKind: "agent",
+  providerId: CLOUD_PROVIDER_ID,
+  icon: DevinIcon,
+  threadHeader: CloudMark,
+} as const;
+
 /** A press, or the new thread's first command consuming an armed intent,
  *  outdates the cached read, so the toggle's next appearance asks again. */
 function markIntentStale(queryClient: QueryClient): void {
@@ -433,6 +453,8 @@ export default definePluginApp((app) => {
     providerId: "acp-devin",
     icon: DevinIcon,
   });
+  app.slots.experimental_providerIcon(cloudIcon);
+  app.slots.experimental_threadRowMetadata?.({ id: "cloud", component: CloudRowMark });
   // Cloud is chosen at thread creation, so the toggle lives on the new-thread
   // composer only; the banner covers the thread after that.
   app.composer.customize({

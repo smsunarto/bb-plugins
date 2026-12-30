@@ -468,7 +468,12 @@ export class Live {
       this.flushUsers();
     } catch (error) {
       if (error instanceof CloudError && error.code !== undefined) store.abandon(row.threadId);
-      else this.peer.warn("Delivery uncertain. Check the original session before sending again.");
+      else if (store.uncertain(row.threadId)) {
+        this.peer.changed();
+        throw new CloudError(
+          "Devin didn’t confirm delivery. Check the session before sending again.",
+        );
+      }
       throw error;
     } finally {
       const queue = this.buffer;

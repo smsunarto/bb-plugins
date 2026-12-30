@@ -82,8 +82,8 @@ test("a lost receipt never causes an automatic resend with the same or another k
   await sync.start();
   const ref = f.ref(job.id);
   service.loseReceipt = true;
-  await expect(sync.send(turn(ref))).rejects.toThrow();
-  expect(sync.view(ref.threadId)?.deliveryUncertain).toBe(true);
+  await expect(sync.send(turn(ref))).rejects.toThrow(/confirm delivery/);
+  expect(sync.view(ref.threadId)).toMatchObject({ deliveryUncertain: true, issue: null });
   await f.restart();
   await expect(f.sync.send(turn(ref, "creq_23456789ac"))).rejects.toThrow(/previous/);
   expect(service.count("session/prompt")).toBe(1);

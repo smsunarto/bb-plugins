@@ -321,7 +321,10 @@ export function SyncedBanner({ threadId, logo }: { threadId: string; logo: React
   const { selection, setInputLock } = useComposer();
   const locked =
     selection?.providerId === CLOUD_PROVIDER_ID &&
-    (data?.readOnly || data?.access === "assigned-away" || data?.access === "revoked");
+    (data?.deliveryUncertain ||
+      data?.readOnly ||
+      data?.access === "assigned-away" ||
+      data?.access === "revoked");
   useEffect(() => {
     if (!locked) return;
     setInputLock(true);

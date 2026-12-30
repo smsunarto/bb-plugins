@@ -13,6 +13,7 @@ const { useEffect } = await import("react");
 const { act, cleanup, fireEvent, render, waitFor, within } = await import("@testing-library/react");
 const { toast, Toaster } = await import("sonner");
 const app = await loadPluginApp(() => import("./app.tsx"));
+const { CloudRowMark } = await import("./app.tsx");
 
 afterEach(() => {
   cleanup();
@@ -95,6 +96,16 @@ const click = async (element: HTMLElement) => {
     fireEvent.click(element);
   });
 };
+
+test("the Cloud mark distinguishes synced jobs from local threads without a per-row read", () => {
+  expect(app.providerIcons.find((item) => item.providerId === "devin-cloud")).toBeTruthy();
+  expect(app.threadRowMetadata.find((item) => item.id === "cloud")?.component).toBe(CloudRowMark);
+  const slot = renderSlot({ component: CloudRowMark }, { thread: { providerId: "devin-cloud" } });
+  expect(slot.getByTitle("Devin Cloud").textContent).toBe("Devin Cloud");
+  expect(slot.inspection.rpcCalls).toEqual([]);
+  const local = renderSlot({ component: CloudRowMark }, { thread: { providerId: "devin" } });
+  expect(local.container.childElementCount).toBe(0);
+});
 
 test("native Cloud changes only this draft, keeps its button and never reads or writes an intent", async () => {
   const local = renderSlot(toggle, {}, { ...options(), composer: draft("devin") });
@@ -383,14 +394,23 @@ test("a late session read cannot replace a newer thread's banner", async () => {
 test("only a confirmed delivery check removes the warning and pending clicks are guarded", async () => {
   let finish!: (result: null) => void;
   let uncertain = true;
-  const slot = renderSession({
-    synchronized: () => ({ ...session, deliveryUncertain: uncertain }),
-    acknowledgeDelivery: () =>
-      new Promise((resolve) => {
-        finish = resolve;
+  const slot = renderSlot(
+    synced,
+    {},
+    {
+      ...context,
+      composer: { ...context.composer, selection: { providerId: "devin-cloud" } },
+      ...options({
+        synchronized: () => ({ ...session, deliveryUncertain: uncertain }),
+        acknowledgeDelivery: () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
       }),
-  });
+    },
+  );
   const check = await slot.findByRole("button", { name: "Checked" });
+  await waitFor(() => expect(slot.inspection.composer.inputLocked).toBe(true));
   await click(check);
   await waitFor(() => expect(check.hasAttribute("disabled")).toBe(true));
   await click(check);
@@ -401,6 +421,7 @@ test("only a confirmed delivery check removes the warning and pending clicks are
   await act(async () => finish(null));
   await slot.behavior.experimental_invalidateRpc([sessionTag("thr_a")]);
   await waitFor(() => expect(slot.queryByText("Checked")).toBeNull());
+  await waitFor(() => expect(slot.inspection.composer.inputLocked).toBe(false));
 });
 
 const waiting: Notice = {
