@@ -70,7 +70,8 @@ export function createMachine(deps: MachineDeps) {
       await sleep(FIRST_WINDOW_MS);
     }
     numbersAt = now();
-    return reader.numbers(numbersAt, everyMs);
+    // What takes a tool was read a second ago if this starts over, so it is not read twice.
+    return reader.numbers(numbersAt, isGap ? RESTING_EVERY_MS : everyMs);
   }
 
   async function read({ looking, fresh }: SampleInput, dataDir: string): Promise<HostSample> {

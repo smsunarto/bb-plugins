@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createMachine, readDisk } from "../src/host/host.ts";
 import { Held } from "../src/host/held.ts";
+import { MacReader } from "../src/host/macos.ts";
 import { LONGEST_WINDOW_MS, type SystemReader } from "../src/host/reader.ts";
 
 describe("a held read", () => {
@@ -159,6 +160,25 @@ describe("a sample", () => {
       expect((await sample()).topProblem).toBeNull();
       expect(scans.slice(before)).toEqual([from, from + 1_000]);
     }
+  });
+
+  test("Retry after a long gap starts a failing GPU tool once, not twice", async () => {
+    const calls: string[] = [];
+    const run = async (command: string) => {
+      calls.push(command.split("/").at(-1)!);
+      if (command.endsWith("ioreg")) throw new Error("ioreg failed");
+      return "";
+    };
+    const mac = new MacReader(run, 1, 501);
+    const { sample, clock } = start({
+      numbers: (at, everyMs) => mac.numbers(at, everyMs),
+      forget: () => mac.forget(),
+    });
+    await sample();
+    clock.at += 100_000;
+    calls.length = 0;
+    expect((await sample(true, true)).gpuNote).toBe("Not readable");
+    expect(calls.filter((tool) => tool === "ioreg")).toHaveLength(1);
   });
 
   test("Retry does not take a reading that began without it", async () => {

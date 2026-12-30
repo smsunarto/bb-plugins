@@ -289,7 +289,7 @@ describe("the machines", () => {
 
   test("so does Retry, for the list and then the machine", async () => {
     let lists = 0;
-    const { harness } = await start({
+    const { harness, inputs } = await start({
       hosts: [],
       listHosts: async () => {
         if (++lists === 1) throw new Error("busy");
@@ -301,6 +301,8 @@ describe("the machines", () => {
     const from = performance.now();
     expect(await harness.callRpc("retry", { machineId: "h1" })).toEqual({ ok: true });
     expect(performance.now() - from).toBeLessThan(1_000);
+    await sleep(50);
+    expect(inputs.map(({ fresh }) => fresh)).toEqual([true]);
   });
 
   test("Retry ends a reading that hangs and begins a new one, which takes nothing old", async () => {

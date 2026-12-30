@@ -158,6 +158,8 @@ export function createSampler(bb: BbPluginApi, now: () => number = Date.now) {
       const threads = new MachineThreads(bb, hostId);
       const turn = Effect.suspend(() => {
         const from = now();
+        // Whoever asked for a turn before this one began gets this one.
+        wanted.delete(hostId);
         return readMachine(hostId, threads).pipe(
           Effect.andThen(Effect.sync(() => fleet.tried(hostId, from))),
           Effect.raceFirst(untilRetry(hostId)),
