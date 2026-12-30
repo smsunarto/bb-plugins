@@ -190,7 +190,7 @@
     },
     {
       "id": "source-control/shadow-code-sidebar-swipe",
-      "defect": "bb's mobile swipe-to-open-sidebar skips a touch that starts in a horizontally scrollable element by walking parentElement from the event target, which is retargeted to a shadow host. Code scrolling inside a diff's shadow root (@pierre/diffs) is invisible to it, so the gesture takes the swipe: the code cannot scroll sideways and a right swipe opens the sidebar.",
+      "defect": "bb's mobile swipe-to-open-sidebar skips a touch that starts in a horizontally scrollable element by walking parentElement from the event target, which is retargeted to a shadow host. Code scrolling inside a diff's shadow root (@pierre/diffs) is invisible to it, so the gesture takes the swipe: the code cannot scroll sideways and a right swipe opens the sidebar. The swipe that closes the right panel had the same fault until 0.52.1, which reads the event's composed path. So on 0.52.1 the marker is needed only where the open swipe reaches a diff, such as the Files page, and not on cards inside the panel.",
       "verifiedOn": "0.52.0",
       "files": [
         "plugins/source-control/src/app/code-swipe.ts",
@@ -244,7 +244,7 @@
     },
     {
       "id": "t3-composer/prompt-stack-banner-chrome",
-      "defect": "bb's PromptStackCard renders 1px border-border hairlines beneath child fills, applies activityRowClass('active') wash/ring on core rows (Plan/Goal, background agents, child threads, to-do), darkens headers on hover (hover:bg-background/80) without a light-mode lift token, sets minHeight: 35 on ThreadPromptContextBanner, reserves a 1px transparent border-top on collapsed disclosure bodies, renders Active child threads and Queue labels at font-normal, inverts background-agent label/value colors and shines its value, and applies .bb-motion-shine masking on ActivityRowIcon/ActivityRowText to running banner icons and row text.",
+      "defect": "bb's PromptStackCard renders 1px border-border hairlines beneath child fills, applies activityRowClass('active') wash/ring on core rows (Plan/Goal, background agents, to-do) and, since 0.52.1, the same bg-background/70 wash without the ring on Active child threads, darkens headers on hover (hover:bg-background/80) without a light-mode lift token, sets minHeight: 35 on ThreadPromptContextBanner, reserves a 1px transparent border-top on collapsed disclosure bodies, renders Active child threads and Queue labels at font-normal, inverts background-agent label/value colors and shines its value, and applies .bb-motion-shine masking on ActivityRowIcon/ActivityRowText to running banner icons and row text.",
       "verifiedOn": "0.50.1",
       "files": [
         "plugins/t3-composer/src/prompt-stack-banner-style.ts",
