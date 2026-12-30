@@ -191,7 +191,7 @@ export function FileGroups(props: PluginNavPanelProps & { workflows: boolean }):
               {`Failed to load dotfiles: ${errorMessage(overview.error)}`}
             </SidebarFailed>
           ) : (
-            [0, 1, 2, 3, 4].map((row) => <SidebarLoading key={row} label="Loading files" />)
+            <SidebarLoading rows={5} label="Loading files" />
           )}
         </SidebarRows>
       )}

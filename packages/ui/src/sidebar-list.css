@@ -2,7 +2,7 @@
  * imports this file. Sizes are the --sb-* variables sidebar-sizes.ts sets on
  * the list; every color is a bb theme token. */
 @layer components {
-  .bbui-aee07ec2eaed-list {
+  .bbui-f438464a05e7-list {
     /* A page that holds the list lends it its own ground. */
     --sb-ground: var(--sidebar);
     --sb-hover: var(--monokai-sidebar-row-hover, var(--sidebar-accent));
@@ -12,8 +12,7 @@
     /* Where the labels start in bb's column: whoever draws the rail beside it
      * says. bb's scroller clips what starts left of the list, so where the
      * labels sit nearer than their inset, rows start at the edge and their
-     * columns step back by the rest (--sb-x). GTD Sidebar's rail still says so
-     * under its own name. */
+     * columns step back by the rest (--sb-x). */
     --sb-label: calc(var(--sb-column) - 8px);
     --sb-offset: calc(
       var(--sidebar-content-start, var(--gtd-content-start, calc(var(--sb-label) + 8px))) -
@@ -30,13 +29,13 @@
     background: var(--sb-ground);
     color: var(--sidebar-foreground);
   }
-  .bbui-aee07ec2eaed-list[data-compact] {
+  .bbui-f438464a05e7-list[data-compact] {
     --sb-glyph: 16px;
     --sb-radius: calc(var(--radius) + 4px);
     /* bb's phone type scale: 14px, one step under the desktop token's size there. */
     --sb-text: var(--text-xs);
   }
-  .bbui-aee07ec2eaed-list[data-within="page"] {
+  .bbui-f438464a05e7-list[data-within="page"] {
     --sb-ground: var(--background);
     --sb-offset: 0px;
     flex: none;
@@ -44,7 +43,7 @@
 
   /* The list scrolls with no native bar, so a classic one takes no width from
    * the rows. The thumb is drawn over the edge instead. */
-  .bbui-aee07ec2eaed-scroll {
+  .bbui-f438464a05e7-scroll {
     position: relative;
     min-height: 0;
     flex: 1;
@@ -52,13 +51,13 @@
     padding: 0 8px 8px max(0px, var(--sb-offset));
     scrollbar-width: none;
   }
-  .bbui-aee07ec2eaed-scroll::-webkit-scrollbar {
+  .bbui-f438464a05e7-scroll::-webkit-scrollbar {
     display: none;
   }
-  .bbui-aee07ec2eaed-list[data-compact] .bbui-aee07ec2eaed-scroll {
+  .bbui-f438464a05e7-list[data-compact] .bbui-f438464a05e7-scroll {
     padding-block-end: calc(24px + var(--sidebar-list-bottom-inset, 0px));
   }
-  .bbui-aee07ec2eaed-scrollbar {
+  .bbui-f438464a05e7-scrollbar {
     overflow: clip;
     position: absolute;
     top: 0;
@@ -69,42 +68,42 @@
     width: 3px;
     pointer-events: none;
   }
-  .bbui-aee07ec2eaed-scrollbar-thumb {
+  .bbui-f438464a05e7-scrollbar-thumb {
     width: 100%;
     border-radius: 9999px;
     background: var(--state-active);
     opacity: 0;
     transition: opacity 150ms ease;
   }
-  .bbui-aee07ec2eaed-scrollbar[data-overflow="true"][data-scrolling="true"]
-    > .bbui-aee07ec2eaed-scrollbar-thumb {
+  .bbui-f438464a05e7-scrollbar[data-overflow="true"][data-scrolling="true"]
+    > .bbui-f438464a05e7-scrollbar-thumb {
     opacity: 1;
   }
   @media (hover: hover) {
-    .bbui-aee07ec2eaed-list:hover
-      > .bbui-aee07ec2eaed-scrollbar[data-overflow="true"]
-      > .bbui-aee07ec2eaed-scrollbar-thumb {
+    .bbui-f438464a05e7-list:hover
+      > .bbui-f438464a05e7-scrollbar[data-overflow="true"]
+      > .bbui-f438464a05e7-scrollbar-thumb {
       opacity: 1;
     }
   }
 
-  .bbui-aee07ec2eaed-rows {
+  .bbui-f438464a05e7-rows {
     display: flex;
     flex-direction: column;
   }
   /* Rows that open the list start where a section's header would. */
-  .bbui-aee07ec2eaed-content > .bbui-aee07ec2eaed-rows:first-child {
+  .bbui-f438464a05e7-content > .bbui-f438464a05e7-rows:first-child {
     padding-block-start: calc(var(--sb-header-pad) - var(--sb-gap));
   }
-  .bbui-aee07ec2eaed-item {
+  .bbui-f438464a05e7-item {
     position: relative;
     margin-top: var(--sb-gap);
   }
   /* From the second nested level, a line down the parent's side to the last
    * row under it. It takes no room on a phone. */
-  .bbui-aee07ec2eaed-list:not([data-compact])
-    .bbui-aee07ec2eaed-rows[data-guides]
-    > .bbui-aee07ec2eaed-item::before {
+  .bbui-f438464a05e7-list:not([data-compact])
+    .bbui-f438464a05e7-rows[data-guides]
+    > .bbui-f438464a05e7-item::before {
     content: "";
     position: absolute;
     top: calc(-1 * var(--sb-gap));
@@ -115,9 +114,9 @@
     background: color-mix(in srgb, var(--sidebar-foreground) 9%, transparent);
     pointer-events: none;
   }
-  .bbui-aee07ec2eaed-list:not([data-compact])
-    .bbui-aee07ec2eaed-rows[data-guides]
-    > .bbui-aee07ec2eaed-item:last-child::before {
+  .bbui-f438464a05e7-list:not([data-compact])
+    .bbui-f438464a05e7-rows[data-guides]
+    > .bbui-f438464a05e7-item:last-child::before {
     bottom: auto;
     height: calc(var(--sb-gap) + var(--sb-row) / 2);
   }
@@ -125,7 +124,7 @@
   /* A row's columns, by its level. The chevron stands in the column its parent's
    * icon has, and the icon one step on, 4px nearer the title to clear it. At the
    * first level there is one column for either. */
-  .bbui-aee07ec2eaed-row {
+  .bbui-f438464a05e7-row {
     --sb-title: calc(var(--sb-x) + var(--sb-column) + var(--sb-level, 0) * var(--sb-step));
     position: relative;
     display: flex;
@@ -138,55 +137,55 @@
     font-size: var(--sb-text);
     line-height: 20px;
   }
-  .bbui-aee07ec2eaed-row[data-selected] {
+  .bbui-f438464a05e7-row[data-selected] {
     background: var(--surface-selected);
     color: var(--sidebar-accent-foreground);
   }
   @media (hover: hover) {
-    .bbui-aee07ec2eaed-row:hover {
+    .bbui-f438464a05e7-row:hover {
       color: var(--sidebar-accent-foreground);
     }
-    .bbui-aee07ec2eaed-row:not([data-selected]):hover {
+    .bbui-f438464a05e7-row:not([data-selected]):hover {
       background: var(--sb-hover);
     }
   }
-  .bbui-aee07ec2eaed-row[data-quiet] {
+  .bbui-f438464a05e7-row[data-quiet] {
     color: var(--muted-foreground);
   }
-  .bbui-aee07ec2eaed-row:has(> .bbui-aee07ec2eaed-target[aria-disabled="true"]) {
+  .bbui-f438464a05e7-row:has(> .bbui-f438464a05e7-target[aria-disabled="true"]) {
     background: none;
     color: var(--muted-foreground);
   }
 
   /* What a click or a key lands on: a row's link or button, over the whole row. */
-  .bbui-aee07ec2eaed-target {
+  .bbui-f438464a05e7-target {
     position: absolute;
     inset: 0;
     cursor: pointer;
     border-radius: inherit;
   }
-  .bbui-aee07ec2eaed-target[aria-disabled="true"] {
+  .bbui-f438464a05e7-target[aria-disabled="true"] {
     cursor: default;
   }
-  .bbui-aee07ec2eaed-target,
-  .bbui-aee07ec2eaed-toggle,
-  .bbui-aee07ec2eaed-header-button {
+  .bbui-f438464a05e7-target,
+  .bbui-f438464a05e7-toggle,
+  .bbui-f438464a05e7-header-button {
     outline: none;
     -webkit-tap-highlight-color: transparent;
   }
   /* Linear's focus mark: one thin ring inside the edge. */
-  .bbui-aee07ec2eaed-target:focus-visible,
-  .bbui-aee07ec2eaed-toggle:focus-visible,
-  .bbui-aee07ec2eaed-header-button:focus-visible {
+  .bbui-f438464a05e7-target:focus-visible,
+  .bbui-f438464a05e7-toggle:focus-visible,
+  .bbui-f438464a05e7-header-button:focus-visible {
     outline: 1px solid var(--ring);
     outline-offset: -1px;
   }
   /* A row reached by key clears the pinned header and the fade at the end. */
-  .bbui-aee07ec2eaed-target {
+  .bbui-f438464a05e7-target {
     scroll-margin-block: calc(var(--sb-header-pad) + var(--sb-row) + var(--sb-gap)) 44px;
   }
 
-  .bbui-aee07ec2eaed-icon {
+  .bbui-f438464a05e7-icon {
     position: absolute;
     left: calc(
       var(--sb-x) - 8px + var(--sb-level, 0) * var(--sb-step) + min(4px, var(--sb-level, 0) * 4px)
@@ -198,27 +197,27 @@
     color: var(--muted-foreground);
     pointer-events: none;
   }
-  .bbui-aee07ec2eaed-icon svg {
+  .bbui-f438464a05e7-icon svg {
     width: var(--sb-glyph);
     height: var(--sb-glyph);
   }
   /* bb draws a plugin's own icon in a 24px box, sized by a utility that only a
    * maximum gets past. */
-  .bbui-aee07ec2eaed-icon [data-icon-root],
-  .bbui-aee07ec2eaed-action [data-icon-root] {
+  .bbui-f438464a05e7-icon [data-icon-root],
+  .bbui-f438464a05e7-action [data-icon-root] {
     max-width: var(--sb-glyph);
     max-height: var(--sb-glyph);
   }
-  .bbui-aee07ec2eaed-row[data-selected] > .bbui-aee07ec2eaed-icon {
+  .bbui-f438464a05e7-row[data-selected] > .bbui-f438464a05e7-icon {
     color: inherit;
   }
-  .bbui-aee07ec2eaed-label {
+  .bbui-f438464a05e7-label {
     position: relative;
     min-width: 0;
     flex: 1;
     pointer-events: none;
   }
-  .bbui-aee07ec2eaed-end {
+  .bbui-f438464a05e7-end {
     position: relative;
     z-index: 1;
     display: flex;
@@ -226,18 +225,18 @@
     align-items: center;
     pointer-events: none;
   }
-  .bbui-aee07ec2eaed-fading-text {
+  .bbui-f438464a05e7-fading-text {
     display: block;
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: clip;
   }
-  .bbui-aee07ec2eaed-fading-text[data-overflowing="true"] {
+  .bbui-f438464a05e7-fading-text[data-overflowing="true"] {
     mask-image: linear-gradient(to right, black calc(100% - 20px), transparent);
   }
 
-  .bbui-aee07ec2eaed-toggle {
+  .bbui-f438464a05e7-toggle {
     /* The glyph's center, from the row's edge. */
     --sb-chevron: calc(var(--sb-x) + max(0px, (var(--sb-level, 0) - 1) * var(--sb-step)));
     --sb-toggle: 24px;
@@ -256,45 +255,45 @@
     pointer-events: none;
   }
   /* With no icon to clear, the chevron stands in the icon's column instead. */
-  .bbui-aee07ec2eaed-row[data-bare] > .bbui-aee07ec2eaed-toggle {
+  .bbui-f438464a05e7-row[data-bare] > .bbui-f438464a05e7-toggle {
     --sb-chevron: calc(var(--sb-x) + var(--sb-level, 0) * var(--sb-step));
   }
-  button.bbui-aee07ec2eaed-toggle {
+  button.bbui-f438464a05e7-toggle {
     cursor: pointer;
     pointer-events: auto;
   }
-  .bbui-aee07ec2eaed-toggle svg {
+  .bbui-f438464a05e7-toggle svg {
     width: var(--sb-glyph);
     height: var(--sb-glyph);
   }
   /* 44px to press, inside the row, with the glyph where it was. */
-  .bbui-aee07ec2eaed-list[data-touch] .bbui-aee07ec2eaed-toggle {
+  .bbui-f438464a05e7-list[data-touch] .bbui-f438464a05e7-toggle {
     --sb-toggle: 44px;
     left: max(0px, calc(var(--sb-chevron) - var(--sb-toggle) / 2));
     justify-content: flex-start;
     padding-left: calc(min(var(--sb-chevron), var(--sb-toggle) / 2) - var(--sb-glyph) / 2);
   }
-  .bbui-aee07ec2eaed-row:focus-within > .bbui-aee07ec2eaed-toggle,
-  .bbui-aee07ec2eaed-row[data-selected] > .bbui-aee07ec2eaed-toggle {
+  .bbui-f438464a05e7-row:focus-within > .bbui-f438464a05e7-toggle,
+  .bbui-f438464a05e7-row[data-selected] > .bbui-f438464a05e7-toggle {
     color: var(--sidebar-accent-foreground);
   }
   @media (hover: hover) {
-    .bbui-aee07ec2eaed-row:hover > .bbui-aee07ec2eaed-toggle {
+    .bbui-f438464a05e7-row:hover > .bbui-f438464a05e7-toggle {
       color: var(--sidebar-accent-foreground);
     }
   }
   /* Linear's disclosure turn: 150ms ease, starting with the fold. */
-  .bbui-aee07ec2eaed-chevron {
+  .bbui-f438464a05e7-chevron {
     display: flex;
     transition: rotate 150ms ease;
   }
-  .bbui-aee07ec2eaed-chevron[data-closed] {
+  .bbui-f438464a05e7-chevron[data-closed] {
     rotate: -90deg;
   }
 
   /* A section header pins to the top of the list while its rows scroll, on the
    * list's ground so they slide under it. */
-  .bbui-aee07ec2eaed-header {
+  .bbui-f438464a05e7-header {
     --sb-header: calc(var(--sb-header-pad) + var(--sb-row));
     position: sticky;
     top: 0;
@@ -306,7 +305,7 @@
     background: var(--sb-ground);
     color: var(--muted-foreground);
   }
-  .bbui-aee07ec2eaed-header-title {
+  .bbui-f438464a05e7-header-title {
     display: flex;
     min-width: 0;
     height: 100%;
@@ -315,14 +314,14 @@
   }
   /* The label starts 8px before the first icon's center. The whole header takes
    * the click. */
-  .bbui-aee07ec2eaed-header-label {
+  .bbui-f438464a05e7-header-label {
     min-width: 0;
     padding-inline: calc(var(--sb-x) - 8px) 8px;
     font-size: var(--text-xs);
     line-height: var(--text-xs--line-height);
     font-weight: 500;
   }
-  .bbui-aee07ec2eaed-header-button {
+  .bbui-f438464a05e7-header-button {
     display: flex;
     min-width: 0;
     height: 100%;
@@ -332,16 +331,16 @@
     border-radius: var(--sb-radius);
     text-align: start;
   }
-  .bbui-aee07ec2eaed-header-button[aria-expanded="false"] > .bbui-aee07ec2eaed-header-label {
+  .bbui-f438464a05e7-header-button[aria-expanded="false"] > .bbui-f438464a05e7-header-label {
     font-weight: 400;
   }
   @media (hover: hover) {
-    .bbui-aee07ec2eaed-header-button:hover {
+    .bbui-f438464a05e7-header-button:hover {
       background: var(--sb-hover);
       color: var(--sidebar-accent-foreground);
     }
   }
-  .bbui-aee07ec2eaed-header-actions {
+  .bbui-f438464a05e7-header-actions {
     display: flex;
     flex: none;
     align-items: center;
@@ -350,7 +349,7 @@
   }
 
   /* A small icon control on a header or a row. */
-  .bbui-aee07ec2eaed-action {
+  .bbui-f438464a05e7-action {
     position: relative;
     display: flex;
     width: 24px;
@@ -365,31 +364,31 @@
     pointer-events: auto;
     -webkit-tap-highlight-color: transparent;
   }
-  .bbui-aee07ec2eaed-list[data-touch] .bbui-aee07ec2eaed-action {
+  .bbui-f438464a05e7-list[data-touch] .bbui-f438464a05e7-action {
     width: 44px;
     height: 44px;
   }
   @media (hover: hover) {
-    .bbui-aee07ec2eaed-list:not([data-touch])
-      .bbui-aee07ec2eaed-row:not(:hover, :focus-within)
-      .bbui-aee07ec2eaed-reveal {
+    .bbui-f438464a05e7-list:not([data-touch])
+      .bbui-f438464a05e7-row:not(:hover, :focus-within)
+      .bbui-f438464a05e7-reveal {
       opacity: 0;
     }
   }
-  .bbui-aee07ec2eaed-action svg {
+  .bbui-f438464a05e7-action svg {
     width: var(--sb-glyph);
     height: var(--sb-glyph);
   }
-  .bbui-aee07ec2eaed-action[aria-current="page"] {
+  .bbui-f438464a05e7-action[aria-current="page"] {
     background: var(--surface-selected);
     color: var(--sidebar-accent-foreground);
   }
-  .bbui-aee07ec2eaed-action:focus-visible {
+  .bbui-f438464a05e7-action:focus-visible {
     outline: 1px solid var(--ring);
     outline-offset: -1px;
   }
   @media (hover: hover) {
-    .bbui-aee07ec2eaed-action:hover {
+    .bbui-f438464a05e7-action:hover {
       color: var(--sidebar-accent-foreground);
     }
   }
@@ -402,7 +401,7 @@
    * (SidebarSection's onFocus). Desktop only: a phone keeps the plain sticky
    * push. The section clips its own block overflow, so the veil below never
    * lengthens the list past its last section. */
-  .bbui-aee07ec2eaed-list:not([data-compact]) .bbui-aee07ec2eaed-section {
+  .bbui-f438464a05e7-list:not([data-compact]) .bbui-f438464a05e7-section {
     overflow-y: clip;
     view-timeline: --sb-section block;
   }
@@ -411,7 +410,7 @@
    * in over the first 24px that scroll under the header, so at rest the row
    * below it keeps its fill. A solid fill under an alpha mask lands within one
    * 8-bit level of the ground, where a color gradient landed two darker. */
-  .bbui-aee07ec2eaed-list:not([data-compact]) .bbui-aee07ec2eaed-header::after {
+  .bbui-f438464a05e7-list:not([data-compact]) .bbui-f438464a05e7-header::after {
     position: absolute;
     top: 100%;
     right: 0;
@@ -424,31 +423,31 @@
     pointer-events: none;
   }
   @supports (animation-timeline: view()) {
-    .bbui-aee07ec2eaed-list:not([data-compact])
-      .bbui-aee07ec2eaed-header
-      > .bbui-aee07ec2eaed-header-title,
-    .bbui-aee07ec2eaed-list:not([data-compact])
-      .bbui-aee07ec2eaed-header
-      > .bbui-aee07ec2eaed-header-actions {
-      animation: bbui-aee07ec2eaed-header-leave linear both;
+    .bbui-f438464a05e7-list:not([data-compact])
+      .bbui-f438464a05e7-header
+      > .bbui-f438464a05e7-header-title,
+    .bbui-f438464a05e7-list:not([data-compact])
+      .bbui-f438464a05e7-header
+      > .bbui-f438464a05e7-header-actions {
+      animation: bbui-f438464a05e7-header-leave linear both;
       animation-timeline: --sb-section;
       animation-range: cover calc(100% - var(--sb-header)) cover
         calc(100% - var(--sb-header) + 14px);
     }
-    .bbui-aee07ec2eaed-list:not([data-compact]) .bbui-aee07ec2eaed-header::after {
-      animation: bbui-aee07ec2eaed-header-veil linear both;
+    .bbui-f438464a05e7-list:not([data-compact]) .bbui-f438464a05e7-header::after {
+      animation: bbui-f438464a05e7-header-veil linear both;
       animation-timeline: --sb-section;
       animation-range: exit-crossing 0% exit-crossing 24px;
     }
   }
 
   /* A minimum, which the button's own height utility does not override. */
-  .bbui-aee07ec2eaed-list[data-touch] .bbui-aee07ec2eaed-retry {
+  .bbui-f438464a05e7-list[data-touch] .bbui-f438464a05e7-retry {
     min-height: 44px;
   }
 
   /* A line of text in a row's place. */
-  .bbui-aee07ec2eaed-note {
+  .bbui-f438464a05e7-note {
     display: flex;
     min-width: 0;
     height: var(--sb-row);
@@ -459,15 +458,18 @@
     line-height: var(--text-xs--line-height);
     color: var(--muted-foreground);
   }
+  .bbui-f438464a05e7-note + .bbui-f438464a05e7-note {
+    margin-top: var(--sb-gap);
+  }
 
   @media (prefers-reduced-motion: reduce) {
-    .bbui-aee07ec2eaed-chevron,
-    .bbui-aee07ec2eaed-scrollbar-thumb {
+    .bbui-f438464a05e7-chevron,
+    .bbui-f438464a05e7-scrollbar-thumb {
       transition: none;
     }
   }
 }
-@keyframes bbui-aee07ec2eaed-header-leave {
+@keyframes bbui-f438464a05e7-header-leave {
   99% {
     pointer-events: auto;
   }
@@ -476,7 +478,7 @@
     pointer-events: none;
   }
 }
-@keyframes bbui-aee07ec2eaed-header-veil {
+@keyframes bbui-f438464a05e7-header-veil {
   from {
     opacity: 0;
   }

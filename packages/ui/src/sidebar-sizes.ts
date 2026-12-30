@@ -20,12 +20,13 @@ export interface SidebarSizes {
 /**
  * `compact` is bb's phone layout. A coarse pointer keeps 44px targets at every
  * width, so a wide touch screen gets taller rows in the desktop's columns.
+ * `dense` is a tree of files: more rows in view, and more room for long names.
  */
-export function sidebarSizes(compact: boolean, coarse: boolean): SidebarSizes {
+export function sidebarSizes(compact: boolean, coarse: boolean, dense = false): SidebarSizes {
   return {
-    row: compact || coarse ? 44 : 32,
-    gap: 4,
-    step: 16,
+    row: compact || coarse ? 44 : dense ? 28 : 32,
+    gap: dense ? 0 : 4,
+    step: dense ? 12 : 16,
     column: compact ? 20 : 16,
     headerPad: compact ? 4 : 8,
   };

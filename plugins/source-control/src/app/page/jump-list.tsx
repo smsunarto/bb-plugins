@@ -124,11 +124,7 @@ export function JumpList<T>({
           {win.items ? (
             <div className="relative" style={{ height: win.total }}>
               {win.items.map((item) => (
-                <div
-                  key={item.key}
-                  className="absolute inset-x-0"
-                  style={{ top: item.start - win.margin }}
-                >
+                <div key={item.key} className="absolute inset-x-0" style={{ top: item.start }}>
                   {option(item.index)}
                 </div>
               ))}
