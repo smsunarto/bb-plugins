@@ -63,7 +63,8 @@ export function createUsage(
   database: OpenDatabase,
   findUi: (threadId: string, id: string) => Promise<StoredUi | null>,
 ): UsageSource {
-  let running: Promise<void> | null = null;
+  /** The count under way; it resolves to what it found. */
+  let running: Promise<UsageStats> | null = null;
   let progress = { done: 0, total: 0 };
   let error: string | null = null;
   let finishedAt = 0;
@@ -136,7 +137,7 @@ export function createUsage(
   async function countAll(force: boolean): Promise<void> {
     const db = database();
     // What shows until this count is done has none of its numbers.
-    if (await isCounted()) currentReport();
+    if ((await isCounted()) || error !== null) currentReport();
     const threads = (await listThreads(bb.sdk)).filter(isRead);
     const rows = new Map(
       (db.prepare("SELECT * FROM usage_threads").all() as Row[]).map((row) => [row.thread_id, row]),
@@ -178,7 +179,7 @@ export function createUsage(
   }
 
   /** Starts a count. Only one runs at a time: callers check `running` first. */
-  function start(force: boolean): Promise<void> {
+  function start(force: boolean): Promise<UsageStats> {
     progress = { done: 0, total: 0 };
     return (running = countAll(force)
       .then(
@@ -192,39 +193,44 @@ export function createUsage(
         report = null;
         finishedAt = Date.now();
         running = null;
+        // Taken now: whoever waits for this count may only run after the next one began.
+        return stats();
       }));
   }
 
-  async function stats(): Promise<UsageStats> {
-    const complete = await isCounted();
+  function stats(): UsageStats {
     const scan = running === null ? null : progress;
     // Before a first count has ended there are no numbers to work out.
-    if (!complete && error === null) return { report: null, scan, error: null };
+    if (!counted && error === null) return { report: null, scan, error: null };
     const shown = currentReport();
     return {
       // A first count that missed threads shows what it has, beside its error.
-      report: complete || shown.threads > 0 ? shown : null,
+      report: counted || shown.threads > 0 ? shown : null,
       scan,
       error: running === null ? error : null,
     };
   }
 
   return {
-    read({ refresh }) {
-      if (running === null && (refresh || Date.now() - finishedAt > FRESH_MS)) void start(false);
+    async read({ refresh }) {
+      if (running === null && (refresh || Date.now() - finishedAt > FRESH_MS)) {
+        // Nobody waits for it; it fails only once the plugin has stopped.
+        start(false).catch(() => {});
+      }
+      await isCounted();
       return stats();
     },
     async count({ force }) {
       // A count already running may have passed threads that `force` must read again.
       while (force && running !== null) await running;
-      await (running ?? start(force));
-      return stats();
+      return running ?? start(force);
     },
     forget(threadId) {
       const { changes } = database()
         .prepare("DELETE FROM usage_threads WHERE thread_id = ?")
         .run(threadId);
-      if (changes > 0) report = null;
+      // A count under way ends with a report without it.
+      if (changes > 0 && running === null) report = null;
     },
   };
 }

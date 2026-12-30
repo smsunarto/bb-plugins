@@ -59,6 +59,7 @@ function world() {
           await (hold ?? new Promise((resolve) => setImmediate(resolve)));
           reading.now -= 1;
           if (failing === threadId) throw Object.assign(new Error("unreadable"), { status });
+          if (!threads.has(threadId)) throw Object.assign(new Error("gone"), { status: 404 });
           const { replies } = threads.get(threadId)!;
           const end = beforeAnchorSeq ?? replies.length;
           const start = Math.max(0, end - PAGE);
@@ -354,6 +355,20 @@ describe("one count at a time", () => {
     expect(bb.scans.started).toBe(3);
     expect(bb.reading.most).toBe(2);
   });
+
+  it("answers with what it couldn't read, though a forced one waits for it", async () => {
+    bb.thread("a", [block('Card("A")')]);
+    bb.thread("b", [block('Card("B")')]);
+    bb.fail("b");
+    const first = bb.usage.count({ force: false });
+    const forced = bb.usage.count({ force: true });
+    const { report, scan, error } = await first;
+    expect(error).toBe("1 of 2 threads couldn't be read");
+    expect(scan).toBeNull();
+    expect(report!.blocks.ui).toBe(1);
+    bb.fail(null);
+    await forced;
+  });
 });
 
 describe("what the page is told", () => {
@@ -375,8 +390,12 @@ describe("what the page is told", () => {
     const meanwhile = await bb.usage.read({ refresh: false });
     expect(meanwhile.scan!.done).toBeGreaterThan(50);
     expect(meanwhile.report!.blocks.ui).toBe(60);
+    // A thread deleted meanwhile leaves the numbers with the next ones, not halfway.
+    bb.remove("t59");
+    bb.usage.forget("t59");
+    expect((await bb.usage.read({ refresh: false })).report!.blocks.ui).toBe(60);
     release();
-    expect((await counting).report!.blocks.ui).toBe(120);
+    expect((await counting).report!.blocks.ui).toBe(118);
   });
 
   it("has no numbers until the first count is done, then how far it is", async () => {
