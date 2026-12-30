@@ -1,5 +1,4 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
-import { heldLine } from "./held.ts";
 import { isThreadWorking } from "./lifecycle.ts";
 
 export type ActiveSection = "next-action" | "waiting";
@@ -27,7 +26,7 @@ export function asksUser(thread: PluginSidebarThread): boolean {
  */
 export function holdThread(thread: PluginSidebarThread, reason: string): PluginSidebarThread {
   if (asksUser(thread) || isThreadWorking(thread)) return thread;
-  const held = { heldReason: reason, indicatorLabel: heldLine(reason) };
+  const held = { heldReason: reason };
   return { ...thread, ...held, indicator: "queued-waiting" };
 }
 

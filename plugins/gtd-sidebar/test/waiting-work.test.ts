@@ -165,7 +165,7 @@ describe("a held thread", () => {
     ]) {
       const a = hold(left);
       assert.equal(heldReason(a), SLOTS);
-      assert.equal(a.indicatorLabel, `Waiting for a free slot: ${SLOTS}`);
+      assert.equal(a.indicator, "queued-waiting");
       assert.deepEqual(place([a]), { a: "waiting" });
       assert.deepEqual(place([a], { blocked: new Map([["a", { markedAt: 1 }]]) }), {
         a: "waiting",

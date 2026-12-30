@@ -145,6 +145,7 @@ describe("auto-settle row rule", () => {
       snoozeByThreadId: new Map(),
       automationIds: new Set<string>(),
       blockedIds: new Set(["top"]),
+      waitingIds: new Set<string>(),
     };
     const family = (leaf: Partial<SweepThread> = {}, top: Partial<SweepThread> = {}) => [
       makeSweepThread("top", top),

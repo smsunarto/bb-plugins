@@ -56,8 +56,14 @@ export function StatusOrTime({
   if (shortcut) return <ShortcutPill shortcut={shortcut} />;
   const held = heldReason(thread);
   if (held !== undefined) {
+    // bb's clock, over a status another plugin sets, with bb's reason for its general label.
     return (
-      <Icon name="Clock" className="size-3.5 text-muted-foreground" aria-label={heldLine(held)} />
+      <>
+        <span aria-hidden className="flex">
+          <ThreadStatusGlyph indicator="queued-waiting" size="compact" />
+        </span>
+        <span className="sr-only">{heldLine(held)}</span>
+      </>
     );
   }
   // The row's description says it with the reason (thread-row-frame).

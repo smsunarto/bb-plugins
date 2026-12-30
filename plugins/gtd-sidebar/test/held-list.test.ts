@@ -107,8 +107,12 @@ const advance = async (ms: number) => {
 };
 const row = (id: string) => document.querySelector(`[data-gtd-row="${id}"]`);
 const link = (id: string) => row(id)!.querySelector("a")!;
-const clock = (id: string) =>
-  row(id)!.querySelector('.gtd-status-slot [data-icon="Clock"]')?.getAttribute("aria-label");
+/** bb's own clock, which is hidden from screen readers, and the line they read instead. */
+const CLOCK = '[aria-hidden] > [data-thread-status-glyph="queued-waiting"]';
+const clock = (id: string) => {
+  const slot = row(id)!.querySelector(".gtd-status-slot");
+  return slot?.querySelector(CLOCK) ? slot.textContent : undefined;
+};
 const sectionOf = (id: string) => {
   const region = row(id)?.closest('section, [role="region"]');
   const name = region?.getAttribute("aria-labelledby");
@@ -217,9 +221,7 @@ describe("a held thread's row", () => {
       assert.equal(clock("a"), LINE);
       const slot = row("a")!.querySelector(".gtd-status-slot")!;
       assert.ok(link("a").getAttribute("aria-describedby")!.split(" ").includes(slot.id));
-      const icon = slot.querySelector('[data-icon="Clock"]')!;
-      assert.equal(icon.getAttribute("class"), "size-3.5 text-muted-foreground");
-      assert.ok(slot.querySelector('[class*="animate"]') === null);
+      assert.equal(slot.querySelector(CLOCK)!.getAttribute("data-size"), "compact");
     });
   }
 
