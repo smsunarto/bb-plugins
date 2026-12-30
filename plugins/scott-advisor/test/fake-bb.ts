@@ -9,7 +9,7 @@ import plugin from "../src/server/server.ts";
 import type { Advisor } from "../src/shared/contract.ts";
 
 type Thread = ReturnType<typeof makeThreadResponse> & { hasPendingInteraction: boolean };
-type Event = { type: string; data: Record<string, unknown> };
+type Event = { type: string; createdAt: number; data: Record<string, unknown> };
 /** A checkout. Every thread starts in `env_1`. One without `files` was deleted from its machine. */
 interface Checkout {
   id: string;
@@ -136,14 +136,16 @@ export async function start(sdk: Record<string, unknown> = {}) {
   function record(threadId: string, end: End) {
     const thread = get(threadId);
     const log = events.get(threadId)!;
+    const createdAt = Date.now();
     if (end === "stopped" || end === "interrupted") {
       const reason = end === "stopped" ? "manual-stop" : "server-restarted";
-      log.push({ type: "system/thread/interrupted", data: { reason } });
-      log.push({ type: "turn/completed", data: { status: "interrupted" } });
+      log.push({ type: "system/thread/interrupted", createdAt, data: { reason } });
+      log.push({ type: "turn/completed", createdAt, data: { status: "interrupted" } });
       outputs.set(threadId, null);
     } else {
       log.push({
         type: "turn/completed",
+        createdAt,
         data: { status: "error" in end ? "failed" : "completed" },
       });
       if ("text" in end) outputs.set(threadId, end.text);

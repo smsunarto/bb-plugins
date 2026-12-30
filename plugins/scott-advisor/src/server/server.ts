@@ -23,7 +23,7 @@ export default async function plugin(bb: BbPluginApi) {
   /** The review's result as the agent reads it, or a note to call again when it takes longer. */
   async function wait(review: Review, callerThreadId: string, signal: AbortSignal) {
     const reply = await review.take(WAIT_MS, signal);
-    if (reply !== null) return "advice" in reply ? reply.advice : unavailable(reply.failure);
+    if (reply !== null) return "advice" in reply ? reply.advice : unavailable(reply.reason);
     const advisor = await reviews.view(callerThreadId);
     return files.read(
       advisor?.status.state === "needs-approval" ? "needs-approval" : "still-reviewing",

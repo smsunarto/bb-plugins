@@ -1,6 +1,8 @@
 # Advisor
 
-Gives agents an `advisor` tool, modelled on the one built into Claude Code. An agent calls it before it commits to an approach, when it is stuck, and before it declares a task done. A second model then reads the agent's whole thread and answers with advice, or with `Approved`.
+Gives agents an `advisor` tool, modelled on the one built into Claude Code. A second model reads the agent's thread and answers with advice or `Approved`.
+
+The agent asks before choosing an approach to substantial work and when it gets stuck. For longer tasks, it saves the result locally and asks for a closing review before handoff or publication. Reviews carry across messages and restarts. The agent verifies routine corrections and successful releases directly. It asks again if the work, evidence or risk changes enough to affect the decision.
 
 - **The advisor is a bb thread:** a hidden child of the agent's thread, started in its checkout and with its permission mode. It reads the transcript with `bb thread log`, and may read code and run checks.
 - **It is told not to edit.** That is an instruction, not a lock: with full access it could.
@@ -18,6 +20,7 @@ Gives agents an `advisor` tool, modelled on the one built into Claude Code. An a
 - **A paused thread is not reported as done:** no unread mark or push, no sound from Kitchen Sink, and GTD Sidebar lists it under Waiting. When you write to it meanwhile, its answer is announced as usual.
 - **An open call lasts four minutes at most,** because bb's machines may drop a call that is silent for five. A longer review takes several calls, and the agent is told to call again.
 - **When a review fails or you stop it,** the agent goes on without it. The banner says so, and never shows it as approved.
+- **When Antigravity returns a quota notice,** the banner shows a failed review. If the notice includes a reset time, further calls to the same advisor on that model return immediately until then. The provider does not identify the account, so other threads and models can still ask for advice.
 - **When the advisor needs an approval,** the banner asks you for it.
 - **Writing to the advisor of a paused thread** also wakes the agent with the answer, as with any bb subthread.
 
