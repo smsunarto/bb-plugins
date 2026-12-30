@@ -29,6 +29,7 @@ function fakeBb(options: { confirms?: boolean | null; plain?: boolean } = {}) {
       unarchive: async (id) => {
         await pending(`unarchive ${id}`);
       },
+      archivedWith: async () => [],
       isArchived: async (id) => (typeof archivedNow === "function" ? archivedNow(id) : archivedNow),
     },
     {

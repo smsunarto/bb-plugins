@@ -43,6 +43,23 @@ export function isWithinSettledWindow(
   return settledAt > now - windowMs;
 }
 
+/** One archive of a family stamps its threads one by one, a moment apart. */
+const SAME_ARCHIVE_MS = 60 * 1000;
+
+/** Those of `under`, the threads below one archived at `archivedAt`, that went with it. */
+export function archivedTogether(
+  archivedAt: number | null,
+  under: readonly { id: string; archivedAt: number | null }[],
+): readonly string[] {
+  return under.flatMap((thread) =>
+    archivedAt !== null &&
+    thread.archivedAt !== null &&
+    Math.abs(thread.archivedAt - archivedAt) <= SAME_ARCHIVE_MS
+      ? [thread.id]
+      : [],
+  );
+}
+
 /** Whether the list draws this thread: every active thread, and a settle inside the window. */
 export function isShelvedThread(thread: PluginSidebarThread, now: number): boolean {
   if (!thread.isArchived) return true;

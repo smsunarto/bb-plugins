@@ -62,6 +62,7 @@ let reads: { offset: number; limit: number; signal: AbortSignal }[] = [];
 /** Answers in place of `archive`, one a read. */
 let answers: (() => Promise<Entry[]>)[] = [];
 let unarchived: string[] = [];
+let descendantsFail = false;
 let changed: ((event: { id?: string; changes: string[] }) => void)[] = [];
 
 beforeEach(() => {
@@ -69,6 +70,7 @@ beforeEach(() => {
   reads = [];
   answers = [];
   unarchived = [];
+  descendantsFail = false;
   changed = [];
 });
 afterEach(cleanup);
@@ -114,7 +116,14 @@ const slotOptions = (threads: readonly PluginSidebarThread[]) => ({
       unarchive: async ({ threadId }: { threadId: string }) => {
         unarchived.push(threadId);
         archive = archive.filter(({ id }) => id !== threadId);
+        for (const listener of changed) listener({ id: threadId, changes: ["archived-changed"] });
         return {};
+      },
+      experimental_listDescendants: async ({ threadIds }: { threadIds: string[] }) => {
+        if (descendantsFail) throw new Error("offline");
+        const under = (id: string): string[] =>
+          archive.flatMap((t) => (t.parentThreadId === id ? [t.id].concat(under(t.id)) : []));
+        return { threads: threadIds.map((id) => ({ threadId: id, descendantIds: under(id) })) };
       },
       get: async ({ threadId }: { threadId: string }) => archive.find(({ id }) => id === threadId),
     },
@@ -375,6 +384,33 @@ describe("a row", () => {
     await waitFor(() => assert.deepEqual(unarchived, ["t65"]));
     await waitFor(() => assert.ok(!rows().includes("t65")));
     assert.equal(rows().length, 69);
+  });
+
+  it("brings back the subthreads archived with it, not those archived another day", async () => {
+    archive = [
+      entry("parent", 3),
+      entry("child", 3, { parentThreadId: "parent" }),
+      entry("grandchild", 3, { parentThreadId: "child" }),
+      entry("earlier", 9, { parentThreadId: "parent" }),
+    ];
+    await mount();
+    open();
+    await shown(["parent"]);
+    fireEvent.click(within(shelf()).getByRole("button", { name: "Unarchive" }));
+    await waitFor(() => assert.deepEqual(unarchived, ["parent", "child", "grandchild"]));
+    await shown(["earlier"]);
+  });
+
+  it("stays when its subthreads can't be read", async () => {
+    descendantsFail = true;
+    archive = [entry("parent", 3), entry("child", 3, { parentThreadId: "parent" })];
+    await mount();
+    open();
+    await shown(["parent"]);
+    fireEvent.click(within(shelf()).getByRole("button", { name: "Unarchive" }));
+    await settle();
+    await shown(["parent"]);
+    assert.deepEqual(unarchived, []);
   });
 
   it("goes when another window unarchives, deletes or renames it", async () => {

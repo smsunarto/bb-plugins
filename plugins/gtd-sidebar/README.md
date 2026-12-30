@@ -174,7 +174,7 @@ out is still in bb's archive.
 **Archived** is always the last shelf. It holds your older archived threads, newest first,
 by the same rules as Settled, and no thread is on both. It starts folded and reads bb's
 archive only while it is open; **Show more** brings older ones. Opening a row opens the
-thread, and its hover button or menu unarchives it.
+thread, and its hover button or menu unarchives it with the subthreads archived along with it.
 
 A thread otherwise leaves the list only once you have abandoned it. **Auto-settle idle
 threads (days)** settles a thread you have read and left for that many days, 7 by

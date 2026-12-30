@@ -7,7 +7,8 @@
 - **Archived** is a new last shelf with your archived threads older than the day
   Settled shows. It starts folded and reads bb's archive only while it is open,
   50 at a time, with **Show more** for older ones. A row opens its thread, and
-  its button or menu unarchives it. Captains, their crew, SlopCop reviews and
+  its button or menu unarchives it, with the subthreads archived along with it.
+  Captains, their crew, SlopCop reviews and
   automations stay out, as in Settled. Ported from bb (get-bb/bb#10690).
 - A thread on bb's own harness shows the logo of the company that made its
   model at the end of its title, or bb's mark when the maker has none here.

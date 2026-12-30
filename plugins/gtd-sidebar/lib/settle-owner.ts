@@ -19,6 +19,8 @@ export interface SettleBb {
   /** bb's archive: the ids it archived, empty when the thread already was. */
   archive(threadId: string): Promise<readonly string[]>;
   unarchive(threadId: string): Promise<void>;
+  /** The threads under `thread` that bb archived with it, parents first. */
+  archivedWith(thread: PluginSidebarThread): Promise<readonly string[]>;
   /** Whether bb has the thread archived now; null when unread. */
   isArchived(threadId: string): Promise<boolean | null>;
 }
@@ -110,6 +112,23 @@ export class SettleOwner {
     void this.restore(thread.id, thread.displayTitle, [thread.id]);
   }
 
+  /** Un-settles a family from Archived: the thread and those archived with it. */
+  async unarchiveFamily(thread: PluginSidebarThread): Promise<void> {
+    const { id, displayTitle: title } = thread;
+    if (this.isBusy(id)) return;
+    this.sendRestore(id);
+    let others: readonly string[];
+    try {
+      others = await this.bb.archivedWith(thread);
+    } catch (error) {
+      this.remove(id);
+      this.notices.notRestored(title, { thread: true, others: 0 }, error);
+      return;
+    }
+    // `restore` goes last to first: a subthread comes back under its parent.
+    await this.restore(id, title, [id, ...others].reverse());
+  }
+
   /** Undo of this window's archive: restores every thread it archived. */
   undo(threadId: string, archivedIds: readonly string[], title: string): void {
     if (this.isBusy(threadId)) return;
@@ -194,6 +213,16 @@ export class SettleOwner {
     if (archivedIds.includes(threadId)) this.notices.archived(threadId, archivedIds, title);
   }
 
+  private sendRestore(threadId: string): void {
+    this.write({
+      threadId,
+      phase: "sending",
+      draw: "active",
+      settledAt: this.entries.get(threadId)?.settledAt ?? this.now(),
+      baseline: this.listed(threadId),
+    });
+  }
+
   /**
    * Unarchives `threadIds` in bb's own Undo order, children before their
    * parent, trying each even after one fails. Each failure is checked
@@ -204,13 +233,7 @@ export class SettleOwner {
     title: string,
     threadIds: readonly string[],
   ): Promise<void> {
-    this.write({
-      threadId,
-      phase: "sending",
-      draw: "active",
-      settledAt: this.entries.get(threadId)?.settledAt ?? this.now(),
-      baseline: this.listed(threadId),
-    });
+    this.sendRestore(threadId);
     const failed: string[] = [];
     let firstError: unknown;
     for (const id of [...threadIds].reverse()) {

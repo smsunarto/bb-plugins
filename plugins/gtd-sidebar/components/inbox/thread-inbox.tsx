@@ -1100,7 +1100,9 @@ function useDrawnThreads(
   const settleOwner = settles.owner;
   const unsettle = useCommittedEvent((threadId: string) => {
     const thread = sidebarThreads.find((entry) => entry.id === threadId);
-    if (thread !== undefined) settleOwner.unsettle(thread);
+    if (thread === undefined) return;
+    if (isShelvedThread(thread, now)) settleOwner.unsettle(thread);
+    else void settleOwner.unarchiveFamily(thread);
   });
   return {
     settleOwner,
