@@ -1,5 +1,4 @@
-import { mergeAttributes } from "@tiptap/core";
-import { Mention } from "@tiptap/extension-mention";
+import { mergeAttributes, Node } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, TextSelection, type EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
@@ -49,44 +48,67 @@ export function positionPastContextMentions(
   return pos === selection.from ? null : pos;
 }
 
-export const PromptMentionExtension = Mention.extend({
+// Preserve the data attributes Tiptap wrote on earlier clipboard pills.
+function dataAttribute(key: string, name: string, fallback: string | null = null) {
+  return {
+    default: fallback,
+    parseHTML: (element: HTMLElement) => element.getAttribute(name),
+    renderHTML: (attrs: Record<string, unknown>) => (attrs[key] ? { [name]: attrs[key] } : {}),
+  };
+}
+
+// The composer owns typeahead. A pill only needs an inline atom, its
+// clipboard representation and the selection/deletion behavior below.
+export const PromptMentionExtension = Node.create({
+  name: "mention",
+  priority: 101,
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: false,
   addAttributes() {
-    const parentAttributes = this.parent?.() ?? {};
     return {
-      ...parentAttributes,
-      mention: {
-        default: null,
-      },
-      serializedText: {
-        default: null,
-      },
+      id: dataAttribute("id", "data-id"),
+      label: dataAttribute("label", "data-label"),
+      mentionSuggestionChar: dataAttribute(
+        "mentionSuggestionChar",
+        "data-mention-suggestion-char",
+        "@",
+      ),
+      mention: { default: null },
+      serializedText: { default: null },
     };
+  },
+  parseHTML() {
+    return [{ tag: 'span[data-type="mention"]' }];
   },
   addNodeView() {
     return ReactNodeViewRenderer(PromptMentionPillNodeView);
   },
   addKeyboardShortcuts() {
-    const parent = this.parent?.() ?? {};
-    const mentionName = this.name;
-    const stepOver =
-      (direction: "backward" | "forward", key: "Backspace" | "Delete") =>
-      (props: Parameters<NonNullable<(typeof parent)[string]>>[0]) => {
-        const { state, view } = props.editor;
-        const pos = positionPastContextMentions(state, direction, mentionName);
-        if (pos !== null) {
-          view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, pos)));
-        }
-        return parent[key]?.(props) ?? false;
-      };
+    const { editor, name } = this;
+    const stepOver = (direction: "backward" | "forward") => {
+      const { state, view } = editor;
+      const pos = positionPastContextMentions(state, direction, name);
+      if (pos !== null) {
+        view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, pos)));
+      }
+    };
     return {
-      ...parent,
-      Backspace: stepOver("backward", "Backspace"),
-      Delete: stepOver("forward", "Delete"),
+      Backspace: () => {
+        stepOver("backward");
+        const { empty, $from } = editor.state.selection;
+        const before = $from.nodeBefore;
+        if (!empty || before?.type.name !== name) return false;
+        return editor.commands.deleteRange({ from: $from.pos - before.nodeSize, to: $from.pos });
+      },
+      Delete: () => {
+        stepOver("forward");
+        return false;
+      },
     };
   },
   addProseMirrorPlugins() {
-    // T3 owns typeahead with a bounded cursor window. The parent Suggestion
-    // plugin scans the whole text node even when its items array is empty.
     const mentionName = this.name;
     return [
       new Plugin({
@@ -114,15 +136,14 @@ export const PromptMentionExtension = Mention.extend({
       }),
     ];
   },
-}).configure({
-  deleteTriggerWithBackspace: true,
   renderText: renderMentionText,
-  renderHTML({ node, options }) {
+  renderHTML({ node, HTMLAttributes }) {
+    const base = mergeAttributes({ "data-type": this.name }, HTMLAttributes);
     const attrs = parsePromptEditorMentionAttrs(node.attrs);
     if (!attrs) {
       return [
         "span",
-        mergeAttributes(options.HTMLAttributes, {
+        mergeAttributes(base, {
           "data-prompt-mention": "true",
           title: "@mention",
         }),
@@ -132,7 +153,7 @@ export const PromptMentionExtension = Mention.extend({
     const presentation = describePromptMention(attrs.mention);
     return [
       "span",
-      mergeAttributes(options.HTMLAttributes, {
+      mergeAttributes(base, {
         class: presentation.className,
         ...promptMentionClipboardAttributes(attrs.mention, attrs.serializedText),
         title: presentation.title,

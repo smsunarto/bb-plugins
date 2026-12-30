@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
 import { Editor } from "@tiptap/core";
+import { experimental_readPromptMentionClipboard as readPill } from "@get-bb/plugin-sdk/app";
 import { TextSelection } from "@tiptap/pm/state";
 import { afterEach, describe, expect, it } from "vitest";
 import { promptEditorExtensions } from "./prompt-editor-extensions";
-import { PromptMentionExtension } from "./prompt-mention-extension";
 import { findActiveTrigger } from "../mentions/find-active-trigger";
 import {
   promptEditorContentFromValue,
@@ -42,21 +42,10 @@ function press(editor: Editor, key: string) {
   editor.view.someProp("handleKeyDown", (handle) => handle(editor.view, event));
 }
 
-it("uses only the bounded composer trigger scan on long drafts", () => {
-  let redundantScans = 0;
-  const mention = PromptMentionExtension.configure({
-    suggestion: {
-      findSuggestionMatch: () => {
-        redundantScans++;
-        return null;
-      },
-    },
-  });
+it("uses the bounded composer trigger without an extra suggestion decoration on long drafts", () => {
   const text = "@p ".repeat(4095) + "@p";
   const editor = new Editor({
-    extensions: promptEditorExtensions({ getPlaceholder: () => "" }).map((extension) =>
-      extension.name === mention.name ? mention : extension,
-    ),
+    extensions: promptEditorExtensions({ getPlaceholder: () => "" }),
     content: promptEditorContentFromValue({ text, mentions: [] }),
   });
   editors.push(editor);
@@ -69,7 +58,31 @@ it("uses only the bounded composer trigger scan on long drafts", () => {
     query: "p" + "a".repeat(10),
     to: text.length + 11,
   });
-  expect(redundantScans).toBe(0);
+  expect(editor.view.dom.querySelector(".suggestion")).toBeNull();
+});
+
+it("preserves mention HTML, clipboard metadata, literal text, and undo after deleting a pill", () => {
+  const target = { kind: "project" as const, projectId: "p", label: "a & b" };
+  const value = { text: "see @bb", mentions: [{ ...target, from: 4, to: 7 }] };
+  const editor = new Editor({
+    extensions: promptEditorExtensions({ getPlaceholder: () => "" }),
+    content: promptEditorContentFromValue(value),
+  });
+  editors.push(editor);
+  const parsed = new DOMParser().parseFromString(editor.getHTML(), "text/html");
+  const pill = parsed.querySelector('span[data-type="mention"]')!;
+  expect(pill.getAttribute("data-mention-suggestion-char")).toBe("@");
+  expect(pill.getAttribute("title")).toBe("a & b");
+  expect(readPill(pill)).toEqual({ mention: target, text: "@bb" });
+  expect(editor.getText()).toBe(value.text);
+  expect(editor.state.doc.firstChild?.lastChild?.isAtom).toBe(true);
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  press(editor, "Backspace");
+  expect(editor.getText()).toBe("see ");
+  editor.commands.undo();
+  expect(promptEditorValueFromDoc(editor.state.doc)).toEqual(value);
+  editor.commands.redo();
+  expect(editor.getText()).toBe("see ");
 });
 
 // ProseMirror leaves plain character deletion to the browser, so these check

@@ -27,7 +27,7 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   // inbox's menus and tooltips load with the page, not at startup.
   slopcop: { initial: 120, total: 395 },
   "source-control": 820,
-  "t3-composer": { initial: 870, total: 1020 },
+  "t3-composer": { initial: 850, total: 990 },
   "t3-inline-vis": 30,
   "usage-bar": 30,
   vimium: 65,
