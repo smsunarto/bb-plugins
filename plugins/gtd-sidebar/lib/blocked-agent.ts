@@ -27,7 +27,7 @@ export function registerMarkBlocked(bb: BbPluginApi, marks: BlockedMarks): void 
     },
     async execute({ reason }, { threadId, signal }) {
       const line = plainLine(reason);
-      if (line === "") return marks.clear(threadId) ? "No longer blocked." : "Was not blocked.";
+      if (line === "") return marks.clear([threadId]) ? "No longer blocked." : "Was not blocked.";
       return (await marks.mark(threadId, line, signal))
         ? `Blocked once this turn ends: ${line}`
         : "Not marked: the blocked mark was changed after this call.";

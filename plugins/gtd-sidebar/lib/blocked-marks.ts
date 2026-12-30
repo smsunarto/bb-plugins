@@ -51,15 +51,17 @@ export function createBlockedMarks(bb: BbPluginApi, db: Database, onChange: () =
   /** Marks still reading their place in the thread's events, oldest first. */
   const pending = new Set<{ threadId: string; superseded: boolean }>();
 
-  /** Takes the threads' marks back without telling anyone, so it can join a caller's transaction. */
-  const remove = (threadIds: readonly string[]): boolean => {
-    for (const write of pending) if (threadIds.includes(write.threadId)) write.superseded = true;
+  const removeAll = db.transaction((threadIds: readonly string[], alongside?: () => void) => {
+    alongside?.();
     let changes = 0;
     for (const threadId of threadIds) changes += deleteMark.run(threadId).changes;
     return changes > 0;
-  };
-  const clear = (...threadIds: readonly string[]): boolean => {
-    const removed = remove(threadIds);
+  });
+  /** Takes the threads' marks back, in one transaction with the caller's own writes. */
+  const clear = (threadIds: readonly string[], alongside?: () => void): boolean => {
+    const removed = removeAll(threadIds, alongside);
+    // Only now: a removal that failed must not stop a mark still on its way.
+    for (const write of pending) if (threadIds.includes(write.threadId)) write.superseded = true;
     if (removed) onChange();
     return removed;
   };
@@ -101,7 +103,7 @@ export function createBlockedMarks(bb: BbPluginApi, db: Database, onChange: () =
         limit: THREADS_PAGE,
       });
       const openIds = new Set(open.map(({ id }) => id));
-      clear(...threadIds.filter((id) => !openIds.has(id)));
+      clear(threadIds.filter((id) => !openIds.has(id)));
       for (const threadId of openIds)
         await dropSpent(threadId).catch((error: unknown) => failures.push(error));
     }
@@ -123,8 +125,8 @@ export function createBlockedMarks(bb: BbPluginApi, db: Database, onChange: () =
         wake();
       }),
     );
-  bb.events.on("thread.archived", ({ thread }) => void clear(thread.id));
-  bb.events.on("thread.deleted", ({ thread }) => void clear(thread.id));
+  bb.events.on("thread.archived", ({ thread }) => void clear([thread.id]));
+  bb.events.on("thread.deleted", ({ thread }) => void clear([thread.id]));
   bb.background.service("blocked-marks", {
     async start(signal) {
       const pause = (ms?: number) =>
@@ -154,7 +156,6 @@ export function createBlockedMarks(bb: BbPluginApi, db: Database, onChange: () =
   return {
     list,
     clear,
-    remove,
     /**
      * Marks the thread in the turn it is running, over any mark it has. False
      * when a later mark or removal got there first, which then stands.

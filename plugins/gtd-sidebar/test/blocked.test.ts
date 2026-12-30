@@ -270,6 +270,19 @@ describe("a mark", () => {
     });
   }
 
+  it("still on its way gives way to a removal, though there was nothing to remove", async () => {
+    const world = makeWorld("thr_a");
+    await withWorld(world, async (harness) => {
+      const release = deferred();
+      world.duringEvents = () => release.promise;
+      const slow = mark(harness, "thr_a", "A review");
+      await harness.behavior.callRpc("clearBlocked", { threadId: "thr_a" });
+      release.resolve();
+      await slow;
+      assert.deepEqual(await reasons(harness), {});
+    });
+  });
+
   it("is not made by a call that was stopped", async () => {
     const world = makeWorld("thr_a");
     await withWorld(world, async (harness) => {
@@ -323,13 +336,23 @@ describe("a mark", () => {
            BEGIN SELECT RAISE(ABORT, 'disk full'); END`,
       );
       const told = harness.inspection.experimental_rpcInvalidations.length;
+      const release = deferred();
+      world.duringEvents = () => release.promise;
+      const replacement = mark(harness, "thr_a", "The deploy");
       const snoozedUntil = Date.now() + 60_000;
       await assert.rejects(async () =>
         harness.behavior.callRpc("snooze", { threadId: "thr_a", snoozedUntil }),
       );
+      await assert.rejects(async () =>
+        harness.behavior.callRpc("clearBlocked", { threadId: "thr_a" }),
+      );
       assert.deepEqual(await harness.behavior.callRpc("listLifecycle", {}), { rows: [] });
       assert.deepEqual(await reasons(harness), { thr_a: "A review" });
       assert.equal(harness.inspection.experimental_rpcInvalidations.length, told);
+      // Nor do they stop a mark that was on its way.
+      release.resolve();
+      await replacement;
+      assert.deepEqual(await reasons(harness), { thr_a: "The deploy" });
     });
   });
 

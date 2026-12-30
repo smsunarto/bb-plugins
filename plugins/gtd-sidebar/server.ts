@@ -453,15 +453,11 @@ export default async function plugin(bb: BbPluginApi) {
           }
           const ids = await familyIds(threadId);
           const snoozedAt = Date.now();
-          const unblocked = db.transaction(() => {
+          // A parked thread comes back to Next Action, not to an old mark.
+          blockedMarks.clear(ids, () => {
             for (const id of ids) writeSnooze.run(id, snoozedUntil, snoozedAt);
-            // A parked thread comes back to Next Action, not to an old mark.
-            return blockedMarks.remove(ids);
-          })();
-          bb.rpc.experimental_invalidate([
-            GTD_TAGS.lifecycle,
-            ...(unblocked ? [GTD_TAGS.blocked] : []),
-          ]);
+          });
+          bb.rpc.experimental_invalidate([GTD_TAGS.lifecycle]);
           return { ok: true, rows: readAll() };
         }),
       unsnooze: ({ threadId }) =>
@@ -580,7 +576,7 @@ export default async function plugin(bb: BbPluginApi) {
         return { marks: blockedMarks.list() };
       },
       async clearBlocked({ threadId }) {
-        blockedMarks.clear(threadId);
+        blockedMarks.clear([threadId]);
         return { marks: blockedMarks.list() };
       },
       threadModels: ({ keys }) => threadModels(keys),
