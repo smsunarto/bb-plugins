@@ -275,7 +275,10 @@ function Scene({ scene, mode, full, fullscreen, retry }: SceneProps) {
               variant="plain"
               aria-label={state.playing ? "Pause video" : "Play video"}
               onClick={player.toggle}
-              className="absolute inset-0 size-full rounded-lg focus-visible:ring-inset"
+              className={cn(
+                "absolute inset-0 size-full focus-visible:ring-inset",
+                full ? "rounded-none" : "rounded-lg",
+              )}
             />
           ))}
         {state.status === "buffering" && (

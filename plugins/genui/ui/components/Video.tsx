@@ -41,9 +41,10 @@ const PLAYER_STYLE: CSSProperties = {
   width: "100%",
   minWidth: 0,
 };
+/** Placed on the player's box: a height of 100% ignores that box's maximum in WebKit. */
 const SKIN_STYLE = {
-  ...PLAYER_STYLE,
-  height: "100%",
+  position: "absolute",
+  inset: 0,
   "--media-border-radius": "var(--radius-lg, 0.5rem)",
   "--media-font-family": "var(--font-sans)",
 };
@@ -77,6 +78,7 @@ function styleFullScreen(skin: HTMLElement | null) {
   const style = document.createElement("style");
   style.textContent = FULL_SCREEN_CSS;
   skin.shadowRoot.append(style);
+  return () => style.remove();
 }
 
 export function Video({ props }: { props: Props }) {
@@ -226,7 +228,7 @@ function VideoFile({
           "video-player",
           // The size is here, not on the video, which fills whatever shows it: this box in the
           // chat, the screen in full screen. The box stays, so the chat does not scroll meanwhile.
-          { style: { ...PLAYER_STYLE, aspectRatio, maxHeight: "32rem" } },
+          { style: { ...PLAYER_STYLE, position: "relative", aspectRatio, maxHeight: "32rem" } },
           createElement(
             "video-skin",
             { style: SKIN_STYLE, ref: styleFullScreen },

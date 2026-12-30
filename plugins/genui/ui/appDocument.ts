@@ -91,27 +91,24 @@ const STILL_CSS =
   "*,*::before,*::after{animation-duration:0s!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:0s!important;transition-delay:0s!important;scroll-behavior:auto!important}";
 
 /**
- * Runs first in both frames. Posts the document height (load, resize; also an
- * unchanged height once the frame's own size changed, since the host ignores
- * heights while the app is full screen), applies theme and motion updates
- * from the host, and adds the arrowhead
+ * Runs first in both frames. Posts the document height when it changes and when
+ * the host asks (`measure`), applies theme and motion updates from the host,
+ * and adds the arrowhead
  * marker the SVG kit's connectors point with (`marker-end="url(#genui-arrow)"`,
  * drawn in the line's own stroke colour; WebKit has no `context-stroke` and
  * draws it in the connectors' muted colour). `host` is captured first
  * because a top-level `var parent` in app code replaces it.
  */
-const COMMON = `var host=window.parent,standalone=config.standalone===true,last="";
+const COMMON = `var host=window.parent,standalone=config.standalone===true,last=-1;
 function post(message){if(standalone)return;message.source="genui-app";host.postMessage(message,"*");}
 function measure(){
 var body=document.body,height=Math.ceil(Math.max(document.documentElement.getBoundingClientRect().height,body?body.scrollHeight:0));
-var now=[height,innerWidth,innerHeight].join();
-if(now!==last){last=now;post({type:"height",height:height});}
+if(height!==last){last=height;post({type:"height",height:height});}
 }
 var observer=new ResizeObserver(measure);
 observer.observe(document.documentElement);
 document.addEventListener("DOMContentLoaded",function(){if(document.body)observer.observe(document.body);measure();});
 addEventListener("load",measure);
-addEventListener("resize",measure);
 var arrows=document.createElementNS("http://www.w3.org/2000/svg","svg");
 arrows.setAttribute("aria-hidden","true");
 arrows.setAttribute("style","position:absolute;width:0;height:0;overflow:hidden");
@@ -134,6 +131,7 @@ var data=event.data;
 if(standalone||event.source!==host||!data||data.source!=="genui-host")return;
 if(data.type==="theme"&&typeof data.css==="string")document.getElementById("genui-theme").textContent=data.css;
 else if(data.type==="motion"&&typeof data.off==="boolean")setMotionOff(data.off);
+else if(data.type==="measure"){last=-1;measure();}
 else if(data.type==="preview"&&preview&&typeof data.css==="string"&&typeof data.body==="string")preview(data.css,data.body);
 });`;
 

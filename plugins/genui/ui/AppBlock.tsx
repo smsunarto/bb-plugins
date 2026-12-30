@@ -334,11 +334,21 @@ function AppFrame({
     else if (!full && dialog.open) dialog.close();
   }, [full]);
 
+  // The heights it posted in full screen were ignored, and it posts no height twice: ask once it
+  // is laid out in the reply again, two frames on.
+  useEffect(() => {
+    const frame = iframeRef.current;
+    if (!full || frame === null) return;
+    return () => {
+      const ask = () => frame.contentWindow?.postMessage({ source: "genui-host", type: "measure" }, "*");
+      requestAnimationFrame(() => requestAnimationFrame(ask));
+    };
+  }, [full]);
+
   useFrameMessages(iframeRef, (message, frame) => {
     switch (message.type) {
       case "height": {
         // Full screen lays the app out at its pane's or the window's width: not its height in the reply.
-        // The app measures itself again once it is back.
         if (full) return;
         const next = clampHeight(message.height);
         setHeight(next);

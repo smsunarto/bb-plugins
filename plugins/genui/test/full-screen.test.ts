@@ -20,6 +20,8 @@ const SCREENS = {
   tall: [800, 1400],
   phone: [390, 844],
   sideways: [844, 390],
+  /** The shape of the wide recording, whose picture then reaches the corners. */
+  same: [1280, 720],
 } as const;
 type Screen = keyof typeof SCREENS;
 type Box = { x: number; y: number; width: number; height: number };
@@ -39,7 +41,7 @@ beforeAll(async () => {
     jsx: "automatic",
     define: { __BB_PLUGIN_ID__: '"genui"', "process.env.NODE_ENV": '"test"' },
   });
-  const text = (kind: string) => outputFiles.find(({ path }) => path.endsWith(kind))!.text;
+  const text = (kind: string) => outputFiles.find(({ path }) => path.endsWith(kind))?.text ?? "";
   script = text(".js");
   // The classes a block takes in full screen are in its source, not in what it first draws.
   const classes = document.createElement("i");
@@ -90,15 +92,18 @@ async function open(
   ] as const);
   await page.waitForFunction(() => {
     const videos = [...document.querySelectorAll("video")];
-    return videos.every((video) => video.readyState >= 2 && !video.seeking);
+    const shown = videos.length > 0 || document.querySelector("iframe") !== null;
+    return shown && videos.every((video) => video.readyState >= 2 && !video.seeking);
   });
   await settled();
   await page.evaluate(() => document.querySelector("#chat")!.scrollTo(0, 1e6));
 }
-const video = (recording: Recording, setup?: Setup) =>
-  open("Video", { src: `${recording}.webm` }, setup);
-const review = (recording: Recording, setup?: Setup) =>
-  open(
+const video = async (recording: Recording, setup?: Setup) => {
+  await open("Video", { src: `${recording}.webm` }, setup);
+  await shapedInline(recording);
+};
+const review = async (recording: Recording, setup?: Setup) => {
+  await open(
     "VideoReview",
     {
       scenes: [
@@ -114,6 +119,25 @@ const review = (recording: Recording, setup?: Setup) =>
     },
     setup,
   );
+  await shapedInline(recording);
+};
+
+/**
+ * Waits until the chat shows a recording as wide as the text, in its own shape and at most 32rem
+ * high, which fails if it never does. Then scrolls to the end again.
+ */
+async function shapedInline(recording: Recording) {
+  await page.waitForFunction(
+    ([w, h]) => {
+      const box = document.querySelector("video")!.getBoundingClientRect();
+      return Math.abs(box.height - Math.min(512, (box.width * h) / w)) < 1;
+    },
+    RECORDINGS[recording],
+    { timeout: 10_000 },
+  );
+  await settled();
+  await page.evaluate(() => document.querySelector("#chat")!.scrollTo(0, 1e6));
+}
 
 /** Waits until layout has been the same for a few frames. */
 const settled = () =>
@@ -137,8 +161,8 @@ const chat = () =>
     return { scrolled: scroll.scrollTop, height: scroll.scrollHeight, block: block.toJSON() };
   });
 
-/** The box of what is green on the screen once the controls that shade it are gone, and the color of the pixel at its corner. */
-async function painted() {
+/** The box of what is green on the screen once the controls that shade it are gone, and the color at `point`. */
+async function painted(point = { x: 0, y: 0 }) {
   await page.evaluate(() => {
     for (const root of [document.head, document.querySelector("video-skin")?.shadowRoot]) {
       const style = document.createElement("style");
@@ -148,29 +172,33 @@ async function painted() {
     }
   });
   const shot = (await page.screenshot()).toString("base64");
-  return page.evaluate(async (data) => {
-    const image = new Image();
-    image.src = `data:image/png;base64,${data}`;
-    await image.decode();
-    const canvas = document.createElement("canvas");
-    canvas.width = image.width;
-    canvas.height = image.height;
-    const context = canvas.getContext("2d")!;
-    context.drawImage(image, 0, 0);
-    const pixels = context.getImageData(0, 0, image.width, image.height).data;
-    let [left, top, right, bottom] = [image.width, image.height, 0, 0];
-    for (let y = 0; y < image.height; y++)
-      for (let x = 0; x < image.width; x++) {
-        const at = (y * image.width + x) * 4;
-        if (pixels[at + 1]! < pixels[at]! + 60 || pixels[at + 1]! < pixels[at + 2]! + 60) continue;
-        left = Math.min(left, x);
-        right = Math.max(right, x + 1);
-        top = Math.min(top, y);
-        bottom = Math.max(bottom, y + 1);
-      }
-    const box = { x: left, y: top, width: right - left, height: bottom - top };
-    return { box, corner: Array.from(pixels.subarray(0, 3)) };
-  }, shot);
+  return page.evaluate(
+    async ({ data, point }) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      const pixels = context.getImageData(0, 0, image.width, image.height).data;
+      let [left, top, right, bottom] = [image.width, image.height, 0, 0];
+      for (let y = 0; y < image.height; y++)
+        for (let x = 0; x < image.width; x++) {
+          const at = (y * image.width + x) * 4;
+          if (pixels[at + 1]! < pixels[at]! + 60 || pixels[at + 1]! < pixels[at + 2]! + 60)
+            continue;
+          left = Math.min(left, x);
+          right = Math.max(right, x + 1);
+          top = Math.min(top, y);
+          bottom = Math.max(bottom, y + 1);
+        }
+      const box = { x: left, y: top, width: right - left, height: bottom - top };
+      return { box, color: [...context.getImageData(point.x, point.y, 1, 1).data] };
+    },
+    { data: shot, point },
+  );
 }
 /** The largest box of the recording's shape in the middle of `area`. */
 function fitted(recording: Recording, area: Box): Box {
@@ -195,18 +223,26 @@ function expectBox(actual: Box, wanted: Box) {
       `${side} of ${JSON.stringify(actual)}`,
     ).toBeLessThan(2);
 }
+const BLACK = [0, 0, 0, 255];
 /** The picture is as large as the screen allows, with black where it does not reach. */
 async function expectFills(recording: Recording, screen: Screen) {
-  const { box, corner } = await painted();
+  const { box, color } = await painted();
   const wanted = fitted(recording, screenBox(screen));
   expectBox(box, wanted);
   // A rounded corner would show what is behind it, and a picture in the corner is green itself.
-  if (wanted.x > 1 || wanted.y > 1) expect(corner).toEqual([0, 0, 0]);
-  else expect(corner[1]).toBeGreaterThan(150);
+  if (wanted.x > 1 || wanted.y > 1) expect(color).toEqual(BLACK);
+  else expect(color[1]).toBeGreaterThan(150);
 }
 async function leave() {
   await page.evaluate(() => document.exitFullscreen());
   await settled();
+}
+/** What a phone's cutout and home indicator cover when it lies on its side. */
+async function sidewaysInsets() {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setSafeAreaInsetsOverride", {
+    insets: { top: 0, right: 59, bottom: 21, left: 59 },
+  });
 }
 const pressFullScreen = async () => {
   await page.hover("video");
@@ -214,28 +250,43 @@ const pressFullScreen = async () => {
   await settled();
 };
 
-for (const screen of ["wide", "tall", "phone"] as const)
-  for (const recording of recordings)
-    it(`a ${recording} video fills a ${screen} screen, and the chat is as it was after`, async () => {
-      await video(recording, { screen });
-      const before = await chat();
-      expect(before.scrolled).toBeGreaterThan(100);
-      await pressFullScreen();
-      await expectFills(recording, screen);
-      await leave();
-      expect(await chat()).toEqual(before);
-    }, 30_000);
-
-for (const recording of recordings)
-  it(`a ${recording} video without our player fills the screen, and the chat is as it was after`, async () => {
-    await video(recording, { player: false });
+const cases: [Recording, Screen][] = [
+  ...(["wide", "tall", "phone"] as const).flatMap((screen) =>
+    recordings.map((recording): [Recording, Screen] => [recording, screen]),
+  ),
+  ["wide", "same"],
+];
+for (const [recording, screen] of cases)
+  it(`a ${recording} video fills a ${screen} screen, and the chat is as it was after`, async () => {
+    await video(recording, { screen });
     const before = await chat();
-    await page.evaluate(() => document.querySelector("video")!.requestFullscreen());
-    await settled();
-    await expectFills(recording, "wide");
+    expect(before.scrolled).toBeGreaterThan(100);
+    await pressFullScreen();
+    await expectFills(recording, screen);
     await leave();
     expect(await chat()).toEqual(before);
   }, 30_000);
+
+for (const [recording, screen] of cases.filter(([, name]) => name === "wide" || name === "same"))
+  it(`a ${recording} video without our player fills a ${screen} screen, and the chat is as it was after`, async () => {
+    await video(recording, { screen, player: false });
+    const before = await chat();
+    await page.evaluate(() => document.querySelector("video")!.requestFullscreen());
+    await settled();
+    await expectFills(recording, screen);
+    await leave();
+    expect(await chat()).toEqual(before);
+  }, 30_000);
+
+it("styles the player's full screen once, however often React attaches it", async () => {
+  await video("wide");
+  const styles = await page.evaluate(() =>
+    [...document.querySelector("video-skin")!.shadowRoot!.querySelectorAll("style")].filter(
+      (style) => style.textContent.includes(":fullscreen"),
+    ),
+  );
+  expect(styles).toHaveLength(1);
+}, 30_000);
 
 it("hands the video to the phone's own full screen where a page has none", async () => {
   await video("wide", {
@@ -305,6 +356,22 @@ it("keeps the controls inside a phone's safe areas in full screen, and hides the
   );
 }, 30_000);
 
+it("keeps the controls clear of a sideways phone's cutout in full screen", async () => {
+  await video("wide", { screen: "sideways" });
+  await sidewaysInsets();
+  await pressFullScreen();
+  const bar = await page.evaluate(() => {
+    const root = document.querySelector("video-skin")!.shadowRoot!;
+    const box = root.querySelector(".video-controls-content")!.getBoundingClientRect();
+    return box.toJSON() as DOMRectReadOnly;
+  });
+  const [width, height] = SCREENS.sideways;
+  expect(bar.left).toBeGreaterThanOrEqual(59);
+  expect(bar.right).toBeLessThanOrEqual(width - 59);
+  expect(bar.bottom).toBeLessThanOrEqual(height - 21);
+  expect(bar.bottom).toBeGreaterThan(height - 21 - 20);
+}, 30_000);
+
 const refuseFullScreen = () => {
   Element.prototype.requestFullscreen = () => Promise.reject(new TypeError("Not supported"));
 };
@@ -329,7 +396,14 @@ for (const [how, before] of [
       expect(stage.box.width).toBeGreaterThan(1700);
       expect(stage.box.height).toBeGreaterThan(1000);
       expect(stage.borderRadius).toBe("0px");
-      expectBox((await painted()).box, fitted(recording, stage.box));
+      // Each layer has its own background where the picture does not reach.
+      const besidePicture = { x: Math.ceil(stage.box.x) + 2, y: Math.ceil(stage.box.y) + 2 };
+      for (const layer of ["Before", "After"]) {
+        await page.getByLabel("Comparison mode").getByText(layer).click();
+        const { box, color } = await painted(besidePicture);
+        expectBox(box, fitted(recording, stage.box));
+        expect(color, layer).toEqual(BLACK);
+      }
       await page.getByLabel("Exit fullscreen").click();
       await settled();
       expect(await chat()).toEqual(inline);
@@ -341,10 +415,7 @@ for (const [how, before] of [
 ] as const)
   it(`a review keeps its controls clear of a sideways phone's cutout in ${how} full screen`, async () => {
     await review("wide", { screen: "sideways", before });
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send("Emulation.setSafeAreaInsetsOverride", {
-      insets: { top: 0, right: 59, bottom: 21, left: 59 },
-    });
+    await sidewaysInsets();
     await page.getByLabel("Enter fullscreen").click();
     await settled();
     const [width, height] = SCREENS.sideways;
@@ -357,8 +428,28 @@ for (const [how, before] of [
   }, 30_000);
 
 it("an app fills the screen, and the chat is as it was after", async () => {
-  await open("App", {});
+  await open(
+    "App",
+    {},
+    {
+      before: () => {
+        const posted: number[] = [];
+        Object.assign(window, { posted });
+        window.addEventListener("message", ({ data }) => {
+          if (data?.type === "height") posted.push(data.height);
+        });
+      },
+    },
+  );
   await page.waitForFunction(() => document.querySelector("iframe")!.clientHeight === 300);
+  // It posts a height once, not again as its width changes.
+  for (const width of [700, 600, 1727]) {
+    await page.setViewportSize({ width, height: 1117 });
+    await settled();
+  }
+  expect(await page.evaluate(() => (window as unknown as { posted: number[] }).posted)).toEqual([
+    300,
+  ]);
   await page.evaluate(() => document.querySelector("#chat")!.scrollTo(0, 1e6));
   const before = await chat();
   const press = async (name: string) => {

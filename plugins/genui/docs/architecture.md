@@ -324,7 +324,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
     backdrop dims the rest; with one pane it fills the window. The block keeps
     its height in the chat meanwhile (`ui/heldPlace.ts`, as for
     `VideoReview`) and ignores the heights the app posts, so closing puts
-    the chat back where it was. *Download as
+    the chat back where it was; the host then asks for one (`measure`). *Download as
     HTML* saves the same document built standalone: theme and current
     storage baked in, `genui.answer` a no-op, links opening a new tab.
 
