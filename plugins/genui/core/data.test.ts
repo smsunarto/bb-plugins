@@ -342,6 +342,13 @@ describe("evaluate Snippet", () => {
     expect(snippet('Snippet("a.ts", 4, 99)', FILE)).toMatchObject({ to: 99, shown: { status: "ready", code: "four\nfive" } });
   });
 
+  it("counts empty lines and preserves lone carriage returns at slice boundaries", () => {
+    const text = "one\r\n\nthree\r\r\n\r";
+    expect(snippet('Snippet("a.ts", 2, 3)', text)).toMatchObject({ shown: { code: "\nthree\r" } });
+    expect(snippet('Snippet("a.ts", 4)', text)).toMatchObject({ shown: { code: "\r" } });
+    expect(snippet('Snippet("a.ts", 2)', "\n\n")).toMatchObject({ shown: { code: "" } });
+  });
+
   it(`shows at most ${MAX_SNIPPET_LINES} lines, cut at from + ${MAX_SNIPPET_LINES - 1}`, () => {
     const big = Array.from({ length: 1000 }, (_, i) => `line ${i + 1}`).join("\n");
     const shown = Array.from({ length: MAX_SNIPPET_LINES }, (_, i) => `line ${101 + i}`).join("\n");

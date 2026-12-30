@@ -29,6 +29,7 @@ function fakeBb(options: { confirms?: boolean | null; plain?: boolean } = {}) {
       unarchive: async (id) => {
         await pending(`unarchive ${id}`);
       },
+      archivedWith: async () => [],
       isArchived: async (id) => (typeof archivedNow === "function" ? archivedNow(id) : archivedNow),
     },
     {
@@ -72,6 +73,16 @@ function fakeBb(options: { confirms?: boolean | null; plain?: boolean } = {}) {
 }
 
 describe("SettleOwner", () => {
+  it("uses native Settle so only the Cloud provider announces its Undo", async () => {
+    const bb = fakeBb();
+    const job = { ...thread("job"), providerId: "devin-cloud" };
+    bb.listed.set(job.id, job);
+    bb.owner.settle(job, true);
+    await bb.flush();
+    assert.deepEqual(bb.native, ["job"]);
+    assert.deepEqual(bb.calls, []);
+    assert.deepEqual(bb.events, []);
+  });
   it("draws nothing and sends nothing until the setting and bb's data are read", async () => {
     const bb = fakeBb();
     const a = thread("a");

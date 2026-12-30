@@ -86,9 +86,9 @@ function ThreadsPanel({ threadId, ids }: { threadId: string; ids: readonly strin
       live: (answer) => answer.ok && answer.threads.some((thread) => thread.found && (RUNNING[thread.status] || waitsOnWorkers(thread))),
     },
   );
-  const now = useNow(15_000);
   const answer = query.status === "ready" ? query.answer : null;
   const view = answer?.ok ? answer : null;
+  const now = useNow(visible && view !== null, 15_000);
   const running = view === null ? 0 : view.threads.filter((thread) => thread.found && RUNNING[thread.status]).length;
   const waiting = view === null ? 0 : view.threads.filter((thread) => thread.found && thread.needsInput).length;
   return (

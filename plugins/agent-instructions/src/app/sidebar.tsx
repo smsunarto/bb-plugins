@@ -11,7 +11,7 @@ import {
   SidebarSection,
 } from "@bb-plugins/ui/sidebar-list";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { cn } from "../../lib/utils.ts";
 import type { CatalogListing } from "../catalog/contract.ts";
 import type { DocumentMetadata } from "../documents/model.ts";
@@ -194,7 +194,9 @@ export function folderOf(paths: readonly string[], prefix = ""): Folder {
     if (slash < 0) files.push({ name: rest, path });
     else {
       const name = rest.slice(0, slash);
-      inside.set(name, [...(inside.get(name) ?? []), path]);
+      const group = inside.get(name);
+      if (group) group.push(path);
+      else inside.set(name, [path]);
     }
   }
   const first = (name: string) => (name === "SKILL.md" ? 0 : 1);
@@ -297,6 +299,28 @@ function SkillRows({ catalog, route }: { catalog: CatalogListing; route: Route }
 
 const SKILL_FILE = /^(.*\/skills\/([^/]+)\/)SKILL\.md$/;
 
+/** Keep documents first, then skills in listing order. Walk each path's
+ * ancestors once so a nested skill also appears inside its parent. */
+export function projectFiles(files: readonly string[], missing: readonly string[]) {
+  const absent = new Set(missing);
+  const listed = files.filter((path) => !absent.has(path));
+  const rows = listed.filter((path) => !path.includes("/skills/"));
+  const skills = new Map<string, string[]>();
+  for (const path of listed) {
+    const root = SKILL_FILE.exec(path)?.[1];
+    if (root) {
+      skills.set(root, []);
+      rows.push(path);
+    }
+  }
+  for (const path of listed) {
+    for (let i = path.indexOf("/skills/"); i >= 0; i = path.indexOf("/", i + 1)) {
+      skills.get(path.slice(0, i + 1))?.push(path);
+    }
+  }
+  return { rows, skills };
+}
+
 function ProjectRows({
   project,
   route,
@@ -318,16 +342,15 @@ function ProjectRows({
     enabled: source !== null && checkout?.connected === true,
     staleTime: 30_000,
   });
+  const listing = useMemo(
+    () => files.data && projectFiles(files.data.files, files.data.missing),
+    [files.data],
+  );
   if (checkout === undefined) return <SidebarNote>No checkout</SidebarNote>;
   if (!checkout.connected) return <SidebarNote>{`${checkout.hostName} is offline`}</SidebarNote>;
-  if (files.data === undefined) return <Unread read={files} what="Could not read it" />;
-  const missing = new Set(files.data.missing);
-  const listed = files.data.files.filter((path) => !missing.has(path));
+  if (!listing) return <Unread read={files} what="Could not read it" />;
   const open = route.page === "project-file" ? route.path : null;
-  const rows = [
-    ...listed.filter((path) => !path.includes("/skills/")),
-    ...listed.filter((path) => SKILL_FILE.test(path)),
-  ];
+  const { rows, skills } = listing;
   const toFile = (path: string): Route => ({
     page: "project-file",
     projectId: project.id,
@@ -349,7 +372,7 @@ function ProjectRows({
               id={`project:${project.id}:${root}`}
               name={skill}
               root={root}
-              files={listed.filter((file) => file.startsWith(root))}
+              files={skills.get(root)!}
               toFile={toFile}
               open={holds(path) ? open : null}
             />

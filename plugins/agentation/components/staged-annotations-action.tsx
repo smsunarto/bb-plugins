@@ -6,6 +6,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -41,7 +42,7 @@ import { FEEDBACK_ICON, MENTION_ICON } from "../lib/icons.ts";
 import {
   ANNOTATION_MENTION_PROVIDER,
   annotationMentionItemId,
-  annotationMentionLabel,
+  formatAnnotationMention,
   annotationMentionLabelParts,
   annotationSourceLabel,
   withoutAnnotationMentions,
@@ -137,7 +138,16 @@ function StagedAnnotations({ threadId }: { threadId: string | null }) {
 
   // A submitted draft consumes its annotation pills; the server assigns those
   // annotations while resolving the mentions, so re-read the list at once.
-  useEffect(() => composer.onSubmitted(() => void refresh()), [composer, refresh]);
+  // A known-empty batch has nothing to assign. Broadcasts, retries and
+  // reconnects still handle any new feedback from another window.
+  const empty = batch?.annotations.length === 0;
+  useEffect(
+    () =>
+      composer.onSubmitted(() => {
+        if (!empty || owed.current) void refresh();
+      }),
+    [composer, empty, refresh],
+  );
 
   // Append the pills after the draft's last word, as typing them there would.
   // Pills already in the draft are not repeated. The list returns focus to the
@@ -199,29 +209,29 @@ function StagedAnnotations({ threadId }: { threadId: string | null }) {
     </>
   );
 
-  if (batch === null || batch.annotations.length === 0) return place(null);
+  // Draft edits only affect which pills are present, not their labels.
+  const staged = useMemo(
+    () =>
+      batch?.annotations.map((annotation) => {
+        const location = annotationSourceLabel(annotation.bb, batch.threadTitles);
+        const parts = annotationMentionLabelParts(annotation, location);
+        return {
+          id: annotation.id,
+          label: formatAnnotationMention(parts),
+          parts: { ...parts, comment: annotation.comment },
+        };
+      }) ?? [],
+    [batch],
+  );
+  if (!staged.length) return place(null);
 
-  // Beside the composer's own chip for mentioned annotations, the chip holds
-  // only the ones still waiting, so the two never count the same annotation.
-  // The action-row button keeps them all, to send or discard with their pills.
-  const waiting = asChip
-    ? (() => {
-        const mentioned = annotationMentionIds(composer.draft.mentions, pluginId);
-        return batch.annotations.filter(
-          (annotation) => !mentioned.has(annotationMentionItemId(annotation.id, threadId)),
-        );
-      })()
-    : batch.annotations;
-  if (waiting.length === 0) return place(null);
-
-  const rows = waiting.map((annotation) => {
-    const location = annotationSourceLabel(annotation.bb, batch.threadTitles);
-    return {
-      id: annotation.id,
-      label: annotationMentionLabel(annotation, location),
-      parts: { ...annotationMentionLabelParts(annotation, location), comment: annotation.comment },
-    };
-  });
+  // Read the reactive draft only for a nonempty chip. The action row
+  // keeps every annotation, including those already in the draft.
+  const mentioned = asChip ? annotationMentionIds(composer.draft.mentions, pluginId) : null;
+  const rows = mentioned?.size
+    ? staged.filter((row) => !mentioned.has(annotationMentionItemId(row.id, threadId)))
+    : staged;
+  if (!rows.length) return place(null);
 
   const sendAnnotations = async (annotationIds: string[], sendingAnnotationId: string | null) => {
     if (actionRef.current) return;

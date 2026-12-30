@@ -365,6 +365,18 @@
         "cd plugins/monokai && bun run typecheck && bun run test"
       ],
       "verify": "At 1440px drag the sidebar from its widest to its narrowest: the countdown stays on one line beside the other icons, no icon flickers, and none runs into the update badge. In the phone drawer it is a chip in a 44px tile. With no countdown the item leaves the footer and the More menu without a gap, and Customize footer still lists it. With the setting off it leaves that too."
+    },
+    {
+      "id": "gtd-sidebar/keyed-read-dropped",
+      "defect": "experimental_useRpcKeyedQuery drops keys added in the few microtasks after its read returned and before the query settles: restartTaggedRead finds no read to restart, and isFetching still stops a new one. A hook mounted with no keys starts such a read, so the first keys right after it can stay unread until the keys change again.",
+      "verifiedOn": "0.52.1",
+      "files": ["plugins/gtd-sidebar/hooks/use-dropped-keys.ts"],
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/gtd-sidebar && bun run typecheck && bun run test"],
+      "verify": "Run plugins/gtd-sidebar/test/model-logo.test.ts without the block: 'shimmers until the model is known' and 'falls back to bb's mark' must pass when the whole file runs, not only alone."
     }
   ]
 }

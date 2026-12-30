@@ -88,13 +88,13 @@ child activity never reshuffles it. Only a shelf change moves it, to the top of
 the new shelf. Snoozed sorts by the moment you snoozed and Settled by the
 newest settle in each family; expand Snoozed to see that order.
 
-An empty section disappears. A pending interaction stays in **Next Action** even if
+An empty section disappears, except Archived. A pending interaction stays in **Next Action** even if
 background work is also live, because the user can act now.
 
 ### Project groups
 
-Once threads from two or more projects are in view, every shelf but Captains
-and Settled splits into project groups: a header naming the project, then that project's threads. Use **Settings → Plugins → GTD Sidebar → Group threads by project**
+Once threads from two or more projects are in view, every shelf but Captains,
+Settled and Archived splits into project groups: a header naming the project, then that project's threads. Use **Settings → Plugins → GTD Sidebar → Group threads by project**
 to hide or restore project groups. The choice persists across reloads. The
 header folds the group; a folded header shows `needs-you / total` while
 something inside asks for you, and the total alone otherwise. The header's
@@ -159,8 +159,7 @@ the open thread moves you to the next row in its section.
 The **Settled** shelf is one flat list of your own threads archived in the last 24 hours,
 whether settled here or archived from bb's own sidebar. It has no project groups, even
 while **Group threads by project** is on. The hover button un-settles a thread, which
-unarchives it in bb. After a day a thread stops being drawn on the shelf and stays in
-bb's archive.
+unarchives it in bb. After a day a thread moves on to **Archived**.
 
 A subthread sits under its settled parent. When that parent is not on the shelf, it sits
 under the nearest settled thread above it, or on a row of its own when there is none. A
@@ -171,6 +170,11 @@ it, and families whose top thread was started by SlopCop or a bb automation or s
 the Automation shelf. Threads another plugin started when you asked, such as Source
 Control's Create PR, stay. So does a thread whose parents bb can't read. Everything left
 out is still in bb's archive.
+
+**Archived** is always the last shelf. It holds your older archived threads, newest first,
+by the same rules as Settled, and no thread is on both. It starts folded and reads bb's
+archive only while it is open; **Show more** brings older ones. Opening a row opens the
+thread, and its hover button or menu unarchives it with the subthreads archived along with it.
 
 A thread otherwise leaves the list only once you have abandoned it. **Auto-settle idle
 threads (days)** settles a thread you have read and left for that many days, 7 by
@@ -307,20 +311,20 @@ accurate. GTD Sidebar never invokes an AI model or polls external services;
 before an idle thread settles, it has Source Control read that thread's pull
 requests.
 
-| Core sidebar feature | What it does                                                                                                                                     |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Action shelves       | Pinned, Next Action, Waiting, Snoozed, and your own threads settled in the last 24 hours. Running work and pending interactions stay visible.    |
-| Repository groups    | Group shelves by BB repository, toggle groups from plugin settings, fold groups, create a thread from a group, and reorder groups.               |
-| Thread families      | Fold using BB's shared preference. Desktop drag or keyboard drag nests/un-nests threads using BB's parent relation.                              |
-| Thread actions       | Pin, snooze until tomorrow at 09:00, settle/archive with native Undo, restore, delete, and insert a thread reference into the composer.          |
-| Navigation           | Row click, search, Cmd/Ctrl-click split-open, and drag-to-split. Preserve BB/Vimium thread shortcut anchors.                                     |
-| Status and details   | Unread titles, activity indicators/counts, time, PR badges, machine globe/color and host identity. These make thread state and location visible. |
-| Row layout           | Every thread takes one line. On mobile, long-press opens the action sheet without requiring haptics.                                             |
-| Rename command       | `bb gtd-sidebar rename [<threadId>] --title "<title>"` sets the title you pass, with automatic naming on or off.                                 |
+| Core sidebar feature | What it does                                                                                                                                                                                   |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Action shelves       | Pinned, Next Action, Waiting, Snoozed, your own threads settled in the last 24 hours, and Archived for older ones. Running work and pending interactions stay visible.                         |
+| Repository groups    | Group shelves by BB repository, toggle groups from plugin settings, fold groups, create a thread from a group, and reorder groups.                                                             |
+| Thread families      | Fold using BB's shared preference. Desktop drag or keyboard drag nests/un-nests threads using BB's parent relation.                                                                            |
+| Thread actions       | Pin, snooze until tomorrow at 09:00, settle/archive with native Undo, restore, delete, and insert a thread reference into the composer.                                                        |
+| Navigation           | Row click, search, Cmd/Ctrl-click split-open, and drag-to-split. Preserve BB/Vimium thread shortcut anchors.                                                                                   |
+| Status and details   | Unread titles, activity indicators/counts, time, PR badges, the model maker's logo on bb harness threads, machine globe/color and host identity. These make thread state and location visible. |
+| Row layout           | Every thread takes one line. On mobile, long-press opens the action sheet without requiring haptics.                                                                                           |
+| Rename command       | `bb gtd-sidebar rename [<threadId>] --title "<title>"` sets the title you pass, with automatic naming on or off.                                                                               |
 
 | Optional setting (key)                               | Default | Effect when enabled                                                                                                                                                                                        |
 | ---------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Group threads by project (`groupThreadsByProject`)   | On      | Organize shelves into project groups. Settled stays one flat list.                                                                                                                                         |
+| Group threads by project (`groupThreadsByProject`)   | On      | Organize shelves into project groups. Settled and Archived stay flat lists.                                                                                                                                |
 | Auto-settle idle threads (`autoSettleIdleDays`)      | 7 days  | Settle a thread you have read and left this long with nothing open, as [Settling](#settling) lists. `0` turns it off.                                                                                      |
 | Enable mobile haptics (`mobileHaptics`)              | Off     | Play a native selection haptic on long-press sheet item taps in bb's mobile app (iOS and Android).                                                                                                         |
 | Let agents name threads (`automaticallyNameThreads`) | Off     | Give the agent of each root thread you start instructions to title it on the first request and rename it when the work changes direction, with your project naming rules inlined. Off leaves titles to bb. |

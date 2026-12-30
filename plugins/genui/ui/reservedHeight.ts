@@ -135,6 +135,19 @@ export function forgetHeights(prefix: string): void {
   if (heights().forget(prefix)) blocks.save();
 }
 
+/** The cold loader and the mounted renderer must reserve the same block. */
+export function fenceStateKey(messageId: string, language: string, index: number): string {
+  return `bb.genui.state:${messageId}#${language}#${index}`;
+}
+
+export function directiveStateKey(id: string): string {
+  return `bb.genui.state:${id}`;
+}
+
+export function loadingHeight(key: string, language: string): number {
+  return storedHeight(key) ?? (language === "app" ? 160 : 112);
+}
+
 /** The height block `key` last settled at, laid out at about `width`; at any width when `width` is null. */
 export function storedHeight(key: string, width: number | null = null): number | null {
   return heights().get(key, width);

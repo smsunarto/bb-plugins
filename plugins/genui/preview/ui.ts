@@ -4,7 +4,7 @@ import { browserBundle } from "../browser-bundle";
 import { collectLoads, compile, dataKey, evaluate, formatDiagnostics, initialState } from "../core";
 import { localImages, projectRequests } from "../core/markdown";
 import { loadThreadFile, loadThreadImage, packagePath, sketchFontDataUrl } from "../data-source";
-import { mapLimit } from "../project/environments";
+import { mapLimit } from "../project/map-limit";
 import type { PreviewData } from "./page";
 
 let bundle: Promise<string> | undefined;

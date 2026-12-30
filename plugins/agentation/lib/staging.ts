@@ -146,16 +146,18 @@ export function listStagedFailures(db: Database) {
   );
 }
 
+const STAGED = `FROM annotation_routing r
+  JOIN annotations a ON a.id = r.annotation_id
+  WHERE r.state = 'staged' AND a.status IN ('pending', 'acknowledged')`;
+
+export function countStagedAnnotations(db: Database): number {
+  const row = db.prepare(`SELECT COUNT(*) AS count ${STAGED}`).get() as { count: number };
+  return row.count;
+}
+
 export function listStagedAnnotations(db: Database): StoredAnnotation[] {
   const rows = db
-    .prepare(
-      `SELECT a.payload
-       FROM annotation_routing r
-       JOIN annotations a ON a.id = r.annotation_id
-       WHERE r.state = 'staged'
-         AND a.status IN ('pending', 'acknowledged')
-       ORDER BY a.created_at ASC, a.seq ASC`,
-    )
+    .prepare(`SELECT a.payload ${STAGED} ORDER BY a.created_at ASC, a.seq ASC`)
     .all() as { payload: string }[];
   return rows.map((row) => readAnnotation(row.payload));
 }

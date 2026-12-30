@@ -107,11 +107,13 @@ function readItem(key: string): string | null {
   }
 }
 
-function writeItem(key: string, value: unknown): void {
+function writeItem(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
     // Storage full or unavailable: the sheet keeps working for this page.
+    return false;
   }
 }
 
@@ -173,6 +175,8 @@ export class AnswerSheet {
   private readonly snapshots = new Map<string, BlockAnswers>();
   private readonly listeners = new Set<() => void>();
   private readonly attached: Attached[] = [];
+  private hasMounted = false;
+  private unsaved = false;
   /** The last draft `observe` read, so the same draft is never judged twice. */
   private lastDraft: unknown = null;
   /** The draft text a write replaced, until the write shows: a draft still reading so is stale, not an edit. */
@@ -195,9 +199,16 @@ export class AnswerSheet {
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
+    this.hasMounted = true;
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+
+  /** A new sheet must survive until the render that requested it subscribes. */
+  get disposable(): boolean {
+    return this.hasMounted && !this.unsaved && !this.attached.length && !this.listeners.size &&
+      !this.entries.length && !this.written && !this.handed && !this.sending;
+  }
 
   /** One block's view of the sheet; the same object until something of that block changes. */
   snapshot(block: string): BlockAnswers {
@@ -250,12 +261,13 @@ export class AnswerSheet {
    * sees; the last detach lets go.
    */
   attach(composer: PluginComposerApi): () => void {
+    this.hasMounted = true;
     let attachment = this.attached.find((item) => item.composer === composer);
     if (attachment === undefined) {
       const dispose = typeof composer.onSubmitted === "function" ? composer.onSubmitted(() => this.submitted()) : () => undefined;
       attachment = { composer, count: 0, dispose };
       this.attached.push(attachment);
-      if (this.attached.length === 1) this.commit(null);
+      if (this.attached.length === 1) this.composerChanged();
     }
     const held = attachment;
     held.count++;
@@ -264,7 +276,7 @@ export class AnswerSheet {
       if (held.count > 0) return;
       held.dispose();
       this.attached.splice(this.attached.indexOf(held), 1);
-      if (this.attached.length === 0) this.commit(null);
+      if (this.attached.length === 0) this.composerChanged();
     };
   }
 
@@ -282,9 +294,14 @@ export class AnswerSheet {
     const submitting = composer.isSubmitting;
     if (submitting && !this.submitting) flushAnswers();
     this.submitting = submitting;
+    if (!this.sending && this.written === null) return;
     const draft = composer.draft;
     if (draft === this.lastDraft) return;
     this.lastDraft = draft;
+    this.observeDraft(draft);
+  }
+
+  private observeDraft(draft: PluginComposerApi["draft"]): void {
     const empty = draft.text.trim() === "" && draft.mentions.length === 0 && draft.attachments.length === 0;
     if (this.sending) {
       // Anything in the draft after emptying it (text, a mention, an attachment): that was a deletion, not a send.
@@ -308,7 +325,7 @@ export class AnswerSheet {
       this.persist();
       return;
     }
-    if (empty && submitting) {
+    if (empty && this.submitting) {
       this.submitted();
       return;
     }
@@ -324,6 +341,7 @@ export class AnswerSheet {
 
   /** The user sent the draft: every staged answer becomes its block's sent answer. */
   submitted(): void {
+    if (!this.entries.length && !this.written && !this.handed && !this.sending) return;
     const sent = this.entries;
     this.entries = [];
     this.written = null;
@@ -378,12 +396,27 @@ export class AnswerSheet {
     const kept = (previous ?? []).filter((item) => !answers.some((answer) => answer.question !== null && answer.question === item.question));
     const next = [...kept, ...answers];
     this.sent.set(block, next);
-    if (this.storageKey !== null) writeItem(`${block}:answers`, next);
+    if (this.storageKey !== null && !writeItem(`${block}:answers`, next)) this.unsaved = true;
+  }
+
+  private composerChanged(): void {
+    this.lastDraft = null;
+    if (this.attached.length && (this.entries.length || this.written)) {
+      this.commit(null);
+      return;
+    }
+    // Attaching to an ordinary draft changes only the UI's send mode.
+    this.snapshots.clear();
+    this.notify();
   }
 
   /** Writes the answers block, persists, and tells the blocks; `blocks` null: every block changed. */
   private commit(blocks: readonly string[] | null): void {
     this.sync();
+    if (!this.sending && !this.written) {
+      this.lastDraft = null;
+      this.pendingBefore = null;
+    }
     this.persist();
     if (blocks === null) this.snapshots.clear();
     else for (const block of blocks) this.snapshots.delete(block);
@@ -431,16 +464,23 @@ export class AnswerSheet {
   private persist(): void {
     if (this.storageKey === null) return;
     const saved: Saved = { entries: this.entries, written: this.written, base: this.base, sending: this.sending, handed: this.handed };
-    writeItem(this.storageKey, saved);
+    if (!writeItem(this.storageKey, saved)) this.unsaved = true;
   }
 }
 
 const SHEETS = new Map<string, AnswerSheet>();
+const KEEP_SHEETS = 64;
 
 /** The sheet of thread `threadId`, kept in localStorage. */
 export function sheetFor(threadId: string): AnswerSheet {
   let sheet = SHEETS.get(threadId);
   if (sheet === undefined) {
+    if (SHEETS.size >= KEEP_SHEETS) {
+      for (const [id, previous] of SHEETS) {
+        if (previous.disposable) SHEETS.delete(id);
+        if (SHEETS.size < KEEP_SHEETS) break;
+      }
+    }
     sheet = new AnswerSheet(`bb.genui.sheet:${threadId}`);
     SHEETS.set(threadId, sheet);
   }

@@ -371,7 +371,13 @@ function Trail({ selection, name, onGo }: { selection: GallerySelection; name: C
             </h1>
           ) : (
             <BreadcrumbLink asChild>
-              <Button type="button" variant="link" size="sm" onClick={() => onGo(name)} className="h-auto p-0 text-sm font-normal text-muted-foreground hover:text-foreground">
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                onClick={() => onGo(name)}
+                className="h-auto p-0 text-sm font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+              >
                 {name}
               </Button>
             </BreadcrumbLink>

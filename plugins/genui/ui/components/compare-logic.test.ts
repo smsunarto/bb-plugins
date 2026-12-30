@@ -6,7 +6,7 @@ import {
   DEFAULT_TOLERANCE,
   diffGrid,
   formatPixelShare,
-  pixelDiff,
+  pixelDeltas,
   regionAtPoint,
   viewOfRegion,
 } from "./compare-logic";
@@ -90,6 +90,11 @@ function decodePng(path: string): { width: number; height: number; data: Uint8Cl
   return { width, height, data };
 }
 
+function pixelDiff(a: Uint8ClampedArray, b: Uint8ClampedArray, width: number, height: number, tolerance: number) {
+  const deltas = pixelDeltas(a, b, width, height);
+  return { ...changedRegions(deltas, width, height, { tolerance }), total: deltas.length, deltas };
+}
+
 describe("pixelDiff", () => {
   it("finds nothing in identical images and every pixel in opposite ones", () => {
     expect(pixelDiff(canvas(4, 3), canvas(4, 3), 4, 3, 0)).toMatchObject({ changed: 0, total: 12 });
@@ -108,11 +113,21 @@ describe("pixelDiff", () => {
     expect(pixelDiff(canvas(1, 1, [255, 255, 255, 255]), canvas(1, 1, [255, 255, 255, 200]), 1, 1, 8).changed).toBe(1);
   });
 
-  it("marks exactly the changed pixels in the mask", () => {
+  it("uses the same deltas at every tolerance, including fractional alpha differences", () => {
+    const a = Uint8ClampedArray.of(0, 0, 0, 128, 0, 0, 0, 170, 0, 0, 0, 255);
+    const b = Uint8ClampedArray.of(16, 0, 0, 128, 12, 0, 0, 170, 0, 0, 0, 244);
+    const deltas = pixelDeltas(a, b, 3, 1);
+    expect([...deltas]).toEqual([9, 8, 11]);
+    for (const [tolerance, changed] of [[7, 3], [8, 2], [9, 1], [11, 0]] as const) {
+      expect(changedRegions(deltas, 3, 1, { tolerance }).changed).toBe(changed);
+    }
+  });
+
+  it("marks exactly the changed pixels in the grid", () => {
     const a = canvas(5, 5);
     const b = canvas(5, 5);
     paint(b, 5, 1, 2, 2, 1, [0, 0, 0, 255]);
-    expect([...pixelDiff(a, b, 5, 5, 0).mask].flatMap((value, index) => (value === 1 ? [index] : []))).toEqual([11, 12]);
+    expect([...pixelDiff(a, b, 5, 5, 0).deltas].flatMap((value, index) => (value > 0 ? [index] : []))).toEqual([11, 12]);
   });
 });
 
@@ -124,8 +139,8 @@ describe("changedRegions", () => {
   };
 
   it("is empty for an unchanged or empty image", () => {
-    expect(changedRegions(new Uint8Array(100), 10, 10)).toEqual({ regions: [], more: 0 });
-    expect(changedRegions(new Uint8Array(0), 0, 0)).toEqual({ regions: [], more: 0 });
+    expect(changedRegions(new Uint8Array(100), 10, 10)).toEqual({ regions: [], more: 0, changed: 0 });
+    expect(changedRegions(new Uint8Array(0), 0, 0)).toEqual({ regions: [], more: 0, changed: 0 });
   });
 
   it("fits a box tightly around one changed pixel", () => {
@@ -174,7 +189,7 @@ describe("the real gallery fixtures", () => {
     const diff = pixelDiff(before.data, after.data, before.width, before.height, DEFAULT_TOLERANCE);
     expect(diff.changed).toBeGreaterThan(0);
     expect(diff.changed / diff.total).toBeLessThan(0.002);
-    const { regions } = changedRegions(diff.mask, before.width, before.height);
+    const { regions } = diff;
     // The bar's new 5% and the "40%" → "45%" label sit on one row of the Onboarding line (y ≈ 327 in the shot).
     expect(regions.length).toBeGreaterThanOrEqual(1);
     expect(regions.length).toBeLessThanOrEqual(2);

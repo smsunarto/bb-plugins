@@ -193,6 +193,7 @@ describe("project groups", () => {
         automation: empty,
         snoozed: empty,
         settled: empty,
+        archived: empty,
       }),
       false,
     );
@@ -206,6 +207,7 @@ describe("project groups", () => {
         automation: empty,
         snoozed: rows([thread("z", { projectId: "two" })]),
         settled: empty,
+        archived: empty,
       }),
       true,
     );
@@ -220,6 +222,22 @@ describe("project groups", () => {
         automation: empty,
         snoozed: empty,
         settled: empty,
+        archived: empty,
+      }),
+      false,
+    );
+    // Archived is flat as well: opening it leaves the shelves above as they are.
+    assert.equal(
+      shouldGroupByProject({
+        pinned: empty,
+        captains: empty,
+        nextAction: one,
+        waiting: empty,
+        slopcop: empty,
+        automation: empty,
+        snoozed: empty,
+        settled: empty,
+        archived: rows([thread("old", { projectId: "two", isArchived: true })], "archived"),
       }),
       false,
     );
@@ -234,6 +252,7 @@ describe("project groups", () => {
           slopcop: empty,
           automation: empty,
           snoozed: empty,
+          archived: empty,
           settled: rows(
             [thread("old-cap", { projectId: "proj_captains", isArchived: true })],
             "settled",
@@ -257,6 +276,7 @@ describe("project groups", () => {
         automation: empty,
         snoozed: empty,
         settled: empty,
+        archived: empty,
       }),
       false,
     );

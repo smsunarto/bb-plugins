@@ -9,7 +9,7 @@ import { build } from "esbuild";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { pageCss } from "@bb-plugins/testing/page-css";
-import player from "@bb-plugins/video-player";
+import { videoPlayerResponse } from "@bb-plugins/video-player";
 
 const ROOT = resolve(import.meta.dirname, "../../..");
 const RECORDINGS = { wide: [640, 360], square: [360, 360], tall: [360, 640] } as const;
@@ -30,8 +30,11 @@ let browser: Browser;
 let page: Page;
 let script: string;
 let css: string;
+let player: string;
 
 beforeAll(async () => {
+  const response = await videoPlayerResponse(new Request("http://genui.test/video-player.js"));
+  player = await response.text();
   const { outputFiles } = await build({
     entryPoints: [resolve(import.meta.dirname, "full-screen-page.tsx")],
     bundle: true,

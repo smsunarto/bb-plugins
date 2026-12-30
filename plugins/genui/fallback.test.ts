@@ -23,6 +23,26 @@ const reply = [
 ].join("\n");
 
 describe("renderReplyMarkdown", () => {
+  it("caps simultaneous file reads in checks and markdown and keeps their results in order", async () => {
+    const paths = Array.from({ length: 25 }, (_, index) => `data-${index}.txt`);
+    const spec = paths.map((path) => `Text(Load("${path}"))`).join("\n");
+    let running = 0;
+    let peak = 0;
+    const load = async ({ path }: DataRequest): Promise<LoadedData> => {
+      peak = Math.max(peak, ++running);
+      await Promise.resolve();
+      running--;
+      return { ok: true, value: path };
+    };
+    const rendered = await renderReplyMarkdown(["```ui", spec, "```"].join("\n"), load);
+    expect(rendered.match(/data-\d+\.txt/g)).toEqual(paths);
+    expect(peak).toBe(8);
+    peak = 0;
+    const checked = await checkSpec(spec, load);
+    expect(checked.report.match(/data-\d+\.txt/g)).toEqual(paths);
+    expect(peak).toBe(8);
+  });
+
   it("replaces ui and app fences and leaves prose and other fences alone", async () => {
     const markdown = await renderReplyMarkdown(reply, async () => ({ ok: false, error: "unused" }));
     expect(markdown).toContain("Pro costs **$290** a month for 10 seats.");
@@ -64,6 +84,16 @@ describe("renderReplyMarkdown", () => {
   it("returns text without ui or app fences unchanged", async () => {
     const text = "Plain answer.\n\n```js\nx()\n```";
     expect(await renderReplyMarkdown(text, async () => ({ ok: false, error: "" }))).toBe(text);
+  });
+
+  it("keeps a broken fence as source without reading files in its valid prefix", async () => {
+    const text = ["```ui", 'Snippet("large.ts", 1, 2)', 'Card("Incomplete", [', "```"].join("\n");
+    const requested: DataRequest[] = [];
+    expect(await renderReplyMarkdown(text, async (request) => {
+      requested.push(request);
+      return { ok: true, value: "ignored" };
+    })).toBe(text);
+    expect(requested).toEqual([]);
   });
 });
 

@@ -8,7 +8,6 @@ installDom();
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { act, cleanup, fireEvent, waitFor, within } = await import("@testing-library/react");
 const { queryClient } = await import("./query.ts");
-await import("./pages/late.tsx");
 
 const HOST = "host_desk";
 const HTTP: McpServer = {

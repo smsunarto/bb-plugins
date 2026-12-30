@@ -13,7 +13,9 @@ export type InboxShelf =
   | "slopcop"
   | "automation"
   | "snoozed"
-  | "settled";
+  | "settled"
+  /** Settled longer ago than the Settled shelf reaches (use-archived-threads). */
+  | "archived";
 
 /** The plugin id bb stamps on threads SlopCop dispatches for its GitHub rules. */
 const SLOPCOP_PLUGIN_ID = "slopcop";
@@ -357,6 +359,7 @@ function familyComparator() {
     automation: 5,
     snoozed: 6,
     settled: 7,
+    archived: 8,
   };
   // One comparator for every shelf: the family's shelf, then its place on
   // it — Pinned and Captains follow bb's pin order when pinned, the rest take

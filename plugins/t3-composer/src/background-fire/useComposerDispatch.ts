@@ -7,6 +7,8 @@ import {
   type NewThreadRequest,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
+import { applySelection } from "../composer-settings/apply-selection";
+import { pickerParentId } from "../model-picker/catalog";
 import { isDraftEmpty } from "../composer-draft";
 import { newThreadContract } from "../new-thread/contract";
 import { isSideChatComposer } from "../side-chat-composer";
@@ -139,7 +141,16 @@ export function useComposerDispatch({
         // Someone who has moved on has the toast.
         if (isWaiting()) navigate.toThread(summary.launched[0]!.threadId);
       }
-      launch(request).catch((cause: unknown) => {
+      // This path bypasses BB's submit handler. Release only the variant of the draft
+      // that succeeded, leaving another prompt or a changed provider alone.
+      const parent = pickerParentId(selection.providerId);
+      const resetVariant = async () => {
+        if (!parent || !isWaiting() || composer.selection?.providerId !== selection.providerId)
+          return;
+        const { error } = await applySelection(composer, { providerId: parent });
+        if (error) pushDispatchToast({ kind: "error", message: error });
+      };
+      launch(request).then(resetVariant, (cause: unknown) => {
         const error = errorMessage(cause, "Could not start the thread.");
         if (!isWaiting()) {
           offerFailedSend({ prompt: previousDraft, selection, targets, picked, error });

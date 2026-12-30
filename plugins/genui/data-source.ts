@@ -91,24 +91,39 @@ function rootOf(environment: { path?: unknown; hostId?: unknown } | null | undef
     : null;
 }
 
-export async function threadRoots(bb: BbPluginApi, threadId: string): Promise<ThreadRoots> {
-  const [thread, storageLocation] = await Promise.all([
-    bb.sdk.threads.get({ threadId, include: "environment" }),
-    bb.sdk.threads.storageLocation({ threadId }).catch(() => null),
-  ]);
+// A block can ask for many files at once. Share only overlapping lookups, never
+// yesterday's location (a thread can move), and never across plugin instances.
+function sharedRootRead<T>(read: (bb: BbPluginApi, id: string, signal: AbortSignal) => Promise<T>) {
+  const pending = new WeakMap<BbPluginApi, Map<string, Promise<T>>>();
+  return (bb: BbPluginApi, threadId: string): Promise<T> => {
+    let threads = pending.get(bb);
+    if (!threads) pending.set(bb, (threads = new Map()));
+    const known = threads.get(threadId);
+    if (known) return known;
+    const result = read(bb, threadId, AbortSignal.timeout(15_000)).finally(() => threads.delete(threadId));
+    threads.set(threadId, result);
+    return result;
+  };
+}
+
+const storageRoot = sharedRootRead(async (bb, threadId, signal) => {
+  const location = await bb.sdk.threads.storageLocation({ threadId, signal }).catch(() => null);
+  return location === null ? null : { path: location.storageRootPath, hostId: location.hostId };
+});
+
+const checkoutRoot = sharedRootRead<Omit<ThreadRoots, "storage">>(async (bb, threadId, signal) => {
+  const thread = await bb.sdk.threads.get({ threadId, include: "environment", signal });
   const environment = "environment" in thread ? thread.environment : null;
   // While bb creates it, its path may be known and hold nothing yet.
   const settingUpOwn = isSettingUp(environment?.status);
   const own = settingUpOwn ? null : rootOf(environment);
-  const storage = storageLocation === null ? null : { path: storageLocation.storageRootPath, hostId: storageLocation.hostId };
-  const tempHost = rootOf(environment)?.hostId ?? storage?.hostId ?? null;
-  if (own !== null) return { workspace: own, storage, tempHost, workspaceFailure: null };
+  const tempHost = rootOf(environment)?.hostId ?? null;
+  if (own !== null) return { workspace: own, tempHost, workspaceFailure: null };
   // A bb harness thread has no environment of its own: its checkout is its first ready work environment.
-  const working = await workEnvironment(bb.sdk, thread);
+  const working = await workEnvironment(bb.sdk, thread, signal);
   const settingUp = settingUpOwn || working.status === "pending";
   return {
     workspace: working.status === "found" ? rootOf(working.environment) : null,
-    storage,
     tempHost,
     workspaceFailure:
       working.status === "failed"
@@ -117,13 +132,27 @@ export async function threadRoots(bb: BbPluginApi, threadId: string): Promise<Th
           ? { ok: false, error: SETTING_UP, pending: true }
           : null,
   };
+});
+
+/** Only absolute paths need both locations to decide which root owns the file. */
+export async function threadRoots(bb: BbPluginApi, threadId: string, requested: string): Promise<ThreadRoots> {
+  const [checkout, storage] = await Promise.all([
+    requested.startsWith(THREAD_STORAGE_PREFIX) ? null : checkoutRoot(bb, threadId),
+    requested.startsWith(THREAD_STORAGE_PREFIX) || path.isAbsolute(requested) ? storageRoot(bb, threadId) : null,
+  ]);
+  return {
+    workspace: checkout?.workspace ?? null,
+    workspaceFailure: checkout?.workspaceFailure ?? null,
+    storage,
+    tempHost: checkout?.tempHost ?? storage?.hostId ?? null,
+  };
 }
 
 /** Reads one file of the thread's workspace, thread storage or /tmp; failures are values, never throws. */
 async function readThreadFile(bb: BbPluginApi, threadId: string, requested: string, maxBytes: number): Promise<FileContent> {
   let roots: ThreadRoots;
   try {
-    roots = await threadRoots(bb, threadId);
+    roots = await threadRoots(bb, threadId, requested);
   } catch (cause) {
     return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
   }

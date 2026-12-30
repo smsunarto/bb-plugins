@@ -18,6 +18,7 @@ import { threadDisplayTitle } from "../lib/staging-display.ts";
 import {
   claimStagedAnnotations,
   completeDispatch,
+  countStagedAnnotations,
   discardStagedAnnotations,
   failDispatch,
   getAnnotationRouting,
@@ -232,7 +233,8 @@ export class AnnotationService {
     sessionId: string;
     upserts: Array<{ annotation: Annotation; bb: BbContext }>;
     deletedIds: string[];
-  }): Promise<{ cursor: number; annotations: StoredAnnotation[] }> {
+    includeAnnotations?: boolean;
+  }): Promise<{ cursor: number; annotations?: StoredAnnotation[] }> {
     // Look up plugin sources first so the session check and the writes below
     // stay in one synchronous step.
     await this.learnPluginOrigins(input.upserts.map((item) => item.bb.pluginId));
@@ -279,8 +281,10 @@ export class AnnotationService {
     if (input.upserts.length > 0 || input.deletedIds.length > 0) {
       this.bus.broadcast({ type: "annotations", sessionId: input.sessionId });
     }
+    const cursor = sessionCursor(this.db, input.sessionId);
+    if (input.includeAnnotations === false) return { cursor };
     return {
-      cursor: sessionCursor(this.db, input.sessionId),
+      cursor,
       annotations: listAnnotations(this.db, { sessionId: input.sessionId, limit: null }),
     };
   }
@@ -428,7 +432,7 @@ export class AnnotationService {
     message: string;
   } {
     const result = discardStagedAnnotations(this.db, annotationIds);
-    const remainingCount = listStagedAnnotations(this.db).length;
+    const remainingCount = countStagedAnnotations(this.db);
     if (result.outcome === "stale") {
       return {
         outcome: "stale",
@@ -466,7 +470,7 @@ export class AnnotationService {
   }> {
     const claim = claimStagedAnnotations(this.db, { annotationIds, threadId });
     if (claim.outcome === "stale") {
-      const remainingCount = listStagedAnnotations(this.db).length;
+      const remainingCount = countStagedAnnotations(this.db);
       return {
         outcome: "stale",
         sentIds: [],
@@ -516,7 +520,7 @@ export class AnnotationService {
       return {
         outcome: "sent",
         sentIds: claim.dispatch.annotations.map((annotation) => annotation.id),
-        remainingCount: listStagedAnnotations(this.db).length,
+        remainingCount: countStagedAnnotations(this.db),
         message: `Sent ${claim.dispatch.annotations.length} annotation${claim.dispatch.annotations.length === 1 ? "" : "s"} to this thread.`,
       };
     } catch (error) {

@@ -51,6 +51,7 @@ export interface PluginManifest {
   author?: unknown;
   repository?: unknown;
   publishConfig?: { access?: string };
+  engines?: { bb?: string; bbPluginSdk?: string };
   files?: unknown;
   bundledDependencies?: string[];
   dependencies?: Record<string, string>;

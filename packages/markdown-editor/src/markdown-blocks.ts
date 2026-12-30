@@ -228,27 +228,23 @@ export function saveMarkdownBlocks(
   const liveNodes = new Set(children);
   const reused = new Set<number>();
   for (let index = 0; index < children.length;) {
-    const block =
-      owner.get(children[index]!) ??
-      blocks.findIndex(
-        (candidate, candidateIndex) =>
-          candidateIndex === expected &&
-          !reused.has(candidateIndex) &&
-          !candidate.nodes.some((node) => liveNodes.has(node)) &&
-          candidate.nodes.length > 0 &&
-          candidate.nodes.every((node, offset) => children[index + offset]?.eq(node)),
-      );
-    const matched = block === -1 ? undefined : block;
-    const nodes = matched === undefined ? [] : blocks[matched]!.nodes;
+    // Only the next original block can supply spelling for a reconstructed
+    // node. A pasted copy must leave the live original's spelling alone.
+    const owned = owner.get(children[index]!);
+    const matched = owned ?? expected;
+    const block = blocks[matched];
     if (
-      matched !== undefined &&
-      nodes.every((node, offset) => children[index + offset]?.eq(node))
+      block &&
+      block.nodes.length > 0 &&
+      (owned !== undefined ||
+        (!reused.has(matched) && !block.nodes.some((node) => liveNodes.has(node)))) &&
+      block.nodes.every((node, offset) => children[index + offset]?.eq(node))
     ) {
       flush();
       reused.add(matched);
       expected = nextShown(matched);
-      parts.push({ text: blocks[matched]!.source, block: matched });
-      index += nodes.length;
+      parts.push({ text: block.source, block: matched });
+      index += block.nodes.length;
     } else edited.push(children[index++]!);
   }
   flush();

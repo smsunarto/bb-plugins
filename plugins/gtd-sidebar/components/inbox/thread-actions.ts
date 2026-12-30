@@ -12,11 +12,14 @@ export type ActiveThreadShelf =
 /** The snooze's name in menus and on the row's button. The toast states the time. */
 export const SNOOZE_TOMORROW_LABEL = "Snooze until tomorrow";
 
+/** The shelves whose rows a restore brings back. */
+export type ParkedShelf = "snoozed" | "settled" | "archived";
+
 export type RowCommand =
   | { kind: "open"; threadId: string; split: boolean }
   | { kind: "settle"; threadId: string }
   | { kind: "snooze"; threadId: string; until: number }
-  | { kind: "restore"; threadId: string; shelf: "snoozed" | "settled" }
+  | { kind: "restore"; threadId: string; shelf: ParkedShelf }
   | { kind: "toggle-read"; threadId: string }
   | { kind: "toggle-pin"; threadId: string };
 
@@ -37,7 +40,11 @@ export type RowLifecycleState =
       settle: () => void;
     }
   | { kind: "snoozed"; wakeNow: () => void }
-  | { kind: "settled"; unsettle: () => void; settleWaitReason?: string | null };
+  | {
+      kind: "settled" | "archived";
+      unsettle: () => void;
+      settleWaitReason?: string | null;
+    };
 
 export type ThreadActionId = "settle" | "snooze-tomorrow" | "wake-now" | "unsettle";
 
@@ -98,11 +105,12 @@ export function buildThreadActionPlan(lifecycle: RowLifecycleState): ThreadActio
         { id: "wake-now", label: "Wake now", icon: "AlarmClock", execute: lifecycle.wakeNow },
       ];
     case "settled":
+    case "archived":
       return [
         withWait(
           {
             id: "unsettle",
-            label: "Un-settle",
+            label: lifecycle.kind === "settled" ? "Un-settle" : "Unarchive",
             icon: "ArrowTurnBackward",
             execute: lifecycle.unsettle,
           },
@@ -125,7 +133,7 @@ function withWait(action: ThreadAction, reason: string | null | undefined): Thre
  * two moves, disabled with the reason.
  */
 export function rowActionPlan(
-  shelf: "active" | "snoozed" | "settled",
+  shelf: "active" | ParkedShelf,
   threadId: string,
   canPark: boolean,
   command: DispatchRowCommand,
@@ -147,7 +155,7 @@ export function rowActionPlan(
   return buildThreadActionPlan(
     shelf === "snoozed"
       ? { kind: "snoozed", wakeNow: restore }
-      : { kind: "settled", unsettle: restore, settleWaitReason },
+      : { kind: shelf, unsettle: restore, settleWaitReason },
   );
 }
 

@@ -12,6 +12,7 @@ import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb
 import type { ThreadLifecycleRow } from "./lib/lifecycle.ts";
 import { threadFamilyIds } from "./lib/thread-family.ts";
 import { stayOpenReason } from "./lib/long-lived.ts";
+import { createThreadModels } from "./lib/thread-models.ts";
 import { createProjectFolders } from "./lib/project-folders.ts";
 import { registerThreadNaming } from "./thread-naming-server.ts";
 import { RETIRED_PROJECT_MIGRATIONS } from "./lib/retired-project-migrations.ts";
@@ -411,6 +412,8 @@ export default async function plugin(bb: BbPluginApi) {
       bb.rpc.experimental_invalidate([GTD_TAGS.projectFolders]);
     }
   });
+  const threadModels = createThreadModels(bb);
+
   bb.rpc.register(
     gtdSidebarRpcContract,
     {
@@ -559,6 +562,7 @@ export default async function plugin(bb: BbPluginApi) {
         }
         return { ok: removed, groups: readAllGroups() };
       },
+      threadModels: ({ keys }) => threadModels(keys),
       async nextActionThread({ excludeThreadId }) {
         const [threads, automationIds] = await Promise.all([
           fetchActiveSweepThreads(bb),

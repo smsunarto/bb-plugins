@@ -1,4 +1,4 @@
-import * as z from "zod/mini";
+import { z } from "zod";
 import type {
   ComposerMention,
   ExperimentalComposerCommandSuggestion,
@@ -44,7 +44,7 @@ export const mentionTargetSchema = z.discriminatedUnion("kind", [
     icon: z.optional(z.nullable(z.string())),
     label,
   }),
-]) satisfies z.ZodMiniType<MentionTarget>;
+]) satisfies z.ZodType<MentionTarget>;
 
 export function mentionTarget(mention: ComposerMention): MentionTarget {
   const { from: _from, to: _to, ...target } = mention;

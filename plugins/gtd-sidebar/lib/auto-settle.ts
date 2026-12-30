@@ -51,6 +51,7 @@ const BB_READ_TIMEOUT_MS = 5_000;
 
 /** Normalized thread shape read from `threads.sidebarPage` or fallback `threads.list`. */
 export interface SweepThread {
+  providerId?: string;
   id: string;
   title: string | null;
   parentThreadId: string | null;
@@ -156,6 +157,7 @@ export interface KeepContext {
  */
 export function rowKeepReason(thread: SweepThread, context: KeepContext): KeepReason | null {
   if (thread.archivedAt !== null || thread.deletedAt !== null) return "gone";
+  if (thread.providerId === "devin-cloud") return "opted out";
   if (thread.visibility === "hidden") return "hidden";
   if (thread.pinnedAt !== null) return "pinned";
   if (isSweepThreadWorking(thread)) return "working";
@@ -175,6 +177,9 @@ export function rowKeepReason(thread: SweepThread, context: KeepContext): KeepRe
   )
     return "snoozed";
   if (context.autoSettleBehaviorByThreadId.get(thread.id) === "never") return "opted out";
+  return activityKeepReason(thread, context);
+}
+function activityKeepReason(thread: SweepThread, context: KeepContext): KeepReason | null {
   const activity = Math.max(
     thread.updatedAt,
     thread.latestAttentionAt,
@@ -282,6 +287,7 @@ type ThreadRow = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[numb
 function sweepThread(t: ThreadRow): SweepThread {
   return {
     id: t.id,
+    providerId: t.providerId,
     title: t.title,
     parentThreadId: t.parentThreadId,
     originKind: t.originKind,

@@ -76,6 +76,7 @@ let entryReads: number[] = [];
 /** How far the scroller is scrolled. */
 let scrolled = 0;
 const resizeDeliveries = new Map<Element, (width: number, height: number) => void>();
+const entryObservers = new Map<Element, ResizeObserver>();
 
 async function land(sources: Record<string, string> = SOURCES): Promise<void> {
   await act(async () => listing.resolve?.({ names: FILES, sources }));
@@ -144,6 +145,7 @@ beforeEach(() => {
       constructor(readonly callback: ResizeObserverCallback) {}
       observe(target: Element) {
         this.targets.add(target);
+        if (target.hasAttribute("data-gallery-entry")) entryObservers.set(target, this);
         resizeDeliveries.set(target, (width, height) => {
           const size = { inlineSize: width, blockSize: height };
           this.callback(
@@ -161,10 +163,12 @@ beforeEach(() => {
         });
       }
       unobserve(target: Element) {
+        entryObservers.delete(target);
         resizeDeliveries.delete(target);
         this.targets.delete(target);
       }
       disconnect() {
+        for (const target of this.targets) entryObservers.delete(target);
         for (const target of this.targets) resizeDeliveries.delete(target);
         this.targets.clear();
       }
@@ -199,6 +203,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   resizeDeliveries.clear();
+  entryObservers.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -474,6 +479,73 @@ describe("reserved sizes", () => {
 });
 
 describe("the mount queue", () => {
+  it("shares each visibility margin, cancels individual entries and releases both observers", async () => {
+    const observers: Watch[] = [];
+    class Watch {
+      readonly targets = new Set<Element>();
+      readonly disconnect = vi.fn(() => this.targets.clear());
+      constructor(
+        readonly callback: IntersectionObserverCallback,
+        readonly options: IntersectionObserverInit,
+      ) {
+        observers.push(this);
+      }
+      observe(element: Element) {
+        this.targets.add(element);
+      }
+      unobserve(element: Element) {
+        this.targets.delete(element);
+      }
+      deliver(...entries: [Element, boolean][]) {
+        this.callback(
+          entries.map(
+            ([target, isIntersecting]) => ({ target, isIntersecting }) as IntersectionObserverEntry,
+          ),
+          this as never,
+        );
+      }
+    }
+    vi.stubGlobal("IntersectionObserver", Watch);
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
+    const watchers = observers.filter(({ targets }) => targets.has(entry("Metric-v10")));
+    expect(watchers).toHaveLength(2);
+    expect(watchers.map(({ targets }) => targets.size)).toEqual([FILES.length, FILES.length]);
+    await land();
+    expect(entryObservers.size).toBeGreaterThan(1);
+    expect(new Set(entryObservers.values()).size).toBe(1);
+    const visible = watchers.find(({ options }) => options.rootMargin === "0px")!;
+    const near = watchers.find(({ options }) => options.rootMargin === "1200px 0px")!;
+    const a = entry("Metric-v08");
+    const b = entry("Metric-v09");
+    const c = entry("Metric-v10");
+    vi.useFakeTimers();
+    const step = () =>
+      act(() => {
+        vi.advanceTimersToNextFrame();
+        vi.advanceTimersByTime(1);
+      });
+    try {
+      act(() => {
+        near.deliver([a, true], [b, true], [c, true]);
+        visible.deliver([b, true], [c, true]);
+        visible.deliver([b, false]);
+        near.deliver([b, false]);
+      });
+      step();
+      expect([mounted(a), mounted(b), mounted(c)]).toEqual([false, false, true]);
+      expect(near.targets.has(c)).toBe(false);
+      expect(visible.targets.has(a)).toBe(true);
+      step();
+      expect([mounted(a), mounted(b), mounted(c)]).toEqual([true, false, true]);
+      act(() => root.render(null));
+      expect(entryObservers.size).toBe(0);
+      step();
+      for (const watcher of watchers) expect(watcher.disconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("mounts one waiting example per task, after a frame, in the order they came near", () => {
     vi.useFakeTimers();
     const done: string[] = [];

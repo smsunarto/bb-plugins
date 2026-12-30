@@ -7,6 +7,7 @@ import {
   advanceTurnAssignments,
   claimStagedAnnotations,
   completeDispatch,
+  countStagedAnnotations,
   discardStagedAnnotations,
   failDispatch,
   getAnnotationRouting,
@@ -86,6 +87,20 @@ function seed(db: Database.Database, id = "ann_1") {
     bb: context,
   });
 }
+
+test("remaining count excludes discarded feedback and does not parse staged bodies", () => {
+  const db = freshDb();
+  try {
+    seed(db, "a");
+    seed(db, "b");
+    assert.equal(countStagedAnnotations(db), 2);
+    discardStagedAnnotations(db, ["a"]);
+    db.prepare("UPDATE annotations SET payload = ? WHERE id = ?").run("not JSON", "b");
+    assert.equal(countStagedAnnotations(db), 1);
+  } finally {
+    db.close();
+  }
+});
 
 test("new open annotations enter staging", () => {
   const db = freshDb();

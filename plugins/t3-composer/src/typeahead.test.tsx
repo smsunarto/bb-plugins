@@ -258,6 +258,30 @@ describe("the code behind Antigravity's / menu", () => {
 });
 
 describe("@ mention menu", () => {
+  it("leaves Escape to the IME while composing and dismisses the menu afterwards", async () => {
+    const { slot, type, element } = await mountComposer();
+    try {
+      type("@file");
+      await waitFor(() => expect(slot.queryByText("No matching mentions")).not.toBeNull());
+      const event = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key: "Escape",
+        isComposing: true,
+        keyCode: 229,
+      });
+      fireEvent(element, event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(slot.queryByText("No matching mentions")).not.toBeNull();
+      expect(element.textContent).toBe("@file");
+      fireEvent.keyDown(element, { key: "Escape" });
+      await waitFor(() => expect(slot.queryByText("No matching mentions")).toBeNull());
+      expect(element.textContent).toBe("@file");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
   it.each(["window", "keyboard"])(
     "positions New thread suggestions before and after a %s resize",
     async (source) => {

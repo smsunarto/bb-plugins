@@ -8,7 +8,7 @@ import { THREAD_STORAGE_PREFIX } from "./core/file-target";
 type Lease = { baseUrl: string; expiresAtMs: number };
 type VideoUrl = { ok: true; url: string; expiresAtMs: number; owned: false } | LoadFailure;
 // Scoped to a plugin instance; reloads cannot reuse leases issued by an old server.
-const caches = new WeakMap<BbPluginApi, Map<string, Promise<Lease>>>();
+const caches = new WeakMap<BbPluginApi, Map<string, Lease | Promise<Lease>>>();
 const RENEW_MARGIN_MS = 60_000;
 
 /** Resolve only the thread's workspace/storage. A preview must never expose all of /tmp. */
@@ -33,7 +33,7 @@ async function resolveThreadVideo(
         error: "Download remote clips into $BB_THREAD_STORAGE and use that file path.",
       };
     }
-    const roots = await threadRoots(bb, threadId);
+    const roots = await threadRoots(bb, threadId, requested);
     const isStorage = requested.startsWith(THREAD_STORAGE_PREFIX);
     const absolute = path.isAbsolute(requested);
     const candidates = isStorage
@@ -80,13 +80,25 @@ export async function previewThreadVideo(
     }
     const key = JSON.stringify([root.hostId, root.path]);
     const existing = cache.get(key);
-    let lease = existing ? await existing.catch(() => null) : null;
-    if (!lease || lease.expiresAtMs - Date.now() < RENEW_MARGIN_MS) {
-      const fresh = bb.sdk.files.createPreview({ hostId: root.hostId, rootPath: root.path });
+    let lease: Lease;
+    // Replace an expiring lease before yielding, so every clip in the same
+    // frame joins one renewal (including a failed one).
+    if (
+      existing &&
+      (!("expiresAtMs" in existing) || existing.expiresAtMs - Date.now() >= RENEW_MARGIN_MS)
+    ) {
+      lease = await existing;
+    } else {
+      const fresh = bb.sdk.files.createPreview({
+        hostId: root.hostId,
+        rootPath: root.path,
+        signal: AbortSignal.timeout(15_000),
+      });
       cache.set(key, fresh);
       if (cache.size > 128) cache.delete(cache.keys().next().value!);
       try {
         lease = await fresh;
+        if (cache.get(key) === fresh) cache.set(key, lease);
       } catch (cause) {
         if (cache.get(key) === fresh) cache.delete(key);
         throw cause;

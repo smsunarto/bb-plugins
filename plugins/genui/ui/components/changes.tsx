@@ -94,7 +94,7 @@ function useChanges(threadId: string, blockKey: string | null, target: ChangesTa
       rpc.call("project_changes", { threadId, target: wireTarget(target), paths: paths === null ? null : [...paths], blockKey: keep, refresh }),
     { visible },
   );
-  return { ref, ...read };
+  return { ref, visible, ...read };
 }
 
 function ChangesPanel({
@@ -108,10 +108,10 @@ function ChangesPanel({
   target: ChangesTarget;
   paths: readonly string[] | null;
 }) {
-  const { ref, query, refresh, retry } = useChanges(threadId, blockKey, target, paths);
-  const now = useNow();
+  const { ref, visible, query, refresh, retry } = useChanges(threadId, blockKey, target, paths);
   const answer = query.status === "ready" ? query.answer : null;
   const view = answer?.ok ? answer : null;
+  const now = useNow(visible && view !== null && view.scope.kind !== "commit");
   return (
     <div ref={ref} className="min-w-0">
       <Panel

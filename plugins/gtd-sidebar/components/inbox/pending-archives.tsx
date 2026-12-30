@@ -15,6 +15,7 @@ import {
 import { toast } from "sonner";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { bbSaysPlain, drawSettles } from "../../lib/optimistic-settles";
+import { archivedTogether } from "../../lib/settled-threads";
 import { SettleOwner, type SettleBb, type SettleView } from "../../lib/settle-owner";
 import type { ThreadActionTarget } from "../../lib/thread-action-target";
 
@@ -25,6 +26,9 @@ interface ActionRequest {
 }
 
 type Sdk = ReturnType<typeof useSdk>;
+
+/** What one `threads.list` takes. */
+const IDS_PER_READ = 200;
 
 function errorMessage(error: unknown): string | undefined {
   return error instanceof Error && error.message !== "" ? error.message : undefined;
@@ -79,6 +83,29 @@ function settleBb(sdk: Sdk): SettleBb {
     archive: async (threadId) => (await sdk.threads.archive({ threadId })).archivedThreadIds,
     unarchive: async (threadId) => {
       await sdk.threads.unarchive({ threadId });
+    },
+    archivedWith: async ({ id, archivedAt }) => {
+      const { threads } = await sdk.threads.experimental_listDescendants({
+        threadIds: [id],
+        includeArchived: true,
+        includeHidden: true,
+      });
+      const ids = threads.flatMap(({ descendantIds }) => descendantIds);
+      const under: { id: string; archivedAt: number | null }[] = [];
+      for (let at = 0; at < ids.length; at += IDS_PER_READ) {
+        const threadIds = ids.slice(at, at + IDS_PER_READ);
+        under.push(
+          ...(await sdk.threads.list({
+            threadIds,
+            archived: true,
+            includeHidden: true,
+            limit: IDS_PER_READ,
+          })),
+        );
+      }
+      const order = new Map(ids.map((threadId, index) => [threadId, index]));
+      under.sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+      return archivedTogether(archivedAt, under);
     },
     isArchived: async (threadId) => {
       try {

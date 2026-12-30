@@ -43,11 +43,12 @@ export const rpcContract = defineRpcContract({
         sessionId: z.string(),
         upserts: z.array(z.object({ annotation: annotationSchema, bb: bbContextSchema })),
         deletedIds: z.array(z.string()),
+        includeAnnotations: z.boolean().optional(),
       })
       .strict(),
     output: z.object({
       cursor: z.number().int(),
-      annotations: z.array(storedAnnotationSchema),
+      annotations: z.array(storedAnnotationSchema).optional(),
     }),
   },
   pullSession: {

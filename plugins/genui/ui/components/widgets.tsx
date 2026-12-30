@@ -49,7 +49,7 @@ function XMark({ className }: { className?: string }) {
 
 // ── Timer ────────────────────────────────────────────────────────────────
 
-/** Fast enough that the readout turns over within a fifth of a second. */
+/** The countdown has a progress bar between the readout's whole seconds. */
 const TICK_MS = 200;
 
 export function Timer({ props }: { props: Props }) {
@@ -63,19 +63,26 @@ export function Timer({ props }: { props: Props }) {
 
   useEffect(() => {
     if (clock.startedAt === null) return;
-    // Every tick re-reads the wall clock, so throttled background intervals
-    // only delay the repaint, never the time.
-    const tick = () => {
-      const time = Date.now();
-      setNow(time);
-      if (countdown && elapsedMs(clock, time) >= totalMs) {
-        setClock({ banked: totalMs, startedAt: null });
-      }
+    // Align a stopwatch to its next displayed second, including time banked
+    // across pauses. A hidden page catches up from timestamps on return.
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = (elapsed: number) => {
+      const delay = countdown ? Math.min(TICK_MS, totalMs - elapsed) : 1000 - (elapsed % 1000);
+      timer = setTimeout(tick, delay);
     };
-    const interval = setInterval(tick, TICK_MS);
+    const tick = () => {
+      clearTimeout(timer);
+      if (document.visibilityState === "hidden") return;
+      const time = Date.now();
+      const elapsed = elapsedMs(clock, time);
+      setNow(time);
+      if (countdown && elapsed >= totalMs) setClock({ banked: totalMs, startedAt: null });
+      else schedule(elapsed);
+    };
+    if (document.visibilityState !== "hidden") schedule(elapsedMs(clock, Date.now()));
     document.addEventListener("visibilitychange", tick);
     return () => {
-      clearInterval(interval);
+      clearTimeout(timer);
       document.removeEventListener("visibilitychange", tick);
     };
   }, [clock, countdown, totalMs]);

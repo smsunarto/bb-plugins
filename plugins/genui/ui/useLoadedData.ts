@@ -8,6 +8,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useRpc, useSettings } from "@get-bb/plugin-sdk/app";
 import { collectLoads, dataKey, type DataRequest, type LoadedData, type Program } from "../core";
 import type { rpcContract } from "../server";
+import { THREAD_STORAGE_PREFIX } from "../core/file-target";
+import { mapLimit } from "../project/map-limit";
 import { persistedStore } from "./reservedHeight";
 import { settingUpDelay } from "./components/project-logic";
 import type { ImageLoader, ImageSize, ImageUrl, TextFile, VideoUrl } from "./runtime";
@@ -142,12 +144,21 @@ function useLoaders(scope: FileScope): Loaders {
  */
 const LOADED = new Map<string, LoadedData>();
 const MAX_LOADED = 200;
+const FILE_CONCURRENCY = 8;
+const MAX_TEXT_CHARS = 16 * 1024 * 1024;
+let textChars = 0;
+const textLength = (data: LoadedData | undefined) => data?.ok && typeof data.value === "string" ? data.value.length : 0;
 
 function remember(key: string, loaded: LoadedData): void {
   if (!loaded.ok) return;
+  textChars += textLength(loaded) - textLength(LOADED.get(key));
   LOADED.delete(key);
   LOADED.set(key, loaded);
-  if (LOADED.size > MAX_LOADED) LOADED.delete(LOADED.keys().next().value!);
+  for (const [old, data] of LOADED) {
+    if (LOADED.size <= MAX_LOADED && textChars <= MAX_TEXT_CHARS) break;
+    textChars -= textLength(data);
+    LOADED.delete(old);
+  }
 }
 
 /** The spec's files keyed by `dataKey`; a request still in flight has no entry. */
@@ -156,39 +167,64 @@ export function useLoadedData(scope: FileScope, program: Program | null): Readon
   const scopeKey = scope === "gallery" ? "gallery" : scope.threadId;
   // Streaming recompiles the program often; refetch only when the requests change.
   const requestsKey = useMemo(() => (program === null ? "[]" : JSON.stringify(collectLoads(program))), [program]);
-  const [data, setData] = useState<ReadonlyMap<string, LoadedData>>(() => {
+  const requests = useMemo(() => JSON.parse(requestsKey) as DataRequest[], [requestsKey]);
+  const warm = useMemo(() => {
     const found = new Map<string, LoadedData>();
-    for (const request of JSON.parse(requestsKey) as DataRequest[]) {
-      const hit = LOADED.get(`${scopeKey}|${dataKey(request)}`);
-      if (hit !== undefined) found.set(dataKey(request), hit);
+    for (const request of requests) {
+      const key = dataKey(request);
+      const hit = LOADED.get(`${scopeKey}|${key}`);
+      if (hit !== undefined) found.set(key, hit);
     }
     return found;
-  });
+  }, [requests, scopeKey]);
+  const [answers, setAnswers] = useState({ scopeKey, data: warm });
+  const data = answers.scopeKey === scopeKey ? answers.data : warm;
 
   useEffect(() => {
-    const requests = JSON.parse(requestsKey) as DataRequest[];
     const missing = requests.filter((request) => !data.has(dataKey(request)));
     if (missing.length === 0) return;
     let live = true;
-    for (const request of missing) {
+    // Commit answers that settle together with one copy of the map. Each
+    // batch is visible immediately, even if a sibling never answers.
+    let batch = new Map<string, LoadedData>();
+    const publish = () => {
+      if (!live) return;
+      const ready = batch;
+      batch = new Map();
+      setAnswers((previous) => {
+        const next = new Map(previous.scopeKey === scopeKey ? previous.data : warm);
+        for (const [key, loaded] of ready) next.set(key, loaded);
+        return { scopeKey, data: next };
+      });
+    };
+    const read = async (request: DataRequest) => {
+      if (!live) return;
       const key = dataKey(request);
-      loaders.data(request.path, request.raw).then(
-        (loaded) => {
-          remember(`${scopeKey}|${key}`, loaded);
-          if (live) setData((previous) => new Map(previous).set(key, loaded));
-        },
-        (cause: unknown) => {
-          const error = cause instanceof Error ? cause.message : String(cause);
-          if (live) setData((previous) => new Map(previous).set(key, { ok: false, error }));
-        },
-      );
-    }
+      const cacheKey = `${scopeKey}|${key}`;
+      let loaded: LoadedData;
+      try {
+        loaded = LOADED.get(cacheKey) ?? await loaders.data(request.path, request.raw);
+      } catch (cause) {
+        loaded = { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      }
+      if (!live) return;
+      remember(cacheKey, loaded);
+      if (!batch.size) queueMicrotask(publish);
+      batch.set(key, loaded);
+    };
+    // A checkout still being created may keep its reads pending. Storage
+    // has a different host and can already serve its own files.
+    const storage: DataRequest[] = [];
+    const workspace: DataRequest[] = [];
+    for (const request of missing) (request.path.startsWith(THREAD_STORAGE_PREFIX) ? storage : workspace).push(request);
+    void mapLimit(workspace, FILE_CONCURRENCY, read);
+    void mapLimit(storage, FILE_CONCURRENCY, read);
     return () => {
       live = false;
     };
-    // `data` is read only to skip requests already loaded; re-running on each
-    // arrival would refetch the requests still in flight.
-  }, [loaders, requestsKey, scopeKey]);
+    // Re-running on each answer would restart the queue for outstanding reads.
+    // oxlint-disable-next-line react/exhaustive-deps
+  }, [loaders, requests, scopeKey, warm]);
 
   return data;
 }
