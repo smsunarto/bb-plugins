@@ -29,44 +29,33 @@ export function regionAtPoint(regions: readonly Region[], placed: Placement, poi
 export const DEFAULT_TOLERANCE = 8;
 export const MAX_TOLERANCE = 64;
 
-export interface PixelDiff {
-  /** 1 where the pixel differs beyond the tolerance, row-major. */
-  readonly mask: Uint8Array;
-  readonly changed: number;
-  readonly total: number;
-}
-
 /**
- * Compares two RGBA buffers of the same `width`×`height`. A pixel changed
- * when any premultiplied channel (or alpha) differs by more than `tolerance`
- * of 255, so two fully transparent pixels match whatever colour they carry.
+ * One byte per pixel, shared across tolerance changes. The threshold is an
+ * integer, so rounding a fractional premultiplied difference up preserves
+ * the strict comparison. Most screenshots are completely opaque.
  */
-export function pixelDiff(
-  a: ArrayLike<number>,
-  b: ArrayLike<number>,
-  width: number,
-  height: number,
-  tolerance: number,
-): PixelDiff {
-  const total = Math.max(0, width * height);
-  const mask = new Uint8Array(total);
-  let changed = 0;
-  for (let pixel = 0, offset = 0; pixel < total; pixel++, offset += 4) {
-    const alphaA = a[offset + 3] ?? 0;
-    const alphaB = b[offset + 3] ?? 0;
-    let delta = Math.abs(alphaA - alphaB);
-    if (delta <= tolerance) {
-      for (let channel = 0; channel < 3 && delta <= tolerance; channel++) {
-        const d = Math.abs(((a[offset + channel] ?? 0) * alphaA - (b[offset + channel] ?? 0) * alphaB) / 255);
-        if (d > delta) delta = d;
-      }
-    }
-    if (delta > tolerance) {
-      mask[pixel] = 1;
-      changed++;
+export function pixelDeltas(a: ArrayLike<number>, b: ArrayLike<number>, width: number, height: number): Uint8Array {
+  const deltas = new Uint8Array(width * height);
+  for (let pixel = 0, offset = 0; pixel < deltas.length; pixel++, offset += 4) {
+    const alphaA = a[offset + 3]!;
+    const alphaB = b[offset + 3]!;
+    if (alphaA === 255 && alphaB === 255) {
+      deltas[pixel] = Math.max(
+        Math.abs(a[offset]! - b[offset]!),
+        Math.abs(a[offset + 1]! - b[offset + 1]!),
+        Math.abs(a[offset + 2]! - b[offset + 2]!),
+      );
+    } else {
+      const largest = Math.max(
+        Math.abs(alphaA - alphaB) * 255,
+        Math.abs(a[offset]! * alphaA - b[offset]! * alphaB),
+        Math.abs(a[offset + 1]! * alphaA - b[offset + 1]! * alphaB),
+        Math.abs(a[offset + 2]! * alphaA - b[offset + 2]! * alphaB),
+      );
+      deltas[pixel] = Math.ceil(largest / 255);
     }
   }
-  return { mask, changed, total };
+  return deltas;
 }
 
 export interface Region {
@@ -79,22 +68,23 @@ export interface Region {
 }
 
 /**
- * Boxes around the changed pixels of `mask`: pixels are binned into `cell`-px
+ * Boxes around the pixels with a difference above the tolerance: pixels are binned into `cell`-px
  * cells, touching cells and cells with up to `gap` empty cells between them join one region (so a changed
  * word is one box, not one per letter), each box is fitted tightly to its
  * pixels, and boxes that overlap merge. Largest first; past `max`, `more`
  * counts the regions left out.
  */
 export function changedRegions(
-  mask: Uint8Array,
+  deltas: Uint8Array,
   width: number,
   height: number,
-  { cell = 8, gap = 2, max = 40 }: { cell?: number; gap?: number; max?: number } = {},
-): { regions: Region[]; more: number } {
+  { cell = 8, gap = 2, max = 40, tolerance = 0 }: { cell?: number; gap?: number; max?: number; tolerance?: number } = {},
+): { regions: Region[]; more: number; changed: number } {
   const columns = Math.ceil(width / cell);
   const rows = Math.ceil(height / cell);
   const cells = columns * rows;
-  if (cells === 0) return { regions: [], more: 0 };
+  if (cells === 0) return { regions: [], more: 0, changed: 0 };
+  let changed = 0;
   // Per cell: changed count and the tight bounds of its changed pixels.
   const count = new Uint32Array(cells);
   const bounds = new Int32Array(cells * 4);
@@ -102,7 +92,8 @@ export function changedRegions(
     const row = y * width;
     const cellRow = Math.floor(y / cell) * columns;
     for (let x = 0; x < width; x++) {
-      if (mask[row + x] !== 1) continue;
+      if (deltas[row + x]! <= tolerance) continue;
+      changed++;
       const index = cellRow + Math.floor(x / cell);
       const at = index * 4;
       if (count[index] === 0) {
@@ -176,6 +167,7 @@ export function changedRegions(
   return {
     regions: boxes.slice(0, max).map((box) => ({ x: box.x0, y: box.y0, width: box.x1 - box.x0 + 1, height: box.y1 - box.y0 + 1, pixels: box.pixels })),
     more: Math.max(0, boxes.length - max),
+    changed,
   };
 }
 

@@ -20,6 +20,7 @@ vi.mock("./iconButton", () => ({
 }));
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 const photo = (src: string, label: string) => ({ src, label, named: true, meta: [], note: null });
@@ -37,7 +38,8 @@ vi.stubGlobal(
     disconnect() {}
   },
 );
-function stage(mode: React.ComponentProps<typeof Stage>["mode"]) {
+type Props = React.ComponentProps<typeof Stage>;
+function stage(mode: Props["mode"], diff: Props["diff"] = { status: "waiting" }) {
   vi.useFakeTimers();
   calls.length = 0;
   const props: React.ComponentProps<typeof Stage> = {
@@ -49,7 +51,7 @@ function stage(mode: React.ComponentProps<typeof Stage>["mode"]) {
     view: FIT_VIEW,
     referenceImage: decoded("blob:a"),
     candidateImage: decoded("blob:b"),
-    diff: { status: "waiting" },
+    diff,
     wipe: 0.5,
     opacity: 0.5,
     blinking: false,
@@ -63,9 +65,50 @@ function stage(mode: React.ComponentProps<typeof Stage>["mode"]) {
     setTolerance: vi.fn(),
     setSelected: vi.fn(),
   };
-  return render(<Stage {...props} />);
+  const page = render(<Stage {...props} />);
+  return {
+    ...page,
+    update: (next: Partial<Props>) => page.rerender(<Stage {...props} {...next} />),
+  };
 }
 const wait = () => act(() => void vi.advanceTimersByTime(400));
+
+it("only paints changed pixels in Difference mode and reuses the canvas across zooms", () => {
+  const putImageData = vi.fn();
+  const createImageData = vi.fn((width: number, height: number) => ({
+    data: new Uint8ClampedArray(width * height * 4),
+  }));
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+    () => ({ putImageData, createImageData }) as never,
+  );
+  const encode = vi.spyOn(HTMLCanvasElement.prototype, "toDataURL");
+  const diff = {
+    status: "ready",
+    deltas: Uint8Array.of(8, 9),
+    changed: 1,
+    total: 2,
+    regions: [],
+    more: 0,
+    tolerance: 8,
+    grid: { width: 2, height: 1, scale: 1 },
+  } as const;
+  const page = stage("side", diff);
+  page.update({ mode: "wipe" });
+  page.update({ mode: "overlay" });
+  expect(createImageData).not.toHaveBeenCalled();
+  page.update({ mode: "difference" });
+  expect(createImageData).toHaveBeenCalledWith(2, 1);
+  expect(putImageData).toHaveBeenCalledWith(
+    { data: Uint8ClampedArray.of(0, 0, 0, 0, 255, 0, 80, 255) },
+    0,
+    0,
+  );
+  page.update({ mode: "difference", view: { ...FIT_VIEW, zoom: 2 } });
+  expect(putImageData).toHaveBeenCalledTimes(1);
+  page.update({ mode: "difference", diff: { ...diff, tolerance: 9, changed: 0 } });
+  expect(page.container.querySelector("canvas")).toBeNull();
+  expect(encode).not.toHaveBeenCalled();
+});
 
 it("side by side, a press on a picture is the one way to open it", () => {
   const page = stage("side");
