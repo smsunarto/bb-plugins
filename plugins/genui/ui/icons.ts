@@ -1,5 +1,6 @@
 // BB's built-in icon names, vendored from BB's shared-ui (`CORE_ICON_MAP` keys
-// in components/ui/icon.tsx and `EXTENDED_ICON_NAMES` in icon-registry.ts).
+// in components/ui/icon.tsx and `EXTENDED_ICON_NAMES` in icon-registry.ts) at bb
+// 0.52.1; bb 0.52.0 draws its fallback for Infinity and Sparkles.
 // BB draws any other name as its Zap fallback, so names a spec writes are
 // resolved here first: models write lucide/heroicons names in any case.
 
@@ -86,6 +87,7 @@ const BB_ICON_NAMES = [
   "ChevronUp",
   "ChevronsDown",
   "ChevronsUp",
+  "ChildThread",
   "CircleArrowShrink",
   "Clean",
   "Clock",
@@ -106,6 +108,7 @@ const BB_ICON_NAMES = [
   "Discord",
   "DiscordLogo",
   "DateTime",
+  "FolderSearch",
   "Github",
   "GithubLogo",
   "DragDropHorizontal",
@@ -133,9 +136,11 @@ const BB_ICON_NAMES = [
   "GitPullRequestDraft",
   "Globe",
   "GridView",
+  "Infinity",
   "Keyboard",
   "Laptop",
   "Layers",
+  "LayoutList",
   "Limitation",
   "Link",
   "ListEnd",
@@ -144,6 +149,7 @@ const BB_ICON_NAMES = [
   "Mail",
   "MailOpen",
   "Maximize2",
+  "Megaphone02",
   "Mic",
   "Minus",
   "Minimize2",
@@ -174,6 +180,8 @@ const BB_ICON_NAMES = [
   "SortingZA01",
   "SortingOneNine",
   "SortingNineOne",
+  "Space",
+  "Sparkles",
   "Square",
   "SquareUnlock02",
   "Star",
@@ -303,6 +311,9 @@ const ALIASES: Record<string, BbIconName> = {
   minimize: "Minimize2",
   collapse: "Minimize2",
   attachment: "Paperclip",
+  megaphone: "Megaphone02",
+  announcement: "Megaphone02",
+  sparkle: "Sparkles",
   bolt: "Zap",
   lightning: "Zap",
 };

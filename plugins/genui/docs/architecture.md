@@ -26,7 +26,8 @@ The internals behind [the README](../README.md): how agents learn the language, 
      in `examples.ts`) and the example pages in `gallery/app/`, which
      `core/appLint.test.ts` keeps lint-clean.
    - `check_ui` compiles a block with its files loaded and
-     returns the errors (wrong Snippet ranges, unreadable files) and the
+     returns the errors (wrong Snippet ranges, unreadable files, images
+     that don't load) and the
      text version of what the user will see. It also tries the block's
      inputs the way a reader would (`core/probe.ts`, at most 24 per
      block, each from the initial state): sliders and steppers at both

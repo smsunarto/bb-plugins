@@ -146,6 +146,36 @@ it("checks videos after input changes and posters through the image loader", asy
   expect(result.report).toContain("Open in BB to play");
 });
 
+describe("web images", () => {
+  const check = (spec: string, load: (url: string) => Promise<{ ok: true } | { ok: false; error: string }>) =>
+    checkSpec(spec, async () => ({ ok: false, error: "unused" }), undefined, undefined, undefined, undefined, load);
+
+  it("fails a block whose web image doesn't load, checking each link once", async () => {
+    const urls: string[] = [];
+    const result = await check(
+      'Card("Trip", [Image("https://example.com/a.png"), Image("https://example.com/a.png"), Gallery(["https://example.com/gone.png", "local.png"])])',
+      async (url) => {
+        urls.push(url);
+        return url.endsWith("a.png") ? { ok: true } : { ok: false, error: "the server answered 404" };
+      },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.report).toContain("https://example.com/gone.png: the server answered 404");
+    expect(urls).toEqual(["https://example.com/a.png", "https://example.com/gone.png"]);
+  });
+
+  it("refuses an http:// image without fetching it", async () => {
+    const urls: string[] = [];
+    const result = await check('Card("Trip", [Image("http://example.com/a.png")])', async (url) => {
+      urls.push(url);
+      return { ok: true };
+    });
+    expect(result.ok).toBe(false);
+    expect(result.report).toContain("https");
+    expect(urls).toEqual([]);
+  });
+});
+
 describe("mayHaveUiBlock", () => {
   const broken = 'Card("Plan", [Choice("Plan", ["Basic", "Pro"])])';
   it("finds every fence brokenUiBlocks reads", () => {
