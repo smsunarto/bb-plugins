@@ -20,6 +20,10 @@ test("agy gets no other sign-in than the keyring's", () => {
     GOOGLE_APPLICATION_CREDENTIALS: "/adc.json",
     GOOGLE_GENAI_USE_VERTEXAI: "1",
     SSH_CONNECTION: "1",
+    AGY_ACCESS_TOKEN: "t",
+    google_client_secret: "s",
+    ANTIGRAVITY_PASSWORD: "p",
+    CLOUDSDK_PRIVATE_KEY: "k",
     OTHER: "1",
   };
   expect(agyEnv(env)).toEqual({

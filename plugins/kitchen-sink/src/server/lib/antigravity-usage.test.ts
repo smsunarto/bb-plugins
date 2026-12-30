@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expectEnded, fakeBinary, written } from "./antigravity-cli.fixture.ts";
-import { modelGroup, parseUsage, quotaNotice, readAgyUsage } from "./antigravity-usage.ts";
+import { modelGroup, parseUsage, turnStop, readAgyUsage } from "./antigravity-usage.ts";
 
 const NOW = Date.parse("2026-12-29T12:00:00Z");
 const HOUR = 60 * 60_000;
@@ -81,20 +81,35 @@ test("models belong to agy's two groups", () => {
 test("agy's notice is read with its countdown, only as a turn's last line", () => {
   const notice = (rest: string) => `⚠ Individual quota reached.${rest}`;
   const upgrade = " Please upgrade your subscription to increase your limits.";
-  const read = (text: string | null, failed = false) => quotaNotice(text, NOW, failed);
-  expect(read(`\n${notice(`${upgrade} Resets in 2m11s.`)}\n`)).toEqual({ backAt: NOW + 131_000 });
+  const read = (text: string | null, failed = false) => turnStop(text, NOW, failed);
+  expect(read(`\n${notice(`${upgrade} Resets in 2m11s.`)}\n`)).toEqual({
+    signedOut: false,
+    backAt: NOW + 131_000,
+  });
   expect(read(`Some work.\n${notice(`${upgrade} Resets in 3d4h5m6s.`)}`)).toEqual({
+    signedOut: false,
     backAt: NOW + (((3 * 24 + 4) * 60 + 5) * 60 + 6) * 1000,
   });
-  expect(read(notice(""))).toEqual({ backAt: null });
+  expect(read(notice(""))).toEqual({ signedOut: false, backAt: null });
   // A countdown agy wouldn't write is no countdown.
-  expect(read(notice(` Resets in ${"9".repeat(310)}d.`))).toEqual({ backAt: null });
+  expect(read(notice(` Resets in ${"9".repeat(310)}d.`))).toEqual({
+    signedOut: false,
+    backAt: null,
+  });
   expect(read(`It said "${notice("")}"`)).toBeNull();
   expect(read(`${notice("")}\nThen it went on.`)).toBeNull();
   expect(read(null)).toBeNull();
-  expect(read("Provider error\nRESOURCE_EXHAUSTED (code 429)", true)).toEqual({ backAt: null });
+  expect(read("Provider error\nRESOURCE_EXHAUSTED (code 429)", true)).toEqual({
+    signedOut: false,
+    backAt: null,
+  });
   expect(read("Provider error\nRESOURCE_EXHAUSTED (code 429)")).toBeNull();
   expect(read("Command failed", true)).toBeNull();
+  // A refused sign-in, only when the turn failed on it.
+  for (const words of ["Authentication required. Please sign in.", "error: please sign in again"]) {
+    expect(read(words, true)).toEqual({ signedOut: true, backAt: null });
+    expect(read(words)).toBeNull();
+  }
 });
 
 async function fakeAgy(script: string) {

@@ -41,7 +41,7 @@ export async function loadSwitchState(kv: Kv): Promise<SwitchState> {
 export const saveSwitchState = (kv: Kv, state: SwitchState) => kv.set(KV_KEY, state);
 
 /** Record that `account` has nothing left for `group` until `until`. */
-export function setOut(
+function setOut(
   state: SwitchState,
   account: string,
   group: ModelGroup,
@@ -72,18 +72,20 @@ export const usable = (
 ) => !state.refused.includes(account) && outUntil(state, account, groups, now) === null;
 
 /**
- * The model groups an account has to serve: those of the running turns and the
+ * The model groups an account has to serve: those of the turns in use and the
  * one about to start, or the latter's alone when no account has them all. With
  * neither, the latest turn's.
  */
 export function groupsToServe(
   state: SwitchState,
   order: readonly string[],
-  running: ReadonlyArray<ModelGroup | null>,
+  inUse: ReadonlyArray<{ group: ModelGroup | null }>,
   starting: ModelGroup | null,
   now: number,
 ): ModelGroup[] {
-  const all = [...new Set([...running, starting])].filter((group) => group !== null);
+  const all = [...new Set([...inUse.map((turn) => turn.group), starting])].filter(
+    (group) => group !== null,
+  );
   if (all.length === 0) return [state.group];
   const served = order.some((account) => usable(state, account, all, now));
   return served || starting === null ? all : [starting];
@@ -136,6 +138,27 @@ export function recordReading(
   }
 }
 
+/** Take in what stopped a turn on `account`. A quota stop for an unknown group says nothing. */
+export function recordStop(
+  state: SwitchState,
+  account: string,
+  stop: { signedOut: boolean; backAt: number | null; group: ModelGroup | null },
+  now: number,
+): void {
+  if (stop.signedOut) return recordReading(state, account, { status: "signed-out" }, now);
+  if (stop.group === null) return;
+  // agy's countdown is for one limit; a reading may know of a later one.
+  const known = state.out[account]?.[stop.group] ?? 0;
+  setOut(state, account, stop.group, Math.max(stop.backAt ?? 0, known), now);
+}
+
+/** Drop the times that have passed. */
+export function dropResets(state: SwitchState, now: number): void {
+  for (const out of Object.values(state.out)) {
+    for (const group of groupSchema.options) if ((out[group] ?? now) <= now) delete out[group];
+  }
+}
+
 /** Drop what stands against an account, so it is tried again. */
 export function forget(state: SwitchState, account: string): void {
   delete state.out[account];
@@ -160,7 +183,9 @@ export function switchView(state: SwitchState, view: AccountsView, now: number):
     outUntil: outUntil(state, email, [group], now),
     signInFailed: refused.includes(email),
   }));
-  const times = accounts.flatMap((account) => account.outUntil ?? []);
+  const times = accounts.flatMap((account) =>
+    account.signInFailed ? [] : (account.outUntil ?? []),
+  );
   const noneLeft = accounts.every((account) => account.signInFailed || account.outUntil !== null);
   return {
     enabled,

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { AGY_SERVICE, createAntigravityAccounts, signInInfo } from "./antigravity-accounts.ts";
 import { createAntigravityAutoSwitch } from "./antigravity-auto-switch.ts";
-import { loadSwitchState } from "./antigravity-switch-state.ts";
+import { loadSwitchState, type SwitchState } from "./antigravity-switch-state.ts";
 import type { ModelGroup, UsageReading } from "./antigravity-usage.ts";
 
 /** A made-up account. */
@@ -59,6 +60,7 @@ function machine(emails: string[] = [A, B], options: { admitMs?: number } = {}) 
     duringCloud: async () => {},
     duringRunning: async () => {},
     duringLatest: async () => {},
+    duringIsRunning: async () => {},
     /** Runs before the keyring takes a write; throw to lose power there. */
     beforeWrite: () => {},
     afterWrite: () => {},
@@ -132,7 +134,11 @@ function machine(emails: string[] = [A, B], options: { admitMs?: number } = {}) 
           await world.duringRunning();
           return running;
         },
-        isRunning: async (id) => world.running.has(id),
+        isRunning: async (id) => {
+          const running = world.running.has(id);
+          await world.duringIsRunning();
+          return running;
+        },
         latest: async (id) => {
           await world.duringLatest();
           return {
@@ -171,8 +177,7 @@ function machine(emails: string[] = [A, B], options: { admitMs?: number } = {}) 
     },
     /** A turn starts, in bb's own order: its model, its environment, then the message on record. */
     async turn(id: string, group: ModelGroup = "gemini") {
-      m.auto.requested(id, group);
-      const account = await m.auto.accountFor(id);
+      const account = await m.auto.accountFor(id, group);
       world.models.set(id, group);
       world.requests.set(id, `request-${++requests}`);
       world.running.add(id);
@@ -203,7 +208,7 @@ function expectIntact(m: ReturnType<typeof machine>, emails = [A, B]) {
 /** Holds the first call to `hook` until released, and tells when it was reached. */
 function hold(
   world: ReturnType<typeof machine>["world"],
-  hook: "duringRead" | "duringRunning" | "duringLatest",
+  hook: "duringRead" | "duringCloud" | "duringRunning" | "duringLatest" | "duringIsRunning",
 ) {
   let release = () => {};
   const reached = new Promise<void>((resolve) => {
@@ -226,7 +231,7 @@ test("the first account running out makes the second one active within a minute"
   expect(view.lastSwitch).toEqual({ at: START + MINUTE, reason: "ran-out" });
   expect(view.accounts.get(A)).toEqual({ outUntil: START + 2 * HOUR, signInFailed: false });
   // The turn that was running keeps its account; the next one gets the new one.
-  expect(await m.auto.accountFor("t1")).toBe(A);
+  expect(await m.auto.accountFor("t1", "gemini")).toBe(A);
   expect(await m.turn("t2")).toBe(B);
   expectIntact(m);
 });
@@ -278,7 +283,7 @@ test("the first account comes back when its limit resets, and a running turn is 
   expect(m.signedIn()).toBe(A);
   expect((await m.view()).lastSwitch).toEqual({ at: START + HOUR, reason: "reset" });
   // A message into the running turn keeps its account, so bb doesn't restart it.
-  expect(await m.auto.accountFor("t2")).toBe(B);
+  expect(await m.auto.accountFor("t2", "gemini")).toBe(B);
   expect(await m.turn("t3")).toBe(A);
   expectIntact(m);
 });
@@ -557,7 +562,7 @@ test("a restart on the second account keeps it, the order and the run-outs", asy
   expect(accounts.map((account) => account.email)).toEqual([A, B]);
   expect(auto.lastSwitch).toEqual({ at: START + MINUTE, reason: "ran-out" });
   // The running turn is still known to be A's.
-  expect(await m.auto.accountFor("t1")).toBe(A);
+  expect(await m.auto.accountFor("t1", "gemini")).toBe(A);
   await m.minute(60);
   expect(m.signedIn()).toBe(A);
 });
@@ -793,7 +798,7 @@ test("F2: a turn that starts during a reading gets the account in the keyring, b
   await check;
   expect(m.signedIn()).toBe(B);
   // The turn isn't moved, and its own notice counts for A.
-  expect(await m.auto.accountFor("t2")).toBe(A);
+  expect(await m.auto.accountFor("t2", "gemini")).toBe(A);
   await m.end("t2", NOTICE);
   expect(m.world.resumed).toEqual(["t2"]);
   expect((await m.view()).accounts.get(B)?.outUntil).toBeNull();
@@ -819,7 +824,7 @@ test("F4: a turn that starts or ends while bb lists the running ones stays as it
   listing.release();
   await check;
   expect(ends.world.reads).toEqual([]);
-  expect(await ends.auto.accountFor("t1")).toBe(A);
+  expect(await ends.auto.accountFor("t1", "gemini")).toBe(A);
 
   const starts = machine();
   const listingToo = hold(starts.world, "duringRunning");
@@ -829,12 +834,12 @@ test("F4: a turn that starts or ends while bb lists the running ones stays as it
   listingToo.release();
   await checkToo;
   await starts.auto.pick(B);
-  expect(await starts.auto.accountFor("t2")).toBe(A);
+  expect(await starts.auto.accountFor("t2", "gemini")).toBe(A);
 
   // A turn whose end bb never told is over at the next check.
   starts.world.running.delete("t2");
   await starts.minute();
-  expect(await starts.auto.accountFor("t2")).toBe(B);
+  expect(await starts.auto.accountFor("t2", "gemini")).toBe(B);
 });
 
 test("F5: the end of a turn that a newer one has replaced sends nothing", async () => {
@@ -907,4 +912,201 @@ test("F7: a damaged state keeps what can be read and never turns switching on", 
     expect((await load(damaged)).enabled).toBe(false);
   }
   expect((await loadSwitchState(machine().store)).enabled).toBe(true);
+});
+
+// What the second review reproduced: events that arrive close together.
+
+/** Puts facts in the stored state, as earlier turns would have. */
+const store = (m: ReturnType<typeof machine>, state: Partial<SwitchState>) =>
+  m.kv.set("antigravity-auto-switch", JSON.stringify({ enabled: true, ...state }));
+
+test("F17: a turn that starts while the last one's run-out is looked into gets the next account", async () => {
+  for (const next of ["t1", "t2"]) {
+    const m = machine();
+    await m.turn("t1");
+    const cloud = hold(m.world, "duringCloud");
+    const end = m.end("t1", NOTICE);
+    await cloud.reached;
+    const started = m.turn(next);
+    cloud.release();
+    expect(await started).toBe(B);
+    await end;
+    expect((await m.outs())[A]).toEqual({ gemini: START + 2 * HOUR });
+    // The thread's own next turn goes on by itself.
+    expect(m.world.resumed).toEqual(next === "t1" ? [] : ["t1"]);
+  }
+});
+
+test("F18: a turn counts from the moment it has its account, and stops counting if it never runs", async () => {
+  const m = machine();
+  store(m, { out: { [A]: { "claude-gpt": START + 2 * HOUR } } });
+  const accounts = await Promise.all([
+    m.auto.accountFor("t1", "claude-gpt"),
+    m.auto.accountFor("t2", "gemini"),
+  ]);
+  expect(accounts).toEqual([B, B]);
+  expect(m.world.writes).toEqual([B]);
+  m.world.now += 2 * MINUTE;
+  expect(await m.turn("t3", "gemini")).toBe(A);
+});
+
+test("F19: Google Cloud turned on while a run-out is dealt with: nothing is sent", async () => {
+  // Turned on while bb looks up the thread's message, or once the run-out is on record.
+  for (const moment of ["latest", "recorded"]) {
+    const m = machine();
+    await m.turn("t1");
+    m.out(A, START + 2 * HOUR);
+    await m.minute();
+    let asked = 0;
+    m.world.duringCloud = async () => {
+      if (moment === "recorded" && ++asked === 2) m.world.cloud = true;
+    };
+    m.world.duringLatest = async () => {
+      if (moment === "latest") m.world.cloud = true;
+    };
+    await m.end("t1", NOTICE);
+    expect(m.world.cloud).toBe(true);
+    expect(m.world.resumed).toEqual([]);
+  }
+});
+
+test("F20: with switching off or one account, the end of a turn records nothing", async () => {
+  const off = machine();
+  await off.auto.setEnabled(false);
+  for (const m of [off, machine([A])]) {
+    await m.turn("t1");
+    await m.end("t1", NOTICE);
+    await m.turn("t1");
+    await m.end("t1", "Authentication required. Please sign in.", { failed: true });
+    expect(await m.outs()).toEqual({});
+    expect((await loadSwitchState(m.store)).refused).toEqual([]);
+  }
+});
+
+test("F20: a thread that goes on from account to account stops after the last one", async () => {
+  const m = machine([A, B, C]);
+  for (const account of [A, B, C]) {
+    expect(await m.turn("t1")).toBe(account);
+    await m.end("t1", NOTICE);
+  }
+  expect(m.world.resumed).toEqual(["t1", "t1"]);
+  expect(await m.turn("t1")).toBe(C);
+  await m.end("t1", NOTICE);
+  expect(m.world.resumed).toEqual(["t1", "t1"]);
+  expect(m.world.writes).toEqual([B, C]);
+});
+
+test("F21: a turn that fails on a refused sign-in goes on with the next account", async () => {
+  const m = machine([A, B, C]);
+  await m.turn("t1");
+  await m.end("t1", NOTICE);
+  expect(await m.turn("t1")).toBe(B);
+  const refused = "Provider error\nAuthentication required. Please sign in.";
+  await m.end("t1", refused, { failed: true });
+  expect(m.signedIn()).toBe(C);
+  expect(m.world.resumed).toEqual(["t1", "t1"]);
+  const view = await m.view();
+  expect(view.lastSwitch?.reason).toBe("sign-in");
+  expect(view.accounts.get(B)).toEqual({ outUntil: null, signInFailed: true });
+  // Those words in an answer say nothing.
+  await m.turn("t1");
+  await m.end("t1", refused);
+  expect(m.signedIn()).toBe(C);
+  expectIntact(m, [A, B, C]);
+});
+
+test("F22: while Google Cloud is on, a pick stays and a reading under way is not stored", async () => {
+  const m = machine();
+  await m.auto.pick(B);
+  store(m, { out: { [A]: { gemini: START + HOUR }, [B]: { gemini: START + HOUR } } });
+  m.world.cloud = true;
+  await m.view();
+  await m.turn("t1");
+  expect((await m.accounts.reconcile()).picked).toBe(B);
+
+  const late = machine();
+  await late.turn("t1");
+  late.out(A, START + HOUR);
+  late.world.duringRead = async () => {
+    late.world.cloud = true;
+  };
+  await late.minute();
+  expect(await late.outs()).toEqual({});
+});
+
+test("F23: a start that timed out does nothing when its place in the queue comes", async () => {
+  const m = machine([A, B], { admitMs: 20 });
+  let signedIn = () => {};
+  const signIn = m.auto.signIn(() => new Promise((resolve) => (signedIn = resolve)));
+  let lookups = 0;
+  m.world.duringLatest = async () => void lookups++;
+  expect(await m.auto.accountFor("t1", null)).toBeNull();
+  signedIn();
+  await signIn;
+  await m.auto.setEnabled(true);
+  expect(lookups).toBe(0);
+});
+
+test("F23: a slow answer about a running turn counts in the time, and leaves a newer turn's record", async () => {
+  const m = machine([A, B], { admitMs: 100 });
+  const asked = hold(m.world, "duringIsRunning");
+  const first = m.auto.accountFor("t1", "gemini");
+  await asked.reached;
+  expect(await Promise.race([first, sleep(1000).then(() => "held up")])).toBeNull();
+  expect(await m.turn("t1")).toBe(A);
+  asked.release();
+  await sleep(5);
+  await m.end("t1", NOTICE);
+  expect((await m.outs())[A]?.gemini).toBe(START + 2 * HOUR);
+  expect(m.world.resumed).toEqual(["t1"]);
+});
+
+test("F23: an ending that is slow to read holds no start up, and still counts", async () => {
+  const m = machine([A, B], { admitMs: 400 });
+  await m.turn("t1");
+  let read = (_text: string) => {};
+  m.world.running.delete("t1");
+  const end = m.auto.ended("t1", {
+    text: new Promise<string>((resolve) => (read = resolve)),
+    failed: false,
+    resume: true,
+  });
+  expect(await m.turn("t2")).toBe(A);
+  read(NOTICE);
+  await end;
+  expect(m.signedIn()).toBe(B);
+  expect(m.world.resumed).toEqual(["t1"]);
+
+  // One that can't be read at all says nothing.
+  await m.end("t2", null, { text: Promise.reject(new Error("The thread is gone")) });
+  expect(m.world.warnings).toEqual(["Antigravity turn's ending not read: The thread is gone"]);
+  expect(await m.turn("t2")).toBe(B);
+});
+
+test("F24: after a refused account, the turn's own model decides again", async () => {
+  const m = machine([A, B, C]);
+  m.files.set(B, "{ damaged");
+  store(m, {
+    out: { [A]: { gemini: START + HOUR }, [C]: { "claude-gpt": START + HOUR } },
+  });
+  // B would serve both turns. Without it, C has what the second one needs.
+  expect(await m.turn("t1", "claude-gpt")).toBe(A);
+  expect(await m.turn("t2", "gemini")).toBe(C);
+  expect((await m.view()).accounts.get(B)?.signInFailed).toBe(true);
+});
+
+test("F24: a new order is the reason for its switch, also when a limit had reset", async () => {
+  const m = machine();
+  store(m, { out: { [B]: { gemini: START - 1000 } } });
+  await m.auto.reorder([B, A]);
+  expect((await m.view()).lastSwitch?.reason).toBe("order");
+});
+
+test("F13: an account that can't sign in doesn't count for when the first is back", async () => {
+  const m = machine();
+  store(m, {
+    out: { [A]: { gemini: START + 2 * HOUR }, [B]: { gemini: START + HOUR } },
+    refused: [B],
+  });
+  expect((await m.view()).allOutUntil).toBe(START + 2 * HOUR);
 });

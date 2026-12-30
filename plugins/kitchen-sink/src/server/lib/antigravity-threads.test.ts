@@ -25,8 +25,7 @@ function connect(threads: Record<string, unknown> = {}) {
   const seen: unknown[] = [];
   let account: string | null = address("first");
   const auto = {
-    requested: (id: string, group: unknown) => void seen.push(["asks", id, group]),
-    accountFor: async (id: string) => (seen.push(["starts", id]), account),
+    accountFor: async (id: string, group: unknown) => (seen.push(["starts", id, group]), account),
     started: async (id: string) => void seen.push(["started", id]),
     ended: async (id: string, ending: { text: unknown }) =>
       void seen.push(["ended", id, { ...ending, text: await ending.text }]),
@@ -96,7 +95,7 @@ test("turns are followed from start to end, with who may resume them", async () 
   });
   await bb.harness.emitThreadEvent("thread.archived", { thread: agy() });
   expect(bb.seen).toEqual([
-    ["starts", "t1"],
+    ["starts", "t1", null],
     ["started", "t1"],
     ["ended", "t1", { text: NOTICE, failed: false, resume: true }],
     ["ended", "t1", { text: NOTICE, failed: false, resume: false }],
@@ -112,11 +111,13 @@ test("a turn's model is known before its account is chosen, and every skill stay
   const select = (id: string, model: string) =>
     configure({ provider: { id, model }, thread: { id: "t1" } } as Parameters<typeof configure>[0]);
   const selected = select("acp-antigravity", "claude-opus-5-5");
-  select("acp-antigravity", "unheard-of");
   expect(select("codex", "gpt-6")).toEqual(selected);
+  await bb.env("t1");
+  select("acp-antigravity", "unheard-of");
+  await bb.env("t1");
   expect(bb.seen).toEqual([
-    ["asks", "t1", "claude-gpt"],
-    ["asks", "t1", null],
+    ["starts", "t1", "claude-gpt"],
+    ["starts", "t1", null],
   ]);
   const skills = await readdir(new URL("../../../skills/", import.meta.url));
   expect(selected).toEqual({ tools: [], skills: skills.sort() });

@@ -25,7 +25,7 @@ const LIMITS = ["5h", "weekly"];
 /** agy answers in 2 to 9 seconds, and took 17 on a busy machine. */
 const TIMEOUT_MS = 40_000;
 /** What agy prints when its sign-in is missing or refused. */
-const SIGNED_OUT = /Please sign in|Authentication required/;
+const SIGNED_OUT = /please sign in|authentication required/i;
 
 const usageSchema = z.object({
   status: z.literal("SUCCESS"),
@@ -144,18 +144,23 @@ const NOTICE =
 const QUOTA_ERROR = /Individual quota reached|RESOURCE_EXHAUSTED|exhausted your (?:quota|capacity)/;
 
 /**
- * When the quota is back, for a turn that ended on agy's notice; null for any
- * other ending. A countdown agy wouldn't write counts as none.
+ * Why a turn's account stopped it: its sign-in was refused, or it ran out, with
+ * when its quota is back. Null for any other ending. A countdown agy wouldn't
+ * write counts as none.
  */
-export function quotaNotice(
+export function turnStop(
   text: string | null,
   now: number,
   failed: boolean,
-): { backAt: number | null } | null {
+): { signedOut: boolean; backAt: number | null } | null {
   const ending = text?.trimEnd() ?? "";
   const match = NOTICE.exec(ending);
-  if (!match) return failed && QUOTA_ERROR.test(ending) ? { backAt: null } : null;
+  if (!match) {
+    if (!failed) return null;
+    if (QUOTA_ERROR.test(ending)) return { signedOut: false, backAt: null };
+    return SIGNED_OUT.test(ending) ? { signedOut: true, backAt: null } : null;
+  }
   const [days, hours, minutes, seconds] = match.slice(1, 5).map((part) => Number(part ?? 0));
   const ms = (((days! * 24 + hours!) * 60 + minutes!) * 60 + seconds!) * 1000;
-  return { backAt: ms > 0 ? now + ms : null };
+  return { signedOut: false, backAt: ms > 0 ? now + ms : null };
 }

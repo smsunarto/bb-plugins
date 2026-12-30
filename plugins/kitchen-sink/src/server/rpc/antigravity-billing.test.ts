@@ -205,7 +205,7 @@ test("the menu's actions answer with the accounts as they are afterwards", async
     PLUGIN,
   );
   expect(picked.accounts.active).toBe(first);
-  await auto.accountFor("t1");
+  await auto.accountFor("t1", "gemini");
   await auto.started("t1");
   await auto.ended("t1", {
     text: "\n⚠ Individual quota reached. Resets in 1h0m0s.",
@@ -217,21 +217,29 @@ test("the menu's actions answer with the accounts as they are afterwards", async
   expect(out.accounts.list[1]).toMatchObject({ email: first, outUntil: 3_600_000 });
   const off = await rpc.setAntigravityAutoSwitch({ enabled: false });
   expect(off.autoSwitch.enabled).toBe(false);
-  const added = await rpc.finishAntigravityLogin({ loginId: "l", code: "code" });
+  const added = await rpc.finishAntigravityLogin({ loginId: "l", code: "code" }, CLIENT);
   expect(added.accounts.active).toBe(address("third"));
-  const removed = await rpc.removeAntigravityAccount({ email: first });
+  const removed = await rpc.removeAntigravityAccount({ email: first }, CLIENT);
   expect(removed.accounts.list.map(({ email }) => email)).toEqual([second, address("third")]);
   rpc.cancelAntigravityLogin({});
   expect(calls).toEqual(["cancel all"]);
 });
 
-test("another plugin can turn Google Cloud off, never on", async () => {
-  const { rpc, calls } = wired();
-  await expect(rpc.setAntigravityBilling({ mode: "cloud" }, PLUGIN)).rejects.toThrow(
-    "Only the user",
-  );
+test("another plugin can't turn Google Cloud on or off, nor remove an account", async () => {
+  const { rpc, auto, calls, first, second } = wired();
+  const refused = (call: Promise<unknown>) => expect(call).rejects.toThrow("Only the user");
+  await refused(rpc.setAntigravityBilling({ mode: "cloud" }, PLUGIN));
+  await refused(rpc.removeAntigravityAccount({ email: second }, PLUGIN));
   expect(calls).toEqual([]);
   await rpc.setAntigravityBilling({ mode: "cloud" }, CLIENT);
-  expect((await rpc.setAntigravityBilling({ mode: "plan" }, PLUGIN)).mode).toBe("plan");
-  expect(calls).toEqual([`set ${ANTIGRAVITY_ADC_ENV}=1`, `delete ${ANTIGRAVITY_ADC_ENV}`]);
+  calls.length = 0;
+  // Each of these ends on the plan.
+  await refused(rpc.setAntigravityBilling({ mode: "plan" }, PLUGIN));
+  await refused(rpc.setAntigravityBilling({ mode: "plan", account: second }, PLUGIN));
+  await refused(rpc.finishAntigravityLogin({ loginId: "l", code: "code" }, PLUGIN));
+  expect(calls).toEqual([]);
+  const { accounts, active } = await auto.view();
+  expect([accounts.map(({ email }) => email), active]).toEqual([[first, second], first]);
+  expect((await rpc.setAntigravityBilling({ mode: "plan" }, CLIENT)).mode).toBe("plan");
+  expect(calls).toEqual([`delete ${ANTIGRAVITY_ADC_ENV}`]);
 });

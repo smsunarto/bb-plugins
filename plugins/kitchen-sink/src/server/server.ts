@@ -98,9 +98,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       setAntigravityAutoSwitch: (input) => antigravity.setAntigravityAutoSwitch(input),
       setAntigravityAccountOrder: (input) => antigravity.setAntigravityAccountOrder(input),
       startAntigravityLogin: () => antigravity.startAntigravityLogin(),
-      finishAntigravityLogin: (input) => antigravity.finishAntigravityLogin(input),
+      finishAntigravityLogin: (input, context) =>
+        antigravity.finishAntigravityLogin(input, context),
       cancelAntigravityLogin: (input) => antigravity.cancelAntigravityLogin(input),
-      removeAntigravityAccount: (input) => antigravity.removeAntigravityAccount(input),
+      removeAntigravityAccount: (input, context) =>
+        antigravity.removeAntigravityAccount(input, context),
       googleCloudSpend,
     },
     {

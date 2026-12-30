@@ -30,7 +30,7 @@ export const antigravityBillingContract = {
 
 export const setAntigravityBillingContract = {
   experimental_description:
-    "Switch Antigravity to a saved Google account on the Google AI plan, or to the gcloud ADC Google Cloud project. Google Cloud costs money: turn it on only when the user asks for it. Other plugins can't.",
+    "Switch Antigravity to a saved Google account on the Google AI plan, or to the gcloud ADC Google Cloud project. Google Cloud costs money: turn it on only when the user asks for it. Other plugins can't turn it on or off.",
   input: setAntigravityBillingInputSchema,
   output: antigravityBillingOutputSchema,
 };
@@ -70,7 +70,8 @@ export const cancelAntigravityLoginContract = {
 };
 
 export const removeAntigravityAccountContract = {
-  experimental_description: "Forget a saved Antigravity Google account other than the active one.",
+  experimental_description:
+    "Forget a saved Antigravity Google account other than the active one. Other plugins can't.",
   input: removeAntigravityAccountInputSchema,
   output: antigravityBillingOutputSchema,
 };
@@ -114,6 +115,16 @@ export type AntigravityBillingDeps = {
  */
 export async function billsGoogleCloud(bb: Pick<BbPluginApi, "sdk">): Promise<boolean> {
   return modeOf((await bb.sdk.system.machineEnvironment()).variables) === "cloud";
+}
+
+type Caller = Pick<ExperimentalPluginRpcHandlerContext, "experimental_caller">;
+
+/**
+ * Google Cloud billing and removing an account are the user's to change. Their
+ * click, `bb` and agents all come as "client"; bb tells only plugins apart.
+ */
+function notFromPlugins({ experimental_caller: caller }: Caller): void {
+  if (caller.kind !== "client") throw new Error("Only the user can change this");
 }
 
 /** The Antigravity menu's RPC handlers. */
@@ -180,14 +191,9 @@ export function createAntigravityBilling(deps: AntigravityBillingDeps) {
     /** Pick the account first, so a failed switch leaves billing as it was. */
     async setAntigravityBilling(
       input: z.output<typeof setAntigravityBillingInputSchema>,
-      {
-        experimental_caller: caller,
-      }: Pick<ExperimentalPluginRpcHandlerContext, "experimental_caller">,
+      caller: Caller,
     ) {
-      // The user's own click, `bb` and agents all come as "client"; bb tells only plugins apart.
-      if (input.mode === "cloud" && caller.kind !== "client") {
-        throw new Error("Only the user can turn on Google Cloud billing");
-      }
+      if (input.mode === "cloud" || (await billsGoogleCloud(bb))) notFromPlugins(caller);
       if (input.mode === "plan" && input.account !== undefined) {
         await requireSwitcher().auto.pick(input.account.toLowerCase());
       }
@@ -209,8 +215,12 @@ export function createAntigravityBilling(deps: AntigravityBillingDeps) {
 
     startAntigravityLogin: () => requireSwitcher().login.start(),
 
-    async finishAntigravityLogin(input: z.output<typeof finishAntigravityLoginInputSchema>) {
+    async finishAntigravityLogin(
+      input: z.output<typeof finishAntigravityLoginInputSchema>,
+      caller: Caller,
+    ) {
       const { auto, login } = requireSwitcher();
+      if (await billsGoogleCloud(bb)) notFromPlugins(caller);
       await auto.signIn(() => login.finish(input.loginId, input.code));
       await setMode("plan");
       return read();
@@ -221,7 +231,11 @@ export function createAntigravityBilling(deps: AntigravityBillingDeps) {
       return {};
     },
 
-    async removeAntigravityAccount(input: z.output<typeof removeAntigravityAccountInputSchema>) {
+    async removeAntigravityAccount(
+      input: z.output<typeof removeAntigravityAccountInputSchema>,
+      caller: Caller,
+    ) {
+      notFromPlugins(caller);
       await requireSwitcher().auto.remove(input.email.toLowerCase());
       return read();
     },

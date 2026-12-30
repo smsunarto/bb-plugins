@@ -6,8 +6,8 @@ import {
 
 const KEEP =
   /^(HOME|USER|LOGNAME|SHELL|PATH|LANG|TZ|TMPDIR|DBUS_SESSION_BUS_ADDRESS|(LC_|XDG_|AGY_|GEMINI_|GOOGLE_|MISE_|ASDF_|HTTPS?_PROXY|NO_PROXY).*)$/i;
-/** These sign agy in as something other than the keyring's Google account. */
-const OTHER_SIGN_IN = /ADC_AUTH|API_KEY|CREDENTIALS|VERTEX/i;
+/** These sign agy in as something other than the keyring's Google account, or are secrets it doesn't need. */
+const OTHER_SIGN_IN = /ADC_AUTH|API_KEY|CREDENTIALS|VERTEX|TOKEN|SECRET|PASSWORD|PRIVATE_KEY/i;
 
 /**
  * agy's environment: what it needs to find the keyring and its install. `SSH_*`

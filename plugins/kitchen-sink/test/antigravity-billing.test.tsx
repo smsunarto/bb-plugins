@@ -225,17 +225,22 @@ test("a read that was already on its way does not undo a change", async () => {
   expect(pressed()).toContain(TWO);
 });
 
-/** Fast-forwards the menu's 30-second poll; everything else keeps real time. */
+/** The 30-second timers that run now; everything else keeps real time. */
 function polls() {
-  const real = globalThis.setInterval;
-  const due = new Set<() => void>();
+  const { setInterval: start, clearInterval: stop } = globalThis;
+  const due = new Set<unknown>();
   globalThis.setInterval = ((run: () => void, ms?: number, ...rest: []) => {
-    if (ms !== 30_000) return real(run, ms, ...rest);
-    due.add(run);
-    return real(() => {}, 1_000_000);
+    if (ms !== 30_000) return start(run, ms, ...rest);
+    const timer = start(() => {}, 1_000_000);
+    due.add(timer);
+    return timer;
   }) as typeof setInterval;
+  globalThis.clearInterval = ((timer: Parameters<typeof clearInterval>[0]) => {
+    due.delete(timer);
+    stop(timer);
+  }) as typeof clearInterval;
   onTestFinished(() => {
-    globalThis.setInterval = real;
+    Object.assign(globalThis, { setInterval: start, clearInterval: stop });
   });
   return due;
 }
@@ -245,17 +250,17 @@ test("the open menu asks again only while a switch can happen and bb is connecte
   const slot = mount(billing());
   await slot.findByText(ONE);
   await waitFor(() => expect(started.size).toBe(1));
-  started.clear();
   await slot.behavior.setRealtimeConnectionState("reconnecting");
-  expect(started.size).toBe(0);
+  await waitFor(() => expect(started.size).toBe(0));
   await slot.behavior.setRealtimeConnectionState("connected");
   await waitFor(() => expect(started.size).toBe(1));
+  slot.unmount();
+  expect(started.size).toBe(0);
   for (const still of [
     { mode: "cloud" as const },
     { autoSwitch: { enabled: false, lastSwitch: null, allOutUntil: null } },
+    { accounts: { supported: true, active: ONE, list: [account(ONE)] } },
   ]) {
-    started.clear();
-    slot.unmount();
     queryClient.clear();
     const quiet = mount(billing(still));
     await quiet.findByText(ONE);
@@ -286,6 +291,25 @@ test("adding an account shimmers until the link is there, and ends with the menu
   fireEvent.click(await early.findByText("Add Google account"));
   fireEvent.click(await early.findByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(cancelled).toEqual([{ loginId: "l1" }, {}]));
+});
+
+test("closing while a new link loads ends the sign-in that is starting, not the last one", async () => {
+  const cancelled: unknown[] = [];
+  let links = 0;
+  const slot = mount(billing(), {
+    startAntigravityLogin: () =>
+      ++links === 1 ? { loginId: "l1", url: "https://example.invalid/" } : new Promise(() => {}),
+    finishAntigravityLogin: () => Promise.reject(new Error("agy login failed (1)")),
+    cancelAntigravityLogin: (input: unknown) => (cancelled.push(input), {}),
+  });
+  fireEvent.click(await slot.findByText("Add Google account"));
+  const code = await slot.findByRole("textbox", { name: "Authorization code" });
+  fireEvent.change(code, { target: { value: "wrong" } });
+  fireEvent.click(slot.getByRole("button", { name: "Add" }));
+  await slot.findByRole("status", { name: "Starting Google sign-in" });
+  expect(links).toBe(2);
+  fireEvent.click(slot.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(cancelled).toEqual([{}]));
 });
 
 test("spend shimmers again on a retry, and a failed refresh keeps the numbers and says so", async () => {

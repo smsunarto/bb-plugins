@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { instructionFiles } from "@bb-plugins/instructions";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { AntigravityAutoSwitch, AutoSwitchDeps } from "./antigravity-auto-switch.ts";
-import { modelGroup } from "./antigravity-usage.ts";
+import { modelGroup, type ModelGroup } from "./antigravity-usage.ts";
 
 const PROVIDER = "acp-antigravity";
 /**
@@ -136,23 +136,31 @@ export function connectAntigravityThreads(
     );
   /** Threads this machine runs. Others sign in with another machine's keyring. */
   const local = new Set<string>();
+  /** The model group of a message bb is about to dispatch, before the thread has it on record. */
+  const requested = new Map<string, ModelGroup | null>();
+
+  function gone(threadId: string): void {
+    local.delete(threadId);
+    requested.delete(threadId);
+    auto.gone(threadId);
+  }
 
   // bb calls this right before it resolves the environment below, for every turn. The message,
   // and its model, are on record only later. The selection is what bb gives without this call.
   bb.agents.configure(({ provider, thread }) => {
-    if (provider.id === PROVIDER) auto.requested(thread.id, modelGroup(provider.model));
+    if (provider.id === PROVIDER) requested.set(thread.id, modelGroup(provider.model));
     return { tools: [], skills: SKILLS };
   });
 
   bb.providers.experimental_contributeEnv(PROVIDER, async ({ threadId, hostId }) => {
     if (threadId === null) return [];
+    const group = requested.get(threadId) ?? null;
     if (hostId !== (await thisHost())) {
-      local.delete(threadId);
-      auto.gone(threadId);
+      gone(threadId);
       return [];
     }
     local.add(threadId);
-    const account = await auto.accountFor(threadId);
+    const account = await auto.accountFor(threadId, group);
     return account === null
       ? []
       : [
@@ -202,10 +210,6 @@ export function connectAntigravityThreads(
     const text = failureText(thread.id, error).then((words) => ifLocal(thread.id, words));
     auto.ended(thread.id, { text, failed: true, resume }).catch(warn);
   });
-  const gone = ({ thread }: { thread: { id: string } }) => {
-    local.delete(thread.id);
-    auto.gone(thread.id);
-  };
-  bb.events.on("thread.archived", gone);
-  bb.events.on("thread.deleted", gone);
+  bb.events.on("thread.archived", ({ thread }) => gone(thread.id));
+  bb.events.on("thread.deleted", ({ thread }) => gone(thread.id));
 }

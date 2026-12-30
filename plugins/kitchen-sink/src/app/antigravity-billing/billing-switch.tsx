@@ -126,7 +126,12 @@ function BillingSwitch() {
       staleTime: 10_000,
       // An automatic switch can happen while the menu is open. A hidden page doesn't ask.
       refetchInterval: ({ state: { data: shown } }) =>
-        !busy && connected && shown?.mode === "plan" && shown.autoSwitch.enabled && 30_000,
+        !busy &&
+        connected &&
+        shown?.mode === "plan" &&
+        shown.autoSwitch.enabled &&
+        shown.accounts.list.length > 1 &&
+        30_000,
     },
   );
   const data = state.data;
@@ -191,7 +196,7 @@ function BillingSwitch() {
           ) : null}
         </fieldset>
       ) : state.error && !state.isFetching ? (
-        <div className="flex items-center gap-2 px-2 pb-1 text-xs text-destructive">
+        <div className="flex items-center gap-2 px-2 pb-1 text-xs text-destructive max-md:min-h-11 max-md:pb-0 pointer-coarse:min-h-11 pointer-coarse:pb-0">
           <span className="min-w-0 flex-1 truncate">Couldn't read the Antigravity account</span>
           <Button size="sm" variant="ghost" onClick={() => void state.refetch()}>
             Retry
@@ -357,7 +362,8 @@ function AddAccount(props: { close(): void }) {
       void start.refetch();
     },
   });
-  const loginId = start.data?.loginId;
+  // While a new link loads, the last one's id is spent.
+  const loginId = start.isFetching ? undefined : start.data?.loginId;
   // However this closes, `agy login` ends with it. One that was given its code finishes first.
   const end = useRef(() => {});
   useEffect(() => {

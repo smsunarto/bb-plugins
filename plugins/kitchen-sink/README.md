@@ -81,8 +81,9 @@ Picking Google Cloud sets the `AGY_ADC_AUTH` machine environment variable (the
 same as `bb machine env set AGY_ADC_AUTH`); picking an account removes it. BB
 passes machine variables to agents on every machine, so each host that runs
 Antigravity threads needs ADC (`gcloud auth application-default login`) before
-you pick Google Cloud. Other plugins can't turn it on. bb doesn't tell an agent's
-`bb plugin rpc call` from the menu's click, so agents are only told not to.
+you pick Google Cloud. Other plugins can't turn it on or off, or remove an
+account. bb doesn't tell an agent's `bb plugin rpc call` from the menu's click, so
+agents are only told not to turn it on.
 
 ### Switching when an account runs out
 
@@ -102,28 +103,32 @@ up. Nothing else decides, and a turn never waits for a check.
   back.
 - **Sign-in refused, or its saved file damaged:** that account is skipped and
   marked in the menu until you pick it or sign in to it again. The file is kept.
+  A turn that fails on a refused sign-in is tried again with the next account.
 - **Google Cloud:** never turned on or off by this. While you have it on,
-  automatic switching pauses. It is asked about right before every automatic
-  change.
+  automatic switching pauses: no switch, no message to a stopped thread, and no
+  reading kept. bb is asked about it before each change, and again right before a
+  stopped thread is sent on.
 
 **What counts as out.** `agy usage --json` reports two model groups, Gemini, and
 Claude and GPT, each with a 5-hour and a weekly limit. A group is out when either
 limit has 1% or less left, until that limit's reset time, or when a turn ends on
 agy's "Individual quota reached" notice, until its countdown ends. Either way it
 is out for at least 10 minutes and at most 8 days. Only the groups of the running
-Antigravity turns count, or the latest turn's group when none runs. A thread's
-model decides its group. A reading that fails changes nothing.
+Antigravity turns count, or the latest turn's group when none runs. A turn counts
+from the moment it gets its account. A thread's model decides its group. A reading
+that fails changes nothing.
 
 **When it checks.** Once a minute while an Antigravity turn runs, one `agy` at a
 time. With no such turn, one saved account, or switching off, it starts no `agy`:
-only one look at the keyring every 10 minutes, for a sign-in made outside bb.
+only one look at the keyring every 10 minutes, for a sign-in made outside bb. With
+one account or switching off, the end of a turn records nothing either.
 
 **Stopped threads.** A thread that ended on the quota notice gets one message to
 go on with the next account ([its text](instructions/antigravity-continue.md)),
-at most once per stopped turn, and none when every account is out. Threads of the
-Captain and Advisor plugins are left to those plugins. If Antigravity can't
-restore a conversation under the new account, it starts without its history, and
-the message asks the agent to say so.
+at most once per stopped turn, and none when every account is out or the thread's
+next turn has already begun. Threads of the Captain and Advisor plugins are left
+to those plugins. If Antigravity can't restore a conversation under the new
+account, it starts without its history, and the message asks the agent to say so.
 
 To set the order from a shell, list every saved account once:
 
