@@ -41,6 +41,7 @@ import {
   Panel,
   QuietLine,
   ShowAll,
+  ShowAllPlaceholder,
   useNow,
   useProjectQuery,
   useVisible,
@@ -48,9 +49,8 @@ import {
 import { Badge } from "@bb-plugins/ui/badge";
 import { IconButton } from "./iconButton";
 
-/** Files listed before "Show all" (about 300px, as Acceptance's checks); a list only one or two longer shows whole. */
-const COLLAPSED_FILES = 8;
-const COLLAPSE_FROM = 11;
+/** Files listed before "Show all", as Acceptance's checks. */
+const COLLAPSED_FILES = 3;
 
 const KIND_TONE: Record<ChangeKind, Tone> = {
   added: "good",
@@ -118,7 +118,7 @@ function ChangesPanel({
         label="Changes"
         header={
           <>
-            {view === null ? <TargetHeading target={target} /> : <ScopeHeading scope={view.scope} />}
+            {view === null ? <TargetHeading target={target} loading={query.status === "loading"} /> : <ScopeHeading scope={view.scope} />}
             {view === null ? null : <Totals view={view} />}
             {query.status === "loading" ? (
               target.kind === "commit" ? null : <FreshnessPlaceholder settingUp={query.settingUp} />
@@ -129,7 +129,10 @@ function ChangesPanel({
         }
       >
         {answer === null ? (
-          <LoadingRows label="Loading changes" row="file" />
+          <>
+            <LoadingRows label="Loading changes" row="file" rows={COLLAPSED_FILES} />
+            <ShowAllPlaceholder />
+          </>
         ) : !answer.ok ? (
           <FailureLine failure={answer} onRetry={retry} />
         ) : (
@@ -180,10 +183,11 @@ function Branch({ name, base = false }: { name: string; base?: boolean }) {
   );
 }
 
-function TargetHeading({ target }: { target: ChangesTarget }) {
+/** While it loads on a phone it takes a line of its own, as the branch names that replace it do. */
+function TargetHeading({ target, loading }: { target: ChangesTarget; loading: boolean }) {
   const label = target.kind === "uncommitted" ? "Uncommitted changes" : target.kind === "commit" ? `Commit ${target.sha.slice(0, 7)}` : "Changes";
   return (
-    <span className="flex min-w-0 items-center gap-1">
+    <span className={cn("flex min-w-0 items-center gap-1", loading && target.kind !== "commit" && "max-sm:basis-full")}>
       <Icon name="FileDiff" aria-hidden className="size-3.5 shrink-0" />
       <span className="min-w-0 truncate font-medium text-foreground" title={label}>{label}</span>
     </span>
@@ -279,7 +283,7 @@ function FileList({ threadId, target, view }: { threadId: string; target: Change
   const [expanded, setExpanded] = usePersistedState(`changes:${JSON.stringify([target, view.filter])}`, false, (stored) => (typeof stored === "boolean" ? stored : null));
   const { outer, inner } = useSmoothHeight<HTMLDivElement, HTMLDivElement>();
   if (view.files.length === 0) return <QuietLine className="px-3 min-h-10 items-center py-2">{emptySentence(view)}</QuietLine>;
-  const long = view.files.length >= COLLAPSE_FROM;
+  const long = view.files.length > COLLAPSED_FILES;
   const shown = long && !expanded ? view.files.slice(0, COLLAPSED_FILES) : view.files;
   const patches = new Map(view.patches.map((patch) => [patch.path, patch]));
   return (

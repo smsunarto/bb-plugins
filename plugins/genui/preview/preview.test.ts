@@ -119,6 +119,33 @@ chromiumTest(
 );
 
 chromiumTest(
+  "keeps a phone's checks where they are as more kinds of gap reach the heading",
+  async () => {
+    const harness = await setup(true);
+    const statuses = "passed,passed,passed,failed,blocked,passed,passed,not tested,claimed".split(
+      ",",
+    );
+    const height = async (count: number) => {
+      const checks = statuses
+        .slice(0, count)
+        .map((status) => `{name: "Check", status: "${status}"}`);
+      const result = await harness.behavior.callAgentTool("preview_ui", {
+        spec: `Acceptance([${checks.join(", ")}])`,
+        width: 358,
+      });
+      if (typeof result === "string" || result.content[0]?.type !== "text")
+        throw new Error("Missing diagnostics");
+      return JSON.parse(result.content[0].text).capturedHeight;
+    };
+    // The same five rows and "Show all" each time: only the heading could differ.
+    const before = await height(7);
+    expect(await height(8)).toBe(before);
+    expect(await height(9)).toBe(before);
+  },
+  35_000,
+);
+
+chromiumTest(
   "loads the three libraries and reports runtime, overlap, overflow and sandbox behavior",
   async () => {
     const harness = await setup(true);

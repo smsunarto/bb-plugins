@@ -21,6 +21,7 @@ import {
   checkLabel,
   checkSummary,
   COUNT_WORD,
+  FIRST_CRITERIA,
   isGap,
   needsPlaces,
   ownerContradiction,
@@ -203,10 +204,12 @@ function StatusText({ check, className }: { check: Check; className?: string }) 
 /**
  * The report without what is still being written: a last criterion whose
  * result hasn't arrived reads as "not tested", which would change the verdict,
- * and be taken back, with every row.
+ * and be taken back, with every row. Past the first rows it waits for the next
+ * one whatever its result: a failed one is on screen only while it is required,
+ * and "required: false" may still follow.
  */
 function withoutHalfWritten(report: AcceptanceReport): AcceptanceReport {
-  const pending = report.criteria.at(-1)?.own.status === "untested";
+  const pending = report.criteria.length > FIRST_CRITERIA || report.criteria.at(-1)?.own.status === "untested";
   return { ...report, unnamed: 0, criteria: pending ? report.criteria.slice(0, -1) : report.criteria };
 }
 
@@ -224,6 +227,7 @@ function Heading({ report, verdict, inCard }: { report: AcceptanceReport; verdic
   ].filter((part) => part !== null);
   const contradiction = ownerContradiction(report, verdict);
   // With gaps to count, a phone drops the words the rows repeat, so another kind of gap doesn't wrap the line.
+  // "Not tested" stays, as its rows may be folded away; "proven" makes room for it.
   const [count, proven] = verdict.proven.split(` ${verdict.noun} `);
   const terse = verdict.parts.length > 2;
   return (
@@ -238,17 +242,17 @@ function Heading({ report, verdict, inCard }: { report: AcceptanceReport; verdic
           ) : (
             <span>
               : {count} <span className="@max-md:hidden">{verdict.noun} </span>
-              {proven}
+              <span className={cn(verdict.parts.length > 1 && "@max-md:sr-only")}>{proven}</span>
             </span>
           )}
         </h3>
         {verdict.parts.length > 0 ? (
-          <p className="m-0 flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-muted-foreground @max-md:gap-x-3">
+          <p className="m-0 flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-muted-foreground @max-md:gap-x-2">
             {STATUS_ORDER.filter((status) => status !== "passed" && verdict.counts[status] > 0).map((status) => (
               <span key={status} className="flex items-center gap-1 whitespace-nowrap tabular-nums">
                 <StatusMark check={{ status, notApplicable: false }} className="size-3" />
                 <span>
-                  <span className={cn("font-medium", STATUS_INK[status])}>{formatNumber(verdict.counts[status])}</span> <span className={cn(terse && "@max-md:sr-only")}>{COUNT_WORD[status]}</span>
+                  <span className={cn("font-medium", STATUS_INK[status])}>{formatNumber(verdict.counts[status])}</span> <span className={cn(terse && status !== "untested" && "@max-md:sr-only")}>{COUNT_WORD[status]}</span>
                 </span>
               </span>
             ))}
@@ -914,12 +918,14 @@ export function Acceptance({ props }: { props: Props }) {
 
   const matrix = data.columns.length > 0;
   const gaps = data.criteria.filter(isGap);
-  // A plain list already shows every gap that needs the reader; only a matrix has rows worth filtering.
+  // A plain list already shows every failed or blocked check; only a matrix has rows worth filtering.
   const filterable = matrix && gaps.length > 0 && gaps.length < data.criteria.length;
   const gapsOnly = filter === "gaps" && filterable;
   const list = gapsOnly ? gaps : data.criteria;
   const { first, rest } = splitCriteria(list);
-  const visible = all ? [...first, ...rest] : first;
+  // Open, a failed check still to come would land above rows on screen, so "Show all" waits for the whole list.
+  const foldable = rest.length > 0 && !halfWritten;
+  const visible = all && foldable ? [...first, ...rest] : first;
   const toggle = (key: string) => setOpened((current) => (current === key ? null : key));
   const cellCounts = verdict.cells?.counts ?? null;
   const cells = cellsLine(verdict);
@@ -971,7 +977,7 @@ export function Acceptance({ props }: { props: Props }) {
               ))}
             </ul>
           )}
-          {rest.length > 0 ? <ShowAll count={list.length} noun="checks" open={all} onClick={() => setAll(!all)} /> : null}
+          {foldable ? <ShowAll count={list.length} noun="checks" open={all} onClick={() => setAll(!all)} /> : null}
         </div>
         {/* After the list, and only once every criterion is in, so it moves no row that is on screen. */}
         {halfWritten ? null : <NeedsYouBox items={verdict.needsYou} />}
