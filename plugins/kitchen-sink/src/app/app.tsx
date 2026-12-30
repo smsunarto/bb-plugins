@@ -1,4 +1,8 @@
-import { definePluginApp, experimental_THREAD_INFO_ROW_GROUPS } from "@get-bb/plugin-sdk/app";
+import {
+  definePluginApp,
+  experimental_lazy,
+  experimental_THREAD_INFO_ROW_GROUPS,
+} from "@get-bb/plugin-sdk/app";
 import { CompletionSound } from "./completion-sound.tsx";
 import { SendHaptic } from "./send-haptic.tsx";
 import { TodoBanner } from "./rpiv-todo/banner.tsx";
@@ -22,6 +26,12 @@ import { AnnotatorOverlay } from "./image-annotator/Annotator.tsx";
 import { mountImageAnnotator } from "./image-annotator/mount.ts";
 import { PromptNavigator } from "./prompt-navigator/prompt-navigator.tsx";
 import { registerSideChatApp } from "./side-chats/register.ts";
+
+const AntigravityBillingSwitch = experimental_lazy(() =>
+  import("./antigravity-billing/billing-switch.tsx").then((module) => ({
+    default: module.AntigravityBillingSwitch,
+  })),
+);
 
 export default definePluginApp((app) => {
   // Previous/next prompt arrows under bb's thread outline.
@@ -90,6 +100,14 @@ export default definePluginApp((app) => {
     run: ({ threadId, navigate }) => {
       if (threadId !== null) void shareCommandThreadLink(threadId, navigate);
     },
+  });
+  // Switch what new Antigravity sessions bill: the Google AI plan or the gcloud ADC project.
+  app.experimental_sidebarFooter.register({
+    kind: "disclosure",
+    id: "antigravity-billing",
+    label: "Antigravity account",
+    icon: "Cloud",
+    component: AntigravityBillingSwitch,
   });
   app.composer.customize({
     id: "rpiv-todo",
