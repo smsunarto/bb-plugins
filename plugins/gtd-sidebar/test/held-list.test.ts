@@ -50,8 +50,9 @@ let queue: object[] = [];
 let advisors: object[] = [];
 let marks: object[] = [];
 let snoozes: object[] = [];
-/** Holds back the next answer about the advisors. */
+/** Hold back an answer about the advisors, or the queue as it was when it was asked. */
 let advisorsLate: Promise<void> | undefined;
+let queueLate: Promise<void> | undefined;
 let queueReads = 0;
 let queueFails = false;
 let roster: readonly PluginSidebarThread[] = [];
@@ -86,6 +87,7 @@ beforeEach(() => {
   marks = [];
   snoozes = [];
   advisorsLate = undefined;
+  queueLate = undefined;
   queueReads = 0;
   queueFails = false;
   listeners = new Set();
@@ -168,7 +170,9 @@ async function draw(threads: readonly PluginSidebarThread[], phone = false) {
             list: async () => {
               queueReads += 1;
               if (queueFails) throw new Error("offline");
-              return queue;
+              const rows = queue;
+              await queueLate;
+              return rows;
             },
           },
         },
@@ -349,7 +353,9 @@ describe("a held thread, as bb goes on", () => {
 });
 
 describe("a thread that waits for its advisor", () => {
-  const advisor = (status: string) => [worker("adv", status, { parentThreadId: "a" })];
+  const advisor = (status: string) => [
+    worker("adv", status, { parentThreadId: "a", parentNotifications: "auto" }),
+  ];
 
   it("stays in Waiting from the held request to its own turn with the advice", async () => {
     advisors = advisor("pending");
@@ -389,6 +395,37 @@ describe("a thread that waits for its advisor", () => {
     answer();
     await advance(5_000);
     assert.deepEqual(seen, ["Waiting"]);
+  });
+
+  it("stays in Waiting when its advisor is done before bb queues the advice", async () => {
+    advisors = advisor("active");
+    await draw([thread("a"), thread("other")]);
+    // The lookup finds the advisor idle and no news, and answers after the news came.
+    let answer = () => {};
+    queueLate = new Promise((resolve) => (answer = resolve));
+    await bb(() => (advisors = advisor("idle")), "status-changed");
+    await bb(() => (queue = [notice("a", "adv", "completed")]));
+    queueLate = undefined;
+    answer();
+    await advance(5_000);
+    assert.deepEqual(seen, ["Waiting"]);
+    // Its turn takes the advice and fails at once, before the next lookup answers.
+    queueLate = new Promise(() => {});
+    queue = [];
+    await rosterShows(RUNS);
+    await rosterShows({ isUnread: true, indicator: "unread-error", status: "error" });
+    assert.deepEqual(seen, ["Waiting", "Next Action"]);
+  });
+
+  it("is the user's again when no advice comes", async () => {
+    advisors = advisor("active");
+    await draw([thread("a"), thread("other")]);
+    await bb(() => (advisors = advisor("idle")), "status-changed");
+    await advance(CLAIM_MS);
+    assert.equal(place(), "Next Action");
+    assert.equal(queueReads, 3);
+    await advance(60_000);
+    assert.equal(queueReads, 3);
   });
 
   it("shows the clock again for a later review that is held", async () => {

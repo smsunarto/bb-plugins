@@ -43,7 +43,7 @@ async function listWorkers(
 
 /**
  * Every worker, and then every queued message in bb. bb ends a worker's turn
- * before it queues the news, so in this order one of the two always shows it.
+ * before it queues the news, so this order misses the least between the two.
  */
 export async function readWork(sdk: WaitingWorkSdk, signal: AbortSignal) {
   const workers = await Promise.all(
@@ -63,9 +63,18 @@ interface QueuedTurn {
   reports: readonly string[];
 }
 
+type QueueRow = QueueRows[number];
+
+/** How the threads whose finished work a message brings ended. */
+function outcomesOf({ systemNotice }: QueueRow) {
+  const subject = systemNotice?.subject;
+  return subject && "outcomes" in subject ? (subject.outcomes ?? []) : [];
+}
+
 /** The queued messages that keep a thread waiting: those the limit holds, and finished work on its way. */
 export function queuedTurns(queue: QueueRows): QueuedTurn[] {
-  return queue.flatMap(({ id, threadId, waitingOn, failureReason, systemNotice }) => {
+  return queue.flatMap((row) => {
+    const { id, threadId, waitingOn, failureReason } = row;
     // A message that failed to go out keeps its wait, but bb no longer holds it.
     if (failureReason !== null) return [];
     if (waitingOn?.kind === "plugin")
@@ -74,9 +83,7 @@ export function queuedTurns(queue: QueueRows): QueuedTurn[] {
         : [];
     // bb gathers finished work for two seconds before it sends the news.
     if (waitingOn !== null && waitingOn.kind !== "time") return [];
-    const subject = systemNotice?.subject;
-    const outcomes = subject && "outcomes" in subject ? (subject.outcomes ?? []) : [];
-    const reports = outcomes.flatMap((child) =>
+    const reports = outcomesOf(row).flatMap((child) =>
       child.status === "completed" ? [child.threadId] : [],
     );
     return reports.length > 0 ? [{ id, threadId, reports }] : [];
@@ -87,33 +94,60 @@ export function queuedTurns(queue: QueueRows): QueuedTurn[] {
 export const CLAIM_MS = 1_500;
 
 /**
- * `queuedTurns`, over the claims bb makes. bb takes a message out of its list
- * while it starts the turn, and each time it asks the limit again, which is
- * whenever any thread stops. A message that stays away was deleted, and one
- * whose thread `started` a turn went with it.
+ * `queuedTurns`, over the moments bb's queue doesn't show one:
+ *
+ * - bb takes a message out while it starts the turn, and each time it asks the
+ *   limit again, which is whenever any thread stops. A message that stays away
+ *   was deleted, and one whose thread `started` a turn went with it.
+ * - bb ends the turn of a worker that reports to its parent a moment before it
+ *   queues the news.
  */
 export function createTurnMemory() {
+  /** `goneAt` is when the message went missing, or -Infinity once its turn began. */
   const known = new Map<string, { turn: QueuedTurn; goneAt?: number }>();
-  /** The thread's turn began: once its message is missing, it is gone. Says whether it had one. */
+  const ran = new Set<string>();
+  const newsOf = (worker: string) => `news:${worker}`;
+
+  /** The thread's turn began, and takes what waited for it. Says whether anything did. */
   const started = (threadId: string): boolean => {
     const its = [...known.values()].filter(({ turn }) => turn.threadId === threadId);
     for (const entry of its) entry.goneAt = -Infinity;
     return its.length > 0;
   };
-  /** `unsure` asks for another read, to settle whether a missing message was deleted. */
+  const turns = (): QueuedTurn[] =>
+    [...known.values()].flatMap(({ turn, goneAt }) => (goneAt === -Infinity ? [] : [turn]));
+
+  const readWorkers = (workers: Workers, now: number) => {
+    for (const { id, status, parentThreadId, parentNotifications } of workers) {
+      if (RUNNING.has(status)) {
+        ran.add(id);
+        if (status !== "pending") started(id);
+        continue;
+      }
+      const isDone = ran.delete(id) && status === "idle";
+      if (isDone && parentThreadId && parentNotifications === "auto") {
+        const turn = { id: newsOf(id), threadId: parentThreadId, reports: [id] };
+        known.set(turn.id, { turn, goneAt: now });
+      }
+    }
+  };
+
+  /** `unsure` asks for another read, to settle whether what is missing still comes. */
   const read = ({ workers, queue }: Work, now: number) => {
-    for (const { id, status } of workers)
-      if (RUNNING.has(status) && status !== "pending") started(id);
-    const listed = new Set(queue.map(({ id }) => id));
+    readWorkers(workers, now);
+    for (const row of queue) {
+      known.delete(row.id);
+      for (const { threadId } of outcomesOf(row)) known.delete(newsOf(threadId));
+    }
     for (const [id, entry] of known) {
       entry.goneAt ??= now;
-      if (listed.has(id) || now - entry.goneAt >= CLAIM_MS) known.delete(id);
+      if (now - entry.goneAt >= CLAIM_MS) known.delete(id);
     }
     const unsure = known.size > 0;
     for (const turn of queuedTurns(queue)) known.set(turn.id, { turn });
-    return { turns: [...known.values()].map(({ turn }) => turn), unsure };
+    return { turns: turns(), unsure };
   };
-  return { read, started };
+  return { read, started, turns };
 }
 
 /** What a thread waits for that bb's own row doesn't show. */

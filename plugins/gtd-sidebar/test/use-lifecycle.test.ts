@@ -112,6 +112,8 @@ describe("review activity", () => {
       parentThreadId: "parent",
       originPluginId: "review",
       visibility: "hidden",
+      // A worker that reports to its parent is in held-list.test.ts.
+      parentNotifications: "off",
       status,
     }),
     activity: {

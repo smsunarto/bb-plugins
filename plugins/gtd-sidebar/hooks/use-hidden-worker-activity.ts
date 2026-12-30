@@ -77,18 +77,23 @@ export function useHiddenWorkerActivity(
     let burstStartedAt: number | undefined;
     let retryDelay = 1000;
     const memory = createTurnMemory();
+    let workers: Awaited<ReturnType<typeof readWork>>["workers"] = [];
+    const show = () => {
+      const next = waitingWork(workers, memory.turns());
+      saveAnswer(SAVED, [...next]);
+      setWork((current) =>
+        JSON.stringify([...current]) === JSON.stringify([...next]) ? current : next,
+      );
+    };
     const read = async (signal: AbortSignal) => {
       try {
         const found = await readWork(sdk, signal);
         if (signal.aborted) return;
-        const { turns, unsure } = memory.read(found, Date.now());
-        const next = waitingWork(found.workers, turns);
+        workers = found.workers;
+        const { unsure } = memory.read(found, Date.now());
         retryDelay = 1000;
         setState("ready");
-        saveAnswer(SAVED, [...next]);
-        setWork((current) =>
-          JSON.stringify([...current]) === JSON.stringify([...next]) ? current : next,
-        );
+        show();
         if (unsure) timer = setTimeout(refresh, CLAIM_MS);
       } catch {
         // Preserve known work through a failed read; a retry or reconnect reconciles it.
@@ -135,17 +140,9 @@ export function useHiddenWorkerActivity(
     startedRef.current = (threadIds) => {
       const begun = threadIds.filter((threadId) => memory.started(threadId));
       if (begun.length === 0) return;
-      // What was held is on its way. A turn that breaks off right away must not
-      // read as held again, so an answer from before it doesn't count either.
-      setWork((current) => {
-        const next = new Map(current);
-        for (const threadId of begun) {
-          const { workers = 0 } = next.get(threadId) ?? {};
-          if (workers > 0) next.set(threadId, { workers });
-          else next.delete(threadId);
-        }
-        return next;
-      });
+      // The turn took what waited for it. One that breaks off right away must not
+      // read as waiting again, so an answer from before it doesn't count either.
+      show();
       void refresh();
     };
     const unsubscribe = sdk.subscribe({
