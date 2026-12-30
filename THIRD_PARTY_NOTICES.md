@@ -518,3 +518,7 @@ taken from the npm package `@hugeicons/core-free-icons` 4.2.3 (<https://hugeicon
 the stroke-rounded set bb draws its own `Eye` and `EyeOff` icons from, so the Secrets
 form's Paste icon matches them. The package's `package.json` declares the MIT licence;
 the published package ships no licence file of its own.
+
+The outlines of eleven glyphs in `plugins/agent-instructions/src/app/icons.tsx` come from
+4.3.5 of the same package, which ships its MIT licence, Copyright (c) 2025 Hugeicons. The
+text is in `plugins/agent-instructions/THIRD_PARTY_NOTICES.md`.
