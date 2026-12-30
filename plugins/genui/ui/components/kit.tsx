@@ -270,11 +270,11 @@ export function useNow(visible: boolean, intervalMs = 30_000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!visible) return;
-    const time = Date.now();
-    setNow((previous) => (time - previous >= intervalMs ? time : previous));
-    const timer = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(timer);
-  }, [visible, intervalMs]);
+    const elapsed = Date.now() - now;
+    const delay = elapsed < 0 ? 0 : Math.max(0, intervalMs - elapsed);
+    const timer = setTimeout(() => setNow(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [visible, intervalMs, now]);
   return now;
 }
 
