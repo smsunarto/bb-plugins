@@ -370,7 +370,7 @@
       "id": "gtd-sidebar/keyed-read-dropped",
       "defect": "experimental_useRpcKeyedQuery drops keys added in the few microtasks after its read returned and before the query settles: restartTaggedRead finds no read to restart, and isFetching still stops a new one. A hook mounted with no keys starts such a read, so the first keys right after it can stay unread until the keys change again.",
       "verifiedOn": "0.52.1",
-      "files": [],
+      "files": ["plugins/gtd-sidebar/hooks/use-dropped-keys.ts"],
       "probe": {
         "needed": null,
         "fixed": null

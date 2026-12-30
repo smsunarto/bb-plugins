@@ -9,14 +9,12 @@ export function ArchiveEnd({
   isEmpty,
   onShowMore,
   onRetry,
-  isCompactViewport,
   children,
 }: {
   state: ArchiveEndState;
   isEmpty: boolean;
   onShowMore: () => void;
   onRetry: () => void;
-  isCompactViewport: boolean;
   /** Placeholder rows. */
   children: ReactNode;
 }) {
@@ -35,7 +33,7 @@ export function ArchiveEnd({
         variant="ghost"
         size="sm"
         aria-label="Show more archived threads"
-        className={isCompactViewport ? "gtd-archive-more h-11" : "gtd-archive-more"}
+        className="gtd-archive-more max-md:h-11 pointer-coarse:h-11"
         onClick={onShowMore}
       >
         Show more
@@ -43,6 +41,11 @@ export function ArchiveEnd({
     );
   }
   return isEmpty ? (
-    <p className="gtd-archive-empty text-xs text-muted-foreground">No archived threads</p>
+    <p
+      className="gtd-archive-empty truncate text-xs text-muted-foreground"
+      title="No archived threads"
+    >
+      No archived threads
+    </p>
   ) : null;
 }

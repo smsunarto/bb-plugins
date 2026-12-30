@@ -7,10 +7,12 @@
  * shows it asks again.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { modelTag } from "./rpc-contract.ts";
+import { HARNESS_PROVIDER_ID, modelTag } from "./rpc-contract.ts";
 
 /** Threads read from bb at a time. */
 const AT_ONCE = 4;
+/** Threads remembered; the oldest makes room. */
+const REMEMBERED = 1000;
 
 export function createThreadModels(bb: BbPluginApi) {
   const models = new Map<string, Promise<string | null>>();
@@ -21,13 +23,17 @@ export function createThreadModels(bb: BbPluginApi) {
       order: "desc",
       limit: 1,
     });
-    return event?.type === "client/turn/requested" ? event.data.execution.model : null;
+    if (event?.type !== "client/turn/requested") return null;
+    // An old event can lack what its type promises.
+    const { execution } = event.data as { execution?: { model?: string } };
+    return execution?.model ?? null;
   };
   const read = (threadId: string): Promise<string | null> => {
     const known = models.get(threadId);
     if (known !== undefined) return known;
     const reading = fetch(threadId);
     models.set(threadId, reading);
+    if (models.size > REMEMBERED) models.delete(models.keys().next().value!);
     // A failed read is not an answer to keep.
     reading.catch(() => {
       if (models.get(threadId) === reading) models.delete(threadId);
@@ -35,9 +41,13 @@ export function createThreadModels(bb: BbPluginApi) {
     return reading;
   };
 
-  // A mounted row asks again; a thread no row shows is not read.
+  // A mounted row asks again; a thread no row shows is not read. Said whether or
+  // not the thread is remembered: a row can hold the null of a failed read, or an
+  // answer from before the backend restarted.
   bb.events.on("thread.active", ({ thread }) => {
-    if (models.delete(thread.id)) bb.rpc.experimental_invalidate([modelTag(thread.id)]);
+    if (thread.providerId !== HARNESS_PROVIDER_ID) return;
+    models.delete(thread.id);
+    bb.rpc.experimental_invalidate([modelTag(thread.id)]);
   });
   bb.events.on("thread.deleted", ({ thread }) => {
     models.delete(thread.id);

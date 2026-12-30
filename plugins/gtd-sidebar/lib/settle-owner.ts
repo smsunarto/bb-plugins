@@ -109,6 +109,7 @@ export class SettleOwner {
   /** Un-settles a thread bb has archived. */
   unsettle(thread: PluginSidebarThread): void {
     if (this.isBusy(thread.id)) return;
+    this.sendRestore(thread.id);
     void this.restore(thread.id, thread.displayTitle, [thread.id]);
   }
 
@@ -132,6 +133,7 @@ export class SettleOwner {
   /** Undo of this window's archive: restores every thread it archived. */
   undo(threadId: string, archivedIds: readonly string[], title: string): void {
     if (this.isBusy(threadId)) return;
+    this.sendRestore(threadId);
     void this.restore(threadId, title, archivedIds);
   }
 
@@ -233,7 +235,6 @@ export class SettleOwner {
     title: string,
     threadIds: readonly string[],
   ): Promise<void> {
-    this.sendRestore(threadId);
     const failed: string[] = [];
     let firstError: unknown;
     for (const id of [...threadIds].reverse()) {

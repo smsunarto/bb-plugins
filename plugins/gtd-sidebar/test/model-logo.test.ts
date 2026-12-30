@@ -179,16 +179,21 @@ describe("the backend", () => {
               if (model instanceof Error) throw model;
               return model == null
                 ? []
-                : [{ type: "client/turn/requested", data: { execution: { model } } }];
+                : [
+                    {
+                      type: "client/turn/requested",
+                      data: model === "" ? {} : { execution: { model } },
+                    },
+                  ];
             },
           },
         },
       } as never,
     });
     onTestFinished(() => host.harness.lifecycle.dispose());
-    const turn = (id: string) =>
+    const turn = (id: string, providerId = "bb-harness") =>
       host.harness.behavior.emitThreadEvent("thread.active", {
-        thread: makeThreadResponse({ id, status: "active" }),
+        thread: makeThreadResponse({ id, providerId, status: "active" }),
       } as never);
     return {
       ask: createThreadModels(host.bb),
@@ -223,15 +228,40 @@ describe("the backend", () => {
   it("forgets a thread on its next turn, and reads it only when a row asks", async () => {
     const models: Record<string, string> = { a: "openai/gpt-5.2" };
     const { ask, read, invalidated, turn } = setup(models);
-    await turn("a");
-    assert.deepEqual(invalidated(), [], "no row asked for it");
     await ask(["a"]);
     models.a = "x-ai/grok-4";
     await turn("a");
-    await turn("a");
+    await turn("codex", "codex");
     assert.deepEqual(read, ["a"], "a turn alone reads nothing");
     assert.deepEqual(invalidated(), [[modelTag("a")]]);
     assert.deepEqual(await ask(["a"]), { a: "x-ai/grok-4" });
     assert.deepEqual(read, ["a", "a"]);
+  });
+
+  it("has a row ask again on the turn after a failed read", async () => {
+    const models: Record<string, string | Error> = { a: new Error("gone") };
+    const { ask, invalidated, turn } = setup(models);
+    const slot = mount([harness("a")], ({ keys }) => ask(keys));
+    await screen.findByRole("img", { name: "bb harness" });
+    models.a = "anthropic/claude-opus-4.5";
+    await turn("a");
+    assert.deepEqual(invalidated(), [[modelTag("a")]]);
+    await slot.behavior.experimental_invalidateRpc([modelTag("a")]);
+    await screen.findByRole("img", { name: "bb harness, Claude" });
+  });
+
+  it("remembers a thousand threads, the oldest out first", async () => {
+    const ids = Array.from({ length: 1001 }, (_, index) => `t${index}`);
+    const { ask, read } = setup({});
+    await ask(ids);
+    await ask(["t1000", "t1"]);
+    assert.equal(read.length, 1001);
+    await ask(["t0"]);
+    assert.equal(read.length, 1002);
+  });
+
+  it("takes an event without a model for none, and answers the rest", async () => {
+    const { ask } = setup({ a: "", b: "x-ai/grok-4" });
+    assert.deepEqual(await ask(["a", "b"]), { a: null, b: "x-ai/grok-4" });
   });
 });

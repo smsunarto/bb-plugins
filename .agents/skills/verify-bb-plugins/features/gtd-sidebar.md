@@ -10,7 +10,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - `gtd-snooze` hides a thread until 09:00 tomorrow under a folded `Snoozed` shelf.
 - `gtd-settle` archives a thread and moves it to `Settled`.
 - `gtd-grouping-setting` turns project groups off and on from the plugin settings.
-- `gtd-sidebar-choice` registers `GTD Sidebar (Inbox)` as a sidebar thread list, with `No threads yet`, `No threads found`, and `Couldn’t load threads.` (with `Retry`) empty states, and placeholder rows (status `Loading threads`) while the first reads land.
+- `gtd-sidebar-choice` registers `GTD Sidebar (Inbox)` as a sidebar thread list, with `No threads yet` (`No active threads` when bb's archive holds any), `No threads found`, and `Couldn’t load threads.` (with `Retry`) empty states, and placeholder rows (status `Loading threads`) while the first reads land.
 - `gtd-pinned-shelf` lists pinned threads on an unfoldable `Pinned` shelf above `Next Action`.
 - `gtd-waiting-shelf` lists working threads on a `Waiting` shelf that starts open and folds to a bare `Waiting` header (accessible name `Waiting (n)`); their Snooze is disabled.
 - `gtd-slopcop-shelf` collects SlopCop-originated reviews on a `SlopCop` shelf that starts folded.
@@ -62,7 +62,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - Open **Settings → Plugins → GTD Sidebar** for **Group threads by project**.
 - The same settings page holds **Auto-settle idle threads (days)**, where `0` turns it off. A row's menu has **Auto-settle → Default / Never** for one thread.
 - The same settings page also holds **Local machine**, **Let agents name threads**, and **Enable mobile haptics**.
-- Choose a folded shelf header (`Waiting`, `SlopCop`, `Snoozed`, `Settled`, `Archived`) to open or close it. A folded header shows only the shelf's name; its button's accessible name adds the count, such as `Snoozed (1)`. On a parked row, hover or `Tab` from its link to reach **Wake now** or **Un-settle**.
+- Choose a folded shelf header (`Waiting`, `SlopCop`, `Snoozed`, `Settled`) to open or close it. A folded header shows only the shelf's name; its button's accessible name adds the count, such as `Snoozed (1)`. On a parked row, hover or `Tab` from its link to reach **Wake now** or **Un-settle**. `Archived`, always last, never adds a count, and its rows have **Unarchive**.
 - Right-click a project group header, or focus it and press `Shift+F10`, for **Open in Finder** or **Open folder**, **Copy path**, **Move up** and **Move down**; drag a header onto another group on desktop. The header's `+` is **New thread in <project>**.
 - Choose a family's chevron (**Expand children of <title>** / **Collapse children of <title>**), or press `ArrowRight` / `ArrowLeft` on the parent row.
 - Rest the pointer on a row, or reach it with `Tab`, for its hover card.

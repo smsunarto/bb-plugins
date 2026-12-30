@@ -1,7 +1,7 @@
 // The Archived shelf: what it reads and when, what it leaves out, and what a
 // row does. The list under it is the real one, gate included.
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "bun:test";
+import { afterEach, beforeEach, describe, it, mock } from "bun:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import {
   deferred,
@@ -18,6 +18,15 @@ const { installTestPluginRuntime, loadPluginApp, renderSlot } =
 installTestPluginRuntime();
 const { ARCHIVE_PAGE_SIZE } = await import("../hooks/use-archived-threads.ts");
 const { buildInboxWindow } = await import("../lib/inbox-window.ts");
+// Counts the rows drawn: each one draws this once.
+const { ModelLogo } = await import("../components/inbox/model-logo.tsx");
+let drawn: string[] = [];
+mock.module("../components/inbox/model-logo.tsx", () => ({
+  ModelLogo: (props: Parameters<typeof ModelLogo>[0]) => {
+    drawn.push(props.thread.id);
+    return ModelLogo(props);
+  },
+}));
 const app = await loadPluginApp(() => import("../app.tsx"));
 const inbox = app.threadLists[0]!;
 
@@ -72,6 +81,7 @@ beforeEach(() => {
   unarchived = [];
   descendantsFail = false;
   changed = [];
+  drawn = [];
 });
 afterEach(cleanup);
 
@@ -158,6 +168,13 @@ const open = () => fireEvent.click(toggle());
 const rows = (root: Element = shelf()) =>
   [...root.querySelectorAll("[data-gtd-row]")].map((row) => row.getAttribute("data-gtd-row"));
 const shown = (ids: readonly string[]) => waitFor(() => assert.deepEqual(rows(), ids));
+const failure = () => within(shelf()).queryByText("Couldn’t load archived threads.");
+const more = () => within(shelf()).queryByRole("button", { name: "Show more archived threads" });
+const retry = () => fireEvent.click(within(shelf()).getByRole("button", { name: /Retry/ }));
+const change = (id: string) =>
+  act(() => {
+    for (const listener of changed) listener({ id, changes: ["title-changed"] });
+  });
 const loader = () => within(shelf()).queryByRole("status", { name: "Loading archived threads" });
 const ids = (count: number, prefix = "t") =>
   Array.from({ length: count }, (_, index) => `${prefix}${index}`);
@@ -182,7 +199,9 @@ describe("closed", () => {
     assert.ok(screen.getByText("No threads yet"));
     open();
     await shown(["old"]);
-    assert.ok(screen.getByText("No threads yet"));
+    // The line can't deny the thread below it.
+    assert.equal(screen.queryByText("No threads yet"), null);
+    assert.ok(screen.getByText("No active threads"));
   });
 
   it("holds a place in the window without a row", () => {
@@ -251,7 +270,108 @@ describe("loading", () => {
   });
 });
 
+describe("loading beside rows bb's list already holds", () => {
+  const listed = ids(12, "old-");
+  const older = listed.map((id, index) =>
+    makeSettledThread(id, { archivedAt: NOW - (3 + index) * DAY }),
+  );
+
+  it("shimmers for the first read, and offers no more until it answers", async () => {
+    const page = deferred<Entry[]>();
+    answers = [() => page.promise];
+    await mount([thread("active"), ...older]);
+    open();
+    await waitFor(() => assert.equal(rows().length, 12));
+    assert.ok(loader());
+    assert.equal(more(), null);
+    await act(async () => page.resolve(listed.map((id, index) => entry(id, 3 + index))));
+    assert.equal(loader(), null);
+    assert.equal(more(), null, "the archive ends there");
+  });
+});
+
 describe("failed", () => {
+  it("shimmers for a Retry with every thread loaded, and repeats the same read", async () => {
+    archive = ids(15).map((id, index) => entry(id, 3 + index));
+    await mount();
+    open();
+    await waitFor(() => assert.equal(rows().length, 15));
+    answers = [() => Promise.reject(new Error("offline"))];
+    change("t0");
+    await waitFor(() => assert.ok(failure()));
+    const again = deferred<Entry[]>();
+    answers = [() => again.promise];
+    retry();
+    assert.ok(loader());
+    assert.equal(failure(), null);
+    assert.equal(rows().length, 15);
+    assert.deepEqual(
+      reads.map(({ offset, limit }) => [offset, limit]),
+      [
+        [0, 50],
+        [0, 50],
+        [0, 50],
+      ],
+    );
+    await act(async () => again.resolve(archive));
+    assert.equal(loader(), null);
+  });
+
+  it("reads the page that failed, not the ones before it", async () => {
+    archive = ids(70).map((id, index) => entry(id, 2 + index));
+    await mount();
+    open();
+    await waitFor(() => assert.equal(rows().length, 50));
+    answers = [() => Promise.reject(new Error("offline"))];
+    fireEvent.click(more()!);
+    await waitFor(() => assert.ok(failure()));
+    retry();
+    assert.ok(loader());
+    await waitFor(() => assert.equal(rows().length, 70));
+    assert.deepEqual(
+      reads.map(({ offset, limit }) => [offset, limit]),
+      [
+        [0, 50],
+        [50, 50],
+        [50, 50],
+      ],
+    );
+  });
+
+  it("shimmers for a reconnect's read", async () => {
+    archive = ids(12).map((id, index) => entry(id, 3 + index));
+    const slot = await mount();
+    open();
+    await waitFor(() => assert.equal(rows().length, 12));
+    answers = [() => Promise.reject(new Error("offline"))];
+    change("t0");
+    await waitFor(() => assert.ok(failure()));
+    const again = deferred<Entry[]>();
+    answers = [() => again.promise];
+    await slot.behavior.setRealtimeConnectionState("reconnecting");
+    assert.ok(failure(), "nothing is under way yet");
+    await slot.behavior.setRealtimeConnectionState("connected");
+    assert.ok(loader());
+    assert.equal(failure(), null);
+    await act(async () => again.resolve(archive));
+    assert.equal(loader(), null);
+    assert.equal(rows().length, 12);
+  });
+
+  it("reads loaded rows again without a sign of it", async () => {
+    archive = ids(12).map((id, index) => entry(id, 3 + index));
+    await mount();
+    open();
+    await waitFor(() => assert.equal(rows().length, 12));
+    const again = deferred<Entry[]>();
+    answers = [() => again.promise];
+    change("t0");
+    await waitFor(() => assert.equal(reads.length, 2));
+    assert.equal(loader(), null);
+    assert.equal(rows().length, 12);
+    await act(async () => again.resolve(archive));
+  });
+
   it("offers Retry, which shimmers and then draws", async () => {
     answers = [() => Promise.reject(new Error("offline"))];
     archive = [entry("old")];
@@ -285,6 +405,10 @@ describe("empty", () => {
     await mount();
     open();
     await within(shelf()).findByText("No archived threads");
+    assert.equal(
+      within(shelf()).getByText("No archived threads").getAttribute("title"),
+      "No archived threads",
+    );
     assert.equal(loader(), null);
   });
 });
@@ -306,6 +430,17 @@ describe("many", () => {
       within(shelf()).queryByRole("button", { name: "Show more archived threads" }),
       null,
     );
+  });
+
+  it("draws none of its rows again for a further page", async () => {
+    archive = ids(70).map((id, index) => entry(id, 2 + index));
+    await mount();
+    open();
+    await waitFor(() => assert.equal(rows().length, 50));
+    drawn = [];
+    fireEvent.click(more()!);
+    await waitFor(() => assert.equal(rows().length, 70));
+    assert.deepEqual([...new Set(drawn)].sort(), ids(70).slice(50).sort());
   });
 
   it("reads past a page that is all crew", async () => {
@@ -433,15 +568,28 @@ describe("a row", () => {
     assert.ok(within(shelf()).getByText("renamed"));
   });
 
-  it("offers a phone 44px targets", async () => {
+  it("offers 44px targets on a phone and on any touch screen", async () => {
     archive = ids(70).map((id, index) => entry(id, 2 + index));
     await mount(undefined, true);
     open();
-    const more = await within(shelf()).findByRole("button", { name: "Show more archived threads" });
-    assert.match(more.className, /\bh-11\b/);
+    await waitFor(() => assert.ok(more()));
+    assert.match(more()!.className, /\bmax-md:h-11\b/);
+    assert.match(more()!.className, /\bpointer-coarse:h-11\b/);
     assert.match(
       within(shelf()).getAllByRole("button", { name: "Unarchive" })[0]!.className,
       /size-11/,
     );
+  });
+
+  it("takes the model bb lists with an archived thread", async () => {
+    archive = [
+      entry("claude", 3, { providerId: "bb-harness", model: "anthropic/claude-opus-4.5" }),
+      entry("new", 4, { providerId: "bb-harness", model: null }),
+    ];
+    const slot = await mount();
+    open();
+    await within(shelf()).findByRole("img", { name: "bb harness, Claude" });
+    assert.ok(within(shelf()).getByRole("img", { name: "bb harness" }));
+    assert.ok(!slot.inspection.rpcCalls.some(({ method }) => method === "threadModels"));
   });
 });

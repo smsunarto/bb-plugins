@@ -1,12 +1,15 @@
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
-import { gtdSidebarRpcContract } from "../lib/rpc-contract";
+import { gtdSidebarRpcContract, HARNESS_PROVIDER_ID } from "../lib/rpc-contract";
+// workaround:gtd-sidebar/keyed-read-dropped begin
+import { useDroppedKeys } from "./use-dropped-keys";
+// workaround:gtd-sidebar/keyed-read-dropped end
 
 export const runsOnHarness = (thread: Pick<PluginSidebarThread, "providerId">) =>
-  thread.providerId === "bb-harness";
+  thread.providerId === HARNESS_PROVIDER_ID;
 
 /** A bb with get-bb/bb#10689 lists the model with the thread; null before its first turn. */
 const listedModel = (thread: PluginSidebarThread) =>
@@ -34,22 +37,15 @@ export function useHarnessModels(
     keys,
     enabled: keys.length > 0,
   });
-  const { data, error } = query;
   // workaround:gtd-sidebar/keyed-read-dropped begin
-  // The first row to ask while the hook's read of no keys settles is never read.
-  const { isFetching, refetch } = query;
-  const dropped = !isFetching && error === null && keys.some((id) => data?.[id] === undefined);
-  useEffect(() => {
-    if (!dropped) return;
-    // A read that starts by itself ends the wait.
-    const timer = setTimeout(() => void refetch(), 100);
-    return () => clearTimeout(timer);
-  }, [dropped, refetch]);
+  useDroppedKeys(keys, query);
   // workaround:gtd-sidebar/keyed-read-dropped end
+  const { data, error } = query;
   return (thread) => {
     if (!runsOnHarness(thread)) return null;
-    const model = listedModel(thread) ?? data?.[thread.id];
-    if (model !== undefined) return model;
-    return listedModel(thread) === null || error !== null ? null : undefined;
+    const listed = listedModel(thread);
+    if (listed !== undefined) return listed;
+    const model = data?.[thread.id];
+    return model === undefined && error !== null ? null : model;
   };
 }

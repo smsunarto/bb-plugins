@@ -23,10 +23,15 @@ const BURST_MS = 250;
 const CHANGES = new Set(["archived-changed", "thread-deleted", "title-changed", "parent-changed"]);
 
 export const NO_THREADS: readonly PluginSidebarThread[] = [];
-const CLOSED: { entries: Entries; end: boolean; failed: boolean } = {
+/**
+ * `reading` is a read the shelf shows: the first, a further page, and any after
+ * a failure. Loaded threads are read again without a sign of it (`read`).
+ */
+type Phase = "reading" | "read" | "failed";
+const CLOSED: { entries: Entries; end: boolean; phase: Phase } = {
   entries: [],
   end: false,
-  failed: false,
+  phase: "reading",
 };
 
 export interface ArchivePages {
@@ -34,10 +39,10 @@ export interface ArchivePages {
   threads: readonly PluginSidebarThread[];
   /** bb has no older thread. */
   end: boolean;
-  failed: boolean;
+  phase: Phase;
   /** Reads the next page, unless a read is under way. */
   readMore(): void;
-  /** Reads the loaded threads again, and the page a failure left out. */
+  /** Repeats the read that failed. */
   retry(): void;
 }
 
@@ -57,12 +62,16 @@ export function useArchivePages(
   const sdk = useSdk();
   const connected = useRealtimeConnectionState() === "connected";
   const [pages, setPages] = useState(CLOSED);
-  const { entries, end, failed } = pages;
+  const { entries, end, phase } = pages;
   const reading = useRef<AbortController | null>(null);
+  const failedMore = useRef(false);
 
   const read = useCommittedEvent(async (offset: number, limit: number) => {
     const stop = new AbortController();
     reading.current = stop;
+    if (offset > 0 || phase === "failed") {
+      setPages((current) => ({ ...current, phase: "reading" }));
+    }
     try {
       const page = await untilDeadline(
         sdk.threads.list({ archived: true, limit, offset, signal: stop.signal }),
@@ -73,12 +82,13 @@ export function useArchivePages(
       setPages((current) => ({
         entries: offset === 0 ? page : [...current.entries, ...page],
         end: page.length < limit,
-        failed: false,
+        phase: "read",
       }));
     } catch {
       if (reading.current !== stop) return;
       reading.current = null;
-      setPages((current) => ({ ...current, failed: true }));
+      failedMore.current = offset > 0;
+      setPages((current) => ({ ...current, phase: "failed" }));
     }
   });
   const stopReading = () => {
@@ -89,18 +99,18 @@ export function useArchivePages(
   const readMore = useCommittedEvent(() => {
     if (reading.current === null) void read(entries.length, ARCHIVE_PAGE_SIZE);
   });
-  const readAgain = useCommittedEvent((more: number) => {
+  const readAgain = useCommittedEvent(() => {
     stopReading();
-    void read(0, Math.max(entries.length + more, ARCHIVE_PAGE_SIZE));
+    void read(0, Math.max(entries.length, ARCHIVE_PAGE_SIZE));
   });
   const retry = useCommittedEvent(() => {
-    setPages((current) => ({ ...current, failed: false }));
-    readAgain(ARCHIVE_PAGE_SIZE);
+    if (failedMore.current) readMore();
+    else readAgain();
   });
 
   // A reconnect reads again: bb sent no changes while it was away.
   useEffect(() => {
-    if (open && connected) readAgain(0);
+    if (open && connected) readAgain();
   }, [open, connected, readAgain]);
   const isLoaded = useCommittedEvent((id: string | undefined) =>
     entries.some((entry) => entry.id === id),
@@ -113,7 +123,7 @@ export function useArchivePages(
       callback: ({ id, changes }) => {
         if (!isLoaded(id) || !changes.some((change) => CHANGES.has(change))) return;
         clearTimeout(timer);
-        timer = setTimeout(() => readAgain(0), BURST_MS);
+        timer = setTimeout(readAgain, BURST_MS);
       },
     });
     return () => {
@@ -124,11 +134,23 @@ export function useArchivePages(
     };
   }, [open, sdk, isLoaded, readAgain]);
 
-  const threads = useMemo(
-    () => entries.map((entry) => archivedThread(entry, hosts)),
-    [entries, hosts],
-  );
-  return { threads, end, failed, readMore, retry };
+  const drawn = useMemo(() => archivedThreads(hosts), [hosts]);
+  const threads = useMemo(() => drawn(entries), [drawn, entries]);
+  return { threads, end, phase, readMore, retry };
+}
+
+/**
+ * Entries as the list draws threads. A thread keeps its object while its entry
+ * does, so a further page draws none of the rows before it again.
+ */
+function archivedThreads(hosts: PluginSidebarThreadsState["experimental_hosts"]) {
+  const made = new WeakMap<Entries[number], PluginSidebarThread>();
+  return (entries: Entries): readonly PluginSidebarThread[] =>
+    entries.map((entry) => {
+      const thread = made.get(entry) ?? archivedThread(entry, hosts);
+      made.set(entry, thread);
+      return thread;
+    });
 }
 
 /** An archived thread as the sidebar's list would have it: at rest, and read. */
@@ -148,6 +170,8 @@ function archivedThread(
     indicatorLabel: null,
     activity: { workflows: 0, backgroundAgents: 0, backgroundCommands: 0, planMode: 0 },
     host: host === undefined ? null : { ...host, experimental_icon: "" },
+    // A bb with get-bb/bb#10689 names it `model` here, and as below in the sidebar's list.
+    experimental_model: (entry as { model?: string | null }).model,
   } as unknown as PluginSidebarThread;
 }
 
@@ -180,15 +204,22 @@ export function useArchiveFill(
   deciding: boolean,
 ): { state: ArchiveEndState; showMore(): void } {
   const [target, setTarget] = useState(FIRST_ROWS);
-  const { threads, end, failed, readMore } = pages;
+  const { threads, end, phase, readMore } = pages;
   const short = shown < target && !end;
   useEffect(() => {
     // `threads`: a page that adds no row still has to lead on to the next.
-    if (open && short && !failed && !deciding && threads.length > 0) readMore();
-  }, [open, short, failed, deciding, threads, readMore]);
+    if (open && short && phase === "read" && !deciding && threads.length > 0) readMore();
+  }, [open, short, phase, deciding, threads, readMore]);
   if (!open && target !== FIRST_ROWS) setTarget(FIRST_ROWS);
   return {
-    state: failed ? "failed" : short || deciding ? "loading" : end ? "end" : "more",
+    state:
+      phase === "failed"
+        ? "failed"
+        : phase === "reading" || short || deciding
+          ? "loading"
+          : end
+            ? "end"
+            : "more",
     showMore: () => setTarget(shown + MORE_ROWS),
   };
 }

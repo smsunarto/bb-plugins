@@ -865,6 +865,7 @@ function InboxList({
                     status={status}
                     gate={gate}
                     count={shelvedTotal}
+                    hasArchived={sidebarThreads.some((thread) => thread.isArchived)}
                     // Which projects have threads is not known yet, so the setting decides.
                     loadingColumns={threadColumns(repositoryGroupsEnabled)}
                     isCompactViewport={isCompactViewport}
@@ -907,7 +908,6 @@ function InboxList({
                               isEmpty={shelves.archived.length === 0}
                               onShowMore={archiveFill.showMore}
                               onRetry={archivePages.retry}
-                              isCompactViewport={isCompactViewport}
                             >
                               <PlaceholderRows
                                 columns={grouped ? "shelf" : "flat"}
@@ -2167,6 +2167,7 @@ function InboxContent({
   status,
   gate,
   count,
+  hasArchived,
   loadingColumns,
   isCompactViewport,
   onRetry,
@@ -2175,6 +2176,8 @@ function InboxContent({
   status: ReturnType<typeof useSidebarThreads>["status"];
   gate: ListGate;
   count: number;
+  /** bb's archive holds a thread, crew included. */
+  hasArchived: boolean;
   loadingColumns: RowColumns;
   isCompactViewport: boolean;
   onRetry: () => void;
@@ -2204,7 +2207,7 @@ function InboxContent({
       {failed ? (
         <FailedRead name={gate.failed} retrying={gate.retrying} onRetry={gate.retry} />
       ) : count === 0 ? (
-        <InboxStatus message="No threads yet" />
+        <InboxStatus message={hasArchived ? "No active threads" : "No threads yet"} />
       ) : null}
       {children}
     </>

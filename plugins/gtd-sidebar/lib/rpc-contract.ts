@@ -19,6 +19,8 @@ export const GTD_TAGS = {
 } as const;
 
 /** One thread's model, refreshed by itself. */
+/** bb's own harness, whose threads run any maker's model. */
+export const HARNESS_PROVIDER_ID = "bb-harness";
 export const modelTag = (threadId: string) => `model:${threadId}`;
 
 export const autoSettleBehaviorSchema = z.enum(["default", "never"]);
