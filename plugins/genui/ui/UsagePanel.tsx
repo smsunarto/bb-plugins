@@ -111,7 +111,6 @@ export function UsagePanel({
   const rows = report.components.filter((row) => group === null || row.group === group);
   const used = rows.filter((row) => row.blocks > 0);
   const unused = rows.filter((row) => row.blocks === 0);
-  const most = report.components[0]?.blocks ?? 0;
   const status = counting
     ? "Counting new replies…"
     : stats?.error != null
@@ -152,8 +151,8 @@ export function UsagePanel({
         </Empty>
       ) : (
         <div className="flex flex-col gap-6">
-          <Rows title="Used" rows={used} most={most} onOpen={onOpen} />
-          <Rows title="Not used" rows={unused} most={most} onOpen={onOpen} />
+          <Rows title="Used" rows={used} most={used[0]?.blocks ?? 0} onOpen={onOpen} />
+          <Rows title="Not used" rows={unused} most={0} onOpen={onOpen} />
         </div>
       )}
     </div>
@@ -188,7 +187,7 @@ function Figures({ report }: { report: UsageReport }) {
   );
 }
 
-/** Components with a bar for the blocks they are in, longest first. */
+/** Components with a bar for the blocks they are in, longest first. Unused ones have no counts to show. */
 function Rows({
   title,
   rows,
@@ -197,7 +196,7 @@ function Rows({
 }: {
   title: string;
   rows: readonly ComponentUsage[];
-  /** The most blocks any component is in, which fills the bar. */
+  /** The most blocks a component listed here is in, which fills the bar; 0 for a list of unused ones. */
   most: number;
   onOpen: (name: ComponentName) => void;
 }) {
@@ -211,15 +210,19 @@ function Rows({
           {title}{" "}
           <span className="font-normal tabular-nums text-muted-foreground">{rows.length}</span>
         </h2>
-        <span aria-hidden className="text-right">
-          Blocks
-        </span>
-        <span aria-hidden className={`text-right ${WIDE}`}>
-          Calls
-        </span>
-        <span aria-hidden className={`text-right ${WIDE}`}>
-          Threads
-        </span>
+        {most === 0 ? null : (
+          <>
+            <span aria-hidden className="text-right">
+              Blocks
+            </span>
+            <span aria-hidden className={`text-right ${WIDE}`}>
+              Calls
+            </span>
+            <span aria-hidden className={`text-right ${WIDE}`}>
+              Threads
+            </span>
+          </>
+        )}
       </div>
       <ul className="m-0 flex list-none flex-col p-0 pt-1">
         {rows.map((row) => (
@@ -234,17 +237,19 @@ function Rows({
               <span className="truncate text-[13px] text-foreground" title={row.name}>
                 {row.name}
               </span>
-              <span aria-hidden className="h-1.5">
-                {row.blocks > 0 ? (
-                  <span
-                    className="block h-full min-w-1 rounded-full bg-primary"
-                    style={{ width: `${(row.blocks / most) * 100}%` }}
-                  />
-                ) : null}
-              </span>
-              <Figure value={row.blocks} />
-              <Figure value={row.calls} className={WIDE} />
-              <Figure value={row.threads} className={WIDE} />
+              {most === 0 ? null : (
+                <>
+                  <span aria-hidden className="h-1.5">
+                    <span
+                      className="block h-full min-w-1 rounded-full bg-primary"
+                      style={{ width: `${(row.blocks / most) * 100}%` }}
+                    />
+                  </span>
+                  <Figure value={row.blocks} />
+                  <Figure value={row.calls} className={WIDE} />
+                  <Figure value={row.threads} className={WIDE} />
+                </>
+              )}
             </Button>
           </li>
         ))}
@@ -278,8 +283,8 @@ function UsageSkeleton({ scan }: { scan: UsageStats["scan"] }) {
       <p className="m-0 flex min-h-7 items-center truncate text-xs tabular-nums text-muted-foreground">
         {progress}
       </p>
-      <div className="flex flex-col gap-1">
-        <Skeleton className="h-8" />
+      <div className="flex flex-col">
+        <Skeleton className="mb-1 h-8" />
         {Array.from({ length: 12 }, (_, index) => (
           <div key={index} className={`${COLUMNS} h-8 px-3 max-md:h-11 pointer-coarse:h-11`}>
             <Skeleton className="h-4 w-24" />

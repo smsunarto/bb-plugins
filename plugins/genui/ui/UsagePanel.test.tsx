@@ -92,6 +92,13 @@ it("lists used components first, then the rest, and opens one", async () => {
     ["Used", 2],
     ["Not used", report.components.length - 2],
   ]);
+  // An unused component is a name to open, not a row of zeros.
+  const [used, unused] = container.querySelectorAll("section");
+  expect(used!.textContent).toContain("Blocks");
+  expect(unused!.textContent).not.toContain("Blocks");
+  expect(unused!.querySelector("li")!.textContent).toBe(
+    unused!.querySelector("li [title]")!.textContent,
+  );
   fireEvent.click(container.querySelector("li button")!);
   expect(onOpen).toHaveBeenCalledWith("Card");
 });
@@ -100,6 +107,8 @@ it("shows one group's components", async () => {
   const { container } = await mount(async () => done(), "Inputs");
   await waitFor(() => expect(rows(container)[0]).toBe("Slider: 1 block, 1 call, 1 thread"));
   expect(rows(container).some((row) => row!.startsWith("Card:"))).toBe(false);
+  // Bars compare the components on show, so the group's most used one is full.
+  expect(container.querySelector<HTMLElement>("li .bg-primary")!.style.width).toBe("100%");
 });
 
 it("says so when no reply holds UI", async () => {
