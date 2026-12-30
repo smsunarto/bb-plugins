@@ -2,6 +2,7 @@ import { afterAll, test } from "bun:test";
 import assert from "node:assert/strict";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
+import { fixture } from "../../test/cloud-fixture.ts";
 import plugin from "./server.ts";
 import { CLOUD_INTENT_TTL_MS } from "./lib/targets.ts";
 
@@ -168,9 +169,71 @@ test("a native host registers one local provider and a server sibling without ev
     harness.callRpc("setCloudIntent", { armed: true }),
     /individual composer draft/,
   );
+  const attach = registrations[1]?.experimental_serverBridge;
+  assert.ok(attach);
+  const unavailable = async () => {
+    for (const [method, input] of [
+      ["cloudStatus", null],
+      ["refreshCloud", null],
+      ["synchronized", { threadId: "thr_test" }],
+      ["resolveArchive", { operationId: "pending", action: "undo" }],
+      ["acknowledgeDelivery", { threadId: "thr_test" }],
+    ] as const) {
+      await assert.rejects(harness.callRpc(method, input), /bridge is unavailable/);
+    }
+  };
+  await unavailable();
+  const f = await fixture();
+  try {
+    const { externalSessions, ...noPort } = f.host;
+    const missing = attach(noPort);
+    await unavailable();
+    await missing.dispose?.();
+    const ownerHost = {
+      ...f.host,
+      externalSessions: {
+        ...externalSessions,
+        assertOwner(id?: string) {
+          if (id !== "usr_fake_owner") throw new Error("Not the owner");
+        },
+      },
+    };
+    const attached = attach(ownerHost);
+    const status = await harness.callRpc("cloudStatus");
+    assert.ok(
+      typeof status === "object" &&
+        status !== null &&
+        "online" in status &&
+        status.online === false,
+    );
+    assert.ok(!JSON.stringify(status).includes("cloudToken"));
+    assert.equal(await harness.callRpc("synchronized", { threadId: "thr_test" }), null);
+    await assert.rejects(
+      harness.callRpc(
+        "synchronized",
+        { threadId: "thr_test" },
+        { experimental_user: { id: "other" } },
+      ),
+      /Not the owner/,
+    );
+    await attached.dispose?.();
+    await unavailable();
+  } finally {
+    await f.close();
+  }
+});
+
+test("a legacy BB can read Cloud capability without access to native sessions", async () => {
+  const { harness } = await loaded();
   const status = await harness.callRpc("cloudStatus");
   assert.ok(
-    typeof status === "object" && status !== null && "online" in status && status.online === false,
+    typeof status === "object" &&
+      status !== null &&
+      "supported" in status &&
+      status.supported === false,
   );
-  assert.ok(!JSON.stringify(status).includes("cloudToken"));
+  await assert.rejects(
+    harness.callRpc("synchronized", { threadId: "thr_test" }),
+    /bridge is unavailable/,
+  );
 });

@@ -36,6 +36,30 @@ export function networkFor(token: string, signal: AbortSignal): Network {
   return { api, open: (handler, closed) => Acp.open(token, signal, handler, closed) };
 }
 
+function supportsExternalSessions(providers: BbPluginApi["providers"]) {
+  return (
+    "experimental_supportsExternalSessions" in providers &&
+    providers.experimental_supportsExternalSessions === true
+  );
+}
+
+function requireOwner(host: Host | undefined, userId?: string) {
+  if (!host || !supportsSync(host))
+    throw new CloudError("The Devin Cloud bridge is unavailable. Reconnect before trying again.");
+  host.externalSessions.assertOwner(userId);
+}
+
+function ownerRpc(getHost: () => Host | undefined) {
+  return function restricted<T, R>(handler: (input: T) => Promise<R>) {
+    return (input: T, context: { experimental_user: { id: string } }) => {
+      const id = context.experimental_user?.id;
+      if (!id) throw new CloudError("Missing BB account for this Devin Cloud request.");
+      requireOwner(getHost(), id);
+      return handler(input);
+    };
+  };
+}
+
 export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
   const settings = bb.settings.define({
     cloudToken: {
@@ -59,9 +83,7 @@ export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
       default: "",
     },
   });
-  const supported =
-    "experimental_supportsExternalSessions" in bb.providers &&
-    bb.providers.experimental_supportsExternalSessions === true;
+  const supported = supportsExternalSessions(bb.providers);
   const store = openJournal(bb.storage.database());
   let engine: CloudSync | undefined;
   let host: Host | undefined;
@@ -72,13 +94,7 @@ export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
   let loading: Promise<void> | undefined;
   const notify = (threadId?: string) =>
     bb.rpc.experimental_invalidate(threadId ? [sessionTag(threadId)] : [STATUS_TAG]);
-  function restricted<T, R>(handler: (input: T) => Promise<R>) {
-    return (input: T, context: { experimental_user: { id: string } }) => {
-      if (host && supportsSync(host))
-        host.externalSessions.assertOwner(context.experimental_user.id);
-      return handler(input);
-    };
-  }
+  const restricted = ownerRpc(() => host);
   function current() {
     if (!engine) throw new CloudError(issue ?? setup);
     return engine;
@@ -248,12 +264,14 @@ export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
       status: cliCommand({
         summary: "Show sync health, project and pending archives",
         async run() {
+          if (supported) requireOwner(host);
           return { exitCode: 0, stdout: JSON.stringify(status()), stderr: "" };
         },
       }),
       sync: cliCommand({
         summary: "Refresh eligible sessions and retry the connection",
         async run() {
+          requireOwner(host);
           const info = await refresh();
           return { exitCode: info.online ? 0 : 1, stdout: JSON.stringify(info), stderr: "" };
         },
@@ -268,19 +286,21 @@ export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
           },
         },
         async run({ options }) {
+          requireOwner(host);
           await action({ operationId: options.operation, action: "undo" });
           return { exitCode: 0, stdout: "Cancelled", stderr: "" };
         },
       }),
     },
   });
+  const readStatus = async () => status();
   return {
     declaration,
     cli,
     supported,
     forget: (threadId: string) => engine?.forget(threadId),
     rpc: {
-      cloudStatus: restricted(async () => status()),
+      cloudStatus: supported ? restricted(readStatus) : readStatus,
       refreshCloud: restricted(refresh),
       synchronized: restricted(
         async ({ threadId }: { threadId: string }) => engine?.view(threadId) ?? null,
