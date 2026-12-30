@@ -10,13 +10,15 @@ Amber means a machine has really been short for minutes: memory nearly gone for 
 
 ## What the numbers mean
 
-| Number  | Linux                                                                                                    | macOS                                                      |
-| ------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| CPU     | Share of all cores that worked. Waiting for a disk is not work.                                          | The same                                                   |
-| Memory  | All but `MemAvailable`, so caches count as free                                                          | All but what `memory_pressure` says programs can still get |
-| Disk    | The volume with bb's data directory, as `df` counts it                                                   | The same                                                   |
-| GPU     | What an AMD driver says, or what your own programs did on Intel's `i915` and `xe`. Others can't be read. | What the graphics driver says                              |
-| Threads | Exact: an agent's processes carry their thread's id                                                      | By folder, so a line can name two threads of one checkout  |
+| Number  | Linux                                                                                                    | macOS                                                                                                                           |
+| ------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| CPU     | Share of all cores that worked. Waiting for a disk is not work.                                          | The same                                                                                                                        |
+| Memory  | All but `MemAvailable`, so caches count as free                                                          | All but what `memory_pressure` says programs can still get                                                                      |
+| Disk    | The volume with bb's data directory, as `df` counts it                                                   | The same                                                                                                                        |
+| GPU     | What an AMD driver says, or what your own programs did on Intel's `i915` and `xe`. Others can't be read. | What the graphics driver says                                                                                                   |
+| Threads | Exact: an agent's processes carry their thread's id                                                      | By the folder each agent works in, so a line can name two threads of one checkout. What can't be placed for sure stays with bb. |
+
+On macOS, other processes are your own only, without the system's.
 
 A program's memory leaves out what it shares with others on Linux, so lines can be added up.
 
@@ -25,7 +27,7 @@ A program's memory leaves out what it shares with others on Linux, so lines can 
 - **Names only.** It never reads command lines or arguments, which can hold secrets. On Linux it takes the one value `BB_THREAD_ID` from the environment of what bb started and of programs left behind, once for each and only for the user bb runs as, and wipes the rest at once. macOS can't give out one value alone, so nothing is read there.
 - **Thread titles** show in bb only. The terminal prints ids, also with `--json`.
 - **History** is in the bb server's memory: one hour in 120 steps. Nothing is written to disk. A restart begins a new hour.
-- **Cost:** Linux reads files under `/proc` and `/sys` and starts no process. macOS runs `sysctl`, `ioreg` and `ps`. Each read measures its own cost and spaces itself out. Machines are read every 30 seconds, and every 5 while the page or the panel is open.
+- **Cost:** Linux reads files under `/proc` and `/sys` and starts no process. macOS runs `sysctl`, `ioreg`, `ps` and, once for each agent and program left behind, `lsof`. Machines are read every 30 seconds, and every 5 while the page or the panel is open. Processes and the Mac's GPU take more work, so they are read every 60 seconds, and every 30 while something is open. A tool that fails waits for its next turn, or for **Retry**.
 - **Which machines:** those you connected yourself. Cloud machines are left out. Each is read on its own, so one that sleeps holds up nobody.
 
 ## Development

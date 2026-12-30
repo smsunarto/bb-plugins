@@ -190,11 +190,12 @@ function MachineSection({ machine, now, store }: { machine: Machine; now: number
     >
       <header className="flex h-6 min-w-0 items-center gap-2">
         <Icon name={machineIconName(machine.icon)} aria-hidden="true" className="size-4 shrink-0" />
-        <div className="flex min-w-0 flex-1 items-baseline gap-2">
-          <h2 className="min-w-0 truncate text-sm font-medium" title={machine.name}>
+        {/* The system goes to a second line, out of sight, where it does not fit beside the name. */}
+        <div className="flex h-6 min-w-0 flex-1 flex-wrap items-baseline gap-x-2 overflow-hidden leading-6">
+          <h2 className="max-w-full truncate text-sm leading-6 font-medium" title={machine.name}>
             {machine.name}
           </h2>
-          <span className="min-w-0 shrink-[4] truncate text-xs text-muted-foreground">
+          <span className="max-w-full truncate text-xs leading-6 text-muted-foreground">
             {machine.system}
           </span>
         </div>

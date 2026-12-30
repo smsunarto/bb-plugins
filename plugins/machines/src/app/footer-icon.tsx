@@ -62,7 +62,7 @@ export function createFooterIcon(store: Store, words: FooterWords) {
         <svg
           viewBox="0 0 16 16"
           aria-hidden="true"
-          className={cn("size-full", isLoading && "animate-pulse", isOld && "opacity-70")}
+          className={cn("size-full", isLoading && "animate-pulse", isOld && "opacity-80")}
         >
           <Meter x={2.5} share={reading?.cpu ?? null} isShort={pressure === "cpu"} />
           <Meter

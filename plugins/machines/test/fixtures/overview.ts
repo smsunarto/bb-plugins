@@ -146,7 +146,7 @@ export const personalMac: Machine = {
     ],
     others: [
       { name: "Aside", cpu: 0.04, memory: 7.4 * GB, processes: 31 },
-      { name: "WindowServer", cpu: 0.02, memory: 0.9 * GB, processes: 1 },
+      { name: "Finder", cpu: 0.02, memory: 0.9 * GB, processes: 1 },
       { name: "bb", cpu: 0.01, memory: 0.8 * GB, processes: 6 },
     ],
   },
