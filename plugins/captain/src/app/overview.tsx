@@ -896,7 +896,7 @@ function AskRow({
             <Icon
               name={icon.name}
               aria-hidden
-              className={cn("size-4", shipTone(stands.hold) ?? icon.tone)}
+              className={cn("size-4", shipTone(stands) ?? icon.tone)}
             />
           </span>
           <span className="flex min-w-0 flex-1 flex-col">

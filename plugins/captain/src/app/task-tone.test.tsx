@@ -133,22 +133,47 @@ test("a task under way has the colour decided for its state, the same in the Ove
   expect([...met].sort()).toEqual(Object.keys(DECIDED).sort());
 });
 
-test.each([
-  ["passes", "green"],
-  ["has a check that failed", "amber"],
-  ["is not read yet", "quiet"],
-] as const)(
-  "a ready change that %s has the same colour in both lists of Needs you, closed and opened",
-  async (how, colour) => {
+const never = () => new Promise<never>(() => {});
+type ShipCase = {
+  colour: keyof typeof COLOUR;
+  checksFail?: true;
+  shipReview?: () => unknown;
+  /** Presses Ship, which comes to this. */
+  shipReady?: () => unknown;
+  answer?: string;
+};
+const SHIP_CASES: Record<string, ShipCase> = {
+  "that passes": { colour: "green" },
+  "with a check that failed": { colour: "amber", checksFail: true },
+  "that is not read yet": { colour: "quiet", shipReview: never },
+  "whose Ship failed": {
+    colour: "red",
+    shipReady: () => {
+      throw new Error("network down");
+    },
+  },
+  "whose Ship is on its way": { colour: "quiet", shipReady: never },
+  "sent back for changes": { colour: "quiet", answer: "Request changes" },
+  "sent back for changes, with a check that failed": {
+    colour: "quiet",
+    checksFail: true,
+    answer: "Request changes",
+  },
+};
+
+test.each(Object.entries(SHIP_CASES))(
+  "a ready change %s has the same colour in both lists of Needs you, closed and opened",
+  async (how, { colour, checksFail, shipReview, shipReady, answer = null }) => {
     const failed = A.makeShipChecks({ status: "failed", passed: 1, failed: 2, items: [] });
-    const summary = A.makeShipSummary(colour === "amber" ? { checks: failed } : {});
-    const ship = A.makeShipAsk(summary);
+    const summary = A.makeShipSummary(checksFail ? { checks: failed } : {});
+    // Its own question: what was opened or pressed stays known by its id.
+    const id = `a${10 + Object.keys(SHIP_CASES).indexOf(how)}`;
+    const ship = A.makeShipAsk(summary, { id, key: `ask:${id}`, answer });
     const asks = [ship, A.makeAsk({ id: "a2", key: "ask:a2" })];
+    const review = { summary, unavailableReason: null, liveHead: "matched", readAt: 1 };
     const rpc = {
-      shipReview: () =>
-        colour === "quiet"
-          ? new Promise(() => {})
-          : { summary, unavailableReason: null, liveHead: "matched", readAt: 1 },
+      shipReview: shipReview ?? (() => review),
+      ...(shipReady && { shipReady }),
     };
     const inBanner = A.renderCaptainBanner(banner, { asks, rpc }).slot;
     const inOverview = A.renderCaptainOverview(overview, {
@@ -162,16 +187,27 @@ test.each([
       [inBanner.container, inOverview.container].map((root) =>
         inkOf(root.querySelector('[data-icon="GitMerge"]')),
       );
-    const same = [[COLOUR[colour]], [COLOUR[colour]]];
-    await waitFor(() => expect(inks(), how).toEqual(same));
+    const both = (its: keyof typeof COLOUR) => [[COLOUR[its]], [COLOUR[its]]];
+    if (shipReady) {
+      await waitFor(() => expect(inks(), how).toEqual(both("green")));
+      fireEvent.click(within(A.ui.row(ship.key)).getByRole("button", { name: /^Ship BBP/u }));
+    }
+    await waitFor(() => expect(inks(), how).toEqual(both(colour)));
+    expect([A.ui.openKey(), row.getAttribute("aria-expanded")]).toEqual([null, "false"]);
     // The icon goes by the read its line had already.
     expect(A.ui.inputsOf(inOverview, "shipReview")).toHaveLength(1);
-    if (A.ui.openKey() !== ship.key) A.ui.toggleRow(ship.key);
-    if (A.ui.expanded(row) === "false") fireEvent.click(row);
+
+    fireEvent.click(row);
+    // An answer on its way leaves the banner's row nothing to open.
+    const sent = A.ui.row(ship.key).querySelector("[data-captain-sent]") !== null;
+    expect(sent, how).toBe(answer !== null || shipReady === never);
+    if (!sent) A.ui.toggleRow(ship.key);
     await A.ui.settle(20);
-    expect(row.getAttribute("aria-expanded")).toBe("true");
-    await waitFor(() => expect(A.ui.openKey()).toBe(ship.key));
-    expect(inks(), how).toEqual(same);
+    expect([A.ui.openKey(), row.getAttribute("aria-expanded")]).toEqual([
+      sent ? null : ship.key,
+      "true",
+    ]);
+    expect(inks(), how).toEqual(both(colour));
   },
 );
 

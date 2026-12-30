@@ -523,9 +523,19 @@ export const bannerIcon = (item: QueueItem) => ({
   tone: isTrouble(item) ? "text-warning-text" : "text-muted-foreground",
 });
 
-/** Green ships in one click, amber needs a look first, and neither is known until its review loads. */
-export const shipTone = (hold: ShipHold | null | undefined) =>
-  hold === undefined ? undefined : TASK_TONE_CLASS[hold === null ? "success" : "warning"];
+/**
+ * The colour of a ship question's icon. Its answer on the way comes first, then a Ship that failed.
+ * Else green ships in one click, amber needs a look first, and neither is known until its review
+ * loads.
+ */
+export function shipTone(
+  stands: Partial<Pick<ReturnType<typeof useShipAskReview>, "hold" | "failed" | "sending">>,
+): string | undefined {
+  const { hold, failed, sending } = stands;
+  if (sending) return TASK_TONE_CLASS.muted;
+  if (failed) return TASK_TONE_CLASS.destructive;
+  return hold === undefined ? undefined : TASK_TONE_CLASS[hold === null ? "success" : "warning"];
+}
 
 /**
  * The banner template an item uses. A plan ask, a crew thread's plan-mode

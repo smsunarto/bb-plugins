@@ -903,7 +903,7 @@ const glyph = (item: QueueItem, tone = bannerIcon(item).tone) => (
 
 /** An opened item's glyph, where its closed row has it. */
 function OpenGlyph({ captainId, item }: Pick<ShownRow, "captainId" | "item">) {
-  return glyph(item, shipTone(useShipHold(captainId, item).hold));
+  return glyph(item, shipTone(useShipHold(captainId, item)));
 }
 
 /** The few words that tell an item's own buttons from its neighbours'. */
@@ -1133,7 +1133,7 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
   return (
     <OpeningRow
       {...props}
-      icon={glyph(item, shipTone(hold))}
+      icon={glyph(item, shipTone(stands))}
       fact={
         reason ? (
           <Fact ref={readRef} tone={!failed && hold?.failed ? "bad" : "warn"}>
@@ -1245,7 +1245,7 @@ function SentRow({ item, sent }: { item: QueueItem; sent: "sending" | "sent" }) 
     <div className={cn(TOUCH_ROW, "flex min-w-0 items-center pe-2")} data-captain-sent={sent}>
       <span className={ROW_GRID}>
         <RowLine
-          icon={glyph(item, "text-muted-foreground")}
+          icon={glyph(item, shipTone({ sending: true }))}
           title={bannerTitle(item)}
           taskKey={item.task}
           fact={
