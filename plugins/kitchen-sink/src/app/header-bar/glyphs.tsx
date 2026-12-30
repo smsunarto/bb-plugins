@@ -60,15 +60,6 @@ export function StatusBarGlyph({
           className={cn("size-3.5 shrink-0", TONE_TEXT[glyph.tone ?? "muted"], className)}
         />
       );
-    case "image":
-      return (
-        <img
-          src={glyph.src}
-          alt={glyph.alt ?? ""}
-          aria-hidden={glyph.alt ? undefined : true}
-          className={cn("size-3.5 shrink-0 rounded-xs object-cover", className)}
-        />
-      );
     case "dot":
       return (
         <span

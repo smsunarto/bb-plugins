@@ -262,7 +262,6 @@ describe("HeaderStatusBar unified host", () => {
         slot: "lineage",
         priority: 10,
         prefixIcon: "ArrowLeft",
-        glyph: { kind: "icon", name: "captain/captain" },
         label: "Plugins",
         tag: "Implement",
         onClick: () => clicks.push("captain"),
