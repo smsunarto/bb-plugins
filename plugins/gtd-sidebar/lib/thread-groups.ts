@@ -2,11 +2,12 @@
  * Pure domain helpers for cross-project thread groups: icon catalog, urgency
  * summaries for collapsed headers, and merging custom groups into shelf groups.
  */
-import type { InboxShelf, VisibleInboxRow } from "./inbox-tree.ts";
+import type { InboxShelf, InboxThreadNode, VisibleInboxRow } from "./inbox-tree.ts";
 import type { ProjectGroup } from "./project-groups.ts";
 import type { ThreadGroupRecord } from "./rpc-contract.ts";
 import { heldReason } from "./held.ts";
 import { isThreadWorking } from "./lifecycle.ts";
+import { isLongLivedThread } from "./long-lived.ts";
 
 /** Curated icon names supported for thread groups (must exist in `components/hugeicon.tsx`). */
 export const THREAD_GROUP_ICONS = [
@@ -50,6 +51,14 @@ export interface CustomGroupMeta {
   memberThreadIds: readonly string[];
 }
 
+/** A reply for the user in the node's own thread, or with its children folded in anywhere under it. */
+function hasOpenReply({ thread, children }: InboxThreadNode, folded: boolean): boolean {
+  if (thread.isUnread && heldReason(thread) === undefined) return true;
+  // A Captain's crew reports to the Captain, not to the user (`aggregateFamilies`).
+  if (!folded || isLongLivedThread(thread)) return false;
+  return children.some((child) => hasOpenReply(child, true));
+}
+
 export function computeCustomGroupUrgency(rows: readonly VisibleInboxRow[]): CustomGroupUrgency {
   let urgentCount = 0;
   let attentionCount = 0;
@@ -65,13 +74,10 @@ export function computeCustomGroupUrgency(rows: readonly VisibleInboxRow[]): Cus
     if (isError || isWaitingInput) {
       urgentCount += 1;
       attentionCount += 1;
-    } else if (
-      (row.isUnread && heldReason(row.node.thread) === undefined) ||
-      status.indicator === "unread-success"
-    ) {
+    } else if (hasOpenReply(row.node, !row.expanded) || status.indicator === "unread-success") {
       attentionCount += 1;
     }
-    if (isThreadWorking(status)) hasWorking = true;
+    if (isThreadWorking(row.node.statusThread)) hasWorking = true;
   }
 
   const tone: CustomGroupUrgency["tone"] = hasError

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "bun:test";
 import { holdThread } from "../lib/inbox.ts";
 import { heldReason } from "../lib/held.ts";
+import { isThreadWorking, resolveShelf } from "../lib/lifecycle.ts";
 import { buildInboxTree, visibleInboxRows } from "../lib/inbox-tree.ts";
 import { groupRowsByProject } from "../lib/project-groups.ts";
 import { computeCustomGroupUrgency } from "../lib/thread-groups.ts";
@@ -101,11 +102,15 @@ describe("a hidden worker", () => {
 });
 
 describe("a message bb takes out of its list", () => {
-  const ids = ({ turns }: ReturnType<ReturnType<typeof createTurnMemory>>) =>
-    turns.map(({ threadId }) => threadId);
+  type Memory = ReturnType<typeof createTurnMemory>;
+  const ids = ({ turns }: ReturnType<Memory["read"]>) => turns.map(({ threadId }) => threadId);
+  const reads =
+    (memory: Memory) =>
+    (queue: object[], now: number, workers: object[] = []) =>
+      memory.read({ queue, workers } as never, now);
   it("still counts while bb asks the limit again or starts the turn, and then no more", () => {
-    const read = createTurnMemory();
-    const row = held("a") as never;
+    const read = reads(createTurnMemory());
+    const row = held("a");
     assert.deepEqual(ids(read([row], 0)), ["a"]);
     const claimed = read([], 1_000);
     assert.deepEqual([ids(claimed), claimed.unsure], [["a"], true]);
@@ -118,10 +123,24 @@ describe("a message bb takes out of its list", () => {
   });
 
   it("stops counting at once when it is listed with another wait", () => {
-    const read = createTurnMemory();
+    const read = reads(createTurnMemory());
     const row = held("a");
-    read([row] as never, 0);
-    assert.deepEqual(ids(read([{ ...row, waitingOn: { kind: "time" } }] as never, 1)), []);
+    read([row], 0);
+    assert.deepEqual(ids(read([{ ...row, waitingOn: { kind: "time" } }], 1)), []);
+  });
+
+  it("stops counting at once when its turn started, and one behind that turn still counts", () => {
+    const memory = createTurnMemory();
+    const read = reads(memory);
+    read([held("a"), held("w")], 0);
+    assert.equal(memory.started("other"), false);
+    assert.equal(memory.started("a"), true);
+    assert.deepEqual(ids(read([], 1, [worker("w", "pending")])), ["w"]);
+    assert.deepEqual(ids(read([], 2, [worker("w", "active")])), []);
+    read([held("a")], 3);
+    memory.started("a");
+    assert.deepEqual(ids(read([held("a")], 4)), ["a"]);
+    assert.deepEqual(ids(read([], 5)), ["a"]);
   });
 });
 
@@ -186,6 +205,28 @@ describe("a held thread", () => {
     });
   });
 
+  it("comes back from Snoozed, and stays settled, as when a turn starts there", () => {
+    const snooze = { threadId: "a", snoozedUntil: 100, snoozedAt: 1 };
+    const shelf = (a: ReturnType<typeof thread>) =>
+      resolveShelf(
+        snooze,
+        {
+          hasPendingInteraction: a.hasPendingInteraction,
+          isWorking: isThreadWorking(a),
+          latestAttentionAt: 0,
+        },
+        50,
+      );
+    assert.equal(shelf(thread({ id: "a" })), "snoozed");
+    assert.equal(shelf(hold()), "active");
+    const runs = { indicator: "runtime", runtimeStatus: "active" } as const;
+    for (const settled of [
+      hold({ isArchived: true }),
+      thread({ id: "a", isArchived: true, ...runs }),
+    ])
+      assert.deepEqual(place([settled]), { a: "settled" });
+  });
+
   it("speaks for its folded family, under a question and over an unread reply", () => {
     const family = (sibling: object) =>
       buildInboxTree(
@@ -214,6 +255,22 @@ describe("a held thread", () => {
     };
     assert.deepEqual(count([thread({ id: "a", ...unread })]), [1, 1, 1, "error"]);
     assert.deepEqual(count([hold(unread)]), [0, 0, 0, "working"]);
+    // A family with a held child reads the same folded and open, beside a reply for the user or not.
+    const family = (root: object) => [
+      thread({ id: "a", ...root }),
+      hold({ ...unread, parentThreadId: "a" }, "held"),
+    ];
+    for (const folded of [["a"], []]) {
+      const urgency = (root: object) => {
+        const tree = buildInboxTree(family(root), () => "active");
+        const { attentionCount, hasWorking, tone } = computeCustomGroupUrgency(
+          visibleInboxRows(tree, new Set(folded)),
+        );
+        return [attentionCount, hasWorking, tone];
+      };
+      assert.deepEqual(urgency({}), [0, true, "working"]);
+      assert.deepEqual(urgency({ isUnread: true }), [1, true, "attention"]);
+    }
     // A Captain's own unread reply still counts beside a held crew thread.
     const captain = thread({ id: "cap", originPluginId: "captain", isUnread: true });
     assert.deepEqual(count([captain, hold({ parentThreadId: "cap" })]), [1, 1, 0, "attention"]);

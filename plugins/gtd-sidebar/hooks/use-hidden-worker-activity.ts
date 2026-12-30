@@ -7,6 +7,7 @@ import {
 import * as z from "zod";
 import { READ_DEADLINE_MS } from "../lib/read-until-answered";
 import { holdThread } from "../lib/inbox";
+import { isThreadWorking } from "../lib/lifecycle";
 import { saveAnswer, useSavedAnswer } from "../lib/saved-answer";
 import {
   CLAIM_MS,
@@ -55,6 +56,8 @@ export function useHiddenWorkerActivity(
   const sdk = useSdk();
   const connection = useRealtimeConnectionState();
   const refreshNowRef = useRef<(() => unknown) | null>(null);
+  const startedRef = useRef<((threadIds: readonly string[]) => void) | null>(null);
+  const atWork = useRef<ReadonlySet<string>>(new Set());
   const previousConnection = useRef(connection);
   const saved = useSavedAnswer(SAVED, savedWork);
   const [work, setWork] = useState<ReadonlyMap<string, WaitingWork>>(() => new Map(saved));
@@ -73,13 +76,13 @@ export function useHiddenWorkerActivity(
     // within `BURST_MAX_WAIT_MS` of its first change.
     let burstStartedAt: number | undefined;
     let retryDelay = 1000;
-    const remember = createTurnMemory();
+    const memory = createTurnMemory();
     const read = async (signal: AbortSignal) => {
       try {
-        const { queue, workers } = await readWork(sdk, signal);
+        const found = await readWork(sdk, signal);
         if (signal.aborted) return;
-        const { turns, unsure } = remember(queue, Date.now());
-        const next = waitingWork(workers, turns);
+        const { turns, unsure } = memory.read(found, Date.now());
+        const next = waitingWork(found.workers, turns);
         retryDelay = 1000;
         setState("ready");
         saveAnswer(SAVED, [...next]);
@@ -129,6 +132,22 @@ export function useHiddenWorkerActivity(
       return lookup.done;
     };
     refreshNowRef.current = refreshNow;
+    startedRef.current = (threadIds) => {
+      const begun = threadIds.filter((threadId) => memory.started(threadId));
+      if (begun.length === 0) return;
+      // What was held is on its way. A turn that breaks off right away must not
+      // read as held again, so an answer from before it doesn't count either.
+      setWork((current) => {
+        const next = new Map(current);
+        for (const threadId of begun) {
+          const { workers = 0 } = next.get(threadId) ?? {};
+          if (workers > 0) next.set(threadId, { workers });
+          else next.delete(threadId);
+        }
+        return next;
+      });
+      void refresh();
+    };
     const unsubscribe = sdk.subscribe({
       event: "thread:changed",
       callback: (event) => {
@@ -141,8 +160,15 @@ export function useHiddenWorkerActivity(
       clearTimeout(timer);
       unsubscribe();
       refreshNowRef.current = null;
+      startedRef.current = null;
     };
   }, [sdk]);
+
+  useEffect(() => {
+    const before = atWork.current;
+    atWork.current = new Set(threads.filter(isThreadWorking).map(({ id }) => id));
+    startedRef.current?.([...atWork.current].filter((id) => !before.has(id)));
+  }, [threads]);
 
   useEffect(() => {
     const previous = previousConnection.current;

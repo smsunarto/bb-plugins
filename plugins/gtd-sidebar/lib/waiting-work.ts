@@ -41,14 +41,17 @@ async function listWorkers(
   }
 }
 
-/** Every worker, and every queued message in bb. */
+/**
+ * Every worker, and then every queued message in bb. bb ends a worker's turn
+ * before it queues the news, so in this order one of the two always shows it.
+ */
 export async function readWork(sdk: WaitingWorkSdk, signal: AbortSignal) {
-  const [queue, ...workers] = await Promise.all([
-    sdk.threads.queue.list({ signal }),
-    ...WORKER_PLUGINS.map((originPluginId) => listWorkers(sdk, originPluginId, signal)),
-  ]);
-  return { queue, workers: workers.flat() };
+  const workers = await Promise.all(
+    WORKER_PLUGINS.map((originPluginId) => listWorkers(sdk, originPluginId, signal)),
+  );
+  return { workers: workers.flat(), queue: await sdk.threads.queue.list({ signal }) };
 }
+type Work = Awaited<ReturnType<typeof readWork>>;
 
 /** A queued message that keeps a thread waiting. */
 interface QueuedTurn {
@@ -86,12 +89,21 @@ export const CLAIM_MS = 1_500;
 /**
  * `queuedTurns`, over the claims bb makes. bb takes a message out of its list
  * while it starts the turn, and each time it asks the limit again, which is
- * whenever any thread stops. Only a message that stays away was deleted.
- * `unsure` asks for another read to settle that.
+ * whenever any thread stops. A message that stays away was deleted, and one
+ * whose thread `started` a turn went with it.
  */
 export function createTurnMemory() {
   const known = new Map<string, { turn: QueuedTurn; goneAt?: number }>();
-  return (queue: QueueRows, now: number): { turns: QueuedTurn[]; unsure: boolean } => {
+  /** The thread's turn began: once its message is missing, it is gone. Says whether it had one. */
+  const started = (threadId: string): boolean => {
+    const its = [...known.values()].filter(({ turn }) => turn.threadId === threadId);
+    for (const entry of its) entry.goneAt = -Infinity;
+    return its.length > 0;
+  };
+  /** `unsure` asks for another read, to settle whether a missing message was deleted. */
+  const read = ({ workers, queue }: Work, now: number) => {
+    for (const { id, status } of workers)
+      if (RUNNING.has(status) && status !== "pending") started(id);
     const listed = new Set(queue.map(({ id }) => id));
     for (const [id, entry] of known) {
       entry.goneAt ??= now;
@@ -101,6 +113,7 @@ export function createTurnMemory() {
     for (const turn of queuedTurns(queue)) known.set(turn.id, { turn });
     return { turns: [...known.values()].map(({ turn }) => turn), unsure };
   };
+  return { read, started };
 }
 
 /** What a thread waits for that bb's own row doesn't show. */

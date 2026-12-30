@@ -49,6 +49,9 @@ const RUNS = { status: "active", runtimeStatus: "active", indicator: "runtime" }
 let queue: object[] = [];
 let advisors: object[] = [];
 let marks: object[] = [];
+let snoozes: object[] = [];
+/** Holds back the next answer about the advisors. */
+let advisorsLate: Promise<void> | undefined;
 let queueReads = 0;
 let queueFails = false;
 let roster: readonly PluginSidebarThread[] = [];
@@ -81,6 +84,8 @@ beforeEach(() => {
   queue = [];
   advisors = [];
   marks = [];
+  snoozes = [];
+  advisorsLate = undefined;
   queueReads = 0;
   queueFails = false;
   listeners = new Set();
@@ -138,7 +143,7 @@ async function draw(threads: readonly PluginSidebarThread[], phone = false) {
         },
       },
       rpc: {
-        listLifecycle: () => ({ rows: [] }),
+        listLifecycle: () => ({ rows: snoozes }),
         listExpandedThreads: () => ({ threadIds: ["family"] }),
         listAutomationThreads: () => ({ threadIds: [] }),
         listAutoSettle: () => ({ overrides: {} }),
@@ -154,8 +159,11 @@ async function draw(threads: readonly PluginSidebarThread[], phone = false) {
           return () => {};
         },
         threads: {
-          list: async ({ originPluginId }: { originPluginId?: string }) =>
-            originPluginId === "scott-advisor" ? advisors : [],
+          list: async ({ originPluginId }: { originPluginId?: string }) => {
+            if (originPluginId !== "scott-advisor") return [];
+            await advisorsLate;
+            return advisors;
+          },
           queue: {
             list: async () => {
               queueReads += 1;
@@ -171,7 +179,7 @@ async function draw(threads: readonly PluginSidebarThread[], phone = false) {
     } as never,
   );
   await advance(10);
-  seen = [place()];
+  seen = row("a") ? [place()] : [];
   const watch = new MutationObserver(() => {
     if (row("a") && place() !== seen.at(-1)) seen.push(place());
   });
@@ -268,6 +276,38 @@ describe("a held thread, as bb goes on", () => {
     assert.deepEqual(seen, ["Waiting, clock", "Waiting"]);
   });
 
+  it("shows a turn that fails right after it started, without the clock again", async () => {
+    // Before the list says the message went, and after.
+    for (const wait of [0, 260]) {
+      queue = [heldMessage("a")];
+      const slot = await draw([thread("a"), thread("other")]);
+      await bb(() => (queue = []), "queue-changed", wait);
+      await rosterShows(RUNS);
+      await rosterShows({ isUnread: true, indicator: "unread-error", status: "error" });
+      await advance(CLAIM_MS * 2);
+      assert.deepEqual(seen, ["Waiting, clock", "Waiting", "Next Action"]);
+      slot.unmount();
+    }
+  });
+
+  it("keeps a message that waits behind the turn, once that turn ends", async () => {
+    queue = [heldMessage("a")];
+    await draw([thread("a"), thread("other")]);
+    await rosterShows(RUNS);
+    await advance(10);
+    await rosterShows({});
+    await advance(CLAIM_MS * 2);
+    assert.deepEqual(seen, ["Waiting, clock", "Waiting", "Waiting, clock"]);
+  });
+
+  it("comes back from Snoozed when its next turn is held", async () => {
+    snoozes = [{ threadId: "a", snoozedUntil: Date.now() + 9e6, snoozedAt: Date.now() }];
+    await draw([thread("a"), thread("other")]);
+    assert.equal(row("a"), null);
+    await bb(() => (queue = [heldMessage("a")]));
+    assert.equal(place(), "Waiting, clock");
+  });
+
   it("goes back to what it was when the message is deleted", async () => {
     queue = [heldMessage("a")];
     marks = [{ threadId: "marked", reason: "The review", markedAt: 1 }];
@@ -335,6 +375,20 @@ describe("a thread that waits for its advisor", () => {
     await rosterShows(RUNS);
     await advance(5_000);
     assert.deepEqual(seen, ["Waiting, clock", "Waiting", "Waiting, clock", "Waiting"]);
+  });
+
+  it("stays in Waiting when the advice comes in the middle of a lookup", async () => {
+    advisors = advisor("active");
+    await draw([thread("a"), thread("other")]);
+    let answer = () => {};
+    advisorsLate = new Promise((resolve) => (answer = resolve));
+    await bb(() => {});
+    await bb(() => (queue = [notice("a", "adv", "completed")]));
+    advisors = advisor("idle");
+    advisorsLate = undefined;
+    answer();
+    await advance(5_000);
+    assert.deepEqual(seen, ["Waiting"]);
   });
 
   it("shows the clock again for a later review that is held", async () => {
