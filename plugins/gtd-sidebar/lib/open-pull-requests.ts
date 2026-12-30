@@ -4,7 +4,7 @@
  * everything else throws, so the caller can't take silence for "none".
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { z } from "zod";
+import * as z from "zod";
 
 const RPC_TIMEOUT_MS = 5_000;
 /** A refresh reads the checkout's machine and GitHub. */

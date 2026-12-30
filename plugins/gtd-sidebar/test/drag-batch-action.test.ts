@@ -79,6 +79,7 @@ describe("cross-project thread groups pure partitioning & urgency", () => {
       automation: [],
       snoozed: [],
       settled: [],
+      archived: [],
     };
     const group: ThreadGroupRecord = {
       id: "grp_auth",

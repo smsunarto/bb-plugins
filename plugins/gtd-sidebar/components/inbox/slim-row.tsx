@@ -8,10 +8,12 @@ import {
   findThreadAction,
   rowActionPlan,
   type DispatchRowCommand,
+  type ParkedShelf,
   type ThreadAction,
 } from "./thread-actions";
 import { STATUS_SLOT_CLASS, ShortcutPill, StatusOrTime } from "./status-slot";
 import { HostLead, ThreadTitleText } from "./thread-details";
+import { ModelLogo } from "./model-logo";
 import { snoozeWakeLabel } from "../../lib/lifecycle";
 import { useDragBatchSelected, useStartDragBatch } from "../../hooks/use-drag-batch-action";
 import { useMinuteClock } from "../../hooks/use-minute-clock";
@@ -28,9 +30,11 @@ interface SlimRowProps {
   /** The machine the row marks when it is not the main one; null for a Captain. */
   host: PluginSidebarThread["host"];
   thread: PluginSidebarThread;
+  /** The bb harness thread's model; see model-logo.tsx. */
+  model?: string | null | undefined;
   isUnread: boolean;
   isActive: boolean;
-  shelf: "snoozed" | "settled";
+  shelf: ParkedShelf;
   wakeAt: number | null;
   isCompactViewport: boolean;
   command: DispatchRowCommand;
@@ -56,6 +60,7 @@ export const SlimRow = memo(function SlimRow(props: SlimRowProps) {
 const SlimRowBody = memo(function SlimRowBody({
   host,
   thread,
+  model,
   isUnread,
   isActive,
   shelf,
@@ -164,6 +169,7 @@ const SlimRowBody = memo(function SlimRowBody({
           <ThreadTitleText title={title} />
         </span>
       )}
+      <ModelLogo thread={thread} model={model} />
       <SlimRowStatus
         threadId={thread.id}
         shelf={shelf}
@@ -185,7 +191,7 @@ function SlimRowStatusLabel({
 }: {
   thread: PluginSidebarThread;
   isUnread: boolean;
-  shelf: "snoozed" | "settled";
+  shelf: ParkedShelf;
   wakeAt: number | null;
   isCompactViewport: boolean;
 }) {
@@ -205,14 +211,16 @@ function SlimRowStatus({
   isCompactViewport,
 }: {
   threadId: string;
-  shelf: "snoozed" | "settled";
+  shelf: ParkedShelf;
   /** The status's id, which the row's link names as its description. */
   statusId: string;
   status: ReactNode;
   restoreAction: ThreadAction | undefined;
   isCompactViewport: boolean;
 }) {
-  const dragKind: DragBatchActionKind = shelf === "snoozed" ? "wake" : "unsettle";
+  // Archived rows come back one at a time: a run dragged across them could
+  // reach rows the list has not drawn.
+  const dragKind = shelf === "archived" ? null : shelf === "snoozed" ? "wake" : "unsettle";
   return (
     <>
       <span
@@ -259,7 +267,7 @@ function RestoreButton({
   isCompactViewport,
 }: {
   threadId: string;
-  dragKind: DragBatchActionKind;
+  dragKind: DragBatchActionKind | null;
   action: ThreadAction;
   isCompactViewport: boolean;
 }) {
@@ -277,7 +285,7 @@ function RestoreButton({
       onPointerDown={(event) => {
         event.stopPropagation();
         if (isCompactViewport || waiting || event.button > 0) return;
-        if (startDragBatch?.(dragKind, threadId, event)) {
+        if (dragKind !== null && startDragBatch?.(dragKind, threadId, event)) {
           pointerHandled.current = true;
         }
       }}

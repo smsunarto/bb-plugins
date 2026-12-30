@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { z } from "zod";
+import * as z from "zod";
 
 const resultSchema = z.enum(["opened", "missing", "noDesktop", "failed"]);
 export type OpenFolderResult = z.infer<typeof resultSchema>;

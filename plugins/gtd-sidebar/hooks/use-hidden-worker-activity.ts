@@ -5,7 +5,7 @@ import {
   type PluginBrowserBbSdk,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
-import { z } from "zod";
+import * as z from "zod";
 import { READ_DEADLINE_MS } from "../lib/read-until-answered";
 import { saveAnswer, useSavedAnswer } from "../lib/saved-answer";
 import { useTimedRead, type ListRead } from "./use-list-gate";

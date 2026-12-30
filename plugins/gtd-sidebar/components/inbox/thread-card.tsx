@@ -27,6 +27,7 @@ import {
   type ThreadActionPlan,
 } from "./thread-actions";
 import { STATUS_SLOT_CLASS, StatusOrTime } from "./status-slot";
+import { ModelLogo } from "./model-logo";
 import { HostLead, ThreadTitleText } from "./thread-details";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useDragBatchSelected, useStartDragBatch } from "../../hooks/use-drag-batch-action";
@@ -54,6 +55,8 @@ interface ThreadCardProps {
   /** The machine the row marks when it is not the main one; null for a Captain. */
   host: PluginSidebarThread["host"];
   thread: PluginSidebarThread;
+  /** The bb harness thread's model; see model-logo.tsx. */
+  model?: string | null | undefined;
   isUnread: boolean;
   shelf: ActiveThreadShelf;
   depth: number;
@@ -122,6 +125,7 @@ export const ThreadCard = memo(function ThreadCard(props: ThreadCardProps) {
 const ThreadCardBody = memo(function ThreadCardBody({
   host,
   thread,
+  model,
   isUnread,
   shelf,
   depth,
@@ -188,7 +192,12 @@ const ThreadCardBody = memo(function ThreadCardBody({
       />
     </>
   );
-  const metadata = <RowMetadata thread={thread} hidden={rename.isEditing} />;
+  const metadata = (
+    <>
+      <ModelLogo thread={thread} model={model} />
+      <RowMetadata thread={thread} hidden={rename.isEditing} />
+    </>
+  );
   // A placeholder names no thread, so a swipe on it must not settle one.
   const isWaiting = useContext(FamilyColumns) === "waiting";
   const swipeDisabled = rename.isEditing || menuState === "open" || isWaiting;

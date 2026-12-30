@@ -373,7 +373,8 @@ export function shouldGroupByProject(
   for (const [shelf, rows] of Object.entries(shelves)) {
     // Captains and Captain-holding projects draw flat without folder headers,
     // so they never earn group headers for the remaining shelves.
-    if (shelf === "captains") continue;
+    // Archived is flat too, and opening it must not regroup the shelves above.
+    if (shelf === "captains" || shelf === "archived") continue;
     for (const row of rows) {
       if (row.depth === 0 && !ungroupedProjectIds.has(row.node.thread.projectId)) {
         projectIds.add(row.node.thread.projectId);

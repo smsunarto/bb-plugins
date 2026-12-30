@@ -4,6 +4,15 @@
 
 ### Minor Changes
 
+- **Archived** is a new last shelf with your archived threads older than the day
+  Settled shows. It starts folded and reads bb's archive only while it is open,
+  50 at a time, with **Show more** for older ones. A row opens its thread, and
+  its button or menu unarchives it, with the subthreads archived along with it.
+  Captains, their crew, SlopCop reviews and
+  automations stay out, as in Settled. Ported from bb (get-bb/bb#10690).
+- A thread on bb's own harness shows the logo of the company that made its
+  model at the end of its title, or bb's mark when the maker has none here.
+  Ported from bb (get-bb/bb#10689).
 - A title that starts with a scope in brackets, such as `[Billing] Retry the
   webhook`, shows the scope as a small chip, on every row and at the top of the
   open thread. The title itself keeps its brackets for renaming, tooltips and
@@ -50,6 +59,8 @@
 - On a phone in a light theme, another plugin's sidebar starts where the thread
   list does. bb's Back and Forward row used to push it 48px down.
 - Icons in a project's menu fill their box, so none can be drawn too large.
+- The sidebar's own JavaScript is 72 KB smaller when it is built outside bb,
+  because it no longer carries the parts of zod it doesn't use.
 - The list no longer draws before it knows where threads go. Until snoozes,
   the Automation shelf, groups, open families, settings and hidden reviews
   have answered it shows placeholder rows, or what this browser last showed. A

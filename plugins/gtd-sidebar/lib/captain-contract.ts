@@ -4,7 +4,7 @@
 // so the sidebar works the same with Captain absent. bb derives a read's tags
 // from this copy in the browser, so the tag strings must match Captain's.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { z } from "zod";
+import * as z from "zod";
 
 export const CAPTAIN_PLUGIN_ID = "captain";
 /** A Captain's name is one line of at most this many characters. */

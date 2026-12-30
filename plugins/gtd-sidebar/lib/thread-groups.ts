@@ -123,6 +123,7 @@ export function partitionCustomGroups(
     automation: [],
     snoozed: [],
     settled: [],
+    archived: [],
   };
   const remainingShelves: Record<InboxShelf, VisibleInboxRow[]> = {
     pinned: [],
@@ -133,6 +134,7 @@ export function partitionCustomGroups(
     automation: [],
     snoozed: [...shelves.snoozed],
     settled: [...shelves.settled],
+    archived: [...shelves.archived],
   };
 
   if (groups.length === 0) {

@@ -2640,7 +2640,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const view = mount(host);
       assert.deepEqual(
         view.slot.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent),
-        ["Pinned", "Next Action", "Waiting", "Snoozed", "Settled"],
+        ["Pinned", "Next Action", "Waiting", "Snoozed", "Settled", "Archived"],
       );
       const toggles = () =>
         ["Waiting", "Snoozed", "Settled"].map((label) => {
@@ -4742,12 +4742,12 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         ),
         ["thr_crew_other"],
       );
-      // Shelf order: Pinned -> Captains -> Next Action -> Waiting -> Settled.
+      // Shelf order: Pinned -> Captains -> Next Action -> Waiting -> Settled -> Archived.
       assert.deepEqual(
         [...view.slot.container.querySelectorAll("section[aria-label]")].map((el) =>
           el.getAttribute("aria-label"),
         ),
-        ["Pinned", "Captains", "Next Action", "Waiting", "Settled"],
+        ["Pinned", "Captains", "Next Action", "Waiting", "Settled", "Archived"],
       );
       // Folding the Captains shelf keeps its label bare, names its count to
       // screen readers, and keeps attention markers on individual rows.

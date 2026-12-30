@@ -30,10 +30,12 @@ import { FailedRead, RowShimmer, Shimmer } from "../shimmer";
 import { ThreadCard } from "./thread-card";
 import { ThreadTitleText } from "./thread-details";
 import { SlimRow } from "./slim-row";
+import { ArchiveEnd } from "./archive-end";
 import {
   rowActionPlan,
   type ActiveThreadShelf,
   type DispatchRowCommand,
+  type ParkedShelf,
   type RowCommand,
 } from "./thread-actions";
 import { RowMenuArea, type RowMenuTarget } from "./row-menu";
@@ -48,6 +50,13 @@ import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { useLifecycle, type LifecycleApi } from "../../hooks/use-lifecycle";
 import { useHiddenWorkerActivity } from "../../hooks/use-hidden-worker-activity";
 import { useSettledArchivePaging } from "../../hooks/use-settled-threads";
+import {
+  NO_THREADS,
+  useArchiveFill,
+  useArchivePages,
+  withArchive,
+} from "../../hooks/use-archived-threads";
+import { useHarnessModels } from "../../hooks/use-harness-models";
 import { useSettledLineage } from "../../hooks/use-settled-lineage";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useSidebarRefresh } from "../../hooks/use-sidebar-refresh";
@@ -252,9 +261,15 @@ function InboxList({
   const sidebar = useSidebarThreads({ experimental_lifecycles: SIDEBAR_LIFECYCLES });
   const { status, projects } = sidebar;
   const workerActivity = useHiddenWorkerActivity(sidebar.threads);
-  const sidebarThreads = useStableThreads(workerActivity.threads);
+  const listedThreads = useStableThreads(workerActivity.threads);
   const now = useMinuteClock();
-  const lifecycle = useLifecycle(sidebarThreads);
+  const lifecycle = useLifecycle(listedThreads);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const archivePages = useArchivePages(archivedOpen, sidebar.experimental_hosts);
+  const sidebarThreads = useMemo(
+    () => withArchive(listedThreads, archivePages.threads),
+    [listedThreads, archivePages.threads],
+  );
   // The cut is made against the list's own clock, so a row ages off the shelf
   // while the sidebar sits open rather than on the next unrelated refresh.
   useSettledArchivePaging(sidebar, now);
@@ -311,6 +326,20 @@ function InboxList({
     captainIds,
     automationIds,
   );
+  // Closed, the shelf holds nothing, so none of this has any work.
+  const archivedThreads = useMemo(
+    () =>
+      archivedOpen
+        ? drawnThreads.filter((thread) => thread.isArchived && !isShelvedThread(thread, now))
+        : NO_THREADS,
+    [archivedOpen, drawnThreads, now],
+  );
+  const archivedLineage = useSettledLineage(
+    archivedThreads,
+    archivedOpen ? drawnThreads : NO_THREADS,
+    captainIds,
+    automationIds,
+  );
   const { tree, shelves, foldRead, foldingThreads, toggleThread, revealFamily } = useInboxTree(
     threads,
     lifecycle,
@@ -318,6 +347,14 @@ function InboxList({
     automationIds,
     lineage,
     undecided,
+    archivedThreads,
+    archivedLineage,
+  );
+  const archiveFill = useArchiveFill(
+    archivedOpen,
+    archivePages,
+    shelves.archived.reduce((roots, row) => (row.depth === 0 ? roots + 1 : roots), 0),
+    archivedLineage.undecided.size > 0,
   );
   const archive = sidebar.experimental_archived;
   const localMachine = useLocalMachine(settingValues?.localMachineId, settingValues !== undefined);
@@ -347,7 +384,7 @@ function InboxList({
     () => attentionTotal(shelves.captains, needsYou),
     [shelves.captains, needsYou],
   );
-  const shelvedTotal = shelvedCount(shelves) + undecided.size;
+  const shelvedTotal = shelvedCount(shelves) - shelves.archived.length + undecided.size;
   usePublishNextCount(status === "ready" && gate.countable ? shelves.nextAction.length : 0);
   const grouped = repositoryGroupsEnabled && shouldGroupByProject(shelves, captainProjectIds);
   const { isGroupCollapsed: isProjectGroupCollapsed, toggleGroup: toggleProjectGroup } =
@@ -397,7 +434,10 @@ function InboxList({
     automationOpen,
     snoozedOpen,
     settledOpen,
-  } = useShelfWindow(groupedShelves, grouped, isGroupCollapsed);
+  } = useShelfWindow(groupedShelves, grouped, isGroupCollapsed, {
+    expanded: archivedOpen,
+    onToggle: () => setArchivedOpen((open) => !open),
+  });
   const visibleActiveRows = useMemo(
     () =>
       collectVisibleActiveRows(
@@ -463,10 +503,11 @@ function InboxList({
   const portalScope = usePortalScopeProps();
   const renderRow = (shelf: InboxShelf, row: VisibleInboxRow) => {
     const thread = row.node.thread;
-    if (shelf === "snoozed" || shelf === "settled") {
+    if (isParked(shelf)) {
       return (
         <SlimRow
           host={markedHost(thread, captainIds)}
+          model={modelOf(thread)}
           isUnread={row.isUnread}
           thread={thread}
           isActive={thread.id === activeThreadId}
@@ -486,6 +527,7 @@ function InboxList({
     return (
       <ThreadCard
         host={markedHost(thread, captainIds)}
+        model={modelOf(thread)}
         isUnread={row.isUnread}
         thread={thread}
         shelf={shelf}
@@ -774,6 +816,16 @@ function InboxList({
     focusedThreadId: focusedRow.focusedThreadId,
     draggedThreadId: dragSource?.kind === "thread" ? dragSource.threadId : null,
   });
+  const listDrawn = status === "ready" && gate.open;
+  // The mounted rows alone: a folded or offscreen one reads no model.
+  const modelOf = useHarnessModels(
+    listDrawn
+      ? [...inboxWindow.mounted].flatMap((index) => {
+          const item = windowLayout.items[index];
+          return item?.kind === "row" ? [item.row.node.thread] : [];
+        })
+      : NO_THREADS,
+  );
 
   return (
     <MachineAppearanceProvider
@@ -813,6 +865,7 @@ function InboxList({
                     status={status}
                     gate={gate}
                     count={shelvedTotal}
+                    hasArchived={shelves.archived.length > 0}
                     // Which projects have threads is not known yet, so the setting decides.
                     loadingColumns={threadColumns(repositoryGroupsEnabled)}
                     isCompactViewport={isCompactViewport}
@@ -820,6 +873,7 @@ function InboxList({
                   >
                     {shelfViews.map(({ shelf, label, fold }) =>
                       groupedShelves[shelf].length > 0 ||
+                      shelf === "archived" ||
                       (shelf === "settled" && undecided.size > 0) ? (
                         <Shelf
                           key={label}
@@ -847,6 +901,20 @@ function InboxList({
                               count={1}
                               isCompactViewport={isCompactViewport}
                             />
+                          ) : null}
+                          {shelf === "archived" ? (
+                            <ArchiveEnd
+                              state={archiveFill.state}
+                              isEmpty={shelves.archived.length === 0}
+                              onShowMore={archiveFill.showMore}
+                              onRetry={archivePages.retry}
+                            >
+                              <PlaceholderRows
+                                columns={grouped ? "shelf" : "flat"}
+                                count={shelves.archived.length === 0 ? 3 : 1}
+                                isCompactViewport={isCompactViewport}
+                              />
+                            </ArchiveEnd>
                           ) : null}
                         </Shelf>
                       ) : null,
@@ -1032,7 +1100,9 @@ function useDrawnThreads(
   const settleOwner = settles.owner;
   const unsettle = useCommittedEvent((threadId: string) => {
     const thread = sidebarThreads.find((entry) => entry.id === threadId);
-    if (thread !== undefined) settleOwner.unsettle(thread);
+    if (thread === undefined) return;
+    if (isShelvedThread(thread, now)) settleOwner.unsettle(thread);
+    else void settleOwner.unarchiveFamily(thread);
   });
   return {
     settleOwner,
@@ -1157,7 +1227,7 @@ function menuTargetFor(
   for (const shelf of Object.keys(shelves) as InboxShelf[]) {
     const row = shelves[shelf].find((entry) => entry.node.thread.id === threadId);
     if (row === undefined) continue;
-    const parked = shelf === "snoozed" || shelf === "settled";
+    const parked = isParked(shelf);
     const extraRows: ExtraMenuRow[] = [];
 
     const behavior = autoSettle.behaviorFor(threadId);
@@ -1261,6 +1331,7 @@ function useShelfWindow(
   groupedShelves: Record<InboxShelf, readonly ProjectGroupRows[]>,
   grouped: boolean,
   isGroupCollapsed: (key: string) => boolean,
+  archived: ShelfFold,
 ) {
   // Pinned and Next Action always show; the rest fold.
   const [captainsOpen, setCaptainsOpen] = useState(true);
@@ -1309,6 +1380,7 @@ function useShelfWindow(
       label: "Settled",
       fold: { expanded: settledOpen, onToggle: () => setSettledOpen((open) => !open) },
     },
+    { shelf: "archived", label: "Archived", fold: archived },
   ];
   const windowLayout = useMemo(
     () =>
@@ -1322,6 +1394,7 @@ function useShelfWindow(
           { shelf: "automation", expanded: automationOpen, groups: groupedShelves.automation },
           { shelf: "snoozed", expanded: snoozedOpen, groups: groupedShelves.snoozed },
           { shelf: "settled", expanded: settledOpen, groups: groupedShelves.settled },
+          { shelf: "archived", expanded: archived.expanded, groups: groupedShelves.archived },
         ],
         grouped,
         (key) => !isGroupCollapsed(key),
@@ -1334,6 +1407,7 @@ function useShelfWindow(
       automationOpen,
       snoozedOpen,
       settledOpen,
+      archived.expanded,
       grouped,
       isGroupCollapsed,
     ],
@@ -1348,6 +1422,11 @@ function useShelfWindow(
     snoozedOpen,
     settledOpen,
   };
+}
+
+/** The shelves of slim rows, whose one action brings a thread back. */
+function isParked(shelf: InboxShelf): shelf is ParkedShelf {
+  return shelf === "snoozed" || shelf === "settled" || shelf === "archived";
 }
 
 /** The live shelves: every root here starts in the thread column, under a folder or not. */
@@ -1600,9 +1679,12 @@ function useGroupedShelves(
         rows,
         orderedProjectIds,
         (projectId) => personalProjectIds.has(projectId),
-        // Settled is one list of the user's finished work, whatever the project.
+        // Settled and Archived are one list of the user's finished work, whatever the project.
         (projectId) =>
-          shelf === "captains" || shelf === "settled" || captainProjectIds.has(projectId),
+          shelf === "captains" ||
+          shelf === "settled" ||
+          shelf === "archived" ||
+          captainProjectIds.has(projectId),
       ),
     ],
     [customGroupsByShelf, orderedProjectIds, personalProjectIds, captainProjectIds],
@@ -1623,6 +1705,7 @@ function useGroupedShelves(
       automation: groupsFor("automation", remainingShelves.automation),
       snoozed: groupsFor("snoozed", remainingShelves.snoozed),
       settled: groupsFor("settled", remainingShelves.settled),
+      archived: groupsFor("archived", remainingShelves.archived),
     }),
     [groupsFor, remainingShelves],
   );
@@ -1965,6 +2048,8 @@ function useInboxTree(
   automationIds: ReadonlySet<string>,
   lineage: LineageLookup,
   undecided: ReadonlySet<string>,
+  archived: readonly PluginSidebarThread[],
+  archivedLineage: ReturnType<typeof useSettledLineage>,
 ) {
   // The arrival memory lives for the mount: a row keeps the place it earned
   // when it entered its shelf until the shelf itself changes.
@@ -1988,6 +2073,21 @@ function useInboxTree(
       ),
     [lifecycle, threads, arrivals, captainIds, automationIds, lineage, undecided],
   );
+  // A tree of its own: a family settled in parts sits part on each shelf, and
+  // no thread is on both.
+  const archivedTree = useMemo(
+    () =>
+      buildInboxTree(
+        archived.filter(
+          (thread) =>
+            !archivedLineage.undecided.has(thread.id) &&
+            isOwnWork(thread, archivedLineage.lineage, captainIds, automationIds),
+        ),
+        () => "settled",
+        { captainIds, automationIds, lineage: archivedLineage.lineage },
+      ),
+    [archived, archivedLineage, captainIds, automationIds],
+  );
   // Folded families are the backend's `expandedThreads` preference, kept
   // across reloads and windows. Folded project groups stay session state below.
   // bb's parent links count even while parent and child sit on different
@@ -1997,11 +2097,12 @@ function useInboxTree(
     const listed = new Set(threads.map((thread) => thread.id));
     return [
       ...drawnFamilyIds(tree),
+      ...drawnFamilyIds(archivedTree),
       ...threads.flatMap(({ parentThreadId }) =>
         parentThreadId && listed.has(parentThreadId) ? [parentThreadId] : [],
       ),
     ];
-  }, [threads, tree]);
+  }, [threads, tree, archivedTree]);
   const {
     read: foldRead,
     collapsedThreads,
@@ -2023,8 +2124,9 @@ function useInboxTree(
       automation: rows("automation"),
       snoozed: rows("snoozed"),
       settled: rows("settled"),
+      archived: visibleInboxRows(archivedTree, collapsedThreads),
     };
-  }, [collapsedThreads, tree]);
+  }, [collapsedThreads, tree, archivedTree]);
   // A row dropped into a folded family would vanish; the drop opens it.
   const revealFamily = useCommittedEvent((threadId: string) => {
     if (collapsedThreads.has(threadId)) toggleThread(threadId);
@@ -2065,6 +2167,7 @@ function InboxContent({
   status,
   gate,
   count,
+  hasArchived,
   loadingColumns,
   isCompactViewport,
   onRetry,
@@ -2073,6 +2176,8 @@ function InboxContent({
   status: ReturnType<typeof useSidebarThreads>["status"];
   gate: ListGate;
   count: number;
+  /** The Archived shelf is open and shows a thread. */
+  hasArchived: boolean;
   loadingColumns: RowColumns;
   isCompactViewport: boolean;
   onRetry: () => void;
@@ -2096,14 +2201,13 @@ function InboxContent({
     return <InboxPlaceholder columns={loadingColumns} isCompactViewport={isCompactViewport} />;
   }
   const failed = gate.retrying || gate.failed;
-  if (count === 0 && !failed) {
-    return <InboxStatus message="No threads yet" />;
-  }
   // One shape with and without the line, so the list never remounts for it.
   return (
     <>
       {failed ? (
         <FailedRead name={gate.failed} retrying={gate.retrying} onRetry={gate.retry} />
+      ) : count === 0 ? (
+        <InboxStatus message={hasArchived ? "No active threads" : "No threads yet"} />
       ) : null}
       {children}
     </>
