@@ -226,6 +226,21 @@ describe("project groups", () => {
       }),
       false,
     );
+    // Archived is flat as well: opening it leaves the shelves above as they are.
+    assert.equal(
+      shouldGroupByProject({
+        pinned: empty,
+        captains: empty,
+        nextAction: one,
+        waiting: empty,
+        slopcop: empty,
+        automation: empty,
+        snoozed: empty,
+        settled: empty,
+        archived: rows([thread("old", { projectId: "two", isArchived: true })], "archived"),
+      }),
+      false,
+    );
     // An ungrouped Captain-holding project on another shelf does not earn headers either.
     assert.equal(
       shouldGroupByProject(

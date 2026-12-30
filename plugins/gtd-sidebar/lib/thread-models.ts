@@ -3,8 +3,8 @@
  * leaves it out (before get-bb/bb#10689): the model of the thread's newest
  * turn request, which is what that change lists.
  *
- * A thread is read once and remembered; its next turn reads it again, and the
- * sidebar hears of it only when the model changed.
+ * A thread is read once and remembered until its next turn, when the row that
+ * shows it asks again.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { modelTag } from "./rpc-contract.ts";
@@ -35,13 +35,9 @@ export function createThreadModels(bb: BbPluginApi) {
     return reading;
   };
 
-  bb.events.on("thread.active", async ({ thread }) => {
-    const known = models.get(thread.id);
-    if (known === undefined) return;
-    models.delete(thread.id);
-    const before = await known.catch(() => undefined);
-    const now = await read(thread.id).catch(() => undefined);
-    if (now !== before) bb.rpc.experimental_invalidate([modelTag(thread.id)]);
+  // A mounted row asks again; a thread no row shows is not read.
+  bb.events.on("thread.active", ({ thread }) => {
+    if (models.delete(thread.id)) bb.rpc.experimental_invalidate([modelTag(thread.id)]);
   });
   bb.events.on("thread.deleted", ({ thread }) => {
     models.delete(thread.id);

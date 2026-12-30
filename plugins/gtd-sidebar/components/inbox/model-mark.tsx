@@ -11,9 +11,8 @@ export default function ModelMark({ model }: { model: string | null }) {
       // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- an inline svg, not an image file
       role="img"
       aria-label={label}
-      title={label}
       data-gtd-model-maker={maker ?? "unknown"}
-      className="gtd-model-logo pointer-events-auto text-muted-foreground"
+      className="gtd-model-logo text-muted-foreground"
     >
       <svg
         aria-hidden

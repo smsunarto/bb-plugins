@@ -220,18 +220,18 @@ describe("the backend", () => {
     assert.deepEqual(read, ["a", "b", "a"]);
   });
 
-  it("reads again on a turn, and tells the sidebar only of another model", async () => {
+  it("forgets a thread on its next turn, and reads it only when a row asks", async () => {
     const models: Record<string, string> = { a: "openai/gpt-5.2" };
     const { ask, read, invalidated, turn } = setup(models);
     await turn("a");
-    assert.deepEqual(read, [], "no row asked for it");
+    assert.deepEqual(invalidated(), [], "no row asked for it");
     await ask(["a"]);
-    await turn("a");
-    assert.deepEqual(read, ["a", "a"]);
-    assert.deepEqual(invalidated(), []);
     models.a = "x-ai/grok-4";
     await turn("a");
+    await turn("a");
+    assert.deepEqual(read, ["a"], "a turn alone reads nothing");
     assert.deepEqual(invalidated(), [[modelTag("a")]]);
     assert.deepEqual(await ask(["a"]), { a: "x-ai/grok-4" });
+    assert.deepEqual(read, ["a", "a"]);
   });
 });
