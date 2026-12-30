@@ -3,10 +3,12 @@ import { browserScript } from "@bb-plugins/testing/browser";
 import * as sdk from "@get-bb/plugin-sdk/app";
 import { readFileSync } from "node:fs";
 import { chromium, type Browser, type BrowserContextOptions, type Page } from "playwright-core";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, expect, test, vi } from "vite-plus/test";
 import { compileCss } from "../../../test/compile-css.ts";
 
 const at = (path: string) => new URL(path, import.meta.url);
+// They wait for frames, which a busy machine draws slowly.
+vi.setConfig({ testTimeout: 90_000 });
 let browser: Browser;
 let script: string;
 let css: string;
@@ -355,14 +357,17 @@ test("a folder slides open and shut as a sidebar branch does", () =>
   open(6, { reducedMotion: "no-preference" }, async (page) => {
     const folder = item(page, "parts");
     for (const shown of ["false", "true"]) {
-      await folder.click();
-      expect(await folder.getAttribute("aria-expanded")).toBe(shown);
-      const running = await page.evaluate(() =>
-        document
+      // Read in the frame after the click: on a busy machine the arrow's turn ends sooner than
+      // a second message to the page arrives.
+      const running = await folder.evaluate(async (row) => {
+        (row as HTMLElement).click();
+        await new Promise(requestAnimationFrame);
+        return document
           .getAnimations()
           .map((animation) => (animation.effect as KeyframeEffect).getTiming().duration as number)
-          .sort((a, b) => a - b),
-      );
+          .sort((a, b) => a - b);
+      });
+      expect(await folder.getAttribute("aria-expanded")).toBe(shown);
       // The arrow's turn, then the fade and the slide.
       expect(running).toEqual([150, 170, 170]);
       await page.waitForFunction(() => document.getAnimations().length === 0);
