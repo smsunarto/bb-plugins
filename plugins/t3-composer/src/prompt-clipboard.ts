@@ -543,7 +543,6 @@ export function handlePromptEditorPaste(
   const skipThreadLinks = ctx.pasteWithoutFormattingRef.current;
   ctx.pasteWithoutFormattingRef.current = false;
   const html = event.clipboardData?.getData("text/html") ?? "";
-  const richClipboard = html.trim() ? promptEditorValueFromRichHtml(html, ctx.parseLink) : null;
   const attachFiles = ctx.onAttachFilesRef.current;
   const pastedFiles = extractPastedFiles(event.clipboardData ?? null);
 
@@ -562,6 +561,8 @@ export function handlePromptEditorPaste(
     return true;
   }
 
+  // A copied BB message or a text attachment has already supplied its contents.
+  const richClipboard = html.trim() ? promptEditorValueFromRichHtml(html, ctx.parseLink) : null;
   const sliceHasBlockquote = promptEditorSliceHasBlockquote(slice);
   if (sliceHasBlockquote || plainTextHasQuoteLine(plainText)) {
     pasteBlockquote(
