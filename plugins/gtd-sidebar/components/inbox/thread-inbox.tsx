@@ -865,7 +865,7 @@ function InboxList({
                     status={status}
                     gate={gate}
                     count={shelvedTotal}
-                    hasArchived={sidebarThreads.some((thread) => thread.isArchived)}
+                    hasArchived={shelves.archived.length > 0}
                     // Which projects have threads is not known yet, so the setting decides.
                     loadingColumns={threadColumns(repositoryGroupsEnabled)}
                     isCompactViewport={isCompactViewport}
@@ -2176,7 +2176,7 @@ function InboxContent({
   status: ReturnType<typeof useSidebarThreads>["status"];
   gate: ListGate;
   count: number;
-  /** bb's archive holds a thread, crew included. */
+  /** The Archived shelf is open and shows a thread. */
   hasArchived: boolean;
   loadingColumns: RowColumns;
   isCompactViewport: boolean;
