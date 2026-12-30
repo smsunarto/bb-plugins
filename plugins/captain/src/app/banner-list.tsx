@@ -68,6 +68,7 @@ import {
   keepFocusIn,
   ShipWord,
   useItemCommands,
+  shipTone,
   useShipHold,
   type BannerKind,
 } from "./item-controls.tsx";
@@ -899,10 +900,6 @@ function ClosedRow(props: ShownRow) {
 const glyph = (item: QueueItem, tone = bannerIcon(item).tone) => (
   <Icon name={bannerIcon(item).name} aria-hidden className={cn("size-3.5 shrink-0", tone)} />
 );
-
-/** Green ships in one click, amber needs a look first, and neither is known until its review loads. */
-const shipTone = (hold: object | null | undefined) =>
-  hold === undefined ? undefined : hold === null ? "text-success-foreground" : "text-warning-text";
 
 /** An opened item's glyph, where its closed row has it. */
 function OpenGlyph({ captainId, item }: Pick<ShownRow, "captainId" | "item">) {

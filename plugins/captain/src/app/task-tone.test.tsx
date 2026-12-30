@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** What the colour of a task says, in the Overview and the banner's Running tab at once. */
-import { cleanup, fireEvent, within } from "@testing-library/react";
+import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { type CaptainTaskItem, CREW_STATES } from "../contract/rpc.ts";
 import * as A from "../../test/app-fixtures.ts";
@@ -13,7 +13,7 @@ const COLOUR = {
   "at work": "text-foreground",
   quiet: "text-muted-foreground",
   amber: "text-warning-text",
-  red: "text-destructive",
+  red: "text-destructive-text",
   green: "text-success-foreground",
 } as const;
 
@@ -48,6 +48,9 @@ const DECIDED: Record<string, keyof typeof COLOUR> = {
   "Waiting on ship": "green",
   "You answered Ship, Captain is merging": "green",
 };
+
+/** Its group's heading says it, so the Overview's row does not. */
+const SAID_BY_HEADING = /^Waiting on ship$| stopped until you continue it$/u;
 
 // The type check fails here when a review can end in another way.
 const REVIEWS: Record<NonNullable<CaptainTaskItem["review"]>, true> = {
@@ -106,6 +109,10 @@ test("a task under way has the colour decided for its state, the same in the Ove
     const ink = decided(task);
     const { full, label } = formatActiveTaskState(task);
     met.add(full);
+    // Whatever the words say: reviewed, with no crew at work on it since.
+    const atMerge = task.ready && task.review !== "reopened";
+    if (atMerge && (task.crew === null || task.crew.state === "idle"))
+      expect(ink, task.key).toBe(COLOUR.green);
     const said = `${task.key}: ${full}`;
 
     const inBanner = rowIn(running.container, task);
@@ -119,11 +126,54 @@ test("a task under way has the colour decided for its state, the same in the Ove
     const inOverview = rowIn(listed.container, task);
     expect(inkOf(inOverview.querySelector("svg, [data-icon]")), said).toEqual([ink]);
     const its = within(inOverview).queryByText(label);
-    if (its !== null) expect(inkOf(its), said).toEqual([ink]);
+    if (SAID_BY_HEADING.test(full)) expect(its, said).toBeNull();
+    else expect(inkOf(its), said).toEqual([ink]);
   }
   // Nor does the table keep a state no task is in.
   expect([...met].sort()).toEqual(Object.keys(DECIDED).sort());
 });
+
+test.each([
+  ["passes", "green"],
+  ["has a check that failed", "amber"],
+  ["is not read yet", "quiet"],
+] as const)(
+  "a ready change that %s has the same colour in both lists of Needs you, closed and opened",
+  async (how, colour) => {
+    const failed = A.makeShipChecks({ status: "failed", passed: 1, failed: 2, items: [] });
+    const summary = A.makeShipSummary(colour === "amber" ? { checks: failed } : {});
+    const ship = A.makeShipAsk(summary);
+    const asks = [ship, A.makeAsk({ id: "a2", key: "ask:a2" })];
+    const rpc = {
+      shipReview: () =>
+        colour === "quiet"
+          ? new Promise(() => {})
+          : { summary, unavailableReason: null, liveHead: "matched", readAt: 1 },
+    };
+    const inBanner = A.renderCaptainBanner(banner, { asks, rpc }).slot;
+    const inOverview = A.renderCaptainOverview(overview, {
+      rpc: { ...A.EMPTY_OVERVIEW_RPC, ...rpc, asks: () => ({ items: asks }) },
+    });
+    await inBanner.findByRole("tab", { name: /^Needs you/u });
+    const row = await within(inOverview.container).findByRole("button", {
+      name: /Ship ask banner layout/u,
+    });
+    const inks = () =>
+      [inBanner.container, inOverview.container].map((root) =>
+        inkOf(root.querySelector('[data-icon="GitMerge"]')),
+      );
+    const same = [[COLOUR[colour]], [COLOUR[colour]]];
+    await waitFor(() => expect(inks(), how).toEqual(same));
+    // The icon goes by the read its line had already.
+    expect(A.ui.inputsOf(inOverview, "shipReview")).toHaveLength(1);
+    if (A.ui.openKey() !== ship.key) A.ui.toggleRow(ship.key);
+    fireEvent.click(row);
+    await A.ui.settle(20);
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    await waitFor(() => expect(A.ui.openKey()).toBe(ship.key));
+    expect(inks(), how).toEqual(same);
+  },
+);
 
 test("a task not started, or filed for later, is quiet", async () => {
   const tasks = [

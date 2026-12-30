@@ -210,6 +210,20 @@ test("the crew menu's dots have the colours of the tasks' own rows", async () =>
   expect(items.map(({ glyph }) => glyph)).toEqual(Object.values(dots));
 });
 
+test.each([
+  ["needs-input", { kind: "dot", tone: "warning" }, "warning"],
+  ["errored", { kind: "dot", tone: "destructive" }, "destructive"],
+  ["working", { kind: "dot", tone: "default", pulse: true }, "muted"],
+  ["stopped", { kind: "dot", tone: "muted" }, "muted"],
+  ["idle", { kind: "dot", tone: "muted" }, "muted"],
+] as const)("the crew menu's own button shows its worst crew: %s", async (state, glyph, tone) => {
+  const members = [member(CREW_1, { state: "idle" }), member(CREW_2, { state })];
+  renderHeader(CAPTAIN_A, { rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", members) } });
+  await waitFor(() => expect(bar(CAPTAIN_A).slots.threads).toBeDefined());
+  const { menu } = bar(CAPTAIN_A).slots.threads!;
+  expect({ glyph: menu!.glyph, tone: menu!.tone }).toEqual({ glyph, tone });
+});
+
 test("the rendered Back link is the arrow and a long name on one line, with no second icon", async () => {
   const name = "Game studio production Captain for every studio repo and the shared runners";
   const { slot } = renderHeader(CREW_1, {

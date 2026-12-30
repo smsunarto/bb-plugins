@@ -13,7 +13,7 @@ export type TaskTone = "active" | "warning" | "destructive" | "success" | "muted
 export const TASK_TONE_CLASS: Readonly<Record<TaskTone, string>> = {
   active: "text-foreground",
   warning: "text-warning-text",
-  destructive: "text-destructive",
+  destructive: "text-destructive-text",
   success: "text-success-foreground",
   muted: "text-muted-foreground",
 };
