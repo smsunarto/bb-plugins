@@ -558,6 +558,18 @@ describe.each([
     expect(slot.composer.draft.text.trim()).toBe(status === "ready" ? "/deploy" : "/dep");
   });
 
+  it("sends on Ctrl+Enter and leaves Ctrl+Tab alone while the / menu is open", async () => {
+    commands.search = search("ready");
+    const { slot, editor, press, run } = await mount(others["a thread"]!, { text: "" });
+    await act(async () => typeKey(editor, "/dep"));
+    await waitFor(() => slot.getByTitle("deploy"));
+    // True: nothing took the key from the browser.
+    expect(fireEvent.keyDown(editor.view.dom, { key: "Tab", ctrlKey: true })).toBe(true);
+    await press({ ctrlKey: true });
+    expect(slot.composer.draft.text.trim()).toBe("/dep");
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   it("picks from an open @ menu first", async () => {
     const mention = { kind: "path", source: "workspace", entryKind: "file", path: "src/a.ts" };
     mentions.search = {

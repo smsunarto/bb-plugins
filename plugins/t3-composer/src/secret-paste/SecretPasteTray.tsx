@@ -1,6 +1,7 @@
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Spinner } from "@bb-plugins/ui/spinner";
 import { Input } from "@bb-plugins/ui/input";
 import {
   memo,
@@ -439,11 +440,7 @@ export function SecretPasteTray({ state }: SecretPasteTrayProps) {
               >
                 {state.isSecuring ? (
                   <>
-                    <Icon
-                      name="Loading"
-                      className="size-3.5 animate-spin motion-reduce:animate-none"
-                      aria-hidden
-                    />
+                    <Spinner />
                     <span>Securing…</span>
                   </>
                 ) : (

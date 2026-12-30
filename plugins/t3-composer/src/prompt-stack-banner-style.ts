@@ -55,11 +55,14 @@ const PEEK_LAYER = "[data-promptbox-shell] > div:first-child [data-prompt-stack-
 const BODY_SKIP_SELECTOR =
   'section[role="region"], section[aria-hidden], [data-queued-messages-scroll-frame], [role="toolbar"]';
 
+// The rules' comments sit in `${…}` so that they stay out of the page and the bundle.
 export const PROMPT_STACK_BANNER_CSS = `
-/* One frame, one-device-pixel hairline, and one shared lightening hover token
+${
+  /* One frame, one-device-pixel hairline, and one shared lightening hover token
    for every prompt-stack card. Scoped on ${CARD} inside [data-promptbox-shell]
    so --t3-composer-ring-width and --t3-composer-hairline resolve directly from
-   app.css, using theme tokens only. */
+   app.css, using theme tokens only. */ ""
+}
 ${CARD} {
   --bb-banner-hover-bg: ${BANNER_HOVER.lightBg};
   --bb-banner-hover-shadow: ${BANNER_HOVER.lightShadow};
@@ -88,13 +91,15 @@ ${PEEK_LAYER} {
   border-width: 0;
 }
 
-/* Prompt-stack banner icons and labels never glimmer, shimmer, shine, or pulse
+${
+  /* Prompt-stack banner icons and labels never glimmer, shimmer, shine, or pulse
    in any state. bb 0.52 draws the shine as an animated mask on
    .bb-motion-shine (the ActivityRowIcon span[data-icon-root] and
    ActivityRowText); .bb-motion-spin spinners keep turning. Guard mask clearing
    against [data-plugin-icon-asset] so PluginAssetIcon inline mask-image glyphs
    stay intact. Plugin banners still use Tailwind's animate-* utilities, so the
-   svg and .animate-pulse rules stay. */
+   svg and .animate-pulse rules stay. */ ""
+}
 ${CARD} .bb-motion-shine:not([data-plugin-icon-asset]),
 ${CARD} svg:not(.animate-spin) {
   -webkit-mask-image: none;
@@ -109,10 +114,12 @@ ${CARD} .animate-pulse {
   will-change: auto;
 }
 
-/* Flatten active-row washes and rings unconditionally at rest so every banner
+${
+  /* Flatten active-row washes and rings unconditionally at rest so every banner
    card shares one surface fill on both desktop and touch (preventing sticky
    :hover from re-exposing core washes after a tap) while keeping :focus-visible
-   rings intact. */
+   rings intact. */ ""
+}
 ${CARD} ${FLAT_ROW} {
   background-color: transparent;
   box-shadow: none;
@@ -126,10 +133,12 @@ ${CARD} ${TOGGLE}:not(:focus-visible) {
   box-shadow: none;
 }
 
-/* Unified label (medium foreground, steady with no shine sweep) and value
+${
+  /* Unified label (medium foreground, steady with no shine sweep) and value
    (regular muted-foreground, no shine) grammar for normalized core banner
    spans. Font size is inherited from the row so compact badges such as
-   text-2xs (10px) keep their size. */
+   text-2xs (10px) keep their size. */ ""
+}
 ${CARD} ${LABEL} {
   font-weight: 500;
   color: var(--foreground);
@@ -150,10 +159,12 @@ ${CARD} ${VALUE} {
   will-change: auto;
 }
 
-/* Every interactive top-level banner header lightens on hover via one shared
+${
+  /* Every interactive top-level banner header lightens on hover via one shared
    token, gated to hover-capable pointers. Box-shadow is guarded by
    :not(:focus-visible) so hovering a keyboard-focused toggle never wipes its
-   focus ring. */
+   focus ring. */ ""
+}
 @media (hover: hover) {
   ${CARD} ${TOGGLE}:hover {
     background-color: var(--bb-banner-hover-bg);
@@ -164,10 +175,12 @@ ${CARD} ${VALUE} {
   }
 }
 
-/* Disclosure bodies (both direct core children and plugin-wrapped segments such
+${
+  /* Disclosure bodies (both direct core children and plugin-wrapped segments such
    as bb--git/changed-files, rpiv-todo, and pr-watch): drop reserved 1px
    border-top while collapsed, and draw a matching one-device-pixel hairline
-   when expanded. */
+   when expanded. */ ""
+}
 ${CARD} section[aria-hidden="true"] {
   border-top-width: 0;
 }

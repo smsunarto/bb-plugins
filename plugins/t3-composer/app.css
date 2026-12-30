@@ -354,7 +354,8 @@
   opacity: 0.3;
 }
 
-[data-t3-composer][data-promptbox] [data-promptbox-submit-action] > svg {
+[data-t3-composer][data-promptbox] [data-promptbox-submit-action] > svg,
+[data-t3-composer][data-promptbox] [data-promptbox-submit-action] > [data-spinner] > svg {
   width: 12px;
   height: 12px;
 }
@@ -1065,7 +1066,8 @@
     white-space: normal;
   }
 
-  [data-t3-composer][data-promptbox] [data-promptbox-submit-action] > svg {
+  [data-t3-composer][data-promptbox] [data-promptbox-submit-action] > svg,
+  [data-t3-composer][data-promptbox] [data-promptbox-submit-action] > [data-spinner] > svg {
     width: 14px;
     height: 14px;
   }

@@ -267,7 +267,7 @@ export function PermissionPicker(props: {
   if (!interactive) return trigger;
 
   return (
-    <DropdownMenu>
+    <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent
         data-t3-composer-menu=""
