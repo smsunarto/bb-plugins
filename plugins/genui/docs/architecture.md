@@ -421,10 +421,11 @@ the instructions list it.
   - Acceptance: criteria × conditions, each cell passed, failed, blocked,
     not tested or only claimed, with who checked and the evidence (code at a
     line, a file, a link, an image); a verdict and what needs the user. It
-    shows its first six criteria and every later required one that failed, is
-    blocked or was not tested; "Show all" appends the rest and closes again
-    (`splitCriteria`), so no row on screen moves. Changes shows eight files
-    the same way. What needs the user is summed up below the list.
+    shows its first three criteria and every later required one that failed or
+    is blocked; "Show all" appends the rest and closes again
+    (`splitCriteria`), so no row on screen moves. The heading counts the ones
+    not tested, folded or not. Changes shows three files the same way. What
+    needs the user is summed up below the list.
   - Compare: a reference and a result image side by side, wiped, blinked
     or as a pixel difference with changed regions, zoomed together; it says
     when sizes or capture conditions differ.

@@ -53,7 +53,7 @@ function px(value: string, vars: Record<string, string>): number {
 
 const LIST = "[data-gtd-sidebar-thread-list]";
 const railVars = Object.fromEntries(
-  ["--gtd-rail-gap", "--gtd-content-start"].map((name) => [
+  ["--gtd-rail-gap", "--sidebar-content-start"].map((name) => [
     name,
     railCss.match(new RegExp(`${name}:([^;]+);`))![1]!.trim(),
   ]),

@@ -654,7 +654,7 @@
 
   [data-app-composer][data-t3-composer-host][data-t3-composer-host]:where(:not([data-t3-side-chat]))
     > [data-new-thread-footer]
-    button[data-state] {
+    button:is([data-state], [aria-label^="No checkout · Set up on "]) {
     height: 44px;
     min-height: 44px;
     max-width: 100%;

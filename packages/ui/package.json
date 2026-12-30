@@ -34,6 +34,7 @@
     "./empty-state": "./src/empty-state.tsx",
     "./field": "./src/field.tsx",
     "./hooks/use-compact-viewport": "./src/hooks/use-compact-viewport.tsx",
+    "./hooks/use-focus-return": "./src/hooks/use-focus-return.ts",
     "./hooks/use-media-query": "./src/hooks/use-media-query.ts",
     "./hooks/use-pointer-coarse": "./src/hooks/use-pointer-coarse.ts",
     "./icon": "./src/icon.tsx",

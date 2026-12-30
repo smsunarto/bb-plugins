@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { afterAll, afterEach, beforeEach, describe, it, jest, mock, spyOn } from "bun:test";
 import type {
   BbNavigate,
@@ -10,8 +11,10 @@ import type {
   PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
 import type { RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
+import { chromium } from "playwright-core";
 import type { PointerEvent, ReactNode } from "react";
 import { toast } from "sonner";
+import { compile } from "tailwindcss";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
 import { archiveCascade } from "../lib/optimistic-settles.ts";
 import { estimateInboxItemSize } from "../lib/inbox-window.ts";
@@ -543,6 +546,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       fireEvent.contextMenu(anchor);
     }
   }
+
+  /** The list drops a click within 300 ms of a held press ending; a person's next tap comes later. */
+  const pastHeldPress = () => act(() => new Promise((resolve) => setTimeout(resolve, 320)));
 
   /** Opens a row's inline rename through its context menu's Rename item. */
   async function renameFromMenu(slot: RenderedSlot, id: string) {
@@ -3096,7 +3102,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           await openMenu(row(view.slot, "a"), true);
           const menu = screen.getByRole("menu", { name: "Thread actions" });
           const items = within(menu).getAllByRole("menuitem");
-          assert.equal(items.length, 6);
+          assert.equal(items.length, 7);
           bridge.posted.length = 0;
           fireEvent.click(items[0]!);
           assert.deepEqual(
@@ -3122,8 +3128,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         const view = mount(host, { activeThreadId: "b", isCompactViewport });
         await openMenu(row(view.slot, "a"), isCompactViewport);
         await act(async () => {});
-        // The touch sheet leaves out copy link, read state, notifications and
-        // rename; the desktop menu keeps every action.
+        // The touch sheet leaves out copy link, read state and notifications;
+        // the desktop menu keeps every action.
         const desktopOnly = (...names: string[]) => (isCompactViewport ? [] : names);
         assert.deepEqual(
           screen.getAllByRole("menuitem").map((item) => item.textContent),
@@ -3134,7 +3140,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
             "Group",
             ...desktopOnly("Open in split", "Copy link"),
             "Pin",
-            ...desktopOnly("Mark unread", "Notifications", "Rename"),
+            ...desktopOnly("Mark unread", "Notifications"),
+            "Rename",
             "Delete",
           ],
         );
@@ -3361,18 +3368,20 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         assert.equal(screen.queryByRole("menuitem", { name: /archive/i }), null);
         if (isCompactViewport) {
           assert.equal(screen.queryByRole("menuitem", { name: "Open in split" }), null);
-          assert.equal(screen.queryByRole("menuitem", { name: "Rename" }), null);
-          return;
+        } else {
+          fireEvent.click(screen.getByRole("menuitem", { name: "Open in split" }));
+          assert.deepEqual(currentActions.open.mock.calls, [["settled", { split: true }]]);
+          await openMenu(row(view.slot, "settled"), isCompactViewport);
         }
-        fireEvent.click(screen.getByRole("menuitem", { name: "Open in split" }));
-        assert.deepEqual(currentActions.open.mock.calls, [["settled", { split: true }]]);
-        await openMenu(row(view.slot, "settled"), isCompactViewport);
         fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
         const title = await screen.findByRole("textbox", { name: "Thread name" });
         await waitFor(() => assert.ok(document.activeElement === title));
         fireEvent.change(title, { target: { value: "Unsaved title" } });
-        fireEvent.keyDown(title, { key: "Escape" });
-        assert.equal(screen.queryByRole("textbox", { name: "Thread name" }), null);
+        if (isCompactViewport) {
+          await pastHeldPress();
+          fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        } else fireEvent.keyDown(title, { key: "Escape" });
+        assert.equal(screen.queryByRole("textbox", { name: "Thread name" }) === null, true);
         assert.equal(currentActions.rename.mock.calls.length, 0);
       },
     );
@@ -3431,6 +3440,174 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         ["a", "Renamed"],
         ["a", "Renamed"],
       ]);
+    });
+
+    /** Opens a phone row's rename through its long-press sheet. */
+    async function renameFromSheet(slot: RenderedSlot, id: string) {
+      await openMenu(row(slot, id), true);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+      });
+      assert.equal(document.querySelector(".gtd-sheet") === null, true);
+      await pastHeldPress();
+      return screen.getByRole("textbox", { name: "Thread name" }) as HTMLInputElement;
+    }
+
+    it("renames from the touch sheet: focus, a failed save in view, then the retry", async () => {
+      const currentActions = actions();
+      currentActions.rename.mockImplementationOnce(async () => {
+        throw new Error("offline");
+      });
+      const view = mount(
+        { ...hostState([thread("a")]), actions: currentActions },
+        { isCompactViewport: true },
+      );
+      const title = await renameFromSheet(view.slot, "a");
+      assert.equal(document.activeElement === title, true);
+      // The keyboard's own key saves. A press on Cancel leaves the focus in the name.
+      const done = () => act(async () => void fireEvent.keyDown(title, { key: "Enter" }));
+      const cancel = screen.getByRole("button", { name: "Cancel" });
+      assert.equal(fireEvent.pointerDown(cancel), false);
+      assert.equal(fireEvent.mouseDown(cancel), false);
+
+      fireEvent.change(title, { target: { value: "Renamed" } });
+      await done();
+      const alert = screen.getByRole("alert");
+      assert.equal(alert.textContent, "Could not save the name. Try again.");
+      // The error hangs below the row, so the swipe row must not clip it.
+      assert.equal(alert.closest("[data-gtd-swipe-row]")?.matches(".overflow-hidden"), false);
+      assert.equal(title.value, "Renamed");
+
+      await done();
+      await waitFor(() =>
+        assert.equal(screen.queryByRole("textbox", { name: "Thread name" }) === null, true),
+      );
+      assert.deepEqual(currentActions.rename.mock.calls, [
+        ["a", "Renamed"],
+        ["a", "Renamed"],
+      ]);
+      assert.equal(
+        view.slot.container.querySelector("[data-gtd-swipe-row]")?.matches(".overflow-hidden"),
+        true,
+      );
+    });
+
+    it("moves a low row up for its touch rename, and not for a desktop one", async () => {
+      const seen: unknown[] = [];
+      const proto = window.HTMLElement.prototype;
+      const { scrollIntoView } = proto;
+      proto.scrollIntoView = function (this: HTMLElement, options) {
+        if (this.matches("[data-sidebar-rename-editor]")) seen.push([options, this.className]);
+      };
+      try {
+        const desktop = mount({ ...hostState([thread("a")]), actions: actions() });
+        await renameFromMenu(desktop.slot, "a");
+        await screen.findByRole("textbox", { name: "Thread name" });
+        assert.equal(seen.length, 0);
+        desktop.slot.unmount();
+        const phone = mount(
+          { ...hostState([thread("a")]), actions: actions() },
+          { isCompactViewport: true },
+        );
+        await renameFromSheet(phone.slot, "a");
+        assert.equal(seen.length, 1);
+        assert.match(JSON.stringify(seen[0]), /"block":"nearest".*scroll-mb-\[50dvh\]/);
+      } finally {
+        proto.scrollIntoView = scrollIntoView;
+      }
+    });
+
+    // jsdom draws the real list; Chromium lays it out and scrolls it.
+    it("keeps the last row's whole rename error clear of the New button", async () => {
+      const currentActions = actions();
+      currentActions.rename.mockImplementationOnce(async () => {
+        throw Object.assign(new Error("forbidden"), { status: 403 });
+      });
+      const ids = Array.from({ length: 24 }, (_, index) => `t${index}`);
+      const view = mount(
+        { ...hostState(ids.map((id) => thread(id))), actions: currentActions },
+        { isCompactViewport: true },
+      );
+      const last = rowIds(view.slot).at(-1)!;
+      const title = await renameFromSheet(view.slot, last);
+      fireEvent.change(title, { target: { value: "Renamed" } });
+      await act(async () => void fireEvent.keyDown(title, { key: "Enter" }));
+      const html = view.slot.container.innerHTML;
+      assert.match(html, /You do not have permission to rename this thread/);
+
+      const { resolve } = createRequire(import.meta.url);
+      const tailwind = await compile('@import "tailwindcss";', {
+        loadStylesheet: async (_id, base) => {
+          const path = resolve("tailwindcss/index.css");
+          return { path, base, content: readFileSync(path, "utf8") };
+        },
+      });
+      const classes = [...html.matchAll(/class="([^"]*)"/g)].flatMap(([, names]) =>
+        names!.replaceAll("&amp;", "&").split(/\s+/),
+      );
+      const css = `${tailwind.build(classes)}\n${readFileSync(new URL("../app.css", import.meta.url), "utf8")}`;
+      const browser = await chromium.launch();
+      try {
+        const page = await browser.newPage({ viewport: { width: 393, height: 852 } });
+        for (const inset of [0, 34]) {
+          await page.setContent(
+            `<style>${css}</style><div style="position:relative;display:flex;width:300px;height:852px;--sidebar-list-bottom-inset:${inset}px">${html}</div>`,
+          );
+          const gap = await page.evaluate(() => {
+            const editor = document.querySelector("[data-sidebar-rename-editor]")!;
+            editor.scrollIntoView({ block: "nearest", inline: "nearest" });
+            const alert = editor.querySelector('[role="alert"]')!.getBoundingClientRect();
+            const pill = document.querySelector("[data-gtd-new-thread-fab]")!;
+            return pill.getBoundingClientRect().top - alert.bottom;
+          });
+          assert.ok(gap > 0, `the error ends ${-gap}px below the top of New, inset ${inset}`);
+        }
+        // Cancel shows the keyboard's focus.
+        await page.keyboard.press("Tab");
+        const cancel = page.getByRole("button", { name: "Cancel" });
+        await cancel.focus();
+        assert.notEqual(await cancel.evaluate((e) => getComputedStyle(e).boxShadow), "none");
+      } finally {
+        await browser.close();
+      }
+    });
+
+    it("never saves an empty name when a tap elsewhere leaves the field", async () => {
+      const currentActions = actions();
+      const view = mount(
+        { ...hostState([thread("a")]), actions: currentActions },
+        { isCompactViewport: true },
+      );
+      const title = await renameFromSheet(view.slot, "a");
+      for (const blank of ["", "   "]) {
+        fireEvent.change(title, { target: { value: blank } });
+        await act(async () => {
+          title.focus();
+          title.blur();
+        });
+        assert.equal(screen.getByRole("alert").textContent, "Name cannot be empty.");
+        assert.equal(currentActions.rename.mock.calls.length, 0);
+      }
+      // The same tap does save a real name.
+      fireEvent.change(title, { target: { value: "Renamed" } });
+      await act(async () => {
+        title.focus();
+        title.blur();
+      });
+      assert.deepEqual(currentActions.rename.mock.calls, [["a", "Renamed"]]);
+    });
+
+    it("cancels a touch rename without saving it", async () => {
+      const currentActions = actions();
+      const view = mount(
+        { ...hostState([thread("a")]), actions: currentActions },
+        { isCompactViewport: true },
+      );
+      const title = await renameFromSheet(view.slot, "a");
+      fireEvent.change(title, { target: { value: "Half typed" } });
+      await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
+      assert.equal(screen.queryByRole("textbox", { name: "Thread name" }) === null, true);
+      assert.equal(currentActions.rename.mock.calls.length, 0);
     });
 
     // Safari sends the key that commits an IME candidate after

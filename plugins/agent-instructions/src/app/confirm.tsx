@@ -14,7 +14,10 @@ import { cn } from "../../lib/utils.ts";
 import { answerLeaving, useLeaving } from "./drafts.ts";
 import { TOUCH } from "./page.tsx";
 
-/** Asks before something is lost. The safe answer has the focus. */
+/**
+ * Asks before something is lost. The safe answer has the focus. The title is one line that ends in
+ * "…" when it doesn't fit, so the name of what is lost goes in the body, which wraps.
+ */
 export function Confirm({
   open,
   title,
@@ -37,7 +40,7 @@ export function Confirm({
           <AlertDialogTitle className="truncate" title={title}>
             {title}
           </AlertDialogTitle>
-          <AlertDialogDescription>{body}</AlertDialogDescription>
+          <AlertDialogDescription className="wrap-anywhere">{body}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel className={cn("gap-1.5", TOUCH)}>
@@ -67,8 +70,8 @@ export function LeaveDialog() {
   return (
     <Confirm
       open={leaving !== null}
-      title={`Discard changes to ${leaving?.label ?? "this"}?`}
-      body="Your unsaved changes will be lost."
+      title="Discard changes?"
+      body={`Your unsaved changes to ${leaving?.label ?? "this page"} will be lost.`}
       no={{ icon: "Edit", label: "Keep editing" }}
       yes={{ icon: "Trash2", label: "Discard" }}
       onAnswer={answerLeaving}

@@ -6,6 +6,7 @@
 import { useEffect, useId, useRef, type RefObject, type SyntheticEvent } from "react";
 import { useStore } from "zustand";
 import { isImeComposing, isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { cn } from "@bb-plugins/ui/utils";
 import type { RenameStore } from "./inline-rename";
 
@@ -53,6 +54,7 @@ export function RenameEditor({
   const composingRef = useRef(false);
   const openingRef = useRef(true);
   const errorId = useId();
+  const compact = useIsCompactViewport();
 
   useEffect(() => {
     const input = inputRef.current;
@@ -69,6 +71,12 @@ export function RenameEditor({
     });
     return () => cancelAnimationFrame(frame);
   }, [store, inputRef]);
+
+  // A phone's keyboard and the floating New button cover the list's lower part.
+  // A row down there moves up when its editor opens, so its error shows too.
+  useEffect(() => {
+    if (compact) groupRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [compact]);
 
   const restoreFocus = () => {
     const anchor = anchorRef.current;
@@ -106,7 +114,10 @@ export function RenameEditor({
     <span
       ref={groupRef}
       data-sidebar-rename-editor=""
-      className="relative z-50 flex min-w-0 flex-1 items-center gap-1"
+      className={cn(
+        "relative z-50 flex min-w-0 flex-1 items-center gap-1",
+        compact && "scroll-mb-[50dvh]",
+      )}
       aria-busy={isPending}
       onBlur={(event) => {
         if (openingRef.current || event.currentTarget.contains(event.relatedTarget)) return;
@@ -159,9 +170,11 @@ export function RenameEditor({
         aria-describedby={session.error ? errorId : undefined}
         autoCapitalize="sentences"
         autoCorrect="off"
+        enterKeyHint="done"
         className={cn(
           // 16px on a phone, or iOS zooms the page to edit and stays zoomed.
           "min-w-0 flex-1 appearance-none border-0 bg-transparent px-0 py-0 [font:inherit] max-md:pointer-coarse:text-[16px] outline-none",
+          compact && "min-h-11",
           isPending && "opacity-60",
         )}
         spellCheck={false}
@@ -175,6 +188,21 @@ export function RenameEditor({
           composingRef.current = false;
         }}
       />
+      {compact && (
+        // A phone's keyboard has a Done key, which saves, but no Escape. The
+        // press keeps focus in the input: leaving it saves, so a cancel would
+        // come too late.
+        <button
+          type="button"
+          disabled={isPending}
+          onPointerDown={(event) => event.preventDefault()}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => cancel(true)}
+          className="flex h-11 min-w-11 shrink-0 touch-manipulation items-center justify-center rounded text-xs font-normal text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        >
+          Cancel
+        </button>
+      )}
       {isPending && <output className="sr-only">Saving name</output>}
       {session.error && (
         <span

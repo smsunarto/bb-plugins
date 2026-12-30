@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { cx } from "../format.ts";
+import { SCROLL_CLASS } from "../ui.tsx";
 
 type Thumb = { top: number; height: number };
 
@@ -65,10 +66,7 @@ export function ScrollBox({
         ref={box}
         data-testid={testId}
         onScroll={onScroll}
-        className={cx(
-          "overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-          className,
-        )}
+        className={cx(SCROLL_CLASS, className)}
       >
         <div className="min-w-0 pe-2">{children}</div>
       </div>

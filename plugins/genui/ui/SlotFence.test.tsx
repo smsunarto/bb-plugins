@@ -257,15 +257,14 @@ describe("long evidence lists", () => {
   const check = (index: number, extra = 'status: "passed"') => `{name: "Check ${index}", ${extra}}`;
   const rows = () => [...container.querySelectorAll('ul[aria-label="Criteria"] > li')].map((row) => /Check \d+/.exec(row.textContent!)![0]);
   const press = (name: string) => act(() => within(container).getByRole("button", { name }).click());
-  const first = [1, 2, 3, 4, 5, 6].map((index) => `Check ${index}`);
+  const first = ["Check 1", "Check 2", "Check 3"];
+  const list = (count: number, special: Record<number, string> = {}) => Array.from({ length: count }, (_, at) => check(at + 1, special[at + 1])).join(", ");
 
-  it("shows the first checks and every required failed, blocked or untested one, opens in place and closes", () => {
-    const special: Record<number, string> = {
+  it("shows the first checks and every required failed or blocked one, opens in place and closes", () => {
+    render("ui", "closed", `Acceptance([${list(40, {
       9: 'status: "failed"', 12: 'status: "blocked"', 20: 'status: "untested"', 25: 'status: "failed", required: false', 30: 'status: "claimed"',
-    };
-    const list = Array.from({ length: 40 }, (_, at) => check(at + 1, special[at + 1])).join(", ");
-    render("ui", "closed", `Acceptance([${list}])`);
-    const collapsed = [...first, "Check 9", "Check 12", "Check 20"];
+    })}])`);
+    const collapsed = [...first, "Check 9", "Check 12"];
     expect(rows()).toEqual(collapsed);
     const control = within(container).getByRole("button", { name: "Show all 40 checks" });
     const atRest = control.className;
@@ -281,22 +280,71 @@ describe("long evidence lists", () => {
     expect(rows()).toEqual(collapsed);
   });
 
-  it("shows a short list whole, with no control", () => {
-    render("ui", "closed", `Acceptance([${[1, 2, 3, 4, 5, 6].map((index) => check(index)).join(", ")}])`);
+  it("shows three checks whole, with no control, and folds a fourth", () => {
+    render("ui", "closed", `Acceptance([${list(3)}])`);
     expect(rows()).toEqual(first);
     expect(container.textContent).not.toContain("Show all");
+    render("ui", "closed", `Acceptance([${list(4)}])`, "four");
+    expect(rows()).toEqual(first);
+    press("Show all 4 checks");
+    expect(rows()).toEqual([...first, "Check 4"]);
   });
 
-  it("never takes a check away while the list streams in", () => {
-    let source = "Acceptance([";
+  it("folds a check nobody ran, in a list or a matrix, and says so in the heading at every width", () => {
+    const untested = { 8: 'status: "untested"' };
+    render("ui", "closed", `Acceptance([${list(9, untested)}])`);
+    expect(rows()).toEqual(first);
+    expect(container.textContent).toContain("8 of 9 criteria proven1 not tested");
+
+    const cells = Array.from({ length: 9 }, (_, at) => `{name: "Check ${at + 1}", cells: ["${at === 7 ? "untested" : "passed"}", "passed"]}`).join(", ");
+    render("ui", "closed", `Acceptance({columns: ["Chrome", "Safari"], criteria: [${cells}]})`, "matrix");
+    expect(rows()).toEqual(first);
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(3);
+    expect(container.textContent).toContain("8 of 9 criteria proven1 not tested");
+
+    // With three kinds of gap a phone shows the others as an icon and a number.
+    render("ui", "closed", `Acceptance([${list(9, { ...untested, 4: 'status: "failed"', 9: 'status: "blocked"' })}])`, "three");
+    expect(rows()).toEqual([...first, "Check 4", "Check 9"]);
+    const narrow = (word: string) => within(container).getAllByText(word)[0].className;
+    expect(narrow("failing")).toContain("sr-only");
+    expect(narrow("not tested")).not.toContain("sr-only");
+    expect(narrow("proven")).toContain("sr-only");
+  });
+
+  it("never takes a check away while the list streams in, a character at a time", () => {
+    const source = `Acceptance([${list(9, { 5: 'status: "failed", note: "Broke", required: false', 6: 'status: "untested"', 8: 'status: "failed", note: "Broke"' })}])`;
     let before: string[] = [];
-    for (let index = 1; index <= 12; index++) {
-      source += `${check(index, index === 9 ? 'status: "failed"' : undefined)}, `;
-      render("ui", "streaming", source);
+    for (let end = source.indexOf("{"); end <= source.length; end++) {
+      render("ui", end === source.length ? "closed" : "streaming", source.slice(0, end));
       expect(rows().slice(0, before.length)).toEqual(before);
       before = rows();
     }
-    expect(before).toEqual([...first, "Check 9"]);
+    expect(before).toEqual([...first, "Check 8"]);
+  });
+
+  it.each([
+    ["list", (checks: string) => `Acceptance([${checks}`, "])"],
+    ["matrix", (checks: string) => `Acceptance({columns: ["Chrome"], criteria: [${checks.replace(/status: ("\w+")/g, "cells: [$1]")}`, "]})"],
+  ])("offers Show all under a streaming %s only once all of it is in, so no later failure lands above a row", (_, open, close) => {
+    const control = () => within(container).queryByRole("button", { name: /^Show/ });
+    const checks = list(7, { 6: 'status: "failed"' });
+    let before: string[] = [];
+    for (let end = checks.indexOf("}"); end <= checks.length; end++) {
+      render("ui", "streaming", `Card("Fixes", [${open(checks.slice(0, end))}`);
+      expect(control()).toBeNull();
+      expect(rows().slice(0, before.length)).toEqual(before);
+      before = rows();
+    }
+    expect(before).toEqual([...first, "Check 6"]);
+    // The list is whole, though the card around it is still being written.
+    render("ui", "streaming", `Card("Fixes", [${open(checks)}${close}, Text("And`);
+    expect(rows()).toEqual(before);
+    press("Show all 7 checks");
+    expect(rows()).toEqual([...before, "Check 4", "Check 5", "Check 7"]);
+    render("ui", "closed", `Card("Fixes", [${open(checks)}${close}, Text("And a note")])`);
+    expect(rows()).toEqual([...before, "Check 4", "Check 5", "Check 7"]);
+    press("Show fewer");
+    expect(rows()).toEqual(before);
   });
 
   it("waits for a half-written check instead of calling it untested, until the reply ends", () => {
@@ -309,22 +357,33 @@ describe("long evidence lists", () => {
     expect(container.textContent).toContain("Not done");
   });
 
-  it("limits changed files, opens in place, closes, and stays open when the reply is scrolled back to", async () => {
-    const files = Array.from({ length: 60 }, (_, at) => ({ path: `src/file-${at}.ts`, previousPath: null, kind: "modified", untracked: false, diff: "text", additions: 1, deletions: 0 }));
+  const changes = (count: number) => {
+    const files = Array.from({ length: count }, (_, at) => ({ path: `src/file-${at}.ts`, previousPath: null, kind: "modified", untracked: false, diff: "text", additions: 1, deletions: 0 }));
     rpc.call.mockResolvedValue({
-      ok: true, scope: { kind: "commit", sha: "267c06d", subject: null }, files, totalFiles: 60, filter: null, patches: [], livePatches: true,
+      ok: true, scope: { kind: "commit", sha: "267c06d", subject: null }, files, totalFiles: count, filter: null, patches: [], livePatches: true,
       stored: false, takenAt: 0, listTruncated: false,
     });
-    const shown = () => container.querySelectorAll('ul[aria-label="Changed files"] > li').length;
-    render("ui", "closed", 'Changes("267c06d")');
-    await vi.waitFor(() => expect(shown()).toBe(8));
-    press("Show all 60 files");
-    expect(shown()).toBe(60);
+  };
+  const files = () => container.querySelectorAll('ul[aria-label="Changed files"] > li').length;
+
+  it("shows three changed files whole, with no control", async () => {
+    changes(3);
+    render("ui", "closed", 'Changes("267c063")');
+    await vi.waitFor(() => expect(files()).toBe(3));
+    expect(container.textContent).not.toContain("Show all");
+  });
+
+  it.each([[4, "267c064"], [12, "267c06c"]])("shows three of %i changed files, opens in place, closes, and stays open when the reply is scrolled back to", async (count, sha) => {
+    changes(count);
+    render("ui", "closed", `Changes("${sha}")`);
+    await vi.waitFor(() => expect(files()).toBe(3));
+    press(`Show all ${count} files`);
+    expect(files()).toBe(count);
     act(() => root.render(null));
-    render("ui", "closed", 'Changes("267c06d")');
-    await vi.waitFor(() => expect(shown()).toBe(60));
+    render("ui", "closed", `Changes("${sha}")`);
+    await vi.waitFor(() => expect(files()).toBe(count));
     press("Show fewer");
-    expect(shown()).toBe(8);
+    expect(files()).toBe(3);
   });
 });
 

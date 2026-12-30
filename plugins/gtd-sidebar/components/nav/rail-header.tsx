@@ -50,7 +50,7 @@ export function RailHeader({
       {width >= logoWidth && (
         <svg
           className="pointer-events-none mr-auto shrink-0 text-muted-foreground"
-          style={{ marginLeft: "calc(var(--gtd-content-start, 16px) - 8px)" }}
+          style={{ marginLeft: "calc(var(--sidebar-content-start, 16px) - 8px)" }}
           width={controlSize}
           height={controlSize}
           viewBox="-8 -8 507 405"

@@ -135,7 +135,7 @@ const press = async (page: Page, ...keys: string[]) => {
 const link = (page: Page, name: string) => page.getByRole("link", { name, exact: true });
 
 describe("columns", () => {
-  for (const { name, options, height, size, iconSize, first, one, two } of [
+  for (const { name, options, height, size, iconSize, first, one, two, plain } of [
     {
       name: "desktop",
       options: DESKTOP,
@@ -145,6 +145,7 @@ describe("columns", () => {
       first: { icon: 10, title: 32 },
       one: { chevron: 10, icon: 30, title: 48 },
       two: { chevron: 26, icon: 46, title: 64 },
+      plain: { one: { chevron: 26, title: 48 }, two: { chevron: 42, title: 64 } },
     },
     {
       name: "phone",
@@ -155,6 +156,7 @@ describe("columns", () => {
       first: { icon: 12, title: 40 },
       one: { chevron: 12, icon: 32, title: 56 },
       two: { chevron: 28, icon: 48, title: 72 },
+      plain: { one: { chevron: 28, title: 56 }, two: { chevron: 44, title: 72 } },
     },
   ]) {
     test(name, () =>
@@ -170,6 +172,10 @@ describe("columns", () => {
         expect(await measure(page, "Branch")).toMatchObject({ ...one, height, size, iconSize });
         expect(await measure(page, "Child")).toMatchObject({ icon: null, title: two.title });
         expect(await measure(page, "Folder")).toMatchObject({ ...two, height });
+        // Without an icon there is no empty column: the chevron is right before the title.
+        await page.getByRole("button", { name: "Plain" }).click();
+        expect(await measure(page, "Plain")).toMatchObject({ icon: null, ...plain.one });
+        expect(await measure(page, "Inner")).toMatchObject({ icon: null, ...plain.two });
       }),
     );
   }
@@ -177,17 +183,15 @@ describe("columns", () => {
 
 test("labels start where the rail beside the list says", () =>
   open(DESKTOP, async (page) => {
-    const starts = async (content: string, name = "--sidebar-content-start") => {
+    const starts = async (content: string) => {
       await page.evaluate(
-        ([key, value]) => document.body.style.setProperty(key!, value!),
-        [name, content],
+        (value) => document.body.style.setProperty("--sidebar-content-start", value),
+        content,
       );
       const list = (await page.getByRole("navigation").boundingBox())!.x;
       const row = (await link(page, "Row 1").boundingBox())!.x - list;
       return { row, title: row + (await measure(page, "Row 1")).title };
     };
-    // GTD Sidebar's rail says so under its own name.
-    expect(await starts("9px", "--gtd-content-start")).toEqual({ row: 1, title: 49 });
     expect(await starts("8px")).toEqual({ row: 0, title: 48 });
     expect(await starts("14px")).toEqual({ row: 6, title: 54 });
     // bb's framed macOS window leaves a pixel less: the row stays inside the clip.
@@ -323,10 +327,66 @@ test("fills: hover and selected take the sidebar's tokens, a press takes none", 
     expect(own).toBe("rgba(0, 0, 0, 0)");
   }));
 
+test("a row that can't be used takes keys and its tooltip, but no hover fill", () =>
+  open(DESKTOP, async (page) => {
+    const off = page.getByRole("button", { name: "Off" });
+    await off.hover();
+    const look = await off.evaluate((element) => {
+      const row = getComputedStyle(element.parentElement!);
+      return {
+        fill: row.backgroundColor,
+        color: row.color,
+        cursor: getComputedStyle(element).cursor,
+      };
+    });
+    expect(look).toEqual({
+      fill: "rgba(0, 0, 0, 0)",
+      color: COLORS["muted-foreground"],
+      cursor: "default",
+    });
+    await off.focus();
+    expect(await press(page, "ArrowDown", "ArrowUp")).toBe("Off");
+  }));
+
+test("a row's own tooltip outlives its label being measured and resized", () =>
+  open(DESKTOP, async (page) => {
+    const row = page.getByRole("link", { name: /still$/ });
+    // The other long label's tooltip says that measuring has run.
+    await page.waitForFunction(() => document.querySelector('a[title^="A name"]') !== null);
+    for (const width of ["900px", "320px"]) {
+      await page.evaluate((next) => {
+        document.getElementById("root")!.style.width = next;
+        return new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+      }, width);
+      expect(await row.getAttribute("title")).toBe("Its own tooltip");
+    }
+    expect(await page.getByRole("button", { name: "Off" }).getAttribute("title")).toBe(
+      "Not here yet",
+    );
+  }));
+
+test("an action that shows on hover shows for keys too, and always on a touch screen", async () => {
+  const shown = (page: Page) =>
+    page
+      .getByRole("button", { name: "Remove" })
+      .evaluate((element) => getComputedStyle(element).opacity);
+  await open(DESKTOP, async (page) => {
+    expect(await shown(page)).toBe("0");
+    await page.getByRole("link", { name: /still$/ }).hover();
+    expect(await shown(page)).toBe("1");
+    await page.mouse.move(0, 0);
+    expect(await shown(page)).toBe("0");
+    await page.getByRole("button", { name: "Remove" }).focus();
+    expect(await shown(page)).toBe("1");
+  });
+  for (const options of [PHONE, { ...DESKTOP, hasTouch: true, isMobile: true }])
+    await open(options, async (page) => expect(await shown(page)).toBe("1"));
+});
+
 test("a long label stays on one line, fades, and says itself in a tooltip", () =>
   open(DESKTOP, async (page) => {
-    const long = page.getByRole("link", { name: /^A name/ });
-    await page.waitForFunction(() => document.querySelector("a[title]") !== null);
+    const long = page.getByRole("link", { name: /^A name.*size$/ });
+    await page.waitForFunction(() => document.querySelector('a[title^="A name"]') !== null);
     expect(await long.getAttribute("title")).toMatch(/at every size$/);
     expect(await link(page, "Top").getAttribute("title")).toBeNull();
     const row = await long.evaluate((element) => {

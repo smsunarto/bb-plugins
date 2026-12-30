@@ -25,6 +25,8 @@ export interface ThreadGroupsApi {
     icon?: string;
     collapsed?: boolean;
   }): Promise<void>;
+  /** The edit dialog's save. Rejects when it fails, so the dialog stays open. */
+  editGroup(input: { groupId: string; name: string; icon: string }): Promise<void>;
   deleteGroup(groupId: string): Promise<void>;
   addThreadsToGroup(groupId: string, threadIds: readonly string[]): Promise<void>;
   removeThreadsFromGroup(threadIds: readonly string[]): Promise<void>;
@@ -113,6 +115,9 @@ export function useThreadGroups(enabled: boolean): ThreadGroupsApi {
     (input: { groupId: string; name?: string; icon?: string; collapsed?: boolean }) =>
       runOrToast(updateMut.mutate(input), "Couldn’t update group."),
   );
+  const editGroup = useCommittedEvent((input: { groupId: string; name: string; icon: string }) =>
+    runOrToast(updateMut.mutate(input), "Couldn’t update group.", true),
+  );
   const deleteGroup = useCommittedEvent((groupId: string) =>
     runOrToast(deleteMut.mutate({ groupId }), "Couldn’t ungroup threads."),
   );
@@ -135,6 +140,7 @@ export function useThreadGroups(enabled: boolean): ThreadGroupsApi {
       groupForThread: (threadId) => groupByThreadId.get(threadId),
       createGroup,
       updateGroup,
+      editGroup,
       deleteGroup,
       addThreadsToGroup,
       removeThreadsFromGroup,
@@ -146,6 +152,7 @@ export function useThreadGroups(enabled: boolean): ThreadGroupsApi {
       groupByThreadId,
       createGroup,
       updateGroup,
+      editGroup,
       deleteGroup,
       addThreadsToGroup,
       removeThreadsFromGroup,

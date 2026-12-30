@@ -11,27 +11,19 @@ const TONE_TEXT: Readonly<Record<HeaderBarTone, string>> = {
   default: "text-foreground",
   muted: "text-muted-foreground",
   accent: "text-timeline-accent",
-  success: "text-success",
-  warning: "text-warning",
+  success: "text-success-foreground",
+  warning: "text-warning-text",
   destructive: "text-destructive",
 };
 
+/** Each is at least 3:1 on the bar and in its menu, hovered or not, in bb Monokai light and dark. */
 const TONE_DOT: Readonly<Record<HeaderBarTone, string>> = {
   default: "bg-foreground",
-  muted: "bg-muted-foreground/60",
+  muted: "bg-muted-foreground",
   accent: "bg-timeline-accent",
-  success: "bg-success",
-  warning: "bg-warning",
+  success: "bg-success-foreground",
+  warning: "bg-warning-text",
   destructive: "bg-destructive",
-};
-
-const TASK_STATUS_COLOR: Readonly<Record<HeaderBarTaskStatus, string>> = {
-  backlog: "text-muted-foreground",
-  todo: "text-muted-foreground",
-  in_progress: "text-attention",
-  in_review: "text-timeline-accent",
-  done: "text-success",
-  canceled: "text-muted-foreground",
 };
 
 const PRIORITY_BARS: Readonly<Record<Exclude<HeaderBarTaskPriority, "urgent">, number>> = {
@@ -60,15 +52,6 @@ export function StatusBarGlyph({
           className={cn("size-3.5 shrink-0", TONE_TEXT[glyph.tone ?? "muted"], className)}
         />
       );
-    case "image":
-      return (
-        <img
-          src={glyph.src}
-          alt={glyph.alt ?? ""}
-          aria-hidden={glyph.alt ? undefined : true}
-          className={cn("size-3.5 shrink-0 rounded-xs object-cover", className)}
-        />
-      );
     case "dot":
       return (
         <span
@@ -88,6 +71,10 @@ export function StatusBarGlyph({
   }
 }
 
+/**
+ * Its shape says the status. It has no colour, as in Captain's `task-tone.ts`: amber waits for the
+ * user, red went wrong and green is ready to ship, and a status alone says none of these.
+ */
 function TaskStatusGlyph({
   status,
   className,
@@ -112,7 +99,7 @@ function TaskStatusGlyph({
       viewBox="0 0 14 14"
       aria-hidden
       data-status-icon={status}
-      className={cn("size-3.5 shrink-0", TASK_STATUS_COLOR[status], className)}
+      className={cn("size-3.5 shrink-0 text-muted-foreground", className)}
     >
       {status === "backlog" ? ring(true) : null}
       {status === "todo" ? ring(false) : null}
