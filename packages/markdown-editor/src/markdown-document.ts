@@ -1,7 +1,6 @@
 interface MarkdownDocument {
   frontmatter: string;
   body: string;
-  title: string | null;
 }
 
 interface MarkdownLine {
@@ -21,9 +20,6 @@ function readLine(content: string, start: number): MarkdownLine {
   };
 }
 
-const NON_STRING_PLAIN_SCALAR =
-  /^(?:null|Null|NULL|~|true|True|TRUE|false|False|FALSE|[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?|0x[0-9a-fA-F]+|0o[0-7]+|[+-]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/;
-
 const BLOCK_SCALAR_HEADER = /^[|>](?:[+-]?\d|\d[+-]?|[+-])?(?:\s+#.*|\s*)$/;
 const FLOW_BRACKETS = /[[\]{}]/;
 
@@ -33,59 +29,18 @@ function isInlineCommentStart(text: string, index: number): boolean {
   );
 }
 
-function stripInlineComment(value: string): string {
-  for (let i = 0; i < value.length; i++) {
-    if (isInlineCommentStart(value, i)) {
-      return value.slice(0, i).trimEnd();
-    }
+const QUOTED = /^(?:'(?:[^']|'')*'|"(?:[^"\\]|\\.)*")/;
+
+/** What follows the quoted string that `raw` starts with, or null when it does not parse. */
+function afterQuoted(raw: string): string | null {
+  const quoted = QUOTED.exec(raw)?.[0];
+  if (quoted === undefined) return null;
+  try {
+    if (quoted[0] === '"') JSON.parse(quoted);
+  } catch {
+    return null;
   }
-  return value.trimEnd();
-}
-
-function parseSingleQuoted(raw: string): { value: string; rest: string } | null {
-  let out = "";
-  for (let i = 1; i < raw.length; i++) {
-    if (raw[i] !== "'") {
-      out += raw[i];
-      continue;
-    }
-    if (raw[i + 1] === "'") {
-      out += "'";
-      i++;
-      continue;
-    }
-    return { value: out, rest: raw.slice(i + 1) };
-  }
-  return null;
-}
-
-function parseDoubleQuoted(raw: string): { value: string; rest: string } | null {
-  for (let i = 1; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === "\\") {
-      i++;
-      continue;
-    }
-    if (ch !== '"') continue;
-    try {
-      const parsed: unknown = JSON.parse(raw.slice(0, i + 1));
-      return typeof parsed === "string" ? { value: parsed, rest: raw.slice(i + 1) } : null;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-function parseQuotedString(raw: string): { value: string; rest: string } | null {
-  if (raw[0] === "'") return parseSingleQuoted(raw);
-  if (raw[0] === '"') return parseDoubleQuoted(raw);
-  return null;
-}
-
-function trailingIsCommentOrEmpty(rest: string): boolean {
-  const trimmed = rest.trim();
-  return trimmed === "" || trimmed.startsWith("#");
+  return raw.slice(quoted.length);
 }
 
 interface FlowState {
@@ -125,105 +80,41 @@ function scanFlowStep(text: string, state: FlowState): boolean {
   return true;
 }
 
-function parseMappingEntry(trimmed: string): { key: string; rawValue: string } | null {
-  if (trimmed.startsWith("'") || trimmed.startsWith('"')) {
-    const parsed = parseQuotedString(trimmed);
-    if (!parsed) return null;
-    const afterKey = parsed.rest.trimStart();
-    if (!afterKey.startsWith(":")) return null;
-    const afterColon = afterKey.slice(1);
-    if (afterColon.length > 0 && afterColon[0] !== " " && afterColon[0] !== "\t") return null;
-    return { key: parsed.value, rawValue: afterColon.trimStart() };
+/** The value of a `key: value` line, or null when the line is not a mapping entry. */
+function mappingValue(trimmed: string): string | null {
+  if (/^['"]/.test(trimmed)) {
+    const value = /^\s*:(?:[ \t]+(.*))?$/.exec(afterQuoted(trimmed) ?? "");
+    return value && (value[1] ?? "");
   }
-  for (let i = 0; i < trimmed.length; i++) {
-    if (trimmed[i] !== ":") continue;
-    const next = trimmed[i + 1];
-    if (next !== undefined && next !== " " && next !== "\t") continue;
-    const key = trimmed.slice(0, i).trim();
-    return key ? { key, rawValue: trimmed.slice(i + 1).trimStart() } : null;
-  }
-  return null;
+  // The key ends at the first colon that a space, a tab or the line's end follows.
+  const value = /^(.*?):(?:[ \t]+(.*))?$/.exec(trimmed);
+  return value && value[1]!.trim() ? (value[2] ?? "") : null;
 }
 
 interface ParserState {
-  title: string | null;
   hasEntry: boolean;
   baseIndent: number | null;
-  blockScalar: { indent: number; style: "|" | ">"; isTitle: boolean; lines: string[] } | null;
+  /** The indent of the key whose block scalar (`|` or `>`) is open. */
+  blockScalarIndent: number | null;
   flow: FlowState;
-}
-
-function flushBlockScalar(state: ParserState): void {
-  const block = state.blockScalar;
-  if (!block) return;
-  if (block.isTitle) {
-    const joined =
-      block.style === ">"
-        ? block.lines.map((line) => line.trim()).join(" ")
-        : block.lines.join("\n");
-    const trimmed = joined.trim();
-    state.title = trimmed || null;
-  }
-  state.blockScalar = null;
 }
 
 function isSequenceItem(trimmed: string): boolean {
   return trimmed === "-" || trimmed.startsWith("- ");
 }
 
-function setTitle(state: ParserState, key: string, value: string | null): void {
-  if (key === "title") state.title = value;
-}
-
-function applyMappingValue(
-  state: ParserState,
-  indent: number,
-  key: string,
-  rawValue: string,
-): boolean {
-  if (rawValue === "" || rawValue.startsWith("#")) {
-    setTitle(state, key, null);
-    return true;
-  }
+/** Whether the value of one mapping entry parses; opens a block scalar or a flow collection. */
+function applyMappingValue(state: ParserState, indent: number, rawValue: string): boolean {
   if (BLOCK_SCALAR_HEADER.test(rawValue)) {
-    state.blockScalar = {
-      indent,
-      style: rawValue[0] as "|" | ">",
-      isTitle: key === "title",
-      lines: [],
-    };
+    state.blockScalarIndent = indent;
     return true;
   }
   const first = rawValue[0];
   if (first === "'" || first === '"') {
-    const parsed = parseQuotedString(rawValue);
-    if (!parsed || !trailingIsCommentOrEmpty(parsed.rest)) return false;
-    setTitle(state, key, parsed.value.trim() || null);
-    return true;
+    const rest = afterQuoted(rawValue);
+    return rest !== null && /^\s*(?:#|$)/.test(rest);
   }
-  if (first === "[" || first === "{") {
-    if (!scanFlowStep(rawValue, state.flow)) return false;
-    setTitle(state, key, null);
-    return true;
-  }
-  const plain = stripInlineComment(rawValue);
-  setTitle(state, key, plain && !NON_STRING_PLAIN_SCALAR.test(plain) ? plain : null);
-  return true;
-}
-
-function consumeBlockScalarLine(
-  state: ParserState,
-  line: string,
-  trimmed: string,
-  indent: number,
-): boolean {
-  if (!state.blockScalar) return false;
-  if (trimmed === "" || indent > state.blockScalar.indent) {
-    state.blockScalar.lines.push(trimmed === "" ? "" : line.slice(state.blockScalar.indent + 1));
-    return true;
-  }
-  flushBlockScalar(state);
-  return false;
+  return (first !== "[" && first !== "{") || scanFlowStep(rawValue, state.flow);
 }
 
 function initRootLine(state: ParserState, trimmed: string, indent: number): boolean | null {
@@ -238,7 +129,10 @@ function processLine(state: ParserState, line: string): boolean {
   const trimmed = line.trim();
   const indent = line.length - line.trimStart().length;
 
-  if (consumeBlockScalarLine(state, line, trimmed, indent)) return true;
+  if (state.blockScalarIndent !== null) {
+    if (trimmed === "" || indent > state.blockScalarIndent) return true;
+    state.blockScalarIndent = null;
+  }
   if (state.flow.stack.length > 0 || state.flow.quote !== null) {
     return scanFlowStep(line, state.flow);
   }
@@ -254,33 +148,32 @@ function processLine(state: ParserState, line: string): boolean {
   }
   if (indent < baseIndent || isSequenceItem(trimmed)) return false;
 
-  const entry = parseMappingEntry(trimmed);
-  if (!entry) return false;
+  const value = mappingValue(trimmed);
+  if (value === null) return false;
   state.hasEntry = true;
-  return applyMappingValue(state, indent, entry.key, entry.rawValue);
+  return applyMappingValue(state, indent, value);
 }
 
-function parseFrontmatterMetadata(source: string): { title: string | null } | null {
+/** Whether `source` reads as a YAML mapping, so a pair of thematic breaks is not taken for one. */
+function isFrontmatter(source: string): boolean {
   const state: ParserState = {
-    title: null,
     hasEntry: false,
     baseIndent: null,
-    blockScalar: null,
+    blockScalarIndent: null,
     flow: { stack: [], quote: null },
   };
-  for (const line of source.split(/\r?\n/)) {
-    if (!processLine(state, line)) return null;
-  }
-  flushBlockScalar(state);
-  if (state.flow.stack.length > 0 || state.flow.quote !== null) return null;
-  return { title: state.title };
+  return (
+    source.split(/\r?\n/).every((line) => processLine(state, line)) &&
+    state.flow.stack.length === 0 &&
+    state.flow.quote === null
+  );
 }
 
 export function parseMarkdownDocument(content: string): MarkdownDocument {
   const firstLineStart = content.startsWith("\uFEFF") ? 1 : 0;
   const firstLine = readLine(content, firstLineStart);
   if (firstLine.text !== "---") {
-    return { frontmatter: "", body: content, title: null };
+    return { frontmatter: "", body: content };
   }
 
   let lineStart = firstLine.nextStart;
@@ -288,17 +181,15 @@ export function parseMarkdownDocument(content: string): MarkdownDocument {
     const line = readLine(content, lineStart);
     if (line.text === "---" || line.text === "...") {
       const frontmatterSource = content.slice(firstLine.nextStart, line.start);
-      const metadata = parseFrontmatterMetadata(frontmatterSource);
-      if (!metadata) break;
+      if (!isFrontmatter(frontmatterSource)) break;
       return {
         frontmatter: content.slice(0, line.nextStart),
         body: content.slice(line.nextStart),
-        title: metadata.title,
       };
     }
     if (line.nextStart === lineStart) break;
     lineStart = line.nextStart;
   }
 
-  return { frontmatter: "", body: content, title: null };
+  return { frontmatter: "", body: content };
 }
