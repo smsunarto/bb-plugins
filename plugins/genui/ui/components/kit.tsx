@@ -572,6 +572,23 @@ function growFromEnd(control: Element, scroller: Element, grow: () => void): boo
 }
 /* workaround:genui/show-all-at-end end */
 
+const SHOW_ALL_BOX =
+  "h-auto w-full rounded-none border-0 py-2 max-md:min-h-11 pointer-coarse:min-h-11";
+
+/** Where ShowAll goes while the list loads, as tall as the control: the same button around an empty line. */
+export function ShowAllPlaceholder() {
+  return (
+    <div aria-hidden className="border-t border-border">
+      <Button asChild variant="plain" size="sm" className={cn(SHOW_ALL_BOX, "pointer-events-none")}>
+        <span>
+          &nbsp;
+          <Skeleton className="h-2 w-20 rounded-sm motion-reduce:animate-none" />
+        </span>
+      </Button>
+    </div>
+  );
+}
+
 /**
  * "Show all 40 files" under a collapsed list. With `open` it stays under the
  * expanded list as "Show fewer". The rows it hides sit above it, so closing a
@@ -620,7 +637,7 @@ export function ShowAll({
           /* workaround:genui/show-all-at-end end */
           onClick();
         }}
-        className="h-auto w-full gap-1 rounded-none border-0 py-2 font-normal text-muted-foreground hover:bg-state-hover max-md:min-h-11 pointer-coarse:min-h-11"
+        className={cn(SHOW_ALL_BOX, "gap-1 font-normal text-muted-foreground hover:bg-state-hover")}
       >
         {open ? "Show fewer" : `Show all ${formatNumber(count)} ${noun}`}
         <Icon name="ChevronDown" aria-hidden className={cn(open && "rotate-180")} />

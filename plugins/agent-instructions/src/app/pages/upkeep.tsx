@@ -204,23 +204,26 @@ function Forget({
           <Icon name="Trash2" className="size-3.5" aria-hidden />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="flex w-auto max-w-md items-center gap-2 p-2 pl-3.5">
-        <span className="min-w-0 flex-1 truncate" title={name}>
-          Delete {name} for good?
-        </span>
-        <Act icon="X" variant="ghost" onClick={() => setOpen(false)}>
-          Cancel
-        </Act>
-        <Act
-          icon="Trash2"
-          variant="destructive"
-          onClick={() => {
-            setOpen(false);
-            onForget();
-          }}
-        >
-          Delete
-        </Act>
+      <PopoverContent align="end" className="w-auto max-w-md p-0">
+        {/* A name too long for one line takes its own lines, above the answers. */}
+        <div className="flex flex-wrap items-center justify-end gap-2 p-2 pl-3.5 max-md:px-4 max-md:pb-4">
+          <span className="min-w-0 flex-auto wrap-anywhere">Delete {name} for good?</span>
+          <span className="flex shrink-0 gap-2">
+            <Act icon="X" variant="ghost" onClick={() => setOpen(false)}>
+              Cancel
+            </Act>
+            <Act
+              icon="Trash2"
+              variant="destructive"
+              onClick={() => {
+                setOpen(false);
+                onForget();
+              }}
+            >
+              Delete
+            </Act>
+          </span>
+        </div>
       </PopoverContent>
     </Popover>
   );

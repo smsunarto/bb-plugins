@@ -20,7 +20,7 @@ import { Card } from "@bb-plugins/ui/card";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { PrMarkdown } from "../pr-markdown.tsx";
 import { GitHubAvatar } from "../review-ui.tsx";
-import { RelativeAge, REVIEW_TARGET } from "../ui.tsx";
+import { PAGE_SCROLL_CLASS, RelativeAge, REVIEW_TARGET } from "../ui.tsx";
 import { answerOf } from "./hooks.ts";
 import type { PullRequestRead } from "./pull-request-read.ts";
 import { ReviewScroller } from "./review-bar.tsx";
@@ -448,7 +448,7 @@ export function ConversationView({
   return (
     <ReviewScroller
       bar={bar}
-      className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className={cx("min-w-0", PAGE_SCROLL_CLASS)}
       contentClassName="mx-auto flex max-w-3xl min-w-0 flex-col gap-4 px-4 pt-4 text-[13px] leading-5 @3xl:px-6 @3xl:pt-6"
     >
       <ConversationBody changeKey={changeKey} pr={pr} />

@@ -20,7 +20,6 @@ export const SHEET_HIDDEN_ACTION_KEYS: ReadonlySet<string> = new Set([
   "bb--core/copyLink",
   "bb--core/newThreadInEnvironment",
   "bb--core/read",
-  "bb--core/rename",
   "bb--core/regenerateTitle",
   "push-notifications/notifications",
 ]);

@@ -15,7 +15,7 @@ globalThis.CustomEvent = window.CustomEvent;
 // jsdom has no layout, so the Select's scroll to its picked option is a no-op.
 window.HTMLElement.prototype.scrollIntoView = () => {};
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
-const { fireEvent } = await import("@testing-library/react");
+const { fireEvent, waitFor } = await import("@testing-library/react");
 const { queryClient } = await import("./query.ts");
 
 afterEach(() => queryClient.clear());
@@ -360,6 +360,65 @@ test("the dirty badge lists every changed path, including ones without a row", a
   files.unmount();
 });
 
+for (const compact of [false, true])
+  test(`a cancelled dialog hands the focus back to its button${compact ? " on a phone" : ""}`, async () => {
+    const page = sidebar(await loadPluginApp(() => import("./app.tsx"))).component;
+    const component = (props: PluginNavPanelProps) => {
+      const viewport = { isCompactViewport: compact, children: createElement(page, props) };
+      return createElement(CompactViewportOverrideProvider, viewport);
+    };
+    const backend = server("host_mac");
+    const files = ["a", "b"].map((name) => ({
+      path: `${name}/SKILL.md`,
+      title: name,
+      exists: true,
+      dirty: false,
+      removeSkillName: name,
+    }));
+    const rpc = {
+      ...backend,
+      overview: async (input: unknown) => ({
+        ...(await backend.overview(input)),
+        groups: [{ id: "skills", title: "Skills", files }],
+      }),
+      removeSkill: () => new Promise<never>(() => {}),
+    };
+    window.localStorage.clear();
+    const slot = renderSlot({ component }, { subPath: "" }, { rpc });
+    for (const [section, name] of [
+      ["Files", "Remove skill a"],
+      ["Tasks", "Publish…"],
+    ] as const) {
+      fireEvent.mouseDown(slot.getByRole("tab", { name: section }));
+      const button = await slot.findByRole("button", { name });
+      await waitFor(() => assert.equal(button.getAttribute("aria-disabled"), null));
+      // As in Safari, the click itself moves no focus.
+      fireEvent.click(button);
+      await slot.findByRole("dialog");
+      fireEvent.click(slot.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => assert.equal(slot.queryByRole("dialog"), null));
+      await waitFor(() => assert.ok(document.activeElement === button, `${name} has the focus`));
+    }
+
+    // The dialog fades out with its buttons in it, so a double click reaches one twice.
+    fireEvent.mouseDown(slot.getByRole("tab", { name: "Files" }));
+    for (const name of ["a", "b"]) {
+      // The second one goes while the first is still on its way.
+      fireEvent.click(await slot.findByRole("button", { name: `Remove skill ${name}` }));
+      const remove = await slot.findByRole("button", { name: "Remove" });
+      fireEvent.click(remove);
+      fireEvent.click(remove);
+      await waitFor(() => assert.equal(slot.queryByRole("dialog"), null));
+    }
+    const removals = slot.rpcCalls.filter((call) => call.method === "removeSkill");
+    assert.deepEqual(
+      removals.map((call) => (call.input as { name: string }).name),
+      ["a", "b"],
+    );
+    slot.unmount();
+    window.localStorage.clear();
+  });
+
 test("quick task summaries match the server's task definitions", async () => {
   const { quickTaskInfo, quickTasks } = await import("./tasks.ts");
   const { publishTask, taskDefinitions } = await import("../shared/domain.ts");
@@ -399,7 +458,7 @@ test("file navigation updates the two selections and leaves other row labels alo
   try {
     const first = await slot.findByRole("button", { name: "one" });
     const second = slot.getByRole("button", { name: "two" });
-    assert.equal(first.getAttribute("aria-current"), "true");
+    assert.equal(first.getAttribute("aria-current"), "page");
     // Count label reads on the actual cache objects after the SDK's JSON round trip.
     const items = queryClient.getQueryData<ReadyOverview>(["overview", { hostId: "host_mac" }])
       ?.groups[0]?.files;
@@ -416,7 +475,7 @@ test("file navigation updates the two selections and leaves other row labels alo
     }
     fireEvent.click(second);
     assert.equal(first.getAttribute("aria-current"), null);
-    assert.equal(second.getAttribute("aria-current"), "true");
+    assert.equal(second.getAttribute("aria-current"), "page");
     assert.deepEqual(slot.inspection.navigateCalls, [
       { method: "toPluginPanel", path: "dotfiles", options: { subPath: "two.toml" } },
     ]);
@@ -424,4 +483,71 @@ test("file navigation updates the two selections and leaves other row labels alo
   } finally {
     slot.unmount();
   }
+});
+
+test("Files folds its groups between visits, keeps a missing file closed and offers a skill's removal", async () => {
+  const captured = await loadPluginApp(() => import("./app.tsx"));
+  const backend = server("host_mac");
+  const rpc = {
+    ...backend,
+    overview: async (input: unknown) => ({
+      ...(await backend.overview(input)),
+      groups: [
+        {
+          id: "shell",
+          title: "Shell",
+          files: [
+            {
+              path: "gone.toml",
+              title: "Gone",
+              note: "Renders into ~/.gone",
+              exists: false,
+              dirty: false,
+            },
+          ],
+        },
+        {
+          id: "skills",
+          title: "Skills",
+          files: [
+            {
+              path: ".agents/skills/unslop/SKILL.md",
+              title: "unslop",
+              exists: true,
+              dirty: true,
+              removeSkillName: "unslop",
+            },
+          ],
+        },
+      ],
+    }),
+  };
+  window.localStorage.clear();
+  const slot = renderSection(captured, "Files", { subPath: "" }, { rpc });
+  const gone = await slot.findByRole("button", { name: "Gone" });
+  // Keys and a tooltip still reach it; its note is in words, as a touch screen shows no tooltip.
+  assert.equal(gone.getAttribute("aria-disabled"), "true");
+  slot.getByText("Renders into ~/.gone");
+  slot.getByText("missing");
+  fireEvent.click(gone);
+  assert.deepEqual(slot.inspection.navigateCalls, []);
+
+  slot.getByRole("img", { name: "uncommitted changes" });
+  const remove = slot.getByRole("button", { name: "Remove skill unslop" });
+  // As in Safari, the click itself moves no focus.
+  fireEvent.click(remove);
+  await slot.findByRole("dialog", { name: "Remove skill" });
+  fireEvent.click(slot.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => assert.ok(document.activeElement === remove, "the focus returns"));
+  assert.deepEqual(slot.inspection.navigateCalls, []);
+
+  fireEvent.click(slot.getByRole("button", { name: "Shell" }));
+  assert.equal(slot.queryByRole("button", { name: "Gone" }), null);
+  slot.unmount();
+  const again = renderSlot(sidebar(captured), { subPath: "" }, { rpc });
+  await again.findByText("unslop");
+  const shell = again.getByRole("button", { name: "Shell" });
+  assert.equal(shell.getAttribute("aria-expanded"), "false");
+  again.unmount();
+  window.localStorage.clear();
 });

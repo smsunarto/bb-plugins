@@ -16,9 +16,9 @@ import {
   type ExperimentalThreadContextSegmentProps,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { isInternalBranch, tabView, type ThreadChange } from "../core/change.ts";
+import { describeProblem, isInternalBranch, tabView, type ThreadChange } from "../core/change.ts";
 import {
   STATE_WORDS,
   changeState,
@@ -37,10 +37,10 @@ import {
 import { isSharedCheckout } from "../core/shared-checkout.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { usePullRequestLinks, useStripLink } from "./pr-links.ts";
-import { useKeyedFailure, useSettled } from "./page/hooks.ts";
+import { useShownFailure } from "./page/hooks.ts";
 import { cx } from "./format.ts";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@bb-plugins/ui/tooltip";
-import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
+import { KEEP_COMPOSER_FOCUS, Pending, RetryButton, SourceControlTooltips } from "./ui.tsx";
 import { forgeResultText, usePullRequestActions } from "./status.tsx";
 import { repoOfKey, useMergePhase, type MergePhase } from "./merge.tsx";
 import { Button } from "@bb-plugins/ui/button";
@@ -63,16 +63,7 @@ function useThreadChange(threadId: string, enabled: boolean) {
     keys,
     enabled,
   });
-  const row = query.data?.[threadId];
-  // The row is held only until the thread's read fails, and not again while it is retried. A usable
-  // checkout stays through a failed refresh.
-  const failure = useKeyedFailure(query, enabled ? threadId : null);
-  const failed = useSettled(threadId, failure !== null);
-  return {
-    row,
-    refetch: query.refetch,
-    failedWithoutData: failed && !stripSummary(row),
-  };
+  return { query, row: query.data?.[threadId] };
 }
 
 /** A Change the strip can speak for: a read checkout with a branch of the thread's own. */
@@ -135,10 +126,21 @@ function useKnownBranch(
 export function useStripVisible(input: ExperimentalThreadContextSegmentInput): boolean {
   // Lend the active pane through this existing visual surface; no routing-only slot.
   usePullRequestLinks(input);
-  const { row, failedWithoutData } = useThreadChange(input.threadId, input.environment !== null);
-  const open = input.environment !== null && !failedWithoutData;
-  const knownBranch = useKnownBranch(input, open && tabView(row).kind === "loading");
+  const open = input.environment !== null;
+  const { row } = useThreadChange(input.threadId, open);
+  const knownBranch = useKnownBranch(input, open && isUnread(row));
   return open && stripVisible(row, knownBranch);
+}
+
+/**
+ * Whether the row speaks for a checkout nobody has read: it is being read, or the read failed.
+ * Not on a machine that is offline: every thread there would carry an error Retry cannot clear.
+ */
+function isUnread(row: ThreadChange | undefined): boolean {
+  const view = tabView(row);
+  return (
+    view.kind === "loading" || (view.kind === "failed" && view.problem.kind !== "host-offline")
+  );
 }
 
 /**
@@ -146,10 +148,11 @@ export function useStripVisible(input: ExperimentalThreadContextSegmentInput): b
  * So a thread's first answer has to be its last: until the thread has its own
  * answer, any branch its checkout is known to have out holds the row, the
  * default branch included, since the strip speaks for that one too. The row is
- * held empty, never with a previous thread's status or actions.
+ * held empty, never with a previous thread's status or actions, and says so
+ * when the read fails.
  */
 export function stripVisible(row: ThreadChange | undefined, knownBranch: string | null): boolean {
-  return tabView(row).kind === "loading"
+  return isUnread(row)
     ? knownBranch !== null && !isInternalBranch(knownBranch)
     : stripSummary(row) !== null;
 }
@@ -350,32 +353,89 @@ function stripDetails(
   return parts.join(" · ");
 }
 
+/**
+ * The row while nothing is known: a placeholder during the thread's first read and its own Retry,
+ * else why there is no answer. bb reports every thread's reads as one, so an error is this
+ * thread's only while it has no row, which every read then asks for, or after a read of its own.
+ * The server answers from stored rows, a broken checkout included, so a read fails for all or none.
+ */
+function StripUnread({
+  threadId,
+  query,
+  row,
+}: { threadId: string } & ReturnType<typeof useThreadChange>) {
+  const { refetch } = query;
+  const failure = useShownFailure(query, row ? null : threadId, !query.isFetching);
+  const refresh = useRpcMutation({ contract: sourceControlContract, method: "refreshThread" });
+  const [own, setOwn] = useState<"asking" | "waiting" | "failed" | null>(null);
+  // Null once the strip is gone, which ends its interest in a read still running.
+  const strip = useRef<HTMLSpanElement>(null);
+  // `refetch` returns at once when a read that asks for this thread already runs, so its own read
+  // ends with bb's. A failure then holds until bb answers again, which asks for this thread too.
+  if (own === "failed" || (own === "waiting" && !query.isFetching)) {
+    const next = query.error ? "failed" : null;
+    if (own !== next) setOwn(next);
+  }
+  const view = tabView(row);
+  const problem = view.kind === "failed" ? view.problem : null;
+  const read = async () => {
+    setOwn("asking");
+    // Only a new read of the checkout can clear its problem; whatever that came to, the row says.
+    if (problem) await refresh.mutate({ threadId, reprobe: true }).catch(() => {});
+    await refetch();
+    if (strip.current) setOwn("waiting");
+  };
+  // The server had no answer yet and some read failed since: a read of its own says if bb is there.
+  const unsure = Boolean(row && !problem && !own && query.error);
+  useEffect(() => {
+    if (!unsure) return;
+    let live = true;
+    void refetch().then(() => live && setOwn("waiting"));
+    return () => void (live = false);
+  }, [unsure, refetch]);
+  let reason = problem && describeProblem(problem);
+  // A problem read earlier is old news once bb itself can't be reached.
+  if (failure || own === "failed") reason = "Couldn't read this branch.";
+  if (own === "asking" || own === "waiting") reason = null;
+  return (
+    <span
+      ref={strip}
+      {...KEEP_COMPOSER_FOCUS}
+      data-bb-plugin="source-control"
+      data-testid={reason ? "sc-strip-failed" : "sc-strip-loading"}
+      aria-busy={!reason}
+      className="flex min-h-6 min-w-0 flex-1 items-center gap-1.5 px-2 text-xs pointer-coarse:min-h-11"
+    >
+      {reason ? (
+        <>
+          <Icon name="CircleX" className="size-3.5 shrink-0 text-destructive-text" />
+          <output className="min-w-0 flex-1 truncate" title={reason}>
+            {reason}
+          </output>
+          <RetryButton pending={false} onClick={() => void read()} />
+        </>
+      ) : (
+        /* Most reads land sooner, and a bar that flashes between two threads' steps reads as a jump. */
+        <Skeleton className="h-3 w-24 transition-[visibility] delay-400 duration-0 starting:invisible" />
+      )}
+    </span>
+  );
+}
+
 export function StripSummary({
   threadId,
   environment,
   segments,
 }: ExperimentalThreadContextSegmentProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const { row, failedWithoutData } = useThreadChange(threadId, environment !== null);
+  const { query, row } = useThreadChange(threadId, environment !== null);
   const hostHasPR = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
   const summary = stripSummary(row, hostHasPR);
   const pr = summary?.pullRequest;
   const merge = useMergePhase(
     summary?.key && pr ? { repo: repoOfKey(summary.key), number: pr.number } : null,
   );
-  if (failedWithoutData) return null;
-  if (!summary)
-    return (
-      <span
-        data-bb-plugin="source-control"
-        data-testid="sc-strip-loading"
-        aria-busy="true"
-        className="flex min-h-6 min-w-0 flex-1 items-center px-2 pointer-coarse:min-h-11"
-      >
-        {/* Most reads land sooner, and a bar that flashes between two threads' steps reads as a jump. */}
-        <Skeleton className="h-3 w-24 transition-[visibility] delay-400 duration-0 starting:invisible" />
-      </span>
-    );
+  if (!summary) return <StripUnread key={threadId} threadId={threadId} query={query} row={row} />;
   const countUncommitted = !segments.some((segment) => segment.key === CHANGED_FILES_SEGMENT);
   const evidence = stripEvidence(summary, merge);
   const { steps, current: focus } = stripTrack(summary, countUncommitted, merge, evidence);
@@ -453,7 +513,7 @@ export function StripAction({
   environment,
   segments,
 }: ExperimentalThreadContextSegmentProps) {
-  const { row, refetch } = useThreadChange(threadId, environment !== null);
+  const { query, row } = useThreadChange(threadId, environment !== null);
   const hostHasPR = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
   const summary = stripSummary(row, hostHasPR);
   useStripLink(summary?.pullRequest?.url);
@@ -467,7 +527,7 @@ export function StripAction({
           key={threadId}
           threadId={threadId}
           expected={expected}
-          refresh={() => void refetch()}
+          refresh={() => void query.refetch()}
         />
       </SourceControlTooltips>
     );

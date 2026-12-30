@@ -15,7 +15,7 @@ import { usePanelView, type OverviewStaleness } from "./host-picker.tsx";
 import { GitStatusBadge } from "./git-status-badge.tsx";
 import type { RPCOutput } from "./rpc.ts";
 import { useDotfilesRoute } from "./route.ts";
-import { DotfilesSidebar } from "./sidebar.tsx";
+import { DotfilesHome } from "./sidebar.tsx";
 import { errorMessage } from "./tasks.ts";
 
 function DotfilesPageBody(props: PluginNavPanelProps): ReactElement {
@@ -30,7 +30,7 @@ function DotfilesPageBody(props: PluginNavPanelProps): ReactElement {
     return (
       <>
         {warning}
-        <DotfilesSidebar {...props} />
+        <DotfilesHome {...props} />
       </>
     );
   }
@@ -189,12 +189,12 @@ function RepoStatusBadgeBody(): ReactElement | null {
       <Skeleton className="h-4 w-12 md:w-32" aria-label="Loading repository status" />
     ) : null;
   if (overview.data.state === "offline" || overview.stale?.reason === "offline") {
+    const { name } = overview.data.host;
     return (
-      <span
-        className="truncate text-xs text-muted-foreground"
-        title={`${overview.data.host.name} · offline`}
-      >
-        {overview.data.host.name} · offline
+      <span className="flex min-w-0 text-xs text-muted-foreground" title={`${name} · offline`}>
+        {/* A long name gives way first: that the machine is offline is the news. */}
+        <span className="truncate">{name}</span>
+        <span className="shrink-0 whitespace-pre"> · offline</span>
       </span>
     );
   }
@@ -224,8 +224,9 @@ function RepoStatusBadgeBody(): ReactElement | null {
 export function RepoStatusBadge(_props: PluginNavPanelProps): ReactElement {
   return (
     <QueryClientProvider client={queryClient}>
-      {/* A long branch must not push the page title or adjacent panel action away. */}
-      <div className="flex w-[min(20rem,30vw)] min-w-0 items-center justify-end max-md:me-2 max-md:w-[min(5.5rem,26vw)]">
+      {/* A long branch must not push the page title or adjacent panel action away. A phone's
+          title bar is a capsule, so the text starts clear of its curved end. */}
+      <div className="flex w-[min(20rem,30vw)] min-w-0 items-center justify-end max-md:me-2 max-md:w-[min(6rem,28vw)] max-md:ps-2">
         <RepoStatusBadgeBody />
       </div>
     </QueryClientProvider>

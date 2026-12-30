@@ -13,7 +13,7 @@ import { sourceControlContract } from "../../contract/rpc.ts";
 import { PatchesProblem } from "../file-cards.tsx";
 import { absoluteTime, cx, shortAge, shortId } from "../format.ts";
 import { CopyValue } from "../copy-value.tsx";
-import { RelativeAge } from "../ui.tsx";
+import { PAGE_SCROLL_CLASS, RelativeAge } from "../ui.tsx";
 import { Rail } from "../workspace-lane.tsx";
 import { FilesView } from "./files-view.tsx";
 import { answerOf } from "./hooks.ts";
@@ -312,7 +312,7 @@ export function CommitsView({
   return (
     <ReviewScroller
       bar={bar}
-      className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className={cx("min-w-0", PAGE_SCROLL_CLASS)}
       contentClassName="mx-auto flex max-w-3xl min-w-0 flex-col gap-4 px-4 pt-4 @3xl:px-6 @3xl:pt-6"
     >
       {card}

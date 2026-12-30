@@ -245,8 +245,7 @@ async function probe(bb: BbPluginApi) {
 }
 export function isolated(bb: BbPluginApi): BbPluginApi {
   const replies = data();
-  return {
-    ...bb,
+  const overrides: Partial<BbPluginApi> = {
     server: { ...bb.server, experimental_appUrl: appUrl },
     cli: {
       ...bb.cli,
@@ -278,4 +277,6 @@ export function isolated(bb: BbPluginApi): BbPluginApi {
       },
     },
   };
+  // Inherits instead of copying: a copy reads every getter, and one throws for outside plugins.
+  return Object.create(bb, Object.getOwnPropertyDescriptors(overrides));
 }

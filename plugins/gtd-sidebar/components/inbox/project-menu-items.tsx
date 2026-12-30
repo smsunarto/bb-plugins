@@ -49,7 +49,7 @@ export function ProjectMenuItems({
     label: string,
     icon: "Folder" | "Copy" | "ChevronDown",
     run: () => void,
-    className = "",
+    turn = "",
   ) => (
     <MenuItem
       onSelect={() => {
@@ -58,7 +58,7 @@ export function ProjectMenuItems({
       }}
     >
       <span className={MENU_ICON_CLASS}>
-        <RegistryIcon name={icon} aria-hidden className={className} />
+        <RegistryIcon name={icon} aria-hidden className={`size-full ${turn}`} />
       </span>
       <span className="truncate">{label}</span>
     </MenuItem>

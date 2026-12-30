@@ -262,7 +262,6 @@ describe("HeaderStatusBar unified host", () => {
         slot: "lineage",
         priority: 10,
         prefixIcon: "ArrowLeft",
-        glyph: { kind: "icon", name: "captain/captain" },
         label: "Plugins",
         tag: "Implement",
         onClick: () => clicks.push("captain"),
@@ -346,6 +345,28 @@ describe("HeaderStatusBar unified host", () => {
     fireEvent.click(rendered.getByRole("button", { name: "Unified statusbar" }));
     expect(clicks).toEqual(["captain", "task"]);
   });
+
+  test.each(["backlog", "todo", "in_progress", "in_review", "done", "canceled"] as const)(
+    "draws a task that is %s in no colour",
+    (status) => {
+      setHeaderBarSegments("thr_status", "tasks:test", "scott-tasks", [
+        {
+          owner: "scott-tasks",
+          slot: "task",
+          priority: 10,
+          glyph: { kind: "task-status", status },
+          label: "Task",
+        },
+      ]);
+      const { container } = renderSlot(
+        statusBarSlot,
+        { threadId: "thr_status", projectId: "proj_1", environment: null },
+        { sidebarThreads: { threads: [makeThread({ id: "thr_status", displayTitle: "Task" })] } },
+      );
+      const icon = container.querySelector(`[data-status-icon="${status}"]`)!;
+      expect(icon.getAttribute("class")!.match(/text-\S+/g)).toEqual(["text-muted-foreground"]);
+    },
+  );
 
   test("runs each divider the full height of the bar, down to its bottom border", () => {
     setHeaderBarSegments("thr_div", "captain:test", "captain", [

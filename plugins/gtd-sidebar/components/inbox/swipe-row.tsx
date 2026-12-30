@@ -714,7 +714,11 @@ export function SwipeableThreadRow({
       data-gtd-swipe-row={threadId}
       data-gtd-swipe-state={visual.phase}
       data-no-sidebar-swipe={isClaimed ? "" : undefined}
-      className="gtd-swipe-row relative overflow-hidden rounded-xl"
+      className={cn(
+        "gtd-swipe-row relative rounded-xl",
+        // A row being renamed hangs its error below itself.
+        (!disabled || showSurface) && "overflow-hidden",
+      )}
     >
       {showSurface && actions.length > 0 ? (
         <SwipeActionTray

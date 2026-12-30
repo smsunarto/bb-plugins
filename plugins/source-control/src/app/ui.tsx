@@ -102,6 +102,13 @@ export function RetryButton({
   );
 }
 
+/** A box that scrolls, with the native bar hidden so it covers nothing. */
+export const SCROLL_CLASS =
+  "overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
+
+/** The part of a page that scrolls. */
+export const PAGE_SCROLL_CLASS = `min-h-0 flex-1 ${SCROLL_CLASS}`;
+
 /** A folded section's header button: its CollapsibleTrigger, chevron first. */
 export const DISCLOSURE =
   "flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent p-0 text-start";

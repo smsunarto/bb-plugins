@@ -522,15 +522,12 @@ export function readAcceptance(value: Field, columnsParam?: Field): AcceptanceRe
 // ---------------------------------------------------------------------------
 // Saying it
 
-/**
- * Rows a list of criteria shows before "Show all": about 300px on a desktop,
- * so a reply's pictures, checks and changed files are all near the first screen.
- */
-export const FIRST_CRITERIA = 6;
+/** Rows a list of criteria shows before "Show all", as Changes does with files. */
+export const FIRST_CRITERIA = 3;
 
-/** What the reader must not miss: a required criterion that failed, is blocked or was not tested. */
+/** What the reader must not miss: a required criterion that failed or is blocked. The heading counts the ones not tested. */
 function mustShow({ required, own }: Criterion): boolean {
-  return required && !own.notApplicable && (own.status === "failed" || own.status === "blocked" || own.status === "untested");
+  return required && !own.notApplicable && (own.status === "failed" || own.status === "blocked");
 }
 
 /**
