@@ -11,7 +11,7 @@ import {
   type ThreadAction,
 } from "./thread-actions";
 import { STATUS_SLOT_CLASS, ShortcutPill, StatusOrTime } from "./status-slot";
-import { FadingText, HostLead } from "./thread-details";
+import { HostLead, ThreadTitleText } from "./thread-details";
 import { snoozeWakeLabel } from "../../lib/lifecycle";
 import { useDragBatchSelected, useStartDragBatch } from "../../hooks/use-drag-batch-action";
 import { useMinuteClock } from "../../hooks/use-minute-clock";
@@ -141,8 +141,7 @@ const SlimRowBody = memo(function SlimRowBody({
     >
       <HostLead host={host} />
       {rename.isEditing ? (
-        // The title's classes minus the click-through and the clip, which
-        // would hide the editor's error below the row.
+        // The title's classes, but above the row's link, so it takes clicks.
         <span
           className={cn(
             "relative z-10 min-w-0 flex-1",
@@ -153,14 +152,16 @@ const SlimRowBody = memo(function SlimRowBody({
           {rename.editor}
         </span>
       ) : (
+        // No clip here: the chip reaches just above a 16px line. The text and
+        // the scope cut themselves.
         <span
           className={cn(
-            "pointer-events-none relative min-w-0 flex-1 truncate",
+            "pointer-events-none relative min-w-0 flex-1",
             titleClassName,
             "group-hover/slim:text-foreground",
           )}
         >
-          <FadingText text={title} />
+          <ThreadTitleText title={title} />
         </span>
       )}
       <SlimRowStatus

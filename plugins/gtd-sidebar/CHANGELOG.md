@@ -4,6 +4,11 @@
 
 ### Minor Changes
 
+- A title that starts with a scope in brackets, such as `[Billing] Retry the
+  webhook`, shows the scope as a small chip, on every row and at the top of the
+  open thread. The title itself keeps its brackets for renaming, tooltips and
+  search. A double-click on the title at the top of a thread now opens bb's
+  rename dialog, because bb edits in place only on its own title.
 - A project header's right-click menu opens the project's folder in Finder, or
   a Linux machine's file manager, and copies its path. It opens on every project now, also
   one that can't be moved, and the phone's sheet copies the path too. The
