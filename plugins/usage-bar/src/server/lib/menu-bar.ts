@@ -297,17 +297,13 @@ export const menuBar = Effect.fn("menuBar")(function* (
     (stopSignals) => Effect.sync(stopSignals),
   );
 
-  yield* listHosts;
-  // Draw the items before their first reading, which can take a while.
-  render();
-  if (hosts.drawable) yield* publish(false);
-  return yield* Effect.schedule(
+  const poll = (heartbeat: boolean) =>
     Effect.gen(function* () {
       yield* listHosts;
-      // Reassert even unchanged menus for newly connected hosts and restarted helpers.
-      render(true);
+      // Draw before the first reading. Heartbeats also reach new hosts and restarted helpers.
+      render(heartbeat);
       if (hosts.drawable) yield* publish(false);
-    }),
-    Schedule.spaced(POLL_MS),
-  );
+    });
+  yield* poll(false);
+  return yield* Effect.schedule(poll(true), Schedule.spaced(POLL_MS));
 }, Effect.scoped);

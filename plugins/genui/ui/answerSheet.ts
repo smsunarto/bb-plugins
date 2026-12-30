@@ -298,6 +298,10 @@ export class AnswerSheet {
     const draft = composer.draft;
     if (draft === this.lastDraft) return;
     this.lastDraft = draft;
+    this.observeDraft(draft);
+  }
+
+  private observeDraft(draft: PluginComposerApi["draft"]): void {
     const empty = draft.text.trim() === "" && draft.mentions.length === 0 && draft.attachments.length === 0;
     if (this.sending) {
       // Anything in the draft after emptying it (text, a mention, an attachment): that was a deletion, not a send.
@@ -321,7 +325,7 @@ export class AnswerSheet {
       this.persist();
       return;
     }
-    if (empty && submitting) {
+    if (empty && this.submitting) {
       this.submitted();
       return;
     }
