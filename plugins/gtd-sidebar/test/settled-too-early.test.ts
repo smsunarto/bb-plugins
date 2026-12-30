@@ -32,6 +32,7 @@ async function sweepTwice(family: PastFamily, at: number): Promise<string[]> {
       readConfig: async () => config,
       readSnoozes: () => [],
       readAutoSettleOverrides: () => new Map(),
+      readBlockedIds: () => new Set(),
     });
     await sweep();
     now += DAY_MS;

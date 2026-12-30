@@ -93,6 +93,7 @@ async function mount({
         listExpandedThreads: () => ({ threadIds: [] }),
         listAutomationThreads: () => ({ threadIds: [] }),
         listAutoSettle: () => ({ overrides: {} }),
+        listBlocked: () => ({ marks: [] }),
         listGroups: () => ({ groups: [] }),
         captains: () => ({ ids: [] }),
         hiddenCaptains: () => ({ ids: [] }),

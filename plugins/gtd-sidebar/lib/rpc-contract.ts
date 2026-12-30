@@ -14,6 +14,7 @@ export const GTD_TAGS = {
   collapsed: "collapsed",
   automation: "automation",
   autoSettle: "autoSettle",
+  blocked: "blocked",
   groups: "groups",
   projectFolders: "projectFolders",
 } as const;
@@ -70,6 +71,10 @@ const lifecycleWriteSchema = z.object({
   rows: lifecycleRowsSchema,
 });
 
+const blockedMarksSchema = z.object({
+  marks: z.array(z.object({ threadId: z.string(), reason: z.string(), markedAt: z.number() })),
+});
+
 export const gtdSidebarRpcContract = defineRpcContract({
   listLifecycle: {
     experimental_description: "Every snoozed thread with its wake time.",
@@ -109,6 +114,18 @@ export const gtdSidebarRpcContract = defineRpcContract({
     experimental_description: "Wake a snoozed thread and its family now.",
     input: threadIdSchema,
     output: lifecycleWriteSchema,
+  },
+  /** No method here marks a thread: only its own agent can, with the `mark_blocked` tool. */
+  listBlocked: {
+    experimental_description: "The threads that marked themselves blocked, with their reasons.",
+    input: z.object({}),
+    output: blockedMarksSchema,
+    tags: () => [GTD_TAGS.blocked],
+  },
+  clearBlocked: {
+    experimental_description: "Take back a thread's blocked mark.",
+    input: threadIdSchema,
+    output: blockedMarksSchema,
   },
   listAutoSettle: {
     input: z.object({}),

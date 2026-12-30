@@ -25,9 +25,13 @@ const PERSON_ORIGIN_PLUGIN_IDS: ReadonlySet<string | null> = new Set([null, "t3-
  */
 export function registerThreadNaming(
   bb: BbPluginApi,
-  options: { settings: NamingSettings },
+  options: {
+    settings: NamingSettings;
+    /** The plugin's tools. bb takes one selection per plugin, and this makes it. */
+    tools: string[];
+  },
 ): { renameCommand: ReturnType<typeof cliCommand> } {
-  const { settings } = options;
+  const { settings, tools } = options;
   const projectTitleRules = createProjectTitleRulesCache(
     (environmentId) => loadProjectTitleInstructions(bb, environmentId),
     { onError: (error) => bb.log.warn(`could not read project title rules: ${String(error)}`) },
@@ -44,9 +48,17 @@ export function registerThreadNaming(
     namingEnabled = next.automaticallyNameThreads;
   });
   const agentRenames = createAgentRenameGuard(bb);
-  // Selecting nothing would drop the manifest skill from every thread.
-  const agentSelection = { tools: [], skills: ["configure-gtd-naming"] };
+  // Selecting nothing would drop the manifest skill and the tools from every thread.
+  const skills = ["configure-gtd-naming"];
+  // The sidebar never lists a hidden thread, so its tools do nothing there. bb configures a
+  // session without saying whether its thread is hidden; one from before this load keeps them.
+  const hidden = new Set<string>();
+  bb.events.on("thread.created", ({ thread }) => {
+    if (thread.visibility === "hidden") hidden.add(thread.id);
+  });
+  bb.events.on("thread.deleted", ({ thread }) => void hidden.delete(thread.id));
   bb.agents.configure((session) => {
+    const agentSelection = { tools: hidden.has(session.thread.id) ? [] : tools, skills };
     // A child thread is named by its parent, a plugin's own thread by that plugin.
     if (
       !namingEnabled ||

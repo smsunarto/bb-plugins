@@ -89,6 +89,7 @@ export type KeepReason =
   | "waiting on the user"
   | "stays open"
   | "snoozed"
+  | "blocked"
   | "opted out"
   | "recent"
   | "unread"
@@ -149,6 +150,8 @@ export interface KeepContext {
   idleDays: number;
   snoozeByThreadId: ReadonlyMap<string, ThreadLifecycleRow>;
   autoSettleBehaviorByThreadId: ReadonlyMap<string, AutoSettleBehavior>;
+  /** The threads that marked themselves blocked. */
+  blockedIds: ReadonlySet<string>;
 }
 
 /**
@@ -176,6 +179,7 @@ export function rowKeepReason(thread: SweepThread, context: KeepContext): KeepRe
     isThreadSnoozed(context.snoozeByThreadId.get(thread.id), thread.latestAttentionAt, context.now)
   )
     return "snoozed";
+  if (context.blockedIds.has(thread.id)) return "blocked";
   if (context.autoSettleBehaviorByThreadId.get(thread.id) === "never") return "opted out";
   return activityKeepReason(thread, context);
 }
@@ -235,9 +239,25 @@ export function selectNextActionThread(
     now: number;
     snoozeByThreadId: ReadonlyMap<string, ThreadLifecycleRow>;
     automationIds: ReadonlySet<string>;
+    blockedIds: ReadonlySet<string>;
     excludeThreadId?: string;
   },
 ): string | null {
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  const isBlocked = (thread: SweepThread) =>
+    context.blockedIds.has(thread.id) && thread.hasPendingInteraction !== true;
+  /** The sidebar draws a whole family under Blocked when its top thread is. */
+  const inBlockedFamily = (thread: SweepThread) => {
+    const seen = new Set<string>();
+    let top = thread;
+    while (top.originKind !== "fork" && top.parentThreadId !== null && !seen.has(top.id)) {
+      seen.add(top.id);
+      const parent = byId.get(top.parentThreadId);
+      if (parent === undefined) break;
+      top = parent;
+    }
+    return isBlocked(top);
+  };
   const nextActionThreads = threads.filter((thread) => {
     if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
     if (thread.visibility === "hidden") return false;
@@ -265,7 +285,7 @@ export function selectNextActionThread(
     ) {
       return false;
     }
-    if (!needsUser && isWorking) return false;
+    if (!needsUser && (isWorking || isBlocked(thread) || inBlockedFamily(thread))) return false;
     return true;
   });
 
@@ -378,6 +398,7 @@ export interface AutoSettleServiceDeps {
   readConfig: () => Promise<AutoSettleConfig>;
   readSnoozes: () => readonly ThreadLifecycleRow[];
   readAutoSettleOverrides: () => ReadonlyMap<string, AutoSettleBehavior>;
+  readBlockedIds: () => ReadonlySet<string>;
   now?: () => number;
   initialDelayMs?: number;
   intervalMs?: number;
@@ -398,6 +419,7 @@ export function createAutoSettleService(deps: AutoSettleServiceDeps) {
     idleDays: (await deps.readConfig()).idleDays,
     snoozeByThreadId: new Map(deps.readSnoozes().map((row) => [row.threadId, row])),
     autoSettleBehaviorByThreadId: deps.readAutoSettleOverrides(),
+    blockedIds: deps.readBlockedIds(),
   });
 
   async function sweep(stop = new AbortController().signal): Promise<AutoSettleSweepResult> {

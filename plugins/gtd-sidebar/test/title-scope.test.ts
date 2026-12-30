@@ -116,6 +116,7 @@ async function drawList(title: string, phone = false): Promise<HTMLElement> {
         listExpandedThreads: () => ({ threadIds: ["thr_captain", "thr_next"] }),
         listAutomationThreads: () => ({ threadIds: [] }),
         listAutoSettle: () => ({ overrides: {} }),
+        listBlocked: () => ({ marks: [] }),
         listGroups: () => ({ groups: [] }),
         captains: () => ({ ids: ["thr_captain", "thr_shelved"] }),
         hiddenCaptains: () => ({ ids: ["thr_shelved"] }),

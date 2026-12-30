@@ -176,6 +176,7 @@ function mount({
         listExpandedThreads: () => ({ threadIds: PARENTS }),
         listAutomationThreads: () => ({ threadIds: onShelf("automation") }),
         listAutoSettle: () => ({ overrides: {} }),
+        listBlocked: () => ({ marks: [] }),
         listGroups: () => ({ groups: [GROUP] }),
         captains: () => ({ ids: CAPTAINS }),
         hiddenCaptains: () => (captainsPlaced ? { ids: SHELVED } : held()),

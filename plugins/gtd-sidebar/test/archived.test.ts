@@ -110,6 +110,7 @@ const slotOptions = (threads: readonly PluginSidebarThread[]) => ({
     listExpandedThreads: () => ({ threadIds: [] }),
     listAutomationThreads: () => ({ threadIds: ["shelved-automation"] }),
     listAutoSettle: () => ({ overrides: {} }),
+    listBlocked: () => ({ marks: [] }),
     listGroups: () => ({ groups: [] }),
   },
   sdk: {

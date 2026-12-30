@@ -148,7 +148,9 @@ function RowLabel({ row }: { row: MenuRow }) {
   return (
     <span className="flex min-w-0 flex-col gap-1">
       <span className="truncate">{row.label}</span>
-      <span className="truncate text-2xs text-muted-foreground">{row.detail}</span>
+      <span className="truncate text-2xs text-muted-foreground" title={row.detail}>
+        {row.detail}
+      </span>
     </span>
   );
 }

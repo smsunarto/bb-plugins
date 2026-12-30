@@ -66,6 +66,7 @@ describe("cross-project thread groups pure partitioning & urgency", () => {
     const tree = buildInboxTree(threads, () => "active");
     const shelves: Record<InboxShelf, ReturnType<typeof visibleInboxRows>> = {
       pinned: [],
+      blocked: [],
       captains: [],
       nextAction: visibleInboxRows(
         tree.filter((n) => n.shelf === "nextAction"),
@@ -100,6 +101,47 @@ describe("cross-project thread groups pure partitioning & urgency", () => {
     ]);
     expect(remainingShelves.nextAction.map((r) => r.node.thread.id)).toEqual(["thr_ungrouped"]);
     expect(remainingShelves.waiting).toEqual([]);
+  });
+
+  test("a group stands in Blocked only when each of its threads is blocked", () => {
+    const threads = ["thr_a", "thr_b"].map((id) => makeSidebarThread(id));
+    const group: ThreadGroupRecord = {
+      id: "grp",
+      name: "Auth",
+      icon: "Layers",
+      collapsed: false,
+      createdAt: 1,
+      updatedAt: 1,
+      threadIds: ["thr_a", "thr_b"],
+    };
+    const placed = (...blockedIds: string[]) => {
+      const blocked = new Map(blockedIds.map((id) => [id, { markedAt: 1 }]));
+      const rows = visibleInboxRows(
+        buildInboxTree(threads, () => "active", { blocked }),
+        new Set(),
+      );
+      const on = (shelf: InboxShelf) => rows.filter(({ node }) => node.shelf === shelf);
+      const { customGroupsByShelf } = partitionCustomGroups(
+        {
+          pinned: [],
+          captains: [],
+          blocked: on("blocked"),
+          nextAction: on("nextAction"),
+          waiting: [],
+          slopcop: [],
+          automation: [],
+          snoozed: [],
+          settled: [],
+          archived: [],
+        },
+        [group],
+      );
+      return Object.entries(customGroupsByShelf).flatMap(([shelf, groups]) =>
+        groups.map(({ rows }) => [shelf, rows.length]),
+      );
+    };
+    expect(placed("thr_a")).toEqual([["nextAction", 2]]);
+    expect(placed("thr_a", "thr_b")).toEqual([["blocked", 2]]);
   });
 
   test("computes urgent count and tone for collapsed headers", () => {

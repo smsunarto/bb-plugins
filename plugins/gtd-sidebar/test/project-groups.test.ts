@@ -186,6 +186,7 @@ describe("project groups", () => {
     assert.equal(
       shouldGroupByProject({
         pinned: empty,
+        blocked: [],
         captains: empty,
         nextAction: one,
         waiting: empty,
@@ -200,6 +201,7 @@ describe("project groups", () => {
     assert.equal(
       shouldGroupByProject({
         pinned: empty,
+        blocked: [],
         captains: empty,
         nextAction: one,
         waiting: empty,
@@ -215,6 +217,7 @@ describe("project groups", () => {
     assert.equal(
       shouldGroupByProject({
         pinned: empty,
+        blocked: [],
         captains: rows([thread("cap", { projectId: "proj_captains" })]),
         nextAction: one,
         waiting: empty,
@@ -230,6 +233,7 @@ describe("project groups", () => {
     assert.equal(
       shouldGroupByProject({
         pinned: empty,
+        blocked: [],
         captains: empty,
         nextAction: one,
         waiting: empty,
@@ -246,6 +250,7 @@ describe("project groups", () => {
       shouldGroupByProject(
         {
           pinned: empty,
+          blocked: [],
           captains: empty,
           nextAction: one,
           waiting: empty,
@@ -266,6 +271,7 @@ describe("project groups", () => {
     assert.equal(
       shouldGroupByProject({
         pinned: empty,
+        blocked: [],
         captains: empty,
         nextAction: rows([
           thread("root"),

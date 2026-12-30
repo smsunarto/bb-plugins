@@ -28,7 +28,9 @@ export function MenuSurface({
       )}
       style={MENU_CONTENT_RESET_STYLE}
     >
-      <div className={cn(MENU_MATERIAL_CLASS, "min-h-0 overflow-y-auto")}>{children}</div>
+      {/* The width that cuts a long detail line, such as a blocked thread's reason. The
+          theme sets the content box's own max-width, so the cap is here. */}
+      <div className={cn(MENU_MATERIAL_CLASS, "min-h-0 max-w-72 overflow-y-auto")}>{children}</div>
     </ContextMenuContent>
   );
 }
