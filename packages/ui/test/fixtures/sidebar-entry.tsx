@@ -56,6 +56,13 @@ function Fixture() {
           )}
         </SidebarBranch>
         <SidebarItem icon={icon} label={LONG} target={page("long")} end={<b data-end="">9</b>} />
+        <SidebarBranch label="Plain" {...fold("plain")}>
+          {() => (
+            <SidebarBranch label="Inner" target={page("inner")} {...fold("inner")}>
+              {() => null}
+            </SidebarBranch>
+          )}
+        </SidebarBranch>
         {/* oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the row names it. */}
         <SidebarItem quiet label="4 more" target={<button type="button" />} />
       </SidebarSection>

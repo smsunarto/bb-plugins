@@ -135,7 +135,7 @@ const press = async (page: Page, ...keys: string[]) => {
 const link = (page: Page, name: string) => page.getByRole("link", { name, exact: true });
 
 describe("columns", () => {
-  for (const { name, options, height, size, iconSize, first, one, two } of [
+  for (const { name, options, height, size, iconSize, first, one, two, plain } of [
     {
       name: "desktop",
       options: DESKTOP,
@@ -145,6 +145,7 @@ describe("columns", () => {
       first: { icon: 10, title: 32 },
       one: { chevron: 10, icon: 30, title: 48 },
       two: { chevron: 26, icon: 46, title: 64 },
+      plain: { one: { chevron: 26, title: 48 }, two: { chevron: 42, title: 64 } },
     },
     {
       name: "phone",
@@ -155,6 +156,7 @@ describe("columns", () => {
       first: { icon: 12, title: 40 },
       one: { chevron: 12, icon: 32, title: 56 },
       two: { chevron: 28, icon: 48, title: 72 },
+      plain: { one: { chevron: 28, title: 56 }, two: { chevron: 44, title: 72 } },
     },
   ]) {
     test(name, () =>
@@ -170,6 +172,10 @@ describe("columns", () => {
         expect(await measure(page, "Branch")).toMatchObject({ ...one, height, size, iconSize });
         expect(await measure(page, "Child")).toMatchObject({ icon: null, title: two.title });
         expect(await measure(page, "Folder")).toMatchObject({ ...two, height });
+        // Without an icon there is no empty column: the chevron is right before the title.
+        await page.getByRole("button", { name: "Plain" }).click();
+        expect(await measure(page, "Plain")).toMatchObject({ icon: null, ...plain.one });
+        expect(await measure(page, "Inner")).toMatchObject({ icon: null, ...plain.two });
       }),
     );
   }

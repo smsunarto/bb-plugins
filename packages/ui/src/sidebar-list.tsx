@@ -19,7 +19,8 @@
  * - `target` is the row's own link or button. It gets the row's name, size, focus
  *   ring and place in the arrow keys. A branch without one folds on a click.
  * - Rows at `level` 1 and deeper have a chevron column before the icon. A list
- *   whose rows never open keeps level 0.
+ *   whose rows never open keeps level 0. A branch without an icon has its
+ *   chevron right before the title.
  * - `SidebarRow` is the row alone, for a list that places or measures its own.
  */
 import { Slot } from "@radix-ui/react-slot";
@@ -228,6 +229,7 @@ export function SidebarRow({
       data-sidebar-row=""
       data-selected={selected ? "" : undefined}
       data-quiet={quiet ? "" : undefined}
+      data-bare={icon ? undefined : ""}
       className={styles.row}
     >
       {target === undefined ? (
