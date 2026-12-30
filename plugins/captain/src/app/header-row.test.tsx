@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import {
   getResolvedHeaderBar,
+  type HeaderBarGlyph,
   resetHeaderBarRegistry,
   setHeaderBarSegments,
 } from "@bb-plugins/header-bar";
@@ -8,7 +9,7 @@ import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compac
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import type { ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
-import type { CrewRoster, CrewRosterMember } from "../contract/rpc.ts";
+import type { CrewRoster, CrewRosterMember, CrewState } from "../contract/rpc.ts";
 import type { AdoptData } from "./adopt.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
@@ -184,6 +185,29 @@ test("crew thread publishes lineage + crew menu at priority 10 and navigates cle
 
   slot.unmount();
   expect(bar(CREW_1).isEmpty).toBe(true);
+});
+
+test("the crew menu's dots have the colours of the tasks' own rows", async () => {
+  const dots: Record<CrewState, HeaderBarGlyph> = {
+    "needs-input": { kind: "dot", tone: "warning" },
+    errored: { kind: "dot", tone: "destructive" },
+    working: { kind: "dot", tone: "default", pulse: true },
+    stopped: { kind: "dot", tone: "muted" },
+    idle: { kind: "dot", tone: "muted" },
+  };
+  const states = Object.keys(dots) as CrewState[];
+  renderHeader(CAPTAIN_A, {
+    rosters: {
+      [CAPTAIN_A]: rosterOf(
+        CAPTAIN_A,
+        "Plugins",
+        states.map((state) => member(`thr_${state}`, { state })),
+      ),
+    },
+  });
+  await waitFor(() => expect(bar(CAPTAIN_A).slots.threads).toBeDefined());
+  const { items } = bar(CAPTAIN_A).slots.threads!.menu!;
+  expect(items.map(({ glyph }) => glyph)).toEqual(Object.values(dots));
 });
 
 test("the rendered Back link is the arrow and a long name on one line, with no second icon", async () => {

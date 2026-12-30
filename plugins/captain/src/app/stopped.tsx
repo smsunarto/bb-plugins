@@ -3,6 +3,7 @@ import { cn } from "@bb-plugins/ui/utils";
 import { useMemo, useState } from "react";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { BannerButton } from "./banner-dismiss.tsx";
+import { CREW_TONE, TASK_TONE_CLASS } from "./task-tone.ts";
 import { useCaptainKeyedQuery, useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 
 /** Whether the user stopped the thread that speaks for a task: it is no longer running. */
@@ -10,7 +11,11 @@ export const isStopped = (task: CaptainTaskItem): boolean => task.crew?.state ==
 
 /** A stop square in a ring, drawn like Tasks' status rings. */
 export const StoppedGlyph = ({ className }: { className?: string }) => (
-  <svg viewBox="0 0 16 16" aria-hidden className={cn("shrink-0 text-muted-foreground", className)}>
+  <svg
+    viewBox="0 0 16 16"
+    aria-hidden
+    className={cn("shrink-0", TASK_TONE_CLASS[CREW_TONE.stopped], className)}
+  >
     <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.5" />
     <rect x="5.5" y="5.5" width="5" height="5" rx="0.75" fill="currentColor" />
   </svg>
