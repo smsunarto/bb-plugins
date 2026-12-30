@@ -322,7 +322,10 @@ The internals behind [the README](../README.md): how agents learn the language, 
     an Escape the app doesn't handle is forwarded to close it. With BB's
     threads side by side or stacked, the dialog is placed over the app's own
     pane (`ui/paneBounds.ts`, from BB's `data-split-pane-id` markup) and the
-    backdrop dims the rest; with one pane it fills the window. *Download as
+    backdrop dims the rest; with one pane it fills the window. The block keeps
+    its height in the chat meanwhile (`ui/heldPlace.ts`, as for
+    `VideoReview`) and ignores the heights the app posts, so closing puts
+    the chat back where it was; the host then asks for one (`measure`). *Download as
     HTML* saves the same document built standalone: theme and current
     storage baked in, `genui.answer` a no-op, links opening a new tab.
 

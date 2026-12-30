@@ -138,7 +138,9 @@ An answered row has no button: it waits for nothing. An answer the server refuse
 
 ## Asks
 
-An ask's options are button labels, ≤12 columns each (wide characters count 2), with no ⭐/markers; the reasoning goes in `--detail-file`.
+An ask's options are button labels, ≤12 columns each (wide characters count 2), with no ⭐/markers; the reasoning goes in `--detail-file`. **Remind me later**, **Other…** and **Dismiss** are always there, so an option that repeats one (Later, Not now, Snooze, …) is refused.
+
+Asking again under the title of an open ask opens nothing twice. A rerun that says the same prints `exists`. One with other options, another order, explanation, detail, plan, steps or link closes the open ask and opens a new one with its own id: `a7 open, replaces a1`. A click, Dismiss or Remind me later still sent for the old one is refused, so nobody agrees to words they have not seen. The new one stays put off if the old one was, and keeps the progress of steps that did not change. Nothing is asked if the user answered or dismissed the old one while the command ran. A ship ask is one per head and keeps its text.
 
 ### Images in the text
 

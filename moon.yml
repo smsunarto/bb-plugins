@@ -56,7 +56,7 @@ tasks:
       internal: true
 
   lint:
-    command: bun run lint
+    command: bun scripts/moon-check.ts run lint
     deps: &runtime
       - target: root:runtime
         cacheStrategy: hash
@@ -65,7 +65,7 @@ tasks:
       - "**/*.{js,jsx,ts,tsx,mjs,mts,cjs,cts,json}"
 
   typecheck:
-    command: bun run --bun tsc -p tsconfig.json --incremental --tsBuildInfoFile node_modules/.cache/tsc/scripts.tsbuildinfo
+    command: bun scripts/moon-check.ts run --bun tsc -p tsconfig.json --incremental --tsBuildInfoFile node_modules/.cache/tsc/scripts.tsbuildinfo
     deps: *runtime
     inputs:
       - "tsconfig*.json"
@@ -74,13 +74,14 @@ tasks:
       - "!{plugins,packages}/**/*.{test,spec}.*"
 
   test-captain:
-    command: bun test --timeout=30000 scripts/captain-eval.test.ts
+    command: bun scripts/moon-check.ts test --timeout=30000 scripts/captain-eval.test.ts
     deps:
       - target: root:runtime
         cacheStrategy: hash
       - target: captain:sources
         cacheStrategy: hash
     inputs:
+      - "scripts/moon-check.ts"
       - "scripts/captain-eval*.ts"
       - "scripts/captain-eval/**/*"
       - "plugins/captain/test/**/*"
@@ -90,9 +91,10 @@ tasks:
       priority: high
 
   test-buttons:
-    command: bun test --timeout=30000 scripts/kit-press.test.ts
+    command: bun scripts/moon-check.ts test --timeout=30000 scripts/kit-press.test.ts
     deps: *runtime
     inputs:
+      - "scripts/moon-check.ts"
       - "scripts/kit-press.test.ts"
       - "scripts/chromium-press-harness.ts"
       - "scripts/test-tmp-root*.mjs"
@@ -102,9 +104,10 @@ tasks:
       - "tsconfig*.json"
 
   test-banners:
-    command: bun test --timeout=30000 scripts/prompt-banner-contract.test.ts
+    command: bun scripts/moon-check.ts test --timeout=30000 scripts/prompt-banner-contract.test.ts
     deps: *runtime
     inputs:
+      - "scripts/moon-check.ts"
       - "scripts/prompt-banner-contract.test.ts"
       - "scripts/chromium-press-harness.ts"
       - "scripts/style-contract.ts"
@@ -117,7 +120,7 @@ tasks:
   # These exercise the verification tools against disposable fixtures.
   # Plugin edits need only rerun the repository-wide contracts below.
   test-tooling:
-    command: bun test --timeout=30000 @files(tooling)
+    command: bun scripts/moon-check.ts test --timeout=30000 @files(tooling)
     deps:
       - target: root:runtime
         cacheStrategy: hash
@@ -133,7 +136,7 @@ tasks:
 
   # Workaround and style guards examine files across the entire checkout.
   test-contracts:
-    command: bun test --timeout=30000 @files(contracts)
+    command: bun scripts/moon-check.ts test --timeout=30000 @files(contracts)
     deps: *runtime
     inputs: ["**/*"]
 

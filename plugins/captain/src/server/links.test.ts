@@ -218,7 +218,7 @@ describe("a banner link's URL", () => {
 });
 
 describe("bb captain ask --url and post --kind blocker --url", () => {
-  test("an access ask carries its link, updates on rerun with a new URL, and keeps it on rerun with none", async () => {
+  test("an access ask carries its link, is asked anew with a new URL, and keeps it on rerun with none", async () => {
     const { as, asks } = await setup();
     const res = expectCliOk(
       await as(access("--url", LIN, "--url-label", "Sign in to Linear", "--bb-browser")),
@@ -228,7 +228,7 @@ describe("bb captain ask --url and post --kind blocker --url", () => {
     expect(await asks()).toMatchObject([{ askKind: "access", link }]);
 
     const rerun = await as(access("--url", `${LIN}?token=new`));
-    expect(firstResult(rerun)?.state).toBe("exists");
+    expect(firstResult(rerun)).toMatchObject({ id: "a2", state: "open", replaces: "a1" });
     expect(await asks()).toMatchObject([{ link: { url: `${LIN}?token=new` } }]);
     await as(access());
     expect(await asks()).toMatchObject([{ link: { url: `${LIN}?token=new` } }]);
@@ -338,7 +338,7 @@ describe("--browser-session", () => {
     const crew = crewWithSession();
     expect((await as(access(BS, SESSION.toUpperCase()))).exitCode).toBe(0);
     expect(await asks()).toMatchObject([{ browser: browserRef(crew) }]);
-    expect(json(await as(access("--url", LIN))).results[0]?.state).toBe("exists");
+    expect(json(await as(access("--url", LIN))).results[0]).toMatchObject({ replaces: "a1" });
     const both = [{ link: { url: LIN }, browser: browserRef(crew) }];
     expect(await asks()).toMatchObject(both);
     expect(json(await as(access(BS, SESSION))).results[0]?.state).toBe("exists");

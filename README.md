@@ -123,7 +123,18 @@ as in [GTD Sidebar](plugins/gtd-sidebar/moon.yml). The pre-push hook uses the
 pushed revisions and the same relationships. Test-only imports never trigger
 runtime reloads or pull another plugin into a bundle.
 
-Linked worktrees share cached checks. BB source maps contain absolute paths, so
+Repository documentation keeps the root checks without adding plugin checks.
+This covers top-level Markdown, the plugin and package indexes, Markdown in
+`docs/` and `.agents/skills/`, and the README's hero image. A mixed push still
+checks the affected workspaces and their dependents. Markdown inside a workspace
+can be a runtime input, such as a plugin's instructions.
+
+Linked worktrees share cached checks. On a cache miss, overlapping Moon tests,
+typechecks and lint runs with the same task hash share one execution. Each caller
+gets the output and exit status. A failed check can be retried immediately.
+Use `--force` for an independent run.
+
+BB source maps contain absolute paths, so
 build results stay specific to the checkout. If a direct BB build overwrites
 the files in `dist/`, the next Moon build verifies and restores them.
 

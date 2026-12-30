@@ -22,6 +22,7 @@ const BB_COLORS = [
   "muted-foreground",
   "warning-text",
   "destructive",
+  "destructive-text",
   "success-foreground",
   "timeline-accent",
 ]

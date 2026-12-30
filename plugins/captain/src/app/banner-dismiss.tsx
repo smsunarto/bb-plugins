@@ -248,7 +248,7 @@ export function DismissRefusalBar({ refused }: { refused: readonly DismissRefusa
           <output
             key={text}
             data-captain-dismiss-failed=""
-            className={cn(FOOT_BAR, surface.divider, "items-start py-2 text-destructive")}
+            className={cn(FOOT_BAR, surface.divider, "items-start py-2 text-destructive-text")}
           >
             <Icon name="AlertTriangle" aria-hidden className="mt-px size-3.5 shrink-0" />
             <span className="min-w-0 flex-1 break-words">{text}</span>

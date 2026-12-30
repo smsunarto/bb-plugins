@@ -10,7 +10,7 @@ import {
   type StepProgress,
 } from "../../contract/steps.ts";
 import type { ShipVerdict } from "../roles.ts";
-import { actionColumns, actionOf, type Action, type ActionRecord } from "./action.ts";
+import { actionColumns, actionOf, type ActionRecord } from "./action.ts";
 import { idList, IN_IDS, type Database } from "./migrations.ts";
 
 export { ASK_KINDS, type AskKind };
@@ -231,6 +231,12 @@ export function asksTables(db: Database) {
       listAsks(`${from} AND linear_issue_id = ? AND answer IS NULL ORDER BY asked_at, rowid`, [
         taskKey,
       ]),
+    /** The open asks with this kind and text, on any task. */
+    openAskIds: (captainId: string, kind: AskKind, text: string): string[] =>
+      all<{ id: string }>(
+        `SELECT id FROM asks WHERE ${visible} AND captain_id = ? AND kind = ? AND text = ? AND answer IS NULL`,
+        [captainId, kind, text],
+      ).map(({ id }) => id),
     findOpenAsk: (
       captainId: string,
       kind: AskKind,
@@ -305,12 +311,6 @@ export function asksTables(db: Database) {
         );
         return oneAsk(byIdSql, [id])!;
       })();
-    },
-    setAskAction(id: string, action: Action): void {
-      run(
-        `UPDATE asks SET link_url = ?, link_label = ?, link_bb_browser = ?, browser_session = ? ${whereOpen}`,
-        [...actionColumns(action), id],
-      );
     },
     askHoldingInteraction(interaction: string, askId: string, index: number): string | null {
       const rows = all<{ id: string; step_progress: string }>(

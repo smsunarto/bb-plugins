@@ -80,9 +80,9 @@ describe("bb captain ask --kind plan", () => {
       items: { id: string; detail?: string }[];
     };
     expect(items.find((item) => item.id === "a1")?.detail).toBe(CODE_PLAN);
-    // A rerun with the same file matches it as written: no "ignored" note.
+    // A rerun with the same file matches it as written.
     const rerun = await openPlan(file("code-again.md", CODE_PLAN));
-    expect(rerun.stdout).not.toContain("was ignored");
+    expect(firstResult(rerun)).toMatchObject({ id: "a1", state: "exists" });
   });
 
   test("counts the plan's bytes as given: 65,536 is accepted, one more is refused", async () => {
@@ -155,15 +155,14 @@ describe("bb captain ask --kind plan", () => {
     expect(host.server.store.asksOf(captainId)).toEqual([]);
   });
 
-  test("a rerun keeps the open ask and its plan, and says a changed plan was ignored", async () => {
+  test("a rerun with a changed plan opens a new ask in place of the old one", async () => {
     const { host, captainId, file, openPlan } = await planHost({ open: true });
     const again = await openPlan(file("plan2.md", `${PLAN}3. More.\n`));
 
-    expect(firstResult(again)).toMatchObject({ id: "a1", state: "exists" });
-    expect(again.stderr).toContain(
-      "note: a1 is already open, so it keeps its plan; the new plan file was ignored",
-    );
-    expect(host.server.store.asksOf(captainId)).toHaveLength(1);
+    expect(firstResult(again)).toMatchObject({ id: "a2", state: "open", replaces: "a1" });
+    expect(host.server.store.asksOf(captainId, { open: true })).toMatchObject([
+      { id: "a2", detail: `${PLAN}3. More.\n` },
+    ]);
   });
 });
 

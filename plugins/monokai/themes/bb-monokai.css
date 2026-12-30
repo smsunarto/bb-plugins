@@ -1509,33 +1509,48 @@
     pointer-events: none;
   }
 
+  /* bb counts Usage Bar's chip as an icon while it is hidden. Then the plugin
+   * sets --usage-bar-reset-place to one step of this column, a tile and its gap.
+   * It widens the box bb measures on both sides of the icons, so they stay
+   * centred. */
   .dark [data-testid="sidebar-footer-body"] [data-sidebar="menu-item"] > [data-sidebar="menu"] {
+    --usage-bar-footer-step: 50px;
     box-sizing: content-box;
-    width: 100%;
+    width: calc(100% + var(--usage-bar-reset-place, 0px));
+    margin-inline-start: calc(var(--usage-bar-reset-place, 0px) / -2);
     padding-inline-end: 400px;
   }
 
   /* workaround:usage-bar/footer-text
    * Usage Bar's footer chip reads "Reset 21h", wider than this column. Here
-   * it is one tile, the glyph over the short form, "21h". Its plugin holds both
-   * forms and shows the one these properties name; its own rules
-   * (footer-text.ts) are weaker than these, and the `width` above takes back
-   * the room they reserve in a row. */
+   * it leaves out the word and part of its padding, so "59m" is about as wide
+   * as an icon's tile, and stands in a tile as tall as the icons'. Its
+   * plugin holds the chip (reset-chip.tsx) and sizes bb's button to it; its own
+   * rules (footer-text.ts) are weaker than these, and the `width` above takes
+   * back the room they reserve in a row. */
+  .dark
+    [data-testid="sidebar-footer-body"]
+    [data-footer-item="plugin:usage-bar/codex-reset"] {
+    --usage-bar-reset-word: none;
+    display: flex;
+    align-items: center;
+    height: 44px;
+  }
+
   .dark
     [data-testid="sidebar-footer-body"]
     [data-footer-item="plugin:usage-bar/codex-reset"]
     > [data-sidebar="menu-button"] {
-    width: 44px;
-    height: 44px;
-    padding-inline: 2px;
+    width: auto;
+    max-width: 46px;
+    height: auto;
   }
 
-  .dark [data-testid="sidebar-footer-body"] [data-usage-bar-reset] {
-    --usage-bar-reset-long: none;
-    --usage-bar-reset-short: block;
-    --usage-bar-reset-glyph: block;
-    flex-direction: column;
-    gap: 1px;
+  .dark
+    [data-testid="sidebar-footer-body"]
+    [data-footer-item="plugin:usage-bar/codex-reset"]
+    [data-slot="badge"] {
+    padding-inline: 3px;
   }
 
   .dark

@@ -1,7 +1,7 @@
 /**
  * The pre-push gate. It typechecks and tests the workspace packages a push
- * changes, plus every package that depends on them. A change anywhere else,
- * such as root config, the lockfile, or scripts/, checks everything.
+ * changes, plus every package that depends on them. Outside the workspaces,
+ * repository docs need only the root checks. Other changes check everything.
  *
  * lefthook passes git's pre-push stdin through: one
  * `<local ref> <local sha> <remote ref> <remote sha>` line per pushed ref.
@@ -15,6 +15,20 @@ import { affected, readWorkspaces, type Workspace } from "./workspace-dependenci
 
 const NO_COMMIT = /^0+$/;
 
+// Root contracts read repository skills. Keep workspace Markdown in the graph:
+// plugins load instructions and skills, and Captain even tests its README.
+function isRepositoryDoc(file: string): boolean {
+  if (file === "docs/media/hero.png") return true;
+  return (
+    file.endsWith(".md") &&
+    (!file.includes("/") ||
+      file === "plugins/README.md" ||
+      file === "packages/README.md" ||
+      file.startsWith("docs/") ||
+      file.startsWith(".agents/skills/"))
+  );
+}
+
 function git(args: string[]): string | undefined {
   const result = Bun.spawnSync(["git", ...args], { stderr: "ignore" });
   return result.exitCode === 0 ? result.stdout.toString() : undefined;
@@ -27,7 +41,7 @@ export function changedFiles(diff: string): string[] | "all" {
   const files: string[] = [];
   for (let index = 0; index < fields.length - 1; index += 2) {
     const file = fields[index + 1];
-    if (fields[index] === "D" || !file) return "all";
+    if (!file || (fields[index] === "D" && !isRepositoryDoc(file))) return "all";
     files.push(file);
   }
   return files;
@@ -56,7 +70,8 @@ export function pushedFiles(stdin: string): string[] | "all" {
 }
 
 export function checkTargets(files: string[] | "all", workspaces: readonly Workspace[]): string[] {
-  const scope = files === "all" ? "all" : affected(files, workspaces);
+  const inputs = files === "all" ? "all" : files.filter((file) => !isRepositoryDoc(file));
+  const scope = inputs === "all" ? "all" : affected(inputs, workspaces);
   if (scope === "all") return [":typecheck", ":test"];
   const targets = ["root:typecheck", "root:test"];
   for (const workspace of workspaces) {

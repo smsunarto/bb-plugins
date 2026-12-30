@@ -71,6 +71,6 @@ bb captain round update <task> --head <sha> --data '{"dispositions":{"F1":"Fixed
 - **Follow-up of a follow-up:** ask the user with `bb captain ask` before filing or dispatching a follow-up spawned from an earlier follow-up task.
 - **Final round:** once the Captain calls a fix round final, any new findings from it become a follow-up task or a `bb captain ask`, unless the user approves reopening as described above. What the user asks for on a ship ask is never a follow-up: it goes to Implement now.
 - **When most findings sit in code the last fix added, or round 1 has more than about 10 findings:** stop patching. Step back to redesign or simplify the mechanism — removing the fragile layer or asking the user with `bb captain ask` — instead of running another fix round.
-- Stop and ask the user, with `bb captain ask`, when the same finding survives two fix rounds. Keep options ≤12 columns (wide characters count 2) with no ⭐/markers, such as `Fix again` or `Accept`; the finding goes in `--detail-file`.
+- Stop and ask the user, with `bb captain ask`, when the same finding survives two fix rounds. Offer options such as `Fix again` and `Accept`; the finding goes in `--detail-file`.
 
 The loop is done when the task's `review` verdict is `passed` or `skipped`.

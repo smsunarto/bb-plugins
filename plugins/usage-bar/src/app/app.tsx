@@ -1,5 +1,5 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
-import { mountFooterText, RESET_ICON, RESET_ITEM_ID } from "./footer-text.ts";
+import { createFooterText, RESET_ICON, RESET_ITEM_ID } from "./footer-text.ts";
 import { createResetChip } from "./reset-chip.tsx";
 import { createResetDetails } from "./reset-details.tsx";
 import { createResetSetting } from "./reset-setting.tsx";
@@ -9,7 +9,12 @@ export default definePluginApp((app) => {
   // Older bb versions the plugin still supports for its Mac menu have neither.
   if (!app.experimental_sidebarFooter || !app.experimental_icons) return;
   const store = createResetStore();
-  app.experimental_icons.register({ name: RESET_ICON, component: createResetChip(store) });
+  // workaround:usage-bar/footer-text
+  const footer = createFooterText(store);
+  app.experimental_icons.register({
+    name: RESET_ICON,
+    component: createResetChip(store, footer.lend),
+  });
   app.experimental_sidebarFooter.register({
     kind: "disclosure",
     id: RESET_ITEM_ID,
@@ -23,7 +28,7 @@ export default definePluginApp((app) => {
       const disposed = new AbortController();
       const stop = AbortSignal.any([signal, disposed.signal]);
       // workaround:usage-bar/footer-text
-      mountFooterText(document, store, stop);
+      footer.start(document, stop);
       store.start(document, stop);
       return () => disposed.abort();
     },

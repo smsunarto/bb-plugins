@@ -55,6 +55,7 @@ import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 import { isShipAsk, offersRetry, readHold, shipAskTitle, shipOpener } from "./ship-ask.tsx";
 import { shipStore, useShipPress, type SendShip, type ShipState } from "./ship-check.ts";
 import { itemTitle, useDefer } from "./snooze.tsx";
+import { TASK_TONE_CLASS } from "./task-tone.ts";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -322,7 +323,7 @@ export function ItemAnswerEditor(
           role={refused ? "alert" : undefined}
           className={cn(
             "m-0 me-auto min-w-0 text-2xs leading-4 max-sm:col-span-2",
-            refused ? "text-destructive" : "text-muted-foreground pointer-coarse:hidden",
+            refused ? "text-destructive-text" : "text-muted-foreground pointer-coarse:hidden",
           )}
         >
           {refused ? (
@@ -521,6 +522,20 @@ export const bannerIcon = (item: QueueItem) => ({
   name: BANNER_ICONS[bannerKind(item)],
   tone: isTrouble(item) ? "text-warning-text" : "text-muted-foreground",
 });
+
+/**
+ * The colour of a ship question's icon. Its answer on the way comes first, then a Ship that failed.
+ * Else green ships in one click, amber needs a look first, and neither is known until its review
+ * loads.
+ */
+export function shipTone(
+  stands: Pick<ReturnType<typeof useShipAskReview>, "hold" | "failed" | "sending">,
+): string | undefined {
+  const { hold, failed, sending } = stands;
+  if (sending) return TASK_TONE_CLASS.muted;
+  if (failed) return TASK_TONE_CLASS.destructive;
+  return hold === undefined ? undefined : TASK_TONE_CLASS[hold === null ? "success" : "warning"];
+}
 
 /**
  * The banner template an item uses. A plan ask, a crew thread's plan-mode

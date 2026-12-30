@@ -14,6 +14,7 @@ import { Slider } from "@bb-plugins/ui/slider";
 import { Toggle } from "@bb-plugins/ui/toggle";
 import { cn } from "@bb-plugins/ui/utils";
 import { readVideoReview, type ReviewMode, type ReviewScene } from "../../core/video-review";
+import { useHeldPlace } from "../heldPlace";
 import { useUiRuntime } from "../runtime";
 import { ACCENT, type Props } from "../values";
 import { ErrorLine } from "./display";
@@ -92,6 +93,7 @@ function Review({ scenes, initialMode }: { scenes: ReviewScene[]; initialMode: R
   const [retry, setRetry] = useState(0);
   const [full, setFull] = useState(false);
   const root = useRef<HTMLElement>(null);
+  const { place, hold } = useHeldPlace(full);
   const scene = scenes[index] ?? scenes[0];
 
   useEffect(() => {
@@ -112,6 +114,7 @@ function Review({ scenes, initialMode }: { scenes: ReviewScene[]; initialMode: R
       element.removeAttribute("popover");
       setFull(false);
     } else {
+      hold();
       try {
         await element.requestFullscreen();
       } catch {
@@ -129,60 +132,62 @@ function Review({ scenes, initialMode }: { scenes: ReviewScene[]; initialMode: R
   };
 
   return (
-    <section
-      aria-label="Video review"
-      ref={root}
-      className={cn(
-        "@container flex min-w-0 flex-col gap-2 text-sm text-foreground",
-        full &&
-          "fixed inset-0 m-0 size-full max-h-none max-w-none overflow-y-auto overscroll-contain border-0 bg-background p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-      )}
-      onKeyDownCapture={(event) => {
-        if (full && event.key === "Escape") {
-          event.stopPropagation();
-          event.preventDefault();
-          void fullscreen();
-        }
-      }}
-    >
-      <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-1.5">
-        {scenes.length > 1 ? (
-          <Picker
-            label="Scene"
-            value={scenes.indexOf(scene)}
-            onChange={setIndex}
-            text={scene.name}
-            className="max-w-full min-w-16 flex-1"
-          >
-            {scenes.map((option, i) => (
-              <option key={JSON.stringify([option.after, option.name, i])} value={i}>
-                {option.name}
-              </option>
-            ))}
-          </Picker>
-        ) : (
-          <span className="min-w-0 flex-1 truncate font-semibold" title={scene.name}>
-            {scene.name}
-          </span>
+    <div ref={place} className="min-w-0">
+      <section
+        aria-label="Video review"
+        ref={root}
+        className={cn(
+          "@container flex min-w-0 flex-col gap-2 text-sm text-foreground",
+          full &&
+            "fixed inset-0 m-0 size-full max-h-none max-w-none overflow-y-auto overscroll-contain border-0 bg-background pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
         )}
-        {scene.before !== null && (
-          <Segmented<ReviewMode>
-            label="Comparison mode"
-            options={MODES}
-            value={mode}
-            onChange={setMode}
-          />
-        )}
-      </div>
-      <Scene
-        key={JSON.stringify([index, scene.before, scene.after, scene.fps, retry])}
-        scene={scene}
-        mode={scene.before ? mode : "after"}
-        full={full}
-        fullscreen={fullscreen}
-        retry={() => setRetry((value) => value + 1)}
-      />
-    </section>
+        onKeyDownCapture={(event) => {
+          if (full && event.key === "Escape") {
+            event.stopPropagation();
+            event.preventDefault();
+            void fullscreen();
+          }
+        }}
+      >
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-1.5">
+          {scenes.length > 1 ? (
+            <Picker
+              label="Scene"
+              value={scenes.indexOf(scene)}
+              onChange={setIndex}
+              text={scene.name}
+              className="max-w-full min-w-16 flex-1"
+            >
+              {scenes.map((option, i) => (
+                <option key={JSON.stringify([option.after, option.name, i])} value={i}>
+                  {option.name}
+                </option>
+              ))}
+            </Picker>
+          ) : (
+            <span className="min-w-0 flex-1 truncate font-semibold" title={scene.name}>
+              {scene.name}
+            </span>
+          )}
+          {scene.before !== null && (
+            <Segmented<ReviewMode>
+              label="Comparison mode"
+              options={MODES}
+              value={mode}
+              onChange={setMode}
+            />
+          )}
+        </div>
+        <Scene
+          key={JSON.stringify([index, scene.before, scene.after, scene.fps, retry])}
+          scene={scene}
+          mode={scene.before ? mode : "after"}
+          full={full}
+          fullscreen={fullscreen}
+          retry={() => setRetry((value) => value + 1)}
+        />
+      </section>
+    </div>
   );
 }
 
@@ -216,8 +221,8 @@ function Scene({ scene, mode, full, fullscreen, retry }: SceneProps) {
     >
       <div
         className={cn(
-          "relative w-full shrink-0 overflow-hidden rounded-lg bg-surface-recessed",
-          full ? "min-h-32 flex-1" : "max-h-[32rem]",
+          "relative w-full shrink-0 overflow-hidden",
+          full ? "min-h-32 flex-1 bg-black" : "max-h-[32rem] rounded-lg bg-surface-recessed",
         )}
         style={full ? undefined : { aspectRatio: state.aspect }}
       >
@@ -241,7 +246,10 @@ function Scene({ scene, mode, full, fullscreen, retry }: SceneProps) {
             preload="metadata"
             disablePictureInPicture
             aria-label={`${scene.name} – Before`}
-            className="absolute inset-0 size-full bg-surface-recessed object-contain"
+            className={cn(
+              "absolute inset-0 size-full object-contain",
+              full ? "bg-black" : "bg-surface-recessed",
+            )}
             style={{ clipPath: `inset(0 ${100 - beforePercent}% 0 0)` }}
           />
         )}
@@ -267,7 +275,10 @@ function Scene({ scene, mode, full, fullscreen, retry }: SceneProps) {
               variant="plain"
               aria-label={state.playing ? "Pause video" : "Play video"}
               onClick={player.toggle}
-              className="absolute inset-0 size-full rounded-lg focus-visible:ring-inset"
+              className={cn(
+                "absolute inset-0 size-full focus-visible:ring-inset",
+                full ? "rounded-none" : "rounded-lg",
+              )}
             />
           ))}
         {state.status === "buffering" && (

@@ -80,8 +80,8 @@ function open({
 }
 
 function summary(view: ResetView): string {
-  if (view.status !== "ready") return view.status;
-  return [view.chip.value, view.isOld && "old", view.isFailed && "failed"]
+  if (view.status !== "countdown") return view.status;
+  return [view.countdown.value, view.isOld && "old", view.isFailed && "failed"]
     .filter(Boolean)
     .join(", ");
 }
@@ -117,6 +117,40 @@ describe("the countdown", () => {
     expect(window.server.questions).toHaveLength(2);
   });
 
+  test("ends at its time by itself, with no new read, and after a sleep too", async () => {
+    const end = async (arrive: (says: () => string) => Promise<void>) => {
+      const window = open();
+      await pass(0);
+      expect(window.says()).toBe("3h");
+      window.server.answer = () => new Promise(() => {});
+      await arrive(window.says);
+      expect(window.says()).toBe("none");
+      window.stop.abort();
+    };
+    await end(async (says) => {
+      await pass(TARGET - 1 - Date.now());
+      expect(says()).toStartWith("1m");
+      await pass(1);
+    });
+    jest.setSystemTime(START);
+    // The clock jumps while timers stand still, and nobody hides or shows the window.
+    await end(async () => {
+      jest.setSystemTime(TARGET + HOUR);
+      await pass(MINUTE);
+    });
+  });
+
+  test("is gone as soon as a window that was in the background is shown", async () => {
+    const window = open();
+    await pass(0);
+    window.document.show("hidden");
+    window.server.answer = () => new Promise(() => {});
+    await pass(TARGET + 1 - Date.now());
+    window.drawn.length = 0;
+    window.document.show("visible");
+    expect(window.drawn).toEqual(["none"]);
+  });
+
   test("a window opened hidden waits until it is shown", async () => {
     const window = open({ visible: false });
     await pass(HOUR);
@@ -143,7 +177,7 @@ describe("asking", () => {
     const window = open({ answer: () => answers.shift()! as ResetAnswer });
     await pass(0);
     expect(window.server.questions.map(({ wait }) => wait)).toEqual([false, true]);
-    expect(window.drawn).toEqual(["loading", "3h, old", "3h"]);
+    expect(window.drawn).toEqual(["3h, old", "3h"]);
   });
 
   test("a late answer cannot replace a newer one", async () => {
@@ -155,7 +189,7 @@ describe("asking", () => {
     void window.store.refresh();
     const answer = (chance24h: number): ResetAnswer => ({
       enabled: true,
-      reading: { ...reading, promise: null, lastResetAt: null, chance24h },
+      reading: { ...reading, chance24h },
       ageMs: 0,
       failed: false,
       pending: false,
@@ -164,16 +198,57 @@ describe("asking", () => {
     await pass(0);
     answers[0]!(answer(10));
     await pass(0);
-    expect(window.says()).toBe("80%");
+    expect(window.store.getView()).toMatchObject({ reading: { chance24h: 80 } });
   });
 });
 
 describe("loading and failure", () => {
-  test("loads until the first answer", async () => {
+  test("shows nothing until the first answer, then the countdown once", async () => {
     const window = open();
-    expect(window.says()).toBe("loading");
+    expect(window.says()).toBe("none");
     await pass(0);
-    expect(window.says()).toBe("3h");
+    expect(window.drawn).toEqual(["3h"]);
+  });
+
+  test("stays absent through polls that bring no countdown, and draws nothing again", async () => {
+    const offline = () => Promise.reject(new Error("offline"));
+    const quiet = () => ({ ...unread(), reading: { ...reading, promise: null } }) as ResetAnswer;
+    for (const answer of [unread, offline, quiet]) {
+      const window = open({ answer });
+      await pass(0);
+      await pass(6 * MINUTE);
+      expect(window.server.questions.length).toBeGreaterThan(1);
+      expect([window.says(), window.drawn]).toEqual(["none", []]);
+      window.stop.abort();
+    }
+  });
+
+  test("a known countdown stays while a newer read runs and fails, and ends at its time", async () => {
+    const window = open();
+    await pass(0);
+    window.drawn.length = 0;
+    const answers = [{ ...unread(), failed: false, pending: true }, unread()];
+    window.server.answer = () => answers.shift() ?? unread();
+    void window.store.refresh();
+    await pass(0);
+    // Two answers without a reading, as from a server that lost its own.
+    expect(answers).toHaveLength(0);
+    expect(window.drawn).toEqual(["3h", "3h, failed"]);
+    await pass(TARGET - Date.now());
+    expect(window.says()).toBe("none");
+  });
+
+  test("a new reading without the promise ends the countdown at once", async () => {
+    for (const change of [{ promise: null }, { lastResetAt: START - MINUTE }]) {
+      const window = open();
+      await pass(0);
+      expect(window.says()).toBe("3h");
+      window.server.answer = () =>
+        ({ ...fresh(), reading: { ...reading, ...change } }) as ResetAnswer;
+      await window.store.refresh();
+      expect(window.says()).toBe("none");
+      window.stop.abort();
+    }
   });
 
   test("a reading turns old by itself after an hour of failures", async () => {
@@ -191,7 +266,7 @@ describe("loading and failure", () => {
       const window = open({ off, answer: () => Promise.reject(new Error("offline")) });
       await pass(0);
       for (let step = 0; step < 8; step++) await pass(30_000);
-      expect(window.says()).toBe(off ? "off" : "unread");
+      expect(window.says()).toBe(off ? "off" : "none");
       const count = window.server.questions.length;
       window.stop.abort();
       return count;
@@ -199,13 +274,10 @@ describe("loading and failure", () => {
     expect([await asked(false), await asked(true)]).toEqual([9, 1]);
   });
 
-  test("with no reading at all says so, and Retry loads again", async () => {
-    const window = open({ answer: unread });
+  test("Retry asks past the server's pause", async () => {
+    const window = open();
     await pass(0);
-    expect(window.says()).toBe("unread");
-    window.server.answer = () => new Promise(() => {});
-    void window.store.retry();
-    expect(window.says()).toBe("loading");
+    await window.store.retry();
     expect(window.server.questions.at(-1)).toEqual({ wait: true, retry: true });
   });
 });
@@ -214,7 +286,7 @@ test("turned off, the chip is gone from the start and comes back when turned on"
   const window = open({ off: true, answer: () => ({ enabled: false }) });
   expect(window.says()).toBe("off");
   await pass(0);
-  expect(new Set(window.drawn)).toEqual(new Set(["off"]));
+  expect([window.says(), window.drawn]).toEqual(["off", []]);
   window.server.answer = fresh;
   await window.store.refresh();
   expect(window.says()).toBe("3h");
