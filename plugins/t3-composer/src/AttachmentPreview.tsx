@@ -1,5 +1,5 @@
 import { VideoThumbnail } from "@bb-plugins/ui/video-thumbnail";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 import {
   experimental_ImageLightbox as ImageLightbox,
   experimental_useComposerRenderer as useComposerRenderer,
@@ -61,8 +61,8 @@ interface AttachmentPreviewProps {
   attachments: readonly ComposerAttachment[];
   pendingUploads?: readonly PendingAttachmentUpload[];
   attachmentProjectId?: string;
-  expandedImageIndex: number | null;
-  onExpandedImageIndexChange: (index: number | null) => void;
+  expandedImagePath: string | null;
+  onExpandedImagePathChange: (path: string | null) => void;
   onRemoveAttachment?: (path: string) => void;
 }
 
@@ -305,12 +305,31 @@ function ContextMentionChip({ group }: { group: ContextMentionGroup }) {
   );
 }
 
+/** One kind's tiles in pick order: an upload goes before the first later pick that finished ahead of it. */
+function inPickOrder(
+  attachments: readonly ComposerAttachment[],
+  uploads: readonly PendingAttachmentUpload[],
+  renderAttachment: (attachment: ComposerAttachment, index: number) => ReactElement,
+  Upload: (props: { file: File }) => ReactElement,
+): ReactElement[] {
+  const tiles = attachments.map(renderAttachment);
+  for (const upload of [...uploads].reverse()) {
+    const index = attachments.findIndex((item) => upload.followingPaths?.includes(item.path));
+    tiles.splice(
+      index < 0 ? attachments.length : index,
+      0,
+      <Upload key={upload.id} file={upload.file} />,
+    );
+  }
+  return tiles;
+}
+
 export function AttachmentPreview({
   attachments,
   pendingUploads = NO_PENDING_UPLOADS,
   attachmentProjectId,
-  expandedImageIndex,
-  onExpandedImageIndexChange,
+  expandedImagePath,
+  onExpandedImagePathChange,
   onRemoveAttachment,
 }: AttachmentPreviewProps) {
   const renderer = useComposerRenderer();
@@ -333,60 +352,71 @@ export function AttachmentPreview({
     ),
   }));
   const hasMultipleAttachmentImages = imageAttachments.length > 1;
-  const currentAttachmentImage =
-    expandedImageIndex !== null ? (attachmentImageItems[expandedImageIndex] ?? null) : null;
+  const expandedImageIndex = imageAttachments.findIndex((item) => item.path === expandedImagePath);
+  const currentAttachmentImage = attachmentImageItems[expandedImageIndex];
 
   useEffect(() => {
-    if (expandedImageIndex === null) return;
-    if (expandedImageIndex < imageAttachments.length) return;
-    onExpandedImageIndexChange(null);
-  }, [expandedImageIndex, imageAttachments.length, onExpandedImageIndexChange]);
+    if (expandedImagePath !== null && expandedImageIndex < 0) onExpandedImagePathChange(null);
+  }, [expandedImagePath, expandedImageIndex, onExpandedImagePathChange]);
+
+  function stepImage(direction: "previous" | "next") {
+    if (expandedImageIndex < 0 || !hasMultipleAttachmentImages) return;
+    const index = wrappedIndex({
+      currentIndex: expandedImageIndex,
+      direction,
+      itemCount: imageAttachments.length,
+    });
+    onExpandedImagePathChange(imageAttachments[index]!.path);
+  }
 
   // The row stays mounted, empty and hidden, so other plugins can
   // place chips in its context slot (see composer.css).
   return (
     <>
       <div data-t3-attachments="" className="flex flex-wrap items-end gap-2 p-1">
-        {nonImageAttachments.map((attachment) => (
-          <AttachedFileTile
-            key={attachment.path}
-            attachment={attachment}
-            onRemove={onRemoveAttachment ? () => onRemoveAttachment(attachment.path) : undefined}
-          />
-        ))}
-        {fileUploads.map((upload) => (
-          <FileUploadPreview key={upload.id} file={upload.file} />
-        ))}
-        {imageAttachments.map((attachment, index) => (
-          // oxlint-disable-next-line react/no-array-index-key -- upstream key: the index keeps two attachments of one path distinct.
-          <div key={`${attachment.path}-${index}`} className={IMAGE_TILE_CLASS}>
-            <button
-              type="button"
-              className="block size-full cursor-zoom-in"
-              onClick={() => onExpandedImageIndexChange(index)}
-              aria-label={attachment.name}
-            >
-              {isVideoAttachment(attachment) ? (
-                <VideoThumbnail src={attachmentImageItems[index]!.src} />
-              ) : (
-                <ImageThumbnail
-                  key={attachmentImageItems[index]!.src}
-                  src={attachmentImageItems[index]!.src}
-                  alt={attachment.name}
+        {inPickOrder(
+          nonImageAttachments,
+          fileUploads,
+          (attachment) => (
+            <AttachedFileTile
+              key={attachment.path}
+              attachment={attachment}
+              onRemove={onRemoveAttachment ? () => onRemoveAttachment(attachment.path) : undefined}
+            />
+          ),
+          FileUploadPreview,
+        )}
+        {inPickOrder(
+          imageAttachments,
+          imageUploads,
+          (attachment, index) => (
+            <div key={attachment.path} className={IMAGE_TILE_CLASS}>
+              <button
+                type="button"
+                className="block size-full cursor-zoom-in"
+                onClick={() => onExpandedImagePathChange(attachment.path)}
+                aria-label={attachment.name}
+              >
+                {isVideoAttachment(attachment) ? (
+                  <VideoThumbnail src={attachmentImageItems[index]!.src} />
+                ) : (
+                  <ImageThumbnail
+                    key={attachmentImageItems[index]!.src}
+                    src={attachmentImageItems[index]!.src}
+                    alt={attachment.name}
+                  />
+                )}
+              </button>
+              {onRemoveAttachment ? (
+                <RemoveButton
+                  label={`Remove ${attachment.name}`}
+                  onRemove={() => onRemoveAttachment(attachment.path)}
                 />
-              )}
-            </button>
-            {onRemoveAttachment ? (
-              <RemoveButton
-                label={`Remove ${attachment.name}`}
-                onRemove={() => onRemoveAttachment(attachment.path)}
-              />
-            ) : null}
-          </div>
-        ))}
-        {imageUploads.map((upload) => (
-          <ImageUploadPreview key={upload.id} file={upload.file} />
-        ))}
+              ) : null}
+            </div>
+          ),
+          ImageUploadPreview,
+        )}
         {contextGroups.map((group) => (
           <ContextMentionChip key={group.key} group={group} />
         ))}
@@ -400,29 +430,9 @@ export function AttachmentPreview({
         title="Attached media preview"
         mediaType={currentAttachmentImage?.mediaType}
         hasMultipleImages={hasMultipleAttachmentImages}
-        onPrevious={() => {
-          onExpandedImageIndexChange(
-            expandedImageIndex === null || attachmentImageItems.length <= 1
-              ? expandedImageIndex
-              : wrappedIndex({
-                  currentIndex: expandedImageIndex,
-                  direction: "previous",
-                  itemCount: attachmentImageItems.length,
-                }),
-          );
-        }}
-        onNext={() => {
-          onExpandedImageIndexChange(
-            expandedImageIndex === null || attachmentImageItems.length <= 1
-              ? expandedImageIndex
-              : wrappedIndex({
-                  currentIndex: expandedImageIndex,
-                  direction: "next",
-                  itemCount: attachmentImageItems.length,
-                }),
-          );
-        }}
-        onClose={() => onExpandedImageIndexChange(null)}
+        onPrevious={() => stepImage("previous")}
+        onNext={() => stepImage("next")}
+        onClose={() => onExpandedImagePathChange(null)}
       />
     </>
   );

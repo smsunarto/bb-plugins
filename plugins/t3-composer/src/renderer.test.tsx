@@ -262,6 +262,78 @@ describe("T3 composer SDK integration", () => {
       }
     },
   );
+  it("keeps tiles in pick order, and the open image, when overlapping uploads finish out of order", async () => {
+    const preview = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preview");
+    const { slot, renderer, app } = await mountComposer({
+      attachments: { onUpdate: vi.fn() },
+    });
+    const Component = app.composers[0]!.component;
+    const show = (state: ExperimentalComposerInput["attachments"]) => {
+      Object.assign(renderer.input, { attachments: { onUpdate: vi.fn(), ...state } });
+      slot.rerender(<Component />);
+    };
+    const row = () => slot.container.querySelector("[data-t3-attachments]")!;
+    const imageTile = (name: string) => row().querySelector(`button[aria-label="${name}"]`)!;
+    /** Every tile from first to last; a pending one says "Uploading". */
+    const tiles = () =>
+      [
+        ...row().querySelectorAll("output, [data-t3-attachment-file], button[aria-label$='.png']"),
+      ].flatMap((element) =>
+        element.parentElement!.closest("output") || element.matches("[data-t3-attachment-remove]")
+          ? []
+          : [element.getAttribute("aria-label") ?? element.getAttribute("title")],
+      );
+    const opened = () =>
+      [...slot.container.ownerDocument.querySelectorAll("img")]
+        .filter((img) => !row().contains(img))
+        .map((img) => img.getAttribute("src"));
+    const image = (name: string): ComposerAttachment => ({
+      type: "localImage",
+      path: `/up/${name}`,
+      name,
+    });
+    const text = (name: string): ComposerAttachment => ({
+      type: "localFile",
+      path: `/up/${name}`,
+      name,
+    });
+    const upload = (name: string, followingPaths?: string[]) => ({
+      id: name,
+      file: new File([], name, { type: name.endsWith("png") ? "image/png" : "text/plain" }),
+      ...(followingPaths ? { followingPaths } : {}),
+    });
+    try {
+      // The first batch is a.txt and a.png; b.txt, b.png and c.png are picked while it uploads.
+      show({
+        pendingUploads: ["a.txt", "a.png", "b.txt", "b.png", "c.png"].map((name) => upload(name)),
+      });
+      expect(tiles()).toEqual(
+        ["a.txt", "b.txt", "a.png", "b.png", "c.png"].map((name) => `Uploading ${name}`),
+      );
+
+      // The second batch lands first. bb names what finished ahead of each upload still pending.
+      const later = ["/up/b.txt", "/up/b.png", "/up/c.png"];
+      const second = [text("b.txt"), image("b.png"), image("c.png")];
+      show({ items: second, pendingUploads: [upload("a.txt", later), upload("a.png", later)] });
+      expect(tiles()).toEqual(["Uploading a.txt", "b.txt", "Uploading a.png", "b.png", "c.png"]);
+
+      const b = imageTile("b.png");
+      fireEvent.click(b);
+      expect(opened()).toEqual(["/up/b.png"]);
+
+      show({ items: [text("a.txt"), image("a.png"), ...second] });
+      expect(tiles()).toEqual(["a.txt", "b.txt", "a.png", "b.png", "c.png"]);
+      expect(imageTile("b.png") === b).toBe(true);
+      expect(opened()).toEqual(["/up/b.png"]);
+
+      // Taking the open image away closes it, rather than showing its neighbour.
+      show({ items: [text("a.txt"), image("a.png"), text("b.txt"), image("c.png")] });
+      expect(opened()).toEqual([]);
+    } finally {
+      slot.lifecycle.unmount();
+      preview.mockRestore();
+    }
+  });
   it("places Save draft beside Submit, outside the model controls", async () => {
     const { slot } = await mountComposer();
     try {
