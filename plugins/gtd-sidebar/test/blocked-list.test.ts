@@ -2,11 +2,10 @@
 // What makes and ends a mark is in blocked.test.ts; the shelf rules are in inbox.test.ts.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, it } from "bun:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
+import { pageCss } from "@bb-plugins/testing/page-css";
 import { chromium } from "playwright-core";
-import { compile } from "tailwindcss";
 import { BLOCKED_REASON_MAX, type BlockedMark } from "../lib/blocked-line.ts";
 import {
   CAPTAIN_RUNNING_PLUGINS,
@@ -298,25 +297,19 @@ describe("Not blocked", () => {
     const reason = "A long wait ".repeat(20).slice(0, BLOCKED_REASON_MAX);
     stored = [blockedOn("a", reason)];
     await draw([thread("a")]);
-    const menu = (await openMenu("a")).outerHTML;
-    const { resolve } = createRequire(import.meta.url);
-    const tailwind = await compile(
-      '@import "tailwindcss/theme"; @import "tailwindcss/preflight"; @import "tailwindcss/utilities";',
-      {
-        loadStylesheet: async (id, base) => {
-          const path = resolve(`${id}.css`);
-          return { path, base, content: readFileSync(path, "utf8") };
-        },
-      },
+    // With Radix's wrapper around it, which grows to the menu's content.
+    const menu = (await openMenu("a")).parentElement!.outerHTML;
+    // The theme sizes every context menu itself, in dark, outside Tailwind's layers.
+    const theme = readFileSync(
+      new URL("../../monokai/themes/bb-monokai.css", import.meta.url),
+      "utf8",
     );
-    const classes = [...menu.matchAll(/class="([^"]*)"/g)].flatMap(([, names]) =>
-      names!.replaceAll("&amp;", "&").split(/\s+/),
-    );
+    const css = await pageCss(menu);
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       await page.setContent(
-        `<style>${tailwind.build(classes)}</style><div style="width:max-content">${menu}</div>`,
+        `<html class="dark"><style>${css}\n${theme}</style><body>${menu}</body></html>`,
       );
       const drawn = await page.evaluate(() => {
         const line = document.querySelector<HTMLElement>("[title]")!;

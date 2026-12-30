@@ -93,6 +93,16 @@ describe("handOffRowFocus", () => {
     assert.equal(document.activeElement?.getAttribute("data-sidebar-thread-id"), "a");
   });
 
+  it("lets go of a row that stays as soon as it has the focus", async () => {
+    const link = document.querySelector<HTMLElement>('a[data-sidebar-thread-id="a"]')!;
+    link.focus();
+    handOffRowFocus(document, "a", false);
+    await frames(2);
+    link.blur();
+    await frames(2);
+    assert.equal(document.activeElement, document.body);
+  });
+
   it("leaves focus alone when it was elsewhere, as after a pointer click", async () => {
     document.getElementById("composer")!.focus();
     handOffRowFocus(document, "a");

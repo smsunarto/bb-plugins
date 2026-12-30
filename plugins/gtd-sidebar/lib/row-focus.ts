@@ -110,10 +110,10 @@ export function handOffRowFocus(document: Document, threadId: string, leaving = 
       (resolve(document, target) ?? rowLink(document, threadId))?.focus();
       return;
     }
-    // A menu still closing, or focus still on the row while it leaves: wait.
+    // A menu still closing, or focus still on a row about to leave: wait.
     // Focus that went anywhere else was put there on purpose.
     const current = document.activeElement!;
-    const waiting = current.closest('[role="menu"]') !== null || row.contains(current);
+    const waiting = current.closest('[role="menu"]') !== null || (leaving && row.contains(current));
     if (waiting && performance.now() < deadline) nextFrame(step);
   };
   nextFrame(step);

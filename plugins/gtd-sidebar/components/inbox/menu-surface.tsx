@@ -24,12 +24,13 @@ export function MenuSurface({
       // material's shadow draws outside the content box, so nothing clips it.
       className={cn(
         MENU_CONTENT_CLASS,
-        // A long detail line, such as a blocked thread's reason, is cut here.
-        "flex max-w-72 max-h-[var(--radix-context-menu-content-available-height)] flex-col overflow-visible",
+        "flex max-h-[var(--radix-context-menu-content-available-height)] flex-col overflow-visible",
       )}
       style={MENU_CONTENT_RESET_STYLE}
     >
-      <div className={cn(MENU_MATERIAL_CLASS, "min-h-0 overflow-y-auto")}>{children}</div>
+      {/* The width that cuts a long detail line, such as a blocked thread's reason. The
+          theme sets the content box's own max-width, so the cap is here. */}
+      <div className={cn(MENU_MATERIAL_CLASS, "min-h-0 max-w-72 overflow-y-auto")}>{children}</div>
     </ContextMenuContent>
   );
 }
