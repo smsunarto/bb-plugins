@@ -8,7 +8,8 @@ type Thread = ReturnType<typeof makeThreadResponse>;
 /** A bb with these threads. Reading a timeline fails: no answer may need one. */
 function world(maxThreadBytes?: number) {
   const threads = new Map<string, Thread>();
-  let hold: Promise<void> | null = null;
+  /** Holds back the answer to a list of forks, or of threads by id. */
+  const hold: { forks?: Promise<void>; byId?: Promise<void> } = {};
   const host = createFakePluginHost({
     pluginId: "genui",
     sdk: {
@@ -27,8 +28,7 @@ function world(maxThreadBytes?: number) {
           offset?: number;
           limit: number;
         }) => {
-          await hold;
-          return [...threads.values()]
+          const page = [...threads.values()]
             .filter(
               (thread) =>
                 (args.includeHidden === true || thread.visibility === "visible") &&
@@ -39,6 +39,8 @@ function world(maxThreadBytes?: number) {
             )
             .reverse()
             .slice(args.offset ?? 0, (args.offset ?? 0) + args.limit);
+          await (args.threadIds === undefined ? hold.forks : hold.byId);
+          return page;
         },
         timeline: async () => {
           throw new Error("read a timeline");
@@ -76,7 +78,7 @@ function world(maxThreadBytes?: number) {
         ...overrides,
       });
       threads.set(id, thread);
-      if (on) uis.inherit(thread);
+      if (on) void uis.inherit(thread);
     },
     async remove(id: string) {
       const thread = drop(id);
@@ -89,7 +91,12 @@ function world(maxThreadBytes?: number) {
       uis = createStoredUis(host.bb, database, maxThreadBytes);
       return uis.sweep();
     },
-    hold: (until: Promise<void> | null) => (hold = until),
+    hold(what: keyof typeof hold) {
+      let release!: () => void;
+      hold[what] = new Promise((resolve) => (release = resolve));
+      return release;
+    },
+    lists: () => host.harness.inspection.sdk.callsTo("threads.list").length,
     stored: () =>
       (database().prepare("SELECT COUNT(*) AS n FROM stored_ui").get() as { n: number }).n,
   };
@@ -280,8 +287,7 @@ describe("a fork or side chat", () => {
       bb.stop();
       bb.thread("d", "c");
       bb.thread("e", "d");
-      let release!: () => void;
-      bb.hold(new Promise((resolve) => (release = resolve)));
+      const release = bb.hold("forks");
       const started = bb.start();
       // Asked before the plugin has seen the fork, it waits for that and doesn't answer "gone".
       const early = bb.read("e", one);
@@ -293,6 +299,28 @@ describe("a fork or side chat", () => {
     });
   });
 
+  it("made during the catch-up, from a fork that waits for it too, shows its UIs", async () => {
+    bb.thread("a");
+    const id = await save("a", "One");
+    bb.stop();
+    bb.thread("b", "a");
+    const release = bb.hold("forks");
+    const started = bb.start();
+    bb.thread("c", "b");
+    const early = bb.read("c", id);
+    release();
+    await started;
+    expect(await early).toMatchObject(ui("One"));
+    expect(await bb.read("c", id)).toMatchObject(ui("One"));
+  });
+
+  it("shows a UI saved in the millisecond it was made", async () => {
+    bb.thread("a");
+    const id = await save("a", "One");
+    bb.thread("fork", "a", { createdAt: Date.now() });
+    expect(await bb.read("fork", id)).toMatchObject(ui("One"));
+  });
+
   it("finds nothing for a missing id without asking bb", async () => {
     bb.thread("a");
     await save("a", "One");
@@ -300,5 +328,43 @@ describe("a fork or side chat", () => {
     expect(await bb.read("fork", "0000000000")).toBeNull();
     expect(bb.host.harness.inspection.sdk.callsTo("threads.get")).toEqual([]);
     expect(bb.host.harness.inspection.sdk.callsTo("threads.list")).toEqual([]);
+  });
+});
+
+describe("catching up after a start", () => {
+  it("doesn't keep a line without a UI waiting for its deletions", async () => {
+    bb.thread("a");
+    await save("a", "One");
+    const release = bb.hold("byId");
+    const started = bb.start();
+    const waited = new Promise((resolve) => setTimeout(resolve, 200, "waited"));
+    expect(await Promise.race([bb.read("a", "0000000000"), waited])).toBeNull();
+    release();
+    await started;
+  });
+
+  it("lists the forks once and each full page of threads once, however many were deleted", async () => {
+    for (let index = 0; index < 200; index += 1) {
+      bb.thread(`t${index}`);
+      await save(`t${index}`, "One");
+    }
+    await bb.start();
+    expect(bb.lists()).toBe(2);
+    bb.stop();
+    for (const id of ["t0", "t1", "t2"]) await bb.remove(id);
+    await bb.start();
+    expect(bb.stored()).toBe(197);
+    // The forks, and a page that came back short of the threads that are gone.
+    expect(bb.lists()).toBe(4);
+  });
+
+  it("copies to every fork or to none", async () => {
+    bb.thread("a");
+    const id = await save("a", "One");
+    bb.stop();
+    bb.thread("fork", "a");
+    bb.thread("unusable", "a", { createdAt: { valueOf: () => Infinity } as never });
+    await expect(bb.start()).rejects.toThrow();
+    expect(await bb.has("fork", id)).toBe(false);
   });
 });

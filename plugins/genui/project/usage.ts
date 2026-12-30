@@ -54,8 +54,10 @@ export interface UsageSource {
 }
 
 /** A side chat is hidden, yet a person reads it. Other hidden threads belong to plugins. */
-function isRead({ visibility, originPluginId }: Thread): boolean {
-  return visibility === "visible" || originPluginId === "side-chat";
+async function listRead(sdk: BbPluginApi["sdk"]): Promise<Thread[]> {
+  const visible = await listThreads(sdk, { includeHidden: false });
+  const chats = await listThreads(sdk, { originPluginId: "side-chat" });
+  return [...new Map([...visible, ...chats].map((thread) => [thread.id, thread])).values()];
 }
 
 export function createUsage(
@@ -68,6 +70,8 @@ export function createUsage(
   let progress = { done: 0, total: 0 };
   let error: string | null = null;
   let finishedAt = 0;
+  /** Whether a page was told that a count runs: its next poll gets the outcome, not another count. */
+  let polled = false;
   /** The last finished count's report, shown until the next one finishes. */
   let report: UsageReport | null = null;
   let counted = false;
@@ -138,7 +142,7 @@ export function createUsage(
     const db = database();
     // What shows until this count is done has none of its numbers.
     if ((await isCounted()) || error !== null) currentReport();
-    const threads = (await listThreads(bb.sdk)).filter(isRead);
+    const threads = await listRead(bb.sdk);
     const rows = new Map(
       (db.prepare("SELECT * FROM usage_threads").all() as Row[]).map((row) => [row.thread_id, row]),
     );
@@ -213,11 +217,13 @@ export function createUsage(
 
   return {
     async read({ refresh }) {
-      if (running === null && (refresh || Date.now() - finishedAt > FRESH_MS)) {
+      const fresh = Date.now() - finishedAt <= FRESH_MS && (error === null || polled);
+      if (running === null && (refresh || !fresh)) {
         // Nobody waits for it; it fails only once the plugin has stopped.
         start(false).catch(() => {});
       }
       await isCounted();
+      polled = running !== null;
       return stats();
     },
     async count({ force }) {

@@ -185,6 +185,47 @@ it("doesn't call an empty count complete when counting new replies failed", asyn
   expect(container.textContent).toContain("No UI in the replies counted");
 });
 
+it.each([
+  ["numbers", done(), false],
+  ["incomplete numbers", done({ error: "1 of 2 threads couldn't be read" }), false],
+  ["no UI", done({ report: reportOf([NO_USAGE]) }), true],
+])("says it is counting from the press on, over %s", async (_, shown, shimmers) => {
+  const answers = [async () => shown];
+  const { container } = await mount(() => (answers.shift() ?? (() => new Promise(() => {})))());
+  const again = shown.error === null ? "Count again" : "Try again";
+  await waitFor(() => expect(button(container, again)).toBeDefined());
+  fireEvent.click(button(container, again));
+  await waitFor(() => expect(button(container, again)).toBeUndefined());
+  expect(container.textContent).toMatch(shimmers ? "Counting replies…" : "Counting new replies…");
+  expect(container.textContent).not.toMatch(/Counted in|Incomplete|No UI/);
+  expect(container.querySelector(".animate-pulse") !== null).toBe(shimmers);
+});
+
+it("keeps its button through a request nobody asked for", async () => {
+  const usage_stats = vi.fn(() => new Promise(() => {}));
+  usage_stats.mockResolvedValueOnce(done());
+  const { container, behavior } = await mount(usage_stats);
+  await waitFor(() => expect(container.textContent).toContain("Count again"));
+  await act(() => behavior.setRealtimeConnectionState("reconnecting"));
+  await act(() => behavior.setRealtimeConnectionState("connected"));
+  await waitFor(() => expect(usage_stats).toHaveBeenCalledTimes(2));
+  expect(button(container, "Count again")).toBeDefined();
+});
+
+it("asks again on reconnect when its first request failed while disconnected", async () => {
+  let fail!: (error: Error) => void;
+  const usage_stats = vi.fn(async (): Promise<unknown> => done());
+  usage_stats.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+  const { container, behavior } = await mount(usage_stats);
+  await act(() => behavior.setRealtimeConnectionState("reconnecting"));
+  fail(new Error("offline"));
+  await waitFor(() => expect(container.textContent).toContain("The bb server didn't answer."));
+  expect(usage_stats).toHaveBeenCalledTimes(1);
+  await act(() => behavior.setRealtimeConnectionState("connected"));
+  await waitFor(() => expect(rows(container)).toHaveLength(report.components.length));
+  expect(usage_stats).toHaveBeenCalledTimes(2);
+});
+
 it("asks no more while bb is out of reach, and again once it is back", async () => {
   const usage_stats = vi.fn(async (_input: unknown) => done({ scan: { done: 1, total: 2 } }));
   const { container, behavior } = await mount(usage_stats);

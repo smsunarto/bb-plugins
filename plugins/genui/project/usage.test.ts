@@ -18,6 +18,8 @@ function world() {
   const threads = new Map<string, { thread: Thread; replies: Reply[] }>();
   const reads: string[] = [];
   const scans = { started: 0 };
+  /** Every thread bb was asked to list. */
+  const listed = new Set<string>();
   /** Timelines being read now, and the most there were at once: a count reads two. */
   const reading = { now: 0, most: 0 };
   /** Runs once, as bb is about to read a thread's timeline. */
@@ -33,16 +35,23 @@ function world() {
           offset?: number;
           limit: number;
           includeHidden?: boolean;
+          originPluginId?: string;
           threadIds?: readonly string[];
         }) => {
           if (failing === "list") throw new Error("bb is restarting");
-          const { offset = 0, limit, includeHidden, threadIds } = args;
-          if (threadIds === undefined && offset === 0) scans.started += 1;
-          return [...threads.values()]
+          const { offset = 0, limit, includeHidden, originPluginId, threadIds } = args;
+          if (threadIds === undefined && originPluginId === undefined && offset === 0)
+            scans.started += 1;
+          const page = [...threads.values()]
             .map(({ thread }) => thread)
             .filter((thread) => includeHidden === true || thread.visibility === "visible")
             .filter((thread) => threadIds === undefined || threadIds.includes(thread.id))
+            .filter(
+              (thread) => originPluginId === undefined || thread.originPluginId === originPluginId,
+            )
             .slice(offset, offset + limit);
+          for (const { id } of page) listed.add(id);
+          return page;
         },
         timeline: async ({
           threadId,
@@ -81,6 +90,7 @@ function world() {
     host,
     reads,
     scans,
+    listed,
     reading,
     onRead: (run: () => void) => (onRead = run),
     usage: createUsage(host.bb, createDatabase(host.bb), async () => null),
@@ -219,6 +229,10 @@ describe("counting component use", () => {
     const { report } = await bb.usage.count({ force: false });
     expect(report).toMatchObject({ threads: 2, blocks: { ui: 2 } });
     expect(await blocks()).toEqual({ Card: 1, Text: 1 });
+    expect([...bb.listed]).toEqual(["a", "chat"]);
+    // One moved into the sidebar is on both lists, and counts once.
+    bb.thread("chat", [block('Text("Chat")')], { originPluginId: "side-chat" });
+    expect((await bb.usage.count({ force: false })).report!.blocks.ui).toBe(2);
   });
 
   it("counts a thread with a block nothing can parse, as broken", async () => {
@@ -426,6 +440,27 @@ describe("what the page is told", () => {
     const later = await bb.usage.count({ force: false });
     expect(later.error).toBe("bb is restarting");
     expect(later.report).toMatchObject({ threads: 1 });
+  });
+
+  it("tells a page that waits why its count failed, and counts again for the next", async () => {
+    const ask = () => bb.usage.read({ refresh: false });
+    bb.thread("a", [block('Card("A")')]);
+    bb.fail("a");
+    expect((await ask()).scan).not.toBeNull();
+    await expect.poll(async () => (await ask()).error).toContain("couldn't be read");
+    expect(bb.scans.started).toBe(1);
+    bb.fail(null);
+    expect((await ask()).scan).not.toBeNull();
+    await expect.poll(async () => (await ask()).report?.blocks.ui).toBe(1);
+    expect(bb.scans.started).toBe(2);
+  });
+
+  it("counts for a page opened just after a count in the terminal failed", async () => {
+    bb.fail("list");
+    await bb.usage.count({ force: false });
+    bb.fail(null);
+    expect((await bb.usage.read({ refresh: false })).scan).not.toBeNull();
+    await expect.poll(async () => (await bb.usage.read({ refresh: false })).scan).toBeNull();
   });
 
   it("reads in the terminal, used components only unless asked", async () => {

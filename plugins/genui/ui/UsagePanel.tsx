@@ -3,6 +3,7 @@
 // The server counts new replies when the page opens; the numbers it has show
 // meanwhile, and the page asks again until that count is done.
 import { QueryClient, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@bb-plugins/ui/empty";
@@ -26,6 +27,8 @@ function useUsage(): {
   stats: UsageStats | undefined;
   /** Why the last request failed, until the next one answers; null when it didn't. */
   failure: string | null;
+  /** Whether a count the person asked for has yet to answer. */
+  asking: boolean;
   refresh: () => void;
 } {
   const rpc = useRpc<typeof rpcContract>();
@@ -47,8 +50,8 @@ function useUsage(): {
   const { data, error, isFetching } = useQuery(
     {
       ...options,
-      // The first numbers don't wait for the live connection; asking again does, and starts anew with it.
-      enabled: ({ state }) => connected || state.data === undefined,
+      // The first request doesn't wait for the live connection; asking again does, and starts anew with it.
+      enabled: ({ state }) => connected || (state.data === undefined && state.status !== "error"),
       refetchOnWindowFocus: false,
       // Pauses while the page is hidden.
       refetchInterval: ({ state }) =>
@@ -56,10 +59,13 @@ function useUsage(): {
     },
     cache,
   );
+  const [asking, setAsking] = useState(false);
   const refresh = async () => {
+    setAsking(true);
     // A request already under way didn't ask for a new count.
     await cache.cancelQueries({ queryKey });
     await cache.fetchQuery({ ...options, queryFn: () => ask(true) }).catch(() => {});
+    setAsking(false);
   };
   const failed = error !== null && !isFetching;
   return {
@@ -69,6 +75,7 @@ function useUsage(): {
       : error instanceof CountError
         ? error.message
         : "The bb server didn't answer.",
+    asking,
     refresh: () => void refresh(),
   };
 }
@@ -82,11 +89,11 @@ export function UsagePanel({
   /** Shows a component's examples. */
   onOpen: (name: ComponentName) => void;
 }) {
-  const { stats, failure, refresh } = useUsage();
+  const { stats, failure, asking, refresh } = useUsage();
   const report = stats?.report ?? null;
   const problem = failure !== null || stats?.error != null;
   // A request that failed ends the polling, so nothing says the count goes on.
-  const counting = failure === null && stats?.scan != null;
+  const counting = asking || (failure === null && stats?.scan != null);
 
   if (report === null) {
     if (failure !== null) {

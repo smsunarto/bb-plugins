@@ -19,21 +19,21 @@ export interface Reply {
   readonly createdAt: number;
 }
 
-/** Every thread `args` asks for, hidden ones included. */
+/** Every thread `args` asks for, hidden ones included unless it says otherwise. */
 export async function listThreads(
   sdk: BbPluginApi["sdk"],
-  args: Omit<Parameters<Threads["list"]>[0], "limit" | "offset" | "includeHidden"> = {},
+  args: Omit<Parameters<Threads["list"]>[0], "limit" | "offset"> = {},
 ): Promise<Thread[]> {
   const threads: Thread[] = [];
   for (;;) {
     const page = await sdk.threads.list({
-      ...args,
       includeHidden: true,
+      ...args,
       limit: LIST_PAGE,
       offset: threads.length,
     });
     threads.push(...page);
-    if (page.length < LIST_PAGE) return threads;
+    if (page.length < LIST_PAGE || threads.length === args.threadIds?.length) return threads;
   }
 }
 

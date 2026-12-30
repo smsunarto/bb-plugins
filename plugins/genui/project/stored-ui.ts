@@ -65,7 +65,7 @@ export interface StoredUis {
   /** Whether `read` finds it, without unpacking it. */
   has(threadId: string, id: string): Promise<boolean>;
   /** Gives a new fork or side chat what its source may read. Repeating it changes nothing. */
-  inherit(fork: Fork): void;
+  inherit(fork: Fork): Promise<void>;
   /** Forgets a deleted thread's UIs, except those its forks have. */
   release(thread: Fork): Promise<void>;
   /** Catches up on threads made and deleted while the plugin wasn't running. */
@@ -90,11 +90,13 @@ export function createStoredUis(
       .get(id, threadId) as Row | undefined;
   }
 
+  /** The part of a sweep that gives forks their UIs, while it runs. */
+  let catchingUp: Promise<void> | null = null;
   /** Releases and sweeps, one after the other; null once all are done. */
   let tidying: Promise<void> | null = null;
   function tidy(work: () => Promise<void>): Promise<void> {
     const run = tidying === null ? work() : tidying.then(work);
-    // The next one, and a read that waits, goes on whether or not this one failed.
+    // The next one goes on whether or not this one failed.
     const settled: Promise<void> = run
       .catch(() => {})
       .then(() => {
@@ -104,11 +106,11 @@ export function createStoredUis(
     return run;
   }
 
-  /** `find`, once more after a sweep still under way: a fork it hasn't reached yet has no UIs. */
+  /** `find`, once more after a catch-up still under way: a fork it hasn't reached yet has no UIs. */
   async function findSettled(threadId: string, id: string): Promise<Row | undefined> {
     const row = find(threadId, id);
-    if (row !== undefined || tidying === null) return row;
-    await tidying;
+    if (row !== undefined || catchingUp === null) return row;
+    await catchingUp;
     return find(threadId, id);
   }
 
@@ -123,7 +125,7 @@ export function createStoredUis(
       .prepare(
         `INSERT OR IGNORE INTO stored_ui_threads (thread_id, ui)
          SELECT ?, ui FROM stored_ui_threads JOIN stored_ui ON seq = ui
-         WHERE thread_id = ? AND created_at < ?`,
+         WHERE thread_id = ? AND created_at <= ?`,
       )
       .run(id, sourceThreadId, createdAt);
   }
@@ -131,7 +133,9 @@ export function createStoredUis(
   /** Gives forks what their sources may read, oldest first: a fork's source has its UIs before the fork asks. */
   async function inheritAll(args: { readonly sourceThreadId?: string }): Promise<void> {
     const forks = await listThreads(bb.sdk, { ...args, originKind: "fork" });
-    for (const fork of forks.sort((a, b) => a.createdAt - b.createdAt)) inherit(fork);
+    database().transaction(() => {
+      for (const fork of forks.sort((a, b) => a.createdAt - b.createdAt)) inherit(fork);
+    })();
   }
 
   /** Whether bb says the thread is deleted. A list can leave a thread out for other reasons. */
@@ -151,21 +155,33 @@ export function createStoredUis(
     const held = db.prepare("SELECT 1 FROM stored_ui_threads WHERE thread_id = ? LIMIT 1");
     if (held.get(thread.id) === undefined) return;
     await inheritAll({ sourceThreadId: thread.id });
+    drop(thread.id);
+  }
+
+  /** Deletes what only this thread could still read. */
+  function drop(threadId: string): void {
+    const db = database();
     db.transaction(() => {
       const released = db
         .prepare("DELETE FROM stored_ui_threads WHERE thread_id = ? RETURNING ui")
-        .all(thread.id) as { ui: number }[];
-      const drop = db.prepare(
+        .all(threadId) as { ui: number }[];
+      const dropUi = db.prepare(
         "DELETE FROM stored_ui WHERE seq = ? AND NOT EXISTS (SELECT 1 FROM stored_ui_threads WHERE ui = seq)",
       );
-      for (const { ui } of released) drop.run(ui);
+      for (const { ui } of released) dropUi.run(ui);
     })();
   }
 
   async function sweepNow(): Promise<void> {
     const held = database().prepare("SELECT DISTINCT thread_id FROM stored_ui_threads");
     if (held.get() === undefined) return;
-    await inheritAll({});
+    const inherited = inheritAll({});
+    catchingUp = inherited
+      .catch(() => {})
+      .then(() => {
+        catchingUp = null;
+      });
+    await inherited;
     const owners = (held.all() as { thread_id: string }[]).map((row) => row.thread_id);
     for (let at = 0; at < owners.length; at += LIST_PAGE) {
       const threadIds = owners.slice(at, at + LIST_PAGE);
@@ -173,7 +189,7 @@ export function createStoredUis(
       const known = new Set(threads.map((thread) => thread.id));
       for (const id of threadIds) {
         if (known.has(id) || !(await isDeleted(id))) continue;
-        await releaseNow({ id, sourceThreadId: null, createdAt: 0 });
+        drop(id);
       }
     }
   }
@@ -218,7 +234,11 @@ export function createStoredUis(
       return (await findSettled(threadId, id)) !== undefined || (await pilot(id)) !== null;
     },
 
-    inherit,
+    async inherit(fork) {
+      // Its source may be a fork that the catch-up hasn't reached yet.
+      if (catchingUp !== null) await catchingUp;
+      inherit(fork);
+    },
     release: (thread) => tidy(() => releaseNow(thread)),
     sweep: () => tidy(sweepNow),
   };

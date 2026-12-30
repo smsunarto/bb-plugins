@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { ExperimentalCodeFenceRendererProps } from "@get-bb/plugin-sdk/app";
@@ -29,8 +30,11 @@ it("holds both saved heights on first load, retries with the latest text and rem
   rememberHeight("bb.genui.state:storage001", 720, 285);
   rememberHeight("bb.genui.state:m_1#storage002", 720, 333);
   const reply = (code: string) => <ReplyFence {...props} status="closed" code={code} />;
-  const first = render(reply("initial"));
-  const stored = render(
+  // By its own component, so a rerender keeps the block.
+  const mount = (ui: ReactElement) =>
+    renderSlot({ component: ui.type } as never, ui.props as never);
+  const first = mount(reply("initial"));
+  const stored = mount(
     <ReplyDirective
       attributes={{ id: "storage001" }}
       source=""
@@ -40,7 +44,7 @@ it("holds both saved heights on first load, retries with the latest text and rem
   );
   expect(first.container.querySelector<HTMLElement>(".animate-pulse")?.style.height).toBe("431px");
   expect(stored.container.querySelector<HTMLElement>(".animate-pulse")?.style.height).toBe("285px");
-  const own = render(
+  const own = mount(
     <ReplyDirective
       attributes={{ id: "storage002" }}
       source=""
@@ -49,17 +53,18 @@ it("holds both saved heights on first load, retries with the latest text and rem
     />,
   );
   expect(own.container.querySelector<HTMLElement>(".animate-pulse")?.style.height).toBe("333px");
-  own.unmount();
+  own.lifecycle.unmount();
   const retry = await first.findByRole("button", { name: "Retry" });
-  stored.unmount();
-  first.rerender(reply("latest"));
+  stored.lifecycle.unmount();
+  first.lifecycle.rerender(reply("latest"));
+  expect(first.getByRole("button", { name: "Retry" })).toBe(retry);
   vi.doMock("./renderers", () => ({ Fence, Directive }));
   fireEvent.click(retry);
   expect(first.container.querySelector(".animate-pulse")).not.toBeNull();
   await act(async () => {});
   await first.findByText("latest");
-  first.unmount();
-  const warm = render(reply("warm"));
+  first.lifecycle.unmount();
+  const warm = mount(reply("warm"));
   expect(warm.container.textContent).toBe("warm");
 });
 
@@ -80,4 +85,21 @@ it("keeps a ::ui line's place unchanged from its code loading to its UI loading"
     return [box.className, box.style.height, box.getAttribute("aria-label")];
   });
   expect(boxes[0]).toEqual(boxes[1]);
+});
+
+it("holds still while its code loads when the Animations setting is off", async () => {
+  localStorage.setItem("bb.genui.animationsOff", "1");
+  vi.resetModules();
+  vi.doMock("./renderers", () => new Promise(() => {}));
+  const cold = await import("./reply");
+  const line = { attributes: { id: "storage004" }, source: "", message, openWorkspaceFile: null };
+  const fence = { ...props, status: "closed", code: "" };
+  for (const [component, slotProps] of [
+    [cold.ReplyDirective, line],
+    [cold.ReplyFence, fence],
+  ]) {
+    const { container } = renderSlot({ component } as never, slotProps as never);
+    expect(container.querySelector('[data-genui-motion="off"].animate-pulse')).not.toBeNull();
+  }
+  localStorage.clear();
 });

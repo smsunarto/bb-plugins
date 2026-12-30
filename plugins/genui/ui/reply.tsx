@@ -5,6 +5,7 @@ import type {
 import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useEffect, useState } from "react";
+import { useMotionScope } from "./components/motionSetting";
 import { DirectiveSkeleton } from "./DirectiveSkeleton";
 import { fenceStateKey, loadingHeight } from "./reservedHeight";
 
@@ -30,6 +31,7 @@ export function loadRenderers() {
 // Unlike a page, a fence lives inside the scrolling conversation. Hold the
 // last height while its code arrives, just as we do while its data loads.
 function ReplyBlock(props: Reply) {
+  const motion = useMotionScope();
   const [views, setViews] = useState<Renderers | "loading" | "failed">(() => ready ?? "loading");
   useEffect(() => {
     if (views !== "loading") return;
@@ -64,6 +66,7 @@ function ReplyBlock(props: Reply) {
     if ("directive" in props)
       return (
         <DirectiveSkeleton
+          {...motion}
           attributes={props.directive.attributes}
           message={props.directive.message}
         />
@@ -72,6 +75,7 @@ function ReplyBlock(props: Reply) {
     const height = loadingHeight(fenceStateKey(message.id, language, index), language);
     return (
       <Skeleton
+        {...motion}
         aria-label="Loading block"
         aria-busy="true"
         className="w-full motion-reduce:animate-none"
