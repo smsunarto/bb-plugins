@@ -123,9 +123,8 @@ type Caller = Pick<ExperimentalPluginRpcHandlerContext, "experimental_caller">;
  * Google Cloud billing and removing an account are the user's to change. Their
  * click, `bb` and agents all come as "client"; bb tells only plugins apart.
  */
-function notFromPlugins({ experimental_caller: caller }: Caller): void {
-  if (caller.kind !== "client") throw new Error("Only the user can change this");
-}
+const isUser = ({ experimental_caller: caller }: Caller) => caller.kind === "client";
+const usersOnly = () => new Error("Only the user can change this");
 
 /** The Antigravity menu's RPC handlers. */
 export function createAntigravityBilling(deps: AntigravityBillingDeps) {
@@ -193,11 +192,13 @@ export function createAntigravityBilling(deps: AntigravityBillingDeps) {
       input: z.output<typeof setAntigravityBillingInputSchema>,
       caller: Caller,
     ) {
-      if (input.mode === "cloud" || (await billsGoogleCloud(bb))) notFromPlugins(caller);
+      const user = isUser(caller);
+      if (!user && (input.mode === "cloud" || (await billsGoogleCloud(bb)))) throw usersOnly();
       if (input.mode === "plan" && input.account !== undefined) {
         await requireSwitcher().auto.pick(input.account.toLowerCase());
       }
-      await setMode(input.mode);
+      // A plugin only picks an account, so Google Cloud stays as the user sets it meanwhile.
+      if (user) await setMode(input.mode);
       return read();
     },
 
@@ -220,9 +221,10 @@ export function createAntigravityBilling(deps: AntigravityBillingDeps) {
       caller: Caller,
     ) {
       const { auto, login } = requireSwitcher();
-      if (await billsGoogleCloud(bb)) notFromPlugins(caller);
+      const user = isUser(caller);
+      if (!user && (await billsGoogleCloud(bb))) throw usersOnly();
       await auto.signIn(() => login.finish(input.loginId, input.code));
-      await setMode("plan");
+      if (user) await setMode("plan");
       return read();
     },
 
@@ -235,7 +237,7 @@ export function createAntigravityBilling(deps: AntigravityBillingDeps) {
       input: z.output<typeof removeAntigravityAccountInputSchema>,
       caller: Caller,
     ) {
-      notFromPlugins(caller);
+      if (!isUser(caller)) throw usersOnly();
       await requireSwitcher().auto.remove(input.email.toLowerCase());
       return read();
     },

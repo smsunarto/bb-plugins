@@ -1110,3 +1110,64 @@ test("F13: an account that can't sign in doesn't count for when the first is bac
   });
   expect((await m.view()).allOutUntil).toBe(START + 2 * HOUR);
 });
+
+// What the third review reproduced.
+
+test("F25: Google Cloud turned on while the end of a turn waits its turn: nothing changes", async () => {
+  const m = machine();
+  await m.turn("t1");
+  let signedIn = () => {};
+  const signIn = m.auto.signIn(() => new Promise((resolve) => (signedIn = resolve)));
+  const end = m.end("t1", NOTICE);
+  // Everything it can find out before its place in the queue comes is found out.
+  await sleep(5);
+  m.world.cloud = true;
+  signedIn();
+  await signIn;
+  await end;
+  expect([m.signedIn(), m.world.writes, await m.outs()]).toEqual([A, [], {}]);
+  expect(m.world.resumed).toEqual([]);
+});
+
+test("F26: an ending with nothing to do holds no start up", async () => {
+  const never = { text: new Promise<string>(() => {}), failed: false, resume: true };
+  const off = machine([A, B], { admitMs: 400 });
+  await off.auto.setEnabled(false);
+  await off.turn("t1");
+  // Turns of another machine have no account here.
+  for (const [m, id] of [
+    [machine([A, B], { admitMs: 400 }), "elsewhere"],
+    [off, "t1"],
+  ] as const) {
+    m.world.running.delete(id);
+    void m.auto.ended(id, never);
+    expect(await Promise.race([m.turn("t2"), sleep(100, "held up")])).toBe(A);
+  }
+});
+
+test("F26: endings that are slow to read together take half of a start's time", async () => {
+  const m = machine([A, B], { admitMs: 600 });
+  const ids = ["t1", "t2", "t3"];
+  for (const id of ids) await m.turn(id);
+  for (const id of ids) {
+    m.world.running.delete(id);
+    void m.auto.ended(id, { text: new Promise(() => {}), failed: false, resume: true });
+  }
+  expect(await m.turn("t4")).toBe(A);
+});
+
+test("F27: a turn that ends and is followed by another while bb lists the running ones", async () => {
+  const m = machine();
+  await m.turn("t1");
+  m.world.running.delete("t1");
+  const listing = hold(m.world, "duringRunning");
+  const check = m.auto.tick();
+  await listing.reached;
+  await m.end("t1");
+  expect(await m.turn("t1")).toBe(A);
+  listing.release();
+  await check;
+  await m.auto.pick(B);
+  // It still runs, so a message joins it.
+  expect(await m.auto.accountFor("t1", "gemini")).toBe(A);
+});

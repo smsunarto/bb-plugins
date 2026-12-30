@@ -152,13 +152,14 @@ export function createAntigravityAutoSwitch(deps: AutoSwitchDeps) {
 
   /** Bring turns that started before this plugin loaded, or ended unheard, in line with bb. */
   async function followRunning(): Promise<void> {
-    const before = new Map([...turns].map(([id, turn]) => [id, turn.inUseUntil]));
+    const before = new Map([...turns].map(([id, turn]) => [id, { turn, ...turn }]));
     const running = new Set(await threads.running());
     for (const id of new Set([...before.keys(), ...running])) {
       // What started or ended while bb answered is left alone: those events are newer.
-      if (turns.get(id)?.inUseUntil !== before.get(id)) continue;
+      const [turn, was] = [turns.get(id), before.get(id)];
+      if (turn !== was?.turn || turn?.inUseUntil !== was?.inUseUntil) continue;
       if (running.has(id)) await started(id);
-      else if (before.get(id) === RUNNING) turnOf(id).inUseUntil = 0;
+      else if (turn?.inUseUntil === RUNNING) turn.inUseUntil = 0;
     }
     await serial(() =>
       change((state) => {
@@ -259,8 +260,8 @@ export function createAntigravityAutoSwitch(deps: AutoSwitchDeps) {
 
     /**
      * A turn ended. It takes its place in the queue at once, so the next turn of any
-     * thread starts after a run-out has been dealt with. That one's time is limited too,
-     * so it waits for half of it at most; an ending that takes longer to read queues again.
+     * thread starts after a run-out has been dealt with. That one's time is limited too: an
+     * ending that can't be read within half of it leaves the queue, and joins it again then.
      */
     async ended(threadId: string, ending: Ending): Promise<void> {
       const turn = turnOf(threadId);
@@ -269,30 +270,29 @@ export function createAntigravityAutoSwitch(deps: AutoSwitchDeps) {
         const stop = turnStop(await ending.text, now(), ending.failed);
         if (stop === null) return null;
         const { group, requestId } = await latest(threadId);
-        return (await deps.cloud()) ? null : { ...stop, group: turn.group ?? group, requestId };
+        return { ...stop, group: turn.group ?? group, requestId };
       })().catch(warn("Antigravity turn's ending not read"));
+      const inTime = within(admitMs / 2, () => stopped.then(() => true), false);
       let account: string | undefined;
       /** Resolves with the message to go on from, when another account is in place for it. */
       const dealWith = async (): Promise<string | null> => {
         const stop = await stopped;
         if (stop === null || account === undefined) return null;
         const { view, state } = await read();
-        if (!state.enabled || view.accounts.length < 2) return null;
+        if (!state.enabled || view.accounts.length < 2 || (await deps.cloud())) return null;
         recordStop(state, account, stop, now());
         await saveSwitchState(kv, state);
         const active = await settle(view, state, stop.group, true);
-        const groups = [stop.group ?? state.group];
-        const goesOn =
-          active !== null && active !== account && usable(state, active, groups, now());
-        return goesOn ? stop.requestId : null;
+        if (active === null || active === account) return null;
+        return usable(state, active, [stop.group ?? state.group], now()) ? stop.requestId : null;
       };
       const dealt = await serial(async () => {
         await change((state) => {
-          account = state.turns[threadId];
+          if (state.enabled) account = state.turns[threadId];
           delete state.turns[threadId];
         });
-        const inTime = await within(admitMs / 2, () => stopped.then(() => true), false);
-        return inTime && dealWith();
+        // On another machine, or with switching off, there is nothing to wait for.
+        return account === undefined ? null : (await inTime) && dealWith();
       });
       const requestId = dealt === false ? await stopped.then(() => serial(dealWith)) : dealt;
       if (requestId === null || !ending.resume) return;
