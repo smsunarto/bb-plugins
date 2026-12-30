@@ -63,6 +63,14 @@ const shows = (page: Page, selector: string, wanted = true) =>
     [selector, wanted] as const,
     `${selector} ${wanted ? "shown" : "gone"}`,
   );
+/** The browser has told of what has a size, which it does by its own frames. */
+const sized = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        new ResizeObserver((_, own) => (own.disconnect(), done())).observe(document.body);
+      }),
+  );
 const named = (name: string) => `button[aria-label="${name}"]`;
 
 /** Draws the banner; `ready` is what shows once it has read all it needs. */
@@ -366,6 +374,223 @@ test(
   }),
 );
 
+const place = (page: Page, name: string) =>
+  button(page, name).evaluate((each) => {
+    const { left, top, right, bottom } = each.getBoundingClientRect();
+    return [left, top, right, bottom];
+  });
+/** Ship's word, without the room it keeps for the other one. */
+const word = (page: Page, name: string) => button(page, name).textContent();
+
+test(
+  "Ship the banner is drawn with counts at once, before its review, and stays where it is",
+  everywhere(async (page, size) => {
+    await draw(page, { unreviewed: true, few: true }, named("Ship BBP-1"));
+    const at = await place(page, "Ship BBP-1");
+    const middle = await middleOf(button(page, "Ship BBP-1"));
+    await counts(page, middle, size);
+    expect(await word(page, "Ship BBP-1"), size).toBe("Checking…");
+    // It takes no second press, however late, nor a key.
+    await pass(page, 1000);
+    await page.mouse.click(middle.x, middle.y);
+    await button(page, "Ship BBP-1").focus();
+    await page.keyboard.press("Space");
+    await pass(page, 20);
+    expect(await sent(page), size).toEqual(["shipReady"]);
+    expect(await place(page, "Ship BBP-1"), size).toEqual(at);
+  }),
+);
+
+test(
+  "Ship of a change that comes later, before its review: a press on its way asks nothing",
+  everywhere(async (page, size) => {
+    await mount(page, { unreviewed: true, late: true }, "Ship BBP-2");
+    await page.evaluate(() => window.captain.arrive());
+    await shows(page, named("Ship BBP-1"));
+    const at = await middleOf(button(page, "Ship BBP-1"));
+    await page.mouse.click(at.x, at.y);
+    await pass(page, 20);
+    expect([await sent(page), await word(page, "Ship BBP-1")], size).toEqual([[], "Ship"]);
+    await pass(page, SETTLE_MS);
+    await counts(page, at, size);
+    expect(await word(page, "Ship BBP-1"), size).toBe("Checking…");
+  }),
+);
+
+test(
+  "Ship stands still as its review comes in, and only a reason that was on screen goes along",
+  everywhere(async (page, size) => {
+    for (const [wait, says] of [
+      [20, null],
+      [SETTLE_MS, "2 checks failed"],
+    ] as const) {
+      await mount(page, { unreviewed: true }, "Ship BBP-1");
+      const names = [1, 2, 3].map((n) => `Ship BBP-${n}`);
+      const places = () => Promise.all(names.map((name) => place(page, name)));
+      const before = await places();
+      await page.evaluate(() => window.captain.review());
+      await until(page, () => document.body.textContent.includes("2 checks failed"), null, "it");
+      expect(await places(), size).toEqual(before);
+      await sized(page);
+      await pass(page, wait);
+      await counts(page, await middleOf(button(page, "Ship BBP-3")), size);
+      expect(await page.evaluate(() => window.captain.state().seen), `${size}, ${wait} ms`).toEqual(
+        [says],
+      );
+      expect(await places(), size).toEqual(before);
+    }
+  }),
+);
+
+/** Where a reason of an opened question is: the list's scroll that has it there, in windows so low. */
+const PLACES: Record<
+  string,
+  { height: number; seen: boolean; to: (badge: DOMRect) => number; leaves?: boolean }
+> = {
+  "in view": { height: 667, seen: true, to: ({ top }) => top - 60 },
+  "in view of a lower window": { height: 495, seen: true, to: ({ top }) => top - 60 },
+  "above it, with Retry checks in view": {
+    height: 495,
+    seen: false,
+    to: ({ bottom }) => bottom + 1,
+  },
+  "under the answers": { height: 667, seen: false, to: () => 0 },
+  "gone under them just before": {
+    height: 667,
+    seen: false,
+    to: ({ top }) => top - 60,
+    leaves: true,
+  },
+};
+test.each(Object.entries(PLACES))(
+  "a reason goes along only from where it can be read: %s",
+  async (_, { height, seen, to, leaves = false }) => {
+    await everywhere(
+      async (page, size) => {
+        await draw(page, { unreviewed: true, steps: true }, named("Ship BBP-3"));
+        await toggle(page, "ask:a3");
+        await page.evaluate(() => window.captain.review());
+        await shows(page, "[data-testid=ship-checks-badge]");
+        const at = await page.evaluate(() => {
+          const [body, badge] = ["[data-captain-body]", "[data-testid=ship-checks-badge]"].map(
+            (each) => document.querySelector(each)!.getBoundingClientRect(),
+          );
+          const { scrollTop } = document.querySelector("[data-captain-body]")!;
+          const by = scrollTop - body!.top;
+          return { top: badge!.top + by, bottom: badge!.bottom + by } as DOMRect;
+        });
+        await page.evaluate((top) => {
+          document.querySelector("[data-captain-body]")!.scrollTop = top;
+        }, to(at));
+        const front = await page.evaluate(() => {
+          const badge = document.querySelector("[data-testid=ship-checks-badge]")!;
+          const { x, y, width, height: tall } = badge.getBoundingClientRect();
+          return badge.contains(document.elementFromPoint(x + width / 2, y + tall / 2));
+        });
+        expect(front, size).toBe(seen || leaves);
+        await sized(page);
+        await pass(page, 900);
+        await page.evaluate((left) => {
+          if (left) document.querySelector("[data-captain-body]")!.scrollTop = 0;
+        }, leaves);
+        await pass(page, 40);
+        const answers = '[data-captain-item="ask:a3"] [data-captain-ship-answers] button';
+        await page.locator(answers).first().focus();
+        await page.keyboard.press("Space");
+        await pass(page, 20);
+        const state = await page.evaluate(() => window.captain.state());
+        expect(state.seen, size).toEqual([seen ? "2 checks failed" : null]);
+      },
+      [[390, height, 358]],
+    )();
+  },
+);
+
+/** A long question: its reason not to ship can be far from Ship. */
+const LONG: Record<string, { tab?: "overview"; reread?: boolean; height: number }> = {
+  "the Overview": { tab: "overview", height: 500 },
+  "the banner in a low window": { height: 445 },
+  "the banner in a taller one": { height: 667 },
+  "the banner, whose review is read again": { height: 1200, reread: true },
+};
+test.each(Object.entries(LONG))(
+  "what the server found is brought into view, and the press after that ships: %s",
+  async (_, { tab, reread = false, height }) => {
+    const page = await pages.open(358, { viewport: { width: 390, height }, hasTouch: true });
+    await drawBanner(page, { ...(tab && { tab }), reread, refused: reread ? 8 : 30 });
+    if (tab) await page.addStyleTag({ content: "body{height:auto;display:block}" });
+    const row = page.locator("button[aria-expanded]", { hasText: "Change 3" });
+    await until(page, () => document.body.textContent.includes("Change 3"), null, "the question");
+    if ((await row.getAttribute("aria-expanded")) === "false")
+      await row.evaluate((toggle: HTMLElement) => toggle.click());
+    await shows(page, "[data-captain-ship-answers]");
+    const ship = page.locator("[data-captain-ship-answers] button").first();
+    /** Presses Ship after it stood still for a while, and what the press took along. */
+    const press = async (after = 700) => {
+      // As far as the user has to scroll for it, and no further.
+      await ship.evaluate((button) => button.scrollIntoView({ block: "nearest" }));
+      await sized(page);
+      await pass(page, after);
+      const at = await middleOf(ship);
+      const before = await page.evaluate(() => window.captain.state().seen.length);
+      await page.mouse.click(at.x, at.y);
+      await until(
+        page,
+        (sent) => {
+          const answers = document.querySelector("[data-captain-ship-answers]");
+          const { length } = window.captain.state().seen;
+          return length === sent && !answers?.textContent.includes("Checking…");
+        },
+        before + 1,
+        "the server's answer to this press",
+      );
+      return page.evaluate(() => window.captain.state().seen.at(-1));
+    };
+    const reasonShows = () =>
+      page.evaluate(() => {
+        const reason = document.querySelector(
+          "[data-testid=ship-hold], [data-testid=ship-checks-badge]",
+        )!;
+        const { x, y, height: tall } = reason.getBoundingClientRect();
+        return reason.contains(document.elementFromPoint(x + 1, y + tall / 2));
+      });
+    if (reread) {
+      const more = page.getByRole("button", { name: "Show more" });
+      if ((await more.count()) > 0) await more.evaluate((each: HTMLElement) => each.click());
+      // At the list's end the reason is just over its top edge.
+      await page.evaluate(() => {
+        const [body, reason] = ["[data-captain-body]", "[data-testid=ship-checks-badge]"].map(
+          (each) => document.querySelector<HTMLElement>(each)!,
+        );
+        const over = reason!.getBoundingClientRect().bottom - body!.getBoundingClientRect().top;
+        const height = body!.scrollHeight - body!.scrollTop - over + 8;
+        body!.style.height = body!.style.maxHeight = `${height}px`;
+        body!.scrollTop = body!.scrollHeight;
+      });
+      expect(await reasonShows()).toBe(false);
+    }
+    expect(await press()).toBeNull();
+    if (reread) {
+      await page.evaluate(() => window.captain.review());
+      await pass(page, 100);
+    }
+    expect(await reasonShows()).toBe(true);
+    if (height === 667) {
+      // The user reads on, and the answers stay in view.
+      await page.locator("[data-captain-body]").evaluate((body) => {
+        body.scrollTop = body.scrollHeight;
+      });
+      expect(await reasonShows()).toBe(false);
+      expect(await press()).toBeNull();
+      expect(await reasonShows()).toBe(true);
+      // Its half second starts as it is brought back, however long it stood out of view.
+      expect(await press(40)).toBeNull();
+    }
+    expect(await press()).toBe("2 checks failed");
+    await page.context().close();
+  },
+);
+
 /** Moves long past, after which the row stands still: the first press has to count. */
 const LONG_AGO: Record<string, (page: Page, width: number) => Promise<unknown>> = {
   "a wider and taller window": (page, width) =>
@@ -448,6 +673,56 @@ const paneShows = (page: Page, shown: boolean) =>
   page.evaluate((value) => {
     document.body.style.display = value ? "" : "none";
   }, shown);
+/** Hides a row's reason, by what `away` does, and shows it again. */
+const AWAY: Record<
+  string,
+  { few?: boolean; away: (page: Page, gone: boolean) => Promise<unknown> }
+> = {
+  "the page": { away: hide },
+  "the pane": { away: (page, gone) => paneShows(page, !gone) },
+  "a phone's fold": {
+    few: true,
+    away: async (page, gone) => {
+      if (!gone) await page.evaluate(() => window.captain.unfold());
+    },
+  },
+};
+test.each(Object.entries(AWAY))(
+  "%s hid the reason not to ship: it goes along once it was on screen for half a second",
+  async (_, { few = false, away }) => {
+    await everywhere(
+      async (page, size) => {
+        for (const wait of [40, SETTLE_MS + 100]) {
+          await draw(page, { unreviewed: true, few }, "[data-captain-item]");
+          await pass(page, 1000);
+          await away(page, true);
+          await page.evaluate(() => window.captain.review());
+          await until(
+            page,
+            () => document.body.textContent.includes("2 checks failed"),
+            null,
+            "it",
+          );
+          await pass(page, 1200);
+          await away(page, false);
+          await shows(page, named("Ship BBP-3"));
+          await sized(page);
+          await pass(page, wait);
+          await button(page, "Ship BBP-3").focus();
+          await page.keyboard.press("Space");
+          await pass(page, 20);
+          const { sent: answers, seen } = await page.evaluate(() => window.captain.state());
+          expect([answers, seen], `${size}, ${wait} ms`).toEqual([
+            ["shipReady"],
+            [wait === 40 ? null : "2 checks failed"],
+          ]);
+        }
+      },
+      few ? WINDOWS.slice(1) : WINDOWS,
+    )();
+  },
+);
+
 test(
   "a pane that is shown again, or for the first time",
   everywhere(async (page, size) => {
@@ -937,18 +1212,26 @@ async function tapCancelTwice(scene: Scene, from: string, open: (page: Page) => 
   );
   return came;
 }
-test("a double tap on Cancel of a change's box, where Ship comes back, ships nothing", async () => {
-  const came = await tapCancelTwice({}, named("Ship BBP-1"), (page) => toggle(page, "ask:a1"));
-  for (const width of [320, 390, 430])
-    expect(came).toContainEqual(expect.stringMatching(new RegExp(`^${width} Ship`, "u")));
-}, 120_000);
+test.each([
+  ["", {}],
+  [" before its review is in", { unreviewed: true }],
+])(
+  "a double tap on Cancel of a change's box, where Ship comes back, ships nothing%s",
+  async (_, scene) => {
+    const came = await tapCancelTwice(scene, named("Ship BBP-1"), (page) => toggle(page, "ask:a1"));
+    for (const width of [320, 390, 430])
+      expect(came).toContainEqual(expect.stringMatching(new RegExp(`^${width} Ship`, "u")));
+  },
+  120_000,
+);
 test.each([
   ["change", {}, "Change 1"],
+  ["change that has no review yet", { unreviewed: true }, "Change 1"],
   ["plan", PLANS, "Approve plan 1"],
 ] as const)(
   "nor does one in the Overview answer or dismiss a %s",
   async (_, scene, title) => {
-    const row = `button[aria-controls]:has([title="${title}"])`;
+    const row = `button[aria-expanded]:has([title="${title}"])`;
     const came = await tapCancelTwice({ ...scene, tab: "overview" }, row, async (page) => {
       const closed = page.locator(`${row}[aria-expanded="false"]`);
       if ((await closed.count()) > 0) await closed.tap();

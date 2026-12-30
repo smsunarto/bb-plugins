@@ -550,14 +550,21 @@ export const captainContract = defineRpcContract({
     output: resolveOutput,
   },
   /**
-   * Ship on one click, from a banner row or Ship N ready. Each change is read again first, and one
-   * that no longer passes `shipHold` stays open with the reason. The rest are answered Ship as
-   * `resolveAsk` does.
+   * Ship, wherever the user presses it. Each change is read again first, and one that something
+   * speaks against (`shipHold`) stays open with the reason, unless the user had read just that.
+   * The rest are answered Ship as `resolveAsk` does.
    */
   shipReady: {
     experimental_description:
-      "Answer Ship to several Captain ship questions as the banner's Ship N ready does. Each change is read again first; one with a new commit, or whose review or checks no longer pass, is left open and named with the reason.",
-    input: z.object({ captainId: threadId, askIds: z.array(askId).min(1).max(50) }).strict(),
+      "Answer Ship to Captain ship questions. One that does not pass a fresh check stays open, unless seen names the reason.",
+    input: z
+      .object({
+        captainId: threadId,
+        askIds: z.array(askId).min(1).max(50),
+        /** What the user had read against the change as they pressed Ship; for one question alone. */
+        seen: z.string().max(64).optional(),
+      })
+      .strict(),
     output: z
       .object({
         results: z.array(
@@ -567,6 +574,11 @@ export const captainContract = defineRpcContract({
               state: z.enum(["answered", "undelivered", "stopped"]),
               /** Why it did not ship, or did not reach the Captain yet; null when it did. */
               reason: z.string().nullable(),
+              failed: z.boolean().optional(),
+              /** It can no longer ship: a new commit, or its pull request is merged or closed. */
+              over: z.boolean().optional(),
+              /** When this was read, by the clock of `shipReview`'s `readAt`. */
+              at: z.number(),
             })
             .strict(),
         ),

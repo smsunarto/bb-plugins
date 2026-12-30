@@ -605,7 +605,12 @@ const SURFACES: Surface[] = [
     { asks: [...READY_SHIPS, SNOOZED], notes: UPDATES },
     /Sending 3/u,
     [TASK_TITLE],
-    (slot) => U.clickFound(slot, /^Ship 3/u),
+    async (slot) => {
+      const button = await U.findBtn(slot, /^Ship 3/u);
+      // Its number has to have stood there for a while.
+      const now = performance.now() + 550;
+      U.mouse(button, 1, { at: now });
+    },
     { ...activeTasks(IP_TASKS), shipReady: () => new Promise(() => {}) },
   ),
   bSurf("two rows, only running", {}, TASK_TITLE, [TASK_TITLE], few, activeTasks(IP_TASKS)),
@@ -2381,7 +2386,8 @@ describe("Dismiss has a place of its own", () => {
           }),
         );
         expect(whole.length).toBeGreaterThan(0);
-        expect(whole.every(Boolean), "2 checks failed").toBe(true);
+        // At the narrowest it gives way to the task's key.
+        if (width > 300) expect(whole.every(Boolean), "2 checks failed").toBe(true);
       }),
     60_000,
   );
@@ -2654,9 +2660,9 @@ test.each([
             // The banner's clock, an icon alone, is the row's last.
             buttons: [...el.querySelectorAll("button:not([data-captain-snooze])")].map((b) => {
               const r = b.getBoundingClientRect();
-              const texts = [...b.querySelectorAll<HTMLElement>("span:not(.sr-only)")].filter(
-                (span) => span.textContent !== "",
-              );
+              const texts = [
+                ...b.querySelectorAll<HTMLElement>("span:not(.sr-only, :has(*))"),
+              ].filter((span) => span.textContent !== "");
               const label = texts[0]!;
               const style = getComputedStyle(label);
               return {
@@ -2871,59 +2877,258 @@ describe("a ship question holds its height while its review loads", () => {
   );
 });
 
-test.each(["banner", "Overview"] as const)(
-  "Ship, Request changes and View diff of the %s come up in the places kept for them",
+const SHIP_PLACES = ["row", "lone row", "opened question", "Overview"] as const;
+test.each(SHIP_PLACES)(
+  "Ship of the %s, and Request changes beside it, have one place and size: before the review, whatever that says, and while it is checked",
   async (where) => {
-    const queue = { asks: [ship, decision] };
-    const loading: Overrides = { shipReview: () => new Promise(() => {}) };
-    const loaded: Overrides = {
-      shipReview: () => ({ summary: F.shipSummary, liveHead: "matched", unavailableReason: null }),
-    };
-    const row = where === "banner" ? `[data-captain-item="${ship.key}"]` : "body";
-    const places: Record<string, number[]>[][] = [];
-    for (const rpc of [loading, loaded]) {
-      const slot = where === "banner" ? renderBanner(queue, rpc) : renderOverview(queue, rpc);
+    const queue = { asks: where === "lone row" ? [ship] : [ship, decision] };
+    const never = () => new Promise<never>(() => {});
+    const says = (o: Partial<ShipSummary> = {}): Overrides => ({
+      shipReview: () => ({
+        summary: { ...F.shipSummary, ...o },
+        liveHead: "matched",
+        unavailableReason: null,
+      }),
+    });
+    const loading: Overrides = { shipReview: never, shipReady: never };
+    const shipOf = () =>
+      U.btn(
+        where === "Overview" ? U.byId(document.body, "captain-overview-answer") : U.row(ship.key),
+        /^(?:Ship|Checking…|Review)(?! ask)/u,
+      );
+    const closed = where === "row" || where === "lone row";
+    const states: [string, Overrides, () => unknown][] = [
+      ["loading", loading, () => {}],
+      ["passed", says(), () => shows(closed ? /\+/u : "checks passed")],
+      [
+        "failed",
+        says({ checks: A.makeShipChecks({ status: "failed", failed: 2, items: [] }) }),
+        () => shows("checks failed"),
+      ],
+      [
+        "nothing passed",
+        says({
+          verdict: "skipped",
+          checks: A.makeShipChecks({ status: "none", total: 0, items: [] }),
+        }),
+        () => shows("Review skipped"),
+      ],
+      [
+        "unread",
+        { shipReview: () => Promise.reject(new Error("gh is not signed in. ".repeat(12))) },
+        () => shows(closed ? "Couldn’t load" : "gh is not signed in"),
+      ],
+      [
+        "checking",
+        loading,
+        () => {
+          fireEvent.click(shipOf());
+          return waitFor(() => U.hasText(shipOf(), "Checking…"));
+        },
+      ],
+      [
+        "no longer to be shipped",
+        {
+          shipReview: never,
+          shipReady: ({ askIds }: { askIds: string[] }) => ({
+            results: askIds.map((askId) => {
+              return { askId, state: "stopped", reason: "New commit", over: true, at: 1 };
+            }),
+          }),
+        },
+        () => {
+          fireEvent.click(shipOf());
+          return waitFor(() => U.hasText(shipOf(), "Review"));
+        },
+      ],
+    ];
+    const places: Record<string, unknown> = {};
+    for (const [state, rpc, then] of states) {
+      const slot = where === "Overview" ? renderOverview(queue, rpc) : renderBanner(queue, rpc);
       const body = await capture(slot, async (s) => {
         await shows("Convex P0");
-        if (where === "banner") await open(ship.key)(s);
-        else {
+        if (where === "opened question") await open(ship.key)(s);
+        if (where === "Overview") {
           const toggle = await s.findByRole("button", { name: /Convex P0/u });
           // The Overview remembers the row left open.
           if (U.expanded(toggle) === "false") fireEvent.click(toggle);
         }
-        await U.findId(s, "captain-ship-ask");
-        if (rpc === loaded) await U.findBtn(s, "View diff");
+        await waitFor(() => shipOf());
+        await then();
+        for (const button of [shipOf(), ...(closed ? [] : [U.btn(s, "Request changes")])])
+          button.dataset["measured"] = "";
       });
-      const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
-      const measured: Record<string, number[]>[] = [];
-      for (const size of [
-        [393, 852],
-        [1280, 900],
-      ] as const)
-        await inThread(body, style, size, async (page) => {
-          measured.push(
-            await page.locator(row).evaluate((root) =>
-              Object.fromEntries(
-                [...root.querySelectorAll("button")].flatMap((button) => {
-                  const name = /^(?:Ship(?=Recommended|$)|Request changes|View diff)/u.exec(
-                    button.textContent,
-                  );
-                  if (name === null) return [];
-                  const { x, y, width, height } = button.getBoundingClientRect();
-                  const top = root.getBoundingClientRect().y;
-                  return [[name[0], [x, y - top, width, height].map(Math.round)]];
-                }),
-              ),
+      const live = "body { font-family: 'SF Pro Text', sans-serif !important }";
+      const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE + live;
+      places[state] = await Promise.all(
+        (
+          [
+            [390, 844],
+            [320, 844],
+            [1920, 1080],
+          ] as const
+        ).map((size) =>
+          inThread(body, style, size, (page) =>
+            page.locator("[data-measured]").evaluateAll((buttons) =>
+              buttons.map((button) => {
+                const { left, right, top, bottom } = button.getBoundingClientRect();
+                // The banner grows upward from the message box, and the Overview down from its top.
+                const item = button.closest("[data-captain-item]")?.getBoundingClientRect();
+                return {
+                  place: [
+                    left,
+                    right,
+                    ...(item ? [item.bottom - top, item.bottom - bottom] : [top, bottom]),
+                  ].map(Math.round),
+                  cut: [...button.querySelectorAll("span:not(.sr-only)")].some(
+                    (el) => el.scrollWidth > el.clientWidth + 1,
+                  ),
+                };
+              }),
             ),
-          );
-        });
-      places.push(measured);
+          ),
+        ),
+      );
     }
-    expect(Object.keys(places[0]![0]!).sort()).toEqual(["Request changes", "Ship", "View diff"]);
-    expect(places[0]).toEqual(places[1]!);
+    // Request changes keeps its words on the narrowest phone, and Ship says "Check…" there.
+    if (where === "opened question") {
+      const narrow = (places["checking"] as { cut: boolean }[][])[1]![0]!;
+      expect(narrow.cut).toBe(true);
+      narrow.cut = false;
+    }
+    for (const [state, at] of Object.entries(places)) expect(at, state).toEqual(places["loading"]);
+    expect(places["loading"]).toMatchObject(Array(3).fill(Array(closed ? 1 : 2).fill({})));
+    expect(JSON.stringify(places)).not.toContain('"cut":true');
+  },
+  60_000,
+);
+
+test.each(["Couldn’t ship: no connection", "Commit not checked", "2 checks failed"])(
+  "on a phone's closed row %s gives way to the task key, and is whole in a tooltip",
+  async (reason) => {
+    const slot = renderBanner(
+      { asks: [{ ...ship, task: "BBP-106" }, decision] },
+      {
+        shipReady: ({ askIds: [askId] }: { askIds: string[] }) => {
+          if (reason.startsWith("Couldn’t")) throw new Error("no connection");
+          return { results: [{ askId, state: "stopped", reason, at: 1 }] };
+        },
+      },
+    );
+    const body = await capture(slot, async () => {
+      await waitFor(() => U.row(ship.key));
+      fireEvent.click(U.row(ship.key).querySelector("[data-captain-answer]")!);
+      await shows(reason);
+    });
+    const live = "body { font-family: 'SF Pro Text', sans-serif !important }";
+    const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE + live;
+    for (const width of [390, 320])
+      await inThread(body, style, [width, 844], async (page) => {
+        const seen = await page.locator(`[data-captain-item="${ship.key}"]`).evaluate((row) => {
+          const [key, fact, button] = ["row-task", "fact", "answer"].map((each) =>
+            row.querySelector(`[data-captain-${each}]`)!,
+          );
+          return {
+            key: key!.scrollWidth <= key!.clientWidth && key!.clientWidth > 40,
+            fact: fact!.clientWidth > 20 && fact!.firstElementChild!.getAttribute("title"),
+            clear: fact!.getBoundingClientRect().right <= button!.getBoundingClientRect().left,
+          };
+        });
+        expect(seen, `${width} px`).toEqual({ key: true, fact: reason, clear: true });
+      });
   },
   30_000,
 );
+
+test("on a phone's closed row the size of a change ends with its lane, clear of Ship", async () => {
+  const summary = { ...F.shipSummary, totalAdditions: 12_953, totalDeletions: 10_078 };
+  const slot = renderBanner(
+    { asks: [{ ...ship, task: "GAMESTUDIO-137" }, decision] },
+    { shipReview: () => ({ summary, liveHead: "matched", unavailableReason: null }) },
+  );
+  const body = await capture(slot, () => shows("+12953"));
+  const live = "body { font-family: 'SF Pro Text', sans-serif !important }";
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE + live;
+  await inThread(body, style, [320, 844], async (page) => {
+    const seen = await page.locator(`[data-captain-item="${ship.key}"]`).evaluate((row) => {
+      const lines = row.querySelector("[data-captain-fact] [title]")!;
+      const button = row.querySelector("[data-captain-answer]")!.getBoundingClientRect();
+      return {
+        clear: lines.getBoundingClientRect().right <= button.left,
+        cut: lines.scrollWidth > lines.clientWidth,
+        ends: getComputedStyle(lines).textOverflow,
+        title: lines.getAttribute("title"),
+      };
+    });
+    expect(seen).toEqual({ clear: true, cut: true, ends: "ellipsis", title: "+12953 −10078" });
+  });
+}, 30_000);
+
+test("Checking… has the room of any other button, and nothing about it answers a pointer", async () => {
+  const never = () => new Promise<never>(() => {});
+  const slot = renderBanner({ asks: [ship, decision] }, { shipReview: never, shipReady: never });
+  const body = await capture(slot, async () => {
+    await waitFor(() => U.row(ship.key));
+    fireEvent.click(U.row(ship.key).querySelector("[data-captain-answer]")!);
+    await waitFor(() => U.hasText(U.row(ship.key), "Checking…"));
+  });
+  const live = "body { font-family: 'SF Pro Text', sans-serif !important }";
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE + live;
+  for (const [size, room] of [
+    [[1920, 1080], 10],
+    [[390, 844], 12],
+  ] as const)
+    await inThread(body, style, size, async (page) => {
+      const button = page.locator("[aria-disabled=true]");
+      const read = () =>
+        button.evaluate((el) => {
+          const words = document.createRange();
+          words.selectNodeContents(el.querySelector("span span")!);
+          const [outer, inner] = [el, words].map((each) => each.getBoundingClientRect());
+          const { cursor, backgroundColor } = getComputedStyle(el);
+          return {
+            sides: [inner!.left - outer!.left, outer!.right - inner!.right],
+            looks: [cursor, backgroundColor],
+          };
+        });
+      const before = await read();
+      for (const side of before.sides) expect(side).toBeGreaterThanOrEqual(room);
+      if (size[0] < 1000) return;
+      await page.mouse.move(0, 0);
+      await button.hover();
+      await page.waitForTimeout(300);
+      expect((await read()).looks).toEqual(["default", before.looks[1]!]);
+    });
+}, 30_000);
+
+test("Retry checks has a finger's 44 px to itself in an opened question, whatever stands around it", async () => {
+  const failing: Overrides = { shipReview: () => Promise.reject(new Error("gh is not signed in")) };
+  for (const where of ["banner", "Overview"] as const) {
+    const queue = { asks: [ship, decision] };
+    const slot =
+      where === "Overview" ? renderOverview(queue, failing) : renderBanner(queue, failing);
+    const body = await capture(slot, async (s) => {
+      await shows("Convex P0");
+      const toggle = await s.findByRole("button", { name: /Convex P0/u });
+      if (U.expanded(toggle) === "false") fireEvent.click(toggle);
+      await U.findBtn(s, "Retry checks");
+    });
+    const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+    const reach = await inThread(body, style, [390, 844], (page) =>
+      page.getByRole("button", { name: "Retry checks" }).evaluate((button) => {
+        button.scrollIntoView({ block: "center" });
+        const { left, width, top, height } = button.getBoundingClientRect();
+        const [x, y] = [left + width / 2, top + height / 2];
+        const mine = (at: number) => button.contains(document.elementFromPoint(x, at));
+        let [up, down] = [y, y];
+        while (mine(up - 0.5)) up -= 0.5;
+        while (mine(down + 0.5)) down += 0.5;
+        return down - up;
+      }),
+    );
+    expect(reach, where).toBeGreaterThanOrEqual(43);
+  }
+}, 30_000);
 
 test("the banner’s rows hold still when failed checks come in, and an open question when the tasks do", async () => {
   const review = (checks: ShipSummary["checks"]): Overrides => ({
@@ -3189,8 +3394,8 @@ describe.each([
       if (related) await expandNotes();
       if (overview) {
         const region = await slot.findByRole("region", { name: "Needs you" });
-        await waitFor(() => expect(region.querySelector("li button[aria-controls]")).toBeTruthy());
-        const row = region.querySelector("li button[aria-controls]")!;
+        await waitFor(() => expect(region.querySelector("li button[aria-expanded]")).toBeTruthy());
+        const row = region.querySelector("li button[aria-expanded]")!;
         if (row.getAttribute("aria-expanded") !== "true") fireEvent.click(row);
       }
       await settleImages(slot);
