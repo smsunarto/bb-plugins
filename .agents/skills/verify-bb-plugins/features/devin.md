@@ -1,15 +1,20 @@
 # Devin
 
-Devin adds a provider to bb that runs the Devin CLI, through `devin acp`, in a bb thread. A thread runs either locally in its environment's working directory or on a Devin Cloud VM. You choose Cloud before the first prompt by pressing the `Cloud` toggle above the new-thread composer. Once a thread exists, a banner above its composer links to the Cloud session and offers the command that attaches to it. The plugin also orders Devin's model list. It maps bb's fast toggle, permission modes, and Plan action onto Devin's own Speed and mode options. The plugin has no settings, no `bb devin` CLI, and no agent tools.
+Check `"$TB" devin status` on the reserved instance before choosing a flow.
+
+- **`compat` or `native`** uses the bb server for Cloud. Follow [Synced Cloud sessions](#synced-cloud-sessions). The `devin-cloud` provider needs no checkout machine or CLI login.
+- **`cli`** uses the checkout machine for both Local and Cloud. The one-shot Cloud switch, repository note and attach command below apply only in this mode.
+- **Local** uses the `devin` CLI provider in every mode. The provider and model checks below cover its controls.
 
 ## Sub-features
 
-- `devin-provider` lists `Devin` as a bb provider. Without the Devin CLI, it shows as unavailable with an install link (`https://cli.devin.ai/docs`). Signed out, it shows `Run \`devin auth login\` on the machine to sign in.`An expired session shows`Your Devin session expired. Run \`devin auth login\`, then reload.`
+- `devin-provider` lists `Devin` as a bb provider. A missing CLI shows an [install link](https://cli.devin.ai/docs). A signed-out or expired CLI session shows a `devin auth login` hint.
 - `devin-icon` shows the Devin mark wherever bb shows the provider's icon.
 - `devin-models` orders the model picker: Fusion pairs (latest Astra/Sol with the highest offered SWE-2 effort) first, then the latest Astra, Fable, Sol, Opus, and SWE, then `Adaptive`, then the rest grouped by vendor.
 - `devin-controls` exposes reasoning `low` through `max`, the permission modes `Accept Edits`, `Auto`, and `Full` only, a fast tier on every model, and bb's Plan action. Fork, manual compaction, and provider-side rename are absent.
 - `devin-cloud-toggle` is the `Cloud` toggle button (Devin mark plus `Cloud`, tooltip `Run this thread on a Devin Cloud VM`) above the new-thread composer. It shows only while Devin is the composer's selected provider.
-- `devin-cloud-intent` arms Cloud on the server with a press. The armed state survives a reload, expires after 10 minutes, and is used by exactly one new Devin thread. A second press disarms it.
+- `devin-cloud-sync` imports eligible external sessions, follows live activity and mirrors archive changes. The switch selects Cloud for one draft.
+- `devin-cloud-intent` in CLI mode arms the next new Devin thread for up to 10 minutes. A second press disarms it.
 - `devin-target-pinned` fixes Local or Cloud at a thread's first command for the thread's life.
 - `devin-session-banner` is the Cloud thread banner. It reads `Devin Cloud` with a `Starting` badge and `Starting a cloud session…`, then an `Active` badge with an `Open in Devin` link to `https://app.devin.ai/sessions/<hex>`. Below that are a read-only `Devin attach command` field holding `devin --cloud -r <session>` and a `Copy Devin attach command` button whose label changes to `Copied` or `Copy failed`. The banner is absent on local Devin threads and on other providers.
 - `devin-cloud-repo-note` starts a Cloud thread's first prompt with `Repository: <git remote>. Work there; clone it first if it is not on this machine.` A project with no remote sends nothing. The text is editable in Agent Instructions → Plugins as `cloud-project`.
@@ -21,12 +26,24 @@ Devin adds a provider to bb that runs the Devin CLI, through `devin acp`, in a b
 
 - Choose **Devin** in the new-thread composer's provider and model picker. The `Cloud` toggle then appears above the composer.
 - Press `Cloud`, then send the first prompt to start a Cloud thread. Send without pressing it to start a local thread.
-- In a Cloud thread, the banner above the composer has `Open in Devin` and `Copy Devin attach command`.
+- In a Cloud thread, the banner links to Devin. Synced threads show status and any PRs. CLI Cloud threads also offer `Copy Devin attach command`.
 - The composer's reasoning, permission, fast, and Plan controls apply to Devin threads.
 - From the CLI:
   - `bb provider list` and `bb provider models devin` show the provider and its ordered models.
   - `bb thread spawn --provider devin …` starts a Devin thread.
-  - `bb plugin rpc call devin cloudIntent|setCloudIntent|cloudSession` reads and writes the Cloud state that the toggle and banner show. None is discoverable (`bb plugin rpc list devin --json` prints `[]`), but `call` reaches all three.
+  - `"$TB" devin sync` refreshes sessions. `"$TB" devin status` lists pending archives and connection health.
+  - In CLI mode use the `cloudIntent`, `setCloudIntent` and `cloudSession` RPCs for the shared switch and banner.
+
+### Synced Cloud sessions
+
+1. Run the doctor for `devin`, `t3-composer`, `gtd-sidebar` and `monokai`. Record the original picker selection and nonsecret settings. Use a fresh test connection. If a token is already configured, leave it alone.
+2. Use an authorized disposable session created outside bb. Record its ID, state, message count and any children. Set `cloudSessionIds` to that ID **before connecting**. On bb 0.52.1 set `cloudImportProject` to an empty fixture project.
+3. Use a separate test token in the server's secret setting. Keep the value out of arguments, logs and screenshots. Confirm `"$TB" devin sync` reports `online: true`, `partial: false` and the expected project. This filter disables new Cloud jobs.
+4. Check `"$TB" thread list --project <id> --include-archived --json`. Expect one visible `devin-cloud` thread with a null environment. Confirm history is searchable, sync again and verify the same thread and message counts. Reading a suspended job must leave it asleep.
+5. Verify one Devin entry in the T3 picker and switch Cloud on and off without sending. Check the popup and phone layout. The stock picker on 0.52.1 can also show a separate Devin Cloud entry.
+6. Reopen the fixture in Devin and sync. Check the same thread in Next Action, its live status and the Open in Devin link. For a paid reply test, send one follow-up and verify one copy on both sides.
+7. Settle the fixture only after verifying all descendants belong to the test. Confirm the warning about sleeping children and choose Undo within ten seconds. Expect the same active thread and no remote archive. Repeat without Undo and verify sleep in Devin.
+8. Archive the disposable job before disconnecting. Unset the **test token first**, delete only the test threads and project, then restore the filter, project setting and original picker selection. Revoke the temporary test credential and confirm it no longer works. Follow the shared instance cleanup and release steps.
 
 ## Driving it with agent-browser
 
@@ -36,7 +53,7 @@ Preconditions:
 - **Provider id.** Read it first: `"$TB" provider list --json | jq -c '.. | objects | select((.id? // "") | test("devin"))'`. bb 0.50.1 reports `id: "devin"`, `family: "acp"`, `displayName: "Devin"`, and `available: true` on the Linux dev host, plus `strings.signInHint`, `strings.expiredHint`, and `strings.installUrl` (the three hints quoted under Sub-features), `permissionModes: ["accept-edits","auto","full"]`, `supportsFork: false`, `supportsThreadRename: false`, reasoning levels `low`, `medium`, `high`, `xhigh` (`Extra High`), `max`, service tiers `default` and `fast`, and a `logoUrl` under `/api/v1/system/providers/devin/logo`. Use `devin` as `<devin-id>` below.
 - **What each tier needs:**
   - **No Devin CLI needed:** the provider row and its hint strings, the icon, the `Cloud` toggle and its armed state, and `cloudSession` reporting `hidden` or `unclaimed`. Whether bb lets you select an unavailable provider in the composer is <!-- unverified: the test host has a signed-in CLI, so the provider was available -->. If it does not, the toggle needs the next tier.
-  - **Signed-in Devin CLI on the host, no turn:** the provider is available, and the model list, reasoning, permission, and fast controls work. `available: true` in the provider list is the check; the CLI is `devin` on the host's `PATH` (`~/.local/bin/devin` on the dev box). The test instance runs as the same OS user as live, so it uses the host's existing Devin login. That login is the user's own account; do not run `devin auth login` or change it.
+  - **Signed-in test CLI, no turn.** Check `available: true` for `devin` before testing the model list, reasoning, permissions and fast controls. A shared OS user does not imply a shared provider home. Leave the user's login untouched.
   - **Paid local turn (spends the user's Devin quota; needs approval):** a local thread hides the banner, and the mode, fast, and Plan mapping can be observed.
   - **Devin Cloud (a Cloud-enabled Devin plan, and approval for a Cloud session):** the banner moves from `Starting` to `Active`, the attach command, `Copy`, `Open in Devin`, the repo note, and turn settle.
 - **Fixture project with a remote,** for the repo note, and a disposable repo:
@@ -54,7 +71,7 @@ Preconditions:
 - **Models.** Run `timeout 90 "$TB" provider models <devin-id> --json > "$EV/devin-models.json"` and `jq -r '.[] | "\(.id)\t\(.displayName)"' "$EV/devin-models.json" | head -12`. The output is an array of models. On 2026-11-24 it began `Fusion (GPT-6.2 Astra + SWE-2 Flash Max)`, `Fusion (GPT-6.2 Sol + SWE-2 Flash Max)`, then `GPT-6.2 Astra`, `Claude Fable 5.2`, `GPT-6.2 Sol`, `Claude Opus 5.5`, `SWE-2.1 Medium`, `SWE-2.1 Ultrafast Low`, then `Adaptive`, then older Claude models, then GPT models. Model ids and names depend on the account. Each model carries `supportedServiceTiers: [{"id":"fast"}]` and a `mode` session option whose values are `Code`, `Smart`, `Ask`, `Plan`, and `Bypass Permissions`. This needs the signed-in CLI.
 - **Composer controls.** Open `"$URL"`, wait for `New thread`, and press `Escape`. Open the model picker: it is `button "Opus 5.5"` (or the current model's name) when closed and `Provider, model and reasoning (Ctrl + Shift + M)` once a Devin model is chosen. Its provider rail has buttons `Claude Code`, `Codex`, `Devin`, …; choose `Devin` by ref. The model list then reads `option "Fusion (GPT-6.2 Astra + SWE-2 Flash Max)"`, `Fusion (GPT-6.2 Sol + …)`, `GPT-6.2 Astra`, `Claude Fable 5.2`, `GPT-6.2 Sol`, `Claude Opus 5.5`, `SWE-2.1 Medium`, `SWE-2.1 Ultrafast Low`, `Adaptive`, … in the CLI's order, and the rail shows the Devin mark. Choose the first option. `Permission mode` then offers `menuitemradio`s `Accept Edits`, `Approve for me` (bb's Auto), and `Full Access` only. `Agent options` lists Devin's modes `Code`, `Smart`, `Ask`, `Plan`, `Bypass Permissions`, and no `Speed` entry. Fusion models report no reasoning efforts, so no effort control shows for them. Capture `agent-browser --session "$RUN" snapshot -i -c > "$EV/devin-composer.snapshot.txt"`. Choosing a provider here changes the composer's remembered selection: switch back (rail `Claude Code`, model `Opus 5.5`, or whatever was selected before) when done.
 
-### Cloud toggle and intent (no turn)
+### CLI Cloud toggle and intent (no turn)
 
 - **Toggle appears only for Devin.** With a Devin model selected, a `Cloud` button (Devin mark plus `Cloud`) sits above the composer. Check it with `agent-browser --session "$RUN" eval '[...document.querySelectorAll("button[aria-pressed]")].filter(b => b.textContent.trim() === "Cloud").map(b => b.getAttribute("aria-pressed"))'`, which returns `["false"]`. Switch the composer back to Claude Code: `agent-browser --session "$RUN" wait --fn '![...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Cloud")' --timeout 5000` succeeds. Switch back to Devin for the next steps.
 - **Arm.** Run `agent-browser --session "$RUN" find role button click --name "Cloud"`. The probe returns `["true"]`, focus returns to the composer (`document.activeElement` is the `contenteditable` DIV), and `"$TB" plugin rpc call devin cloudIntent --json` prints `{"armed": true}`. Pass no `--input-file`: the method takes no input, and `{}` fails with `invalid_input: HTTP 400: rpc input validation failed`.
@@ -88,7 +105,7 @@ Preconditions:
 - **Banner stays hidden.** With Cloud disarmed, send `hello` from the new-thread composer with `Devin` selected. When the turn finishes, `cloudSession` for the thread returns `{"state":"hidden"}`, and no banner renders. <!-- unverified: paid Devin turn -->
 - **Mode mapping.** In the thread, open the **Agent options** menu. It lists Devin's mode but no `Speed` entry. Change bb's permission mode to `Full` and send a turn; Devin's mode reads Bypass. Send a turn with `/plan`; that turn runs in Plan, and the next ordinary turn returns to the permission mode's mode. <!-- unverified: where bb shows the active Devin mode -->
 
-### Devin Cloud
+### CLI Cloud session
 
 - **Precondition.** You have a Cloud-enabled Devin plan and approval to start a Cloud session, which costs more than a local turn. Every step in this section is unverified: it starts a Devin Cloud session. <!-- unverified: Devin Cloud session -->
 - **Starting, then Active.** Arm `Cloud`, then send a short prompt from the new-thread composer of `verify-devin`. <!-- unverified: Devin Cloud session -->
@@ -108,8 +125,8 @@ Preconditions:
 
 ### Cleanup (every run)
 
-- Disarm Cloud and confirm `"$TB" plugin rpc call devin cloudIntent --json` prints `{"armed": false}`.
-- Stop any Cloud session from the Devin web app.
+- For a synced connection, use the cleanup order in [Synced Cloud sessions](#synced-cloud-sessions).
+- In CLI mode, disarm Cloud and confirm `"$TB" plugin rpc call devin cloudIntent --json` reports `armed: false`. Archive only the disposable sessions you created.
 - Run `"$TB" project delete <project-id> --yes`, which deletes the fixture threads before their `--send-at`, and remove `$FX`.
 
 ## Gotchas
@@ -122,4 +139,4 @@ Preconditions:
 - **Banner refresh.** The banner refreshes from the thread's own changes and on reconnect, not on a timer. A stuck `Starting` after the thread shows Devin output is a gap; reload once to confirm before you report it.
 - **Cloud model.** Cloud threads use Devin Cloud's default model. The bb model picker applies only to local threads.
 - **Rename.** A thread rename stays in bb and never reaches Devin's session.
-- **Shared login.** The test instance shares the host's Devin login with live. Treat it as the user's credential: never copy, print, or rotate it.
+- **Credentials.** Keep live logins and provider homes out of the test instance. Check CLI availability on the test host separately from the server token.
