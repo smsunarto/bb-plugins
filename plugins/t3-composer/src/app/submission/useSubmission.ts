@@ -3,13 +3,12 @@ import {
   type ExperimentalComposerInput,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
-import { useCallback, useContext, useInsertionEffect, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useInsertionEffect, type RefObject } from "react";
 import { isDraftEmpty } from "../../core/draft";
 import { leadWithHandoff, restoreFollowUp } from "../../core/handoff";
 import { canRunAction } from "../../core/submit-gate";
 import {
   decideSubmission,
-  type SendIntent,
   type SendPlace,
   type SubmissionFacts,
   type SubmissionStep,
@@ -19,7 +18,10 @@ import { isSideChatComposer } from "../composer/side-chat-composer";
 import { useUploadSend } from "../composer/useUploadSend";
 import { useFanoutScopeKey } from "../fanout/useFanoutTargets";
 import { shared } from "../window";
-import { PENDING_SECRETS_SUBMIT_BLOCKED_REASON } from "../secrets/state";
+import {
+  PENDING_SECRETS_SAVE_BLOCKED_REASON,
+  PENDING_SECRETS_SUBMIT_BLOCKED_REASON,
+} from "../secrets/state";
 import { openPromptStashPicker } from "../templates/draft-templates";
 import { useSaveTemplate } from "../templates/useSaveTemplate";
 import { NewThreadPopupDispatchContext } from "./context";
@@ -162,36 +164,48 @@ export function useSubmission({
       });
   }
 
-  function perform(step: SubmissionStep): Promise<void> | void {
+  /** Whether it did something. `report` is for a dialog over the composer, which hides its tray. */
+  function perform(
+    step: SubmissionStep,
+    report?: (message: string) => void,
+  ): Promise<boolean> | boolean {
     switch (step.kind) {
       case "nothing":
-        return;
+        return false;
       case "warn-secrets":
-        return secrets.warnPendingSubmit();
+        secrets.warnPendingSubmit();
+        report?.(PENDING_SECRETS_SAVE_BLOCKED_REASON);
+        return false;
       case "cancel-queued":
-        return cancel();
+        cancel();
+        return true;
       case "queue":
-        return queue(step.blur, step.stay);
+        queue(step.blur, step.stay);
+        return true;
       case "bb":
-        return sendWithBb(step);
+        sendWithBb(step);
+        return true;
       case "start-threads":
         page.start(step.stay);
         if (step.stay) requestAnimationFrame(() => session.requestFocus());
         if (step.blur) session.blur();
-        return;
+        return true;
       case "save-template":
-        return void saveTemplate();
+        return saveTemplate(report);
       case "open-templates":
-        return openPromptStashPicker(composer);
+        openPromptStashPicker(composer);
+        return true;
       case "save-draft":
         return composer
           .submit({ experimental_mode: "queue-if-active", experimental_data: { kind: "draft" } })
-          .then(() => undefined);
+          .then(() => true);
     }
   }
   useInsertionEffect(() =>
-    controller.connect((intent: SendIntent) => perform(decideSubmission(intent, facts()))),
+    controller.connect((intent, report) => perform(decideSubmission(intent, facts()), report)),
   );
+  const { key } = composer;
+  useEffect(() => shared.composers.add(key, controller), [controller, key]);
 
   const hasModifier = Boolean(modifier?.run);
   const primaryRequiresModifier = doesPrimarySubmitRequireModifier(enter.shortcut);

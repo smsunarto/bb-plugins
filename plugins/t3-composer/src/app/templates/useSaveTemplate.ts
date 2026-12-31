@@ -25,5 +25,6 @@ export function useSaveTemplate({
     return () => saves.setUploading(key, false);
   }, [key, isUploading]);
   useEffect(() => shared.templates.saves.noteDraft(key, draft), [key, draft]);
-  return () => stashComposerDraft({ composer, mutate, uploadsInFlight: isUploading, showError });
+  return (report = showError) =>
+    stashComposerDraft({ composer, mutate, uploadsInFlight: isUploading, showError: report });
 }

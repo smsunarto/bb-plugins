@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { shiftMention } from "../../core/mentions";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
   ComposerAttachment,
@@ -130,10 +130,13 @@ function createMockComposer(initial?: {
 interface HarnessProps {
   composer: PluginComposerApi;
   pendingUploads?: readonly ExperimentalComposerPendingUpload[];
+  secrets?: Parameters<typeof useSubmission>[0]["secrets"];
   showError: (message: string) => void;
 }
 
-function ShortcutForm({ composer, pendingUploads, showError }: HarnessProps) {
+const noSecrets = { hasPendingSecrets: false, warnPendingSubmit: () => {} };
+
+function ShortcutForm({ composer, pendingUploads, secrets = noSecrets, showError }: HarnessProps) {
   const controller = useComposerController();
   useSubmission({
     input: {
@@ -145,7 +148,7 @@ function ShortcutForm({ composer, pendingUploads, showError }: HarnessProps) {
     formRef: { current: null },
     inputLocked: false,
     isVoiceActive: false,
-    secrets: { hasPendingSecrets: false, warnPendingSubmit: () => {} },
+    secrets,
     showError,
   });
   return (
@@ -358,6 +361,85 @@ describe("Prompt Stash workflow", () => {
     expect(await screen.findByText("Touch user draft")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Search templates"), { target: { value: "absent" } });
     expect(screen.getByText("No matching templates")).toBeTruthy();
+  });
+
+  describe("Save draft in the dialog, over an open composer", () => {
+    async function openTemplates(composer: PluginComposerApi) {
+      const app = await loadPluginApp(() => import("../app"));
+      const mounted = renderSlot(
+        app.appOverlays.find(({ id }) => id === "prompt-stash")!,
+        {},
+      );
+      onTestFinished(() => mounted.unmount());
+      await act(async () => {
+        await app.commands
+          .find(({ id }) => id === "prompt-stash")!
+          .run({ composer } as unknown as PluginCommandContext);
+      });
+      return screen.findByRole<HTMLButtonElement>("button", { name: "Save draft" });
+    }
+
+    it("saves nothing while pasted secrets are pending, and says so in the dialog", async () => {
+      const { composer } = createMockComposer({ text: "Use this key" });
+      const secrets = { hasPendingSecrets: true, warnPendingSubmit: vi.fn() };
+      renderShortcut({ composer, secrets, showError: vi.fn() });
+      fireEvent.click(await openTemplates(composer));
+
+      const dialog = await screen.findByRole("dialog");
+      expect((await within(dialog).findByRole("alert")).textContent).toBe(
+        "Secure or remove pending secrets before saving.",
+      );
+      expect(secrets.warnPendingSubmit).toHaveBeenCalledOnce();
+      expect(mutate).not.toHaveBeenCalled();
+      expect(composer.draft.text).toBe("Use this key");
+    });
+
+    it("saves once, clears the draft and closes", async () => {
+      const { composer } = createMockComposer({ text: "Keep this" });
+      renderShortcut({ composer, showError: vi.fn() });
+      let endSave!: () => void;
+      const reply = new Promise<void>((resolve) => (endSave = resolve));
+      mutate.mockImplementationOnce(async (change) => {
+        await reply;
+        return library.changeTemplates(change);
+      });
+      const save = await openTemplates(composer);
+      fireEvent.click(save);
+      await waitFor(() => expect(save.disabled).toBe(true));
+      expect(composer.draft.text).toBe("Keep this");
+
+      await act(async () => endSave());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(composer.draft.text).toBe("");
+      expect(mutate).toHaveBeenCalledOnce();
+      expect(library.templates().map(({ text }) => text)).toEqual(["Keep this"]);
+    });
+
+    it("keeps the draft and says why when the save fails", async () => {
+      const { composer } = createMockComposer({ text: "Keep this" });
+      const showError = vi.fn();
+      renderShortcut({ composer, showError });
+      mutate.mockRejectedValueOnce(Error("offline"));
+      const save = await openTemplates(composer);
+      fireEvent.click(save);
+      expect((await screen.findByRole("alert")).textContent).toBe("offline");
+      expect(showError).not.toHaveBeenCalled();
+      expect(save.disabled).toBe(false);
+      expect(composer.draft.text).toBe("Keep this");
+    });
+
+    it("waits for the composer's uploads", async () => {
+      const { composer } = createMockComposer({ text: "Keep this" });
+      const pendingUploads = [
+        { id: "up_1", file: new File(["abc"], "shot.png", { type: "image/png" }) },
+      ] as unknown as readonly ExperimentalComposerPendingUpload[];
+      renderShortcut({ composer, pendingUploads, showError: vi.fn() });
+      fireEvent.click(await openTemplates(composer));
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "Wait for file uploads to finish before saving.",
+      );
+      expect(mutate).not.toHaveBeenCalled();
+    });
   });
 
   it("drops a replaced mention without losing the next untouched one", async () => {

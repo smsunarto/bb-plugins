@@ -153,6 +153,13 @@ test("the app speaks to itself directly, and to other plugins through plugin-eve
   expect(senders).toEqual(["app/new-thread/plugin-events.ts"]);
 });
 
+test("a draft becomes a template through the composer that holds it", () => {
+  const savers = sources.filter((path) =>
+    /\bstashComposerDraft\(/u.test(readFileSync(resolve(SRC, path), "utf8")),
+  );
+  expect(savers).toEqual(["app/templates/draft-templates.ts", "app/templates/useSaveTemplate.ts"]);
+});
+
 test("a part loaded on demand is not also in the startup bundle", () => {
   const withoutType = (path: string) => path.replace(/\.tsx?$/u, "");
   const importsByModule = new Map(sources.map((path) => [withoutType(path), importsOf(path)]));

@@ -8,6 +8,8 @@ import {
 
 export const PENDING_SECRETS_SUBMIT_BLOCKED_REASON =
   "Secure or remove pending secrets before sending.";
+export const PENDING_SECRETS_SAVE_BLOCKED_REASON =
+  "Secure or remove pending secrets before saving.";
 
 export interface StagedSecret {
   readonly id: string;

@@ -143,6 +143,20 @@ export async function stashComposerDraft({
   }
 }
 
+/**
+ * Saves a composer's draft for the dialogs and links outside it. A composer this plugin draws
+ * decides, as it does for its own Cmd/Ctrl+S; the draft of any other is saved as it stands.
+ */
+export async function saveDraftAsTemplate({
+  composer,
+  mutate,
+  showError = reportWarning,
+}: Omit<StashDraftOptions, "uploadsInFlight">): Promise<boolean> {
+  const open = shared.composers.find(composer.key);
+  if (open) return open.submit({ kind: "save-template" }, showError);
+  return stashComposerDraft({ composer, mutate, showError });
+}
+
 export function restorePromptStash(
   composer: PluginComposerApi,
   entry: PromptStashEntry,

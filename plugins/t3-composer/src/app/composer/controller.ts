@@ -2,7 +2,14 @@ import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import type { SendIntent } from "../../core/submission";
 import { EditorSession } from "../editor/editor-session";
 
-type Submit = (intent: SendIntent) => Promise<void> | void;
+/**
+ * Whether it did what was asked. `showError` says why not, for a caller that covers the composer or
+ * is outside it.
+ */
+type Submit = (
+  intent: SendIntent,
+  showError?: (message: string) => void,
+) => Promise<boolean> | boolean;
 
 /**
  * What one mounted composer owns besides bb's handle: its editor, and the one way to send from it.
@@ -10,7 +17,7 @@ type Submit = (intent: SendIntent) => Promise<void> | void;
  */
 export class ComposerController {
   readonly editor: EditorSession;
-  private send: Submit = () => {};
+  private send: Submit = () => false;
 
   constructor(composer: PluginComposerApi, isTouch: boolean) {
     this.editor = new EditorSession(composer, isTouch);
@@ -20,10 +27,10 @@ export class ComposerController {
   connect(send: Submit): () => void {
     this.send = send;
     return () => {
-      if (this.send === send) this.send = () => {};
+      if (this.send === send) this.send = () => false;
     };
   }
 
   /** Asks to send. `decideSubmission` says what comes of it. */
-  readonly submit: Submit = (intent) => this.send(intent);
+  readonly submit: Submit = (intent, showError) => this.send(intent, showError);
 }

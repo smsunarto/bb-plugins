@@ -1,4 +1,5 @@
 import { HiddenProjects } from "./captain-projects/hidden-projects";
+import { OpenComposers } from "./composer/open-composers";
 import { FanoutTargets } from "./fanout/fanout-targets";
 import { PlaceStore } from "./machine-picker/place-store";
 import { AgentSwitches } from "./model-picker/agent-switches";
@@ -19,6 +20,7 @@ import { DispatchToasts } from "./toasts/dispatch-toasts";
  * this one; the hooks and components that use the store do.
  */
 export const createWindow = () => ({
+  composers: new OpenComposers(),
   /** Models, providers and permission limits, by machine. */
   catalog: new CatalogStore(),
   /** Projects and machines. */

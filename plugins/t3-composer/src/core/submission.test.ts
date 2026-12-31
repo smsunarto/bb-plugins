@@ -38,6 +38,7 @@ const every: SendIntent[] = [
   { kind: "command" },
   { kind: "transcript" },
   { kind: "template" },
+  { kind: "save-template" },
   { kind: "draft" },
 ];
 const places: SendPlace[] = ["thread", "popup", "page", "side-chat", "embedded"];
@@ -110,6 +111,7 @@ describe("what holds a send back", () => {
         ["command", "nothing"],
         ["transcript", "nothing"],
         ["template", "warn-secrets"],
+        ["save-template", "warn-secrets"],
         // Saving a draft sends nothing, and the secrets stay beside the composer.
         ["draft", "save-draft"],
       ]);
@@ -118,7 +120,8 @@ describe("what holds a send back", () => {
 
   it("does nothing where the composer cannot send", () => {
     const facts = { canSend: false, canSendModified: false, canSendTranscript: false };
-    const sends = every.filter(({ kind }) => kind !== "template" && kind !== "draft");
+    const saves = new Set<string>(["template", "save-template", "draft"]);
+    const sends = every.filter(({ kind }) => !saves.has(kind));
     for (const place of places)
       expect(sends.map((intent) => kinds(intent, { ...facts, place }))).toEqual(
         sends.map(() => "nothing"),
@@ -163,6 +166,12 @@ describe("what puts a draft aside", () => {
     expect(kinds(template, { isDraftEmpty: true })).toBe("open-templates");
     // The save then says that the uploads hold it back.
     expect(kinds(template, { isDraftEmpty: true, isUploading: true })).toBe("save-template");
+  });
+
+  it("saves for a dialog, and never answers one by opening the templates", () => {
+    const save: SendIntent = { kind: "save-template" };
+    expect(kinds(save)).toBe("save-template");
+    expect(kinds(save, { isDraftEmpty: true })).toBe("save-template");
   });
 
   it("saves a draft only where bb would take it", () => {

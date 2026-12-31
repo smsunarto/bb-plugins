@@ -630,6 +630,32 @@ describe("a prompt link opened before BB is ready", () => {
     expect(saveTemplate).toHaveBeenCalledOnce();
   });
 
+  it.each([true, false])(
+    "asks the open composer to save the draft it replaces (saved: %s)",
+    async (isSaved) => {
+      const target = makeComposer({ threadId: "thr_target", text: "My draft" });
+      composersRef.current = [target.composer];
+      const submit = vi.fn(async () => {
+        if (isSaved) target.composer.replace({ text: "", mentions: [] });
+        return isSaved;
+      });
+      onTestFinished(shared.composers.add(target.composer.key, { submit }));
+      await openLink("/threads/thr_target", "prompt=Fix+it");
+      await screen.findByText("Replace current draft?");
+      fireEvent.click(screen.getByRole("button", { name: "Save template & replace" }));
+      if (isSaved) await waitFor(() => expect(target.composer.draft.text).toBe("Fix it"));
+      else await screen.findByText("Could not save your draft as a template");
+
+      expect(submit).toHaveBeenCalledExactlyOnceWith(
+        { kind: "save-template" },
+        expect.any(Function),
+      );
+      // The composer saves, or refuses, by its own rules.
+      expect(saveTemplate).not.toHaveBeenCalled();
+      expect(target.composer.draft.text).toBe(isSaved ? "Fix it" : "My draft");
+    },
+  );
+
   it("starts the next link only once the draft of this one is saved", async () => {
     let endSave!: (count: number) => void;
     saveTemplate.mockImplementationOnce(() => new Promise((resolve) => (endSave = resolve)));

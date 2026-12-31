@@ -41,7 +41,7 @@ import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { areDraftsEqual, isDraftEmpty } from "../../core/draft";
 import { applySelection } from "../composer/apply-selection";
 import type { PromptLinkSeed } from "../new-thread/popup-presence";
-import { stashComposerDraft } from "../templates/draft-templates";
+import { saveDraftAsTemplate } from "../templates/draft-templates";
 import { shared } from "../window";
 import { isSideChatComposer } from "../composer/side-chat-composer";
 import type { PromptLinkNotice } from "./prompt-link-inbox";
@@ -527,7 +527,7 @@ async function findRoom(
     return findRoom(resolved, context, { key, draft, mustSave: answer === "save" });
   }
   if (!given.mustSave) return target;
-  if (!(await stashComposerDraft({ composer, mutate: now().mutate }))) {
+  if (!(await saveDraftAsTemplate({ composer, mutate: now().mutate }))) {
     return "Could not save your draft as a template";
   }
   return findRoom(resolved, context, { ...given, mustSave: false });

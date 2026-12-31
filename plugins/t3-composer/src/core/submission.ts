@@ -17,6 +17,8 @@ export type SendIntent =
   | { kind: "transcript" }
   /** Cmd/Ctrl+S: keep the draft as a template, or open the templates when there is none. */
   | { kind: "template" }
+  /** The templates dialog, or a prompt link about to replace the draft: keep it as a template. */
+  | { kind: "save-template" }
   /** The Save draft button. */
   | { kind: "draft" };
 
@@ -113,6 +115,8 @@ export function decideSubmission(intent: SendIntent, facts: SubmissionFacts): Su
       return facts.isDraftEmpty && !facts.isUploading
         ? { kind: "open-templates" }
         : { kind: "save-template" };
+    case "save-template":
+      return { kind: "save-template" };
     case "modifier":
       return facts.canSendModified ? viaBb({ action: "modifier" }) : NOTHING;
     case "background":

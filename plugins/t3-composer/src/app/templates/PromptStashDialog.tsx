@@ -14,7 +14,7 @@ import { Spinner } from "@bb-plugins/ui/spinner";
 import { isDraftEmpty } from "../../core/draft";
 import { currentPlatform } from "../model-picker/model-shortcuts";
 import { templateContract } from "../../contract/templates";
-import { restorePromptStash, stashComposerDraft } from "./draft-templates";
+import { restorePromptStash, saveDraftAsTemplate } from "./draft-templates";
 import { hasExpiredAttachments, type PromptStashEntry } from "../../core/templates";
 import { useTemplateChange } from "./useTemplateChange";
 
@@ -39,7 +39,9 @@ export default function PromptStashDialog({
   const active = useActiveComposer();
   const target = composer ?? active;
   const query = useRpcQuery({ contract: templateContract, method: "templates", input: null });
-  const { mutate, isPending } = useTemplateChange();
+  const { mutate } = useTemplateChange();
+  /** An open composer saves with its own request, so this hook's `isPending` would miss it. */
+  const [isSaving, setIsSaving] = useState(false);
   const [search, setSearch] = useState("");
   const [notice, setNotice] = useState("");
   const [editing, setEditing] = useState<PromptStashEntry | null>(null);
@@ -51,6 +53,12 @@ export default function PromptStashDialog({
     setEditing(entry);
 
     setNotice("");
+  }
+  async function saveDraft(from: PluginComposerApi) {
+    setIsSaving(true);
+    const isSaved = await saveDraftAsTemplate({ composer: from, mutate, showError: setNotice });
+    setIsSaving(false);
+    if (isSaved) onOpenChange(false);
   }
   const shortcut = currentPlatform() === "mac" ? "⌘S" : "Ctrl+S";
   return (
@@ -165,14 +173,8 @@ export default function PromptStashDialog({
               <Button
                 variant="secondary"
                 className={touch}
-                disabled={!target || isDraftEmpty(target.draft) || isPending}
-                onClick={async () => {
-                  if (
-                    target &&
-                    (await stashComposerDraft({ composer: target, mutate, showError: setNotice }))
-                  )
-                    onOpenChange(false);
-                }}
+                disabled={!target || isDraftEmpty(target.draft) || isSaving}
+                onClick={() => target && void saveDraft(target)}
               >
                 Save draft
               </Button>
