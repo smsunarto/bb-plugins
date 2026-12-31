@@ -31,7 +31,7 @@ export function useListSelection(
 export const SELECTED_TINT =
   "data-gtd-selected:bg-linear-to-b! data-gtd-selected:from-timeline-accent/25 data-gtd-selected:to-timeline-accent/25";
 
-/** Under the tint, a row's title and time and a header's name take the tone they have on an open row. */
+/** Under the tint, a row's title and time take the tone a title has on an open row. app.css does it for a header's name. */
 export const SELECTED_TEXT = "in-data-gtd-selected:text-sidebar-accent-foreground";
 
 /** Whether the row is selected; the row draws again only when that changes. */

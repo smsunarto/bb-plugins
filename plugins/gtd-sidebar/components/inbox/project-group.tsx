@@ -27,7 +27,7 @@ import { FadingText } from "./thread-details";
 import { ShelvedRows } from "./thread-row-frame";
 import { MenuSurface, openMenuFromKeyboard } from "./menu-surface";
 import { ProjectMenuItems } from "./project-menu-items";
-import { SELECTED_TEXT, SELECTED_TINT, useHeaderSelection } from "../../hooks/use-thread-selection";
+import { SELECTED_TINT, useHeaderSelection } from "../../hooks/use-thread-selection";
 import { useNestProjectHeader } from "../../hooks/use-nest-drag";
 import { DRAG_KIND } from "../../lib/sidebar-drag";
 import type { InboxShelf } from "../../lib/inbox-tree";
@@ -337,7 +337,7 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
           <span className="gtd-disclosure gtd-project-group-icon">
             <Icon name="Folder" className={isCompactViewport ? "size-4" : "size-3"} />
           </span>
-          <FadingText text={name} className={cn("gtd-project-group-name", SELECTED_TEXT)} />
+          <FadingText text={name} className="gtd-project-group-name" />
         </button>
         <HeaderButton
           label={`New thread in ${name}`}

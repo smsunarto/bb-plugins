@@ -130,7 +130,7 @@ export function ThreadGroupSection({
           <span className="gtd-disclosure gtd-project-group-icon">
             <Icon name={iconName} className={isCompactViewport ? "size-4" : "size-3"} aria-hidden />
           </span>
-          <FadingText text={group.name} className={cn("gtd-project-group-name", SELECTED_TEXT)} />
+          <FadingText text={group.name} className="gtd-project-group-name" />
           <Icon
             name="ChevronDown"
             aria-hidden
@@ -161,7 +161,10 @@ export function ThreadGroupSection({
               ) : null}
               <span
                 data-gtd-group-count={families}
-                className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
+                className={cn(
+                  "shrink-0 font-mono text-2xs text-muted-foreground tabular-nums",
+                  SELECTED_TEXT,
+                )}
               >
                 {families}
               </span>

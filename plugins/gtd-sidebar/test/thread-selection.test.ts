@@ -1,6 +1,7 @@
 // Selecting several threads in the list and acting on them together: bb's keys,
 // the one menu, and what each action leaves selected. The list is the real one.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
@@ -384,10 +385,18 @@ describe("keys", () => {
     for (const text of [
       row("a").querySelector(".gtd-thread-title")!,
       row("a").querySelector(".tabular-nums")!,
-      header("One").querySelector(".gtd-project-group-name")!,
     ]) {
       assert.ok(text.classList.contains(lifted), text.className);
     }
+    // app.css sets a header's name, over any utility, so it lifts it too.
+    const css = readFileSync(new URL("../app.css", import.meta.url), "utf8");
+    click("a", SHIFT);
+    const name = header("One").querySelector(".gtd-project-group-name")!;
+    const lifts = [...css.matchAll(/^([^{}\n]*\[data-gtd-selected\][^{}]*)\{([^}]*)\}/gm)].some(
+      ([, selector, rule]) =>
+        name.matches(selector!) && rule!.includes("color: var(--sidebar-accent-foreground)"),
+    );
+    assert.ok(lifts);
   });
 
   it("does nothing on a phone", async () => {

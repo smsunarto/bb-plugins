@@ -624,6 +624,10 @@
   font-weight: 400;
   color: var(--muted-foreground);
 }
+/* The tint of a selected header takes its name to full strength, as hover does. */
+.gtd-project-group-header[data-gtd-selected] .gtd-project-group-name {
+  color: var(--sidebar-accent-foreground);
+}
 .gtd-project-group-new {
   position: absolute;
   top: 50%;
