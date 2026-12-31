@@ -9,15 +9,16 @@ import {
   type DriveFileItem,
   isReviewed,
 } from "../contract/rpc.ts";
-import { buildSourceControlLink, FULL_SHA_RE, isShipApproval } from "../contract/ship.ts";
+import { buildSourceControlLink, FULL_SHA_RE, isShipApproval } from "../core/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { ensureStorageRoot } from "./commands/deps.ts";
 import { type CrewThread, crewThreadState, joinCrew } from "./crew.ts";
-import { errorMessage, sleep } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
+import { sleep } from "./deadline.ts";
 import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
 import type { CrewRow } from "./issues.ts";
 import type { CrewSnapshot } from "./queue.ts";
-import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
+import { ROLE_SPECS, SHIP_READY_REVIEWS } from "../core/roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
 import { crewState } from "./status.ts";
 import {

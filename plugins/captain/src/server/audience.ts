@@ -1,5 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { errorMessage, httpStatus } from "./deadline.ts";
+import { errorMessage, httpStatus } from "../core/errors.ts";
 
 /**
  * GenUI gives its instructions and `check_ui` only to threads a person reads.

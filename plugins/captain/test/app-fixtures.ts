@@ -8,7 +8,7 @@ import {
   type HealthItem,
   type NoteItem,
   type QueueItem,
-} from "../src/contract/queue.ts";
+} from "../src/core/queue.ts";
 import {
   captainContract,
   type CaptainTaskItem,
@@ -20,9 +20,9 @@ import {
   type ShipChecks,
   type ShipReviewResult,
   type ShipSummary,
-} from "../src/contract/ship.ts";
-import { storedImage, withImageAddresses } from "../src/contract/item-images.ts";
-import type { Step } from "../src/contract/steps.ts";
+} from "../src/core/ship.ts";
+import { storedImage, withImageAddresses } from "../src/core/item-images.ts";
+import type { Step } from "../src/core/steps.ts";
 import { clearSessionNotes, stopFormPoll } from "../src/app/banner-actions.tsx";
 import { phoneChose, phoneExpanded } from "../src/app/banner-list.tsx";
 import { resetDraftCache } from "../src/app/other-drafts.ts";

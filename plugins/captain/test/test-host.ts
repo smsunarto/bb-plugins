@@ -17,12 +17,12 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect } from "vite-plus/test";
-import type { ShipSummary } from "../src/contract/ship.ts";
+import type { ShipSummary } from "../src/core/ship.ts";
 import type { ROUTINE_ENV } from "../src/server/automations-client.ts";
 import { EMPTY_CHECKS, type ShipDataProvider } from "../src/server/ship-data.ts";
 import { start, type StartOptions } from "../src/server/server.ts";
 import type { Store } from "../src/server/store.ts";
-import type { Role } from "../src/server/roles.ts";
+import type { Role } from "../src/core/roles.ts";
 import {
   readSettings,
   roleSources,

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vite-plus/test";
-import type { AskItem } from "../contract/queue.ts";
+import type { AskItem } from "../core/queue.ts";
 import {
   captainSession,
   expectCliOk,

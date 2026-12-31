@@ -3,10 +3,10 @@
  * takes, for the one-line layout test (BBP-286) and for mocking the same reads
  * on a bb test instance.
  */
-import type { AskItem, BlockedItem, NoteItem, QueueItem } from "../src/contract/queue.ts";
+import type { AskItem, BlockedItem, NoteItem, QueueItem } from "../src/core/queue.ts";
 import type { CaptainTaskItem, RoutineRow } from "../src/contract/rpc.ts";
-import { toShipPreview, type ShipSummary } from "../src/contract/ship.ts";
-import type { Step } from "../src/contract/steps.ts";
+import { toShipPreview, type ShipSummary } from "../src/core/ship.ts";
+import type { Step } from "../src/core/steps.ts";
 import {
   buildBannerRpc,
   EMPTY_TASKS as emptyTasks,

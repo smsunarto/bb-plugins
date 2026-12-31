@@ -5,7 +5,7 @@ import {
   type RoutineFields,
   type RoutineRun,
   type Schedule,
-} from "../../contract/routines.ts";
+} from "../../core/routines.ts";
 import { Refusal, type Blocker, refuseWith } from "../output.ts";
 import { ensureColumns, type Database } from "./migrations.ts";
 import { sqlOps } from "./references.ts";

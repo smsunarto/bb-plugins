@@ -1,14 +1,14 @@
 import { recordImageResult } from "./item-images.ts";
 import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import type { BbPluginApi, ExperimentalPluginRpcHandlersWithContext } from "@get-bb/plugin-sdk";
-import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
+import { LADDER_ROLES, type LadderRole } from "../core/ladder.ts";
 import {
   describeSchedule,
   routinesTag,
   type Routine,
   type RoutineFields,
   type RoutineView,
-} from "../contract/routines.ts";
+} from "../core/routines.ts";
 import {
   activeTasksTag,
   asksTag,
@@ -39,16 +39,17 @@ import {
 } from "./crew.ts";
 import { crewState } from "./status.ts";
 import { askToReopen } from "./links.ts";
-import { sleep, createKeyedPass, errorMessage, pollSignature, withDeadline } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
+import { sleep, createKeyedPass, pollSignature, withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
 import { NOTICE } from "./store.ts";
 import type { Captain } from "./registry.ts";
-import { ROLE_SPECS } from "./roles.ts";
+import { ROLE_SPECS } from "../core/roles.ts";
 import { Refusal, refuseWith } from "./output.ts";
 import { StaleRoutine } from "./routines.ts";
 import { recordRecovery, maintenanceStatus, type Policy } from "./maintenance.ts";
 import { tasksFor } from "./tasks-client.ts";
-import { WARM_UP_MS, WARM_UP_PROBE_MS } from "./warm-up.ts";
+import { WARM_UP_MS, WARM_UP_PROBE_MS } from "../core/warm-up.ts";
 import { startCaptain } from "./commands/new.ts";
 import {
   captainActiveTasks,

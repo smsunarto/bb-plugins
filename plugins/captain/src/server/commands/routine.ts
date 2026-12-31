@@ -1,5 +1,5 @@
 import { cliCommand, type PluginCliContext, type PluginCliResult } from "@get-bb/plugin-sdk";
-import type { Routine, RoutineRun, RoutineView, Schedule } from "../../contract/routines.ts";
+import type { Routine, RoutineRun, RoutineView, Schedule } from "../../core/routines.ts";
 import { actingFor, readCallerFile } from "../caller.ts";
 import { render, type Item, refuseWith } from "../output.ts";
 import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";

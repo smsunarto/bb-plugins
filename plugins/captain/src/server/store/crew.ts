@@ -1,5 +1,5 @@
 import { sqlOps } from "./references.ts";
-import { parseRole, type Role } from "../roles.ts";
+import { parseRole, type Role } from "../../core/roles.ts";
 import { ensureColumns, idList, IN_IDS, type Database } from "./migrations.ts";
 
 export type CrewRole = {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
-import type { AskItem, NoteKind, QueueItem } from "../contract/queue.ts";
+import type { AskItem, NoteKind, QueueItem } from "../core/queue.ts";
 import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN, SAMPLE_STEPS, ui: U } = A;

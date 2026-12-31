@@ -1,7 +1,7 @@
 /** Ship, as the banner and the Overview share it: what a press sends, and what came of it. */
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { AskItem } from "../contract/queue.ts";
-import type { ShipHold } from "../contract/ship.ts";
+import type { AskItem } from "../core/queue.ts";
+import type { ShipHold } from "../core/ship.ts";
 import { usePageVisible } from "./banner-actions.tsx";
 import { createKeyedStore } from "./collapsed-storage.ts";
 import { SurfaceLive } from "./elapsed.tsx";

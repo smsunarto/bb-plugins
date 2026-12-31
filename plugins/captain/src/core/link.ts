@@ -4,7 +4,7 @@
  * Pure, so the CLI, the RPC schema and the banner check a link the same way.
  */
 import { z } from "zod";
-import { displayWidth } from "../server/width.ts";
+import { displayWidth } from "./width.ts";
 
 /** A link's button label is at most this many columns (wide characters count 2). */
 export const LINK_LABEL_COLUMNS = 24;

@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { describe, expect, test } from "vite-plus/test";
-import { PLAN_MAX_BYTES } from "../contract/ask-answer.ts";
+import { PLAN_MAX_BYTES } from "../core/ask-answer.ts";
 import { planReviewOf } from "./crew.ts";
 import { MIGRATIONS } from "./store.ts";
 import { addActionColumns } from "./store/action.ts";

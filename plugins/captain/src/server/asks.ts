@@ -9,9 +9,9 @@ import {
   PLAN_CHANGES,
   PLAN_MAX_BYTES,
   planFeedbackProblem,
-} from "../contract/ask-answer.ts";
-import { withoutImages } from "../contract/item-images.ts";
-import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
+} from "../core/ask-answer.ts";
+import { withoutImages } from "../core/item-images.ts";
+import type { BrowserSessionRef, ItemLink } from "../core/link.ts";
 import { activeTasksTag, asksTag, crewTag } from "../contract/rpc.ts";
 import {
   HOLD_ANSWER,
@@ -19,7 +19,7 @@ import {
   SHIP_ANSWER,
   SUPERSEDED_ANSWER,
   type ShipPath,
-} from "../contract/ship.ts";
+} from "../core/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { steer } from "./crew.ts";
 import { withDeadline } from "./deadline.ts";
@@ -31,16 +31,16 @@ import {
   stepsComplete,
   type Step,
   type StepProgress,
-} from "../contract/steps.ts";
+} from "../core/steps.ts";
 import { Refusal, type Blocker, type Item, refuseWith } from "./output.ts";
 import { sendPush } from "./push.ts";
 import type { Captain } from "./registry.ts";
-import { isShipVerdict, SHIP_READY_REVIEWS, type ShipVerdict } from "./roles.ts";
+import { isShipVerdict, SHIP_READY_REVIEWS, type ShipVerdict } from "../core/roles.ts";
 import { actionFields, mergeAction, sameAction } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Answerer, type Ask, type AskKind } from "./store.ts";
 import { parseStoredShipSummary, sameRepo, type ShipRepo } from "./ship-data.ts";
 import { tasksFor, TasksError, type Evidence, type TasksTask } from "./tasks-client.ts";
-import { clip, displayWidth } from "./width.ts";
+import { clip, displayWidth } from "../core/width.ts";
 
 /**
  * Asks: the open decisions waiting on the user. Rules live here so `ask` and

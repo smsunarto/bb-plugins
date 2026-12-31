@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { Role } from "./roles.ts";
+import type { Role } from "../core/roles.ts";
 import type { CaptainInput, CaptainRow, Repo, Store } from "./store.ts";
 
 export type Captain = CaptainInput;

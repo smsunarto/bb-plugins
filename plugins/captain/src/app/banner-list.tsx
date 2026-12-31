@@ -41,10 +41,10 @@ import {
   type HealthItem,
   type prepareQueue,
   type QueueItem,
-} from "../contract/queue.ts";
-import { PLAN_APPROVE } from "../contract/ask-answer.ts";
+} from "../core/queue.ts";
+import { PLAN_APPROVE } from "../core/ask-answer.ts";
 import { type CaptainTaskItem, isAtMerge } from "../contract/rpc.ts";
-import { isShipApproval, SHIP_ANSWER } from "../contract/ship.ts";
+import { isShipApproval, SHIP_ANSWER } from "../core/ship.ts";
 import { useFormPollOwner, useSplitLayoutReader } from "./banner-actions.tsx";
 import {
   BANNER_CONTROL,

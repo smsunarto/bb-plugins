@@ -12,13 +12,14 @@ import {
   type ListedThread,
   readInteractions,
 } from "./crew.ts";
-import { errorMessage, httpStatus, mapLimit, sleep, withDeadline } from "./deadline.ts";
+import { errorMessage, httpStatus } from "../core/errors.ts";
+import { mapLimit, sleep, withDeadline } from "./deadline.ts";
 import { hasFallbackCandidates, runFallbacks, type FallbackOptions } from "./fallback.ts";
 import type { Fallback } from "./store.ts";
 import { sendPush } from "./push.ts";
 import { pendingChanges, type InstructionChange } from "./served.ts";
 import type { Captain } from "./registry.ts";
-import { ROLE_SPECS } from "./roles.ts";
+import { ROLE_SPECS } from "../core/roles.ts";
 import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn.ts";
 import { settleStarts } from "./starts.ts";
 import { crewTag } from "../contract/rpc.ts";

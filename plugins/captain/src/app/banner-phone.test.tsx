@@ -2,7 +2,7 @@
 /** The banner on a phone: two rows of a list until the user asks for all, and what holds that. */
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
-import type { NoteItem, QueueItem } from "../contract/queue.ts";
+import type { NoteItem, QueueItem } from "../core/queue.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { phoneChose, phoneExpanded } from "./banner-list.tsx";
 import * as A from "../../test/app-fixtures.ts";

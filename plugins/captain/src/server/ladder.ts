@@ -1,7 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { ladderSchema, rungLabel, type LadderRole, type Rung } from "../contract/ladder.ts";
-import { ROLE_SPECS } from "./roles.ts";
+import { ladderSchema, rungLabel, type LadderRole, type Rung } from "../core/ladder.ts";
+import { ROLE_SPECS } from "../core/roles.ts";
 import type { RungCheck } from "./rung-checks.ts";
 import { parseColumn } from "./store/references.ts";
 import type { Store } from "./store.ts";

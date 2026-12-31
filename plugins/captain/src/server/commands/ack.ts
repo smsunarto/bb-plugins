@@ -3,7 +3,7 @@ import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./dep
 import { ownerRoute } from "../crew.ts";
 import { Refusal, refuseWith, render } from "../output.ts";
 import { crewTag } from "../../contract/rpc.ts";
-import { routinesTag } from "../../contract/routines.ts";
+import { routinesTag } from "../../core/routines.ts";
 export function ackCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Record a silent outcome for a delivered report token or routine run",

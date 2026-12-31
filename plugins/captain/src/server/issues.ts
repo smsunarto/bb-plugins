@@ -1,7 +1,7 @@
 import { mapLimit } from "./deadline.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { activeTasksTag, crewTag } from "../contract/rpc.ts";
-import { ROLE_SPECS } from "./roles.ts";
+import { ROLE_SPECS } from "../core/roles.ts";
 import {
   DETACHED,
   type IssueThread,

@@ -8,17 +8,17 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
-import type { QueueItem } from "../contract/queue.ts";
+import type { QueueItem } from "../core/queue.ts";
 import { activeTasksTag, asksTag, type CaptainTaskItem } from "../contract/rpc.ts";
 import { takePullRequestReviews, type PullRequestReviewRequest } from "@bb-plugins/review-request";
-import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
+import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../core/ship.ts";
 import { BANNER_PRIMARY, FOCUS_OUTLINE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { useNow } from "./item-controls.tsx";
 import { planReserve } from "./item-text.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
-import { normalizeAnswer } from "../contract/ask-answer.ts";
-import { localDateTimeValue } from "../contract/snooze.ts";
+import { normalizeAnswer } from "../core/ask-answer.ts";
+import { localDateTimeValue } from "../core/snooze.ts";
 import { ANSWER_CASES } from "../../test/answer-cases.ts";
 import * as A from "../../test/app-fixtures.ts";
 

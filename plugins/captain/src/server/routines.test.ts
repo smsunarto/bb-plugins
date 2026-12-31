@@ -1,4 +1,4 @@
-import { ROUTINES_PER_CAPTAIN, routinesTag } from "../contract/routines.ts";
+import { ROUTINES_PER_CAPTAIN, routinesTag } from "../core/routines.ts";
 import { describe, expect, test, vi } from "vite-plus/test";
 import { ROUTINE_ENV, ROUTINE_SCRIPT } from "./automations-client.ts";
 import { bodyHash, DEFAULT_ROUTINES, planDefaultRefresh } from "./default-routines.ts";

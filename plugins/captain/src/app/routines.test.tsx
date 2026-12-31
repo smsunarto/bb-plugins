@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
-import { routinesTag, type RoutineRun } from "../contract/routines.ts";
+import { routinesTag, type RoutineRun } from "../core/routines.ts";
 import type { RoutineRow, SaveRoutineResult } from "../contract/rpc.ts";
 import * as A from "../../test/app-fixtures.ts";
 

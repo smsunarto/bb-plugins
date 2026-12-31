@@ -1,6 +1,6 @@
 import { recordOutcome, requireTask, type CommandDeps } from "./commands/deps.ts";
 import { attachReviewer, dispatchRound, roundSeed } from "./rounds.ts";
-import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
+import { LADDER_ROLES, type LadderRole } from "../core/ladder.ts";
 import type { AdoptInput, AdoptOptions, AdoptResult } from "../contract/rpc.ts";
 import {
   findCaptainRepo,
@@ -20,12 +20,13 @@ import {
   validateRungAndRoles,
   type CrewThread,
 } from "./crew.ts";
-import { errorMessage, mapLimit, withDeadline } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
+import { mapLimit, withDeadline } from "./deadline.ts";
 import { Refusal, type Blocker, type Item, refuseWith } from "./output.ts";
 import { rungPresetName } from "./ladder.ts";
 import type { Captain } from "./registry.ts";
 import { DETACHED } from "./issues.ts";
-import { roleOfPreset, ROLE_SPECS, type Role } from "./roles.ts";
+import { roleOfPreset, ROLE_SPECS, type Role } from "../core/roles.ts";
 import {
   applyPushLevel,
   reconcileCrewMember,

@@ -4,7 +4,7 @@ vi.mock(import("./rounds.ts"), async (original) => ({
   verifyRound: async () => ({ classified: undefined, commit: async () => {} }),
 }));
 import { describe, expect, test, vi } from "vite-plus/test";
-import { DISMISSED_ANSWER, isShipApproval } from "../contract/ship.ts";
+import { DISMISSED_ANSWER, isShipApproval } from "../core/ship.ts";
 import { ANSWER_BACKOFF_MS } from "./asks.ts";
 import { NOTICE } from "./store.ts";
 import { dismissedAskSql } from "./store/asks.ts";

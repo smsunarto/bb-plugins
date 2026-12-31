@@ -4,7 +4,7 @@ import {
   checkLinkUrl,
   type BrowserSessionRef,
   type ItemLink,
-} from "../../contract/link.ts";
+} from "../../core/link.ts";
 import { ensureColumns, type Database } from "./migrations.ts";
 import { parseColumn } from "./references.ts";
 

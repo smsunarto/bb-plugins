@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { parseRole, type Role } from "../roles.ts";
+import { parseRole, type Role } from "../../core/roles.ts";
 import type { Database } from "./migrations.ts";
 import { parseColumn, sqlOps } from "./references.ts";
 import type { Round } from "./rounds.ts";

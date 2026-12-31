@@ -43,7 +43,7 @@ import {
   snoozedItems,
   type AskItem,
   type QueueItem,
-} from "../contract/queue.ts";
+} from "../core/queue.ts";
 import type { CaptainTaskItem, DriveFileItem } from "../contract/rpc.ts";
 import {
   ErrorAlert,

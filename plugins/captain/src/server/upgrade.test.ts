@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, onTestFinished, test } from "vite-plus/test";
-import type { NoteItem, AskItem } from "../contract/queue.ts";
+import type { NoteItem, AskItem } from "../core/queue.ts";
 import { uuid, V2Fake } from "../../test/tasks-v2-fake.ts";
 import {
   captainHost,

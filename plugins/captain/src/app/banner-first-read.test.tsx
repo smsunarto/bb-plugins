@@ -8,9 +8,9 @@
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { useState, type ComponentType } from "react";
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
-import type { AskItem, QueueItem } from "../contract/queue.ts";
+import type { AskItem, QueueItem } from "../core/queue.ts";
 import { activeTasksTag, asksTag, notesTag } from "../contract/rpc.ts";
-import type { ShipReviewResult, ShipSummary } from "../contract/ship.ts";
+import type { ShipReviewResult, ShipSummary } from "../core/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 import { SurfaceLive } from "./elapsed.tsx";
 import { useShipAskReview } from "./item-controls.tsx";

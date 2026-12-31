@@ -8,8 +8,8 @@ import {
   crewTag,
   type RoutineRow,
 } from "../contract/rpc.ts";
-import { routinesTag } from "../contract/routines.ts";
-import { ASK_ANSWER_MAX } from "../contract/ask-answer.ts";
+import { routinesTag } from "../core/routines.ts";
+import { ASK_ANSWER_MAX } from "../core/ask-answer.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import { ANSWER_CASES } from "../../test/answer-cases.ts";
 import { NOTICE } from "./store.ts";

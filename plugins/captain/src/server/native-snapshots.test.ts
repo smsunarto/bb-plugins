@@ -13,8 +13,8 @@ import {
   uuid,
   v2Session,
 } from "../../test/tasks-v2-fake.ts";
-import { buildReviewLink } from "../contract/ship.ts";
-import { linearUrl } from "../contract/task-url.ts";
+import { buildReviewLink } from "../core/ship.ts";
+import { linearUrl } from "../core/task-url.ts";
 import { retryReports } from "./reports.ts";
 import { encodeCursor } from "./status.ts";
 

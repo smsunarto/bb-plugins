@@ -26,7 +26,7 @@ import {
   PLAN_CHANGES,
   PLAN_FEEDBACK_MAX,
   PLAN_HOLD,
-} from "../contract/ask-answer.ts";
+} from "../core/ask-answer.ts";
 import {
   deliveryLabel,
   isSending,
@@ -34,8 +34,8 @@ import {
   type AskItem,
   type NoteItem,
   type QueueItem,
-} from "../contract/queue.ts";
-import { HOLD_ANSWER, isShipApproval, SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
+} from "../core/queue.ts";
+import { HOLD_ANSWER, isShipApproval, SHIP_ANSWER, type ShipHold } from "../core/ship.ts";
 import {
   directActions,
   formTarget,

@@ -1,6 +1,6 @@
 import { recoverReviewer } from "./rounds.ts";
 import { roleSources } from "./role-settings.ts";
-import { rungLabel, type LadderRole } from "../contract/ladder.ts";
+import { rungLabel, type LadderRole } from "../core/ladder.ts";
 import type { CheckDeps } from "./check.ts";
 import {
   crewOnTask,
@@ -13,10 +13,11 @@ import {
   type CrewThread,
   type ListedThread,
 } from "./crew.ts";
-import { errorMessage, withDeadline } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
+import { withDeadline } from "./deadline.ts";
 import { pickRung, readPool, readRetryDecision, roleLadder, rungPresetName } from "./ladder.ts";
 import type { Captain } from "./registry.ts";
-import { resolveRoleDefaults, ROLE_SPECS } from "./roles.ts";
+import { resolveRoleDefaults, ROLE_SPECS } from "../core/roles.ts";
 import {
   createCheckReader,
   FALLBACK_CHECK_BUDGET_MS,

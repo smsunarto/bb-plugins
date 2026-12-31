@@ -7,7 +7,7 @@ import {
   ROLES,
   type Role,
   type RoleSource,
-} from "./roles.ts";
+} from "../core/roles.ts";
 
 const settingsSchema = z.object({
   permissionMode: permissionModeSchema,

@@ -4,7 +4,7 @@ import {
   type BbPluginApi,
   type PluginCliContext,
 } from "@get-bb/plugin-sdk";
-import { errorMessage } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
 import { DRIVE_FILE_MAX_BYTES } from "./drive.ts";
 import { Refusal, refuseWith } from "./output.ts";
 import type { Captain, Registry } from "./registry.ts";

@@ -1,9 +1,9 @@
-import { answerIs, answerLine, PLAN_CHANGES } from "../contract/ask-answer.ts";
-import { age } from "../contract/queue.ts";
-import { SUPERSEDED_ANSWER } from "../contract/ship.ts";
+import { answerIs, answerLine, PLAN_CHANGES } from "../core/ask-answer.ts";
+import { age } from "../core/queue.ts";
+import { SUPERSEDED_ANSWER } from "../core/ship.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import type { CrewThread, ListedThread } from "./crew.ts";
-import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
+import { ROLE_SPECS, SHIP_READY_REVIEWS } from "../core/roles.ts";
 import type { Ask, Store } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import type { CrewStart } from "./store/starts.ts";

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { dispatchRound, holdsSeveralRepos, roundSeed } from "./rounds.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { LadderRole, Rung } from "../contract/ladder.ts";
+import type { LadderRole, Rung } from "../core/ladder.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import {
   crewMetadataPayload,
@@ -12,17 +12,18 @@ import {
   type CrewThread,
   isPassing,
 } from "./crew.ts";
-import { createKeyedLock, errorMessage, mapLimit, withDeadline } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
+import { createKeyedLock, mapLimit, withDeadline } from "./deadline.ts";
 import { rungPresetName } from "./ladder.ts";
 import { setPushLevel } from "./push.ts";
 import type { Captain } from "./registry.ts";
-import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";
+import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "../core/roles.ts";
 import { findConnectedSource } from "./rung-checks.ts";
 import { NOTICE, type Repo } from "./store.ts";
 import { openStart, crewBindings, recordCrew, StartPendingError, startThread } from "./starts.ts";
 import { delegateTask, tasksFor, TasksError } from "./tasks-client.ts";
 import type { TasksAttachment, TasksComment, TasksProject, TasksTask } from "./tasks-client.ts";
-import { truncateToWidth } from "./width.ts";
+import { truncateToWidth } from "../core/width.ts";
 
 /**
  * Starting and reconciling crew threads directly through `bb.sdk.threads.spawn`,

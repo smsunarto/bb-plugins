@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import type { Routine, Schedule } from "../contract/routines.ts";
+import type { Routine, Schedule } from "../core/routines.ts";
 import { isNotFound } from "./audience.ts";
 
 /** bb's built-in Automations plugin: it holds each routine's schedule and run history. */

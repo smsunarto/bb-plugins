@@ -5,7 +5,7 @@ import {
   teamOf,
   type LinkBatch,
 } from "./native-snapshots.ts";
-import { linearUrl } from "../contract/task-url.ts";
+import { linearUrl } from "../core/task-url.ts";
 import { createKeyedLock, mapLimit } from "./deadline.ts";
 import { nativeWrites, type WriteOptions } from "./native-writes.ts";
 import {
@@ -27,7 +27,7 @@ import {
 import { collectEvidence, type TasksClientV2 } from "./tasks-v2.ts";
 import { contract, type Result } from "./tasks-v2-contract.ts";
 import type { Store } from "./store.ts";
-import { warmUps, type WarmUps } from "./warm-up.ts";
+import { warmUps, type WarmUps } from "../core/warm-up.ts";
 
 type NativeTask = Extract<Result<"getTask">, { ok: true }>["task"];
 type Paged = "listTaskThreads" | "listAttachments" | "listComments" | "crewSnapshot" | "listTasks";

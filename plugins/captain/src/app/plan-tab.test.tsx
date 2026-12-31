@@ -4,7 +4,7 @@ import { act, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import type { JsonValue } from "@get-bb/plugin-sdk/app";
-import type { AskItem, QueueItem } from "../contract/queue.ts";
+import type { AskItem, QueueItem } from "../core/queue.ts";
 import { planAskId } from "./plan-tab-id.ts";
 import * as A from "../../test/app-fixtures.ts";
 

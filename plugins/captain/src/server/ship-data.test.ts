@@ -14,7 +14,7 @@ import {
   type ShipReviewResult,
   shipOver,
   type ShipSummary,
-} from "../contract/ship.ts";
+} from "../core/ship.ts";
 import {
   briefRemoteSaysDirectShip,
   DIRECT_SHIP_OWNERS,

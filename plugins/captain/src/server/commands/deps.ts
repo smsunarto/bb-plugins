@@ -1,5 +1,5 @@
 import { crewTag } from "../../contract/rpc.ts";
-import { routinesTag } from "../../contract/routines.ts";
+import { routinesTag } from "../../core/routines.ts";
 import type { BbPluginApi, PluginCliContext, PluginCliResult } from "@get-bb/plugin-sdk";
 import type { InstructionFiles } from "@bb-plugins/instructions";
 import { actingFor, readCallerFile } from "../caller.ts";
@@ -9,7 +9,8 @@ import type { Issues } from "../issues.ts";
 import type { Notes } from "../notes.ts";
 import { Refusal, refuseWith } from "../output.ts";
 import type { Captain, Registry } from "../registry.ts";
-import { withDeadline, errorMessage } from "../deadline.ts";
+import { errorMessage } from "../../core/errors.ts";
+import { withDeadline } from "../deadline.ts";
 import type { Routines } from "../routines.ts";
 import type { ShipService } from "../ship-data.ts";
 import type { TaskGuard } from "../spawn.ts";

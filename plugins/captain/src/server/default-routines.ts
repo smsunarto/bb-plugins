@@ -6,9 +6,9 @@ import {
   type Routine,
   type RoutineFields,
   type RoutineView,
-} from "../contract/routines.ts";
+} from "../core/routines.ts";
 import { isMissing } from "./automations-client.ts";
-import { errorMessage } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
 import type { RoutineOwner } from "./routines.ts";
 import type { RoutineDefaultSeed, Store } from "./store.ts";
 

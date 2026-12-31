@@ -8,7 +8,7 @@ import {
 } from "./deps.ts";
 import { verifyRound } from "../rounds.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { FULL_SHA_RE } from "../../contract/ship.ts";
+import { FULL_SHA_RE } from "../../core/ship.ts";
 import {
   ASK_TEXT_MAX,
   captainComment,
@@ -17,7 +17,7 @@ import {
   shipBlockers,
   supersedeShipAsks,
 } from "../asks.ts";
-import { withoutImages } from "../../contract/item-images.ts";
+import { withoutImages } from "../../core/item-images.ts";
 import { IMAGES_HELP, placeImages } from "../item-images.ts";
 import { resolveTask, tasksOrRefuse } from "../crew.ts";
 import { Refusal, render, type Blocker, type Item } from "../output.ts";
@@ -28,7 +28,7 @@ import {
   SHIP_READY_REVIEWS,
   VERDICT_FIELDS,
   type VerdictField,
-} from "../roles.ts";
+} from "../../core/roles.ts";
 import {
   isLocalReview,
   shipReason,

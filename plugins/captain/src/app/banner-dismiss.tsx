@@ -6,7 +6,7 @@ import { surface } from "@bb-plugins/ui/surface";
 import { cn } from "@bb-plugins/ui/utils";
 import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sdk/app";
 import { useMemo, type ComponentProps, type ReactNode } from "react";
-import type { QueueItem } from "../contract/queue.ts";
+import type { QueueItem } from "../core/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { createKeyedStore } from "./collapsed-storage.ts";

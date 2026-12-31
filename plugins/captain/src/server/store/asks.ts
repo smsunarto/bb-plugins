@@ -1,15 +1,10 @@
 import { parseColumn, sqlOps, visibleReference } from "./references.ts";
-import type { BrowserSessionRef, ItemLink } from "../../contract/link.ts";
-import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
-import { ANSWER_TRIM_SQL } from "../../contract/ask-answer.ts";
-import { DISMISSED_ANSWER, SUPERSEDED_ANSWER, type ShipPath } from "../../contract/ship.ts";
-import {
-  stepProgressSchema,
-  stepsSchema,
-  type Step,
-  type StepProgress,
-} from "../../contract/steps.ts";
-import type { ShipVerdict } from "../roles.ts";
+import type { BrowserSessionRef, ItemLink } from "../../core/link.ts";
+import { ASK_KINDS, type AskKind } from "../../core/queue.ts";
+import { ANSWER_TRIM_SQL } from "../../core/ask-answer.ts";
+import { DISMISSED_ANSWER, SUPERSEDED_ANSWER, type ShipPath } from "../../core/ship.ts";
+import { stepProgressSchema, stepsSchema, type Step, type StepProgress } from "../../core/steps.ts";
+import type { ShipVerdict } from "../../core/roles.ts";
 import { actionColumns, actionOf, type ActionRecord } from "./action.ts";
 import { idList, IN_IDS, type Database } from "./migrations.ts";
 

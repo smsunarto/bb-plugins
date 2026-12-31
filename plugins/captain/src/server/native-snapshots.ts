@@ -3,7 +3,7 @@ import { CHANGED, pause, unwrap, type Bindings, type Scope } from "./native-bind
 import { contract, type Result } from "./tasks-v2-contract.ts";
 import type { TasksClientV2 } from "./tasks-v2.ts";
 import { ALL_STATUSES } from "./tasks-client.ts";
-import { WARM_UP_PROBE_MS, warmUps, type WarmUps } from "./warm-up.ts";
+import { WARM_UP_PROBE_MS, warmUps, type WarmUps } from "../core/warm-up.ts";
 
 type Page = Extract<Result<"listTasks">, { ok: true }>;
 type View = Pick<Page, "items" | "snapshot" | "truncated">;

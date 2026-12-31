@@ -1,6 +1,6 @@
 import { V2Fake, target, uuid } from "../../test/tasks-v2-fake.ts";
 import { describe, expect, test, vi } from "vite-plus/test";
-import { resolveRoleDefaults } from "./roles.ts";
+import { resolveRoleDefaults } from "../core/roles.ts";
 import {
   buildSeedPrompt,
   createTaskGuard,
@@ -28,7 +28,7 @@ import {
   taskCalls,
   type CaptainHost,
 } from "../../test/test-host.ts";
-import { displayWidth, truncateToWidth } from "./width.ts";
+import { displayWidth, truncateToWidth } from "../core/width.ts";
 
 const repoOf = (bbProjectId: string) => ({
   bbProjectId,

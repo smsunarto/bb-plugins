@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { readLocalBaseMove } from "./base-move.ts";
-import { errorMessage } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
 import { repoPolicy } from "./repos.ts";
-import { answerIs, PLAN_CHANGES } from "../contract/ask-answer.ts";
-import { FULL_SHA_RE, SUPERSEDED_ANSWER } from "../contract/ship.ts";
+import { answerIs, PLAN_CHANGES } from "../core/ask-answer.ts";
+import { FULL_SHA_RE, SUPERSEDED_ANSWER } from "../core/ship.ts";
 import { askTags, isAskOn } from "./asks.ts";
 import type { Ask } from "./store.ts";
 import type { CommandDeps } from "./commands/deps.ts";

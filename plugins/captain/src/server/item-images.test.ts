@@ -6,8 +6,8 @@ vi.mock(import("./rounds.ts"), async (original) => ({
 import { existsSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import { expect, test, vi } from "vite-plus/test";
-import { itemPieces } from "../contract/item-images.ts";
-import { prepareQueue, type AskItem, type NoteItem, type QueueItem } from "../contract/queue.ts";
+import { itemPieces } from "../core/item-images.ts";
+import { prepareQueue, type AskItem, type NoteItem, type QueueItem } from "../core/queue.ts";
 import { asksTag, crewTag, notesTag } from "../contract/rpc.ts";
 import {
   attachPr,

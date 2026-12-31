@@ -16,7 +16,7 @@ import {
   threadMessageUrl,
   type ShipPullRequest,
   type ShipReviewResult,
-} from "../contract/ship.ts";
+} from "../core/ship.ts";
 import { parseExactHeadPullRequest, type ShipDataProvider } from "./ship-data.ts";
 import {
   extractCompletedTimelineTurns,

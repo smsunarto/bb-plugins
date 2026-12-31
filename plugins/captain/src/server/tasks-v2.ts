@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { httpStatus, sleep } from "./deadline.ts";
+import { httpStatus } from "../core/errors.ts";
+import { sleep } from "./deadline.ts";
 import { TASKS_DEADLINE_MS, TASKS_PLUGIN_ID, TasksError } from "./tasks-client.ts";
 import {
   capabilities,

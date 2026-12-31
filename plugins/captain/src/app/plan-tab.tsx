@@ -12,7 +12,7 @@ import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport"
 import { surface } from "@bb-plugins/ui/surface";
 import { cn } from "@bb-plugins/ui/utils";
 import { useMemo, useState } from "react";
-import { age, isSending, type AskItem } from "../contract/queue.ts";
+import { age, isSending, type AskItem } from "../core/queue.ts";
 import {
   DismissButton,
   DismissRefusalBar,

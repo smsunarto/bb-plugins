@@ -26,15 +26,16 @@ import {
   type ShipPullRequest,
   type ShipReviewResult,
   type ShipSummary,
-} from "../contract/ship.ts";
+} from "../core/ship.ts";
 import { readRemoteBaseMove, type BaseMove, type BaseMoveResult } from "./base-move.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { repoPolicy } from "./repos.ts";
 import { crewOnTask, readCrew, findCaptainRepo, type CrewThread } from "./crew.ts";
-import { errorMessage, httpStatus, withDeadline } from "./deadline.ts";
+import { errorMessage, httpStatus } from "../core/errors.ts";
+import { withDeadline } from "./deadline.ts";
 import { Refusal, type Blocker, refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
-import { type ShipVerdict } from "./roles.ts";
+import { type ShipVerdict } from "../core/roles.ts";
 import type { Ask } from "./store.ts";
 import { parseColumn } from "./store/references.ts";
 import { tasksFor, type TasksTask, type TasksTaskPullRequests } from "./tasks-client.ts";

@@ -1,7 +1,8 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { mkdir, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
-import { createKeyedLock, errorMessage, httpStatus } from "./deadline.ts";
+import { errorMessage, httpStatus } from "../core/errors.ts";
+import { createKeyedLock } from "./deadline.ts";
 import type { Captain, Registry } from "./registry.ts";
 import type { RepoFolder, Store } from "./store.ts";
 

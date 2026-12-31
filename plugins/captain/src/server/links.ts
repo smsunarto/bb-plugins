@@ -11,13 +11,13 @@ import {
   type BrowserSession,
   type BrowserSessionRef,
   type ItemLink,
-} from "../contract/link.ts";
+} from "../core/link.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { listChildren, steer } from "./crew.ts";
 import { mapLimit } from "./deadline.ts";
 import { Refusal, type Blocker, refuseWith } from "./output.ts";
 import { NOTICE } from "./store.ts";
-import { clip } from "./width.ts";
+import { clip } from "../core/width.ts";
 
 /**
  * The direct action an access ask or a blocker note carries: `--url` with its

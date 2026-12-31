@@ -25,9 +25,9 @@ import { ACTION_OPTIONS } from "../links.ts";
 import { Refusal, render, refuseWith } from "../output.ts";
 import { parseSteps, stepsReport } from "../steps.ts";
 import { bindSecretStep } from "../secret-steps.ts";
-import { destination } from "../../contract/steps.ts";
-import { answerLine, PLAN_FEEDBACK_MAX, PLAN_MAX_BYTES } from "../../contract/ask-answer.ts";
-import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
+import { destination } from "../../core/steps.ts";
+import { answerLine, PLAN_FEEDBACK_MAX, PLAN_MAX_BYTES } from "../../core/ask-answer.ts";
+import { ASK_KINDS, type AskKind } from "../../core/queue.ts";
 import { TasksError } from "../tasks-client.ts";
 import { detailOptions, parseScopedAction } from "./post.ts";
 

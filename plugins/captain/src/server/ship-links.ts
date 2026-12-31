@@ -3,7 +3,8 @@
  */
 import { asksTag, notesTag } from "../contract/rpc.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { createKeyedPass, errorMessage } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
+import { createKeyedPass } from "./deadline.ts";
 import { resolveNoteMessageFromTimeline } from "./notes.ts";
 import { MESSAGE_SEQ_NONE, type Ask } from "./store.ts";
 

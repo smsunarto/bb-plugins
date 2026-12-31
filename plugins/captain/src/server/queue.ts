@@ -1,6 +1,6 @@
 import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import { noteItems } from "./notes.ts";
-import { type SecretStepState } from "../contract/steps.ts";
+import { type SecretStepState } from "../core/steps.ts";
 import { secretStepStates } from "./secret-steps.ts";
 import {
   prepareQueue,
@@ -10,7 +10,7 @@ import {
   type BrowserSessionRef,
   type HealthItem,
   type TaskSession,
-} from "../contract/queue.ts";
+} from "../core/queue.ts";
 import {
   asksTag,
   crewTag,
@@ -18,10 +18,10 @@ import {
   type CrewRosterMember,
   type CrewState,
 } from "../contract/rpc.ts";
-import { answerLine } from "../contract/ask-answer.ts";
-import { withImageAddresses } from "../contract/item-images.ts";
-import { toShipPreview } from "../contract/ship.ts";
-import { SNOOZE_DEFAULT_MS, snoozeProblem } from "../contract/snooze.ts";
+import { answerLine } from "../core/ask-answer.ts";
+import { withImageAddresses } from "../core/item-images.ts";
+import { toShipPreview } from "../core/ship.ts";
+import { SNOOZE_DEFAULT_MS, snoozeProblem } from "../core/snooze.ts";
 import { ANSWER_MAX_ATTEMPTS, refuseReplaced } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import {
@@ -34,9 +34,9 @@ import {
   type ListedThread,
   type Pending,
 } from "./crew.ts";
-import { errorMessage } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
 import { openSessionsOf, type ThreadSessions } from "./links.ts";
-import { ROLE_SPECS } from "./roles.ts";
+import { ROLE_SPECS } from "../core/roles.ts";
 import { parseStoredShipSummary, shipReason } from "./ship-data.ts";
 import { crewState } from "./status.ts";
 import { actionFields } from "./store/action.ts";
@@ -48,7 +48,7 @@ import { refuseWith } from "./output.ts";
 /**
  * The Needs you banner's reads and writes. What counts as needing the user is
  * decided where `status` decides it: `crewState` for crew, the delivery
- * attempts for answers. Order is the app's, in `contract/queue.ts`.
+ * attempts for answers. Order is the app's, in `core/queue.ts`.
  */
 
 export type QueueDeps = Pick<

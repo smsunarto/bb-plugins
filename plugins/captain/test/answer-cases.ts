@@ -1,7 +1,7 @@
 /**
  * Typed answers run through every path that takes one (the banner, the
  * `resolveAsk` RPC, `bb captain ask resolve`), so the three agree on the rule
- * in `src/contract/ask-answer.ts`. `stored` is what `ask show --json` reports;
+ * in `src/core/ask-answer.ts`. `stored` is what `ask show --json` reports;
  * `refusal` is the server's reason, `cut` the banner's, for a refused answer.
  */
 export type AnswerCase = { name: string; raw: string } & (

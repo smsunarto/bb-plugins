@@ -24,7 +24,7 @@ import {
   wakeLine,
 } from "../reports.ts";
 import type { ReportDelivery } from "../store.ts";
-import { errorMessage } from "../deadline.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { problem } from "../native-snapshots.ts";
 import { crewBindings, settle } from "../starts.ts";
 import { tasksFor, TasksError, type TasksTask } from "../tasks-client.ts";

@@ -28,12 +28,13 @@ import {
 } from "../crew.ts";
 import { Refusal, render, type Blocker, type Item } from "../output.ts";
 import type { Captain } from "../registry.ts";
-import { parseRole, ROLE_SPECS, type Role } from "../roles.ts";
+import { parseRole, ROLE_SPECS, type Role } from "../../core/roles.ts";
 import { disabledProviderRefusal, readProviderCatalog, type CatalogViews } from "../rung-checks.ts";
 import { eligibleStall, looksStalled } from "../status.ts";
 import { isStopped, stopBlocker } from "../stopped.ts";
 import type { CrewRule } from "../store.ts";
-import { withDeadline, mapLimit, errorMessage } from "../deadline.ts";
+import { errorMessage } from "../../core/errors.ts";
+import { withDeadline, mapLimit } from "../deadline.ts";
 import { adoptionContract } from "../adopt.ts";
 
 const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/u;

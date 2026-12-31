@@ -7,7 +7,7 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createKeyedStore } from "./collapsed-storage.ts";
-import type { QueueItem } from "../contract/queue.ts";
+import type { QueueItem } from "../core/queue.ts";
 import {
   formatSnoozeTime,
   localDateTimeValue,
@@ -15,7 +15,7 @@ import {
   snoozePresets,
   snoozeProblem,
   SNOOZE_DEFAULT_MS,
-} from "../contract/snooze.ts";
+} from "../core/snooze.ts";
 import { TapButton } from "./banner-dismiss.tsx";
 import { TAP } from "./banner-tokens.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { NOTE_SEEN_TTL_MS, NOTE_TTL_MS, type NoteItem } from "../contract/queue.ts";
+import { NOTE_SEEN_TTL_MS, NOTE_TTL_MS, type NoteItem } from "../core/queue.ts";
 import { asksTag, notesTag } from "../contract/rpc.ts";
 import { DRIVE_FILE_MAX_BYTES } from "./drive.ts";
 import { NOTE_KEEP_MS, resolveNoteMessageFromTimeline } from "./notes.ts";

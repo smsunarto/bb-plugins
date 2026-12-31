@@ -8,7 +8,7 @@ import {
   type CommandDeps,
 } from "./deps.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { NOTE_KINDS, type NoteKind } from "../../contract/queue.ts";
+import { NOTE_KINDS, type NoteKind } from "../../core/queue.ts";
 import { IMAGES_HELP, placeImages } from "../item-images.ts";
 import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../links.ts";
 import { dismissNote, noteCliItem, postNote } from "../notes.ts";

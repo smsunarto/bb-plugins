@@ -4,10 +4,11 @@
  * so is one with just the reason the user had read. The others stay open and say why.
  */
 import { asksTag } from "../contract/rpc.ts";
-import { isShipApproval, SHIP_ANSWER, shipHold, type ShipHold } from "../contract/ship.ts";
+import { isShipApproval, SHIP_ANSWER, shipHold, type ShipHold } from "../core/ship.ts";
 import { resolveAsk } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { errorMessage, mapLimit } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
+import { mapLimit } from "./deadline.ts";
 import type { Captain } from "./registry.ts";
 
 export type ShipReadyResult = Omit<ShipHold, "reason"> & {

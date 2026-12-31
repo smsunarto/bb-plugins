@@ -8,9 +8,9 @@ import {
   noteExpiresAt,
   type NoteItem,
   type NoteKind,
-} from "../contract/queue.ts";
-import { withImageAddresses } from "../contract/item-images.ts";
-import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
+} from "../core/queue.ts";
+import { withImageAddresses } from "../core/item-images.ts";
+import type { BrowserSessionRef, ItemLink } from "../core/link.ts";
 import { asksTag, crewTag, notesTag } from "../contract/rpc.ts";
 import { ASK_TEXT_MAX } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";

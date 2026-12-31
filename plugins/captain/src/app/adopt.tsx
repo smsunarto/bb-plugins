@@ -32,7 +32,7 @@ import {
   DialogTitle,
 } from "@bb-plugins/ui/dialog";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
-import { openTitle, taskLink } from "../contract/task-url.ts";
+import { openTitle, taskLink } from "../core/task-url.ts";
 import { FieldDescription, FieldLabel, Field as KitField } from "@bb-plugins/ui/field";
 import { Input } from "@bb-plugins/ui/input";
 import {

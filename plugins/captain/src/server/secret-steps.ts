@@ -20,7 +20,7 @@ import {
   experimental_resolveHostPath as resolveHostPath,
 } from "@get-bb/plugin-sdk";
 import { asksTag, crewTag } from "../contract/rpc.ts";
-import type { BlockedItem, HealthItem } from "../contract/queue.ts";
+import type { BlockedItem, HealthItem } from "../core/queue.ts";
 import {
   stepBinding,
   type SecretStepState,
@@ -28,7 +28,7 @@ import {
   type SecretStepStatus,
   type Step,
   type StepProgress,
-} from "../contract/steps.ts";
+} from "../core/steps.ts";
 import { askOrRefuse } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { listCrewMetadata, secretRequestOf } from "./crew.ts";

@@ -3,7 +3,7 @@ import {
   findSharedProject,
   type ProjectWithSources,
 } from "../captain-project.ts";
-import { errorMessage } from "../deadline.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { refuseWith, type Refusal } from "../output.ts";
 import type { CommandDeps } from "./deps.ts";
 import { isNotFound } from "../audience.ts";

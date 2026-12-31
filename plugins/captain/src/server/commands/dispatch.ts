@@ -29,7 +29,7 @@ import {
   recordDispatched,
 } from "../crew.ts";
 import { Refusal, refuse, refuseWith, render, type Blocker, type Item } from "../output.ts";
-import { rungLabel, type Rung } from "../../contract/ladder.ts";
+import { rungLabel, type Rung } from "../../core/ladder.ts";
 import {
   pickRung,
   readPool,
@@ -39,9 +39,9 @@ import {
   type RungChoice,
 } from "../ladder.ts";
 import type { Captain } from "../registry.ts";
-import { resolveRoleDefaults, type RoleSource, ROLE_SPECS, type Role } from "../roles.ts";
+import { resolveRoleDefaults, type RoleSource, ROLE_SPECS, type Role } from "../../core/roles.ts";
 import { createCheckReader, type CheckReader } from "../rung-checks.ts";
-import { errorMessage } from "../deadline.ts";
+import { errorMessage } from "../../core/errors.ts";
 import {
   applyPushLevel,
   findExistingCrewForTask,

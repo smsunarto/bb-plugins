@@ -8,9 +8,10 @@ import {
   type CrewMetadata,
   type ListedThread,
 } from "./crew.ts";
-import { errorMessage, httpStatus, withDeadline } from "./deadline.ts";
+import { errorMessage, httpStatus } from "../core/errors.ts";
+import { withDeadline } from "./deadline.ts";
 import { rungPresetName } from "./ladder.ts";
-import { ROLE_SPECS, type Role } from "./roles.ts";
+import { ROLE_SPECS, type Role } from "../core/roles.ts";
 import { attachReviewer, type SaveDeps } from "./rounds.ts";
 import { servedCrewContract } from "./served.ts";
 import { NOTICE } from "./store.ts";
