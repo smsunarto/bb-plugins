@@ -59,6 +59,29 @@ test("other failures keep Node's diff and point at the test", () => {
   expect(() => assert.equal(tangled(), null, own)).toThrow(own);
 });
 
+test("an error the test made comes through untouched", () => {
+  for (const own of [new Error("own"), new assert.AssertionError({ message: "own" })]) {
+    const { stack } = own;
+    Object.freeze(own);
+    expect(() => assert.equal(1, 2, own)).toThrow(own);
+    expect(own.stack).toBe(stack);
+  }
+
+  const thrower = {
+    get value() {
+      // eslint-disable-next-line no-throw-literal
+      throw "a primitive";
+    },
+  };
+  let caught: unknown;
+  try {
+    assert.deepEqual(thrower, { value: 1 });
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBe("a primitive");
+});
+
 test("looking at a value runs none of its code, so one that changes when read still fails", () => {
   let reads = 0;
   const counter = {

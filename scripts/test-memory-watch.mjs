@@ -39,9 +39,11 @@ function linuxChildren(pid) {
 function psTable() {
   const kb = new Map();
   const children = new Map();
-  const { stdout } = spawnSync("ps", ["-axo", "pid=,ppid=,rss="], { encoding: "utf8" });
-  for (const line of (stdout ?? "").trim().split("\n")) {
+  const { status, stdout } = spawnSync("ps", ["-axo", "pid=,ppid=,rss="], { encoding: "utf8" });
+  // Without an answer the run counts as 0 GB, which stops nothing.
+  for (const line of status === 0 ? stdout.split("\n") : []) {
     const [pid, parent, rss] = line.trim().split(/\s+/).map(Number);
+    if (![pid, parent, rss].every(Number.isSafeInteger) || pid <= 0) continue;
     kb.set(pid, rss);
     children.set(parent, [...(children.get(parent) ?? []), pid]);
   }
@@ -68,6 +70,7 @@ function readBranch(pid, table, below = true) {
 }
 
 function kill(pid) {
+  if (!(pid > 1)) return; // 0, 1 and below name a group, the system or everything.
   stopped.add(pid);
   try {
     process.kill(pid, "SIGKILL");

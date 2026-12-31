@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, test } from "vite-plus/test";
@@ -28,17 +27,27 @@ import { test } from "vite-plus/test";
 test("it", () => { ${body} });
 `,
     );
-  // The nested run is no worker of this one.
+  // The nested run is no worker of this one, and claims a temp folder of its own.
   const env = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith("VITEST")),
+    Object.entries(process.env).filter(
+      ([name]) => !name.startsWith("VITEST") && name !== "BB_TEST_TMP_ROOT",
+    ),
   );
   const result = spawnSync(join(root, "node_modules/.bin/vp"), ["test", "run"], {
     cwd: project,
     encoding: "utf8",
     timeout: 60_000,
-    env: { ...env, TMPDIR: tmpdir(), BB_TEST_MEMORY_GB: limitGb },
+    env: { ...env, TMPDIR: project, BB_TEST_MEMORY_GB: limitGb },
   });
-  return { status: result.status, output: result.stdout + result.stderr };
+  return { status: result.status, output: result.stdout + result.stderr, dir: project };
+}
+
+function isRunning(pid: number) {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
 }
 
 /** Far over the 1 GB limit, yet harmless to the machine if the limit ever stops working. */
@@ -56,22 +65,33 @@ test("a run over its limit loses the worker at fault, and the other files finish
   expect(output).toMatch(/Test Files .*1 passed/);
 });
 
-test("memory of a process that a test starts counts, and that process stops too", () => {
-  const marker = `runaway-${process.pid}`;
-  const script = JSON.stringify(`${runaway} // ${marker}`);
-  const { status, output } = run(
-    { "child.test.js": `spawnSync(process.execPath, ["-e", ${script}]);` },
+test("memory of a process that a test starts counts, and that process stops too", async () => {
+  // It stays at 1.5 GB, so only the watcher can end it before the check below.
+  const script = `require("node:fs").writeFileSync("child.pid", String(process.pid));
+const all = [];
+while (all.length < 48) all.push(Buffer.alloc(2 ** 25, 1));
+setTimeout(() => {}, 30_000);`;
+  const { status, output, dir } = run(
+    { "child.test.js": `spawnSync(process.execPath, ["-e", ${JSON.stringify(script)}]);` },
     "1",
   );
-
-  expect(status, output).toBe(1);
-  expect(output).toMatch(/Worker exited unexpectedly .*child\.test\.js/);
-  const { stdout } = spawnSync("ps", ["-axo", "command="], { encoding: "utf8" });
-  expect(stdout).not.toContain(marker);
+  const pid = Number(readFileSync(join(dir, "child.pid"), "utf8"));
+  try {
+    expect(status, output).toBe(1);
+    expect(output).toMatch(/over its limit of 1 GB/);
+    expect(output).toMatch(/Worker exited unexpectedly .*child\.test\.js/);
+    await expect.poll(() => isRunning(pid), { timeout: 5_000 }).toBe(false);
+  } finally {
+    if (isRunning(pid)) process.kill(pid, "SIGKILL");
+  }
 });
 
-test("a limit that is no number stops the run", () => {
-  const { status, output } = run({ "fine.test.js": "" }, "8GB");
-  expect(status).not.toBe(0);
-  expect(output).toContain("BB_TEST_MEMORY_GB must be a number of gigabytes");
-});
+test.each(["8GB", "Infinity", "0"])(
+  "a limit of %s stops the run and leaves no temp folder",
+  (limit) => {
+    const { status, output, dir } = run({ "fine.test.js": "" }, limit);
+    expect(status).not.toBe(0);
+    expect(output).toContain("BB_TEST_MEMORY_GB must be a number of gigabytes");
+    expect(readdirSync(dir).filter((name) => name.startsWith("bbt-"))).toEqual([]);
+  },
+);

@@ -128,10 +128,15 @@ function restoreEnv(name, value) {
 /** A full run with 4 workers peaks at 2.5 GB. GitHub's test machine has 16 GB. */
 const MEMORY_GB = 8;
 
-/** Watches the whole run's memory. Returns the function that ends the watch. */
-function limitMemory() {
+function readMemoryLimit() {
   const limitGb = Number(process.env.BB_TEST_MEMORY_GB || MEMORY_GB);
-  if (!(limitGb > 0)) throw new Error("BB_TEST_MEMORY_GB must be a number of gigabytes above 0.");
+  if (!Number.isFinite(limitGb) || limitGb <= 0)
+    throw new Error("BB_TEST_MEMORY_GB must be a number of gigabytes above 0.");
+  return limitGb;
+}
+
+/** Watches the whole run's memory. Returns the function that ends the watch. */
+function limitMemory(limitGb) {
   const watch = new Worker(new URL("./test-memory-watch.mjs", import.meta.url), {
     workerData: { limitGb },
   });
@@ -149,11 +154,12 @@ function limitMemory() {
 const RUN = Symbol.for("bb-plugins.test-run");
 export default function setup() {
   if (!globalThis[RUN]) {
+    const limitGb = readMemoryLimit(); // Before the claim, which a throw would leave behind.
     const release = claimTestTmpRoot();
     globalThis[RUN] = {
       projects: 0,
       release,
-      endWatch: limitMemory(),
+      endWatch: limitMemory(limitGb),
       teardown: experimental_sandboxTempDir(),
     };
   }

@@ -73,8 +73,9 @@ A value is too long to print and diff. Compare a part of it, such as an id, a la
     try {
       original(...args);
     } catch (error) {
-      // Point at the test, not at this file.
-      Error.captureStackTrace(error, guarded);
+      // Point at the test, not at this file. An error the test made keeps its own stack.
+      if (error instanceof AssertionError && error !== message)
+        Error.captureStackTrace(error, guarded);
       throw error;
     }
   };
