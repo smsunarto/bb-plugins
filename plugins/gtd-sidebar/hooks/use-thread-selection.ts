@@ -29,7 +29,7 @@ export function useListSelection(
  * fills with the `background` shorthand.
  */
 export const SELECTED_TINT =
-  "data-gtd-selected:bg-linear-to-b! data-gtd-selected:from-primary/25 data-gtd-selected:to-primary/25";
+  "data-gtd-selected:bg-linear-to-b! data-gtd-selected:from-timeline-accent/25 data-gtd-selected:to-timeline-accent/25";
 
 /** Whether the row is selected; the row draws again only when that changes. */
 export function useIsThreadSelected(threadId: string): boolean {

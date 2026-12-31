@@ -261,8 +261,10 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
       const parked = threadIds.map((threadId) => park(threadId, snoozedUntil, toastId));
       let undone = false;
       const show = (count: number) =>
-        toast(`Snoozed ${threadCount(count)} until ${formatWakeTime(snoozedUntil, new Date())}`, {
+        toast(`Snoozed ${threadCount(count)}`, {
           id: toastId,
+          // A second line: with the count, one line would cut the time off.
+          description: `Until ${formatWakeTime(snoozedUntil, new Date())}`,
           duration: SNOOZE_TOAST_MS,
           action: {
             label: "Undo",

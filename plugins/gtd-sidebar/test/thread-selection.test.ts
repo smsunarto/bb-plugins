@@ -643,7 +643,8 @@ describe("actions", () => {
     await waitFor(() => assert.equal(writes.length, 3));
     assert.deepEqual(writes, ["snooze b", "snooze c", "snooze d"]);
     assert.equal(toasts.length, 1);
-    assert.match(toasts[0]!.text, /^Snoozed 3 threads until tomorrow/);
+    assert.equal(toasts[0]!.text, "Snoozed 3 threads");
+    assert.match(toasts[0]!.options.description!, /^Until tomorrow/);
     await act(async () => toasts[0]!.options.action!.onClick());
     await waitFor(() => assert.deepEqual(writes.slice(3), ["wake b", "wake c", "wake d"]));
   });
