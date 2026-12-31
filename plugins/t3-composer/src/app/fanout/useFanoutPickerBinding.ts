@@ -1,18 +1,16 @@
 import { findCatalogModel } from "../../core/catalog";
 import { useCallback, useMemo } from "react";
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import { listedModelName, type ModelCatalog } from "../model-picker/catalog";
+import type { ModelCatalog } from "../model-picker/catalog";
 import { modelLabel } from "../../core/model-label";
 import { isSideChatComposer } from "../composer/side-chat-composer";
+import { shared } from "../window";
+import { useFanoutScopeKey, useFanoutTargets } from "./useFanoutTargets";
 import {
-  clearFanoutTargets,
   fanoutTargetKey,
-  toggleFanoutTarget,
-  updateFanoutReasoningLevel,
-  useFanoutScopeKey,
-  useFanoutTargets,
-} from "./store";
-import type { FanoutModelTarget, ModelPickerFanoutProps } from "../../core/fanout";
+  type FanoutModelTarget,
+  type ModelPickerFanoutProps,
+} from "../../core/fanout";
 
 function resolveCurrentTarget(
   selection: ComposerSelection | null,
@@ -26,7 +24,7 @@ function resolveCurrentTarget(
   const label = modelLabel(
     selection.providerId,
     catalogModel?.displayName ??
-      listedModelName(selection.providerId, selection.model) ??
+      shared.catalog.listedName(selection.providerId, selection.model) ??
       selection.model,
   );
   return {
@@ -69,7 +67,7 @@ export function useFanoutPickerBinding(args: {
   const toggleModel = useCallback(
     (toggled: FanoutModelTarget) => {
       const currentTarget = resolveCurrentTarget(selection, catalog);
-      const { collapsedTo } = toggleFanoutTarget(scopeKey, currentTarget, toggled);
+      const { collapsedTo } = shared.fanout.toggle(scopeKey, currentTarget, toggled);
       if (collapsedTo) {
         void apply({
           providerId: collapsedTo.providerId,
@@ -82,13 +80,13 @@ export function useFanoutPickerBinding(args: {
   );
 
   const clear = useCallback(() => {
-    clearFanoutTargets(scopeKey);
+    shared.fanout.clear(scopeKey);
   }, [scopeKey]);
 
   const syncReasoningLevel = useCallback(
     (reasoningLevel: string) => {
       if (!enabled || !selection?.providerId || !selection.model) return;
-      updateFanoutReasoningLevel(scopeKey, selection.providerId, selection.model, reasoningLevel);
+      shared.fanout.setEffort(scopeKey, selection.providerId, selection.model, reasoningLevel);
     },
     [enabled, scopeKey, selection],
   );

@@ -4,13 +4,10 @@ import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { ComposerHandleProvider, usePickerComposer } from "../composer/composer-handle";
-import {
-  PERSONAL_PROJECT_ID,
-  hiddenProjectIds,
-  publishHiddenProjectIds,
-  resetHiddenProjects,
-} from "./hidden-projects";
+import { PERSONAL_PROJECT_ID } from "./hidden-projects";
 import { moveOffHiddenProject, useCaptainProjectGuard } from "./useCaptainProjectGuard";
+import { resetWindow } from "../../../test/reset-window";
+import { shared } from "../window";
 
 const CAPTAINS = "proj_captains";
 
@@ -80,7 +77,7 @@ const never = () => new Promise<never>(() => {});
 
 beforeEach(() => {
   localStorage.clear();
-  resetHiddenProjects();
+  resetWindow();
 });
 
 describe("useCaptainProjectGuard", () => {
@@ -88,15 +85,15 @@ describe("useCaptainProjectGuard", () => {
     const slot = render(CAPTAINS, () => ({ projectIds: [CAPTAINS] }));
     try {
       await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
-      expect(hiddenProjectIds()).toEqual([CAPTAINS]);
+      expect(shared.hiddenProjects.ids()).toEqual([CAPTAINS]);
     } finally {
       slot.lifecycle.unmount();
     }
   });
 
   it("moves off Captains from the cached ids before Captain answers", async () => {
-    publishHiddenProjectIds([CAPTAINS]);
-    resetHiddenProjects();
+    shared.hiddenProjects.publish([CAPTAINS]);
+    resetWindow();
     const slot = render(CAPTAINS, never);
     try {
       await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
@@ -106,8 +103,8 @@ describe("useCaptainProjectGuard", () => {
   });
 
   it("moves back once the answer says the project it left is no Captain's home", async () => {
-    publishHiddenProjectIds([CAPTAINS]);
-    resetHiddenProjects();
+    shared.hiddenProjects.publish([CAPTAINS]);
+    resetWindow();
     let answer!: (value: { projectIds: string[] }) => void;
     const slot = render(CAPTAINS, () => new Promise((resolve) => (answer = resolve)));
     try {
@@ -125,8 +122,8 @@ describe("useCaptainProjectGuard", () => {
   });
 
   it("stays on a project picked by hand before that answer", async () => {
-    publishHiddenProjectIds([CAPTAINS]);
-    resetHiddenProjects();
+    shared.hiddenProjects.publish([CAPTAINS]);
+    resetWindow();
     let answer!: (value: { projectIds: string[] }) => void;
     const slot = render(CAPTAINS, () => new Promise((resolve) => (answer = resolve)));
     try {
@@ -145,12 +142,12 @@ describe("useCaptainProjectGuard", () => {
     ["lands", true],
     ["is refused", false],
   ])("ends where it was when the answer comes first and the cached move %s", async (_, lands) => {
-    publishHiddenProjectIds([CAPTAINS]);
-    resetHiddenProjects();
+    shared.hiddenProjects.publish([CAPTAINS]);
+    resetWindow();
     bb.held = [];
     const slot = render(CAPTAINS, () => ({ projectIds: [] }));
     try {
-      await waitFor(() => expect(hiddenProjectIds()).toEqual([]));
+      await waitFor(() => expect(shared.hiddenProjects.ids()).toEqual([]));
       expect(project(slot)).toBe(CAPTAINS);
       const [move] = bb.held;
       bb.held = null;
@@ -170,15 +167,15 @@ describe("useCaptainProjectGuard", () => {
   });
 
   it("keeps the cached ids when Captain's read fails", async () => {
-    publishHiddenProjectIds([CAPTAINS]);
-    resetHiddenProjects();
+    shared.hiddenProjects.publish([CAPTAINS]);
+    resetWindow();
     const slot = render(CAPTAINS, () => {
       throw new Error("plugin captain is not installed");
     });
     try {
       await waitFor(() => expect(slot.inspection.rpcCalls.length).toBeGreaterThan(0));
       await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
-      expect(hiddenProjectIds()).toEqual([CAPTAINS]);
+      expect(shared.hiddenProjects.ids()).toEqual([CAPTAINS]);
     } finally {
       slot.lifecycle.unmount();
     }
@@ -187,7 +184,7 @@ describe("useCaptainProjectGuard", () => {
   it("returns a hand pick of Captains to the project the composer was on", async () => {
     const slot = render("proj_a", () => ({ projectIds: [CAPTAINS] }));
     try {
-      await waitFor(() => expect(hiddenProjectIds()).toEqual([CAPTAINS]));
+      await waitFor(() => expect(shared.hiddenProjects.ids()).toEqual([CAPTAINS]));
       fireEvent.click(slot.getByRole("button", { name: "Pick Captains" }));
       await waitFor(() =>
         expect(slot.inspection.composer.selections.map((s) => s.projectId)).toEqual([
@@ -207,7 +204,7 @@ describe("useCaptainProjectGuard", () => {
     });
     try {
       await waitFor(() => expect(slot.inspection.rpcCalls.length).toBeGreaterThan(0));
-      expect(hiddenProjectIds()).toEqual([]);
+      expect(shared.hiddenProjects.ids()).toEqual([]);
       expect(project(slot)).toBe(CAPTAINS);
     } finally {
       slot.lifecycle.unmount();

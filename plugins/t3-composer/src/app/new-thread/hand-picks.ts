@@ -1,13 +1,12 @@
 import { withoutUnset } from "../../core/selection";
 import type { Picked } from "../../core/selection";
-import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
+import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { placementOf } from "../../core/placement";
 
-import { hands, type HandPicks } from "./pick-by-hand";
+import type { HandPicks } from "./pick-by-hand";
 
-/** Has the picks made in this composer recorded in `hand`. */
-export function recordPicks(composer: PluginComposerApi, hand: HandPicks) {
-  hands.set(composer, hand);
+/** Has the picks made in the draft's composer recorded in `hand`. */
+export function recordPicks(hand: HandPicks) {
   hand.record = (picked, apply) => {
     // The later of a preset and a project typed by hand decides the project.
     if (!(picked as ComposerSelection).projectId) hand.asked++;

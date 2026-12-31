@@ -1,4 +1,3 @@
-/* oxlint-disable react/immutability, react/refs, react/set-state-in-effect, react/preserve-manual-memoization -- moved with the file from the root config override */
 // Adapted from T3 Code's TraitsPicker.tsx: the effort word that reads on from the
 // model name, opening Codex's effort panel. The panel's header holds the speed bolt at the
 // left and, on desktop, a reset button at the right; Daybreak is a switch row under the
@@ -10,14 +9,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@bb-plugins/ui/dropdown-menu";
-import {
-  useEffect,
-  useEffectEvent,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button } from "@bb-plugins/ui/button";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -25,38 +17,16 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip"
 import { TooltipHint } from "../composer/LongPressHint";
 import { cn } from "@bb-plugins/ui/utils";
 import { AGENT_SWITCH, AgentSwitchRow } from "./AgentSwitchRow";
-import { BbSwitchMissing, DRIVING_ATTRIBUTE } from "../bb/model-picker-switch";
+import { DRIVING_ATTRIBUTE } from "../bb/model-picker-switch";
 import { EffortSlider } from "./EffortSlider";
 import { DaybreakGlyph, FastBolt } from "./glyphs";
 import { SpeedToggle, speedCycle } from "./SpeedToggle";
+import { useAgentSwitch } from "./useAgentSwitch";
 import type { Traits } from "../../core/traits";
 
 /** Keys that adjust the slider; Up and Down move between it and the header buttons. */
 const SLIDER_KEYS = new Set(["ArrowLeft", "ArrowRight", "Home", "End"]);
 const HEADER_ITEMS = '[role="menuitem"]:not([data-disabled])';
-
-/**
- * A switch's value, or "missing" where BB's picker does not offer it, as of `at`. `verified`
- * marks a value read back from BB rather than one a press has only just set.
- */
-type KnownSwitch = { on: boolean | "missing"; verified: boolean; at: number };
-/** Each composer and model's last known switch, so a reopened panel shows it at once. */
-const knownSwitches = new Map<string, KnownSwitch>();
-/** How long after a press to read the value again, past a failed thread update's rollback. */
-const RECHECK_AFTER_MS = 2500;
-/** A read older than this is read again when the panel opens, since BB can change the value
- * elsewhere, roll back a slow failed update, or offer a switch it hid while busy. */
-const KNOWN_FOR_MS = 120_000;
-/** After a click on the panel cuts a read short, wait this long before reading again, once. */
-const RETRY_AFTER_MS = 1000;
-
-function isFresh(known: KnownSwitch | undefined): known is KnownSwitch {
-  return known !== undefined && known.verified && Date.now() - known.at < KNOWN_FOR_MS;
-}
-
-function isAbort(error: unknown) {
-  return error instanceof DOMException && error.name === "AbortError";
-}
 
 /** The pill's glyphs and word. app.css truncates the word once the model name is at its floor. */
 function TraitsPillContent(props: {
@@ -92,7 +62,7 @@ export function TraitsPicker(props: {
   daybreak: Traits["daybreak"];
   /** BB's own picker, mounted out of sight while the panel is open, to reach Daybreak. */
   bbPicker: ReactNode;
-  /** Names this composer and model, for `knownSwitches`. */
+  /** Names this composer and model, for `AgentSwitches`. */
   switchKey: string;
   disabled?: boolean;
   onEffortChange(level: string): void | Promise<unknown>;
@@ -262,158 +232,6 @@ export function TraitsPicker(props: {
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
-
-/**
- * Daybreak's value, read from BB's picker the first time the panel opens for this composer and
- * model, and flipped through it. `label` is null when the model has no such switch.
- */
-function useAgentSwitch(
-  label: string | null,
-  open: boolean,
-  props: { switchKey: string; error: string | null; onError(message: string | null): void },
-) {
-  const key = `${props.switchKey}|${label ?? ""}`;
-  const [known, setKnown] = useState<KnownSwitch | undefined>(() => knownSwitches.get(key));
-  const [pending, setPending] = useState(false);
-  // The composer and model whose read failed while this panel was open.
-  const [failed, setFailed] = useState<string | null>(null);
-  // The message a failed read raised, until the panel moves on from that read.
-  const readError = useRef<string | null>(null);
-  const [host, setHost] = useState<HTMLElement | null>(null);
-  // A drive in flight keeps BB's picker mounted until it has closed it.
-  const [driving, setDriving] = useState(0);
-  // Bumped after a press, to read again once BB may have rolled a failed update back.
-  const [recheck, setRecheck] = useState(0);
-  const currentKey = useRef(key);
-  const press = useRef<AbortController | null>(null);
-  // One retry per opening, so Escape, which closes BB's picker first, does not reopen it.
-  const retried = useRef(false);
-  const reportReadError = useEffectEvent((error: unknown) => {
-    if (isAbort(error)) return;
-    readError.current = error instanceof Error ? error.message : String(error);
-    props.onError(readError.current);
-  });
-  // Another message may have replaced the read's since, and is not this one's to take down.
-  const clearReadError = () => {
-    if (readError.current !== null && readError.current === props.error) props.onError(null);
-    readError.current = null;
-  };
-  const endReadError = useEffectEvent(clearReadError);
-  const later = useEffectEvent((ms: number) =>
-    window.setTimeout(() => setRecheck((count) => count + 1), ms),
-  );
-
-  /** Records a result for the composer and model it was read for; a stale one stays cached. */
-  const settle = (forKey: string, on: boolean | "missing", verified: boolean) => {
-    const value = { on, verified, at: Date.now() };
-    knownSwitches.set(forKey, value);
-    if (currentKey.current === forKey) setKnown(value);
-  };
-
-  // A press belongs to one composer and model; changing either, or unmounting, abandons it.
-  useEffect(() => {
-    currentKey.current = key;
-    setKnown(knownSwitches.get(key));
-    setFailed(null);
-    endReadError();
-    return () => press.current?.abort(new DOMException("The model changed.", "AbortError"));
-  }, [key]);
-
-  // Read when the panel opens on a value that is not fresh; closing the panel stops the read.
-  useEffect(() => {
-    if (!open || !label || !host || isFresh(knownSwitches.get(key))) return;
-    const controller = new AbortController();
-    let retry: number | undefined;
-    setFailed(null);
-    setDriving((count) => count + 1);
-    import("../bb/model-picker-driver")
-      .then((driver) => driver.readBbSwitch(host, label, controller.signal))
-      .then((on) => {
-        settle(key, on, true);
-        endReadError();
-        return on;
-      })
-      .catch((error: unknown) => {
-        if (error instanceof BbSwitchMissing) settle(key, "missing", true);
-        // A click on the panel closed BB's picker mid-read; try again once the user pauses.
-        else if (isAbort(error) && !controller.signal.aborted && !retried.current) {
-          retried.current = true;
-          retry = later(RETRY_AFTER_MS);
-        } else if (!controller.signal.aborted) {
-          setFailed(key);
-          reportReadError(error);
-        }
-      })
-      .finally(() => setDriving((count) => count - 1));
-    return () => {
-      window.clearTimeout(retry);
-      controller.abort(new DOMException("The panel closed.", "AbortError"));
-    };
-    // oxlint-disable-next-line react/exhaustive-deps -- `settle` reads `key`, already a dependency.
-  }, [open, label, host, key, recheck]);
-
-  // A press still in flight when the panel closes is abandoned; its result is then unknown.
-  useEffect(() => {
-    retried.current = false;
-    if (open) return;
-    setFailed(null);
-    endReadError();
-    press.current?.abort(new DOMException("The panel closed.", "AbortError"));
-  }, [open]);
-
-  const toggle = () => {
-    if (!label || !host || pending) return;
-    const forKey = key;
-    const controller = new AbortController();
-    press.current = controller;
-    setPending(true);
-    setDriving((count) => count + 1);
-    import("../bb/model-picker-driver")
-      .then((driver) => driver.toggleBbSwitch(host, label, controller.signal))
-      .then((on) => {
-        // A thread applies the change optimistically and rolls it back if the update fails,
-        // so the value stays unconfirmed until a later read sees it hold.
-        settle(forKey, on, false);
-        readError.current = null;
-        props.onError(null);
-        later(RECHECK_AFTER_MS);
-        return on;
-      })
-      .catch((error: unknown) => {
-        const cached = knownSwitches.get(forKey);
-        if (error instanceof BbSwitchMissing) settle(forKey, "missing", true);
-        else {
-          // The press may or may not have landed; read again on the next look.
-          if (cached) settle(forKey, cached.on, false);
-          if (!isAbort(error)) {
-            readError.current = null;
-            props.onError(error instanceof Error ? error.message : String(error));
-          }
-        }
-      })
-      .finally(() => {
-        if (press.current === controller) press.current = null;
-        setPending(false);
-        setDriving((count) => count - 1);
-      });
-  };
-
-  const missing = known?.on === "missing";
-  return {
-    /** Hidden where BB's picker does not offer the switch, until it is read again. */
-    missing,
-    on: label && typeof known?.on === "boolean" ? known.on : null,
-    failed: failed === key,
-    retry: () => {
-      clearReadError();
-      setRecheck((count) => count + 1);
-    },
-    pending,
-    mounted: (open && label !== null) || driving > 0,
-    attachHost: setHost,
-    toggle,
-  };
 }
 
 /**

@@ -6,9 +6,9 @@ import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { bbWorld } from "../../../test/bb-composer";
+import { resetWindow } from "../../../test/reset-window";
 import { ComposerHandleProvider } from "../composer/composer-handle";
 import { MachineSheetContent } from "./MachineSheet";
-import { resetMachineDataForTest } from "./machine-data";
 import { placementSelection } from "../../core/placement";
 
 vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
@@ -46,7 +46,7 @@ const shimmers = (slot: { container: Element }) =>
 const mac = () => screen.findByRole("button", { name: /^Dev Mac/ });
 const wait = () => act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
 
-beforeEach(resetMachineDataForTest);
+beforeEach(() => resetWindow());
 afterEach(async () => {
   cleanup();
   vi.useRealTimers();

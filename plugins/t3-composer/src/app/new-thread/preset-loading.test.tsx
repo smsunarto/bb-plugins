@@ -8,13 +8,10 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test
 import { stubMatchMedia } from "../../../test-setup";
 import { bbWorld } from "../../../test/bb-composer";
 import { ComposerHandleProvider, usePickerComposer } from "../composer/composer-handle";
-import {
-  resetMachineDataForTest,
-  useHeldPlaces,
-  usePlacesFailed,
-} from "../machine-picker/machine-data";
-import { PopupComposer } from "./overlay";
+import { useHeldPlaces, usePlacesFailed } from "../machine-picker/machine-data";
+import { PopupComposer } from "./context";
 import { PagePresets } from "./page-presets";
+import { resetWindow } from "../../../test/reset-window";
 
 const settings = vi.hoisted(() => ({
   state: { values: undefined, isLoading: true } as {
@@ -79,7 +76,7 @@ const loaded = () => {
 beforeAll(() => import("./preset-picker"));
 beforeEach(() => {
   stubMatchMedia((query) => /max-width|coarse/.test(query));
-  resetMachineDataForTest();
+  resetWindow();
   settings.state = { values: undefined, isLoading: true };
 });
 afterEach(async () => {

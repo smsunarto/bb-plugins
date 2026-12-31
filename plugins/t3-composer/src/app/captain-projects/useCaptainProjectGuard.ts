@@ -7,13 +7,7 @@ import { usePickerComposer } from "../composer/composer-handle";
 import { isSideChatComposer } from "../composer/side-chat-composer";
 import { applySelection } from "../composer/apply-selection";
 import { CAPTAIN_PLUGIN_ID, captainProjectsContract } from "../../contract/captain";
-import {
-  fallbackProjectId,
-  hiddenProjectIds,
-  publishHiddenProjectIds,
-  rememberVisibleProject,
-  subscribeHiddenProjectIds,
-} from "./hidden-projects";
+import { shared } from "../window";
 
 const NO_INPUT = {};
 /** BB refuses a project change while an upload, attachment copy or submit is in flight. */
@@ -89,7 +83,8 @@ export function useCaptainProjectGuard(): void {
     enabled: newThread,
   });
   const answered = query.data?.projectIds;
-  const cached = useSyncExternalStore(subscribeHiddenProjectIds, hiddenProjectIds);
+  const { hiddenProjects } = shared;
+  const cached = useSyncExternalStore(hiddenProjects.subscribe, hiddenProjects.ids);
   const hidden = answered ?? cached;
   /** A move made on the cached ids alone, until it is taken back or stands. */
   const trip = useRef<Trip>(null);
@@ -97,8 +92,8 @@ export function useCaptainProjectGuard(): void {
   const [landed, setLanded] = useState<Trip | null>(null);
 
   useEffect(() => {
-    if (answered) publishHiddenProjectIds(answered);
-  }, [answered]);
+    if (answered) hiddenProjects.publish(answered);
+  }, [hiddenProjects, answered]);
 
   useEffect(() => {
     if (projectId === null) return;
@@ -106,7 +101,7 @@ export function useCaptainProjectGuard(): void {
     const move = (to: string, off: (id: string) => boolean) =>
       moveOffHiddenProject(composer, to, off, controller.signal);
     const stop = () => controller.abort();
-    const next = fallbackProjectId(projectId, hidden);
+    const next = hiddenProjects.fallbackFor(projectId, hidden);
     if (next !== null) {
       const leaving: Trip | null = answered ? null : { from: projectId, to: next };
       trip.current = leaving;
@@ -127,6 +122,6 @@ export function useCaptainProjectGuard(): void {
     // The answer agrees with it, it was taken back, or another project was picked since.
     if ((away && answered) || (projectId === last?.from ? last.returning : projectId !== last?.to))
       trip.current = null;
-    rememberVisibleProject(projectId);
-  }, [composer, projectId, hidden, answered, landed]);
+    hiddenProjects.rememberVisible(projectId);
+  }, [composer, hiddenProjects, projectId, hidden, answered, landed]);
 }

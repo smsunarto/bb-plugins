@@ -1,11 +1,10 @@
 import type { NewThreadRequest } from "@get-bb/plugin-sdk/app";
 import { useContext, useMemo, useState, type RefObject } from "react";
 import { reportBatchResultToast } from "../fanout/report-batch";
-import { getFanoutTargets } from "../fanout/store";
-import { PopupComposer } from "../new-thread/overlay";
+import { PopupComposer } from "../new-thread/context";
 import { takePicks } from "../new-thread/pick-by-hand";
 import type { PopupDraft } from "../new-thread/popup-draft";
-import { pushDispatchToast } from "../toasts/toast-store";
+import { shared } from "../window";
 import type { NewThreadPopupDispatchApi } from "./context";
 import { createSendDisposition } from "./send-disposition";
 import { launchError, useThreadLauncher, type FailedSend } from "./useThreadLauncher";
@@ -53,7 +52,7 @@ export function usePopupLaunch({
       permissionMode: request.permissionMode,
       serviceTier: request.serviceTier,
     };
-    const targets = getFanoutTargets(draft.key);
+    const targets = shared.fanout.get(draft.key);
     // The popup may stay open for another prompt, which starts clean.
     const picked = takePicks(draft.hand);
     // A scheduled or held first message has not started a turn.
@@ -65,7 +64,7 @@ export function usePopupLaunch({
         if (after === "thread" && onStarted(threadId, sentFrom)) return;
         if (batch) return;
         const heading = isHeld ? "Thread created" : "Thread started";
-        pushDispatchToast({
+        shared.toasts.push({
           kind: "single-success",
           threadId,
           heading: background ? undefined : heading,

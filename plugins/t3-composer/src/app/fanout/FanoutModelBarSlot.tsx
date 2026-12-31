@@ -1,7 +1,7 @@
 import { lazy, Suspense } from "react";
 import type { ExperimentalComposerInput } from "@get-bb/plugin-sdk/app";
 import { useComposerHandle } from "../composer/composer-handle";
-import { useFanoutScopeKey, useFanoutTargets } from "./store";
+import { useFanoutScopeKey, useFanoutTargets } from "./useFanoutTargets";
 
 const FanoutModelBar = lazy(async () => ({
   default: (await import("./FanoutModelBar")).FanoutModelBar,

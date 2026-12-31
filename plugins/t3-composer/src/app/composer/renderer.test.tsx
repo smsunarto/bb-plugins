@@ -28,13 +28,12 @@ import {
   type StarredModel,
   type StarredModelsChange,
 } from "../../contract/starred-models";
-import { resetStarredModelsForTest } from "../model-picker/useStarredModels";
-import { resetMachineDataForTest } from "../machine-picker/machine-data";
 import * as modelSearch from "../../core/model-search";
 import { visibleProviderChoices } from "../../core/catalog";
-import * as catalogStore from "../model-picker/catalog";
+import { shared } from "../window";
 import { PHONE_MEDIA, TABLET_MEDIA, stubMatchMedia } from "../../../test-setup";
 import { drawerHeader, drawerRows, openDrawer, touchHold, touchTap } from "../../../test/touch";
+import { resetWindow } from "../../../test/reset-window";
 
 /** Each editor the composer hands bb's ComposerRoot, newest last. */
 const editorReports = vi.hoisted(() => [] as ExperimentalComposerEditor[]);
@@ -74,8 +73,7 @@ type SlotOptions = NonNullable<Parameters<typeof renderSlot>[2]>;
 // from a page that has read nothing.
 beforeEach(() => {
   autofocused.clear();
-  catalogStore.forgetCatalogs();
-  resetMachineDataForTest();
+  resetWindow();
 });
 
 // jsdom uses a timer to schedule the next rendering opportunity. Give the
@@ -136,7 +134,7 @@ function SaveDraft({ available }: { available: boolean }) {
 /** Starts a test from a device that has never starred a model. */
 function freshDevice() {
   localStorage.clear();
-  resetStarredModelsForTest();
+  resetWindow();
 }
 
 /**
@@ -4232,10 +4230,13 @@ describe("providers the model picker offers", () => {
   });
 
   it("keeps a bounded number of machines' provider lists", async () => {
-    const sdk = pickerOptions(OPUS_HIGH).sdk as Parameters<typeof catalogStore.readForTest>[0];
+    const { catalog } = shared;
+    const sdk = pickerOptions(OPUS_HIGH).sdk as Parameters<typeof catalog.load>[0];
     for (let index = 0; index < 100; index += 1) {
-      await catalogStore.readForTest(sdk, { kind: "host", hostId: `host-${index}` }, "claude-code");
+      const routing = { kind: "host", hostId: `host-${index}` } as const;
+      catalog.load(sdk, routing, "claude-code");
+      await vi.waitFor(() => expect(catalog.models(routing, "claude-code").status).toBe("ready"));
     }
-    expect(catalogStore.catalogSizesForTest().routes).toBeLessThanOrEqual(32);
+    expect(catalog.machineCount).toBeLessThanOrEqual(32);
   });
 });

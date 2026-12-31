@@ -21,13 +21,13 @@ import {
 } from "../../contract/prompt-suggestion";
 import {
   offeredPromptSuggestion,
-  promptSuggestionKey,
   promptSuggestionToAccept,
-  resetDismissedPromptSuggestionsForTest,
   shouldQueryPromptSuggestion,
   useAwaitingFreshSuggestion,
   type PromptSuggestionGate,
 } from "./usePromptSuggestion";
+import { promptSuggestionKey } from "./dismissed-suggestions";
+import { resetWindow } from "../../../test/reset-window";
 
 /** Every props object bb's recording bar received, so a test can check what the box passes it. */
 const recordingBarProps = vi.hoisted((): ExperimentalVoiceRecordingBarProps[] => []);
@@ -236,7 +236,7 @@ async function waitMacrotask() {
 
 describe("t3-composer prompt suggestion UI", () => {
   beforeEach(() => {
-    resetDismissedPromptSuggestionsForTest();
+    resetWindow();
   });
 
   afterEach(() => {
@@ -630,7 +630,7 @@ describe("t3-composer prompt suggestion UI", () => {
 
   it("does not flash cached suggestion data after a keyed remount (with or without prior invalidation)", async () => {
     for (const variant of ["no-invalidate", "invalidate-while-unmounted"] as const) {
-      resetDismissedPromptSuggestionsForTest();
+      resetWindow();
       let respond: () => Promise<PromptSuggestion | null> = async () => sampleSuggestion;
       const app = await loadPluginApp(() => import("../app"));
       const slot = app.composers[0]!;

@@ -17,9 +17,10 @@ import {
 import { useComposerController, useComposerHandle } from "../composer/composer-handle";
 import { isSideChatComposer } from "../composer/side-chat-composer";
 import { useUploadSend } from "../composer/useUploadSend";
-import { getFanoutTargets, useFanoutScopeKey } from "../fanout/store";
+import { useFanoutScopeKey } from "../fanout/useFanoutTargets";
+import { shared } from "../window";
 import { PENDING_SECRETS_SUBMIT_BLOCKED_REASON } from "../secrets/state";
-import { openPromptStashPicker } from "../templates/events";
+import { openPromptStashPicker } from "../templates/draft-templates";
 import { useSaveTemplate } from "../templates/useSaveTemplate";
 import { NewThreadPopupDispatchContext } from "./context";
 import { advanceAfterThreadSend } from "./next-action";
@@ -136,7 +137,7 @@ export function useSubmission({
     canSend,
     canSendModified: modifier !== null && canRunAction(modifier, gate),
     canSendTranscript: hasInput && canRunAction(enter, gate, { allowVoice: true }),
-    isFanout: getFanoutTargets(fanoutScope).length >= 2,
+    isFanout: shared.fanout.get(fanoutScope).length >= 2,
     canStartThreads: page.canStart(),
     isDraftEmpty: isDraftEmpty(composer.draft),
     isUploading,

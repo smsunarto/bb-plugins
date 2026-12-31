@@ -6,7 +6,7 @@ import {
   experimental_showErrorToast as showErrorToast,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
-import { OPEN_PROMPT_STASH_EVENT, type OpenPromptStashDetail } from "./events";
+import { shared } from "../window";
 
 type DialogComponent = typeof import("./PromptStashDialog").default;
 
@@ -28,10 +28,7 @@ export function PromptStashOverlay() {
 
   useEffect(() => {
     let active = true;
-    const onOpen = (event: Event) => {
-      const detail =
-        event instanceof CustomEvent ? (event.detail as OpenPromptStashDetail | null) : null;
-      const composer = detail?.composer ?? null;
+    const open = (composer: PluginComposerApi | null) => {
       if (Dialog) {
         setState({ open: true, composer });
         return;
@@ -47,10 +44,10 @@ export function PromptStashOverlay() {
           showErrorToast({ error, fallbackMessage: "Could not open prompt templates" }),
       );
     };
-    window.addEventListener(OPEN_PROMPT_STASH_EVENT, onOpen);
+    const release = shared.templates.dialog.attach({ open });
     return () => {
       active = false;
-      window.removeEventListener(OPEN_PROMPT_STASH_EVENT, onOpen);
+      release();
     };
   }, [Dialog]);
 

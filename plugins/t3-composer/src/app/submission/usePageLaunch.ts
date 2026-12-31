@@ -1,14 +1,12 @@
 import { useBbNavigate, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import { useLayoutEffect, useRef } from "react";
+import { useContext, useLayoutEffect, useRef } from "react";
 import { isDraftEmpty } from "../../core/draft";
 import { buildNewThreadRequestFromComposer } from "../../core/new-thread-request";
 import { applySelection } from "../composer/apply-selection";
 import { reportBatchResultToast } from "../fanout/report-batch";
-import { clearFanoutTargets, getFanoutTargets } from "../fanout/store";
-import { pickerParentId } from "../model-picker/catalog";
-import { isPopupOpen, offerFailedSend } from "../new-thread/overlay";
-import { hands, takePicks } from "../new-thread/pick-by-hand";
-import { pushDispatchToast } from "../toasts/toast-store";
+import { HandPicksContext } from "../new-thread/context";
+import { takePicks } from "../new-thread/pick-by-hand";
+import { shared } from "../window";
 import { launchError, useThreadLauncher, type Launch } from "./useThreadLauncher";
 
 /**
@@ -19,6 +17,7 @@ import { launchError, useThreadLauncher, type Launch } from "./useThreadLauncher
 export function usePageLaunch(composer: PluginComposerApi, fanoutScope: string) {
   const navigate = useBbNavigate();
   const launch = useThreadLauncher();
+  const hand = useContext(HandPicksContext);
   /** The composer on screen: null once this one has left, even if its page has come back. */
   const shown = useRef<PluginComposerApi>(null);
   useLayoutEffect(() => {
@@ -37,9 +36,8 @@ export function usePageLaunch(composer: PluginComposerApi, fanoutScope: string) 
     if (!selection || !asked) return;
 
     composer.replace({ text: "", mentions: [], attachments: [] });
-    const hand = hands.get(composer);
     const picked = hand ? takePicks(hand) : {};
-    const targets = getFanoutTargets(fanoutScope);
+    const targets = shared.fanout.get(fanoutScope);
     const sentFrom = location.pathname;
     /** Whether the person is still where they sent from, and has started nothing else there. */
     const isWaiting = () =>
@@ -47,14 +45,14 @@ export function usePageLaunch(composer: PluginComposerApi, fanoutScope: string) 
       location.pathname === sentFrom &&
       composer.selection?.projectId === selection.projectId &&
       isDraftEmpty(composer.draft) &&
-      !isPopupOpen();
+      !shared.popup.isOpen;
 
     const report = ({ threadId, batch }: Launch) => {
-      if (!batch) return void pushDispatchToast({ kind: "single-success", threadId });
+      if (!batch) return void shared.toasts.push({ kind: "single-success", threadId });
       reportBatchResultToast(batch, { background: stay });
       if (stay) return;
       // A next prompt written meanwhile keeps the models it shows.
-      if (isDraftEmpty(composer.draft)) clearFanoutTargets(fanoutScope);
+      if (isDraftEmpty(composer.draft)) shared.fanout.clear(fanoutScope);
       // Someone who has moved on has the toast.
       if (isWaiting()) navigate.toThread(threadId);
     };
@@ -63,21 +61,27 @@ export function usePageLaunch(composer: PluginComposerApi, fanoutScope: string) 
     // leaving another prompt or a changed provider alone.
     const releaseVariant = async () => {
       const { providerId } = selection;
-      const parent = pickerParentId(providerId);
+      const parent = shared.catalog.parentOf(providerId);
       if (!parent || !isWaiting() || composer.selection?.providerId !== providerId) return;
       const { error } = await applySelection(composer, { providerId: parent });
-      if (error) pushDispatchToast({ kind: "error", message: error });
+      if (error) shared.toasts.push({ kind: "error", message: error });
     };
 
     const putBack = (cause: unknown) => {
       const error = launchError(cause);
       if (!isWaiting()) {
-        offerFailedSend({ prompt: draft, selection, targets, picked, error });
+        shared.popup.host.current?.keepFailed({
+          prompt: draft,
+          selection,
+          targets,
+          picked,
+          error,
+        });
         return;
       }
       composer.replace(draft);
       if (hand) hand.picked = { ...picked, ...hand.picked };
-      pushDispatchToast({ kind: "error", message: error });
+      shared.toasts.push({ kind: "error", message: error });
     };
 
     void launch(asked, targets).then(report).then(releaseVariant, putBack);

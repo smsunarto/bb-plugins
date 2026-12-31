@@ -17,16 +17,12 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
 import { applyPreset, type PresetRequest } from "./apply-preset";
 import { inTurn, recordPicks } from "./hand-picks";
-import { noHandPicks, takePicks, type HandPicks } from "./pick-by-hand";
+import { takePicks, type HandPicks } from "./pick-by-hand";
 import type { PopupPicks } from "../bb/saved-picks";
 import { watchPicks } from "../bb/watch-picks";
-import { PopupComposer, type TrackSelection } from "./overlay";
-import {
-  placesOnHand,
-  readPlaces,
-  useCurrentPlaces,
-  usePlacesFailed,
-} from "../machine-picker/machine-data";
+import { shared } from "../window";
+import { PopupComposer, type TrackSelection } from "./context";
+import { useCurrentPlaces, usePlacesFailed } from "../machine-picker/machine-data";
 import {
   chosenPreset,
   presetSelection,
@@ -63,8 +59,7 @@ export function usePresetPicker(
   const target = useRef<ComposerSelection>(null);
   const watcher = useRef<ReturnType<typeof watchPicks>>(null);
   const track = useCallback<TrackSelection>(
-    (handle, next) => {
-      recordPicks(handle, hand);
+    (_composer, next) => {
       watcher.current?.see(next);
       setSelection(next);
       // Runs before the new project paints, so its defaults never show.
@@ -73,14 +68,14 @@ export function usePresetPicker(
         target.current = null;
       }
     },
-    [hand, onReset],
+    [onReset],
   );
   useLayoutEffect(() => {
+    recordPicks(hand);
     const watching = watchPicks(hand);
     watcher.current = watching;
     // On the page the composer is there before this chunk.
     const handle = composer?.current;
-    if (handle) recordPicks(handle, hand);
     if (handle?.selection) watching.see(handle.selection);
     return () => {
       watcher.current = null;
@@ -99,14 +94,14 @@ export function usePresetPicker(
     // A preset clicked since is the one to apply.
     const stale = () => turn !== latest.current || composer?.current !== handle;
     // The lists on hand will do while they are read again, unless one lacks the preset's place.
-    let places = placesOnHand(
+    let places = shared.places.onHand(
       (last) => presetSelection(item, handle.selection ?? {}, last) !== null,
     );
     if (!places) {
       const { idle } = hand;
       const project = idle.then(() => handle.selection?.projectId);
       try {
-        places = await readPlaces(sdk);
+        places = await shared.places.read(sdk);
       } catch {
         return stale() || setNeedsCurrent(true);
       }
@@ -142,7 +137,7 @@ export function usePresetPicker(
     setClicked(item.id);
     closeSheet?.();
   }
-  const retry = () => void readPlaces(sdk).catch(() => {});
+  const retry = () => void shared.places.read(sdk).catch(() => {});
   const problem = error
     ? { text: error, action: "Dismiss preset error", icon: "X" as const, act: () => setError(null) }
     : placesFailed
@@ -214,14 +209,12 @@ export function usePresetPicker(
   };
 }
 
-/** The page has one draft, which outlives the visit. */
-const pageHand = noHandPicks();
-
 export function PagePicker({ compact, disabled, events, trigger, open, setOpen }: PagePickerProps) {
   const title = useId();
+  const hand = shared.pagePicks;
   const { track, picker, drawer, activeItem, offered, problem, alert } = usePresetPicker(
     disabled,
-    pageHand,
+    hand,
     null,
     undefined,
     () => setOpen(false),
@@ -231,14 +224,14 @@ export function PagePicker({ compact, disabled, events, trigger, open, setOpen }
   useEffect(() => {
     const handle = composer?.current;
     if (!handle) return;
-    const clear = () => void takePicks(pageHand);
+    const clear = () => void takePicks(hand);
     const stop = handle.onSubmitted?.(clear);
     return () => {
       stop?.();
       // Leaving the page keeps the picks only with a draft to come back to.
       if (handle.isEmpty) clear();
     };
-  }, [composer]);
+  }, [composer, hand]);
 
   // Keep one accessible result even if the sheet was dismissed or the phone rotated.
   return (

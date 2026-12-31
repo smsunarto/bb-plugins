@@ -2,7 +2,7 @@
 // place of BB's picker, as the model row opens the model sheet. Picks go through
 // `setSelection`, the path BB's picker takes; what the SDK cannot set (reusing an environment,
 // setting up a machine, a machine an environment creates) stays in BB's picker, one tap away.
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   experimental_machineIconName as machineIconName,
   experimental_ProviderIcon as ProviderIcon,
@@ -19,8 +19,11 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
 import { usePickerComposer } from "../composer/composer-handle";
 import { applyMachine, applyPlacement } from "../keywords/apply-machine";
+import { HandPicksContext } from "../new-thread/context";
 import { pickByHand } from "../new-thread/pick-by-hand";
-import { retryMachineData, useMachineData, type MachineData } from "./machine-data";
+import { useMachineData } from "./machine-data";
+import type { MachineData } from "./place-store";
+import { shared } from "../window";
 import {
   environmentChoices,
   environmentForHost,
@@ -193,6 +196,7 @@ export function MachineSheetContent(props: {
  */
 function usePlacementPicker() {
   const composer = usePickerComposer();
+  const hand = useContext(HandPicksContext);
   const sdk = useSdk();
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -210,7 +214,7 @@ function usePlacementPicker() {
     const pick = ++latestPick.current;
     setPending(key);
     setError(null);
-    void pickByHand(composer, picked, async () => {
+    void pickByHand(hand, picked, async () => {
       const { selection } = composer;
       // Not read yet, or the project changed since the tap and may have other environments.
       if (!providerId || (selection && selection.projectId !== projectId))
@@ -252,7 +256,7 @@ function LoadFailure(props: { failure: string | null; projectId: string | undefi
         type="button"
         variant="outline"
         size="sm"
-        onClick={() => retryMachineData(sdk, projectId)}
+        onClick={() => shared.places.refreshMachineData(sdk, projectId)}
       >
         Retry
       </Button>

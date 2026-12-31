@@ -42,7 +42,7 @@ it("keeps a Cloud pick local to its draft and never restores one into the next",
   bbSaves("provider", "devin");
   const cloud = { providerId: "devin-cloud", model: "devin-default" };
   const target = composerWith(claude);
-  const result = await applyPick(target, popup(), claude, cloud);
+  const result = await applyPick(target, { hand: null, popup: popup() }, claude, cloud);
   expect(result.applied?.providerId).toBe("devin-cloud");
   expect(savedPicks().providerId).toBe("devin");
   bbSaves("provider", "devin-cloud");
@@ -74,7 +74,10 @@ it("prefers this tab's value, where an empty one means unset", () => {
 
 it("saves a pick where bb's page reads it, for this tab and new ones", async () => {
   saveClaude();
-  await applyPick(composerWith(claude), popup(), claude, { providerId: "codex", model: "sol" });
+  await applyPick(composerWith(claude), { hand: null, popup: popup() }, claude, {
+    providerId: "codex",
+    model: "sol",
+  });
   for (const storage of [sessionStorage, localStorage]) {
     expect(storage.getItem("bb.promptbox.provider")).toBe("codex");
     expect(storage.getItem("bb.promptbox.model-codex-1")).toBe("sol");
@@ -95,7 +98,7 @@ it("brings back a provider's saved picks on a switch, without failing one it ref
   bbSaves("reasoning-codex-1", "high");
   const composer = composerWith(claude);
   composer.setSelection.mockImplementation(async (change) => ({ ...change, model: "sol" }));
-  const { error } = await applyPick(composer, popup(false), claude, {
+  const { error } = await applyPick(composer, { hand: null, popup: popup(false) }, claude, {
     providerId: "codex",
     model: undefined,
   });
@@ -111,19 +114,24 @@ it("saves nothing for a refused pick, or for a default bb filled in", async () =
   saveClaude();
   const composer = composerWith(claude);
   composer.setSelection.mockImplementation(async () => claude);
-  const { error } = await applyPick(composer, popup(), claude, { model: "gone" });
+  const { error } = await applyPick(composer, { hand: null, popup: popup() }, claude, {
+    model: "gone",
+  });
   expect(error).toContain("model");
   composer.setSelection.mockImplementation(async () => ({
     projectId: "b",
     providerId: "codex",
     model: "sol",
   }));
-  await applyPick(composer, popup(false), claude, { projectId: "b" });
+  await applyPick(composer, { hand: null, popup: popup(false) }, claude, { projectId: "b" });
   expect(savedPicks()).toEqual(claude);
 });
 
 it("leaves saving to bb outside the popup", async () => {
-  await applyPick(composerWith(claude), null, claude, { providerId: "codex", model: "sol" });
+  await applyPick(composerWith(claude), { hand: null, popup: null }, claude, {
+    providerId: "codex",
+    model: "sol",
+  });
   expect(localStorage).toHaveLength(0);
 });
 

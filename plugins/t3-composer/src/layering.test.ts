@@ -121,3 +121,28 @@ test("only the adapters in app/bb touch bb's private storage", () => {
   );
   expect(violations).toEqual([]);
 });
+
+/** Module state beside what it is about: caches of loaded code and of parsed input, and bb's DOM. */
+const OWN_STATE = [
+  "app/bb/composer-host.ts",
+  "app/bb/model-picker-driver.ts",
+  "app/composer/useChunk.ts",
+  "app/editor/prompt-editor-serialization.ts",
+  "thread-permission-picks.ts",
+];
+
+test("what the window keeps is in the stores of app/window.ts", () => {
+  const isState =
+    /^(?:export )?(?:let |const \w+(?:: (?!Readonly)[^=\n]+)? = new (?:Weak)?(?:Map|Set)(?:<.*>)?\(\);)/mu;
+  const stateful = sources.filter(
+    (path) => layerOf(path) === "app" && isState.test(readFileSync(resolve(SRC, path), "utf8")),
+  );
+  expect(new Set(stateful)).toEqual(new Set(OWN_STATE));
+});
+
+test("the app speaks to itself directly, and to other plugins through plugin-events.ts", () => {
+  const senders = sources.filter((path) =>
+    /window\.dispatchEvent\(/u.test(readFileSync(resolve(SRC, path), "utf8")),
+  );
+  expect(senders).toEqual(["app/new-thread/plugin-events.ts"]);
+});

@@ -10,12 +10,8 @@ import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
-import {
-  dismissDispatchToast,
-  getDispatchToastsSnapshot,
-  subscribeDispatchToasts,
-  type DispatchToast,
-} from "./toast-store";
+import { shared } from "../window";
+import type { DispatchToast } from "./dispatch-toasts";
 
 interface ToastPresentation {
   role: "alert" | "status";
@@ -225,11 +221,7 @@ export function BackgroundFireToastHost({
 }: {
   onNavigateThread?: () => void;
 } = {}) {
-  const toasts = useSyncExternalStore(
-    subscribeDispatchToasts,
-    getDispatchToastsSnapshot,
-    getDispatchToastsSnapshot,
-  );
+  const toasts = useSyncExternalStore(shared.toasts.subscribe, shared.toasts.list);
   const navigate = useBbNavigate();
   const scope = usePortalScopeProps();
 
@@ -250,7 +242,7 @@ export function BackgroundFireToastHost({
             onNavigateThread?.();
             navigate.toThread(threadId);
           }}
-          onDismiss={dismissDispatchToast}
+          onDismiss={shared.toasts.dismiss}
         />
       ))}
     </div>,

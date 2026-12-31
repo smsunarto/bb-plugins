@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { emitIncomingPromptLink, takePromptLinks } from "./events";
 import { PromptLinkOverlay } from "./PromptLinkOverlay";
 import { parsePromptLinkUrl } from "../../core/prompt-link-url";
+import { shared } from "../window";
 
 const { showErrorToast, loads } = vi.hoisted(() => ({
   showErrorToast: vi.fn(),
@@ -29,7 +29,7 @@ const turns = (ms: number) =>
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
-  takePromptLinks();
+  shared.promptLinks.takeLinks();
   showErrorToast.mockClear();
   loads.count = 0;
 });
@@ -37,7 +37,7 @@ afterEach(() => {
 it.each(["stays", "unmounts"])("tries three times while it %s", async (fate) => {
   await import("./PromptLinkDialog");
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  emitIncomingPromptLink(parsePromptLinkUrl("https://bb.local/#bb-prompt?prompt=Fix+it")!);
+  shared.promptLinks.addLink(parsePromptLinkUrl("https://bb.local/#bb-prompt?prompt=Fix+it")!);
   const { unmount } = render(<PromptLinkOverlay />);
   await turns(0);
   expect(loads.count).toBe(1);
@@ -47,5 +47,5 @@ it.each(["stays", "unmounts"])("tries three times while it %s", async (fate) => 
   expect(loads.count).toBe(fate === "stays" ? 3 : 1);
   expect(showErrorToast).toHaveBeenCalledTimes(fate === "stays" ? 1 : 0);
   // Links that nobody took still wait for the next overlay.
-  expect(takePromptLinks()).toHaveLength(fate === "stays" ? 0 : 1);
+  expect(shared.promptLinks.takeLinks()).toHaveLength(fate === "stays" ? 0 : 1);
 });

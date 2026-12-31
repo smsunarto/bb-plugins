@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { usePublishNewThreadShortcut } from "./shortcut";
+import { usePublishNewThreadShortcut } from "./plugin-events";
 
 let bound: { label: string; ariaKeyshortcuts: string } | null;
 // bb returns a new object after every command change, whichever command it was.

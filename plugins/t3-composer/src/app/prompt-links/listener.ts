@@ -1,4 +1,4 @@
-import { emitIncomingPromptLink } from "./events";
+import { shared } from "../window";
 import { parsePromptLinkUrl, stripPromptLinkFromUrl } from "../../core/prompt-link-url";
 
 /**
@@ -19,7 +19,7 @@ export function mountPromptLinkListener(win: Window, signal: AbortSignal): () =>
     } catch {
       // Ignore History API restrictions in sandboxed test frames.
     }
-    emitIncomingPromptLink(parsed);
+    shared.promptLinks.addLink(parsed);
   };
 
   consumeCurrentUrl();

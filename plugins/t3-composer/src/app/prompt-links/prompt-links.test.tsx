@@ -14,13 +14,11 @@ import { stubMatchMedia } from "../../../test-setup";
 import { isDraftEmpty } from "../../core/draft";
 import { copyPromptLink } from "./copy";
 const saveTemplate = vi.hoisted(() => vi.fn(async () => 1));
-import {
-  emitIncomingPromptLink,
-  resetPromptLinkBuffersForTest,
-  type PromptLinkSeed,
-} from "./events";
+import type { PopupOpening } from "../new-thread/popup-presence";
 import { mountPromptLinkListener } from "./listener";
 import { buildPromptLinkUrl, parsePromptLinkUrl } from "../../core/prompt-link-url";
+import { resetWindow } from "../../../test/reset-window";
+import { shared } from "../window";
 
 const {
   copyToClipboard,
@@ -167,7 +165,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   saveTemplate.mockClear();
-  resetPromptLinkBuffersForTest();
+  resetWindow();
   activeComposerRef.current = null;
   composersRef.current = [];
   window.history.replaceState(null, "", "/");
@@ -227,16 +225,11 @@ describe("Safe Prompt Links", () => {
     const mounted = renderSlot(overlaySlot, {});
     onTestFinished(() => mounted.unmount());
 
-    const capturedEvents: CustomEvent[] = [];
-    const onNewThread = (event: Event) => {
-      if (event instanceof CustomEvent) {
-        event.preventDefault();
-        capturedEvents.push(event);
-        event.detail.promptLink.onShown();
-      }
-    };
-    window.addEventListener("t3-composer:new-thread", onNewThread);
-    onTestFinished(() => window.removeEventListener("t3-composer:new-thread", onNewThread));
+    const openings: PopupOpening[] = [];
+    servePopup((opening) => {
+      openings.push(opening);
+      opening.promptLink!.onShown();
+    });
 
     const hiddenPrompt = `Inspect\u200B auth${String.fromCodePoint(0xe0041)} flow\u202E`;
     const maliciousUrl =
@@ -260,16 +253,13 @@ describe("Safe Prompt Links", () => {
     expect(screen.getByText(/Removed 3 hidden Unicode characters/i)).toBeTruthy();
 
     // New Thread composer event carries sanitized prompt, matched project, provider, model — NEVER permissionMode.
-    await waitFor(() => expect(capturedEvents).toHaveLength(1));
-    const detail = capturedEvents[0]!.detail as {
-      projectId: string | null;
-      promptLink: { text: string; providerId?: string; model?: string };
-    };
-    expect(detail.projectId).toBe("proj_bb");
-    expect(detail.promptLink.text).toBe("Inspect auth flow");
-    expect(detail.promptLink.providerId).toBe("claude");
-    expect(detail.promptLink.model).toBe("claude-opus-4-6");
-    expect("permissionMode" in detail.promptLink).toBe(false);
+    await waitFor(() => expect(openings).toHaveLength(1));
+    const { projectId, promptLink } = openings[0]!;
+    expect(projectId).toBe("proj_bb");
+    expect(promptLink!.text).toBe("Inspect auth flow");
+    expect(promptLink!.providerId).toBe("claude");
+    expect(promptLink!.model).toBe("claude-opus-4-6");
+    expect("permissionMode" in promptLink!).toBe(false);
   });
 
   it("falls back gracefully with a notice when provider or repo is not configured", async () => {
@@ -278,16 +268,11 @@ describe("Safe Prompt Links", () => {
     const mounted = renderSlot(overlaySlot, {});
     onTestFinished(() => mounted.unmount());
 
-    const capturedEvents: CustomEvent[] = [];
-    const onNewThread = (event: Event) => {
-      if (event instanceof CustomEvent) {
-        event.preventDefault();
-        capturedEvents.push(event);
-        event.detail.promptLink.onShown();
-      }
-    };
-    window.addEventListener("t3-composer:new-thread", onNewThread);
-    onTestFinished(() => window.removeEventListener("t3-composer:new-thread", onNewThread));
+    const openings: PopupOpening[] = [];
+    servePopup((opening) => {
+      openings.push(opening);
+      opening.promptLink!.onShown();
+    });
 
     const { url } = buildPromptLinkUrl(`${window.location.origin}/plugins/docs`, {
       prompt: "Debug latency",
@@ -304,14 +289,11 @@ describe("Safe Prompt Links", () => {
       dispose();
     });
 
-    await waitFor(() => expect(capturedEvents).toHaveLength(1));
-    const detail = capturedEvents[0]!.detail as {
-      projectId: string | null;
-      promptLink: { text: string; providerId?: string; model?: string };
-    };
-    expect(detail.projectId).toBeNull();
-    expect(detail.promptLink.providerId).toBeUndefined();
-    expect(detail.promptLink.model).toBeUndefined();
+    await waitFor(() => expect(openings).toHaveLength(1));
+    const { projectId, promptLink } = openings[0]!;
+    expect(projectId).toBeNull();
+    expect(promptLink!.providerId).toBeUndefined();
+    expect(promptLink!.model).toBeUndefined();
 
     await screen.findByText("Prompt link applied with adjustments");
     expect(screen.getByText(/missing\/repo/i)).toBeTruthy();
@@ -411,24 +393,32 @@ const PROJECT = {
   kind: "standard",
   gitRemoteUrl: "https://github.com/smsunarto/bb-plugins.git",
 };
-const popups: CustomEvent[] = [];
+/** Stands in for the New thread popup until the test ends. */
+function servePopup(open: (opening: PopupOpening) => void) {
+  const release = shared.popup.host.attach({
+    open: (opening) => {
+      open(opening);
+      return true;
+    },
+    keepFailed() {},
+  });
+  onTestFinished(release);
+}
+const popups: PopupOpening[] = [];
 /** Whether the popup takes a link at once, or the test ends each opening itself. */
 let doesPopupOpen = true;
-const linkIn = (popup: CustomEvent) => popup.detail.promptLink as PromptLinkSeed;
+const linkIn = (popup: PopupOpening) => popup.promptLink!;
 
 async function openLink(path: string, params: string) {
   popups.length = 0;
   doesPopupOpen = true;
-  const onPopup = (event: Event) => {
-    event.preventDefault();
-    popups.push(event as CustomEvent);
-    if (doesPopupOpen) linkIn(event as CustomEvent).onShown();
-  };
-  window.addEventListener("t3-composer:new-thread", onPopup);
-  onTestFinished(() => window.removeEventListener("t3-composer:new-thread", onPopup));
+  servePopup((opening) => {
+    popups.push(opening);
+    if (doesPopupOpen) linkIn(opening).onShown();
+  });
   const app = await loadPluginApp(() => import("../app"));
   const overlay = app.appOverlays.find(({ id }) => id === "prompt-links")!;
-  emitIncomingPromptLink(
+  shared.promptLinks.addLink(
     parsePromptLinkUrl(`${window.location.origin}${path}#bb-prompt?${params}`)!,
   );
   const mounted = renderSlot(overlay, {});
@@ -459,7 +449,7 @@ function heldProjects() {
   return () => act(async () => end([PROJECT]));
 }
 const queue = (url: string) =>
-  act(() => emitIncomingPromptLink(parsePromptLinkUrl(`https://bb.local${url}`)!));
+  act(() => shared.promptLinks.addLink(parsePromptLinkUrl(`https://bb.local${url}`)!));
 const pass = (ms: number) => {
   const now = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(now + ms);
@@ -481,7 +471,7 @@ describe("a prompt link opened before BB is ready", () => {
 
     await change([]);
     await waitFor(() => expect(popups).toHaveLength(1));
-    expect(popups[0]!.detail).toMatchObject({
+    expect(popups[0]!).toMatchObject({
       projectId: "proj_bb",
       promptLink: { text: "Fix it", providerId: "codex" },
     });
@@ -507,7 +497,7 @@ describe("a prompt link opened before BB is ready", () => {
     await waitFor(() => expect(projectsList).toHaveBeenCalledTimes(3));
     await act(async () => answer([PROJECT]));
     await waitFor(() => expect(popups).toHaveLength(1));
-    expect(popups[0]!.detail.projectId).toBe("proj_bb");
+    expect(popups[0]!.projectId).toBe("proj_bb");
     expect(screen.queryByText("Opening prompt link")).toBeNull();
   });
 
@@ -565,7 +555,7 @@ describe("a prompt link opened before BB is ready", () => {
     await openLink("/threads/thr_target", "prompt=First");
     await screen.findByText("Replace current draft?");
     act(() =>
-      emitIncomingPromptLink(
+      shared.promptLinks.addLink(
         parsePromptLinkUrl("https://bb.local/threads/thr_target#bb-prompt?prompt=Second")!,
       ),
     );

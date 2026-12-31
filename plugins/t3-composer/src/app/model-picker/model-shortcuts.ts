@@ -4,11 +4,10 @@
 // with BB's rules (`matchesShortcut` mirrors BB's app keybinding matcher).
 
 import { useEffect, useSyncExternalStore } from "react";
-import { useSdk, type PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
+import { useSdk } from "@get-bb/plugin-sdk/app";
+import { shared } from "../window";
+import type { Keybinding } from "./keybindings";
 
-type Keybinding = Awaited<
-  ReturnType<PluginBrowserBbSdk["system"]["config"]>
->["keybindings"][number];
 export type KeyShortcut = Keybinding["shortcut"];
 
 export type ModelShortcutCommand =
@@ -133,48 +132,21 @@ export function cycleValue<T>(values: readonly T[], current: T | undefined, back
   return next === undefined || next === current ? null : next;
 }
 
-// One read per page, shared by every composer, refreshed when the page comes back into view so
-// a shortcut changed in Settings applies without a reload.
-const REFRESH_AFTER_MS = 60_000;
-const DEADLINE_MS = 10_000;
-let keybindings: readonly Keybinding[] = [];
-let fetchedAt = 0;
-let inFlight = false;
-const listeners = new Set<() => void>();
-
-function refresh(sdk: PluginBrowserBbSdk) {
-  if (inFlight || Date.now() - fetchedAt < REFRESH_AFTER_MS) return;
-  inFlight = true;
-  Promise.resolve()
-    .then(() => sdk.system.config({ signal: AbortSignal.timeout(DEADLINE_MS) }))
-    .then((config) => {
-      keybindings = config.keybindings;
-      fetchedAt = Date.now();
-      return listeners.forEach((listener) => listener());
-    })
-    // Keep the last bindings; the next visibility change tries again.
-    .catch(() => undefined)
-    .finally(() => {
-      inFlight = false;
-    });
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
-/** BB's effective keybindings; empty until the first read lands. */
+/**
+ * BB's effective keybindings; empty until the first read lands. Read again when the page comes
+ * back into view, so a shortcut changed in Settings applies without a reload.
+ */
 export function useKeybindings(enabled: boolean): readonly Keybinding[] {
   const sdk = useSdk();
+  const { keybindings } = shared;
   useEffect(() => {
     if (!enabled) return;
-    refresh(sdk);
+    keybindings.refresh(sdk);
     const onVisible = () => {
-      if (document.visibilityState === "visible") refresh(sdk);
+      if (document.visibilityState === "visible") keybindings.refresh(sdk);
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [sdk, enabled]);
-  return useSyncExternalStore(subscribe, () => keybindings);
+  }, [keybindings, sdk, enabled]);
+  return useSyncExternalStore(keybindings.subscribe, keybindings.list);
 }

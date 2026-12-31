@@ -14,12 +14,13 @@ import type {
 import { afterEach, describe, expect, it, vi, onTestFinished } from "vite-plus/test";
 import { ComposerHandleProvider, useComposerController } from "../composer/composer-handle";
 import { isDraftEmpty } from "../../core/draft";
-import { resetUploadsInFlightForTest, restorePromptStash, stashComposerDraft } from "./events";
+import { restorePromptStash, stashComposerDraft } from "./draft-templates";
 import Database from "better-sqlite3";
 import { templateLibrary } from "../../server/templates";
 import { PromptStashToolbarButton } from "./PromptStashToolbarButton";
 import { useSubmission } from "../submission/useSubmission";
 import { isTemplateShortcut } from "./shortcut";
+import { resetWindow } from "../../../test/reset-window";
 
 const db = new Database(":memory:");
 const library = templateLibrary(db);
@@ -179,7 +180,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   db.exec("DELETE FROM prompt_templates");
-  resetUploadsInFlightForTest();
+  resetWindow();
   mockActiveComposer.current = null;
   vi.clearAllMocks();
 });

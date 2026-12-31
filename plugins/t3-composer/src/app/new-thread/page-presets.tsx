@@ -4,7 +4,8 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { useEffect, useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import { PopupComposer, PopupSelection, type TrackSelection } from "./overlay";
+import { shared } from "../window";
+import { HandPicksContext, PopupComposer, PopupSelection, type TrackSelection } from "./context";
 import type { Preset } from "../../core/presets";
 
 type PickerEvents = {
@@ -115,7 +116,11 @@ export function PagePresets({
   );
   return (
     <PopupComposer.Provider value={handle}>
-      <PopupSelection.Provider value={track}>{children(slot)}</PopupSelection.Provider>
+      <PopupSelection.Provider value={track}>
+        <HandPicksContext.Provider value={shared.pagePicks}>
+          {children(slot)}
+        </HandPicksContext.Provider>
+      </PopupSelection.Provider>
     </PopupComposer.Provider>
   );
 }

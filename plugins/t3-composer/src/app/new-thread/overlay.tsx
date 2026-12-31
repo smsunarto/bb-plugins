@@ -1,7 +1,8 @@
 import { newDraft, type PopupDraft } from "./popup-draft";
 import { ignoreHeldKey, trackReturnFocus } from "./return-focus";
 import { savedPicks } from "../bb/saved-picks";
-import { usePublishNewThreadShortcut } from "./shortcut";
+import { useOpenOnRequest, usePublishNewThreadShortcut } from "./plugin-events";
+import type { PopupOpening, PopupPhase, PromptLinkSeed } from "./popup-presence";
 import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { getMediaQuerySnapshot } from "@bb-plugins/ui/hooks/use-media-query";
 import { POINTER_COARSE_QUERY } from "@bb-plugins/ui/hooks/use-pointer-coarse";
@@ -11,49 +12,13 @@ import {
   type PluginComposerApi,
   type PluginCommandContext,
 } from "@get-bb/plugin-sdk/app";
-import { createContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import type { PromptLinkSeed } from "../prompt-links/events";
 import { BackgroundFireToastSlot } from "../toasts/DispatchToastSlot";
-import {
-  dismissDispatchToast,
-  getDispatchToastsSnapshot,
-  pushDispatchToast,
-} from "../toasts/toast-store";
 import type { FailedSend } from "../submission/useThreadLauncher";
-import { clearFanoutTargets, setFanoutTargets } from "../fanout/store";
-
-/** Hears each selection of a composer with presets, before it paints. */
-export type TrackSelection = (composer: PluginComposerApi, selection: ComposerSelection) => void;
-export const PopupSelection = createContext<TrackSelection | null>(null);
-export const PopupComposer = createContext<RefObject<PluginComposerApi | null> | null>(null);
+import { shared } from "../window";
 
 type PopupComponent = typeof import("./popup").default;
-export const PopupEditor = createContext<RefObject<HTMLElement | null> | "passive" | null>(null);
-const eventName = "t3-composer:new-thread";
-const failedEvent = "t3-composer:failed-send";
-
-/** Keeps a prompt that started no thread, behind a toast that reopens it in the popup. */
-export function offerFailedSend(detail: FailedSend) {
-  window.dispatchEvent(new CustomEvent(failedEvent, { detail }));
-}
-
-/** Where the window's popup is, for composers outside it. Null while there is none. */
-let shown: PopupPhase | null = null;
-/** The page's editor that last asked for focus while there was a popup. */
-let waiting: HTMLElement | null = null;
-
-/** Whether there is a popup that is not on its way out. */
-export function isPopupOpen() {
-  return shown !== null && shown !== "closing";
-}
-
-/** Whether an open popup keeps focus from `editor`, such as one of a thread that just opened. */
-export function popupKeepsFocusFrom(editor: HTMLElement) {
-  if (!shown || editor.closest("[data-t3-new-thread]")) return false;
-  waiting = editor;
-  return isPopupOpen();
-}
 
 /** One opening of the popup, kept until it closes. */
 export interface PopupRequest {
@@ -65,22 +30,21 @@ export interface PopupRequest {
   promptLink?: PromptLinkSeed;
 }
 type OpenPopup = PopupRequest & { Popup: PopupComponent };
-export type PopupPhase = "focus" | "passive" | "closing";
 
 export function openNewThread({ projectId, navigate }: PluginCommandContext) {
-  const unhandled = window.dispatchEvent(
-    new CustomEvent(eventName, { cancelable: true, detail: { projectId, source: "command" } }),
-  );
-  if (unhandled) navigate.toCompose({ projectId: projectId ?? undefined, focusPrompt: true });
+  if (!shared.popup.host.current?.open({ projectId, isCommand: true }))
+    navigate.toCompose({ projectId: projectId ?? undefined, focusPrompt: true });
 }
 
 /** False while a toast still offers to reopen the draft, so a new popup starts empty beside it. */
 function isPutAway({ toastId }: PopupDraft) {
-  return !getDispatchToastsSnapshot().some((toast) => toast.id === toastId);
+  return !shared.toasts.list().some((toast) => toast.id === toastId);
 }
 
 export function NewThreadOverlay() {
+  useOpenOnRequest();
   usePublishNewThreadShortcut();
+  const { popup, fanout, toasts } = shared;
   const navigate = useBbNavigate();
   const composer = useRef<PluginComposerApi>(null);
   const [phase, setPhase] = useState<PopupPhase>("passive");
@@ -89,6 +53,8 @@ export function NewThreadOverlay() {
   // windows. The next one to open is last.
   const unsent = useRef<PopupDraft[]>([]);
   const current = useRef(request);
+  const putAwayOpen = useEffectEvent(() => putAway());
+  const keepUnsent = useEffectEvent((send: FailedSend) => keepFailed(send));
   useLayoutEffect(() => {
     const compact = () => getMediaQuerySnapshot(COMPACT_VIEWPORT_QUERY);
     const focus = trackReturnFocus();
@@ -121,14 +87,15 @@ export function NewThreadOverlay() {
       key.stopImmediatePropagation();
       invalidatePending();
     }
-    function open(event: Event) {
-      if (!(event instanceof CustomEvent) || !event.detail) return;
-      // `draft` is a failed send to reopen, which only the popup can show.
-      const { projectId, promptLink, source, draft } = event.detail;
+    function open(opening: PopupOpening): boolean {
+      const { projectId, promptLink, isCommand, draft } = opening;
       // Even a page fallback supersedes a desktop request still loading its chunk.
       const id = invalidatePending();
-      if (compact() && !draft) return promptLink?.onFailed();
-      event.preventDefault();
+      // Only the popup can show a failed send.
+      if (compact() && !draft) {
+        promptLink?.onFailed();
+        return false;
+      }
       // The SDK reports "new-thread" for both page and plugin editors.
       const page = document.getElementById("root-compose-main-panel");
       const editor = page?.querySelector<HTMLElement>('[data-promptbox] [contenteditable="true"]');
@@ -140,18 +107,17 @@ export function NewThreadOverlay() {
       ) {
         if (promptLink) promptLink.onFailed();
         else editor.focus({ preventScroll: true });
-        return;
+        return true;
       }
       const sheet = getMediaQuerySnapshot(POINTER_COARSE_QUERY);
       const opener =
-        (draft && current.current?.opener) ??
-        focus.find(event.detail.opener ?? document.activeElement);
+        (draft && current.current?.opener) ?? focus.find(opening.opener ?? document.activeElement);
       const fresh = newDraft();
       function show(component: PopupComponent) {
-        if (draft) putAway();
+        if (draft) putAwayOpen();
         flushSync(() => {
           // A hardware keyboard can reopen a touch sheet mid-dismissal.
-          setPhase(source === "command" || !sheet ? "focus" : "passive");
+          setPhase(isCommand || !sheet ? "focus" : "passive");
           setRequest((current) => {
             // An open popup stays as it is until the link is in it.
             if (current && !draft) return promptLink ? { ...current, promptLink } : current;
@@ -171,7 +137,10 @@ export function NewThreadOverlay() {
           });
         });
       }
-      if (Popup) return show(Popup);
+      if (Popup) {
+        show(Popup);
+        return true;
+      }
       loadingLink = promptLink;
       window.addEventListener("keydown", escape, true);
       void loadPopup().then(
@@ -186,35 +155,31 @@ export function NewThreadOverlay() {
           if (id === invocation) invalidatePending();
         },
       );
+      return true;
     }
-    const failed = (event: Event) => keepFailed((event as CustomEvent<FailedSend>).detail);
-    window.addEventListener(eventName, open);
-    window.addEventListener(failedEvent, failed);
+    const release = popup.host.attach({ open, keepFailed: keepUnsent });
     return () => {
       if (idle !== undefined) window.cancelIdleCallback(idle);
       invalidatePending();
       focus.stop();
-      shown = waiting = null;
-      window.removeEventListener(eventName, open);
-      window.removeEventListener(failedEvent, failed);
+      popup.leave();
+      release();
     };
-  }, []);
-  useLayoutEffect(() => {
-    shown = request && phase;
-  }, [request, phase]);
+  }, [popup]);
+  useLayoutEffect(() => popup.show(request && phase), [popup, request, phase]);
   const draft = request?.draft;
   useLayoutEffect(() => {
     current.current = request;
     if (!draft) return;
     unsent.current = unsent.current.filter((item) => item !== draft);
-    if (draft.toastId) dismissDispatchToast(draft.toastId);
-  }, [request, draft]);
+    if (draft.toastId) toasts.dismiss(draft.toastId);
+  }, [toasts, request, draft]);
 
   /** Keeps what is typed for the next open, or forgets an empty draft. */
   function putAway() {
     const open = current.current;
     if (!open) return;
-    if (composer.current?.isEmpty) return clearFanoutTargets(open.draft.key);
+    if (composer.current?.isEmpty) return fanout.clear(open.draft.key);
     // Another composer reports nothing here, but bb still keeps its prompt under the key.
     open.draft.selection = composer.current?.selection ?? null;
     open.draft.error = null;
@@ -223,10 +188,11 @@ export function NewThreadOverlay() {
   /** Takes the popup away at once, so that what comes next can have focus. */
   function leave() {
     setRequest(null);
-    shown = waiting = null;
+    popup.leave();
   }
   function close() {
     const opener = current.current?.opener;
+    const waiting = popup.waitingEditor;
     // Opening a thread takes the old page's focused element away.
     const back = opener?.isConnected && opener !== document.body ? opener : waiting;
     // A thread that opened while the popup slid out has focus already.
@@ -246,18 +212,14 @@ export function NewThreadOverlay() {
       ? newDraft({ selection, restore: prompt, error })
       : Object.assign(sent, { selection, error });
     failed.hand.picked = picked;
-    setFanoutTargets(failed.key, targets);
+    fanout.set(failed.key, targets);
     // Behind any draft the user has moved on to.
     unsent.current.unshift(failed);
-    failed.toastId = pushDispatchToast({
+    failed.toastId = toasts.push({
       kind: "error",
       message: error,
       prompt: prompt?.text.trim().split("\n")[0] || prompt?.attachments[0]?.name,
-      reopen() {
-        window.dispatchEvent(
-          new CustomEvent(eventName, { cancelable: true, detail: { draft: failed } }),
-        );
-      },
+      reopen: () => void popup.host.current?.open({ draft: failed }),
     });
   }
 
@@ -282,17 +244,17 @@ export function NewThreadOverlay() {
             close();
           }}
           onCancel={() => {
-            clearFanoutTargets(request.draft.key);
+            fanout.clear(request.draft.key);
             close();
           }}
           onSent={() => {
-            clearFanoutTargets(request.draft.key);
+            fanout.clear(request.draft.key);
             ignoreHeldKey();
             close();
           }}
           onStarted={(threadId, sentFrom) => {
             // On another page, or writing the next prompt, they get the toast instead.
-            if (location.pathname !== sentFrom || isPopupOpen()) return false;
+            if (location.pathname !== sentFrom || popup.isOpen) return false;
             navigate.toThread(threadId);
             return true;
           }}

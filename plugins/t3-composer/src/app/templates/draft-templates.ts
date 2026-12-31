@@ -1,12 +1,10 @@
-import { nanoid } from "nanoid";
 import type { useTemplateChange } from "./useTemplateChange";
 import {
   experimental_showErrorToast as showErrorToast,
   type PluginComposerApi,
-  type ComposerDraftSnapshot,
 } from "@get-bb/plugin-sdk/app";
 import { isDraftEmpty } from "../../core/draft";
-import { currentPlaces } from "../machine-picker/machine-data";
+import type { PlaceLists } from "../machine-picker/place-store";
 import { placementOf } from "../../core/placement";
 import {
   templateTitle,
@@ -14,32 +12,13 @@ import {
   type PromptStashContext,
   type PromptStashEntry,
 } from "../../core/templates";
-
-export const OPEN_PROMPT_STASH_EVENT = "t3-composer:open-prompt-stash";
-
-export interface OpenPromptStashDetail {
-  composer: PluginComposerApi | null;
-}
-
-const inFlightUploadsByComposer = new Map<string, boolean>();
-
-export function setComposerUploadsInFlight(composerKey: string, inFlight: boolean): void {
-  if (inFlight) inFlightUploadsByComposer.set(composerKey, true);
-  else inFlightUploadsByComposer.delete(composerKey);
-}
-
-export function isComposerUploadsInFlight(composerKey: string): boolean {
-  return inFlightUploadsByComposer.get(composerKey) === true;
-}
-
-export function resetUploadsInFlightForTest(): void {
-  inFlightUploadsByComposer.clear();
-}
+import { shared } from "../window";
+import { sameDraft } from "./template-saves";
 
 function resolveEnvironmentContext(
   scope: PluginComposerApi["scope"],
   selection: PluginComposerApi["selection"],
-  hosts: ReturnType<typeof currentPlaces>["hosts"],
+  hosts: PlaceLists["hosts"],
 ): { environmentId: string | null; environmentLabel: string | null } {
   let environmentId: string | null = "environmentId" in scope ? scope.environmentId : null;
   const env = selection?.environment;
@@ -66,7 +45,7 @@ function resolveStashContext(composer: PluginComposerApi): PromptStashContext {
   const { scope, selection } = composer;
   const scopeProjectId = "projectId" in scope ? scope.projectId : null;
   const projectId = selection?.projectId ?? scopeProjectId ?? null;
-  const places = currentPlaces();
+  const places = shared.places.current();
   const projectName =
     projectId && places.projects
       ? (places.projects.find((project) => project.id === projectId)?.name ?? null)
@@ -109,38 +88,22 @@ export interface StashDraftOptions {
   mutate: ReturnType<typeof useTemplateChange>["mutate"];
 }
 
-const saving = new Set<string>();
-// A failed response may follow a committed INSERT. Keep that operation's ID
-// until acknowledgement or a change to this composer's draft.
-const pendingSaves = new Map<string, { id: string; draft: ComposerDraftSnapshot }>();
-function sameDraft(a: ComposerDraftSnapshot, b: ComposerDraftSnapshot) {
-  return (
-    a.text === b.text &&
-    JSON.stringify(a.mentions) === JSON.stringify(b.mentions) &&
-    JSON.stringify(a.attachments) === JSON.stringify(b.attachments)
-  );
-}
-export function discardChangedSave(key: string, draft: ComposerDraftSnapshot) {
-  const pending = pendingSaves.get(key);
-  if (pending && !sameDraft(pending.draft, draft)) pendingSaves.delete(key);
-}
-
+/** Saves the composer's draft as a template and clears it. Returns whether it did both. */
 export async function stashComposerDraft({
   composer,
   uploadsInFlight,
   showError,
   mutate,
-}: StashDraftOptions) {
-  if (uploadsInFlight ?? isComposerUploadsInFlight(composer.key)) {
+}: StashDraftOptions): Promise<boolean> {
+  const { saves } = shared.templates;
+  const { key, draft } = composer;
+  if (uploadsInFlight ?? saves.isUploading(key)) {
     reportWarning("Wait for file uploads to finish before saving.", showError);
     return false;
   }
-  const draft = composer.draft;
-  discardChangedSave(composer.key, draft);
-  if (isDraftEmpty(draft) || saving.has(composer.key)) return false;
-  const id = pendingSaves.get(composer.key)?.id ?? nanoid();
-  pendingSaves.set(composer.key, { id, draft });
-  saving.add(composer.key);
+  saves.noteDraft(key, draft);
+  const id = isDraftEmpty(draft) ? null : saves.begin(key, draft);
+  if (id === null) return false;
   try {
     const confirmed = await mutate({
       type: "save",
@@ -164,10 +127,10 @@ export async function stashComposerDraft({
       );
       return false;
     }
-    pendingSaves.delete(composer.key);
+    saves.confirm(key);
     let cleared = false;
     composer.replace((current) => {
-      if (isComposerUploadsInFlight(composer.key) || !sameDraft(current, draft)) return current;
+      if (saves.isUploading(key) || !sameDraft(current, draft)) return current;
       cleared = true;
       return { text: "", mentions: [], attachments: [] };
     });
@@ -176,7 +139,7 @@ export async function stashComposerDraft({
     reportWarning(error instanceof Error ? error.message : "Could not save template.", showError);
     return false;
   } finally {
-    saving.delete(composer.key);
+    saves.end(key);
   }
 }
 
@@ -185,7 +148,7 @@ export function restorePromptStash(
   entry: PromptStashEntry,
   showError: (message: string) => void,
 ) {
-  if (isComposerUploadsInFlight(composer.key)) {
+  if (shared.templates.saves.isUploading(composer.key)) {
     showError("Wait for file uploads to finish before inserting.");
     return false;
   }
@@ -214,17 +177,13 @@ export function restorePromptStash(
     return false;
   }
 }
-export function openPromptStashPicker(composer: PluginComposerApi | null): void {
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(
-    new CustomEvent<OpenPromptStashDetail>(OPEN_PROMPT_STASH_EVENT, {
-      detail: { composer },
-    }),
-  );
+
+/** The templates dialog, once `PromptStashOverlay` is mounted. */
+export interface TemplatesDialog {
+  open: (composer: PluginComposerApi | null) => void;
 }
 
-export function runPromptStashShortcut(options: StashDraftOptions) {
-  if (isDraftEmpty(options.composer.draft) && !options.uploadsInFlight)
-    openPromptStashPicker(options.composer);
-  else void stashComposerDraft(options);
+/** Opens the templates dialog, which inserts into `composer` where there is one. */
+export function openPromptStashPicker(composer: PluginComposerApi | null): void {
+  shared.templates.dialog.current?.open(composer);
 }

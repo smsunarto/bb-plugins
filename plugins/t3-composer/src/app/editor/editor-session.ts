@@ -4,7 +4,7 @@ import type { Editor } from "@tiptap/react";
 import { sameMention } from "../../core/mentions";
 import type { TypedInput } from "../../core/setting-keywords";
 import { TypedText } from "../../core/typed-text";
-import { popupKeepsFocusFrom } from "../new-thread/overlay";
+import { shared } from "../window";
 import {
   promptEditorContentFromValue,
   promptEditorInlineContentFromValue,
@@ -237,7 +237,7 @@ export class EditorSession {
   /** Gives the editor focus as it is. False when it cannot take it. */
   focus(): boolean {
     const { editor } = this;
-    if (!editor?.isEditable || popupKeepsFocusFrom(editor.view.dom)) return false;
+    if (!editor?.isEditable || shared.popup.keepsFocusFrom(editor.view.dom)) return false;
     editor.view.focus();
     return true;
   }
@@ -248,7 +248,7 @@ export class EditorSession {
     if (!editor) return;
     const { state, view } = editor;
     view.dispatch(state.tr.setSelection(TextSelection.atEnd(state.doc)).scrollIntoView());
-    if (!popupKeepsFocusFrom(view.dom)) view.focus();
+    if (!shared.popup.keepsFocusFrom(view.dom)) view.focus();
     this.reveal();
   }
 

@@ -1,49 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { experimental_useRpcQuery as useRpcQuery, useSettings } from "@get-bb/plugin-sdk/app";
+import { shared } from "../window";
+import { promptSuggestionKey } from "./dismissed-suggestions";
 import {
   PROMPT_SUGGESTIONS_SETTING_KEY,
   promptSuggestionContract,
   type PromptSuggestion,
 } from "../../contract/prompt-suggestion";
-
-// Dismissed suggestions, keyed by thread and turn, shared by every mounted composer and kept
-// across remounts (adapted from T3 Code's usePromptSuggestion.ts).
-const MAX_DISMISSED_KEYS = 200;
-let dismissedKeys: ReadonlySet<string> = new Set();
-const dismissedListeners = new Set<() => void>();
-
-function subscribeDismissed(listener: () => void) {
-  dismissedListeners.add(listener);
-  return () => {
-    dismissedListeners.delete(listener);
-  };
-}
-
-function readDismissed() {
-  return dismissedKeys;
-}
-
-export function promptSuggestionKey(threadId: string, turnKey: string): string {
-  return `${threadId}\u0000${turnKey}`;
-}
-
-function addDismissedKey(key: string) {
-  if (dismissedKeys.has(key)) return;
-  const next = new Set(dismissedKeys);
-  next.add(key);
-  while (next.size > MAX_DISMISSED_KEYS) {
-    const oldest = next.values().next().value;
-    if (oldest === undefined) break;
-    next.delete(oldest);
-  }
-  dismissedKeys = next;
-  for (const listener of dismissedListeners) listener();
-}
-
-export function resetDismissedPromptSuggestionsForTest() {
-  dismissedKeys = new Set();
-  for (const listener of dismissedListeners) listener();
-}
 
 export interface PromptSuggestionGate {
   readonly enabled: boolean;
@@ -210,11 +173,8 @@ export function usePromptSuggestion(args: UsePromptSuggestionArgs): {
     query.refetch,
   );
 
-  const dismissed = useSyncExternalStore(
-    subscribeDismissed,
-    readDismissed,
-    () => new Set<string>(),
-  );
+  const { dismissedSuggestions } = shared;
+  const dismissed = useSyncExternalStore(dismissedSuggestions.subscribe, dismissedSuggestions.keys);
 
   const candidate = enabled && !awaitingFreshFetch ? (query.data?.suggestion ?? null) : null;
 
@@ -237,8 +197,8 @@ export function usePromptSuggestion(args: UsePromptSuggestionArgs): {
 
   const dismiss = useCallback(() => {
     if (offeredThreadId === null || offeredTurnKey === null) return;
-    addDismissedKey(promptSuggestionKey(offeredThreadId, offeredTurnKey));
-  }, [offeredThreadId, offeredTurnKey]);
+    dismissedSuggestions.add(promptSuggestionKey(offeredThreadId, offeredTurnKey));
+  }, [dismissedSuggestions, offeredThreadId, offeredTurnKey]);
 
   return {
     suggestion: offered?.text ?? null,

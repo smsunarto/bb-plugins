@@ -8,10 +8,11 @@ import type {
   NewThreadRequest,
   PluginCommandContext,
 } from "@get-bb/plugin-sdk/app";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
-import { clearAllFanoutTargets, setFanoutTargets } from "../fanout/store";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { NewThreadPopupDispatchContext } from "./context";
-import { clearAllDispatchToasts } from "../toasts/toast-store";
+import { resetWindow } from "../../../test/reset-window";
+import { fakePlaces } from "../../../test/fake-places";
+import { shared } from "../window";
 
 const { mutate, toThread } = vi.hoisted(() => ({ mutate: vi.fn(), toThread: vi.fn() }));
 
@@ -20,11 +21,7 @@ const TestHandle = createContext<{ selection: ComposerSelection; isEmpty: boolea
 vi.mock("../composer/PromptBox", () => ({ PromptBox: () => null }));
 vi.mock("../keywords/useSettingKeywords", () => ({ useSettingKeywords: () => {} }));
 vi.mock("../captain-projects/useCaptainProjectGuard", () => ({ useCaptainProjectGuard: () => {} }));
-vi.mock("../machine-picker/machine-data", () => ({
-  usePlacesFailed: () => null,
-  useCurrentPlaces: () => ({}),
-  placesOnHand: () => ({ projects: [], hosts: [] }),
-}));
+beforeEach(() => resetWindow({ places: fakePlaces(() => ({ projects: [], hosts: [] })) }));
 
 function FakeOverlayComposer(props: NewThreadComposerProps) {
   const popupDispatch = useContext(NewThreadPopupDispatchContext);
@@ -105,8 +102,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
 
 afterEach(() => {
   cleanup();
-  clearAllDispatchToasts();
-  clearAllFanoutTargets();
+  resetWindow();
   vi.clearAllMocks();
 });
 
@@ -195,7 +191,7 @@ describe("NewThreadOverlay background fire and fan-out flows", () => {
     const draftKey = prompt.dataset.draftKey!;
 
     act(() => {
-      setFanoutTargets(draftKey, [
+      shared.fanout.set(draftKey, [
         {
           providerId: "anthropic",
           model: "claude-opus-4-6",

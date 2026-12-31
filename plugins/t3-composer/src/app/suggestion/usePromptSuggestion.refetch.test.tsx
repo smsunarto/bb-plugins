@@ -24,7 +24,8 @@ vi.mock("@get-bb/plugin-sdk/app", () => ({
   experimental_useRpcQuery: () => queryState,
 }));
 
-import { resetDismissedPromptSuggestionsForTest, usePromptSuggestion } from "./usePromptSuggestion";
+import { usePromptSuggestion } from "./usePromptSuggestion";
+import { resetWindow } from "../../../test/reset-window";
 
 function Probe({ threadId, isRunning }: { threadId: string; isRunning: boolean }) {
   const { suggestion } = usePromptSuggestion({
@@ -43,7 +44,7 @@ function Probe({ threadId, isRunning }: { threadId: string; isRunning: boolean }
 
 describe("usePromptSuggestion production refetch wiring", () => {
   beforeEach(() => {
-    resetDismissedPromptSuggestionsForTest();
+    resetWindow();
     queryState.data = { suggestion: cachedSuggestion };
     queryState.isFetching = false;
     queryState.refetch = vi.fn<() => Promise<void>>(async () => {});

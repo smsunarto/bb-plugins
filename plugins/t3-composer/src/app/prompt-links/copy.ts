@@ -4,8 +4,7 @@ import {
   type PluginCommandContext,
 } from "@get-bb/plugin-sdk/app";
 import { nanoid } from "nanoid";
-import { currentPlaces } from "../machine-picker/machine-data";
-import { emitPromptLinkNotice } from "./events";
+import { shared } from "../window";
 import {
   buildPromptLinkUrl,
   extractPrFromText,
@@ -22,7 +21,7 @@ async function resolveProjectRepo(ctx: PluginCommandContext): Promise<string | n
   if (!projectId) return null;
 
   const project =
-    currentPlaces().projects?.find((candidate) => candidate.id === projectId) ??
+    shared.places.current().projects?.find((candidate) => candidate.id === projectId) ??
     (await ctx.sdk.projects.get({ projectId, signal: AbortSignal.timeout(5_000) }));
   if (project.kind === "personal") return null;
   return (project.gitRemoteUrl && normalizeRepoSlug(project.gitRemoteUrl)) || project.name || null;
@@ -45,7 +44,7 @@ function emitCopiedNotice({
     isProjectUnread && "Could not read the project.",
     truncated && "Prompt exceeded 8,000 characters and was truncated in the link.",
   ].filter((message) => message !== false);
-  emitPromptLinkNotice({
+  shared.promptLinks.addNotice({
     id: nanoid(),
     variant: messages.length > 0 ? "warning" : "success",
     title: isProjectUnread

@@ -8,9 +8,9 @@ import type {
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { publishHiddenProjectIds, resetHiddenProjects } from "../captain-projects/hidden-projects";
-import { clearFanoutTargets, setFanoutTargets } from "../fanout/store";
 import { isSideChatComposer } from "./side-chat-composer";
+import { resetWindow } from "../../../test/reset-window";
+import { shared } from "../window";
 
 const SELECTION: ComposerSelection = {
   projectId: "proj_1",
@@ -102,9 +102,9 @@ const SIDE_CHAT = "side-chat-composer-thr_parent";
 const KEYS = [`test-composer:new-thread:${SIDE_CHAT}`, "test-composer:new-thread:proj_1"];
 
 afterEach(() => {
-  for (const key of KEYS) clearFanoutTargets(key);
+  for (const key of KEYS) shared.fanout.clear(key);
   localStorage.clear();
-  resetHiddenProjects();
+  resetWindow();
 });
 
 describe("a side chat's first composer", () => {
@@ -134,7 +134,7 @@ describe("a side chat's first composer", () => {
 
   it("ignores several picked models, which would start plain threads", async () => {
     const pick = { providerId: "anthropic", reasoningLevel: "high", label: "Opus" } as const;
-    setFanoutTargets(KEYS[0]!, [
+    shared.fanout.set(KEYS[0]!, [
       { ...pick, model: "claude-opus-4-6" },
       { ...pick, model: "claude-opus-4-5" },
     ]);
@@ -150,7 +150,7 @@ describe("a side chat's first composer", () => {
   });
 
   it("leaves its parent's project alone, even a Captain's", async () => {
-    publishHiddenProjectIds(["proj_captains"]);
+    shared.hiddenProjects.publish(["proj_captains"]);
     const { slot } = await mount(SIDE_CHAT, { ...SELECTION, projectId: "proj_captains" });
     try {
       await act(async () => {});

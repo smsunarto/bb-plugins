@@ -17,10 +17,9 @@ import type {
   ExperimentalComposerRendererApi,
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
-import { resetMachineDataForTest } from "../machine-picker/machine-data";
-import * as catalogStore from "../model-picker/catalog";
 import { typeDraft } from "../../../test/typing";
-import { resetStarredModelsForTest } from "../model-picker/useStarredModels";
+import * as catalogHooks from "../model-picker/catalog";
+import { resetWindow } from "../../../test/reset-window";
 
 const picks = { following: false, applying: 0 };
 const PROVIDERS = [
@@ -113,9 +112,7 @@ const typeText = (slot: { container: Element }, text: string) => typeDraft(slot.
 describe("setting keywords by composer", () => {
   beforeEach(() => {
     localStorage.clear();
-    resetStarredModelsForTest();
-    catalogStore.forgetCatalogs();
-    resetMachineDataForTest();
+    resetWindow();
   });
 
   it("leaves every # word as typed in a composer with no pickers", async () => {
@@ -162,9 +159,9 @@ describe("setting keywords by composer", () => {
 it.each([false, true])(
   "resolves a cold popup keyword only while intact (edited: %s)",
   async (edited) => {
-    resetStarredModelsForTest();
+    resetWindow();
     const providers = vi
-      .spyOn(catalogStore, "useListedProviders")
+      .spyOn(catalogHooks, "useListedProviders")
       .mockReturnValue(PROVIDERS as never);
     let finish!: () => void;
     const delayed = new Promise((resolve) => {
@@ -191,8 +188,8 @@ it.each([false, true])(
 it.each(["#full #opus #high draft", "#full #opus draft", "#opus #high draft", "#opus draft"])(
   "delayed stars %s",
   async (text) => {
-    resetStarredModelsForTest();
-    const spy = vi.spyOn(catalogStore, "useListedProviders").mockReturnValue(PROVIDERS as never);
+    resetWindow();
+    const spy = vi.spyOn(catalogHooks, "useListedProviders").mockReturnValue(PROVIDERS as never);
     let finish!: () => void;
     const delayed = new Promise((resolve) => {
       finish = () => resolve({ models: [{ providerId: "claude-code", model: "opus" }] });
@@ -258,10 +255,8 @@ describe("a machine's short form", () => {
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
-    resetStarredModelsForTest();
-    catalogStore.forgetCatalogs();
-    resetMachineDataForTest();
-    listed = vi.spyOn(catalogStore, "useListedProviders").mockReturnValue(PROVIDERS as never);
+    resetWindow();
+    listed = vi.spyOn(catalogHooks, "useListedProviders").mockReturnValue(PROVIDERS as never);
   });
   afterEach(() => listed.mockRestore());
 
@@ -376,9 +371,7 @@ describe("#persistent, which only bb's Codex provider declares", () => {
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
-    resetStarredModelsForTest();
-    catalogStore.forgetCatalogs();
-    resetMachineDataForTest();
+    resetWindow();
   });
 
   it.each([
@@ -387,7 +380,7 @@ describe("#persistent, which only bb's Codex provider declares", () => {
     { name: "the New thread popup", scope: NEW_THREAD, popup: true },
   ])("sets the effort after the model typed before it in $name", async ({ scope, popup }) => {
     const providers = [...PROVIDERS, CODEX];
-    const listed = vi.spyOn(catalogStore, "useListedProviders").mockReturnValue(providers as never);
+    const listed = vi.spyOn(catalogHooks, "useListedProviders").mockReturnValue(providers as never);
     const { slot, showError } = await mount(scope, () => ({ models: [ASTRA] }), {
       providers,
       popup,

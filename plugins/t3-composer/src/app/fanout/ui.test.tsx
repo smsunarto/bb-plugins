@@ -11,26 +11,17 @@ import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { ModelCatalog } from "../model-picker/catalog";
 import { ModelPicker } from "../model-picker/ModelPicker";
-import { clearAllDispatchToasts } from "../toasts/toast-store";
 import { reportBatchResultToast, summarizeBatchResult } from "./report-batch";
-import {
-  clearAllFanoutTargets,
-  getFanoutTargets,
-  removeFanoutTarget,
-  setFanoutTargets,
-  subscribeFanoutTargets,
-  toggleFanoutTarget,
-  updateFanoutReasoningLevel,
-} from "./store";
 import type { FanoutModelTarget } from "../../core/fanout";
+import { resetWindow } from "../../../test/reset-window";
+import { shared } from "../window";
 
 const PROSE_MIRROR = "[data-promptbox-editor-content] .ProseMirror";
 const TEST_NEW_THREAD_KEY = "test-composer:new-thread:proj_git";
 
 afterEach(() => {
   cleanup();
-  clearAllFanoutTargets();
-  clearAllDispatchToasts();
+  resetWindow();
   vi.restoreAllMocks();
 });
 
@@ -115,37 +106,26 @@ describe("multi-model fan-out store", () => {
     label: "GPT-5.4",
   };
 
-  it("keeps a replacement listener when its predecessor is disposed twice", () => {
-    const notify = vi.fn();
-    const off = subscribeFanoutTargets("s", notify);
-    off();
-    const latest = subscribeFanoutTargets("s", notify);
-    off();
-    setFanoutTargets("s", [opus, sonnet]);
-    expect(notify).toHaveBeenCalledOnce();
-    latest();
-  });
-
   it("seeds with active + toggled model, updates effort, and collapses cleanly on remove", () => {
     const scope = "draft_1";
-    const first = toggleFanoutTarget(scope, opus, gpt);
+    const first = shared.fanout.toggle(scope, opus, gpt);
     expect(first.targets).toEqual([opus, gpt]);
     expect(first.collapsedTo).toBeNull();
 
-    const second = toggleFanoutTarget(scope, opus, sonnet);
+    const second = shared.fanout.toggle(scope, opus, sonnet);
     expect(second.targets).toEqual([opus, gpt, sonnet]);
 
-    updateFanoutReasoningLevel(scope, "anthropic", "claude-opus-4-6", "max");
-    expect(getFanoutTargets(scope)[0]!.reasoningLevel).toBe("max");
+    shared.fanout.setEffort(scope, "anthropic", "claude-opus-4-6", "max");
+    expect(shared.fanout.get(scope)[0]!.reasoningLevel).toBe("max");
 
-    const afterRemoveOne = removeFanoutTarget(scope, "openai", "gpt-5.4");
+    const afterRemoveOne = shared.fanout.remove(scope, "openai", "gpt-5.4");
     expect(afterRemoveOne.targets).toHaveLength(2);
     expect(afterRemoveOne.collapsedTo).toBeNull();
 
-    const afterCollapse = removeFanoutTarget(scope, "anthropic", "claude-sonnet-4-6");
+    const afterCollapse = shared.fanout.remove(scope, "anthropic", "claude-sonnet-4-6");
     expect(afterCollapse.targets).toEqual([]);
     expect(afterCollapse.collapsedTo?.model).toBe("claude-opus-4-6");
-    expect(getFanoutTargets(scope)).toEqual([]);
+    expect(shared.fanout.get(scope)).toEqual([]);
   });
 });
 
@@ -329,7 +309,7 @@ describe("FanoutModelBar and partial failure submission feedback", () => {
 
     try {
       act(() => {
-        setFanoutTargets(TEST_NEW_THREAD_KEY, [
+        shared.fanout.set(TEST_NEW_THREAD_KEY, [
           {
             providerId: "anthropic",
             model: "claude-opus-4-6",
@@ -430,7 +410,7 @@ describe("FanoutModelBar and partial failure submission feedback", () => {
     );
     try {
       act(() => {
-        setFanoutTargets(TEST_NEW_THREAD_KEY, [
+        shared.fanout.set(TEST_NEW_THREAD_KEY, [
           {
             providerId: "anthropic",
             model: "claude-opus-4-6",
@@ -450,7 +430,7 @@ describe("FanoutModelBar and partial failure submission feedback", () => {
       fireEvent.click(removeBtn);
 
       await waitFor(() => expect(screen.queryByText("Fan-out (2)")).toBeNull());
-      expect(getFanoutTargets(TEST_NEW_THREAD_KEY)).toEqual([]);
+      expect(shared.fanout.get(TEST_NEW_THREAD_KEY)).toEqual([]);
     } finally {
       slot.lifecycle.unmount();
     }

@@ -1,6 +1,7 @@
 import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { useEffect } from "react";
-import { discardChangedSave, setComposerUploadsInFlight, stashComposerDraft } from "./events";
+import { shared } from "../window";
+import { stashComposerDraft } from "./draft-templates";
 import { useTemplateChange } from "./useTemplateChange";
 
 /**
@@ -19,9 +20,10 @@ export function useSaveTemplate({
   const { mutate } = useTemplateChange();
   const { key, draft } = composer;
   useEffect(() => {
-    setComposerUploadsInFlight(key, isUploading);
-    return () => setComposerUploadsInFlight(key, false);
+    const { saves } = shared.templates;
+    saves.setUploading(key, isUploading);
+    return () => saves.setUploading(key, false);
   }, [key, isUploading]);
-  useEffect(() => discardChangedSave(key, draft), [key, draft]);
+  useEffect(() => shared.templates.saves.noteDraft(key, draft), [key, draft]);
   return () => stashComposerDraft({ composer, mutate, uploadsInFlight: isUploading, showError });
 }

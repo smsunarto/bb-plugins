@@ -13,8 +13,8 @@ import {
   placementSelection,
   type EnvironmentChoice,
 } from "../../core/placement";
-import type { Places } from "../machine-picker/machine-data";
-import { listedModelName } from "../model-picker/catalog";
+import type { Places } from "../machine-picker/place-store";
+import { shared } from "../window";
 import { modelLabel } from "../../core/model-label";
 import { permissionModeOption } from "../../core/permission-modes";
 import type { HandPicks } from "./pick-by-hand";
@@ -209,7 +209,7 @@ async function assertOffered(
 }
 
 const modelName = (providerId: string, model: string) =>
-  modelLabel(providerId, listedModelName(providerId, model) ?? model);
+  modelLabel(providerId, shared.catalog.listedName(providerId, model) ?? model);
 
 function notOffered(name: string, item: Preset, hostId: string | null, { hosts }: Places) {
   const host = hosts.find(({ id }) => id === hostId);

@@ -1,8 +1,9 @@
 import { refusedSettingMessage, withoutUnset } from "../../core/selection";
-import { createContext, useContext, useEffect, useEffectEvent } from "react";
+import { createContext, useContext, useEffect, useEffectEvent, useMemo } from "react";
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import { pickerParentId } from "../model-picker/catalog";
-import { pickByHand } from "../new-thread/pick-by-hand";
+import { HandPicksContext } from "../new-thread/context";
+import { pickByHand, type HandPicks } from "../new-thread/pick-by-hand";
+import { shared } from "../window";
 import { applySelection } from "../composer/apply-selection";
 
 // The popup shares the picks bb's own New thread page saves, so either one opens on the last
@@ -59,7 +60,7 @@ function savedFor(providerId: string): Execution {
  */
 export function savedPicks(projectProviderId?: string): Execution {
   const saved = read(PROVIDER_KEY) ?? projectProviderId;
-  const providerId = pickerParentId(saved) ?? saved;
+  const providerId = shared.catalog.parentOf(saved) ?? saved;
   return providerId ? savedFor(providerId) : {};
 }
 
@@ -74,7 +75,7 @@ export function savePicks(
   requested: ComposerSelection = after,
 ) {
   const { providerId, model, reasoningLevel, serviceTier } = after;
-  if (!providerId || pickerParentId(providerId)) return;
+  if (!providerId || shared.catalog.parentOf(providerId)) return;
   const switched = Boolean(requested.providerId) && providerId !== before.providerId;
   const newModel = requested.model && model && (switched || model !== before.model);
   // A model picked under the project's own provider leaves the provider unset, as in bb.
@@ -102,13 +103,26 @@ export interface PopupPicks {
 }
 export const PopupPicksContext = createContext<PopupPicks | null>(null);
 
+/** What a pick in a composer has to do besides applying. */
+export interface DraftPicks {
+  hand: HandPicks | null;
+  popup: PopupPicks | null;
+}
+
+export function useDraftPicks(): DraftPicks {
+  const hand = useContext(HandPicksContext);
+  const popup = useContext(PopupPicksContext);
+  return useMemo(() => ({ hand, popup }), [hand, popup]);
+}
+
 type Settable = Pick<PluginComposerApi, "setSelection">;
 
 /** Puts the saved picks back where bb reset the popup to its opening ones or a default. */
 async function follow(composer: Settable, popup: PopupPicks, current: ComposerSelection) {
   // A plugin can toggle a variant directly through composer.setSelection. Reapplying the
   // saved parent when its models arrive would silently undo that draft's choice.
-  if (!popup.following || popup.applying > 0 || pickerParentId(current.providerId)) return current;
+  if (!popup.following || popup.applying > 0 || shared.catalog.parentOf(current.providerId))
+    return current;
   const saved = savedPicks(current.providerId);
   const stale = (["providerId", ...FIELD_NAMES] as const).some(
     (field) => saved[field] !== undefined && saved[field] !== current[field],
@@ -119,8 +133,13 @@ async function follow(composer: Settable, popup: PopupPicks, current: ComposerSe
 }
 
 /** Applies a pick made by hand, which presets then leave alone. */
-export function applyPick(...args: Parameters<typeof applyAndSave>) {
-  return pickByHand(args[0], args[3], () => applyAndSave(...args));
+export function applyPick(
+  composer: Settable,
+  { hand, popup }: DraftPicks,
+  before: ComposerSelection | null,
+  requested: ComposerSelection,
+) {
+  return pickByHand(hand, requested, () => applyAndSave(composer, popup, before, requested));
 }
 
 /**
@@ -161,7 +180,7 @@ export async function applyAndSave(
  * the composer for another project. Waits for `ready`, the selected model's catalog entry, so
  * it cannot land after a pick made meanwhile.
  */
-export function useFollowSavedPicks(composer: PluginComposerApi, ready: boolean) {
+export function useFollowSavedPicks(composer: PluginComposerApi, ready: boolean): void {
   const popup = useContext(PopupPicksContext);
   const { projectId, providerId } = composer.selection ?? {};
   const run = useEffectEvent(() => {
@@ -171,5 +190,4 @@ export function useFollowSavedPicks(composer: PluginComposerApi, ready: boolean)
     if (ready && providerId) run();
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new project is a trigger: bb resets the composer for it.
   }, [ready, projectId, providerId]);
-  return popup;
 }

@@ -4,7 +4,7 @@ import { COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS } from "@bb-plugins/ui/c
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
 import { usePickerComposer } from "../composer/composer-handle";
-import { openPromptStashPicker } from "./events";
+import { openPromptStashPicker } from "./draft-templates";
 
 export function PromptStashToolbarButton() {
   const composer = usePickerComposer();

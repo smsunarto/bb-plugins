@@ -31,10 +31,7 @@
  * new thread off a hidden project; README.md lists the same dependency.
  */
 import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
-import {
-  hiddenProjectIds,
-  subscribeHiddenProjectIds,
-} from "../app/captain-projects/hidden-projects";
+import { shared } from "../app/window";
 
 const STYLE_MARK = "data-t3-captain-projects-style";
 /** On the `<body>` child that holds the new-thread composer's project picker. */
@@ -121,6 +118,7 @@ function stopHiddenEnter(event: Event) {
  */
 export function mountProjectPickerHide(document: Document, signal: AbortSignal): () => void {
   if (signal.aborted) return () => {};
+  const { hiddenProjects } = shared;
   const style = document.createElement("style");
   style.setAttribute(STYLE_MARK, "");
   document.head.append(style);
@@ -132,7 +130,7 @@ export function mountProjectPickerHide(document: Document, signal: AbortSignal):
   const drawers = new Map<Element, MutationObserver>();
 
   const apply = () => {
-    const ids = hiddenProjectIds();
+    const ids = hiddenProjects.ids();
     hidden = new Set(ids);
     style.textContent = hiddenProjectsCss(ids);
     for (const picker of pickers.keys()) {
@@ -200,7 +198,7 @@ export function mountProjectPickerHide(document: Document, signal: AbortSignal):
     }
   });
   body.observe(document.body, { childList: true });
-  const unsubscribe = subscribeHiddenProjectIds(apply);
+  const unsubscribe = hiddenProjects.subscribe(apply);
   apply();
   for (const child of document.body.children) consider(child);
 

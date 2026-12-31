@@ -19,9 +19,16 @@ import { type ComposerSelection, type PluginComposerApi } from "@get-bb/plugin-s
 import { usePickerComposer } from "../composer/composer-handle";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
-import { applyPick, savePicks, useFollowSavedPicks, type PopupPicks } from "../bb/saved-picks";
+import {
+  applyPick,
+  savePicks,
+  useDraftPicks,
+  useFollowSavedPicks,
+  type PopupPicks,
+} from "../bb/saved-picks";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
-import { listedModelName, useModelCatalog, type ModelCatalog } from "./catalog";
+import { shared } from "../window";
+import { useModelCatalog, type ModelCatalog } from "./catalog";
 import { modelLabel } from "../../core/model-label";
 import { ModelPicker } from "./ModelPicker";
 import { TraitsPicker } from "./TraitsPicker";
@@ -188,11 +195,12 @@ function ModelControls(props: { hasFallback: boolean }) {
   const entry = providerId ? catalog.catalogFor(providerId) : undefined;
   const models = entry?.models ?? [];
   const model = findCatalogModel(models, selection?.model);
-  const popup = useFollowSavedPicks(composer, entry?.status === "ready" && model !== undefined);
+  const picks = useDraftPicks();
+  useFollowSavedPicks(composer, entry?.status === "ready" && model !== undefined);
   const ownPickers = providerId !== undefined && model !== undefined && !needsBbPicker(model);
   const borrowed = isBorrowed(catalog, providerId);
-  const host = useHostPick(selection, popup, controlsRef);
-  const listen = ownPickers || !!popup;
+  const host = useHostPick(selection, picks.popup, controlsRef);
+  const listen = ownPickers || picks.popup !== null;
   const keybindings = useKeybindings(listen);
   /** Settles once BB has applied or refused the pick, so the effort slider can let go of it. */
   const apply = (requested: ComposerSelection): Promise<unknown> => {
@@ -205,7 +213,7 @@ function ModelControls(props: { hasFallback: boolean }) {
     }
     setPending(true);
     setError(null);
-    return applyPick(composer, popup, selection, requested).then(({ applied, error }) => {
+    return applyPick(composer, picks, selection, requested).then(({ applied, error }) => {
       if (pick === latestPick.current) {
         setError(error);
         setPending(false);
@@ -327,7 +335,7 @@ function pickerReservation(
     return null;
   const { model, providerId, reasoningLevel } = selection;
   const label =
-    listedModelName(providerId, model) ??
+    shared.catalog.listedName(providerId, model) ??
     model.replace(
       /^claude-(\w+)-(\d+)-(\d+)$/,
       (_, family, major, minor) =>

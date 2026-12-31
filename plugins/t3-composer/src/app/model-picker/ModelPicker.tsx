@@ -27,7 +27,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover"
 import { MobileTrigger, ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { cn } from "@bb-plugins/ui/utils";
-import { listedModelName, type ModelCatalog } from "./catalog";
+import { shared } from "../window";
+import type { ModelCatalog } from "./catalog";
 import { modelLabel } from "../../core/model-label";
 import { TooltipHint } from "../composer/LongPressHint";
 import { starKey } from "../../contract/starred-models";
@@ -169,7 +170,8 @@ export function ModelPicker(props: {
     props.providerId,
     activeModel?.displayName ??
       (props.model
-        ? ((props.providerId && listedModelName(props.providerId, props.model)) ?? props.model)
+        ? ((props.providerId && shared.catalog.listedName(props.providerId, props.model)) ??
+          props.model)
         : "Choose model"),
   );
   const fanoutCount = props.fanout?.targets.length ?? 0;

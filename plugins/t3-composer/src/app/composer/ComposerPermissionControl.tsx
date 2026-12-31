@@ -1,5 +1,14 @@
 import type { PermissionInfo } from "../../core/catalog";
-import { memo, useCallback, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import {
+  memo,
+  useCallback,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { useSdk, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import {
@@ -14,6 +23,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { cn } from "@bb-plugins/ui/utils";
 import { applySelection } from "./apply-selection";
+import { HandPicksContext } from "../new-thread/context";
 import { pickByHand } from "../new-thread/pick-by-hand";
 import {
   notePermissionRefused,
@@ -147,6 +157,7 @@ function usePermissionMode(
   // A message speaks for the mode it was raised against, in the composer it was raised in.
   if (error && (error.key !== key || error.mode !== value)) setError(null);
   const latestPick = useRef(0);
+  const hand = useContext(HandPicksContext);
   const [settling, setSettling] = useState(false);
   const refused = useRef<Refusal | null>(null);
   const composerRef = useRef(composer);
@@ -172,9 +183,7 @@ function usePermissionMode(
         return false;
       }
       const run = () => applySelection(target, { permissionMode });
-      const { applied, error } = await (byHand
-        ? pickByHand(target, { permissionMode }, run)
-        : run());
+      const { applied, error } = await (byHand ? pickByHand(hand, { permissionMode }, run) : run());
       const appliedMode = applied?.permissionMode ?? null;
       if (appliedMode !== permissionMode) refusedOn(permissionMode, appliedMode);
       if (error && pick === latestPick.current) {
@@ -182,7 +191,7 @@ function usePermissionMode(
       }
       return applied !== null && appliedMode !== permissionMode;
     },
-    [controlRef],
+    [controlRef, hand],
   );
 
   const provider = info?.provider ?? null;

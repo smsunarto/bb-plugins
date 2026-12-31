@@ -17,10 +17,10 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/t
 import { stubMatchMedia } from "../../../test-setup";
 import { editorIn, input as typeKey } from "../../../test/typing";
 import { NewThreadPopupDispatchContext } from "../submission/context";
-import { clearAllDispatchToasts, getDispatchToastsSnapshot } from "../toasts/toast-store";
-import { clearAllFanoutTargets, getFanoutTargets, setFanoutTargets } from "../fanout/store";
-import { PopupEditor } from "./overlay";
+import { PopupEditor } from "./context";
 import { PopupDraftContext, type PopupDraft } from "./popup-draft";
+import { resetWindow } from "../../../test/reset-window";
+import { shared } from "../window";
 
 const commands = vi.hoisted(() => ({ search: null as ExperimentalComposerCommandSearch | null }));
 const mentions = vi.hoisted(() => ({ search: null as ExperimentalComposerMentionSearch | null }));
@@ -125,8 +125,7 @@ const clipboard = {
 
 afterEach(() => {
   cleanup();
-  clearAllDispatchToasts();
-  clearAllFanoutTargets();
+  resetWindow();
   commands.search = null;
   mentions.search = null;
   localStorage.clear();
@@ -311,9 +310,7 @@ describe("the send keys of the New thread page", () => {
     expect(run).not.toHaveBeenCalled();
     expect(slot.composer.draft.text).toBe("");
     expect(slot.inspection.navigateCalls).toEqual([]);
-    expect(getDispatchToastsSnapshot()).toMatchObject([
-      { kind: "single-success", threadId: "thr_new" },
-    ]);
+    expect(shared.toasts.list()).toMatchObject([{ kind: "single-success", threadId: "thr_new" }]);
   });
 
   it.each([
@@ -326,7 +323,7 @@ describe("the send keys of the New thread page", () => {
       opens: [],
     })),
   ])("with several models, $name", async ({ keys, move, opens }) => {
-    setFanoutTargets(
+    shared.fanout.set(
       pageKey,
       ["opus", "sonnet"].map((model) => ({
         providerId: "claude-code",
@@ -348,7 +345,7 @@ describe("the send keys of the New thread page", () => {
     ];
     await act(async () => settle({ results }));
     await waitFor(() =>
-      expect(getDispatchToastsSnapshot()).toMatchObject([
+      expect(shared.toasts.list()).toMatchObject([
         { kind: "batch-result", launched: [{ threadId: "thr_1" }], failed: [{ model: "opus" }] },
       ]),
     );
@@ -357,7 +354,7 @@ describe("the send keys of the New thread page", () => {
     ).toEqual(opens);
     // Shift+Enter and a next prompt keep the models; a prompt that is done with them does not.
     const isKept = keys === shift || move === writesNext.move;
-    expect(getFanoutTargets(pageKey)).toHaveLength(isKept ? 2 : 0);
+    expect(shared.fanout.get(pageKey)).toHaveLength(isKept ? 2 : 0);
   });
 });
 
@@ -379,7 +376,7 @@ describe("a send from the New thread page that starts no thread", () => {
     const mounted = await mount(page, { text: "" });
     const { slot, press, startThread, startThreads } = mounted;
     await act(async () => bbComposer.current!.replace(structuredClone(draft)));
-    setFanoutTargets(
+    shared.fanout.set(
       pageKey,
       ["opus", "sonnet"].slice(2 - models).map((model) => ({
         providerId: "claude-code",
@@ -401,7 +398,7 @@ describe("a send from the New thread page that starts no thread", () => {
     const { slot, fail } = await send(row);
     await fail();
     await waitFor(() => expect(slot.composer.draft).toMatchObject(draft));
-    const [toast, ...rest] = getDispatchToastsSnapshot();
+    const [toast, ...rest] = shared.toasts.list();
     expect(rest).toEqual([]);
     expect(toast).toMatchObject({ kind: "error" });
     expect(toast && "message" in toast && toast.message).toContain("Machine offline");
@@ -423,7 +420,7 @@ describe("a send from the New thread page that starts no thread", () => {
     const reopened = popupDraft.current!;
     expect(reopened.restore).toMatchObject(draft);
     expect(reopened.selection).toMatchObject({ projectId: "p1", model: "opus" });
-    expect(getFanoutTargets(reopened.key).map(({ model }) => model)).toEqual(
+    expect(shared.fanout.get(reopened.key).map(({ model }) => model)).toEqual(
       models === 2 ? ["opus", "sonnet"] : [],
     );
     expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();

@@ -19,7 +19,7 @@ import { COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS } from "@bb-plugins/ui/c
 import { CHROME_SUBTLE_ICON_BUTTON_FOREGROUND_CLASS } from "@bb-plugins/ui/chrome-style-tokens";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { usePickerComposer } from "./composer-handle";
-import { openPromptStashPicker } from "../templates/events";
+import { openPromptStashPicker } from "../templates/draft-templates";
 
 type PromptBoxActionKind = PromptBoxAction["kind"];
 

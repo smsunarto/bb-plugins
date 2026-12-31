@@ -18,6 +18,7 @@ export interface HandPicks {
   running: boolean;
   /** Counts the picks asked for, so a preset knows when there is a newer one. */
   asked: number;
+  /** Set once the draft's presets have loaded. */
   record?: (picked: Picked, apply: () => Promise<Outcome>) => Promise<Outcome>;
 }
 
@@ -28,9 +29,6 @@ export const noHandPicks = (): HandPicks => ({
   asked: 0,
 });
 
-/** The picks of each composer that has presets. */
-export const hands = new WeakMap<object, HandPicks>();
-
 /** Takes the picks for a draft being sent, and leaves none for the prompt after it. */
 export function takePicks(hand: HandPicks): Picked {
   const { picked } = hand;
@@ -38,8 +36,7 @@ export function takePicks(hand: HandPicks): Picked {
   return picked;
 }
 
-/** Applies a pick made by hand, which a preset then keeps where the composer has presets. */
-export function pickByHand(composer: object, picked: Picked, apply: () => Promise<Outcome>) {
-  const record = hands.get(composer)?.record;
-  return record ? record(picked, apply) : apply();
+/** Applies a pick made by hand, which a preset then keeps where the draft has presets. */
+export function pickByHand(hand: HandPicks | null, picked: Picked, apply: () => Promise<Outcome>) {
+  return hand?.record ? hand.record(picked, apply) : apply();
 }

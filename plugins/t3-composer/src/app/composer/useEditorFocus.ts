@@ -4,7 +4,7 @@ import {
   observedBorderBoxBlockSize,
   observeSharedResize,
 } from "@bb-plugins/ui/lib/shared-resize-observer";
-import { PopupEditor } from "../new-thread/overlay";
+import { PopupEditor } from "../new-thread/context";
 import { useComposerHandle, useEditorSession } from "./composer-handle";
 import { isInOpenedSideChat } from "./side-chat-composer";
 

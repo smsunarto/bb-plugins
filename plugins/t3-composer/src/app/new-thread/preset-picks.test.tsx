@@ -4,7 +4,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { ComposerSelection, NewThreadComposerProps } from "@get-bb/plugin-sdk/app";
-import { useContext, useRef, type ComponentType } from "react";
+import { useRef, type ComponentType } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
 import {
   BbComposer,
@@ -22,12 +22,13 @@ import { useComposerController, useComposerHandle } from "../composer/composer-h
 import { useSubmission } from "../submission/useSubmission";
 import { ComposerPermissionControl } from "../composer/ComposerPermissionControl";
 import { NewThreadMachineSheet } from "../machine-picker/NewThreadMachineSheet";
-import { clearAllDispatchToasts } from "../toasts/toast-store";
-import { setFanoutTargets } from "../fanout/store";
 import { inTurn } from "./hand-picks";
 import { noHandPicks } from "./pick-by-hand";
-import { applyPick, PopupPicksContext, savedPicks, savePicks } from "../bb/saved-picks";
+import { applyPick, savedPicks, savePicks, useDraftPicks } from "../bb/saved-picks";
+import { fakePlaces } from "../../../test/fake-places";
 import { watchPicks } from "../bb/watch-picks";
+import { resetWindow } from "../../../test/reset-window";
+import { shared } from "../window";
 
 const { providers, permissions, stars } = vi.hoisted(() => ({
   providers: ["codex", "claude-code"].map((id) => ({
@@ -61,14 +62,6 @@ const place = (hostId: string, environmentProviderId: string): ComposerSelection
 });
 const on = (hostId: string) => ({ type: "existing", hostId });
 
-vi.mock("../machine-picker/machine-data", async (original) => ({
-  ...(await original<typeof import("../machine-picker/machine-data")>()),
-  useCurrentPlaces: () => ({ projects: world.projects, hosts: world.hosts }),
-  currentPlaces: () => ({ projects: world.projects, hosts: world.hosts }),
-  useHeldPlaces: () => {},
-  usePlacesFailed: () => null,
-  placesOnHand: () => ({ projects: world.projects, hosts: world.hosts }),
-}));
 vi.mock("../model-picker/useStarredModels", () => ({
   useStarredModels: () => ({
     models: stars,
@@ -88,9 +81,9 @@ vi.mock("../model-picker/catalog", async (original) => ({
 vi.mock("../composer/PromptBox", () => ({
   PromptBox: function PromptBox() {
     const composer = useComposerHandle();
-    const popup = useContext(PopupPicksContext);
+    const picks = useDraftPicks();
     const pick = (label: string, picked: ComposerSelection) => (
-      <button onClick={() => void applyPick(composer, popup, composer.selection, picked)}>
+      <button onClick={() => void applyPick(composer, picks, composer.selection, picked)}>
         {label}
       </button>
     );
@@ -196,6 +189,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
 beforeAll(() => Promise.all([import("./popup"), import("./preset-picker"), import("../app")]));
 beforeEach(() => {
   world = bbWorld();
+  resetWindow({ places: fakePlaces(() => ({ projects: world.projects, hosts: world.hosts })) });
   sdk = worldSdk(world);
   started = async () => ({ threadId: "thr_new" });
   const pc = { hostId: "host_pc", environmentProviderId: "project-checkout" };
@@ -214,7 +208,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  clearAllDispatchToasts();
+  resetWindow();
   localStorage.clear();
   sessionStorage.clear();
   vi.unstubAllGlobals();
@@ -243,12 +237,7 @@ async function popup(projectId = "proj_code") {
   );
   const open = async (project = projectId) => {
     act(() => {
-      window.dispatchEvent(
-        new CustomEvent("t3-composer:new-thread", {
-          cancelable: true,
-          detail: { projectId: project, source: "command" },
-        }),
-      );
+      shared.popup.host.current!.open({ projectId: project, isCommand: true });
     });
     await screen.findByRole("button", { name: "Chat" });
     await settle();
@@ -640,12 +629,7 @@ it.each(["open", "closed"])("sets nothing from a prompt link's words, popup %s",
     onFailed() {},
   };
   act(() => {
-    window.dispatchEvent(
-      new CustomEvent("t3-composer:new-thread", {
-        cancelable: true,
-        detail: { projectId: "proj_code", source: "command", promptLink },
-      }),
-    );
+    shared.popup.host.current!.open({ projectId: "proj_code", isCommand: true, promptLink });
   });
   await screen.findByRole("button", { name: "Chat" });
   await expectNothingPicked();
@@ -851,11 +835,11 @@ it.each([true, false])(
     await settle();
     act(() => bb.type("draft"));
     const target = (model: string) => ({ providerId: "codex", model, reasoningLevel: "medium" });
-    setFanoutTargets("page", [target("astra"), target("sol")] as never);
+    shared.fanout.set("page", [target("astra"), target("sol")] as never);
     press("Fan out");
     await settle();
     expect(bb.text).toBe(fails ? "draft" : "");
-    setFanoutTargets("page", []);
+    shared.fanout.set("page", []);
     preset("Chat");
     await settle();
     expect(bb.selection.environment).toMatchObject({ machine: on(fails ? "host_mac" : "host_pc") });
@@ -1023,12 +1007,12 @@ it("phone page: a pick made while a fan-out send fails joins the ones it puts ba
   await settle();
   act(() => bb.type("draft"));
   const target = (model: string) => ({ providerId: "codex", model, reasoningLevel: "medium" });
-  setFanoutTargets("page", [target("astra"), target("sol")] as never);
+  shared.fanout.set("page", [target("astra"), target("sol")] as never);
   press("Fan out");
   press("bb full");
   await settle();
   await act(async () => fail());
-  setFanoutTargets("page", []);
+  shared.fanout.set("page", []);
   await settle();
   preset("Chat");
   await settle();

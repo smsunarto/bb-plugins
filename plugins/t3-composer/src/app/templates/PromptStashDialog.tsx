@@ -14,7 +14,7 @@ import { Spinner } from "@bb-plugins/ui/spinner";
 import { isDraftEmpty } from "../../core/draft";
 import { currentPlatform } from "../model-picker/model-shortcuts";
 import { templateContract } from "../../contract/templates";
-import { restorePromptStash, stashComposerDraft } from "./events";
+import { restorePromptStash, stashComposerDraft } from "./draft-templates";
 import { hasExpiredAttachments, type PromptStashEntry } from "../../core/templates";
 import { useTemplateChange } from "./useTemplateChange";
 

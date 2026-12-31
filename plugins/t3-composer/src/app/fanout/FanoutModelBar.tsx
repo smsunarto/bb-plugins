@@ -1,16 +1,12 @@
-import { useCallback, useContext } from "react";
+import { useCallback } from "react";
 import type { ExperimentalComposerInput } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { useComposerHandle } from "../composer/composer-handle";
-import { applyPick, PopupPicksContext } from "../bb/saved-picks";
-import {
-  clearFanoutTargets,
-  removeFanoutTarget,
-  useFanoutScopeKey,
-  useFanoutTargets,
-} from "./store";
+import { applyPick, useDraftPicks } from "../bb/saved-picks";
+import { shared } from "../window";
+import { useFanoutScopeKey, useFanoutTargets } from "./useFanoutTargets";
 
 function formatEffortSuffix(reasoningLevel: string): string | null {
   const trimmed = reasoningLevel.trim();
@@ -26,24 +22,24 @@ export function FanoutModelBar({ surface }: { surface: ExperimentalComposerInput
   const composer = useComposerHandle();
   const scopeKey = useFanoutScopeKey(composer.key);
   const targets = useFanoutTargets(scopeKey);
-  const popup = useContext(PopupPicksContext);
+  const picks = useDraftPicks();
 
   const handleRemove = useCallback(
     (providerId: string, model: string) => {
-      const { collapsedTo } = removeFanoutTarget(scopeKey, providerId, model);
+      const { collapsedTo } = shared.fanout.remove(scopeKey, providerId, model);
       if (collapsedTo) {
-        void applyPick(composer, popup, composer.selection, {
+        void applyPick(composer, picks, composer.selection, {
           providerId: collapsedTo.providerId,
           model: collapsedTo.model,
           reasoningLevel: collapsedTo.reasoningLevel,
         });
       }
     },
-    [composer, popup, scopeKey],
+    [composer, picks, scopeKey],
   );
 
   const handleClear = useCallback(() => {
-    clearFanoutTargets(scopeKey);
+    shared.fanout.clear(scopeKey);
   }, [scopeKey]);
 
   if (surface !== "new-thread" || targets.length < 2) return null;

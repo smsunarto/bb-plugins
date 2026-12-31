@@ -1,3 +1,5 @@
+import { Store } from "../store";
+
 // The bb projects Captains live in, which new-thread project choices leave out. The new-thread
 // composer reads them from the Captain plugin and publishes them here; the picker content
 // script and the composer's fallback read them back.
@@ -46,53 +48,36 @@ function normalize(ids: readonly string[]): string[] {
   return [...new Set(ids)].sort();
 }
 
-let hidden: readonly string[] = normalize(readCached());
-let lastVisibleProjectId: string | null = null;
-const listeners = new Set<() => void>();
+export class HiddenProjects extends Store {
+  #ids: readonly string[] = normalize(readCached());
+  #lastVisible: string | null = null;
 
-/** The hidden ids; the same array until they change, so it can back `useSyncExternalStore`. */
-export function hiddenProjectIds(): readonly string[] {
-  return hidden;
-}
+  /** The hidden ids; the same array until they change. */
+  readonly ids = (): readonly string[] => this.#ids;
 
-/** Replaces and caches the hidden ids; listeners hear only a real change. */
-export function publishHiddenProjectIds(ids: readonly string[]): void {
-  const next = normalize(ids);
-  if (next.length === hidden.length && next.every((id, index) => id === hidden[index])) return;
-  hidden = next;
-  writeCached(next);
-  for (const listener of listeners) listener();
-}
+  /** Replaces and caches the hidden ids; listeners hear only a real change. */
+  publish(ids: readonly string[]): void {
+    const next = normalize(ids);
+    if (next.length === this.#ids.length && next.every((id, index) => id === this.#ids[index]))
+      return;
+    this.#ids = next;
+    writeCached(next);
+    this.changed();
+  }
 
-export function subscribeHiddenProjectIds(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+  /** Notes a project the new-thread composer settled on that is not hidden. */
+  rememberVisible(projectId: string): void {
+    this.#lastVisible = projectId;
+  }
 
-/** Notes a project the new-thread composer settled on that is not hidden. */
-export function rememberVisibleProject(projectId: string): void {
-  lastVisibleProjectId = projectId;
-}
-
-/**
- * Where a new-thread composer on `projectId` should move, or null to stay. A hidden project,
- * picked by hand or remembered from an earlier visit, moves to the last visible project this
- * window used, else to the personal project as BB does for a project it does not know.
- */
-export function fallbackProjectId(
-  projectId: string | null,
-  ids: readonly string[] = hidden,
-  lastVisible: string | null = lastVisibleProjectId,
-): string | null {
-  if (projectId === null || !ids.includes(projectId)) return null;
-  return lastVisible !== null && !ids.includes(lastVisible) ? lastVisible : PERSONAL_PROJECT_ID;
-}
-
-/** Test-only: reloads the ids from storage, as a page load does, and forgets the rest. */
-export function resetHiddenProjects(): void {
-  hidden = normalize(readCached());
-  lastVisibleProjectId = null;
-  listeners.clear();
+  /**
+   * Where a new-thread composer on `projectId` should move, or null to stay. A hidden project,
+   * picked by hand or remembered from an earlier visit, moves to the last visible project this
+   * window used, else to the personal project as BB does for a project it does not know.
+   */
+  fallbackFor(projectId: string | null, ids: readonly string[] = this.#ids): string | null {
+    if (projectId === null || !ids.includes(projectId)) return null;
+    const last = this.#lastVisible;
+    return last !== null && !ids.includes(last) ? last : PERSONAL_PROJECT_ID;
+  }
 }

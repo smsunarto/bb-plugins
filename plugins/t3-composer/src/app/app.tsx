@@ -1,12 +1,8 @@
 import { PopupDraftContext, syncPrompt } from "./new-thread/popup-draft";
 import { PagePresets } from "./new-thread/page-presets";
 import { useImperativeHandle, useContext, useLayoutEffect } from "react";
-import {
-  PopupSelection,
-  PopupComposer,
-  NewThreadOverlay,
-  openNewThread,
-} from "./new-thread/overlay";
+import { PopupComposer, PopupSelection } from "./new-thread/context";
+import { NewThreadOverlay, openNewThread } from "./new-thread/overlay";
 import {
   definePluginApp,
   experimental_useComposerRenderer as useComposerRenderer,
@@ -21,7 +17,7 @@ import { ComposerHandleProvider, useComposerHandle } from "./composer/composer-h
 import { PromptBox } from "./composer/PromptBox";
 import { currentVoiceActionState } from "./composer/useVoiceActionTransition";
 import { useSettingKeywords } from "./keywords/useSettingKeywords";
-import { openPromptStashPicker } from "./templates/events";
+import { openPromptStashPicker } from "./templates/draft-templates";
 import { PromptStashOverlay } from "./templates/PromptStashOverlay";
 import { mountPromptLinkListener } from "./prompt-links/listener";
 import { PromptLinkOverlay } from "./prompt-links/PromptLinkOverlay";

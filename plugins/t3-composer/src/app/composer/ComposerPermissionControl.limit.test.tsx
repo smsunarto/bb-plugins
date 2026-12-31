@@ -14,6 +14,7 @@ import {
 import { CEILING_REASON, type PermissionMode } from "../../core/permission-modes";
 // workaround:t3-composer/thread-permission-reset begin
 import { forgetAllPermissionModes } from "../../thread-permission-picks";
+import { resetWindow } from "../../../test/reset-window";
 // workaround:t3-composer/thread-permission-reset end
 
 const MODELS = [{ id: "opus", model: "opus", displayName: "Opus", isDefault: true }];
@@ -267,7 +268,7 @@ describe("ComposerPermissionControl's machine limit", () => {
   });
   afterEach(() => {
     cleanup();
-    catalog.forgetCatalogs();
+    resetWindow();
     // workaround:t3-composer/thread-permission-reset begin
     forgetAllPermissionModes();
     // workaround:t3-composer/thread-permission-reset end

@@ -1,11 +1,7 @@
-import {
-  pushDispatchToast,
-  type BatchFailedThread,
-  type BatchLaunchedThread,
-} from "../toasts/toast-store";
+import type { BatchFailedThread, BatchLaunchedThread } from "../toasts/dispatch-toasts";
+import { shared } from "../window";
 import type { StartThreadsResult } from "../../contract/new-thread";
-import { fanoutTargetKey } from "./store";
-import type { FanoutModelTarget } from "../../core/fanout";
+import { fanoutTargetKey, type FanoutModelTarget } from "../../core/fanout";
 
 export interface BatchOutcomeSummary {
   launched: BatchLaunchedThread[];
@@ -52,7 +48,7 @@ export function reportBatchResultToast(
   summary: BatchOutcomeSummary,
   options: { background: boolean },
 ): void {
-  pushDispatchToast({
+  shared.toasts.push({
     kind: "batch-result",
     background: options.background,
     launched: summary.launched,

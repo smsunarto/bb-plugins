@@ -14,15 +14,14 @@ import {
   doesPrimarySubmitRequireModifier,
   isDispatchShortcutEvent,
 } from "./shortcut";
-import { clearAllDispatchToasts, pushDispatchToast } from "../toasts/toast-store";
-import { clearAllFanoutTargets } from "../fanout/store";
+import { resetWindow } from "../../../test/reset-window";
+import { shared } from "../window";
 
 const PROSE_MIRROR = "[data-promptbox-editor-content] .ProseMirror";
 
 afterEach(() => {
   cleanup();
-  clearAllDispatchToasts();
-  clearAllFanoutTargets();
+  resetWindow();
   delete (window as { __bbGtdSidebarNextAction?: unknown }).__bbGtdSidebarNextAction;
   vi.restoreAllMocks();
 });
@@ -556,7 +555,7 @@ describe("composer integration: send-and-advance and background fire", () => {
     );
     try {
       act(() => {
-        pushDispatchToast({ kind: "error", message: "Host disconnected" });
+        shared.toasts.push({ kind: "error", message: "Host disconnected" });
       });
       expect(await screen.findByRole("alert")).toBeTruthy();
       expect(screen.getByText("Host disconnected")).toBeTruthy();

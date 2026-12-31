@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import { clearAllDispatchToasts, getDispatchToastsSnapshot } from "../toasts/toast-store";
-import { clearAllFanoutTargets, getFanoutTargets, setFanoutTargets } from "../fanout/store";
 import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import {
   createContext,
@@ -23,17 +21,21 @@ import type {
   PluginCommandContext,
   NewThreadRequest,
 } from "@get-bb/plugin-sdk/app";
-import { afterEach, expect, it, vi, onTestFinished } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vite-plus/test";
 import plugin from "../../server/server";
 import { stubMatchMedia } from "../../../test-setup";
 import { savedPicks, savePicks } from "../bb/saved-picks";
 import type { AfterSend } from "../../core/submission";
 import { NewThreadPopupDispatchContext } from "../submission/context";
-import { offerFailedSend, PopupEditor } from "./overlay";
+import { PopupEditor } from "./context";
+import { fakePlaces } from "../../../test/fake-places";
 import type { FailedSend } from "../submission/useThreadLauncher";
 import { defaults } from "../../core/presets";
 import { ComposerModelControls } from "../model-picker/ComposerModelControls";
 import { measureSheet } from "./popup";
+import { resetWindow } from "../../../test/reset-window";
+import type { Places } from "../machine-picker/place-store";
+import { shared } from "../window";
 
 const { mutate, toThread, toPluginPanel } = vi.hoisted(() => ({
   mutate: vi.fn(),
@@ -58,16 +60,18 @@ const code = defaults[0]!,
 const places = {
   projects: defaults.map(({ projectId: id }) => ({ id })),
   hosts: [{ id: chat.hostId }],
-};
+} as unknown as Places;
 let ready = true;
 let publishPlaces: () => void;
 const apply = vi.fn(async (s: ComposerSelection) => s);
-vi.mock("../machine-picker/machine-data", () => ({
-  usePlacesFailed: () => null,
-  useCurrentPlaces: () => ({}),
-  placesOnHand: () => (ready ? places : null),
-  readPlaces: () => new Promise((resolve) => (publishPlaces = () => resolve(places))),
-}));
+beforeEach(() =>
+  resetWindow({
+    places: fakePlaces(
+      () => (ready ? places : null),
+      () => new Promise((resolve) => (publishPlaces = () => resolve(places))),
+    ),
+  }),
+);
 const TestHandle = createContext<{
   selection: ComposerSelection;
   isEmpty: boolean;
@@ -352,8 +356,7 @@ afterEach(() => {
   resolvingEnvironment = false;
   restoreFailure.mockReset();
   cleanup();
-  clearAllDispatchToasts();
-  clearAllFanoutTargets();
+  resetWindow();
   localStorage.clear();
   sessionStorage.clear();
   vi.unstubAllGlobals();
@@ -485,7 +488,7 @@ it.each([
       pointer === "coarse",
     );
     const prompt = await write("Draft the changelog");
-    if (several) act(() => setFanoutTargets(prompt.dataset.draftKey!, models));
+    if (several) act(() => shared.fanout.set(prompt.dataset.draftKey!, models));
     const start = deferred();
     fireEvent.click(screen.getByText("Send and stay here"));
     // The thread is still being created.
@@ -520,7 +523,7 @@ it("closes on Enter and opens the thread as soon as it has started, without a to
   expect(toThread).not.toHaveBeenCalled();
   await start.settle({ threadId: "thr_0" });
   expect(toThread.mock.calls).toEqual([["thr_0"]]);
-  expect(getDispatchToastsSnapshot()).toEqual([]);
+  expect(shared.toasts.list()).toEqual([]);
 });
 
 it("opens the first of several threads that started, and reports the rest", async () => {
@@ -528,7 +531,7 @@ it("opens the first of several threads that started, and reports the rest", asyn
   await open();
   fireEvent.click(await screen.findByText("proj_a"));
   const prompt = await write("Both ways");
-  act(() => setFanoutTargets(prompt.dataset.draftKey!, models));
+  act(() => shared.fanout.set(prompt.dataset.draftKey!, models));
   const start = deferred();
   fireEvent.click(screen.getByText("Send"));
   const [failed, second] = started();
@@ -549,7 +552,7 @@ it.each([
   await open();
   fireEvent.click(await screen.findByText("proj_a"));
   const prompt = await write("Slow to start");
-  if (row.several) act(() => setFanoutTargets(prompt.dataset.draftKey!, models));
+  if (row.several) act(() => shared.fanout.set(prompt.dataset.draftKey!, models));
   const start = deferred();
   fireEvent.click(screen.getByText("Send"));
   if (row.where === "another page") {
@@ -587,7 +590,7 @@ it("reopens a failed Cloud request on Cloud but starts the next popup on the hos
   const selection = { ...options, providerId: "devin-cloud", model: "devin-default" };
   act(
     () =>
-      void offerFailedSend({
+      void shared.popup.host.current!.keepFailed({
         prompt: { text: "Retry me", ...noExtras },
         selection,
         targets: [],
@@ -633,7 +636,7 @@ it.each(["the New thread page", "a phone-sized window"])(
       picked: { reasoningLevel: "high" },
       error: "Machine offline",
     };
-    act(() => void offerFailedSend(failure));
+    act(() => void shared.popup.host.current!.keepFailed(failure));
     expect(screen.queryByRole("dialog")).toBeNull();
     const toast = await screen.findByRole("alert");
     expect(toast.textContent).toContain("@notes Lost");
@@ -646,8 +649,8 @@ it.each(["the New thread page", "a phone-sized window"])(
     });
     expect(prompt.dataset.model).toBe("codex/chosen");
     expect(screen.getByTestId("extras").textContent).toBe("notes,spec.pdf");
-    expect(getFanoutTargets(prompt.dataset.draftKey!)).toEqual(models);
-    expect(getDispatchToastsSnapshot()).toEqual([]);
+    expect(shared.fanout.get(prompt.dataset.draftKey!)).toEqual(models);
+    expect(shared.toasts.list()).toEqual([]);
   },
 );
 
@@ -712,7 +715,7 @@ it("reopens each of two failed sends with everything typed, from another page", 
   await open("proj_second");
   const prompt = await write("Second");
   expect(screen.getByTestId("extras").textContent).toBe("");
-  act(() => setFanoutTargets(prompt.dataset.draftKey!, models));
+  act(() => shared.fanout.set(prompt.dataset.draftKey!, models));
   const second = deferred();
   fireEvent.click(screen.getByText("proj_second"));
   fireEvent.click(screen.getByText("Send"));
@@ -741,7 +744,7 @@ it("reopens each of two failed sends with everything typed, from another page", 
   // Reopening the other one keeps the first for the next open.
   fireEvent.click(screen.getByText("Reopen"));
   const other = await screen.findByDisplayValue("Second");
-  expect(getFanoutTargets(other.dataset.draftKey!)).toEqual(models);
+  expect(shared.fanout.get(other.dataset.draftKey!)).toEqual(models);
   mutate.mockResolvedValueOnce({ results: started() });
   fireEvent.click(screen.getByText("Send"));
   await screen.findByText("Started 2 threads");
@@ -839,9 +842,15 @@ it("retains an inherited project when reopening from another thread until the dr
 });
 
 it("isolates both text and picker state across two tab overlays", async () => {
-  const open = await mount();
   await mount();
-  await open();
+  const here = shared.popup.host.current!;
+  await mount();
+  const there = shared.popup.host.current!;
+  const open = (projectId: string) =>
+    act(async () => {
+      for (const tab of [here, there]) tab.open({ projectId, isCommand: true });
+    });
+  await open("proj_a");
   const [a, b] = await screen.findAllByLabelText("Prompt");
   const key = a!.dataset.draftKey!;
   expect(key).not.toBe(b!.dataset.draftKey);
@@ -1091,21 +1100,20 @@ it.each(["rotate", "supersede", "escape"])(
 /** Opens the popup as the command does, or for a link whose end it counts. */
 function openPopup(projectId: string, text?: string, replaces?: ComposerDraftSnapshot) {
   const ended = { shown: vi.fn(), failed: vi.fn(), controller: new AbortController() };
-  const promptLink = text && {
-    text,
-    projectId,
-    replaces,
-    providerId: "codex",
-    model: "linked",
-    signal: ended.controller.signal,
-    onShown: ended.shown,
-    onFailed: ended.failed,
-  };
-  const event = new CustomEvent("t3-composer:new-thread", {
-    cancelable: true,
-    detail: { projectId, source: "command", promptLink },
-  });
-  window.dispatchEvent(event);
+  const promptLink =
+    text === undefined
+      ? undefined
+      : {
+          text,
+          projectId,
+          replaces,
+          providerId: "codex",
+          model: "linked",
+          signal: ended.controller.signal,
+          onShown: ended.shown,
+          onFailed: ended.failed,
+        };
+  shared.popup.host.current!.open({ projectId, isCommand: true, promptLink });
   return ended;
 }
 

@@ -1,8 +1,8 @@
 import type { CatalogProvider } from "../../core/catalog";
 import { pickByHand } from "../new-thread/pick-by-hand";
-import { applyPick, PopupPicksContext, type PopupPicks } from "../bb/saved-picks";
+import { applyPick, useDraftPicks, type DraftPicks } from "../bb/saved-picks";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
-import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   experimental_useComposerRenderer as useComposerRenderer,
   experimental_useProviders as useProviders,
@@ -12,16 +12,12 @@ import {
   type PluginBrowserBbSdk,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
-import { hiddenProjectIds } from "../captain-projects/hidden-projects";
 import { useComposerHandle, useEditorSession } from "../composer/composer-handle";
-import {
-  currentPlaces,
-  useCurrentPlaces,
-  useHeldPlaces,
-  type PlaceLists,
-} from "../machine-picker/machine-data";
+import { useCurrentPlaces, useHeldPlaces } from "../machine-picker/machine-data";
+import type { PlaceLists } from "../machine-picker/place-store";
 import { pickableHosts } from "../../core/placement";
-import { listedModelName, useListedProviders } from "../model-picker/catalog";
+import { useListedProviders } from "../model-picker/catalog";
+import { shared } from "../window";
 import { isSideChatComposer } from "../composer/side-chat-composer";
 import type { StarredModel } from "../../contract/starred-models";
 import { useStarredModels } from "../model-picker/useStarredModels";
@@ -92,11 +88,11 @@ export function useSettingKeywords() {
   // every edit since it was decided, and null once an edit has touched it.
   const waiting = useRef(new Set<Waiting>());
   const text = composer.draft.text;
-  const popup = useContext(PopupPicksContext);
+  const picks = useDraftPicks();
   // A phone's New thread page starts as cold as the popup does.
   const picksPlace = composer.scope.kind === "new-thread" && !isSideChatComposer(composer);
   const compactPage = useIsCompactViewport() && picksPlace;
-  const waitsForLists = popup !== null || compactPage;
+  const waitsForLists = picks.popup !== null || compactPage;
   const { projects, hosts } = useCurrentPlaces(waitsForLists);
   const unresolved = useRef<PendingKeyword[]>([]);
 
@@ -108,7 +104,7 @@ export function useSettingKeywords() {
       offered,
       stars.current ? stars.models : null,
     ),
-    ...placeSources(currentPlaces(), picksPlace),
+    ...placeSources(shared.places.current(), picksPlace),
   }));
 
   function trackEdits(previous: string) {
@@ -179,7 +175,7 @@ export function useSettingKeywords() {
       return { request, entry };
     });
     const context: ApplyContext = {
-      popup,
+      picks,
       sdk,
       composer,
       showError,
@@ -276,7 +272,7 @@ function removeLanded(
 }
 
 interface ApplyContext {
-  popup: PopupPicks | null;
+  picks: DraftPicks;
   sdk: Pick<PluginBrowserBbSdk, "environments" | "projects">;
   composer: PluginComposerApi;
   showError: (message: string) => void;
@@ -305,7 +301,7 @@ async function applyRequests(
 }
 
 function applyRequest(
-  { sdk, composer, live, popup }: ApplyContext,
+  { sdk, composer, live, picks }: ApplyContext,
   current: ComposerSelection | null,
   request: KeywordRequest,
 ): Promise<{ applied: ComposerSelection | null; error: string | null }> {
@@ -313,16 +309,16 @@ function applyRequest(
   if ("machine" in request) {
     const { machine } = request;
     // A preset applied meanwhile moved the project, so its environments are read then.
-    return pickByHand(composer, { machine: machine.id }, () =>
+    return pickByHand(picks.hand, { machine: machine.id }, () =>
       applyMachine(sdk, composer, composer.selection ?? current, machine, live),
     );
   }
-  return applyPick(composer, popup, current, request.selection);
+  return applyPick(composer, picks, current, request.selection);
 }
 
 /** The projects and machines the new-thread pickers offer, Captains' projects left out. */
 function placeSources(places: PlaceLists, editable: boolean): Partial<KeywordSources> {
-  const hidden = new Set(hiddenProjectIds());
+  const hidden = new Set(shared.hiddenProjects.ids());
   return {
     placementEditable: editable,
     projects: places.projects
@@ -360,7 +356,7 @@ function keywordSources(
       .map((entry) => ({
         providerId: entry.providerId,
         model: entry.model,
-        label: listedModelName(entry.providerId, entry.model),
+        label: shared.catalog.listedName(entry.providerId, entry.model),
       })),
   };
 }

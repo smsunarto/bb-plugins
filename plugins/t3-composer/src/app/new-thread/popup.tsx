@@ -1,10 +1,6 @@
-import {
-  PopupComposer,
-  PopupEditor,
-  PopupSelection,
-  type PopupPhase,
-  type PopupRequest,
-} from "./overlay";
+import { HandPicksContext, PopupComposer, PopupEditor, PopupSelection } from "./context";
+import type { PopupRequest } from "./overlay";
+import type { PopupPhase } from "./popup-presence";
 import { PopupPicksContext, type PopupPicks } from "../bb/saved-picks";
 import { usePresetPicker } from "./preset-picker";
 import { type RefObject, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
@@ -223,22 +219,24 @@ function Popup({
       <NewThreadPopupDispatchContext.Provider value={dispatch}>
         <PopupSelection.Provider value={track}>
           <PopupPicksContext.Provider value={picks}>
-            <PopupDraftContext.Provider value={draft}>
-              <Composer
-                draftKey={draft.key}
-                initialPrompt={initialPrompt}
-                defaultProjectId={seed.projectId}
-                defaultEnvironment={defaults.environment}
-                defaultProviderId={defaults.providerId}
-                defaultModel={defaults.model}
-                defaultReasoningLevel={defaults.reasoningLevel}
-                defaultPermissionMode={defaults.permissionMode}
-                defaultServiceTier={defaults.serviceTier}
-                layout="document"
-                focusRequest={1}
-                onSubmit={submit}
-              />
-            </PopupDraftContext.Provider>
+            <HandPicksContext.Provider value={draft.hand}>
+              <PopupDraftContext.Provider value={draft}>
+                <Composer
+                  draftKey={draft.key}
+                  initialPrompt={initialPrompt}
+                  defaultProjectId={seed.projectId}
+                  defaultEnvironment={defaults.environment}
+                  defaultProviderId={defaults.providerId}
+                  defaultModel={defaults.model}
+                  defaultReasoningLevel={defaults.reasoningLevel}
+                  defaultPermissionMode={defaults.permissionMode}
+                  defaultServiceTier={defaults.serviceTier}
+                  layout="document"
+                  focusRequest={1}
+                  onSubmit={submit}
+                />
+              </PopupDraftContext.Provider>
+            </HandPicksContext.Provider>
           </PopupPicksContext.Provider>
         </PopupSelection.Provider>
       </NewThreadPopupDispatchContext.Provider>

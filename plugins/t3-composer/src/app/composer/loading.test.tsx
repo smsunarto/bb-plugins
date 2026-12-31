@@ -9,14 +9,14 @@ import { useEffect } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { AttachmentPreview } from "./AttachmentPreview";
-import { clearAllDispatchToasts, pushDispatchToast } from "../toasts/toast-store";
 import { ComposerHandleProvider } from "./composer-handle";
-import { emitIncomingPromptLink } from "../prompt-links/events";
 import { parsePromptLinkUrl } from "../../core/prompt-link-url";
-import { OPEN_PROMPT_STASH_EVENT } from "../templates/events";
+import { openPromptStashPicker } from "../templates/draft-templates";
 
 import { SecretPasteTraySlot } from "../secrets/SecretPasteTraySlot";
 import type { SecretPasteController } from "../secrets/useSecretPaste";
+import { resetWindow } from "../../../test/reset-window";
+import { shared } from "../window";
 
 const chunk = vi.hoisted(() => ({ isOffline: false }));
 vi.mock("../secrets/SecretPasteTray", async (original) => {
@@ -28,7 +28,7 @@ const shimmers = (root: ParentNode = document) => root.querySelectorAll(".animat
 
 afterEach(() => {
   cleanup();
-  clearAllDispatchToasts();
+  resetWindow();
   localStorage.clear();
 });
 
@@ -97,7 +97,7 @@ describe("the name in a started-thread toast", () => {
     const overlay = app.appOverlays.find(({ id }) => id === "new-thread")!;
     renderSlot(overlay, {}, { threads: { thr_1: thread } });
     act(() => {
-      pushDispatchToast({ kind: "single-success", threadId: "thr_1" });
+      shared.toasts.push({ kind: "single-success", threadId: "thr_1" });
     });
     return (await screen.findByText("Started in background")).parentElement!;
   }
@@ -113,7 +113,7 @@ describe("the name in a started-thread toast", () => {
 describe("a prompt link opened before bb is ready", () => {
   it("shimmers with the link's text, and claims nothing", async () => {
     const link = "https://bb.local/plugins/docs#bb-prompt?prompt=Fix+it&repo=bb/bb&provider=codex";
-    emitIncomingPromptLink(parsePromptLinkUrl(link)!);
+    shared.promptLinks.addLink(parsePromptLinkUrl(link)!);
     const app = await loadPluginApp(() => import("../app"));
     const overlay = app.appOverlays.find(({ id }) => id === "prompt-links")!;
     const until = "[data-t3-prompt-link-banner] .animate-pulse";
@@ -130,7 +130,7 @@ describe("prompt templates", () => {
   }
   const open = () =>
     act(async () => {
-      window.dispatchEvent(new CustomEvent(OPEN_PROMPT_STASH_EVENT, { detail: null }));
+      openPromptStashPicker(null);
       await import("../templates/PromptStashDialog");
     });
   const entry = (title: string) => ({
@@ -148,7 +148,7 @@ describe("prompt templates", () => {
     const { component: Overlay } = await overlay();
     function OpenOverlay() {
       useEffect(() => {
-        window.dispatchEvent(new CustomEvent(OPEN_PROMPT_STASH_EVENT, { detail: null }));
+        openPromptStashPicker(null);
       }, []);
       return <Overlay />;
     }

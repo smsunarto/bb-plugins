@@ -40,17 +40,11 @@ import { Spinner } from "@bb-plugins/ui/spinner";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { areDraftsEqual, isDraftEmpty } from "../../core/draft";
 import { applySelection } from "../composer/apply-selection";
-import { currentPlaces } from "../machine-picker/machine-data";
-import { stashComposerDraft } from "../templates/events";
+import type { PromptLinkSeed } from "../new-thread/popup-presence";
+import { stashComposerDraft } from "../templates/draft-templates";
+import { shared } from "../window";
 import { isSideChatComposer } from "../composer/side-chat-composer";
-import {
-  PROMPT_LINK_EVENT,
-  emitIncomingPromptLink,
-  takePromptLinkNotice,
-  takePromptLinks,
-  type PromptLinkNotice,
-  type PromptLinkSeed,
-} from "./events";
+import type { PromptLinkNotice } from "./prompt-link-inbox";
 import {
   formatPromptWithPr,
   matchProjectByRepo,
@@ -131,7 +125,7 @@ async function resolveProjectMatch(
     return sdk.projects.list({ signal: attempt.signal }).finally(() => clearTimeout(timer));
   };
   const projects: readonly ProjectMatchCandidate[] | null =
-    currentPlaces().projects ??
+    shared.places.current().projects ??
     (await list()
       .catch(list)
       .catch(() => null));
@@ -248,13 +242,8 @@ function openInPopup(
       onFailed,
       onApplied: onReconciled,
     };
-    const isUnheard = window.dispatchEvent(
-      new CustomEvent("t3-composer:new-thread", {
-        cancelable: true,
-        detail: { projectId: matchedProjectId, source: "command", promptLink },
-      }),
-    );
-    if (isUnheard) onFailed();
+    const popup = shared.popup.host.current;
+    if (!popup?.open({ projectId: matchedProjectId, isCommand: true, promptLink })) onFailed();
   });
 }
 
@@ -642,17 +631,18 @@ export default function PromptLinkDialog() {
   const incoming = links[0];
 
   useEffect(() => {
+    const inbox = shared.promptLinks;
     const receive = () => {
-      const received = takePromptLinks();
+      const received = inbox.takeLinks();
       if (received.length > 0) {
         setQueue((queue) => ({ ...queue, links: [...queue.links, ...received] }));
       }
-      const nextNotice = takePromptLinkNotice();
+      const nextNotice = inbox.takeNotice();
       if (nextNotice) setNotice(nextNotice);
     };
-    window.addEventListener(PROMPT_LINK_EVENT, receive);
+    const stop = inbox.subscribe(receive);
     receive();
-    return () => window.removeEventListener(PROMPT_LINK_EVENT, receive);
+    return stop;
   }, []);
 
   useEffect(() => {
@@ -675,7 +665,7 @@ export default function PromptLinkDialog() {
   const retry = ({ link }: FailedPromptLink) => {
     forgetFailure();
     if (!incoming) setIsWaiting(true);
-    emitIncomingPromptLink(link);
+    shared.promptLinks.addLink(link);
   };
 
   return (

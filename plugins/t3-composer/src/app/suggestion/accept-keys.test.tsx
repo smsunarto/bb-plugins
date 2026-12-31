@@ -8,7 +8,7 @@ import type {
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { editorIn, input as typeKey } from "../../../test/typing";
 import { PROMPT_SUGGESTIONS_SETTING_KEY } from "../../contract/prompt-suggestion";
-import { resetDismissedPromptSuggestionsForTest } from "./usePromptSuggestion";
+import { resetWindow } from "../../../test/reset-window";
 
 const TEXT = "Run the checks";
 const POPUP = {
@@ -38,7 +38,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => {
 
 afterEach(() => {
   cleanup();
-  resetDismissedPromptSuggestionsForTest();
+  resetWindow();
 });
 
 /** A thread's composer with a suggested prompt, and what its draft holds after a key. */
