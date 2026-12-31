@@ -55,6 +55,8 @@
  * - plugins whose settings default to a real path (such as a repository):
  *   bb cannot install a plugin disabled, so they are not installed; one
  *   installed by hand is kept disabled. Dotfiles uses a test-only path;
+ * - built-in plugins bb refuses to turn off, such as its own composer; the
+ *   composer in use must still be live's;
  * - a server at another bb version than live's: `up` relaunches it, `sync`
  *   stops and says so;
  * - secrets, schedules, projects, threads and plugin databases are never copied.
@@ -119,7 +121,10 @@ export type Plugin = {
 };
 export type PluginAction =
   /** `path` is a directory in the source copy, or a `builtin:` source live uses. */
-  { kind: "install"; id: string; path: string } | { kind: "enable" | "disable"; id: string };
+  | { kind: "install"; id: string; path: string }
+  | { kind: "enable"; id: string }
+  /** `mayStay`: live merely has it off, so bb may refuse. An isolated plugin must go off. */
+  | { kind: "disable"; id: string; mayStay?: true };
 export type SettingWrite = { args: string[]; label: string };
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -402,8 +407,64 @@ export function planPlugins(input: PluginPlanInput): {
   const extra = input.test.filter(
     (plugin) => plugin.enabled && !wanted.has(plugin.id) && !input.isolated.has(plugin.id),
   );
-  actions.push(...extra.map((plugin) => ({ kind: "disable" as const, id: plugin.id })));
+  actions.push(
+    ...extra.map((plugin) => ({ kind: "disable" as const, id: plugin.id, mayStay: true as const })),
+  );
   return { actions, exceptions };
+}
+
+const REFUSED_DISABLE = z.object({
+  ok: z.literal(false),
+  // bb 0.52's required-plugins.ts. If bb rewords it, the disable fails as before.
+  error: z.string().regex(/can.t be turned off/),
+  plugin: z.object({ id: z.string(), provenance: z.literal("builtin") }),
+});
+
+/** Run one planned action on the test server and record how it went. Returns whether it applied. */
+export function applyPluginAction(
+  action: PluginAction,
+  bb: (args: string[]) => { ok: boolean; stdout: string },
+  report: Pick<Report, "applied" | "failed" | "exceptions">,
+): boolean {
+  const { id } = action;
+  const json = (stdout: string): unknown => {
+    try {
+      return JSON.parse(stdout);
+    } catch {
+      return null;
+    }
+  };
+  const result = bb(
+    action.kind === "install"
+      ? ["plugin", "install", "--yes", action.path]
+      : ["plugin", action.kind, id, "--json"],
+  );
+  if (!result.ok && action.kind === "disable" && action.mayStay) {
+    const refused = REFUSED_DISABLE.safeParse(json(result.stdout));
+    if (refused.success && refused.data.plugin.id === id) {
+      const config = bb(["plugin", "config", id, "--json"]);
+      const read = json(config.stdout) as Partial<PluginConfig> | null;
+      if (config.ok && read && !defaultsToRealPath(read.schema ?? {})) {
+        report.exceptions.push(`plugin ${id}: on in test, off on live; ${refused.data.error}`);
+        return false;
+      }
+    }
+  }
+  (result.ok ? report.applied : report.failed).push(`${action.kind} ${id}`);
+  return result.ok;
+}
+
+/** The one installed plugin that draws a composer; bb registers composers only in the browser. */
+const COMPOSER = "t3-composer";
+
+/**
+ * The plugin bb should draw the composer with: the picked one when it is on,
+ * else an installed composer, else bb's own.
+ */
+export function composerInUse(on: Plugin[], pick: Json | undefined): string {
+  const picked = typeof pick === "string" ? pick.split("/")[0] : undefined;
+  const ids = new Set(on.map((plugin) => plugin.id));
+  return [picked, COMPOSER].find((id) => id && ids.has(id)) ?? "bb--composer";
 }
 
 type Shortcut = {
@@ -1124,7 +1185,12 @@ type Report = {
   reloadFailed?: boolean;
 };
 
-type Mirror = { state: State; report: Report; liveConfigs: Map<string, PluginConfig> };
+type Mirror = {
+  state: State;
+  report: Report;
+  live: Plugin[];
+  liveConfigs: Map<string, PluginConfig>;
+};
 
 function applyWrites({ state, report }: Mirror, writes: SettingWrite[]): void {
   for (const write of writes) {
@@ -1261,8 +1327,7 @@ function prepareSources(mirror: Mirror, live: Plugin[]) {
 
 /** Same plugins enabled as live, loaded from the test-owned copy. Returns the ids just installed. */
 function mirrorPlugins(mirror: Mirror): Set<string> {
-  const { state, report } = mirror;
-  const live = liveRead<{ plugins: Plugin[] }>(["plugin", "list", "--json"]).plugins;
+  const { state, report, live } = mirror;
   const { external, rebuild, isolated } = prepareSources(mirror, live);
   const plan = planPlugins({
     live,
@@ -1281,12 +1346,8 @@ function mirrorPlugins(mirror: Mirror): Set<string> {
     const install = action.kind === "install";
     if (install)
       assertInstallSource(external.has(action.id) ? owned.external : owned.src, action.path);
-    const args = install
-      ? ["plugin", "install", "--yes", action.path]
-      : ["plugin", action.kind, action.id];
-    const result = testBb(state, args);
-    (result.ok ? report.applied : report.failed).push(`${action.kind} ${action.id}`);
-    if (install && result.ok) {
+    const applied = applyPluginAction(action, (args) => testBb(state, args), report);
+    if (install && applied) {
       installed.add(action.id);
       const pending = rebuild.get(action.id);
       if (pending) rmSync(pending, { force: true });
@@ -1377,6 +1438,22 @@ function mirrorSettings(mirror: Mirror, plugins: Plugin[], testSettings: Setting
   }
 }
 
+/** A composer other than live's is a failure: checks would drive the wrong prompt box. */
+function checkComposer({ state, report, live }: Mirror): void {
+  const read = ["settings", "ui", "list", "--json"];
+  type Ui = { preferences: UiPreferences };
+  const pick = (ui: Ui) => ui.preferences["composer.provider"]?.value;
+  const wanted = composerInUse(
+    live.filter((plugin) => plugin.enabled),
+    pick(liveRead<Ui>(read)),
+  );
+  const actual = composerInUse(
+    testPlugins(state).filter((plugin) => plugin.enabled && plugin.status === "running"),
+    pick(testJson<Ui>(state, read)),
+  );
+  if (actual !== wanted) report.failed.push(`composer: test uses ${actual}, live ${wanted}`);
+}
+
 function mirror(state: State, changed: string[]): Report {
   const report: Report = { reloaded: [], applied: [], failed: [], exceptions: [] };
   const testSettings = testJson<Settings>(state, ["settings", "show", "--json"]);
@@ -1385,11 +1462,13 @@ function mirror(state: State, changed: string[]): Report {
       `refusing: ${serverUrl(state)} serves ${testSettings.dataDir}, not this instance`,
     );
   }
-  const context: Mirror = { state, report, liveConfigs: new Map() };
+  const { plugins: live } = liveRead<{ plugins: Plugin[] }>(["plugin", "list", "--json"]);
+  const context: Mirror = { state, report, live, liveConfigs: new Map() };
   const installed = mirrorPlugins(context);
   const plugins = testPlugins(state);
   reloadChanged(context, plugins, changed, installed);
   mirrorSettings(context, plugins, testSettings);
+  checkComposer(context);
   writeFileSync(join(dirs(state.name).dir, "parity.json"), `${JSON.stringify(report, null, 2)}\n`);
   return report;
 }
