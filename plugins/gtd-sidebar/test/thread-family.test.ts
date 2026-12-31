@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vite-plus/test";
-import { rosterFamilyIds, threadFamilyIds } from "../lib/thread-family.ts";
+import { rosterFamilies, rosterFamilyIds, threadFamilyIds } from "../lib/thread-family.ts";
 
 describe("threadFamilyIds", () => {
   it("walks paginated descendants without following forks or cycles", async () => {
@@ -59,5 +59,10 @@ describe("rosterFamilyIds", () => {
     ];
     assert.deepEqual(rosterFamilyIds(roster, "root"), ["root", "child", "grandchild"]);
     assert.deepEqual(rosterFamilyIds(roster, "unknown"), ["unknown"]);
+    // Many roots walk the roster once: it is not read again.
+    const familyOf = rosterFamilies(roster);
+    roster.length = 0;
+    assert.deepEqual(familyOf("child"), ["child", "grandchild", "root"]);
+    assert.deepEqual(familyOf("grandchild"), ["grandchild", "root", "child"]);
   });
 });

@@ -14,7 +14,7 @@ import { Icon } from "../hugeicon";
 import { openMenuFromKeyboard } from "./menu-surface";
 import { FadingText } from "./thread-details";
 import { SlidingDisclosure } from "./sliding-disclosure";
-import { SELECTED_TINT, useHeaderSelection } from "../../hooks/use-thread-selection";
+import { SELECTED_TEXT, SELECTED_TINT, useHeaderSelection } from "../../hooks/use-thread-selection";
 import { useIosLongPress } from "../../hooks/use-ios-long-press";
 import type { HeaderMeasureProps } from "../../hooks/use-inbox-window";
 import {
@@ -106,7 +106,7 @@ export function ThreadGroupSection({
         className={cn(
           "gtd-project-group-header gtd-custom-group-header group/pg",
           SELECTED_TINT,
-          isCompactViewport && "gtd-project-group-header-touch",
+          isCompactViewport ? "gtd-project-group-header-touch" : "select-none",
         )}
         onContextMenu={(event) => {
           if (useTouchSheet) return;
@@ -130,7 +130,7 @@ export function ThreadGroupSection({
           <span className="gtd-disclosure gtd-project-group-icon">
             <Icon name={iconName} className={isCompactViewport ? "size-4" : "size-3"} aria-hidden />
           </span>
-          <FadingText text={group.name} className="gtd-project-group-name" />
+          <FadingText text={group.name} className={cn("gtd-project-group-name", SELECTED_TEXT)} />
           <Icon
             name="ChevronDown"
             aria-hidden
@@ -169,7 +169,13 @@ export function ThreadGroupSection({
           ) : null}
         </button>
 
-        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+        <DropdownMenu
+          open={menuOpen}
+          onOpenChange={(open) => {
+            if (open) headerSelection.clear();
+            setMenuOpen(open);
+          }}
+        >
           <DropdownMenuTrigger asChild>
             <button
               type="button"

@@ -83,7 +83,12 @@ import {
 } from "./pending-archives";
 import { heldReason } from "../../lib/held";
 import { asksUser, nextThreadIdAfterSettle, pickNextActionThreadId } from "../../lib/inbox";
-import { archiveAsksFirst, archiveCascade, isPlainThread } from "../../lib/optimistic-settles";
+import {
+  archiveAsksFirst,
+  archiveCascade,
+  archiveCascades,
+  isPlainThread,
+} from "../../lib/optimistic-settles";
 import type { SettleOwner } from "../../lib/settle-owner";
 import { snoozeUntilTomorrow } from "../../lib/lifecycle";
 import type { DragBatchActionKind } from "../../lib/drag-batch-action";
@@ -2072,9 +2077,9 @@ function useRowCommands({
    * list advances past the whole batch.
    */
   const advancePastBatch = useCommittedEvent((threadIds: readonly string[], asksOnce: boolean) => {
-    const batchSet = new Set(threadIds);
+    const byId = new Map(threads.map((thread) => [thread.id, thread]));
     const eligibleThreads = threadIds
-      .map((id) => threads.find((entry) => entry.id === id))
+      .map((id) => byId.get(id))
       .filter(
         (thread): thread is PluginSidebarThread =>
           thread !== undefined &&
@@ -2082,17 +2087,19 @@ function useRowCommands({
           !isLongLivedThread(thread) &&
           !settleOwner.isBusy(thread.id),
       );
-    // If the currently open thread is part of the batch, advance once to the
+    if (eligibleThreads.length === 0) return eligibleThreads;
+    const batchSet = new Set(eligibleThreads.map(({ id }) => id));
+    // If the currently open thread is one of them, advance once to the
     // nearest visible row in its shelf that is NOT being settled by this batch.
     if (activeThreadId !== null && batchSet.has(activeThreadId)) {
       const activeEntry = visibleActiveRows.find(
         (entry) => entry.row.node.thread.id === activeThreadId,
       );
       if (activeEntry !== undefined) {
+        const cascadeOf = archiveCascades(threads);
         const cascadeRemoved = new Set<string>(batchSet);
-        for (const t of eligibleThreads) {
-          for (const id of archiveCascade(threads, t.id)) cascadeRemoved.add(id);
-        }
+        const cascades = eligibleThreads.map(({ id }) => cascadeOf(id));
+        for (const id of cascades.flat()) cascadeRemoved.add(id);
         const section = visibleActiveRows
           .filter((entry) => entry.shelf === activeEntry.shelf)
           .map((entry) => entry.row.node.thread)
@@ -2104,7 +2111,7 @@ function useRowCommands({
         const nextThreadId = nextThreadIdAfterSettle(section, activeThreadId, activeThreadId);
         if (nextThreadId !== null) {
           const awaitsArchive = asksOnce
-            ? eligibleThreads.some(({ id }) => archiveAsksFirst(threads, id))
+            ? cascades.some((cascade) => cascade.length > 0)
             : archiveAsksFirst(threads, activeThreadId);
           pendingAdvanceRef.current = {
             settledThreadId: activeThreadId,

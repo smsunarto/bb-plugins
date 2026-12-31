@@ -10,21 +10,29 @@ export interface SelectionKeys {
 
 /**
  * The threads selected in the list, by bb's own keys (its thread list's
- * `ThreadSelectionStore`): Shift-click takes the range from the last clicked
+ * `ThreadSelectionStore`): Shift-click takes the range from the last selected
  * row or the open thread, Cmd/Ctrl-Shift-click adds or removes one, any other
  * click clears. A project's or group's header stands for all its threads.
  *
- * Rows select their own answer out of `store`, so a change draws only the
- * rows that joined or left.
+ * One rule covers the rows, the menu and the ranges: a thread is selected
+ * while it is picked and the list holds it. The selection keeps the picks, and
+ * `store` has the answer. Rows select their own part of it, so a change draws
+ * only the rows that joined or left.
  */
 export class ThreadSelection {
   readonly store = createStore<{ ids: ReadonlySet<string> }>(() => ({ ids: NONE }));
+  private picked = new Set<string>();
+  /**
+   * Picks an action has run on. They may leave the list and come back when it
+   * fails, so they stay picked while they are off it.
+   */
+  private readonly acted = new Set<string>();
   /** What the next range starts from: one thread, or a header's threads. */
-  private anchor: readonly string[] | null = null;
+  private anchor: readonly string[] = [];
+  /** Each thread's place in the list as drawn. */
+  private places: ReadonlyMap<string, number> = new Map();
   private order: readonly string[] = [];
   private openThreadId: string | null = null;
-  /** The threads of each running action. They may leave the list and come back if it fails. */
-  private readonly held = new Set<ReadonlySet<string>>();
   /** Counts the user's own changes, so an action that ends late leaves a newer selection alone. */
   private edits = 0;
 
@@ -37,88 +45,89 @@ export class ThreadSelection {
     this.openThreadId = openThreadId;
     if (order === this.order) return;
     this.order = order;
-    if (this.ids.size === 0) return;
-    this.dropUnlisted();
+    this.places = new Map(order.map((id, place) => [id, place]));
+    for (const id of this.picked) {
+      if (!this.places.has(id) && !this.acted.has(id)) this.picked.delete(id);
+    }
+    this.publish();
   }
 
   /** Answers a click on a row or header; returns whether the click was a selection. */
   click(targets: readonly string[], keys: SelectionKeys): boolean {
-    this.edits += 1;
     if (!keys.shiftKey) {
-      this.anchor = targets;
-      this.replace(NONE);
+      this.clear();
       return false;
     }
-    const open = this.openThreadId === null ? null : [this.openThreadId];
+    const open = this.openThreadId === null ? [] : [this.openThreadId];
     if (keys.metaKey || keys.ctrlKey) {
       const next = new Set(this.ids);
-      if (next.size === 0 && open !== null && this.order.includes(open[0]!)) next.add(open[0]!);
+      if (next.size === 0) for (const id of open) if (this.places.has(id)) next.add(id);
       const remove = targets.every((id) => next.has(id));
       for (const id of targets) {
         if (remove) next.delete(id);
         else next.add(id);
       }
       this.anchor = targets;
-      this.replace(new Set(this.order.filter((id) => next.has(id))));
+      this.pick(this.order.filter((id) => next.has(id)));
       return true;
     }
-    const from = this.span(this.anchor ?? open ?? targets);
+    // An old place counts only while something is selected.
+    if (this.ids.size === 0 || this.span(this.anchor) === null) this.anchor = open;
+    if (this.span(this.anchor) === null) this.anchor = targets;
+    const from = this.span(this.anchor);
     const to = this.span(targets);
-    if (from === null || to === null) {
-      this.anchor = targets;
-      this.replace(new Set(targets));
-      return true;
-    }
-    this.anchor ??= open ?? targets;
-    this.replace(new Set(this.order.slice(Math.min(from[0], to[0]), Math.max(from[1], to[1]) + 1)));
+    this.pick(
+      from === null || to === null
+        ? targets
+        : this.order.slice(Math.min(from[0], to[0]), Math.max(from[1], to[1]) + 1),
+    );
     return true;
   }
 
   clear(): void {
-    this.edits += 1;
-    this.anchor = null;
-    this.replace(NONE);
+    this.anchor = [];
+    this.pick([]);
   }
 
   /**
-   * Runs `action` on `ids`. They stay selected while it moves them on and off
-   * the list, and after it only the ones it returns do: those it did not change.
-   * A selection the user has changed since then is theirs and stays.
+   * Runs `action` on `ids`. After it only the ones it returns stay picked:
+   * those it did not change, selected again once their rows are back. A
+   * selection the user has changed since then is theirs and stays.
    */
   async run(ids: readonly string[], action: () => Promise<readonly string[]>): Promise<void> {
-    const held = new Set(ids);
     const { edits } = this;
-    this.held.add(held);
-    try {
-      const kept = new Set(await action());
-      if (edits === this.edits) this.keep((id) => !held.has(id) || kept.has(id));
-    } finally {
-      this.held.delete(held);
-      this.dropUnlisted();
+    for (const id of ids) this.acted.add(id);
+    const kept = new Set(await action());
+    if (edits !== this.edits) return;
+    for (const id of ids) {
+      if (kept.has(id)) continue;
+      this.picked.delete(id);
+      this.acted.delete(id);
     }
+    this.publish();
   }
 
-  private dropUnlisted(): void {
-    const listed = new Set(this.order);
-    for (const held of this.held) for (const id of held) listed.add(id);
-    this.keep((id) => listed.has(id));
+  /** The user's own choice, in place of what was picked. */
+  private pick(ids: readonly string[]): void {
+    this.edits += 1;
+    this.acted.clear();
+    this.picked = new Set(ids);
+    this.publish();
   }
 
   /** The first and last place of `targets` in the list, or null when none is on it. */
   private span(targets: readonly string[]): [number, number] | null {
-    const places = targets.map((id) => this.order.indexOf(id)).filter((place) => place !== -1);
-    return places.length === 0 ? null : [Math.min(...places), Math.max(...places)];
-  }
-
-  private keep(test: (id: string) => boolean): void {
-    if (this.anchor !== null) {
-      const anchor = this.anchor.filter(test);
-      this.anchor = anchor.length === 0 ? null : anchor;
+    let span: [number, number] | null = null;
+    for (const id of targets) {
+      const place = this.places.get(id);
+      if (place === undefined) continue;
+      span = span === null ? [place, place] : [Math.min(span[0], place), Math.max(span[1], place)];
     }
-    this.replace(new Set([...this.ids].filter(test)));
+    return span;
   }
 
-  private replace(ids: ReadonlySet<string>): void {
+  private publish(): void {
+    const ids = new Set([...this.picked].filter((id) => this.places.has(id)));
     if (ids.size === this.ids.size && [...ids].every((id) => this.ids.has(id))) return;
     this.store.setState({ ids });
   }

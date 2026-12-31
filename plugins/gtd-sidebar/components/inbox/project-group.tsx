@@ -27,7 +27,7 @@ import { FadingText } from "./thread-details";
 import { ShelvedRows } from "./thread-row-frame";
 import { MenuSurface, openMenuFromKeyboard } from "./menu-surface";
 import { ProjectMenuItems } from "./project-menu-items";
-import { SELECTED_TINT, useHeaderSelection } from "../../hooks/use-thread-selection";
+import { SELECTED_TEXT, SELECTED_TINT, useHeaderSelection } from "../../hooks/use-thread-selection";
 import { useNestProjectHeader } from "../../hooks/use-nest-drag";
 import { DRAG_KIND } from "../../lib/sidebar-drag";
 import type { InboxShelf } from "../../lib/inbox-tree";
@@ -118,7 +118,14 @@ export function ProjectGroup({
       isDropOver={drop.isOver}
       selected={headerSelection.attributes}
       onToggleClick={headerSelection.onClick(onToggle)}
-      onNewThread={parked ? undefined : () => onNewThread(projectId)}
+      onNewThread={
+        parked
+          ? undefined
+          : () => {
+              headerSelection.clear();
+              onNewThread(projectId);
+            }
+      }
       onSortablePointerDown={(event) => sortable?.listeners?.onPointerDown?.(event)}
       longPressProps={longPress}
     />
@@ -187,6 +194,7 @@ export function ShelvedGroup({
   children,
 }: ShelvedGroupProps) {
   const panelId = useId();
+  const selection = useHeaderSelection(NO_THREADS);
   return (
     <div className="gtd-project-group" data-gtd-shelved-group="">
       <div
@@ -194,12 +202,12 @@ export function ShelvedGroup({
         data-index={measureIndex}
         className={cn(
           "gtd-project-group-header",
-          isCompactViewport && "gtd-project-group-header-touch",
+          isCompactViewport ? "gtd-project-group-header-touch" : "select-none",
         )}
       >
         <button
           type="button"
-          onClick={onToggle}
+          onClick={selection.onClick(onToggle)}
           aria-expanded={expanded}
           aria-controls={panelId}
           aria-label={`Shelved, ${families} ${families === 1 ? "Captain" : "Captains"}`}
@@ -298,7 +306,7 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
         className={cn(
           "gtd-project-group-header group/pg",
           SELECTED_TINT,
-          isCompactViewport && "gtd-project-group-header-touch",
+          isCompactViewport ? "gtd-project-group-header-touch" : "select-none",
         )}
         data-drop-target={isDropOver ? "true" : undefined}
         data-has-new={onNewThread === undefined ? undefined : ""}
@@ -329,7 +337,7 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
           <span className="gtd-disclosure gtd-project-group-icon">
             <Icon name="Folder" className={isCompactViewport ? "size-4" : "size-3"} />
           </span>
-          <FadingText text={name} className="gtd-project-group-name" />
+          <FadingText text={name} className={cn("gtd-project-group-name", SELECTED_TEXT)} />
         </button>
         <HeaderButton
           label={`New thread in ${name}`}
@@ -342,6 +350,9 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
     );
   },
 );
+
+/** Shelved's header selects nothing: it stands for Captains put out of sight. */
+const NO_THREADS: readonly string[] = [];
 
 /**
  * Coarse-touch replacement for the header's hover-only New thread tooltip and

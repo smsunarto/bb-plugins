@@ -31,13 +31,24 @@ export function useListSelection(
 export const SELECTED_TINT =
   "data-gtd-selected:bg-linear-to-b! data-gtd-selected:from-timeline-accent/25 data-gtd-selected:to-timeline-accent/25";
 
+/** Under the tint, a row's title and time and a header's name take the tone they have on an open row. */
+export const SELECTED_TEXT = "in-data-gtd-selected:text-sidebar-accent-foreground";
+
 /** Whether the row is selected; the row draws again only when that changes. */
 export function useIsThreadSelected(threadId: string): boolean {
   const selection = useContext(ThreadSelectionContext) ?? EMPTY;
   return useStore(selection.store, ({ ids }) => ids.has(threadId));
 }
 
-/** A project's or group's header, which stands for all its threads. */
+/** The selected ids while `enabled`; draws again only then. */
+export function useSelectedIds(
+  selection: ThreadSelection | null,
+  enabled: boolean,
+): ReadonlySet<string> | null {
+  return useStore((selection ?? EMPTY).store, ({ ids }) => (enabled ? ids : null));
+}
+
+/** A project's or group's header, which stands for all its threads; one with none only clears. */
 export function useHeaderSelection(threadIds: readonly string[]) {
   const selection = useContext(ThreadSelectionContext) ?? EMPTY;
   const isSelected = useStore(
@@ -47,10 +58,11 @@ export function useHeaderSelection(threadIds: readonly string[]) {
   return {
     /** Marks the header, for its fill and for the list's menu. */
     attributes: { "data-gtd-selected": isSelected ? "" : undefined },
+    clear: () => selection.clear(),
     /** Runs `onToggle` for a plain click; a Shift-click selects instead. */
     onClick: (onToggle: () => void) => (event: MouseEvent) => {
-      if (selection !== EMPTY && event.shiftKey) {
-        if (threadIds.length > 0) selection.click(threadIds, event);
+      if (selection !== EMPTY && event.shiftKey && threadIds.length > 0) {
+        selection.click(threadIds, event);
         return;
       }
       selection.clear();

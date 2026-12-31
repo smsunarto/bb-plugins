@@ -17,13 +17,17 @@ function isActive(thread: PluginSidebarThread | undefined): boolean {
   return thread !== undefined && !thread.isArchived;
 }
 
-/** Whether `thread`'s archive follows `ownerId`'s, as bb's server walks it. */
+/** The threads whose archive takes `thread` along, as bb's server walks it. */
+function archiveOwners(thread: PluginSidebarThread): string[] {
+  return [
+    thread.parentThreadId,
+    thread.lifecycleOwnerThreadId,
+    thread.isHidden ? thread.sourceThreadId : null,
+  ].filter((id) => id !== null);
+}
+
 function followsArchiveOf(thread: PluginSidebarThread, ownerId: string): boolean {
-  return (
-    thread.parentThreadId === ownerId ||
-    thread.lifecycleOwnerThreadId === ownerId ||
-    (thread.isHidden && thread.sourceThreadId === ownerId)
-  );
+  return archiveOwners(thread).includes(ownerId);
 }
 
 /**
@@ -35,17 +39,34 @@ export function archiveCascade(
   threads: readonly PluginSidebarThread[],
   rootId: string,
 ): readonly string[] {
-  const seen = new Set<string>([rootId]);
-  const ids: string[] = [];
-  // A Set visits entries added while it is iterated, so this walks the graph.
-  for (const ownerId of seen) {
-    for (const thread of threads) {
-      if (seen.has(thread.id) || !followsArchiveOf(thread, ownerId)) continue;
-      seen.add(thread.id);
-      if (isActive(thread) && !thread.isHidden) ids.push(thread.id);
+  return archiveCascades(threads)(rootId);
+}
+
+/** `archiveCascade` for many roots: the list is walked once, here. */
+export function archiveCascades(
+  threads: readonly PluginSidebarThread[],
+): (rootId: string) => readonly string[] {
+  const followers = new Map<string, PluginSidebarThread[]>();
+  for (const thread of threads) {
+    for (const ownerId of new Set(archiveOwners(thread))) {
+      const known = followers.get(ownerId);
+      if (known) known.push(thread);
+      else followers.set(ownerId, [thread]);
     }
   }
-  return ids;
+  return (rootId) => {
+    const seen = new Set<string>([rootId]);
+    const ids: string[] = [];
+    // A Set visits entries added while it is iterated, so this walks the graph.
+    for (const ownerId of seen) {
+      for (const thread of followers.get(ownerId) ?? []) {
+        if (seen.has(thread.id)) continue;
+        seen.add(thread.id);
+        if (isActive(thread) && !thread.isHidden) ids.push(thread.id);
+      }
+    }
+    return ids;
+  };
 }
 
 /**

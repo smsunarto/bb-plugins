@@ -31,7 +31,11 @@ export interface InboxWindowLayout {
   headerIndex: ReadonlyMap<string, number>;
   /** The index of the first row under a group, or under an ungrouped shelf. */
   rowsStart: ReadonlyMap<string, number>;
-  /** Every thread on an open shelf in list order, those in a folded group included. */
+  /**
+   * The threads a selection can hold: every one on an open shelf in list
+   * order. A folded group's are in it, since its header stands for them; a
+   * folded Shelved's are not, since that header selects nothing.
+   */
   threadIds: readonly string[];
 }
 
@@ -81,7 +85,9 @@ export function buildInboxWindow(
     }
   };
   const pushGroup = (shelf: InboxShelf, group: ProjectGroup) => {
-    for (const row of group.rows) threadIds.push(row.node.thread.id);
+    if (group.shelved !== true || groupExpanded(groupCollapseKey(shelf, group.projectId))) {
+      for (const row of group.rows) threadIds.push(row.node.thread.id);
+    }
     if (group.ungrouped) {
       pushRows(shelf, shelfKey(shelf), group.rows);
       return;

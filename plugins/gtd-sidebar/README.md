@@ -343,8 +343,8 @@ agent's renames.
     selected thread has it, and the menu counts the subthreads it takes along and the threads
     in folded groups. Settle archives, so bb asks once and offers one Undo.
   - Threads an action failed for are named in a toast and stay selected.
-  - The menu holds GTD Sidebar's actions only. For bb's or another plugin's own actions,
-    open a single thread's menu. Dragging a selected row still moves that row alone.
+  - Rename, Copy link, Open in split, section moves and other plugins' actions act on one
+    thread: open that thread's own menu. Dragging a selected row still moves that row alone.
 - Drag a card to a split pane, or Cmd/Ctrl-click to open one.
 - Drag a card onto another to nest it, or onto a project header to un-nest it.
 - Drag a project group header onto another group to reorder the project in bb.

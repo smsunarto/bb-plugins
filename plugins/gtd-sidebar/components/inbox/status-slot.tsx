@@ -1,3 +1,4 @@
+import { SELECTED_TEXT } from "../../hooks/use-thread-selection";
 import {
   experimental_ShortcutHint as ShortcutHint,
   experimental_ThreadStatusGlyph as ThreadStatusGlyph,
@@ -132,6 +133,7 @@ function AgeLabel({ at, isCompactViewport }: { at: number; isCompactViewport: bo
       className={cn(
         "tabular-nums text-2xs",
         isCompactViewport ? "text-readback-foreground" : "text-muted-foreground",
+        SELECTED_TEXT,
       )}
     >
       {relativeTimeLabel(at, now)}

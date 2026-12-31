@@ -31,25 +31,33 @@ export interface ThreadReads {
   }>;
 }
 
+/** How many writes run at once: a selection can hold hundreds of threads. */
+const WRITES_AT_ONCE = 8;
+
 /** Runs `write` on each thread, all of them whatever fails. */
 export async function forEachThread(
   threadIds: readonly string[],
   write: (threadId: string) => Promise<unknown>,
   order: "together" | "in turn" = "together",
 ): Promise<LeftAlone> {
-  const failed: string[] = [];
+  const failed = new Set<string>();
   let error: unknown;
   const attempt = async (threadId: string) => {
     try {
       await write(threadId);
     } catch (reason) {
-      failed.push(threadId);
+      failed.add(threadId);
       error ??= reason;
     }
   };
-  if (order === "together") await Promise.all(threadIds.map(attempt));
-  else for (const threadId of threadIds) await attempt(threadId);
-  return { kept: failed, failed, error };
+  // The lanes share one iterator, so each takes the next thread when it is free.
+  const queue = threadIds.values();
+  const lane = async () => {
+    for (const threadId of queue) await attempt(threadId);
+  };
+  await Promise.all(Array.from({ length: order === "together" ? WRITES_AT_ONCE : 1 }, lane));
+  const left = threadIds.filter((id) => failed.has(id));
+  return { kept: left, failed: left, error };
 }
 
 /** The rows bb answers for `threadIds`; null when it can't be read. */

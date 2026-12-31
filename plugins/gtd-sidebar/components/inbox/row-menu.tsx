@@ -11,7 +11,7 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import type { SelectionMenu } from "../../hooks/use-selection-menu";
-import { ThreadSelectionContext } from "../../hooks/use-thread-selection";
+import { ThreadSelectionContext, useSelectedIds } from "../../hooks/use-thread-selection";
 import type { ThreadSelection } from "../../lib/thread-selection";
 import { useIosLongPress, type LongPress } from "../../hooks/use-ios-long-press";
 import { openRowContextMenu, RowContextMenu } from "./row-context-menu";
@@ -102,9 +102,10 @@ export function RowMenuArea({
   const [contextMenuKey, setContextMenuKey] = useState(0);
 
   const target = menu === null || menu.kind === "selection" ? null : resolveTarget(menu.threadId);
-  // Listed as they are now: the menu follows a thread that leaves under it.
-  const selectionMenu =
-    menu?.kind === "selection" && selection !== null ? resolveSelection(selection.ids) : null;
+  // The menu follows the selection: a thread that leaves it leaves the menu,
+  // which closes with the last.
+  const selectedIds = useSelectedIds(selection, menu?.kind === "selection");
+  const selectionMenu = selectedIds === null ? null : resolveSelection(selectedIds);
   const sheet = menu?.kind === "sheet" ? menu : null;
   const sheetOpen = sheet?.open === true && target !== null && isCompactViewport;
 

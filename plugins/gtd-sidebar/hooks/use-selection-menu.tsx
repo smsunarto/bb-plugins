@@ -10,7 +10,7 @@ import { Icon } from "../components/hugeicon";
 import { findThreadAction, type ThreadActionPlan } from "../components/inbox/thread-actions";
 import type { MenuRow } from "../components/inbox/thread-menu-actions";
 import { snoozeUntilTomorrow } from "../lib/lifecycle";
-import { archiveCascade } from "../lib/optimistic-settles";
+import { archiveCascades } from "../lib/optimistic-settles";
 import { handOffRowFocus } from "../lib/row-focus";
 import {
   deleteAll,
@@ -20,7 +20,7 @@ import {
   threadCount,
   type LeftAlone,
 } from "../lib/selection-actions";
-import { rosterFamilyIds } from "../lib/thread-family";
+import { rosterFamilies } from "../lib/thread-family";
 import type { ThreadSelection } from "../lib/thread-selection";
 import type { LifecycleApi } from "./use-lifecycle";
 
@@ -44,10 +44,20 @@ const registryIcon = (name: ComponentProps<typeof RegistryIcon>["name"]) => (
 
 const byThread = (rows: readonly SelectedRow[]) => rows.map(({ thread }) => thread.id);
 
+/** An archived subthread of a selected thread that isn't selected itself. */
+const isArchivedUnder =
+  (selected: ReadonlySet<string>) =>
+  ({ id, isArchived, parentThreadId }: PluginSidebarThread) =>
+    isArchived && parentThreadId !== null && selected.has(parentThreadId) && !selected.has(id);
+
 /**
  * Builds the menu for the selected rows. A move shows when every row's own
  * menu has it, so a Captain keeps the rest from settling only with its reason
  * on the row, and a move that fits part of the selection isn't offered.
+ *
+ * The list's shared menu draws it, not bb's own bulk menu
+ * (`experimental_bulkThreads`): that one has no Settle or Snooze, archives
+ * Captains, and doesn't say which threads failed.
  *
  * Settle and Delete are bb's own flows for several threads: one question, one
  * Undo. Threads an action changed leave the selection; those it failed for
@@ -75,14 +85,22 @@ export function useSelectionMenu({
     const ids = byThread(rows);
     const selected = new Set(ids);
     const titles = new Map(rows.map(({ thread }) => [thread.id, thread.displayTitle]));
-    /** Threads that come along although they aren't selected. */
-    const alongside = (familyOf: (id: string) => readonly string[]) =>
-      new Set(ids.flatMap(familyOf).filter((id) => !selected.has(id))).size;
-    // The list has no hidden threads, so what it counts is only the least.
-    const subthreads = (count: number) =>
-      count === 0
-        ? "any hidden subthreads"
-        : `at least ${count === 1 ? "1 subthread" : `${count} subthreads`}`;
+    /**
+     * The threads that come along although they aren't selected, or null when
+     * the list has none. It has no hidden ones, so its count is only the least.
+     */
+    const subthreads = (familyOf: (id: string) => readonly string[]) => {
+      const count = new Set(ids.flatMap(familyOf).filter((id) => !selected.has(id))).size;
+      if (count === 0) return null;
+      return `at least ${count === 1 ? "1 subthread" : `${count} subthreads`}`;
+    };
+    const familyOf = rosterFamilies(threads);
+    // Snooze, Wake and Delete take each thread's whole family.
+    const family = subthreads(familyOf);
+    const withFamily = (label: string) => ({
+      label,
+      detail: family === null ? undefined : `And ${family}`,
+    });
 
     const row = (
       item: Omit<MenuRow, "run">,
@@ -142,27 +160,28 @@ export function useSelectionMenu({
       );
     };
 
-    /** Snooze, Wake and Delete take each thread's whole family. */
-    const familyDetail = `And ${subthreads(alongside((id) => rosterFamilyIds(threads, id)))}`;
-    const withFamilies = (label: string) => ({ label, detail: familyDetail });
     move(
       "settle",
       (label) => {
-        const count = alongside((id) => archiveCascade(threads, id));
+        const cascade = subthreads(archiveCascades(threads));
         return {
           label: `${label} ${threadCount(ids.length)}`,
           // Settle is bb's Archive; bb's own menu has it under that name.
-          detail: `Archives them and ${subthreads(count)}`,
+          detail: cascade === null ? "Archives them" : `Archives them and ${cascade}`,
         };
       },
-      () => settleAll(sdk.threads, ids, () => requests.requestArchive(prepareSettle(ids))),
+      () =>
+        settleAll(sdk.threads, ids, async () => {
+          const eligible = prepareSettle(ids);
+          if (eligible.length > 0) await requests.requestArchive(eligible);
+        }),
       (what) => `Couldn’t settle ${what}`,
     );
     move(
       "snooze-tomorrow",
-      withFamilies,
+      withFamily,
       async () => {
-        const families = new Map(ids.map((id) => [id, rosterFamilyIds(threads, id)]));
+        const families = new Map(ids.map((id) => [id, familyOf(id)]));
         // A selected parent's snooze covers its selected children.
         const covered = new Set([...families.values()].flatMap((family) => family.slice(1)));
         const roots = ids.filter((id) => !covered.has(id));
@@ -178,7 +197,7 @@ export function useSelectionMenu({
     );
     move(
       "wake-now",
-      withFamilies,
+      withFamily,
       () => {
         handOffRowFocus(document, ids.at(-1)!);
         return forEachThread(ids, lifecycle.tryUnsnooze);
@@ -190,7 +209,10 @@ export function useSelectionMenu({
       (label, labels) => ({
         label: `${label} ${threadCount(ids.length)}`,
         // Un-settle takes one thread; Unarchive, on the Archived shelf, its family.
-        detail: labels.includes("Unarchive") ? "And subthreads archived with them" : undefined,
+        detail:
+          labels.includes("Unarchive") && threads.some(isArchivedUnder(selected))
+            ? "And subthreads archived with them"
+            : undefined,
       }),
       async () => {
         handOffRowFocus(document, ids.at(-1)!);
@@ -241,7 +263,7 @@ export function useSelectionMenu({
         key: "selection/delete",
         label: `Delete ${threadCount(ids.length)}`,
         // bb deletes the whole tree, and its dialog counts only the threads it shows.
-        detail: familyDetail,
+        detail: `And ${family ?? "any hidden subthreads"}`,
         icon: registryIcon("Trash2"),
         destructive: true,
       },

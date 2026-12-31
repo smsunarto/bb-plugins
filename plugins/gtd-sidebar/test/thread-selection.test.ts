@@ -107,23 +107,49 @@ vi.doMock("../hooks/use-selection-menu.tsx", () => ({
     };
   },
 }));
+// Captain's answer to which Captains are out of sight.
+const captain = await import("../hooks/use-captain.ts");
+let shelved: string[] = [];
+vi.doMock("../hooks/use-captain.ts", () => ({
+  ...captain,
+  useCaptainRoster: (list: readonly PluginSidebarThread[]) => {
+    const roster = captain.useCaptainRoster(list);
+    return shelved.length === 0 ? roster : { ...roster, shelvedIds: new Set(shelved) };
+  },
+}));
+const actions = await import("../lib/selection-actions.ts");
 const app = await loadPluginApp(() => import("../app.tsx"));
 
-/** `failing` answers a write with an error; the rest are logged. */
+let refreshLifecycle = async () => {};
+/** `failing` answers a write with an error, `refusing` with a refusal; all are logged. */
 let writes: string[] = [];
 let failing = (_write: string) => false;
+let refusing = (_write: string) => false;
 const write =
   (name: string) =>
-  async ({ threadId }: { threadId: string }) => {
+  async ({ threadId, snoozedUntil }: { threadId: string; snoozedUntil?: number }) => {
     const entry = `${name} ${threadId}`;
     writes.push(entry);
+    // The row has left the list by the time bb answers.
+    await pause();
     if (failing(entry)) throw new Error("bb is offline");
-    return { ok: true, rows: [] };
+    const isRefused = refusing(entry);
+    if (!isRefused && (name === "snooze" || name === "wake")) {
+      lifecycleRows = lifecycleRows.filter((stored) => stored.threadId !== threadId);
+      if (snoozedUntil !== undefined) {
+        lifecycleRows.push({ threadId, snoozedUntil, snoozedAt: Date.now() });
+      }
+    }
+    // As the backend does, whatever it answers; the read is taken once the write has landed.
+    setTimeout(() => void refreshLifecycle(), 5);
+    return isRefused
+      ? { ok: false, reason: "This thread stays open", rows: lifecycleRows }
+      : { ok: true, rows: lifecycleRows };
   };
 let readsFail = false;
 let groups: object[] = [];
 let expanded: string[] = [];
-let lifecycleRows: object[] = [];
+let lifecycleRows: { threadId: string; snoozedUntil: number; snoozedAt: number }[] = [];
 
 let place = 0;
 /** Threads in the order they are made: the list puts the latest first. */
@@ -140,6 +166,8 @@ beforeEach(() => {
   drawn = [];
   writes = [];
   failing = () => false;
+  refusing = () => false;
+  shelved = [];
   readsFail = false;
   groups = [];
   expanded = [];
@@ -223,6 +251,7 @@ async function mount(
     } as never,
   );
   await waitFor(() => assert.ok(slot.container.querySelector("[data-gtd-row]") !== null));
+  refreshLifecycle = () => slot.behavior.experimental_invalidateRpc(["lifecycle"]);
   return slot;
 }
 
@@ -349,6 +378,18 @@ describe("keys", () => {
     assert.ok(screen.getByText("2 threads selected"));
   });
 
+  it("lifts the text of selected rows and headers to the open row's tone", async () => {
+    await mount([thread("a"), thread("x", { projectId: "two" })]);
+    const lifted = "in-data-gtd-selected:text-sidebar-accent-foreground";
+    for (const text of [
+      row("a").querySelector(".gtd-thread-title")!,
+      row("a").querySelector(".tabular-nums")!,
+      header("One").querySelector(".gtd-project-group-name")!,
+    ]) {
+      assert.ok(text.classList.contains(lifted), text.className);
+    }
+  });
+
   it("does nothing on a phone", async () => {
     const slot = await mount(abcde(), { open: "a", compact: true });
     click("c", SHIFT);
@@ -373,15 +414,15 @@ describe("menu", () => {
     openMenu(link("b"));
     assert.ok(screen.getByRole("menu", { name: "Actions for 3 threads selected" }));
     assert.deepEqual(items(), [
-      "Settle 3 threadsArchives them and any hidden subthreads",
-      "Snooze until tomorrowAnd any hidden subthreads",
+      "Settle 3 threadsArchives them",
+      "Snooze until tomorrow",
       "Pin",
       "Mark unread",
       "Delete 3 threadsAnd any hidden subthreads",
       "Clear selection",
     ]);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    assert.equal(menu(), null);
+    assert.ok(menu() === null);
     // As in bb's own list, that Escape clears too.
     assert.deepEqual(selected(), []);
     click("c", SHIFT);
@@ -396,7 +437,7 @@ describe("menu", () => {
     openMenu(link("b"));
     failing = () => true;
     await run(/^Mark unread/);
-    assert.equal(menu(), null);
+    assert.ok(menu() === null);
     assert.deepEqual(selected(), ["a", "b", "c"]);
     menusBuilt = 0;
     act(() => setThreads([...list]));
@@ -430,6 +471,53 @@ describe("menu", () => {
       assert.match(item.textContent!, /Captain threads stay open/);
     }
     assert.ok(screen.getByRole("menuitem", { name: "Pin" }));
+  });
+
+  const crew = (id: string, parentThreadId: string) =>
+    thread(id, { originPluginId: "captain", parentThreadId });
+
+  it("settles crew on their own, and holds them back with their Captain", async () => {
+    expanded = ["cap"];
+    await mount([
+      thread("cap", { originPluginId: "captain" }),
+      crew("one", "cap"),
+      crew("two", "cap"),
+    ]);
+    click("one", TOGGLE);
+    click("two", TOGGLE);
+    openMenu(link("one"));
+    const settle = () => screen.getByRole("menuitem", { name: /^Settle/ });
+    assert.equal(settle().getAttribute("aria-disabled"), null);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    click("cap", TOGGLE);
+    click("one", TOGGLE);
+    assert.deepEqual(selected(), ["cap", "one"]);
+    openMenu(link("one"));
+    assert.equal(settle().getAttribute("aria-disabled"), "true");
+    assert.match(settle().textContent!, /Captain threads stay open/);
+  });
+
+  it("follows the selection, and closes when the threads move to a folded shelf", async () => {
+    const list = abcde();
+    await mount(list);
+    click("b", TOGGLE);
+    click("d", SHIFT);
+    openMenu(link("c"));
+    const archive = (...ids: string[]) =>
+      act(async () =>
+        setThreads(
+          threads.map((entry) =>
+            ids.includes(entry.id)
+              ? Object.assign({}, entry, { isArchived: true, archivedAt: Date.now() })
+              : entry,
+          ),
+        ),
+      );
+    await archive("b");
+    assert.ok(screen.getByRole("menu", { name: "Actions for 2 threads selected" }));
+    await archive("c", "d");
+    assert.ok(menu() === null);
+    assert.ok(screen.queryByText(/selected$/) === null);
   });
 
   it("offers a move only when every selected thread has it", async () => {
@@ -520,6 +608,65 @@ describe("headers", () => {
     assert.deepEqual(writes, ["unread x", "unread y"]);
   });
 
+  const captains = () => [
+    thread("a"),
+    thread("b"),
+    ...["cap", "away", "far"].map((id) =>
+      thread(id, { originPluginId: "captain", projectId: "two" }),
+    ),
+  ];
+  const shelvedHeader = () => screen.getByRole("button", { name: "Shelved, 2 Captains" });
+
+  it("Captains folded under Shelved join no range", async () => {
+    shelved = ["away", "far"];
+    await mount(captains());
+    click("cap", SHIFT);
+    click("b", SHIFT);
+    assert.deepEqual(selected(), ["cap", "a", "b"]);
+    openMenu(link("a"));
+    assert.ok(screen.getByRole("menu", { name: "Actions for 3 threads selected" }));
+    await run(/^Mark unread/);
+    assert.deepEqual([...writes].sort(), ["unread a", "unread b", "unread cap"]);
+  });
+
+  it("a click on Shelved clears, with or without Shift", async () => {
+    shelved = ["away", "far"];
+    await mount(captains());
+    for (const keys of [{}, SHIFT]) {
+      click("a", TOGGLE);
+      assert.deepEqual(selected(), ["a"]);
+      press(shelvedHeader(), keys);
+      assert.deepEqual(selected(), []);
+    }
+  });
+
+  it("the + and ⋯ of a header clear, and a Shift-click marks no text", async () => {
+    groups = [
+      {
+        id: "g",
+        name: "Auth",
+        icon: "Folder",
+        collapsed: false,
+        createdAt: 1,
+        updatedAt: 1,
+        threadIds: ["b"],
+      },
+    ];
+    await mount(two());
+    for (const name of ["Auth", "Two"]) {
+      const box = header(name).closest(".gtd-project-group-header")!;
+      assert.ok(box.classList.contains("select-none"), name);
+    }
+    press(header("Two"), TOGGLE);
+    press(screen.getByRole("button", { name: "New thread in Two" }));
+    assert.deepEqual(selected(), []);
+    press(header("Two"), TOGGLE);
+    fireEvent.keyDown(screen.getByRole("button", { name: "Auth group actions" }), {
+      key: "Enter",
+    });
+    assert.deepEqual(selected(), []);
+  });
+
   it("a header outside the selection clears it and opens its own menu", async () => {
     await mount(two(), { open: "a" });
     click("b", SHIFT);
@@ -598,6 +745,23 @@ describe("actions", () => {
     assert.deepEqual(selected(), ["b", "c", "d"]);
   });
 
+  it("calls nothing failed, and drops nothing, when the read back fails", async () => {
+    const offline = async () => {
+      throw new Error("offline");
+    };
+    const reads = {
+      list: offline,
+      experimental_listCascade: offline,
+      experimental_listDescendants: offline,
+    };
+    for (const act of [actions.settleAll, actions.deleteAll]) {
+      assert.deepEqual(await act(reads, ["a", "b"], async () => {}), {
+        kept: ["a", "b"],
+        failed: [],
+      });
+    }
+  });
+
   it("Settle moves on from the open thread, past the whole selection", async () => {
     const slot = await mount(abcde(), { open: "b" });
     click("c", SHIFT);
@@ -620,7 +784,7 @@ describe("actions", () => {
   it("Pin pins the ones that aren't, in list order, and names a failure with bb's reason", async () => {
     failing = (entry) => entry === "pin d";
     const list = abcde();
-    list[2] = thread("c", { pinnedAt: 5 });
+    list[2] = thread("c", { pinnedAt: 5, pinSortKey: "a", isPinned: true });
     await mount(list);
     for (const id of ["b", "c", "d"]) click(id, TOGGLE);
     openMenu(link("c"));
@@ -632,7 +796,9 @@ describe("actions", () => {
   });
 
   it("Unpin shows once all are pinned", async () => {
-    const list = ["a", "b", "c", "d", "e"].map((id) => thread(id, { pinnedAt: 5 }));
+    const list = ["a", "b", "c", "d", "e"].map((id) =>
+      thread(id, { pinnedAt: 5, pinSortKey: id, isPinned: true }),
+    );
     await act3(/^Unpin/, list);
     assert.deepEqual(writes, ["unpin b", "unpin c", "unpin d"]);
   });
@@ -662,6 +828,105 @@ describe("actions", () => {
     assert.equal(errors()[0]!.text, "Couldn’t snooze “c”");
     assert.ok(toasts.some(({ text }) => text.startsWith("Snoozed 2 threads")));
     assert.deepEqual(selected(), ["c"]);
+  });
+
+  // The list remembers where each thread last stood, so each of these has its own.
+  let batch = 0;
+  for (const [what, hits] of [
+    ["the last thread", [2]],
+    ["all of them", [0, 1, 2]],
+  ] as const) {
+    for (const how of ["fails", "is refused"]) {
+      it(`Snooze keeps ${what} selected when it ${how}`, async () => {
+        const ids = ["x", "y", "z"].map((id) => `${id}${batch}`);
+        batch += 1;
+        const hit = hits.map((index) => ids[index]!);
+        const isHit = (entry: string) => hit.some((id) => entry === `snooze ${id}`);
+        if (how === "fails") failing = isHit;
+        else refusing = isHit;
+        await mount([...ids.map((id) => thread(id)), thread("other")]);
+        click(ids[0]!, TOGGLE);
+        click(ids[2]!, SHIFT);
+        openMenu(link(ids[1]!));
+        await run(/^Snooze/);
+        await waitFor(() => assert.equal(errors().length, 1));
+        await waitFor(() => assert.deepEqual([...selected()].sort(), hit));
+      });
+    }
+  }
+
+  for (const how of ["fails", "is refused"]) {
+    it(`Wake keeps every thread selected when it ${how}`, async () => {
+      if (how === "fails") failing = () => true;
+      else refusing = () => true;
+      const until = Date.now() + 3_600_000;
+      const ids = ["v", "w"].map((id) => `${id}${batch}`);
+      batch += 1;
+      lifecycleRows = ids.map((threadId) => ({
+        threadId,
+        snoozedUntil: until,
+        snoozedAt: Date.now(),
+      }));
+      await mount([thread("other"), ...ids.map((id) => thread(id))]);
+      press(screen.getByRole("button", { name: /^Snoozed/ }));
+      for (const id of ids) click(id, TOGGLE);
+      openMenu(link(ids[1]!));
+      await run(/^Wake now/);
+      await waitFor(() => assert.equal(errors()[0]?.text, "Couldn’t wake 2 threads"));
+      await waitFor(() => assert.deepEqual([...selected()].sort(), ids));
+    });
+  }
+
+  it("Un-settle keeps every thread selected when all fail", async () => {
+    failing = () => true;
+    await mount([
+      thread("a"),
+      makeSettledThread("done1", { archivedAt: Date.now() - 10 }),
+      makeSettledThread("done2", { archivedAt: Date.now() - 20 }),
+    ]);
+    press(screen.getByRole("button", { name: /^Settled/ }));
+    click("done1", TOGGLE);
+    click("done2", TOGGLE);
+    openMenu(link("done2"));
+    await run(/^Un-settle 2 threads/);
+    await waitFor(() => assert.equal(errors().length, 2));
+    await waitFor(() => assert.deepEqual(selected(), ["done1", "done2"]));
+  });
+
+  it("Settle sends nothing once another request has them all", async () => {
+    await mount(abcde(), { open: "a" });
+    click("b", TOGGLE);
+    click("a", TOGGLE);
+    click("c", TOGGLE);
+    assert.deepEqual(selected(), ["b", "c"]);
+    openMenu(link("c"));
+    const item = screen.getByRole("menuitem", { name: /^Settle 2 threads/ });
+    // All in one step, before the menu can draw that they are on their way.
+    await act(async () => {
+      for (const id of ["b", "c"]) {
+        fireEvent.click(within(row(id)).getByRole("button", { name: "Settle", hidden: true }));
+      }
+      fireEvent.click(item);
+      await pause();
+    });
+    assert.equal(
+      requested.some(([, ids]) => ids.length === 0),
+      false,
+    );
+  });
+
+  it("writes to at most eight threads at once", async () => {
+    let running = 0;
+    let most = 0;
+    const ids = Array.from({ length: 40 }, (_, index) => `t${index}`);
+    const { failed } = await actions.forEachThread(ids, async (id) => {
+      most = Math.max(most, (running += 1));
+      await pause();
+      running -= 1;
+      if (id === "t3" || id === "t20") throw new Error("no");
+    });
+    assert.equal(most, 8);
+    assert.deepEqual(failed, ["t3", "t20"]);
   });
 
   it("Snooze covers a selected child with its parent", async () => {
@@ -695,10 +960,11 @@ describe("actions", () => {
     click("s1", TOGGLE);
     click("s2", TOGGLE);
     openMenu(link("s2"));
-    assert.equal(items()[0], "Wake nowAnd any hidden subthreads");
+    assert.equal(items()[0], "Wake now");
     await run(/^Wake now/);
     await waitFor(() => assert.equal(errors()[0]?.text, "Couldn’t wake “s1”"));
     assert.deepEqual(writes, ["wake s1", "wake s2"]);
+    assert.deepEqual(selected(), ["s1"]);
     fireEvent.pointerDown(document.body);
     click("done1", TOGGLE);
     click("done2", TOGGLE);
@@ -744,24 +1010,66 @@ describe("a selection changed while an action runs", () => {
     const finish = start(selection, ["a", "b"]);
     selection.click(["c"], { ...plain, ...TOGGLE });
     selection.follow(["b", "c", "d"], null);
-    assert.deepEqual([...selection.ids], ["a", "b", "c"]);
+    assert.deepEqual([...selection.ids], ["b", "c"]);
     await finish([]);
     assert.deepEqual([...selection.ids], ["b", "c"]);
   });
 
-  it("holds a thread until its last action ends, and lets go when one throws", async () => {
+  it("selects what failed again once its row is back, however late", async () => {
     const selection = ab();
     const first = start(selection, ["a", "b"]);
     const second = start(selection, ["a"]);
     selection.follow(["c", "d"], null);
+    assert.deepEqual([...selection.ids], []);
     await first(["a", "b"]);
-    assert.deepEqual([...selection.ids], ["a"]);
-    await second(["a"]);
+    await second([]);
+    selection.follow(["c", "d", "a"], null);
     assert.deepEqual([...selection.ids], []);
+    selection.follow(["a", "b", "c", "d"], null);
+    assert.deepEqual([...selection.ids], ["b"]);
+  });
+
+  it("forgets what failed once the user selects something else", async () => {
+    const selection = ab();
+    const finish = start(selection, ["a", "b"]);
+    selection.follow(["c", "d"], null);
+    await finish(["a", "b"]);
     selection.click(["c"], { ...plain, ...TOGGLE });
-    await assert.rejects(selection.run(["c"], () => Promise.reject(new Error("no"))));
-    selection.follow(["d"], null);
-    assert.deepEqual([...selection.ids], []);
+    selection.follow(["a", "b", "c", "d"], null);
+    assert.deepEqual([...selection.ids], ["c"]);
+  });
+});
+
+describe("where a range starts", () => {
+  const plain = { shiftKey: false, metaKey: false, ctrlKey: false };
+  const shift = { ...plain, ...SHIFT };
+  const order = ["a", "b", "c", "d", "e"];
+
+  it("is the open thread after a move by shortcut, not the row clicked before it", () => {
+    const selection = new ThreadSelection();
+    selection.follow(order, null);
+    selection.click(["a"], plain);
+    selection.follow(order, "d");
+    selection.click(["e"], shift);
+    assert.deepEqual([...selection.ids], ["d", "e"]);
+  });
+
+  it("is the open thread once the selection has emptied", () => {
+    const selection = new ThreadSelection();
+    selection.follow(order, "d");
+    selection.click(["a"], { ...plain, ...TOGGLE });
+    selection.click(["a", "d"], { ...plain, ...TOGGLE });
+    selection.click(["e"], shift);
+    assert.deepEqual([...selection.ids], ["d", "e"]);
+  });
+
+  it("is the open thread when the last clicked row has left the list", () => {
+    const selection = new ThreadSelection();
+    selection.follow(order, null);
+    selection.click(["a"], plain);
+    selection.follow(["b", "c", "d", "e"], "b");
+    selection.click(["c"], shift);
+    assert.deepEqual([...selection.ids], ["b", "c"]);
   });
 });
 
