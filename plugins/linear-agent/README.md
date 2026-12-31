@@ -13,6 +13,8 @@ Installs bb into a Linear workspace as an agent app (OAuth `actor=app`), so the 
 
 - **From bb:** agent tools read, comment on, update and create issues as the app, `bb linear session start ENG-42` opens a session on an issue for a thread that already runs, and a linked thread shows its issue in the thread's context card. See [Agent tools](#agent-tools), [Sessions started from bb](#sessions-started-from-bb) and [Linked-issue card](#linked-issue-card).
 
+- **Issues:** `bb linear issue` lists and edits a team's issues, attaches files, links bb threads and dispatches agents, and other plugins (Captain) do the same through plugin RPCs. See [Issues](#issues).
+
 ## Commands
 
 | Command                                                                           | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -21,6 +23,7 @@ Installs bb into a Linear workspace as an agent app (OAuth `actor=app`), so the 
 | `bb linear status [--events N] [--sessions N] [--json]`                           | Shows whether the plugin is configured, the callback URL, the listener, the Hookdeck tunnel and its Source URL, the installed workspace with token expiry and refresh state, the last N webhook events with their delivery delay, the routing settings, the acknowledgement lag, the last Hookdeck replay, and the last N agent sessions (active first) with issue, state, project and the routing rule that chose it, thread, last activity time, and the writes Linear has not confirmed yet (`pending`). |
 | `bb linear session start <ISSUE> [--thread <id>] [--workspace <urlKey>] [--json]` | Starts a Linear agent session on an existing issue (ENG-42 or its id) and links it to the current thread, or to `--thread` outside one. See [Sessions started from bb](#sessions-started-from-bb).                                                                                                                                                                                                                                                                                                          |
 | `bb linear whoami [--workspace <urlKey>]`                                         | Calls Linear's `viewer { id name }` as the app, to check that the token works.                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `bb linear issue …`                                                               | Works with a team's issues. See [Issues](#issues).                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ## How a webhook reaches bb
 
@@ -277,6 +280,30 @@ Linear sends an `AgentSessionEvent` with action `prompted` for every message som
 `bb linear status` lists what each session's conversation still owes (`follow-up`, `stop`, `follow-up thought`, `conversation reply`).
 
 **Migrations are append-only.** bb records each numbered statement's hash and refuses a database whose recorded statement changed, so `MIGRATIONS` in `src/server/store.ts` never edits or reorders a statement any build has run; a change is a new statement at the end. A database from any earlier build upgrades in place (`test/migrations.test.ts`).
+
+## Issues
+
+`src/server/issues/` serves a team's issues to people and agents (`bb linear issue …`) and to other plugins (RPCs). It came from the Tasks plugin (`scott-tasks`) and stores nothing: Linear holds the issues, comments, files and thread links.
+
+| Command                                                       | What it does                                                                                                                            |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `bb linear issue team list\|show`                             | Shows the teams the app may use, and the one mapped to this bb project                                                                  |
+| `bb linear issue create`, `update <ISSUE>`                    | Sets the title, description, status, priority, due date and parent                                                                      |
+| `bb linear issue list`                                        | Lists a team's issues by status, priority or text, up to 500 at a time (`--cursor` continues). GenUI's Board reads its `--json`         |
+| `bb linear issue show <ISSUE>`, `comment <ISSUE>`             | Reads an issue with its comments, and posts a comment                                                                                   |
+| `bb linear issue attachment add\|get\|list\|remove`           | Uploads a file of up to 10 MiB to an issue or a comment, downloads one and checks its size and SHA-256, lists them, or unlinks one      |
+| `bb linear issue threads <ISSUE>`, `attach`, `detach <ISSUE>` | Lists the bb threads linked to an issue with their status, and links or unlinks one                                                     |
+| `bb linear issue dispatch <ISSUE>`                            | Starts a bb thread on the issue and links it. This is an ordinary thread, not a Linear agent session: nothing it does streams to Linear |
+
+Each command prints one JSON value, compact with `--json`. The agent skill `skills/linear-issues` says when to use which.
+
+- **Team.** `--project` takes a team key or UUID. Without it, the command uses the team `projectMap` gives the bb project, or the only team.
+- **Statuses** are bb's six (`backlog`, `todo`, `in_progress`, `in_review`, `done`, `canceled`). A team needs exactly one state for each write; otherwise writes are refused as `invalid_state_map`.
+- **RPCs.** `version`, and the `v2…` methods in `src/server/issues/contract.ts`. Only plugins may call them. Captain keeps an identical copy of the contract, and `test/issues-contract.test.ts` fails when the two differ.
+- **Cache.** Each team in use is kept in memory and refreshed in the background. A webhook tells the cache which issues changed, so a waiting `v2WatchChanges` answers at once.
+- **Linear calls** go through the same [rate budget](#agent-sessions) as everything else. Reads a write depends on are admitted as part of that write.
+- **Failures** say whether anything was written: `no_write`, or `unknown` when Linear may have made the change before the answer was lost. An unknown write is never repeated on its own.
+- **Thread links** are Linear attachments with `metadata.bbKind: "thread"` and the thread's URL, the shape Tasks wrote, so links made by either plugin read the same.
 
 ## Agent tools
 

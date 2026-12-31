@@ -1,0 +1,22 @@
+[
+  {
+    "method": "version",
+    "input": {},
+    "output": {
+      "ok": true,
+      "major": 1,
+      "minor": 0,
+      "capabilities": []
+    }
+  },
+  {
+    "method": "version",
+    "input": {},
+    "output": {
+      "ok": true,
+      "major": 2,
+      "minor": 0,
+      "capabilities": ["issue-id", "comment-id", "team-map", "snapshot-watch", "thread-pr", "files"]
+    }
+  }
+]

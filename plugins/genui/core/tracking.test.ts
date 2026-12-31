@@ -87,7 +87,7 @@ describe("initials", () => {
 });
 
 describe("readBoard", () => {
-  it("reads bb tasks list --json: workflow order, keys, priorities, sub-tasks", () => {
+  it("reads bb linear issue list --json: workflow order, keys, priorities, sub-tasks", () => {
     const board = ok(readBoard(fixture("bb-tasks-orb.json")));
     expect(board.source).toBe("tasks");
     expect(board.columns.map((column) => [column.label, column.cards.length])).toEqual([
