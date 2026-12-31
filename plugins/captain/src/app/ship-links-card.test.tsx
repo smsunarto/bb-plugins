@@ -100,7 +100,7 @@ describe("an opened ship question's links", () => {
   test("a change nothing is known of has no links, and its answers stay", async () => {
     const slot = await openShip(null, { ask: { task: null } });
     expect(slot.queryAllByRole("link")).toEqual([]);
-    expect(U.answerNames()).toEqual(["Ship", "Request changes", "Remind me later"]);
+    expect(U.answerNames()).toEqual(["Ship", "Request changes", "Remind me later", "Dismiss"]);
     U.hasText(U.byId(slot, "ship-error-reason"), "ship snapshot unavailable");
   });
 

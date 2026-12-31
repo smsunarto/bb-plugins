@@ -231,9 +231,10 @@ In every round, final or not:
 
 ## Dismiss
 
-Every item in the banner has a **Dismiss** button, apart from its answers and quieter than them:
+Every item in the banner has a **Dismiss** button, quieter than its main answer:
 
-- **Open:** beside the title, for every kind of item. A plan has it beside the title in its tab too, where the tab covers the banner, as on a phone.
+- **Open:** the last button of the row that answers the item or puts it off, after Remind me later. It looks as the buttons beside it do, and stays in view with them while a long text scrolls. Where the row has no room for the word, as beside Ship and Request changes on a phone, it is an X as wide as the clock beside it. An item with nothing else to press has it alone. While you type an answer the box has its own buttons, and Dismiss comes back when it closes.
+- **A plan's tab:** beside the title, where the tab covers the banner, as on a phone.
 - **A closed row in Needs you:** an X at the edge, always there and clear of the row's button. A row in a banner narrower than 32rem, as on a phone, has none: open it first.
 - **A closed row in Updates:** the word, at the end of the row. An update also leaves on its own.
 

@@ -839,6 +839,42 @@ test.each(BY)(
 );
 
 test(
+  "Dismiss under guided steps, as the next step brings it under a mouse",
+  everywhere(async (page, size) => {
+    const open = async () => {
+      await mount(page, { plans: 1, steps: "long", few: true }, "Approve BBP-1");
+      await toggle(page, "ask:a6");
+      await pass(page, 1000);
+      await press("One");
+      await pass(page, 1000);
+      await step("Two").evaluate((each) => each.scrollIntoView({ block: "nearest" }));
+      await pass(page, 1000);
+    };
+    const step = (name: string) =>
+      page.locator(`[data-captain-steps] li [data-captain-answer]:has-text("${name}")`);
+    const press = (name: string) => step(name).evaluate((each: HTMLElement) => each.click());
+    const dismiss = page.locator("[data-captain-step-nav] [data-captain-dismiss]");
+
+    await open();
+    const was = (await step("Two").boundingBox())!;
+    await press("Two");
+    await pass(page, 1000);
+    const now = (await dismiss.boundingBox())!;
+    const [top, bottom] = [
+      Math.max(was.y, now.y),
+      Math.min(was.y + was.height, now.y + now.height),
+    ];
+    expect(bottom - top, size).toBeGreaterThan(4);
+    const at = { x: now.x + now.width / 2, y: (top + bottom) / 2 };
+
+    await open();
+    await page.mouse.click(at.x, at.y);
+    await shows(page, "[data-captain-steps] li:nth-child(3)[data-step=now]");
+    await dropped(page, at, size);
+  }, WINDOWS.slice(1)),
+);
+
+test(
   "Dismiss of an open row that grows, as when its review lands",
   everywhere(async (page, size) => {
     await mount(page, PLANS, "Approve BBP-1");

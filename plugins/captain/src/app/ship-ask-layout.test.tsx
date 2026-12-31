@@ -236,17 +236,23 @@ describe("an opened ship question", () => {
     expect(slot.getAllByTestId(id)).toHaveLength(1);
   });
 
-  test("Ship, Request changes and the clock share a row, and the links follow", async () => {
+  test("Ship, Request changes, the clock and Dismiss share a row, and the links follow", async () => {
     const { slot, row } = await openShip({ data: summary({ checks: FAILED }) });
     expect(U.answerNames(row)).toEqual([
       "Ship",
       "Request changes",
       "Remind me later",
+      "Dismiss",
       "#402",
       "View diff",
     ]);
     const answers = row.querySelector<HTMLElement>("[data-captain-ship-answers]")!;
-    expect(U.buttonNames(answers)).toEqual(["Ship", "Request changes", "Remind me later"]);
+    expect(U.buttonNames(answers)).toEqual([
+      "Ship",
+      "Request changes",
+      "Remind me later",
+      `Dismiss ${TASK}`,
+    ]);
     // The clock is an icon: its name and its tooltip say what it does.
     const later = U.btn(slot, "Remind me later");
     expect([later.textContent, later.title]).toEqual(["", "Remind me later"]);
@@ -256,9 +262,14 @@ describe("an opened ship question", () => {
     // the change at hand.
     U.clickBtn(slot, "Request changes");
     const box = await slot.findByRole("textbox");
-    U.noBtns(slot, "Ship", "Remind me later");
+    U.noBtns(slot, "Ship", "Remind me later", /^Dismiss/u);
     U.follows(box, U.byId(slot, "ship-pr-link"));
     U.follows(U.byId(slot, "ship-pr-link"), U.btn(slot, "View diff"));
+    // Dismiss is back with them once the box closes.
+    U.clickBtn(slot, "Cancel");
+    expect(U.buttonNames(row.querySelector("[data-captain-ship-answers]")!)).toContain(
+      `Dismiss ${TASK}`,
+    );
   });
 
   test("a question stored without a preview offers Ship while its review loads, and never shimmers", async () => {

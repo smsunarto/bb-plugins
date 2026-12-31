@@ -39,6 +39,8 @@ import {
   type ComponentProps,
   type FormEvent,
   type MouseEvent,
+  type ReactNode,
+  type RefObject,
 } from "react";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";
@@ -60,6 +62,7 @@ import {
 import {
   BANNER_PRIMARY,
   FOCUS_OUTLINE,
+  IN_VIEW,
   TAP,
   TEXT_ACTION_PRESS,
   TOUCH_ROW,
@@ -182,6 +185,33 @@ function StepButton(
   );
 }
 
+/**
+ * Keeps what is worked on clear of the buttons that stay in view: the list scrolls what takes the
+ * focus, or is typed in, past their height and the fade above them. A phone's keyboard makes the
+ * list shorter under a field that has the focus already, so that one is brought back into view.
+ */
+function useClearOf(buttons: RefObject<HTMLElement | null>, on: boolean) {
+  useEffect(() => {
+    const row = buttons.current;
+    const list = row?.closest<HTMLElement>("[data-captain-body]");
+    if (!on || !row || !list || typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(() => {
+      const sticks = getComputedStyle(row).position === "sticky";
+      // The fade is 12px, and a list brings the line that is typed into view, not its whole field.
+      list.style.scrollPaddingBottom = `${(sticks ? row.offsetHeight : 0) + 16}px`;
+      const field = document.activeElement;
+      if (field instanceof HTMLInputElement && list.contains(field))
+        field.scrollIntoView({ block: "nearest" });
+    });
+    sizes.observe(row);
+    sizes.observe(list);
+    return () => {
+      sizes.disconnect();
+      list.style.scrollPaddingBottom = "";
+    };
+  }, [buttons, on]);
+}
+
 /** A step's mark: done, under way, or still to come. */
 const STEP_MARK = {
   done: { icon: "Check", tone: "text-success-foreground", said: "Done" },
@@ -218,8 +248,13 @@ export function GuidedSteps(props: {
   onError: (message: string | null) => void;
   onWarning?: (message: string) => void;
   onAnswered?: (askId: string, answer: string) => void;
+  /**
+   * In the banner the buttons under the list stay in view, as other items' answers do: Dismiss last,
+   * and under them what came of the last press.
+   */
+  banner?: { dismiss: ReactNode; feedback: ReactNode };
 }) {
-  const { item, later, captainId, home, onError, onWarning = onError, onAnswered } = props;
+  const { item, later, captainId, home, onError, onWarning = onError, onAnswered, banner } = props;
   const { steps } = item;
   const { progress, move: show } = useProgress(item);
   const at = Math.min(progress.at, steps.length - 1);
@@ -243,6 +278,8 @@ export function GuidedSteps(props: {
   };
   const root = useRef<HTMLElement>(null);
   const onward = useRef<HTMLButtonElement>(null);
+  const buttons = useRef<HTMLDivElement>(null);
+  useClearOf(buttons, banner !== undefined);
 
   const save = async (next: { at: number; mark?: { index: number; outcome: StepOutcome } }) => {
     // Show `progress` after `next` at once, as the server will save it.
@@ -424,34 +461,38 @@ export function GuidedSteps(props: {
           );
         })}
       </ol>
-      <div data-captain-step-nav="" className="flex min-w-0 items-center gap-1.5">
-        {complete ? (
-          <StepButton
-            ref={last ? onward : undefined}
-            primary={last}
-            variant={last ? "default" : "outline"}
-            icon="Check"
-            onClick={() => void onFinish()}
-          >
-            Finish
-          </StepButton>
-        ) : null}
-        <SnoozeMenu
-          onSnooze={later}
-          trigger={
+      <div ref={buttons} className={cn("flex min-w-0 flex-col gap-2", banner && IN_VIEW)}>
+        <div data-captain-step-nav="" className="flex min-w-0 items-center gap-1.5">
+          {complete ? (
             <StepButton
-              variant="ghost"
-              tone="muted"
-              icon="Clock"
-              className={cn(TEXT_ACTION_PRESS, !complete && "-ms-3")}
-              aria-label="Remind me later"
-              title="Remind me later"
-              data-captain-snooze=""
+              ref={last ? onward : undefined}
+              primary={last}
+              variant={last ? "default" : "outline"}
+              icon="Check"
+              onClick={() => void onFinish()}
             >
-              Later
+              Finish
             </StepButton>
-          }
-        />
+          ) : null}
+          <SnoozeMenu
+            onSnooze={later}
+            trigger={
+              <StepButton
+                variant="ghost"
+                tone="muted"
+                icon="Clock"
+                className={cn(TEXT_ACTION_PRESS, !complete && "-ms-3")}
+                aria-label="Remind me later"
+                title="Remind me later"
+                data-captain-snooze=""
+              >
+                Later
+              </StepButton>
+            }
+          />
+          {banner?.dismiss}
+        </div>
+        {banner?.feedback}
       </div>
     </section>
   );

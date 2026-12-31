@@ -31,13 +31,14 @@ const ROWS = ["ask:a1", "ask:a2", "ask:a3", "ask:a4"];
 
 /**
  * `low`: a window where the list scrolls, open or closed, so its rows keep their place at the top.
- * `end`: how far along a closed row is beside its Ship, and over an open title's Dismiss.
+ * `end`: how far along a closed row is beside its Ship, and over the end of an open title, where
+ * Dismiss once was. `gone`: over the Dismiss of the last row, a question, as it opens upward.
  */
 describe.each([
-  { width: 360, low: 380, end: 0.68 },
-  { width: 512, low: 384, end: 0.898 },
-  { width: 728, low: 400, end: 0.929 },
-])("in a banner $width px wide", ({ width, low, end }) => {
+  { width: 360, low: 380, end: 0.68, gone: 0.6 },
+  { width: 512, low: 384, end: 0.898, gone: 0.39 },
+  { width: 728, low: 400, end: 0.929, gone: 0.31 },
+])("in a banner $width px wide", ({ width, low, end, gone }) => {
   async function openPage(height: number): Promise<Page> {
     const page = await pages.open(width, {
       viewport: { width: width < 500 ? 392 : 1024, height },
@@ -236,10 +237,41 @@ describe.each([
         came: { sent: ["moveSteps", "moveSteps"], expanded: "true" },
         late: { sent: ["moveSteps", "moveSteps"], expanded: "false" },
       },
-    ] as const)(
+      {
+        what: "Dismiss, under the steps of the banner",
+        scene: { steps: "long", late: false },
+        done: ["One"],
+        target: step("Two"),
+        over: "[data-captain-step-nav] [data-captain-dismiss]",
+        came: { sent: ["moveSteps", "moveSteps"] },
+        // It moved a little after the tap.
+        later: 700,
+        late: { sent: ["moveSteps", "moveSteps", "dismiss"] },
+      },
+      {
+        what: "Finish, as it comes before Dismiss",
+        height: 640,
+        scene: { steps: true, late: false },
+        done: ["One", "Two"],
+        target: step("Three"),
+        over: '[data-captain-step-nav] [data-captain-answer]:has-text("Finish")',
+        came: { sent: Array(3).fill("moveSteps") },
+        late: { sent: [...Array(3).fill("moveSteps"), "finishSteps"] },
+      },
+    ] as {
+      what: string;
+      height?: number;
+      scene: Scene;
+      done: string[];
+      target: string;
+      over: string;
+      came: { sent: string[]; expanded?: string };
+      later?: number;
+      late: { sent: string[]; expanded?: string };
+    }[])(
       "the second tap on a guided step does not press $what",
-      async ({ scene, done, target, over, came, late }) => {
-        const page = await openPage(844);
+      async ({ height = 844, scene, done, target, over, came, later = 500, late }) => {
+        const page = await openPage(height);
         /** Draws the steps with some `done`, and no other question: that would take their room. */
         const open = async () => {
           await drawBanner(page, { plans: 1, late: true, few: true, ...scene });
@@ -251,16 +283,20 @@ describe.each([
             await page.locator(each).evaluate((button: HTMLElement) => button.click());
             await pass(page, 1000);
           }
+          // Clear of the buttons that stay in view, as the user brings it there.
+          await page.locator(target).evaluate((each) => each.scrollIntoView({ block: "nearest" }));
+          await pass(page, 1000);
           await page.evaluate(() => (window.before = window.captain.state().sent.length));
         };
         await open();
         const at = await overlap(page, target, over);
         expect(at).not.toBeNull();
-        for (const gap of [150, 450, 500]) {
+        for (const gap of [150, 450, later]) {
           await open();
-          const name = await page
+          // Finish is not there before the tap.
+          const [name = "Finish"] = await page
             .locator(over)
-            .evaluate((each) => each.ariaLabel || each.textContent || "");
+            .evaluateAll((all) => all.map((each) => each.ariaLabel || each.textContent || ""));
           const { under, sent } = await tapTwice(
             page,
             { target, ...at!, gap },
@@ -272,7 +308,7 @@ describe.each([
             .evaluateAll(([each]) => each?.getAttribute("aria-expanded") ?? undefined);
           expect({ sent, expanded }, `${gap} ms`).toEqual({
             expanded: undefined,
-            ...(gap < 500 ? came : late),
+            ...(gap < later ? came : late),
           });
         }
         await page.context().close();
@@ -396,6 +432,57 @@ describe.each([
     });
   }
 
+  test("the second tap on what has become Dismiss leaves the item", async () => {
+    const page = await openPage(844);
+    for (const gap of [150, 450]) {
+      const target = '[data-captain-item="ask:a4"]';
+      const came = await doubleTap(page, { target, across: gone, gap });
+      expect(came, `${gap} ms`).toMatchObject({ sent: [], open: "ask:a4" });
+      expect(came.under, `${gap} ms`).toBe("Dismiss BBP-4");
+    }
+    await page.context().close();
+  }, 60_000);
+
+  test("two taps on an open row's Dismiss take one item off, and answer nothing", async () => {
+    const under: string[] = [];
+    for (const height of [844, low]) {
+      const page = await openPage(height);
+      for (const key of ["ask:a1", "ask:a2", "ask:a4"])
+        for (const gap of [150, 450]) {
+          await mount(page);
+          await page
+            .locator(`[data-captain-item="${key}"] [data-captain-toggle]`)
+            .evaluate((toggle: HTMLElement) => toggle.click());
+          const target = `[data-captain-item="${key}"] [data-captain-dismiss]`;
+          await page.locator(target).scrollIntoViewIfNeeded();
+          await pass(page, 1000);
+          const came = await tapTwice(
+            page,
+            { target, gap },
+            () => window.captain.state().sent.length > 0,
+          );
+          expect(came.sent, `${key}, ${gap} ms, ${height}`).toEqual(["dismiss"]);
+          under.push(came.under);
+        }
+      await page.context().close();
+    }
+    // Another item was there by then: on a phone with its own answer, and else with its title.
+    const next = width < 500 ? /^(?:Ship|Redis|Request changes|Dismiss).*BBP-\d$/u : /BBP-\d/u;
+    expect(under).toContainEqual(expect.stringMatching(next));
+  }, 120_000);
+
+  test("two taps where an open title had its Dismiss only close the row", async () => {
+    for (const height of [844, low]) {
+      const page = await openPage(height);
+      for (const gap of [150, 450]) {
+        const target = '[data-captain-item="ask:a1"] [data-captain-toggle]';
+        const came = await doubleTap(page, { target, across: end, gap, open: "ask:a1" });
+        expect(came, `${gap} ms, ${height}`).toMatchObject({ sent: [], open: null });
+      }
+      await page.context().close();
+    }
+  }, 60_000);
+
   // A phone's list has more room once a row is open, so its answers are there in a taller window.
   const answers = width < 512 ? 480 : low;
   test.each([...new Set([844, answers, low])])(
@@ -445,7 +532,6 @@ describe.each([
       // Each was there to be pressed.
       const names = [
         ...(height === low && width < 512 ? [/^Ship BBP-1$/u] : []),
-        ...(height === low ? [/^Dismiss/u] : []),
         ...(height === answers ? [/^(?:Request changes|Redis)/u] : []),
       ];
       for (const name of names) expect(under).toContainEqual(expect.stringMatching(name));

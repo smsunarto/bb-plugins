@@ -22,6 +22,13 @@ export const LINK_REACH =
 /** With the row's own 12px gap, what is left of `LINK_REACH` under its line, clear of what follows. */
 export const LINK_ROOM = "max-md:mb-3 pointer-coarse:mb-3";
 
+/**
+ * An opened item's buttons, in view at the end of the list however long its text is, but not in a
+ * low window. Text that scrolls under them fades into them, in the 12px gap above.
+ */
+export const IN_VIEW =
+  "sticky bottom-0 -mb-3.5 bg-popover pb-3.5 [@media(max-height:34rem)]:static before:pointer-events-none before:absolute before:inset-x-0 before:-top-3 before:h-3 before:bg-linear-to-b before:from-popover/0 before:to-popover";
+
 /** A phone or touch screen row gets 44px height, Apple's minimum. */
 export const TOUCH_ROW = "max-md:min-h-11 pointer-coarse:min-h-11";
 

@@ -72,9 +72,30 @@ const inCard = (banner: Banner): Banner => ({
     ),
 });
 
+/** The same as it stands at a last step that asks for a secret, and a text that takes scrolling. */
+const secret: typeof guided = {
+  ...guided,
+  steps: [
+    ...guided.steps!.slice(0, 2),
+    {
+      title: "Paste the key",
+      body: Array.from({ length: 6 }, (_, n) => `Line ${n} of what to do.`).join("\n\n"),
+      action: { kind: "secret", name: "DEPLOY_KEY", env: ".env.local" },
+    },
+  ],
+  stepProgress: {
+    at: 2,
+    outcomes: [{ kind: "done" }, { kind: "done" }, null],
+    bindings: [null, null, { threadId: "thr_crew", interaction: "pint_1" }],
+  },
+};
+
 type Scene = {
-  /** Guided steps come last; `long`, or `first`, is one of many lines on a phone. */
-  steps?: boolean | "long" | "first";
+  /**
+   * Guided steps come last; `long`, or `first`, is one of many lines on a phone, and `secret`
+   * stands at a step that asks for one.
+   */
+  steps?: boolean | "long" | "first" | "secret";
   /** Three plans, or as many as it says up to 12, in place of the changes and the questions. */
   plans?: boolean | number;
   /** Leaves a phone at the rows it shows by itself, where it otherwise shows all. */
@@ -130,7 +151,9 @@ async function mount(scene: Scene = {}): Promise<void> {
   const asks = onlyPlans
     ? plans.slice(0, onlyPlans === true ? 3 : onlyPlans)
     : [...ships.map(({ item }) => item), ...questions.slice(0, ready ? 2 : 1)];
-  if (steps) asks.push({ true: guided, long: guidedLong, first: guidedLongFirst }[`${steps}`]);
+  if (steps) {
+    asks.push({ true: guided, long: guidedLong, first: guidedLongFirst, secret }[`${steps}`]);
+  }
   if (refused) {
     const detail = Array.from({ length: refused }, (_, n) => `Line ${n} of the text.`).join("\n\n");
     asks[2] = { ...asks[2]!, detail };
@@ -159,7 +182,14 @@ async function mount(scene: Scene = {}): Promise<void> {
         if (refuses) throw new Error("a1 was already answered");
         return { state: "answered", warnings: [] };
       },
+      crew: () => ({
+        items: [],
+        secretSteps: [
+          { askId: "a6", step: 2, threadId: "thr_crew", interaction: "pint_1", status: "pending" },
+        ],
+      }),
       moveSteps: ({ at, mark }: { at: number; mark?: { index: number; outcome: never } }) => {
+        if (refuses) throw new Error("The server is at another step");
         if (mark) done[mark.index] = mark.outcome;
         return { progress: { at, outcomes: [...done] } };
       },
@@ -266,7 +296,7 @@ declare global {
       replace: () => void;
       /** Takes the last question away. */
       leave: () => void;
-      /** From now on the server refuses every answer, or takes them again. */
+      /** From now on the server refuses every answer and step, or takes them again. */
       refuse: (refuses: boolean) => void;
       /** The second change's checks fail, or pass again. */
       fail: () => void;
