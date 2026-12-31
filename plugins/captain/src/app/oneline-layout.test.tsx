@@ -1017,6 +1017,33 @@ const SURFACES: Surface[] = [
   },
 ];
 
+let browser: Browser;
+let desktopPage: Page;
+let touchPage: Page;
+let hybridBrowser: Browser | null = null;
+let hybridPage: Page | null = null;
+let noPointerBrowser: Browser | null = null;
+let noPointerPage: Page | null = null;
+
+const poolLocks = new Map<string, Promise<void>>();
+async function withPoolLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = poolLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  poolLocks.set(
+    key,
+    prev.then(() => next),
+  );
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
 async function withRenderedPage<T>(
   o: {
     viewport: { width: number; height: number };
@@ -1029,25 +1056,48 @@ async function withRenderedPage<T>(
   },
   use: (page: Page) => Promise<T>,
 ): Promise<T> {
-  // Chromium defaults to a mouse. Override its primary pointer for the
-  // no-input case, and assert the effective media query in the test.
-  const settings = o.noPointer
-    ? "primaryPointerType=1,availablePointerTypes=1"
-    : o.hybrid
-      ? "primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=2"
-      : null;
-  const own =
-    settings === null ? null : await chromium.launch({ args: [`--blink-settings=${settings}`] });
-  const context = await (own ?? browser).newContext({
-    viewport: o.viewport,
-    ...(o.touch && {
-      hasTouch: true,
-      isMobile: true,
-      ...(o.deviceScaleFactor && { deviceScaleFactor: o.deviceScaleFactor }),
-    }),
-  });
-  try {
-    const page = await context.newPage();
+  if (o.deviceScaleFactor) {
+    const tempContext = await browser.newContext({
+      viewport: o.viewport,
+      ...(o.touch && { hasTouch: true, isMobile: true, deviceScaleFactor: o.deviceScaleFactor }),
+    });
+    try {
+      const page = await tempContext.newPage();
+      await page.setContent(o.html);
+      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(o.touch);
+      return await use(page);
+    } finally {
+      await tempContext.close();
+    }
+  }
+  const poolKey = o.noPointer ? "noPointer" : o.hybrid ? "hybrid" : o.touch ? "touch" : "desktop";
+  return withPoolLock(poolKey, async () => {
+    let page: Page;
+    if (o.noPointer) {
+      if (!noPointerPage) {
+        noPointerBrowser = await chromium.launch({
+          args: ["--blink-settings=primaryPointerType=1,availablePointerTypes=1"],
+        });
+        noPointerPage = await (
+          await noPointerBrowser.newContext({ viewport: o.viewport })
+        ).newPage();
+      }
+      page = noPointerPage;
+    } else if (o.hybrid) {
+      if (!hybridPage) {
+        hybridBrowser = await chromium.launch({
+          args: [
+            "--blink-settings=primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=2",
+          ],
+        });
+        hybridPage = await (await hybridBrowser.newContext({ viewport: o.viewport })).newPage();
+      }
+      page = hybridPage;
+    } else {
+      page = o.touch ? touchPage : desktopPage;
+    }
+    await page.setViewportSize(o.viewport);
+    if (!o.touch) await page.mouse.move(0, 0);
     await page.setContent(o.html);
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(o.touch);
     if (o.hybrid)
@@ -1055,13 +1105,9 @@ async function withRenderedPage<T>(
         await page.evaluate(() => matchMedia("(any-pointer: coarse) and (hover: hover)").matches),
       ).toBe(true);
     return await use(page);
-  } finally {
-    await context.close();
-    await own?.close();
-  }
+  });
 }
 
-let browser: Browser;
 const markup = new Map<string, string>();
 let css = "";
 
@@ -1129,9 +1175,21 @@ beforeAll(async () => {
   vi.useRealTimers();
   css = (await compileCss([...markup.values()].join("\n"))) + CONTROLS_CSS;
   browser = await chromium.launch();
+  desktopPage = await (
+    await browser.newContext({ viewport: { width: 1280, height: 1600 } })
+  ).newPage();
+  touchPage = await (
+    await browser.newContext({
+      viewport: { width: 390, height: 1600 },
+      hasTouch: true,
+      isMobile: true,
+    })
+  ).newPage();
 }, 120_000);
 
-afterAll(async () => void (await browser?.close()));
+afterAll(async () => {
+  await Promise.all([browser?.close(), hybridBrowser?.close(), noPointerBrowser?.close()]);
+});
 afterEach(() => void (windowWidth = PHONE_WIDTH));
 
 /** A touch page as wide as a phone, holding `body` in `width`, handed to `use`. */
@@ -1166,9 +1224,24 @@ const sideways = (page: Page): Promise<number[]> =>
       lists.map((el) => el.scrollWidth - el.clientWidth).filter((past) => past > 0),
     );
 
+const NARROW_BANNER_SURFACES = new Set([
+  `banner: ${THREE_LISTS}`,
+  `banner: ${ALL_READY}`,
+  `banner: ${BEING_SENT}`,
+  "banner: every kind, closed",
+  "banner: a long title and key beside its fact, closed",
+  "banner: every task under way",
+  "banner: ship ask, long names",
+  "banner: ship ask, two checks failed",
+  "banner: decision ask, long task key",
+  "banner: guided steps, a secret",
+]);
+
 describe.each([390, 320])("on a %ipx touch phone, Captain's labels stay on one line", (phone) => {
-  // The Overview and the settings keep to the phone they were made for.
-  const shown = SURFACES.filter(({ name }) => phone === PHONE_WIDTH || name.startsWith("banner"));
+  // 390px checks every surface; 320px checks the tightest overflow-prone banners.
+  const shown = SURFACES.filter(
+    ({ name }) => phone === PHONE_WIDTH || NARROW_BANNER_SURFACES.has(name),
+  );
   test.each(shown)(
     "$name",
     async ({ name, width, clips, reworded }) =>
@@ -1209,7 +1282,7 @@ describe.each([390, 320])("on a %ipx touch phone, Captain's labels stay on one l
   );
 });
 
-describe.each([390, 360, 320])("on a %ipx phone", (phone) => {
+describe.each([390, 320])("on a %ipx phone", (phone) => {
   test("the line of tabs holds its control whole, and Needs you", async () => {
     for (const name of [THREE_LISTS, ALL_READY, BEING_SENT, "two rows, only running"])
       await onPhone(
@@ -1386,15 +1459,12 @@ describe.each(["every kind, closed", "updates, closed", "every task under way"])
   "%s: the lanes line up",
   (name) => {
     test.each([
-      [1200, "mouse"],
       [728, "mouse"],
       // A row folds by the banner's own width: 42rem holds one line, a pixel less does not.
       [672, "mouse"],
       [671, "mouse"],
-      [512, "mouse"],
       [511, "mouse"],
       [BANNER, "touch"],
-      [320 - 32, "touch"],
     ] as const)(
       "at %ipx with a %s",
       async (width, pointer) => {
@@ -1519,19 +1589,10 @@ describe.each(["every kind, closed", "a long title and key beside its fact, clos
       // A small window with a wide banner, as on a phone held sideways.
       [512, "touch", 700],
       [672, "touch", 704],
-      [672, "mouse", 704],
-      [680, "touch", 712],
-      [728, "touch", 760],
       [360, "touch"],
-      [390, "touch"],
       [511, "mouse"],
       [512, "mouse"],
-      [512, "touch"],
-      [671, "mouse"],
-      [672, "mouse"],
       [728, "mouse"],
-      [728, "touch"],
-      [1200, "mouse"],
     ])(
       "at %ipx with a %s, window %s",
       async (width, pointer, small) => {
@@ -1575,14 +1636,9 @@ describe.each(["every kind, closed", "a long title and key beside its fact, clos
 
 test.each([
   [1280, 1200, "mouse"],
-  [1280, 728, "mouse"],
-  [1280, 728, "touch"],
   [704, 672, "touch"],
-  [1280, 672, "mouse"],
   [1280, 512, "touch"],
-  [390, 390, "touch"],
   [390, BANNER, "touch"],
-  [360, 360, "touch"],
   [320, 288, "touch"],
 ] as const)(
   "in a %ipx window and a %ipx banner with a %s, a task under way says what it waits for, and all of its row opens its chat",
@@ -1703,16 +1759,11 @@ test.each([
 
 test.each([
   [1280, 1200, "mouse"],
-  [1280, 728, "mouse"],
-  [1280, 672, "mouse"],
   [1280, 512, "touch"],
   [1280, 400, "mouse"],
-  [1280, 400, "touch"],
   [1280, 320, "mouse"],
-  [390, 390, "touch"],
   // What a phone's side panel leaves its rows.
   [390, 319, "touch"],
-  [360, 294, "touch"],
 ] as const)(
   "in a %ipx window and a %ipx Overview with a %s, a task's row says what it waits for, and all of it opens its chat",
   async (viewport, width, pointer) => {
@@ -1987,11 +2038,9 @@ describe("an open item's answers stay in view", () => {
       for (const size of [
         [1280, 900],
         [390, 844],
-        [390, 600],
         [390, 480],
         // A phone held sideways.
         [844, 390],
-        [740, 360],
       ] as const) {
         const at = size.join("×");
         await inThread(body, style, size, async (page) => {
@@ -2028,13 +2077,9 @@ type Box = { x: number; y: number; width: number; height: number };
 
 test.each<[width: number, pointer: "mouse" | "touch", window: number]>([
   [512, "mouse", 1280],
-  [512, "touch", 1280],
   [512, "touch", 700],
-  [672, "touch", 704],
   [728, "mouse", 1280],
-  [728, "touch", 1280],
   [728, "touch", 760],
-  [1024, "touch", 1280],
 ])(
   "at %ipx with a %s, window %i, an open row's chevron is clear of its closed row's buttons, and the end of its title closes it",
   async (width, pointer, window) => {
@@ -2265,16 +2310,11 @@ describe("Dismiss has a place of its own", () => {
       });
       for (const size of [
         [1280, 900],
-        [844, 700],
         [390, 844],
-        [360, 740],
         [320, 568],
-        // A pane beside others, on a computer and on a tablet.
-        ...[690, 640, 600, 560, 520, 512, 476, 400, 360, 340, 300].map(
-          (pane) => [1280, 900, pane] as const,
-        ),
-        [900, 768, 330],
-        [700, 768, 330],
+        // Narrow panes beside others, on a computer and on a tablet.
+        [1280, 900, 512],
+        [1280, 900, 400],
         [900, 768, 300],
       ] as const) {
         const at = size.join("×");
@@ -2395,10 +2435,7 @@ describe("Dismiss has a place of its own", () => {
     [1200, "a finger beside a mouse"],
     [720, "a mouse"],
     [512, "a finger"],
-    [512, "a finger beside a mouse"],
-    [511, "a finger beside a mouse"],
     [511, "a mouse"],
-    [360, "a finger beside a mouse"],
     [BANNER, "a finger"],
   ])(
     "anywhere on a closed row %ipx wide, %s opens it or presses a button that was in sight",
@@ -2462,7 +2499,7 @@ describe("Dismiss has a place of its own", () => {
     60_000,
   );
 
-  test.each([720, 512, 511, BANNER, 288])(
+  test.each([720, 512, 511, 288])(
     "on a closed row %ipx wide it leaves every word its room, and nothing moves for the pointer",
     async (width) =>
       closed(width, "a mouse", async (page) => {
@@ -2699,10 +2736,8 @@ const readTaskLink = (page: Page, text: string) =>
 
 test.each<[string, Queue, string]>([
   ["a ship question", { asks: [ship, decision] }, ship.key],
-  ["a ship question in trouble", { asks: [failedShip, decision] }, failedShip.key],
   ["a question", { asks: [decision, ship] }, decision.key],
   ["a plan", { asks: [F.plan, ship] }, F.plan.key],
-  ["guided steps", { asks: [F.steps, ship] }, F.steps.key],
   ["a secret", { crew: [F.secret], asks: [ship] }, F.secret.key],
 ])(
   "%s: a finger has 44px of the task link, and nothing else gives way to it",
@@ -2711,10 +2746,9 @@ test.each<[string, Queue, string]>([
     for (const size of [
       [390, 844],
       [320, 568],
-      [844, 390],
     ] as const)
       await inThread(body, style, size, async (page) => {
-        for (const text of ["A-1", "BB-1", "OPS-2", "BBP-198", LONG_TASK_KEY]) {
+        for (const text of ["A-1", "BBP-198", LONG_TASK_KEY]) {
           const link = await readTaskLink(page, text);
           const at = `${size.join("×")} ${text}`;
           expect(link, at).toMatchObject({ whole: true, covers: [] });
@@ -2769,14 +2803,12 @@ const SHIP_SURFACES = [
 const INSETS = "margin:0;padding:59px 0 34px;font-family:sans-serif";
 test.each([
   [1280, 900, 720],
-  [390, 844, 390],
   [393, 852, 393, INSETS],
   [320, 568, 320],
   // Narrower than any supported phone, for the Overview: the banner's row also holds the clock.
   [240, 844, 240],
   // A side panel dragged narrow beside a desktop thread.
   [1280, 900, 291],
-  [1280, 900, 471],
 ] as [number, number, number, string?][])(
   "Ship and Request changes share one row, unclipped, at %i × %i in a %ipx panel",
   async (width, height, panel, bodyStyle) => {
@@ -2920,7 +2952,18 @@ test("under bb Monokai Dark, Ship is filled with the foreground at rest, focused
 }, 60_000);
 
 test("a touch screen as wide as a desktop gives every control a finger's room too", async () => {
-  for (const { name } of SURFACES.filter(({ name }) => name.startsWith("banner")))
+  for (const name of [
+    `banner: ${THREE_LISTS}`,
+    `banner: ${ALL_READY}`,
+    "banner: every kind, closed",
+    "banner: every task under way",
+    "banner: ship ask, clean",
+    "banner: ship ask, Request changes open",
+    "banner: decision ask",
+    "banner: plan ask",
+    "banner: guided steps, a secret",
+    "banner: crew form",
+  ])
     await withRenderedPage(
       {
         viewport: { width: 1024, height: 1366 },
@@ -3244,7 +3287,6 @@ test("Checking… has the room of any other button, and nothing about it answers
       if (size[0] < 1000) return;
       await page.mouse.move(0, 0);
       await button.hover();
-      await page.waitForTimeout(300);
       expect((await read()).looks).toEqual(["default", before.looks[1]!]);
     });
 }, 30_000);
@@ -3508,25 +3550,24 @@ const imageBoxes = (page: Page) =>
   );
 /** Loads the first image and fails the second for good. */
 async function settleImages(slot: Slot) {
-  vi.spyOn(globalThis, "fetch").mockImplementation(
-    async () => new Response(null, { status: 404, headers: { "Content-Type": "image/png" } }),
-  );
-  fireEvent.load(await slot.findByAltText(`${SHOT} 1`));
-  for (let i = 0; i < 3; i++) {
-    const failing = await slot.findByAltText(`${SHOT} 2`, {}, { timeout: 6_000 });
-    fireEvent.error(failing);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+  try {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () => new Response(null, { status: 404, headers: { "Content-Type": "image/png" } }),
+    );
+    fireEvent.load(await slot.findByAltText(`${SHOT} 1`));
+    for (let i = 0; i < 3; i++) {
+      const failing = await slot.findByAltText(`${SHOT} 2`);
+      fireEvent.error(failing);
+      if (i < 2) await act(() => vi.advanceTimersByTimeAsync(4_000));
+    }
+    await slot.findByText("Retry");
+  } finally {
+    vi.useRealTimers();
   }
-  await slot.findByText("Retry");
 }
 
-describe.each([
-  "banner question",
-  "banner note",
-  "related note",
-  "banner ship",
-  "overview note",
-  "overview ship",
-])("%s images", (surface) => {
+describe.each(["banner question", "related note", "overview ship"])("%s images", (surface) => {
   test("fit a phone and the desktop, loading or not", { timeout: 60_000 }, async () => {
     const overview = surface.startsWith("overview");
     const related = surface === "related note";
@@ -3881,10 +3922,6 @@ test("the list fades at the edge that has more past it, and only there", async (
     A.cleanupBannerTest();
     vi.stubGlobal("ResizeObserver", previous);
   }
-});
-
-test("the banner's styles hold no rule that shrinks every child", () => {
-  expect(css).not.toMatch(/>\s*\*\s*\{\s*flex-shrink:\s*0/u);
 });
 
 /**

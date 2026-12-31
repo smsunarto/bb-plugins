@@ -38,7 +38,7 @@ vi.mock(import("@get-bb/plugin-sdk/app"), async (original) => {
 
 const { CAPTAIN, itemImage } = A;
 const { banner, overview } = await A.loadCaptainSlots();
-const { forgetImages, ItemText } = await import("./item-text.tsx");
+const { forgetImages, ItemText, statusOf } = await import("./item-text.tsx");
 const { SurfaceLive } = await import("./elapsed.tsx");
 
 beforeEach(() => {
@@ -98,12 +98,19 @@ async function failImage(view: View, times = 3) {
     if (i < times - 1) await advance(4000);
   }
 }
-/** Lets time pass while every image the page puts up fails. */
+/** Lets time pass while every image the page puts up fails (steps at the 15s outage cadence once past initial retries). */
 async function failFor(view: View, seconds: number) {
-  for (let i = 0; i < seconds; i++) {
+  let elapsed = 0;
+  while (elapsed < seconds) {
     const img = view.slot.queryByAltText("one");
-    if (img) fireEvent.error(img);
-    await advance(1000);
+    if (img) {
+      fireEvent.error(img);
+      // Let statusOf() settle so the 15 s retry timer is armed before stepping past it.
+      await advance(0);
+    }
+    const step = elapsed < 10 ? 1 : Math.min(15, seconds - elapsed);
+    await advance(step * 1000);
+    elapsed += step;
   }
 }
 
@@ -215,23 +222,36 @@ test("an image that arrives but does not decode says so", async () => {
   expect(view.results()).toEqual([result("1", "decode failed")]);
 });
 
-test.each<[string, () => Promise<Response>]>([
-  ["there is no server", lost],
-  ["a reload cuts the image off", answers(500, "application/json")],
-  ["the plugin is restarting", answers(503, "application/json")],
-  ["a proxy answers 502", answers(502)],
-  ["a proxy answers 504", answers(504)],
-  [
-    "a sign-in redirects",
-    // What a browser returns for a redirect it was told not to follow.
-    async () =>
-      ({ type: "opaqueredirect", status: 0, headers: new Headers(), body: null }) as Response,
-  ],
-  ["an HTML page answers", answers(200, "TEXT/HTML; charset=utf-8")],
-  ["the sign-in page answers", answers(401, "text/html; charset=utf-8")],
-  ["the sign-in error answers", answers(401, "application/json")],
-])("while %s, an image keeps trying slowly and loads once it can", async (_, check) => {
-  const view = mount(ONE, check);
+test("transient server, proxy, and sign-in responses are treated as outages rather than file errors", async () => {
+  const outages: [string, () => Promise<Response>][] = [
+    ["there is no server", lost],
+    ["a reload cuts the image off", answers(500, "application/json")],
+    ["the plugin is restarting", answers(503, "application/json")],
+    ["a proxy answers 502", answers(502)],
+    ["a proxy answers 504", answers(504)],
+    [
+      "a sign-in redirects",
+      // What a browser returns for a redirect it was told not to follow.
+      async () =>
+        ({ type: "opaqueredirect", status: 0, headers: new Headers(), body: null }) as Response,
+    ],
+    ["an HTML page answers", answers(200, "TEXT/HTML; charset=utf-8")],
+    ["the sign-in page answers", answers(401, "text/html; charset=utf-8")],
+    ["the sign-in error answers", answers(401, "application/json")],
+  ];
+  for (const [label, check] of outages) {
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(check);
+    expect(await statusOf("/img", new AbortController().signal), label).toBeNull();
+    expect(spy.mock.calls[0]?.[1]).toMatchObject({ method: "HEAD", redirect: "manual" });
+    spy.mockRestore();
+  }
+  const notFound = vi.spyOn(globalThis, "fetch").mockImplementation(answers(404));
+  expect(await statusOf("/img", new AbortController().signal)).toBe(404);
+  notFound.mockRestore();
+});
+
+test("while there is an outage, an image keeps trying slowly and loads once it can", async () => {
+  const view = mount(ONE, lost);
   await find(view);
   await failFor(view, 10);
   await view.slot.findByText("Retry");
@@ -244,7 +264,7 @@ test.each<[string, () => Promise<Response>]>([
   for (const [, init] of view.status.mock.calls)
     expect(init).toMatchObject({ method: "HEAD", redirect: "manual" });
   // The browser never says it was offline.
-  for (let i = 0; i < 16 && !view.slot.queryByAltText("one"); i++) await advance(1000);
+  if (!view.slot.queryByAltText("one")) await advance(15_000);
   fireEvent.load(await find(view));
   await loaded(view);
   expect(view.slot.queryByText("Retry")).toBeNull();

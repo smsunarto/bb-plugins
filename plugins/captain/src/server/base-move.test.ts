@@ -1,10 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, onTestFinished, test, vi } from "vite-plus/test";
+import { afterAll, beforeAll, expect, onTestFinished, test, vi } from "vite-plus/test";
 import { testGit } from "../../test/git.ts";
-import { sleep } from "../../test/test-host.ts";
 import * as fs from "node:fs/promises";
 import { readLocalBaseMove, readRemoteBaseMove, type BaseMove } from "./base-move.ts";
 
@@ -13,9 +13,9 @@ vi.mock("node:fs/promises", async (original) => {
   return { ...actual, rm: vi.fn(actual.rm) };
 });
 
-function tempDir() {
+function tempDir(cleanup = true) {
   const dir = mkdtempSync(join(tmpdir(), "captain-move-test-"));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  if (cleanup) onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
@@ -27,8 +27,8 @@ function scratchDir() {
   return dir;
 }
 
-function repo() {
-  const dir = tempDir();
+function repo(cleanup = true) {
+  const dir = tempDir(cleanup);
   const git = testGit(dir);
   const save = (files: Record<string, string>, message: string) => {
     for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text);
@@ -43,8 +43,8 @@ function repo() {
 }
 
 /** main: base, clean, conflicting. feature: base, head. other: a root commit of its own. */
-function history() {
-  const { dir, git, save } = repo();
+function history(cleanup = true) {
+  const { dir, git, save } = repo(cleanup);
   const base = save({ shared: "base" }, "base");
   git("switch", "--quiet", "-c", "feature");
   const head = save({ shared: "feature" }, "feature");
@@ -57,6 +57,14 @@ function history() {
   return { dir, git, base, head, clean, conflicting, rewritten };
 }
 
+let shared: ReturnType<typeof history>;
+beforeAll(() => {
+  shared = history(false);
+});
+afterAll(() => {
+  if (shared) rmSync(shared.dir, { recursive: true, force: true });
+});
+
 const readers = {
   local: readLocalBaseMove,
   remote: (dir: string, move: BaseMove, signal: AbortSignal) =>
@@ -65,7 +73,7 @@ const readers = {
 const deadline = () => AbortSignal.timeout(20_000);
 
 test.each(["local", "remote"] as const)("a %s base move is read from git itself", async (where) => {
-  const { dir, base, head, clean, conflicting, rewritten } = history();
+  const { dir, base, head, clean, conflicting, rewritten } = shared;
   const scratch = scratchDir();
   const read = (from: string, to: string, tip = head) =>
     readers[where](dir, { from, to, head: tip }, deadline());
@@ -103,16 +111,31 @@ test("no merge driver or GIT_ variable of the machine decides the answer", async
 });
 
 test("a very large conflict is still a conflict", async () => {
-  const { dir, git, save } = repo();
-  const files = (text: string) =>
-    Object.fromEntries(
-      Array.from({ length: 2500 }, (_, i) => [`${"long-file-name-".repeat(12)}${i}`, text]),
-    );
-  const base = save(files("base"), "base");
-  git("switch", "--quiet", "-c", "feature");
-  const head = save(files("feature"), "feature");
-  git("switch", "--quiet", "main");
-  const to = save(files("main"), "main");
+  const { dir, git } = repo();
+  const names = Array.from({ length: 2500 }, (_, i) => `${"long-file-name-".repeat(12)}${i}`);
+  const emit = (branch: string, mark: number, text: string, from?: number) => {
+    const lines = [
+      `commit refs/heads/${branch}`,
+      `mark :${mark}`,
+      `committer Test <test@example.com> 1700000000 +0000`,
+      `data ${text.length}`,
+      text,
+      ...(from ? [`from :${from}`] : []),
+    ];
+    for (const name of names) {
+      lines.push(`M 100644 inline ${name}`, `data ${text.length}`, text);
+    }
+    return lines.join("\n") + "\n";
+  };
+  const stream =
+    emit("main", 1, "base") +
+    emit("feature", 2, "feature", 1) +
+    emit("main", 3, "main", 1) +
+    "done\n";
+  execFileSync("git", ["fast-import", "--quiet"], { cwd: dir, input: stream });
+  const base = git("rev-parse", "main~1");
+  const head = git("rev-parse", "feature");
+  const to = git("rev-parse", "main");
   // Control: with git's messages the output passes Node's default buffer of 1 MiB.
   let printed = "";
   try {
@@ -125,7 +148,7 @@ test("a very large conflict is still a conflict", async () => {
 }, 30_000);
 
 test("an aborted read ends its git processes and leaves nothing behind", async () => {
-  const { dir, base, head, clean } = history();
+  const { dir, base, head, clean } = shared;
   const scratch = scratchDir();
   const move = { from: base, to: clean, head };
   await expect(readLocalBaseMove(dir, move, AbortSignal.abort())).rejects.toThrow("git timed out");
@@ -155,12 +178,11 @@ test("an aborted read ends its git processes and leaves nothing behind", async (
   await expect(read).rejects.toThrow("git timed out");
   expect(readdirSync(scratch)).toEqual([]);
   await vi.waitFor(() => expect(open.size).toBe(0), { timeout: 5000 });
-  await sleep(100);
   expect(readdirSync(scratch)).toEqual([]);
 });
 
 test("a failed cleanup hides neither the answer nor the real error", async () => {
-  const { dir, base, head, clean } = history();
+  const { dir, base, head, clean } = shared;
   scratchDir();
   const read = (tip: string) =>
     readLocalBaseMove(dir, { from: base, to: clean, head: tip }, deadline());
@@ -172,7 +194,7 @@ test("a failed cleanup hides neither the answer nor the real error", async () =>
 });
 
 test("the next read removes what a killed server left, and nothing newer", async () => {
-  const { dir, base, head, clean } = history();
+  const { dir, base, head, clean } = shared;
   const scratch = scratchDir();
   for (const name of ["captain-base-old", "captain-base-new", "other-old"])
     mkdirSync(join(scratch, name));

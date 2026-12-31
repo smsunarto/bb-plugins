@@ -43,7 +43,7 @@ type State = {
 const FRESH: State = { step: "loading", tries: 0, answered: false };
 
 /** The status behind a failed `<img>`, which does not say. Null when it is not about the image. */
-const statusOf = (url: string, signal: AbortSignal) =>
+export const statusOf = (url: string, signal: AbortSignal) =>
   fetch(url, {
     method: "HEAD",
     redirect: "manual",

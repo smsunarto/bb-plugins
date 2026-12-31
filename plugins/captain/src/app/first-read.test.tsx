@@ -385,54 +385,72 @@ function adoptDialog(rpc: Rpc) {
 }
 
 test("captain-8: the Adopt dialog reads again while tasks load, on a page that shows, and a form in use stays", async () => {
-  let answer: object = { ...adoptOptions, loading: true };
-  const slot = adoptDialog({ adoptOptions: () => answer });
-  const reads = () => U.inputsOf(slot, "adoptOptions").length;
-  await waitFor(() => expect(reads()).toBe(1));
-  await U.settle(20);
-  expect(U.queryId(slot, "captain-adopt-loading")).not.toBeNull();
-  expect(slot.queryByLabelText("Task")).toBeNull();
-  U.noText(document.body, WRONG);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  try {
+    let answer: object = { ...adoptOptions, loading: true };
+    const slot = adoptDialog({ adoptOptions: () => answer });
+    const reads = () => U.inputsOf(slot, "adoptOptions").length;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20)));
+    expect(reads()).toBe(1);
+    expect(U.queryId(slot, "captain-adopt-loading")).not.toBeNull();
+    expect(slot.queryByLabelText("Task")).toBeNull();
+    U.noText(document.body, WRONG);
 
-  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-  await U.settle(2_300);
-  expect(reads()).toBe(1);
-  hidden.mockRestore();
-  answer = adoptOptions;
-  await waitFor(() => expect(reads()).toBe(2), { timeout: 4_000 });
-  U.setField(slot, "Title", (await slot.findByLabelText("Title"), "Typed by the user"));
-  await U.settle(2_300);
-  expect(reads()).toBe(2);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(2_300)));
+    expect(reads()).toBe(1);
+    hidden.mockRestore();
+    answer = adoptOptions;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(2_300)));
+    expect(reads()).toBe(2);
+    U.setField(slot, "Title", (slot.getByLabelText("Title"), "Typed by the user"));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(2_300)));
+    expect(reads()).toBe(2);
 
-  answer = { ...adoptOptions, loading: true };
-  await slot.behavior.experimental_invalidateRpc([CAPTAINS_TAG]);
-  await waitFor(() => expect(reads()).toBe(3));
-  await U.settle(20);
-  expect(U.field(slot, "Title").value).toBe("Typed by the user");
-}, 15_000);
+    answer = { ...adoptOptions, loading: true };
+    await slot.behavior.experimental_invalidateRpc([CAPTAINS_TAG]);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20)));
+    expect(reads()).toBe(3);
+    expect(U.field(slot, "Title").value).toBe("Typed by the user");
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("captain-8: the Adopt dialog stops reading again at an error, until Retry", async () => {
-  let answer: () => object = () => ({ ...adoptOptions, loading: true });
-  const slot = adoptDialog({ adoptOptions: () => answer() });
-  const reads = () => U.inputsOf(slot, "adoptOptions").length;
-  await waitFor(() => expect(reads()).toBe(1));
-  answer = () => {
-    throw new Error("bb is restarting");
-  };
-  await slot.findByText("bb is restarting", undefined, { timeout: 4_000 });
-  const failed = reads();
-  await U.settle(2_300);
-  expect(reads()).toBe(failed);
-  const again = A.deferred<object>();
-  answer = () => again.promise;
-  fireEvent.click(slot.getByRole("button", { name: "Retry" }));
-  await waitFor(() => expect(reads()).toBe(failed + 1));
-  await waitFor(() => expect(slot.queryByText("bb is restarting")).toBeNull());
-  expect(U.queryId(slot, "captain-adopt-loading")).not.toBeNull();
-  again.resolve({ ...adoptOptions, loading: true });
-  answer = () => adoptOptions;
-  await slot.findByLabelText("Task", undefined, { timeout: 4_000 });
-}, 15_000);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  try {
+    let answer: () => object = () => ({ ...adoptOptions, loading: true });
+    const slot = adoptDialog({ adoptOptions: () => answer() });
+    const reads = () => U.inputsOf(slot, "adoptOptions").length;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20)));
+    expect(reads()).toBe(1);
+    answer = () => {
+      throw new Error("bb is restarting");
+    };
+    await act(async () => void (await vi.advanceTimersByTimeAsync(2_300)));
+    expect(slot.getByText("bb is restarting")).toBeTruthy();
+    const failed = reads();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(2_300)));
+    expect(reads()).toBe(failed);
+    const again = A.deferred<object>();
+    answer = () => again.promise;
+    fireEvent.click(slot.getByRole("button", { name: "Retry" }));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20)));
+    expect(reads()).toBe(failed + 1);
+    expect(slot.queryByText("bb is restarting")).toBeNull();
+    expect(U.queryId(slot, "captain-adopt-loading")).not.toBeNull();
+    await act(async () => {
+      again.resolve({ ...adoptOptions, loading: true });
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    answer = () => adoptOptions;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(2_300)));
+    expect(slot.getByLabelText("Task")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("captain-21: the Adopt dialog's placeholder has a place for each field of its form", async () => {
   const slot = adoptDialog({ adoptOptions: never });
