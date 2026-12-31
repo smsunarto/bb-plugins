@@ -394,8 +394,10 @@ describe("menu", () => {
     await mount(list, { open: "a" });
     click("c", SHIFT);
     openMenu(link("b"));
+    failing = () => true;
     await run(/^Mark unread/);
     assert.equal(menu(), null);
+    assert.deepEqual(selected(), ["a", "b", "c"]);
     menusBuilt = 0;
     act(() => setThreads([...list]));
     act(() => setThreads(list.slice(0, 4)));
