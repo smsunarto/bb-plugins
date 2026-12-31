@@ -32,6 +32,9 @@ test("flags hand-picked edges, colors, and universal-bucket utilities", () => {
     "arbitrary-edge",
     "arbitrary-edge",
   ]);
+  expect(rulesIn(tsx, `<Icon name="Loading" className="size-3 animate-spin" />`)).toEqual([
+    "own-spinner",
+  ]);
   expect(rulesIn(tsx, `<ul className="space-y-2" />`)).toEqual(["universal-bucket"]);
   expect(rulesIn(tsx, `<i style={{ color: "#ff0000" }} />`)).toEqual(["raw-color"]);
   expect(

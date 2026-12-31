@@ -102,7 +102,7 @@ export function offeredPromptSuggestion(
 }
 
 /**
- * The suggestion to insert when Tab or the accept affordance runs. The overlay unmounts a render
+ * The suggestion to insert when Tab, Right Arrow or the accept affordance runs. The overlay unmounts a render
  * after typing starts, so a late accept must not prepend the suggestion to a non-empty draft.
  */
 export function promptSuggestionToAccept(

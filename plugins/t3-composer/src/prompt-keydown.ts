@@ -30,6 +30,8 @@ export interface PromptKeyDownContext {
   dispatchAppCommandKey: (event: KeyboardEvent) => boolean;
   handleComposerMenuKeyDown: (event: KeyboardEvent) => boolean;
   showTypeaheadMenu: boolean;
+  /** Whether the `/` or `@` menu or a plugin's popup is open. */
+  composerMenuOpen: boolean;
   /** Whether the open `/` menu has no command to pick yet. */
   isLoadingCommands: boolean;
   activeSuggestions: readonly TypeaheadSuggestion[];
@@ -135,10 +137,11 @@ function handleEscapeKeyDown(ctx: PromptKeyDownContext, event: KeyboardEvent): b
   return true;
 }
 
-function handlePromptSuggestionTab(ctx: PromptKeyDownContext, event: KeyboardEvent): boolean {
+/** Tab or Right Arrow takes the suggested prompt. */
+function handlePromptSuggestionKey(ctx: PromptKeyDownContext, event: KeyboardEvent): boolean {
   if (
-    !isNonImeKey(event, "Tab") ||
-    ctx.showTypeaheadMenu ||
+    (event.key !== "Tab" && event.key !== "ArrowRight") ||
+    ctx.composerMenuOpen ||
     hasAnyModifier(event) ||
     ctx.offeredPromptSuggestion === null
   ) {
@@ -240,7 +243,7 @@ export function handlePromptEditorKeyDown(
   const canNavigateHistory = canNavigatePromptHistory(ctx, event);
   if (handleTypeaheadKeyDown(ctx, event, canNavigateHistory, staysOnPage)) return true;
   if (handleEscapeKeyDown(ctx, event)) return true;
-  if (handlePromptSuggestionTab(ctx, event)) return true;
+  if (handlePromptSuggestionKey(ctx, event)) return true;
   if (handleHistoryKeyDown(ctx, event, canNavigateHistory)) return true;
   if (ctx.onDispatchShortcut?.(event)) return true;
   if (isModifierSubmitKeyEvent(event)) {

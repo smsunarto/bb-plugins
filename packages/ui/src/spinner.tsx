@@ -1,5 +1,7 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
-import { useActivityMotion } from "./hooks/use-activity-motion";
+import "./controls.css";
+import { spinInStep } from "./hooks/use-activity-motion";
+import { styles } from "./styles";
 import { cn } from "./utils";
 
 /**
@@ -8,12 +10,11 @@ import { cn } from "./utils";
  * Put a margin on an element around the Spinner, or it turns off centre.
  */
 function Spinner({ className }: { className?: string }) {
-  const motion = useActivityMotion("spin");
   return (
     <span
-      ref={motion.ref}
+      ref={spinInStep}
       data-spinner=""
-      className={cn("flex size-fit shrink-0", motion.className)}
+      className={`flex size-fit shrink-0 ${styles["spin"]}`}
       aria-hidden
     >
       <Icon name="Spinner" className={cn("size-3.5 shrink-0", className)} />

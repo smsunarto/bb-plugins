@@ -1093,3 +1093,113 @@ test("a catalog that was not published yet is no warning", () => {
   });
   expect(issues).toEqual([]);
 });
+
+/** Opens a page in the rich editor, to click the links in its text. */
+async function openText(subPath: string, read: Record<string, unknown>) {
+  setSourceMode(false);
+  const page = await open(subPath, undefined, read);
+  const click = async (name: string) =>
+    fireEvent.click(await waitFor(() => page.slot.getByText(name, { selector: "a" })));
+  return { ...page, click, went: () => page.slot.navigateCalls };
+}
+
+test("a click opens a web link in bb, a skill's file in the page, and a missing file nowhere", async () => {
+  const content =
+    "Read [notes](https://example.com/notes), [tone](references/tone.md) and [gone](gone.md).";
+  const { slot, click, went, asked } = await openText("skills/changelog/SKILL.md", {
+    catalogFile: async () => ({ content, sha256: SHA }),
+  });
+  await click("gone");
+  await settled();
+  expect(went()).toEqual([]);
+  await click("notes");
+  expect(asked()).toContain('"https://example.com/notes"');
+  await click("tone");
+  await waitFor(() => expect(asked()).toContain("skills/changelog/references/tone.md"));
+  expect(went()).toHaveLength(2);
+  absent(slot.queryByRole("alertdialog"));
+});
+
+test("a link to a file asks about unsaved text first", async () => {
+  const content = "Read [tone](references/tone.md).";
+  const { slot, click, went, asked } = await openText("skills/changelog/SKILL.md", {
+    catalogFile: async () => ({ content, sha256: SHA }),
+  });
+  await waitFor(() => slot.getByText("tone", { selector: "a" }));
+  act(() => setSourceMode(true));
+  type(await slot.findByRole("textbox", { name: "SKILL.md" }), `${content}\n\nUnsaved.`);
+  act(() => setSourceMode(false));
+  await click("tone");
+  const dialog = await slot.findByRole("alertdialog");
+  expect(went()).toEqual([]);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Discard" }));
+  await waitFor(() => expect(asked()).toContain("references/tone.md"));
+});
+
+const GUIDE = ".agents/skills/example/SKILL.md";
+const shopText = {
+  ...project,
+  readDocument: async () => ({
+    content: `See [guide](${GUIDE}) and [rules](CLAUDE.md).`,
+    sha256: SHA,
+  }),
+};
+const shopFiles = { ...files, files: ["AGENTS.md", "CLAUDE.md", GUIDE], missing: ["CLAUDE.md"] };
+
+test("a link in a project's file opens the files the checkout has, once the list says so", async () => {
+  let answer = (_list: typeof files) => {};
+  const { click, went, asked } = await openText("projects/proj_shop/src_desk/AGENTS.md", {
+    ...shopText,
+    documentFiles: () => new Promise<typeof files>((resolve) => (answer = resolve)),
+  });
+  await click("guide");
+  await settled();
+  expect(went()).toEqual([]);
+  await act(async () => answer(shopFiles));
+  await waitFor(() => expect(asked()).toContain(GUIDE));
+  await click("rules");
+  await settled();
+  expect(went()).toHaveLength(1);
+});
+
+test("a link whose list arrives after its page was left opens nothing", async () => {
+  let answer = (_list: typeof files) => {};
+  const { slot, click, show, went } = await openText("projects/proj_shop/src_desk/AGENTS.md", {
+    ...shopText,
+    documentFiles: () => new Promise<typeof files>((resolve) => (answer = resolve)),
+  });
+  await click("guide");
+  show("rules");
+  await slot.findByText("Voice");
+  await act(async () => answer(shopFiles));
+  await settled();
+  expect(went()).toEqual([]);
+});
+
+test("a link to a tool's description opens the tool's page", async () => {
+  const content = "See [the tool](tools/mention.md) and [the note](note.md).";
+  const { click, asked } = await openText("plugins/mentions/file/instructions/other.md", {
+    plugins: async () => ({
+      plugins: [
+        {
+          id: "mentions",
+          name: "Mentions",
+          status: "running",
+          readOnly: null,
+          tools: [{ name: "mention" }],
+          files: ["other.md", "note.md", "tools/mention.md"].map((name) => ({
+            path: `instructions/${name}`,
+            kind: "prompt",
+            tool: null,
+            chars: 20,
+          })),
+        },
+      ],
+    }),
+    file: async () => ({ content, placeholders: [], maxChars: null }),
+  });
+  await click("the tool");
+  await waitFor(() => expect(asked()).toContain("plugins/mentions/tool/mention"));
+  await click("the note");
+  await waitFor(() => expect(asked()).toContain("plugins/mentions/file/instructions/note.md"));
+});

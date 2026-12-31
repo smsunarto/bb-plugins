@@ -1,6 +1,6 @@
 import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
-import { useActivityMotion } from "./hooks/use-activity-motion";
+import { useActivityPulse } from "./hooks/use-activity-motion";
 import { cn } from "./utils";
 
 // A small filled circle that marks a row's or a badge's status. It is decorative unless the
@@ -34,7 +34,7 @@ function StatusDot({
   pulse = false,
   ...props
 }: React.ComponentProps<"span"> & VariantProps<typeof statusDotVariants> & { pulse?: boolean }) {
-  const motion = useActivityMotion("pulse", pulse);
+  const motion = useActivityPulse(pulse);
   return (
     <span
       ref={motion.ref}

@@ -1,19 +1,14 @@
 import { useCallback } from "react";
 
 // A loop that no one can see still costs a frame on every screen refresh. bb's ActivityMotion
-// (get-bb/bb packages/shared-ui, #9223 and #10394) pauses off screen and inside a closed (inert)
-// drawer, and steps its pulse. This does the same for the kit's loops with their own Tailwind
-// classes, since bb before 0.52 has no motion classes.
+// (get-bb/bb packages/shared-ui, #9223, #10394 and #10555) stops off screen and inside a closed
+// (inert) drawer, and steps its spin and pulse. This does the same for the kit's loops with their
+// own classes, since bb before 0.52 has no motion classes.
 
 const OFFSCREEN_ATTRIBUTE = "data-motion-offscreen";
-const PAUSE_CLASS =
-  "motion-reduce:animate-none [&:is([data-motion-offscreen],[inert]_*)]:[animation-play-state:paused]";
-const MOTION_CLASS = {
-  /** Put it on an HTML element: a turning `<svg>` repaints on the main thread. */
-  spin: `animate-spin ${PAUSE_CLASS}`,
-  /** Six opacity steps, so the compositor draws a few frames per cycle instead of every refresh. */
-  pulse: `animate-pulse [animation-timing-function:steps(6,jump-none)] ${PAUSE_CLASS}`,
-};
+/** Six opacity steps, so the compositor draws a few frames per cycle instead of every refresh. */
+const PULSE_CLASS =
+  "animate-pulse [animation-timing-function:steps(6,jump-none)] motion-reduce:animate-none [&:is([data-motion-offscreen],[inert]_*)]:[animation-play-state:paused]";
 
 let observer: IntersectionObserver | undefined;
 
@@ -32,11 +27,22 @@ function pauseOffscreen(element: Element): () => void {
   };
 }
 
-/** The class and ref of a looping activity cue; both do nothing while `active` is false. */
-export function useActivityMotion(motion: keyof typeof MOTION_CLASS, active = true) {
+/** The class and ref of a pulsing activity cue; both do nothing while `active` is false. */
+export function useActivityPulse(active = true) {
   const ref = useCallback(
     (element: Element | null) => (active && element ? pauseOffscreen(element) : undefined),
     [active],
   );
-  return { ref, className: active ? MOTION_CLASS[motion] : undefined };
+  return { ref, className: active ? PULSE_CLASS : undefined };
+}
+
+/** Every spinner counts its steps from the same moment, so ten of them draw one frame, not ten. */
+function startInStep(event: Event): void {
+  for (const animation of (event.currentTarget as Element).getAnimations()) animation.startTime = 0;
+}
+
+/** A ref for the element that turns, which its class stops while it is marked off screen. */
+export function spinInStep(element: Element | null) {
+  element?.addEventListener("animationstart", startInStep);
+  return element ? pauseOffscreen(element) : undefined;
 }

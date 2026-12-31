@@ -23,6 +23,7 @@ import {
   type MarkdownSession,
   splitEditableDocument,
 } from "./engine";
+import { isRelativeLink, linkClicks } from "./link-clicks";
 import "./editor.css";
 
 export interface MarkdownEditorHandle {
@@ -42,6 +43,8 @@ export interface MarkdownEditorProps {
   maxLength?: number;
   onBlur?(value: string): void;
   onSave?(): void;
+  /** A click on a link in rich text. Without it a click only places the caret. */
+  onOpenLink?(href: string, relative: boolean): void;
   onKeyDown?(event: KeyboardEvent<HTMLElement>): void;
   ref?: Ref<MarkdownEditorHandle>;
   extensions?: Extensions;
@@ -145,6 +148,10 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         maxLength,
       ],
       editorProps: {
+        handleDOMEvents: linkClicks(() => {
+          const { onOpenLink } = latest.current;
+          return onOpenLink && ((href) => onOpenLink(href, isRelativeLink(href)));
+        }),
         ...latest.current.editorProps,
         attributes: {
           class: "bb-markdown-prose",

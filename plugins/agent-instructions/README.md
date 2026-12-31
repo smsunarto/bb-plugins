@@ -13,6 +13,12 @@ One page for everything your agents are told: global instructions, rules, skills
 
 Edits stay on the page until you choose **Save** (Ctrl/⌘ S). Leaving a page with unsaved text asks first.
 
+A click or tap on a link in a text opens it. A web link opens the way bb opens links, and a relative link opens that file here when the page can edit it. To change the words of a link:
+
+- **Mouse:** Shift-click puts the cursor in them, and a drag selects them. Neither opens the link.
+- **Keyboard:** the arrow keys move into them.
+- **Touch, or to change the address:** choose **Edit as Markdown** in the page's menu.
+
 ## Where your instructions live
 
 Global files, rules, and your own skills are plain files owned by the bb server:

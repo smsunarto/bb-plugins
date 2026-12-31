@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkSharedUiCss } from "./shared-ui-css-check";
+import { sheetClasses } from "./shared-ui-styles";
 
 const TOKEN = "bbui-0123456789ab-button";
 const CSS = `.${TOKEN}{color:red}`;
@@ -50,6 +51,28 @@ test("only exact control class selectors cover a bundle token", () => {
     const plugins = consumer("sample", { "dist/app.js": TOKEN, "dist/app.css": css });
     expect(checkSharedUiCss(plugins)).toEqual([]);
   }
+});
+
+test("a bundled prefix stands for every class of its stylesheet", () => {
+  const [[prefix, classes]] = [...sheetClasses()] as [[string, string[]]];
+  const check = (css: string) =>
+    checkSharedUiCss(
+      consumer("sample", { "dist/app.js": `n=>"${prefix}"+n`, "dist/app.css": css }),
+    );
+  expect(classes.length).toBeGreaterThan(20);
+  expect(check(classes.map((name) => `.${name}{}`).join(""))).toEqual([]);
+  expect(
+    check(
+      classes
+        .slice(1)
+        .map((name) => `.${name}{}`)
+        .join(""),
+    ),
+  ).toEqual([`sample: missing ${classes[0]} in built CSS`]);
+  const old = consumer("sample", { "dist/app.js": '"bbui-0123456789ab-"+n', "dist/app.css": CSS });
+  expect(checkSharedUiCss(old)[0]).toBe(
+    "sample: app.js has classes of another kit version, bbui-0123456789ab-",
+  );
 });
 
 test("passes when the controls live only in a chunk app.meta.json lists", () => {
