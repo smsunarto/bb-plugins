@@ -61,7 +61,8 @@ import {
   type Month,
   type WalkthroughStep,
 } from "./explain-logic";
-import { ActionHint, CAPTION, FOCUS_RING, InMessageLine } from "../inputs/inputs";
+import { ActionHint, InMessageLine } from "../inputs/button";
+import { CAPTION, FOCUS_RING } from "../kit/styles";
 import { FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "../kit/motion";
 import { keepTyping } from "../../block/keepTyping";
 import { Badge } from "@bb-plugins/ui/badge";

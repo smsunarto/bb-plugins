@@ -51,9 +51,9 @@ import { useHeldPlace } from "../block/heldPlace";
 import { usePaneBounds } from "../block/paneBounds";
 import { loadingHeight, rememberHeight, storedHeight } from "../block/reservedHeight";
 import { AnswersContext, useAnswers } from "../block/runtime";
-import { AppShareButton } from "../block/share";
+import { AppShareButton } from "./AppShare";
 import { IconButton } from "../components/kit/iconButton";
-import { InMessageLine, SentLine } from "../components/inputs/inputs";
+import { InMessageLine, SentLine } from "../components/inputs/button";
 import { useAnimationsOff } from "../components/kit/motion";
 
 const CARD = "border-0 bg-transparent p-0";

@@ -35,14 +35,8 @@ import {
 } from "../../../core/components/inputs/choose-logic";
 import { CheckMark, ErrorLine } from "../content/display";
 import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
-import {
-  ActionHint,
-  AnswerControls,
-  CAPTION,
-  InMessageLine,
-  SentLine,
-  useClosedChoices,
-} from "./inputs";
+import { ActionHint, AnswerControls, InMessageLine, SentLine, useClosedChoices } from "./button";
+import { CAPTION } from "../kit/styles";
 import { useImageUrl, type ImageState } from "../content/media";
 import { reducedMotion, RISE, useEntrance } from "../kit/motion";
 import { useGroupPicture, ViewerGroup } from "../media/viewer";

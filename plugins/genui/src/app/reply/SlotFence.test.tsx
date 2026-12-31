@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { within } from "@testing-library/react";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type {
   ExperimentalCodeFenceRendererProps,
   PluginSettingsState,
@@ -16,6 +16,9 @@ import {
 } from "@bb-plugins/review-request";
 import { styles } from "../../../../../packages/ui/src/styles";
 import { SlotFence } from "./SlotFence";
+import { loadComponents } from "../../../test/chunks";
+
+beforeAll(loadComponents);
 
 // Before motion.ts reads it: heights glide where `height: auto` interpolates.
 vi.hoisted(() => {

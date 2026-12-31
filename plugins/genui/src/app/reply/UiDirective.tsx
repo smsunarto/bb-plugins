@@ -9,6 +9,7 @@ import { useMotionScope } from "../components/kit/motion";
 import { DirectiveSkeleton } from "./DirectiveSkeleton";
 import { Fence, useThreadActions } from "./Fence";
 import { directiveStateKey, pilotStateKey } from "../block/reservedHeight";
+import { useSourceChunks } from "../chunks";
 import { useFixedRead } from "../reads";
 
 export function UiDirective({ attributes, message }: PluginMessageDirectiveProps) {
@@ -28,10 +29,11 @@ function StoredUi({
   const { data, error, isFetching, refetch } = useFixedRead("get_ui", { threadId, id });
   const actions = useThreadActions();
   const motion = useMotionScope();
+  const whole = useSourceChunks(data?.source ?? null, data?.language ?? "ui");
 
   if (data === null) return <Notice>This UI is no longer available.</Notice>;
-  if (data === undefined) {
-    if (error === null || isFetching)
+  if (data === undefined || !whole) {
+    if (data !== undefined || error === null || isFetching)
       return <DirectiveSkeleton {...motion} attributes={attributes} message={message} />;
     return (
       <Notice>

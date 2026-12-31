@@ -16,7 +16,7 @@ import {
 import { cn } from "@bb-plugins/ui/utils";
 import { ACCENT, finiteNumber, formatNumber, isObject, tone, type Tone } from "../../block/values";
 import type { Value } from "../../../core/language/types";
-import { FOCUS_RING } from "../inputs/inputs";
+import { FOCUS_RING } from "../kit/styles";
 import { EmptyState } from "../content/display";
 import {
   CHART_DRAW_MS,

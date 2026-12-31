@@ -66,13 +66,13 @@ import {
   AnswerControls,
   Button,
   ButtonGroup,
-  CAPTION,
-  FOCUS_RING,
   InMessageLine,
   SentLine,
-} from "../inputs/inputs";
+} from "../inputs/button";
+import { CAPTION, FOCUS_RING } from "../kit/styles";
 import { RISE, useEntrance } from "../kit/motion";
-import { Panel, QuietLine, ShowAll } from "../kit/kit";
+import { Panel, QuietLine } from "../kit/frame";
+import { ShowAll } from "../kit/show-all";
 import { keepTyping } from "../../block/keepTyping";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Input } from "@bb-plugins/ui/input";

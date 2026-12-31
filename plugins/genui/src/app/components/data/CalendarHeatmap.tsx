@@ -5,7 +5,7 @@
 // opens on the latest weeks.
 import { useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { cn } from "@bb-plugins/ui/utils";
-import { CAPTION, FOCUS_RING } from "../inputs/inputs";
+import { CAPTION, FOCUS_RING } from "../kit/styles";
 import { formatNumber, optionalText, tone, type Props } from "../../block/values";
 import {
   calendarLayout,

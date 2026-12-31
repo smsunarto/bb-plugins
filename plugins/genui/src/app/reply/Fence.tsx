@@ -16,7 +16,6 @@ import {
   type WorkingThread,
 } from "../../core/components/project/work-environment";
 import { useAnswerComposers } from "./answerSheet";
-import { AppBlock } from "../app-block/AppBlock";
 import { LiveUi, RenderFailure, type AnswerTarget } from "../block/LiveUi";
 import {
   useImageLoader,
@@ -25,6 +24,9 @@ import {
   useVideoLoader,
 } from "../block/useLoadedData";
 import { useReplyIndex, useSuperseded } from "./useSuperseded";
+import { loadingHeight } from "../block/reservedHeight";
+import { FromChunk } from "../FromChunk";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useMotionScope } from "../components/kit/motion";
 import { Loading } from "../components/kit/loading";
 
@@ -200,13 +202,22 @@ function AppFence({
   const superseded = useSuperseded(threadId, messageId);
   // Null while BB's outline is read: an app's answers stay open until it says.
   return (
-    <AppBlock
-      html={code}
-      ready={complete}
-      stateKey={stateKey}
-      answers={answers}
-      superseded={superseded === true}
-    />
+    <FromChunk
+      name="app"
+      loading={
+        <Skeleton className="my-3 w-full" style={{ height: loadingHeight(stateKey, "app") }} />
+      }
+    >
+      {({ AppBlock }) => (
+        <AppBlock
+          html={code}
+          ready={complete}
+          stateKey={stateKey}
+          answers={answers}
+          superseded={superseded === true}
+        />
+      )}
+    </FromChunk>
   );
 }
 

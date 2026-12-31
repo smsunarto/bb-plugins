@@ -7,8 +7,11 @@ import type {
   ComposerDraftSnapshot,
   PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { SlotFence } from "../../reply/SlotFence";
+import { loadComponents } from "../../../../test/chunks";
+
+beforeAll(loadComponents);
 
 declare const jsdom: { window: Window };
 

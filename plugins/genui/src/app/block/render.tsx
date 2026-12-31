@@ -1,30 +1,13 @@
 // Maps evaluated UiNodes onto the catalog components. A component's props
 // are what the evaluator built from its catalog entry (PropsOf); content
 // inside `any` and `list` params is read as it comes (see values.ts).
-import {
-  Component,
-  createElement,
-  lazy,
-  Suspense,
-  useContext,
-  type ComponentType,
-  type ReactNode,
-} from "react";
+import { Component, createElement, useContext, type ReactNode } from "react";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { COMPONENTS, type ComponentName } from "../../core/catalog";
 import type { CatalogComponentSpec } from "../../core/components/spec";
 import { isSourced, sourceCaption } from "../../core/language/source";
 import type { ComponentNode, PropsOf, UiNode } from "../../core/language/types";
-import { Acceptance } from "../components/evidence/Acceptance";
-import { Agents, Handoff, Retries, Waiting } from "../components/agent/agentWork";
-import { CalendarHeatmap } from "../components/data/CalendarHeatmap";
-import { Benchmark } from "../components/dev/Benchmark";
-import { Chart, Sparkline } from "../components/data/Chart";
-import { Changes } from "../components/project/changes";
-import { Code, Diagram, Diff, Snippet } from "../components/data/code";
-import { Commits } from "../components/project/commits";
-import { Compare } from "../components/evidence/Compare";
-import { Carousel, FollowUps, OptionCards, Swatches } from "../components/inputs/choose";
-import { Decision, Estimate, Plan } from "../components/manage/decisions";
+import { CHUNK_OF, isChunked, useChunk, type ChunkedName, type Renderer } from "../chunks";
 import { Callout, Icon, KeyValue, Timeline, Tree } from "../components/content/content";
 import {
   Badge,
@@ -36,48 +19,12 @@ import {
   Steps,
   Text,
 } from "../components/content/display";
-import { EditableTable } from "../components/inputs/EditableTable";
-import { Findings } from "../components/dev/Findings";
-import { Environments } from "../components/manage/environments";
-import { Calendar, List, Walkthrough } from "../components/content/explain";
-import {
-  DateInput,
-  ListEditor,
-  Radio,
-  Rating,
-  Stepper,
-  TextArea,
-} from "../components/inputs/fields";
-import { Form } from "../components/inputs/form";
-import {
-  Button,
-  ButtonGroup,
-  Checklist,
-  Choice,
-  Input,
-  Select,
-  Slider,
-  Toggle,
-  type GroupedButton,
-} from "../components/inputs/inputs";
-import { Card, Details, Divider, Grid, Row, Stack, Tabs } from "../components/layout/layout";
-import { Json } from "../components/project/Json";
-import { MapView } from "../components/media/Map";
-import { Gauge, SegmentedBar } from "../components/data/meters";
-import { Video } from "../components/media/Video";
 import { Image, useHeightHold } from "../components/content/media";
-import { Plugins } from "../components/evidence/plugins";
-import { Entity, Hotspots, Sources } from "../components/content/references";
-import { SourceLine } from "../components/layout/source";
 import { Table } from "../components/data/Table";
-import { Tests } from "../components/project/Tests";
-import { PullRequest } from "../components/project/pullRequest";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { Threads } from "../components/project/threads";
-import { Board, Roadmap, Status } from "../components/manage/tracking";
-import { Waterfall } from "../components/dev/Waterfall";
-import { Gallery, ImageSearch } from "../components/media/webMedia";
-import { Flashcards, Quiz, Timer } from "../components/widgets/widgets";
+import { Button, ButtonGroup, type GroupedButton } from "../components/inputs/button";
+import { Card, Details, Divider, Grid, Row, Stack, Tabs } from "../components/layout/layout";
+import { SourceLine } from "../components/layout/source";
+import { LoadFailure } from "../FromChunk";
 import {
   HalfWrittenContext,
   InTableContext,
@@ -86,24 +33,8 @@ import {
   OpenCallsContext,
 } from "./runtime";
 
-const VideoReview = lazy(async () => ({
-  default: (await import("../components/media/VideoReview")).VideoReview,
-}));
-
-/** A review's shape while its code loads: its title, recording and controls. */
-function VideoReviewPlaceholder() {
-  useHeightHold(true);
-  return (
-    <output aria-label="Loading the video review" className="flex min-w-0 flex-col gap-2">
-      <Skeleton className="h-7 w-48 max-w-full max-md:h-11 pointer-coarse:h-11" />
-      <Skeleton className="aspect-video max-h-[32rem] w-full rounded-lg" />
-      <Skeleton className="h-8 w-full max-md:h-11 pointer-coarse:h-11" />
-    </output>
-  );
-}
-
-/** One renderer per catalog component; a catalog entry without one fails to typecheck. */
-const RENDERERS: { readonly [N in ComponentName]: ComponentType<{ props: PropsOf<N> }> } = {
+/** The components every block has at hand; the rest are in chunks. One in neither fails to typecheck. */
+const RENDERERS: { readonly [N in Exclude<ComponentName, ChunkedName>]: Renderer<N> } = {
   Card,
   Row,
   Stack,
@@ -118,82 +49,41 @@ const RENDERERS: { readonly [N in ComponentName]: ComponentType<{ props: PropsOf
   Icon,
   KeyValue,
   Image,
-  Video,
-  VideoReview: ({ props }) => (
-    <Suspense fallback={<VideoReviewPlaceholder />}>
-      <VideoReview props={props} />
-    </Suspense>
-  ),
   File,
   Table,
-  Chart,
-  Sparkline,
   Progress,
   Steps,
   Timeline,
   Tree,
-  Code,
-  Snippet,
-  Diff,
-  Diagram,
-  Slider,
-  Stepper,
-  Toggle,
-  Choice,
-  Radio,
-  Select,
-  Checklist,
-  ListEditor,
-  Input,
-  TextArea,
-  DateInput,
-  Rating,
   Button,
-  Form,
-  Timer,
-  Quiz,
-  Flashcards,
-  Carousel,
-  OptionCards,
-  Swatches,
-  EditableTable,
-  FollowUps,
-  Entity,
-  Sources,
-  Hotspots,
-  Walkthrough,
-  List,
-  Calendar,
-  Gauge,
-  CalendarHeatmap,
-  SegmentedBar,
-  ImageSearch,
-  Gallery,
-  Map: MapView,
-  Changes,
-  Commits,
-  PullRequest,
-  Threads,
-  Tests,
-  Json,
-  Plan,
-  Decision,
-  Estimate,
-  Environments,
-  Board,
-  Roadmap,
-  Status,
-  Findings,
-  Benchmark,
-  Waterfall,
-  Compare,
-  Plugins,
-  Acceptance,
-  Handoff,
-  Agents,
-  Retries,
-  Waiting,
 };
+
+/** A component whose code comes in a chunk: its place is held until the chunk arrives. */
+function Chunked<N extends ChunkedName>({ type, props }: { type: N; props: PropsOf<N> }) {
+  const { chunk, failed, retry } = useChunk(CHUNK_OF[type]);
+  useHeightHold(chunk === undefined);
+  if (chunk === undefined)
+    return failed ? (
+      <LoadFailure what={type} onRetry={retry} />
+    ) : type === "VideoReview" ? (
+      <VideoReviewPlaceholder />
+    ) : (
+      <LoadingPlaceholder path={type} component={type} />
+    );
+  // CHUNK_OF only names a chunk that exports this component's renderer (ChunkWith in chunks.ts).
+  return createElement((chunk as unknown as Record<N, Renderer<N>>)[type], { props });
+}
+
+/** A review's shape while its code loads: its title, recording and controls. */
+function VideoReviewPlaceholder() {
+  return (
+    <output aria-label="Loading the video review" className="flex min-w-0 flex-col gap-2">
+      <Skeleton className="h-7 w-48 max-w-full max-md:h-11 pointer-coarse:h-11" />
+      <Skeleton className="aspect-video max-h-[32rem] w-full rounded-lg" />
+      <Skeleton className="h-8 w-full max-md:h-11 pointer-coarse:h-11" />
+    </output>
+  );
+}
 
 /**
  * `captioned: false` leaves out the source line, for a parent that shows one
@@ -224,9 +114,9 @@ function content(node: UiNode, captioned: boolean): ReactNode {
 }
 
 /**
- * Generic over the component name, so `RENDERERS[node.type]` and `node.props`
- * meet as one `PropsOf<N>`; looked up by the whole ComponentName union they
- * would not pair. createElement rather than JSX: React's JSX typing
+ * Generic over the component name, so a renderer and `node.props` meet as one
+ * `PropsOf<N>`; looked up by the whole ComponentName union they would not
+ * pair. createElement rather than JSX: React's JSX typing
  * (LibraryManagedAttributes) cannot resolve a component type that is still
  * generic.
  */
@@ -234,7 +124,10 @@ function renderComponent<N extends ComponentName>(
   node: ComponentNode<N>,
   captioned: boolean,
 ): ReactNode {
-  const element = createElement(RENDERERS[node.type], { props: node.props });
+  const { type, props } = node;
+  const element = isChunked(type)
+    ? createElement(Chunked, { type, props } as never)
+    : createElement(RENDERERS[type as keyof typeof RENDERERS] as Renderer<N>, { props });
   if ((COMPONENTS[node.type] as CatalogComponentSpec).keyed === true)
     return <NodeKeyContext value={node.key}>{element}</NodeKeyContext>;
   if (isSourced(node.type)) {

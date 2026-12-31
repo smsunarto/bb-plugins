@@ -35,7 +35,7 @@ import {
   stepperValue,
 } from "./fieldLogic";
 import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
-import { CAPTION, CAPTION_LINE, FOCUS_RING, ROW_TARGET } from "./inputs";
+import { CAPTION, CAPTION_LINE, FOCUS_RING, ROW_TARGET } from "../kit/styles";
 import { RISE, useEntrance } from "../kit/motion";
 import { keepTyping } from "../../block/keepTyping";
 

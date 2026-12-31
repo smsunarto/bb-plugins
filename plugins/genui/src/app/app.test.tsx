@@ -6,12 +6,15 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { rememberHeight } from "./block/reservedHeight";
+import { loadChunk } from "./chunks";
+import { loadComponents } from "../../test/chunks";
 
 type Slot = ReturnType<typeof renderSlot>;
 let app: Awaited<ReturnType<typeof loadPluginApp>>;
 const slots: Slot[] = [];
 beforeAll(async () => {
   app = await loadPluginApp(() => import("./app"));
+  await Promise.all([loadChunk("reply"), loadComponents()]);
 }, 60_000);
 beforeEach(() => {
   vi.stubGlobal(

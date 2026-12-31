@@ -164,3 +164,14 @@ export interface Program {
    */
   readonly questions?: ReadonlySet<Expr>;
 }
+
+/** The components, actions and functions `statements` call, by name, once per call and outermost first. */
+export function calledNames(statements: readonly { readonly value: Expr }[]): string[] {
+  const names: string[] = [];
+  const visit = (expr: Expr): void => {
+    if (expr.type === "call") names.push(expr.name);
+    childrenOf(expr).forEach(visit);
+  };
+  for (const { value } of statements) visit(value);
+  return names;
+}

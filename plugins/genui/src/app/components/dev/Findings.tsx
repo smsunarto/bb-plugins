@@ -57,26 +57,22 @@ import {
   type Tone,
 } from "../../block/values";
 import { actionIntent, sendEffect } from "../inputs/action-logic";
+import { acceptStrings, Chevron, Disclosure } from "../kit/disclosure";
+import { CodeExcerpt, useFileText, type MarkTone } from "../kit/excerpt";
 import {
-  acceptStrings,
-  Chevron,
-  CodeExcerpt,
-  Disclosure,
   OpenFileButton,
-  ReportFrame,
   ReportPathsContext,
-  Segmented,
   ShownPath,
   shownPath as pathShown,
   useFileOpener,
-  useFileText,
   useShownPath,
   useWorkspaceRoot,
-  type MarkTone,
-} from "../kit/kit";
+} from "../kit/paths";
+import { ReportFrame, Segmented } from "../kit/frame";
 import { Code, Diff } from "../data/code";
 import { EmptyState, ErrorLine, Prose } from "../content/display";
-import { ActionGlyph, ActionHint, FOCUS_RING } from "../inputs/inputs";
+import { ActionGlyph, ActionHint } from "../inputs/button";
+import { FOCUS_RING } from "../kit/styles";
 import { FADE, GROW_X, RISE, useEntrance } from "../kit/motion";
 import { keepTyping } from "../../block/keepTyping";
 import { Badge } from "@bb-plugins/ui/badge";

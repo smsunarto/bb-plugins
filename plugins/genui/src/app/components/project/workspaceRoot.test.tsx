@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { UiRuntimeContext, type UiRuntime } from "../../block/runtime";
-import { useWorkspaceRoot } from "../kit/kit";
+import { useWorkspaceRoot } from "../kit/paths";
 
 // bb's live thread and environment state, as experimental_useThread and
 // experimental_useEnvironment report it: a change re-renders every reader.

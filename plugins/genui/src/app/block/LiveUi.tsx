@@ -54,7 +54,7 @@ import {
   type UiRuntime,
 } from "./runtime";
 import { openableLink } from "../components/inputs/action-logic";
-import { HintProvider } from "../components/inputs/inputs";
+import { HintProvider } from "../components/inputs/button";
 import {
   EntranceContext,
   newStreamCadence,

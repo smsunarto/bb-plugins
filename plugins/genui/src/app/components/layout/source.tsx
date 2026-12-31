@@ -3,9 +3,9 @@ import { toast } from "sonner";
 import { cn } from "@bb-plugins/ui/utils";
 import { sourceFileLabel, type SourceCaption } from "../../../core/language/source";
 import { useUiRuntime } from "../../block/runtime";
-import { FOCUS_RING } from "../inputs/inputs";
+import { FOCUS_RING } from "../kit/styles";
 import { FADE, useEntrance } from "../kit/motion";
-import { useOpenUrl } from "../kit/kit";
+import { useOpenUrl } from "../kit/links";
 import { WithTooltip } from "../kit/iconButton";
 
 const LINK = cn(

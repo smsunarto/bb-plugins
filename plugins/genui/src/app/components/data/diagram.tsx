@@ -27,7 +27,7 @@ import { useUiRuntime } from "../../block/runtime";
 import { ACCENT } from "../../block/values";
 import { Prose } from "../content/display";
 import { detailFor, mermaidNodeId, type DiagramDetail } from "../content/explain-logic";
-import { FOCUS_RING } from "../inputs/inputs";
+import { FOCUS_RING } from "../kit/styles";
 import { SMOOTH_HEIGHT_CLASS, useSmoothHeight } from "../kit/motion";
 import { sketchPalette, type SketchPalette } from "./sketch";
 import { diagramPicture } from "./diagramPicture";

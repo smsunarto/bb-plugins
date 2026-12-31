@@ -25,16 +25,15 @@ import {
 import { CardDepthContext, useUiRuntime } from "../../block/runtime";
 import { formatNumber, optionalText, type Props } from "../../block/values";
 import { EmptyState, ErrorLine } from "../content/display";
+import { Chevron, Disclosure as KitDisclosure } from "../kit/disclosure";
 import {
-  Chevron,
-  Disclosure as KitDisclosure,
   ReportPathsContext,
   ShownPath,
   useFileOpener,
   useShownPath,
   useWorkspaceRoot,
-} from "../kit/kit";
-import { CAPTION, FOCUS_RING } from "../inputs/inputs";
+} from "../kit/paths";
+import { CAPTION, FOCUS_RING } from "../kit/styles";
 import { FADE, GROW_X, RISE, useEntrance } from "../kit/motion";
 import { Button } from "@bb-plugins/ui/button";
 import { IconButton, WithTooltip } from "../kit/iconButton";

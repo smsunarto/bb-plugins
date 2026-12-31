@@ -5,7 +5,8 @@ import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { SnippetShown } from "../../../core/components/data/snippet";
 import { GalleryDrawingHeight, UiRuntimeContext, type UiRuntime } from "../../block/runtime";
-import { Snippet, useDrawnHeight } from "./code";
+import { Snippet } from "./code";
+import { useDrawnHeight } from "./drawing";
 
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   ...(await importOriginal<typeof PluginSdkApp>()),

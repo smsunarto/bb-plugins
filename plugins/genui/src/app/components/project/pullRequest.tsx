@@ -18,7 +18,7 @@ import {
 import type { PropsOf } from "../../../core/language/types";
 import { useUiRuntime } from "../../block/runtime";
 import { STATE_ICON, STATE_TEXT, useThreadStatuses } from "../manage/environments";
-import { CAPTION, FOCUS_RING } from "../inputs/inputs";
+import { CAPTION, FOCUS_RING } from "../kit/styles";
 
 interface Item {
   readonly text: string;

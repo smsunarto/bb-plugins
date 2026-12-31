@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { failedRead } from "@bb-plugins/testing/unanswered";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { EnvironmentDetail, EnvironmentInfo } from "../../core/components/manage/environments";
 import { threadTag } from "../../core/components/project/sourceControl";
 // workaround:genui/lazy-markdown-height begin
@@ -13,6 +13,9 @@ import { Prose } from "../components/content/display";
 import { GalleryFooter } from "./FrameFooter";
 import { rememberHeight } from "./reservedHeight";
 import { SlotFence } from "../reply/SlotFence";
+import { loadComponents } from "../../../test/chunks";
+
+beforeAll(loadComponents);
 
 /** The elements on screen now, called back at once and again by `rowsReappear`. */
 const observers = new Set<{ appear(on: boolean): void }>();
@@ -1544,17 +1547,6 @@ describe("a text drawn by bb's Markdown", () => {
   });
 });
 // workaround:genui/lazy-markdown-height end
-
-describe("VideoReview", () => {
-  it("holds a review's shape while its code loads", () => {
-    const { container } = block('VideoReview([{name: "Orbit", after: "orbit.mp4", fps: 30}])', {
-      rpc: { load_video: held },
-    });
-    const review = waits(container, "Loading the video review")!;
-    expect(review.querySelector(".aspect-video")).not.toBeNull();
-    expect(review.children).toHaveLength(3);
-  });
-});
 
 describe("a gallery example's Source panel", () => {
   it("shimmers for a file being read", () => {

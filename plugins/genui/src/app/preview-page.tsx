@@ -2,9 +2,11 @@
 // opening BB, connecting to the user's account or exposing any live RPCs.
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { compile } from "../core/language";
+import { calledNames } from "../core/language/ast";
 import type { PreviewData, PreviewPage } from "../contract/preview";
 import { LiveUi } from "./block/LiveUi";
 import { useImageLoader } from "./block/useLoadedData";
+import { chunksOf, loadChunk } from "./chunks";
 
 function Preview({ source, files }: PreviewData) {
   const loadImage = useImageLoader("gallery");
@@ -30,7 +32,10 @@ function Preview({ source, files }: PreviewData) {
   );
 }
 
-export const mount: PreviewPage["mount"] = (data) => {
+export const mount: PreviewPage["mount"] = async (data) => {
+  // The names as compiled: a misspelled one is corrected in place.
+  const components = calledNames(compile(data.source).statements);
+  await Promise.all(chunksOf(components).map((name) => loadChunk(name)));
   const images = new Map(data.images);
   const unavailable = () => ({ ok: false, error: "Unavailable in offline preview" });
   renderSlot({ component: Preview }, data, {

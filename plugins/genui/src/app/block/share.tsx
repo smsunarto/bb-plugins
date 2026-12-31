@@ -2,9 +2,7 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { experimental_useThread as useThread, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { ShareIcon, useShareAction } from "@bb-plugins/ui/share-button";
 import { canShare, resolveHttpShareUrl, type SharePayload } from "@bb-plugins/ui/lib/native-shell";
-import { appTitle } from "../../core/app-block/appDocument";
 import { IconButton, type IconButtonProps } from "../components/kit/iconButton";
-import type { AnswerTarget } from "./LiveUi";
 
 /**
  * True inside a top-level titled Card that already owns Share for its surface,
@@ -13,7 +11,7 @@ import type { AnswerTarget } from "./LiveUi";
 const CardShareContext = createContext(false);
 
 /** Memoized per-mount read of share capability. */
-function useCanShare(): boolean {
+export function useCanShare(): boolean {
   return useMemo(() => canShare(), []);
 }
 
@@ -24,7 +22,7 @@ function useCanShare(): boolean {
  * archived). Never falls back to another thread, so hidden side-chat threads,
  * archived threads, and gallery previews hide Share.
  */
-function useThreadSharePayload(title: string | null, threadId: string): SharePayload | null {
+export function useThreadSharePayload(title: string | null, threadId: string): SharePayload | null {
   const { thread } = useThread(threadId);
   const navigate = useBbNavigate();
   const listed = thread !== null && thread.visibility === "visible" && thread.archivedAt === null;
@@ -103,42 +101,4 @@ export function CardShare({ threadId, ...props }: CardShareProps & { threadId: s
   const available = useCanShare();
   if (!available || threadId === null) return <CardShareFrame {...props} payload={null} />;
   return <SubscribedCardShare {...props} threadId={threadId} />;
-}
-
-function AppShareButtonInner({
-  html,
-  threadId,
-  full,
-}: {
-  html: string;
-  threadId: string;
-  full: boolean;
-}) {
-  const title = useMemo(() => appTitle(html) || "App", [html]);
-  const payload = useThreadSharePayload(title, threadId);
-  if (payload === null) return null;
-  return (
-    <span className="inline-flex" title={full ? "Share app" : undefined}>
-      <ShareActionButton label="Share app" payload={payload} />
-    </span>
-  );
-}
-
-/**
- * Share control for an ```app block. Shares the thread's canonical URL only
- * (never clipped HTML), and reads its thread only when sharing is available
- * inside a thread.
- */
-export function AppShareButton({
-  html,
-  target,
-  full,
-}: {
-  html: string;
-  target: AnswerTarget;
-  full: boolean;
-}) {
-  const available = useCanShare();
-  if (!available || target.kind !== "thread") return null;
-  return <AppShareButtonInner html={html} threadId={target.threadId} full={full} />;
 }

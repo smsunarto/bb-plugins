@@ -26,7 +26,7 @@ import {
 import { useUiRuntime } from "../../block/runtime";
 import { formatNumber, TONE_BADGE, type Props, type Tone } from "../../block/values";
 import { ErrorLine } from "../content/display";
-import { FOCUS_RING } from "../inputs/inputs";
+import { FOCUS_RING } from "../kit/styles";
 import { usePersistedState } from "../../block/usePersistedState";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "../kit/motion";
 import { ratioBlocks } from "./project-logic";
@@ -36,13 +36,11 @@ import {
   FreshnessPlaceholder,
   LoadingRows,
   NeedsThread,
-  Panel,
-  QuietLine,
-  ShowAll,
-  ShowAllPlaceholder,
   useNow,
   useVisible,
-} from "../kit/kit";
+} from "../kit/live";
+import { Panel, QuietLine } from "../kit/frame";
+import { ShowAll, ShowAllPlaceholder } from "../kit/show-all";
 import { useProjectRead } from "./useProjectRead";
 import { Badge } from "@bb-plugins/ui/badge";
 import { IconButton } from "../kit/iconButton";

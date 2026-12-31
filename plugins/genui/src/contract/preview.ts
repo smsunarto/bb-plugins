@@ -13,5 +13,6 @@ export interface PreviewData {
 
 /** The bundle's global. */
 export interface PreviewPage {
-  mount(data: PreviewData): void;
+  /** Resolves once the block is on the page, with the code of every component it uses. */
+  mount(data: PreviewData): Promise<void>;
 }

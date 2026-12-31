@@ -10,7 +10,7 @@ import { AnswersContext, UiRuntimeContext, type UiRuntime } from "../../block/ru
 import type { Props } from "../../block/values";
 import { FollowUps } from "./choose";
 import { List } from "../content/explain";
-import { Button } from "./inputs";
+import { Button } from "./button";
 
 // BB draws icons; here each is an element naming its icon, in place.
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({

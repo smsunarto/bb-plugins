@@ -28,7 +28,7 @@ import {
   type TreeRow,
 } from "../../../core/components/content/content-model";
 import { ErrorLine, Prose } from "./display";
-import { TREE_INDENT, TreeChevron, TreeIndentGuides, useTreeFocus } from "../kit/kit";
+import { TREE_INDENT, TreeChevron, TreeIndentGuides, useTreeFocus } from "../kit/tree";
 import { FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "../kit/motion";
 
 /** A faint wash of the tone behind the note, and the icon that names it. */

@@ -2,12 +2,15 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { useEffect, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppBlock } from "../app-block/AppBlock";
 import { Code, Snippet } from "../components/data/code";
 import { GalleryFooter } from "./FrameFooter";
 import { UiRuntimeContext, type UiRuntime } from "./runtime";
 import { SlotFence } from "../reply/SlotFence";
+import { loadComponents } from "../../../test/chunks";
+
+beforeAll(loadComponents);
 
 declare const jsdom: { window: Window & typeof globalThis };
 

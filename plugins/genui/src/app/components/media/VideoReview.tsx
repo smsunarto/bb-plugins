@@ -22,7 +22,7 @@ import { useHeldPlace } from "../../block/heldPlace";
 import { useUiRuntime } from "../../block/runtime";
 import { ACCENT, type Props } from "../../block/values";
 import { ErrorLine } from "../content/display";
-import { Segmented } from "../kit/kit";
+import { Segmented } from "../kit/frame";
 import { useHeightHold } from "../content/media";
 import { NO_BB_SWIPE } from "./viewer";
 import { ReviewPlayback } from "./video-review-playback";

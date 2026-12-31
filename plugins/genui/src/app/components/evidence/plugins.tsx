@@ -27,10 +27,10 @@ import {
   Freshness,
   FreshnessPlaceholder,
   LoadingRows,
-  Panel,
   useNow,
   useVisible,
-} from "../kit/kit";
+} from "../kit/live";
+import { Panel } from "../kit/frame";
 import { LiveDot } from "../project/threads";
 import { useProjectRead } from "../project/useProjectRead";
 import { Badge } from "@bb-plugins/ui/badge";

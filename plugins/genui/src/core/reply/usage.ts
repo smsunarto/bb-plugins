@@ -1,6 +1,6 @@
 // Counts which components a reply's blocks use, by name only: no text, value
 // or path from a block leaves this module.
-import type { Expr, Statement } from "../language/ast";
+import { calledNames } from "../language/ast";
 import { COMPONENTS, componentSpec, TAUGHT_COMPONENTS, type ComponentName } from "../catalog";
 import type { ComponentGroup } from "../components/spec";
 import { compile } from "../language/index";
@@ -64,54 +64,6 @@ export function addUsage(a: Usage, b: Usage): Usage {
     broken: a.broken + b.broken,
     components,
   };
-}
-
-/** Calls `visit` with every component, action and function call in `expr`, outermost first. */
-function eachCall(expr: Expr, visit: (call: Extract<Expr, { type: "call" }>) => void): void {
-  const walk = (inner: Expr) => eachCall(inner, visit);
-  switch (expr.type) {
-    case "literal":
-    case "state":
-    case "ident":
-      return;
-    case "template":
-      return expr.parts.forEach(walk);
-    case "list":
-      return expr.items.forEach(walk);
-    case "object":
-      return expr.entries.forEach((entry) => walk(entry.value));
-    case "unary":
-      return walk(expr.operand);
-    case "binary":
-      walk(expr.left);
-      return walk(expr.right);
-    case "conditional":
-      walk(expr.test);
-      walk(expr.then);
-      return walk(expr.else);
-    case "member":
-      return walk(expr.object);
-    case "index":
-      walk(expr.object);
-      return walk(expr.index);
-    case "arrow":
-      return walk(expr.body);
-    case "method":
-      walk(expr.object);
-      break;
-    case "call":
-      visit(expr);
-      break;
-  }
-  expr.args.forEach(walk);
-  expr.named.forEach((arg) => walk(arg.value));
-}
-
-/** The names a spec calls, once per call. */
-function calledNames(statements: readonly Statement[]): string[] {
-  const names: string[] = [];
-  for (const statement of statements) eachCall(statement.value, (call) => names.push(call.name));
-  return names;
 }
 
 function blockUsage({ source, language }: StoredUi, tool: number): Usage {

@@ -10,9 +10,12 @@ import type {
   ComposerMention,
   PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { sheetFor } from "./answerSheet";
 import { SlotFence } from "./SlotFence";
+import { loadComponents } from "../../../test/chunks";
+
+beforeAll(loadComponents);
 
 /** Vitest's jsdom environment exposes the JSDOM instance; only its window is used here. */
 declare const jsdom: { window: Window };

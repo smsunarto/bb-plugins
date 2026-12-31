@@ -41,8 +41,10 @@ import { HalfWrittenContext, isHalfWritten, OpenCallsContext } from "../../block
 import { nodes, optionalText, TONE_TEXT, type Props, type Tone } from "../../block/values";
 import { ErrorLine, Prose as ReservedProse } from "../content/display";
 import { ToolText } from "../dev/Findings";
-import { Chevron, Disclosure, Panel, useVisible } from "../kit/kit";
-import { answerTexts } from "../inputs/inputs";
+import { Chevron, Disclosure } from "../kit/disclosure";
+import { Panel } from "../kit/frame";
+import { useVisible } from "../kit/live";
+import { answerTexts } from "../inputs/button";
 import { RISE, useEntrance, type Entrance } from "../kit/motion";
 
 // ---------------------------------------------------------------------------

@@ -48,6 +48,7 @@ import {
   useTextLoader,
   useVideoLoader,
 } from "../block/useLoadedData";
+import { useSourceChunks } from "../chunks";
 import { useMotionScope } from "../components/kit/motion";
 import { seedHeight } from "../block/reservedHeight";
 import { UsageSkeleton } from "./UsageSkeleton";
@@ -515,7 +516,9 @@ function Example({
   // Only the size it renders at untouched is remembered: an opened Source panel or Details is not its size.
   const touched = useRef(false);
   const ready = source !== undefined || listed;
-  const shown = (near || eager) && ready;
+  const due = near || eager;
+  const whole = useSourceChunks((due ? source : undefined) ?? null, "ui");
+  const shown = due && ready && (whole || source === undefined);
 
   // On screen or coming near: wait for a turn in the mount queue, on-screen
   // examples first (shimmering meanwhile), so a jump across the page never

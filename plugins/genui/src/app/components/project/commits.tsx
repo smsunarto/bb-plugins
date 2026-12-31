@@ -14,7 +14,7 @@ import { useUiRuntime } from "../../block/runtime";
 import { formatNumber, type Props } from "../../block/values";
 import { CommitChanges } from "./changes";
 import { ErrorLine } from "../content/display";
-import { FOCUS_RING } from "../inputs/inputs";
+import { FOCUS_RING } from "../kit/styles";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "../kit/motion";
 import {
   EXACT_TIME,
@@ -23,12 +23,11 @@ import {
   FreshnessPlaceholder,
   LoadingRows,
   NeedsThread,
-  Panel,
-  QuietLine,
-  ShowAll,
   useNow,
   useVisible,
-} from "../kit/kit";
+} from "../kit/live";
+import { Panel, QuietLine } from "../kit/frame";
+import { ShowAll } from "../kit/show-all";
 import { useProjectRead } from "./useProjectRead";
 
 /** Commits listed before "Show all" when no limit is given. */

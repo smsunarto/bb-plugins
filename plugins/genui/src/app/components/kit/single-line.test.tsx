@@ -11,8 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { InTableContext, UiRuntimeContext, type UiRuntime } from "../../block/runtime";
 import { EvidenceLink } from "../evidence/Acceptance";
 import { Badge } from "../content/display";
-import { CAPTION_LINE } from "../inputs/inputs";
-import { Heading } from "./kit";
+import { CAPTION_LINE } from "./styles";
+import { Heading } from "./frame";
 import { Tabs } from "../layout/layout";
 
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({

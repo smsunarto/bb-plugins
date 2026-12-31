@@ -17,7 +17,7 @@ import {
 } from "../../block/runtime";
 import { actionIntent } from "./action-logic";
 import { FormValidationContext } from "./fieldValidation";
-import { ActionGlyph, ActionHint, AnswerControls, InMessageLine, SentLine } from "./inputs";
+import { ActionGlyph, ActionHint, AnswerControls, InMessageLine, SentLine } from "./button";
 
 /**
  * Disabled fields keep their values legible: no UA graying (Safari dims

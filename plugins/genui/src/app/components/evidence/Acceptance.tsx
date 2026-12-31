@@ -45,20 +45,13 @@ import {
 } from "../../block/runtime";
 import { propsKey, usePersistedState } from "../../block/usePersistedState";
 import { formatNumber, TONE_TEXT, type Props } from "../../block/values";
-import {
-  CodeExcerpt,
-  Disclosure,
-  ReportPathsContext,
-  Segmented,
-  ShowAll,
-  ShownPath,
-  useFileOpener,
-  useFileText,
-  useWorkspaceRoot,
-  type MarkTone,
-} from "../kit/kit";
+import { CodeExcerpt, useFileText, type MarkTone } from "../kit/excerpt";
+import { Disclosure } from "../kit/disclosure";
+import { ReportPathsContext, ShownPath, useFileOpener, useWorkspaceRoot } from "../kit/paths";
+import { Segmented } from "../kit/frame";
+import { ShowAll } from "../kit/show-all";
 import { EmptyState, ErrorLine, Prose } from "../content/display";
-import { CAPTION, FOCUS_RING } from "../inputs/inputs";
+import { CAPTION, FOCUS_RING } from "../kit/styles";
 import { useImageUrl } from "../content/media";
 import {
   FADE,

@@ -24,9 +24,11 @@ import { actionIntent } from "../inputs/action-logic";
 import { TONE_STROKE } from "../data/chartKit";
 import { EmptyState, ErrorLine } from "../content/display";
 import { WithTooltip } from "../kit/iconButton";
-import { ActionHint, FOCUS_RING } from "../inputs/inputs";
+import { ActionHint } from "../inputs/button";
+import { FOCUS_RING } from "../kit/styles";
 import { GROW_X, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "../kit/motion";
-import { Frame, gridLines, Heading, Quiet, useOpenUrl } from "../kit/kit";
+import { Frame, gridLines, Heading, Quiet } from "../kit/frame";
+import { useOpenUrl } from "../kit/links";
 import { useReviewLinks } from "../../block/reviewLinks";
 
 /** Rows shown before "Show N more", and how many each press adds. */

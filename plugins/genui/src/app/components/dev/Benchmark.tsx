@@ -61,9 +61,9 @@ import {
 } from "../../block/values";
 import { GROW, useWidth } from "../data/chartKit";
 import { EmptyState, ErrorLine } from "../content/display";
-import { FOCUS_RING } from "../inputs/inputs";
+import { FOCUS_RING } from "../kit/styles";
 import { GROW_X, RISE, useEntrance } from "../kit/motion";
-import { Frame, gridLines, Heading, Quiet } from "../kit/kit";
+import { Frame, gridLines, Heading, Quiet } from "../kit/frame";
 
 /** Rows shown before "Show N more". */
 const ROW_PAGE = 30;

@@ -57,9 +57,12 @@ import {
 import { actionIntent } from "../inputs/action-logic";
 import { CHAR_WIDTH, useWidth } from "../data/chartKit";
 import { EmptyState, ErrorLine, Prose } from "../content/display";
-import { ActionHint, FOCUS_RING } from "../inputs/inputs";
+import { ActionHint } from "../inputs/button";
+import { FOCUS_RING } from "../kit/styles";
 import { EASE_OUT_EXPO, GROW_X, RISE, useEntrance } from "../kit/motion";
-import { Frame, QuietLine, ShowAll, useOpenUrl } from "../kit/kit";
+import { Frame, QuietLine } from "../kit/frame";
+import { ShowAll } from "../kit/show-all";
+import { useOpenUrl } from "../kit/links";
 import { Button } from "@bb-plugins/ui/button";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Item, ItemGroup } from "@bb-plugins/ui/item";

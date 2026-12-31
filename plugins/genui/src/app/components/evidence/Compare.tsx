@@ -48,9 +48,10 @@ import {
   type Region,
 } from "./compare-logic";
 import { EmptyState, ErrorLine } from "../content/display";
-import { FOCUS_RING } from "../inputs/inputs";
+import { FOCUS_RING } from "../kit/styles";
 import { decodedSize, imageSource, imageTarget, useImageUrl } from "../content/media";
-import { Frame, Heading, Quiet, Segmented, useOpenUrl } from "../kit/kit";
+import { Frame, Heading, Quiet, Segmented } from "../kit/frame";
+import { useOpenUrl } from "../kit/links";
 import { compareActivation } from "./comparePreview";
 import { NO_BB_SWIPE, useViewer } from "../media/viewer";
 import {

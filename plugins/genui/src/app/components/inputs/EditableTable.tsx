@@ -21,7 +21,7 @@ import {
 } from "../../../core/components/inputs/choose-logic";
 import { EmptyState, ErrorLine } from "../content/display";
 import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
-import { CAPTION_LINE } from "./inputs";
+import { CAPTION_LINE } from "../kit/styles";
 import { RISE, useEntrance } from "../kit/motion";
 import { Input } from "@bb-plugins/ui/input";
 import { Label } from "@bb-plugins/ui/label";

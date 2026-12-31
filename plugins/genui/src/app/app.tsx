@@ -1,6 +1,6 @@
 // bb-plugin-genui frontend. Agents send UI through the render_ui tool and put its
 // `::ui{id="…"}` line in their reply, or write ```ui and ```app blocks there. BB
-// hands the line to UiDirective and the fences to SlotFence.
+// hands both to reply/reply.tsx, which loads what draws them (chunks.ts).
 // The Gen-UI Gallery page renders the example specs in gallery/.
 //
 // Compiled by `bb plugin build` into dist/app.js + dist/app.css. React and
@@ -8,11 +8,12 @@
 // bundled), so this file must be loaded by BB, not imported directly.
 import "./app.css";
 import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
-import { loadRenderers, ReplyDirective, ReplyFence } from "./reply/reply";
+import { loadChunk } from "./chunks";
+import { ReplyDirective, ReplyFence } from "./reply/reply";
 import type { FenceLanguage } from "../core/reply/reply";
 
 const FENCE_LANGUAGES: readonly FenceLanguage[] = ["ui", "app"];
-const Gallery = experimental_lazy(async () => ({ default: (await loadRenderers()).Gallery }));
+const Gallery = experimental_lazy(async () => ({ default: (await loadChunk("gallery")).Gallery }));
 
 export default definePluginApp((app) => {
   app.slots.experimental_codeFenceRenderer({

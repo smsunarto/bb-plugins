@@ -5,7 +5,8 @@ import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { UiRuntimeContext, type UiRuntime } from "../../block/runtime";
 import { InteractivePlot } from "../data/chartKit";
-import { TREE_INDENT, TreeIndentGuides, useOpenUrl, useTreeFocus } from "./kit";
+import { TREE_INDENT, TreeIndentGuides, useTreeFocus } from "./tree";
+import { useOpenUrl } from "./links";
 
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   ...(await importOriginal<typeof PluginSdkApp>()),

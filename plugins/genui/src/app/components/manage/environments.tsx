@@ -68,7 +68,7 @@ import {
   pullToShow,
   shownEnvironments,
 } from "./environments-logic";
-import { FOCUS_RING } from "../inputs/inputs";
+import { FOCUS_RING } from "../kit/styles";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "../kit/motion";
 import {
   EXACT_TIME,
@@ -76,12 +76,11 @@ import {
   Freshness,
   FreshnessPlaceholder,
   NeedsThread,
-  Panel,
-  QuietLine,
-  ShowAll,
   useNow,
   useVisible,
-} from "../kit/kit";
+} from "../kit/live";
+import { Panel, QuietLine } from "../kit/frame";
+import { ShowAll } from "../kit/show-all";
 import { LiveDot, statusTone } from "../project/threads";
 import { useProjectRead } from "../project/useProjectRead";
 import { useLastGood, useRead } from "../../reads";

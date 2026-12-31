@@ -8,8 +8,8 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
 import { useUiRuntime } from "../../block/runtime";
 import { formatNumber, optionalText, type Props } from "../../block/values";
-import { FOCUS_RING } from "../inputs/inputs";
-import { TREE_INDENT, TreeChevron, TreeIndentGuides, useTreeFocus } from "../kit/kit";
+import { FOCUS_RING } from "../kit/styles";
+import { TREE_INDENT, TreeChevron, TreeIndentGuides, useTreeFocus } from "../kit/tree";
 import {
   CHILD_PAGE,
   copyText,

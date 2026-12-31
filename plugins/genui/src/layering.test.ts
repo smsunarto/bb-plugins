@@ -3,7 +3,7 @@
  * importing against that direction, by whatever form of import, fails here
  * before it couples two tiers. Tests that need two tiers live in `test/`.
  */
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -73,6 +73,68 @@ describe("specifiers", () => {
     ['// import { a } from "../server/server";\n/* import "./x"; */', []],
   ])("reads %j", (source, expected) => {
     expect(specifiers(source)).toEqual(expected);
+  });
+});
+
+/** The files a page fetches with `entry`: what it imports statically, and what those do. */
+function comesWith(entry: string): string[] {
+  const seen = new Set<string>();
+  const follow = (path: string): void => {
+    const file = [path, `${path}.ts`, `${path}.tsx`, join(path, "index.ts")].find(
+      (candidate) => /\.tsx?$/.test(candidate) && existsSync(candidate),
+    );
+    if (file === undefined || seen.has(file)) return;
+    seen.add(file);
+    const code = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
+    for (const [statement, specifier = ""] of code.matchAll(
+      /^\s*(?:import|export)\b(?!\s+type\b)[^;"'`]*?(?:\bfrom\s*)?["']([^"']+)["']/gm,
+    )) {
+      const named = /\{([^}]*)\}/.exec(statement)?.[1];
+      const onlyTypes =
+        named !== undefined &&
+        !/^\s*import\s+\w/.test(statement) &&
+        named.split(",").every((name) => name.trim() === "" || /^\s*type\s/.test(name));
+      if (specifier.startsWith(".") && !onlyTypes) follow(resolve(dirname(file), specifier));
+    }
+  };
+  follow(join(SRC, entry));
+  return [...seen].map((file) => relative(SRC, file));
+}
+
+describe("chunks", () => {
+  /** Every module app/chunks.ts loads on demand, but the two every reply and the gallery start from. */
+  const onDemand = [
+    ...readFileSync(join(SRC, "app/chunks.ts"), "utf8").matchAll(/import\("\.\/([^"]+)"\)/g),
+  ].flatMap(([, path = ""]) => (path.endsWith("renderers") ? [] : [`app/${path}`]));
+  const withReply = comesWith("app/reply/renderers");
+
+  it("reads the chunk table and the files behind an entry", () => {
+    expect(onDemand).toContain("app/components/data/charts");
+    expect(withReply).toContain("app/components/data/Table.tsx");
+    expect(withReply).toContain("core/language/evaluate.ts");
+  });
+
+  it("keep a plain block free of the components it doesn't draw", () => {
+    const early = onDemand.flatMap((path) => {
+      const barrel = readFileSync(
+        [`${path}.ts`, `${path}.tsx`].map((file) => join(SRC, file)).find(existsSync)!,
+        "utf8",
+      );
+      const own = /^export \{[^}]*\} from "\.\/[^"]+";$/m.test(barrel)
+        ? specifiers(barrel).map((specifier) => join(dirname(path), specifier))
+        : [path];
+      return own.filter((module) =>
+        withReply.some((file) => file.replace(/\.tsx?$/, "") === module),
+      );
+    });
+    expect(early).toEqual([]);
+  });
+
+  it("register the slots without the language or any component", () => {
+    const heavy = comesWith("app/app.tsx").filter((file) =>
+      /^core\/(?:language|components|catalog)|^app\/components\/(?!kit\/)/.test(file),
+    );
+    expect(heavy).toEqual([]);
   });
 });
 

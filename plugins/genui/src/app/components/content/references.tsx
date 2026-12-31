@@ -33,8 +33,9 @@ import { actionIntent } from "../inputs/action-logic";
 import { KeyValue } from "./content";
 import { keyValuePairs } from "../../../core/components/content/content-model";
 import { ErrorLine, Prose } from "./display";
-import { ActionHint, CAPTION, FOCUS_RING } from "../inputs/inputs";
-import { useOpenUrl } from "../kit/kit";
+import { ActionHint } from "../inputs/button";
+import { CAPTION, FOCUS_RING } from "../kit/styles";
+import { useOpenUrl } from "../kit/links";
 import { decodedSize, useHeightHold, useReadImage } from "./media";
 import {
   FADE,
