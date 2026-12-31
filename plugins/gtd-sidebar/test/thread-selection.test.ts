@@ -94,6 +94,19 @@ vi.doMock("../hooks/use-thread-selection.ts", () => ({
     return selectionHooks.useIsThreadSelected(threadId);
   },
 }));
+const { ThreadSelection } = await import("../lib/thread-selection.ts");
+// Each time the menu for several threads is worked out.
+const selectionMenus = await import("../hooks/use-selection-menu.tsx");
+let menusBuilt = 0;
+vi.doMock("../hooks/use-selection-menu.tsx", () => ({
+  useSelectionMenu: (options: Parameters<typeof selectionMenus.useSelectionMenu>[0]) => {
+    const build = selectionMenus.useSelectionMenu(options);
+    return (...args: Parameters<typeof build>) => {
+      menusBuilt += 1;
+      return build(...args);
+    };
+  },
+}));
 const app = await loadPluginApp(() => import("../app.tsx"));
 
 /** `failing` answers a write with an error; the rest are logged. */
@@ -360,8 +373,8 @@ describe("menu", () => {
     openMenu(link("b"));
     assert.ok(screen.getByRole("menu", { name: "Actions for 3 threads selected" }));
     assert.deepEqual(items(), [
-      "Settle 3 threadsArchives them",
-      "Snooze until tomorrow",
+      "Settle 3 threadsArchives them and any hidden subthreads",
+      "Snooze until tomorrowAnd any hidden subthreads",
       "Pin",
       "Mark unread",
       "Delete 3 threads",
@@ -374,6 +387,19 @@ describe("menu", () => {
     click("c", SHIFT);
     fireEvent.keyDown(link("c"), { key: "F10", shiftKey: true });
     assert.ok(screen.getByRole("menu", { name: "Actions for 3 threads selected" }));
+  });
+
+  it("is worked out only while it is open", async () => {
+    const list = abcde();
+    await mount(list, { open: "a" });
+    click("c", SHIFT);
+    openMenu(link("b"));
+    await run(/^Mark unread/);
+    assert.equal(menu(), null);
+    menusBuilt = 0;
+    act(() => setThreads([...list]));
+    act(() => setThreads(list.slice(0, 4)));
+    assert.equal(menusBuilt, 0);
   });
 
   it("outside the selection clears it and opens that thread's own menu", async () => {
@@ -437,8 +463,8 @@ describe("menu", () => {
     click("z", TOGGLE);
     openMenu(link("p"));
     assert.deepEqual(items().slice(0, 2), [
-      "Settle 2 threadsArchives them and 2 subthreads",
-      "Snooze until tomorrowAnd 2 subthreads",
+      "Settle 2 threadsArchives them and at least 2 subthreads",
+      "Snooze until tomorrowAnd at least 2 subthreads",
     ]);
   });
 });
@@ -660,6 +686,7 @@ describe("actions", () => {
     click("s1", TOGGLE);
     click("s2", TOGGLE);
     openMenu(link("s2"));
+    assert.equal(items()[0], "Wake nowAnd any hidden subthreads");
     await run(/^Wake now/);
     await waitFor(() => assert.equal(errors()[0]?.text, "Couldn’t wake “s1”"));
     assert.deepEqual(writes, ["wake s1", "wake s2"]);
@@ -667,10 +694,65 @@ describe("actions", () => {
     click("done1", TOGGLE);
     click("done2", TOGGLE);
     openMenu(link("done2"));
+    assert.equal(items()[0], "Un-settle 2 threads");
     await run(/^Un-settle 2 threads/);
     await waitFor(() => assert.equal(errors()[1]?.text, "Couldn’t restore “done1”"));
     assert.deepEqual(writes.slice(2), ["unarchive done1", "unarchive done2"]);
     assert.deepEqual(selected(), ["done1"]);
+  });
+});
+
+describe("a selection changed while an action runs", () => {
+  const start = (selection: InstanceType<typeof ThreadSelection>, ids: string[]) => {
+    let finish!: (kept: readonly string[]) => void;
+    const done = selection.run(ids, () => new Promise((resolve) => (finish = resolve)));
+    return (kept: readonly string[]) => {
+      finish(kept);
+      return done;
+    };
+  };
+  const plain = { shiftKey: false, metaKey: false, ctrlKey: false };
+  const ab = () => {
+    const selection = new ThreadSelection();
+    selection.follow(["a", "b", "c", "d"], null);
+    selection.click(["a"], { ...plain, ...SHIFT });
+    selection.click(["b"], { ...plain, ...SHIFT });
+    return selection;
+  };
+
+  it("stays as the user left it", async () => {
+    const selection = ab();
+    const finish = start(selection, ["a", "b"]);
+    selection.clear();
+    selection.click(["b"], { ...plain, ...TOGGLE });
+    selection.click(["c"], { ...plain, ...TOGGLE });
+    await finish([]);
+    assert.deepEqual([...selection.ids], ["b", "c"]);
+  });
+
+  it("still loses a thread that left the list", async () => {
+    const selection = ab();
+    const finish = start(selection, ["a", "b"]);
+    selection.click(["c"], { ...plain, ...TOGGLE });
+    selection.follow(["b", "c", "d"], null);
+    assert.deepEqual([...selection.ids], ["a", "b", "c"]);
+    await finish([]);
+    assert.deepEqual([...selection.ids], ["b", "c"]);
+  });
+
+  it("holds a thread until its last action ends, and lets go when one throws", async () => {
+    const selection = ab();
+    const first = start(selection, ["a", "b"]);
+    const second = start(selection, ["a"]);
+    selection.follow(["c", "d"], null);
+    await first(["a", "b"]);
+    assert.deepEqual([...selection.ids], ["a"]);
+    await second(["a"]);
+    assert.deepEqual([...selection.ids], []);
+    selection.click(["c"], { ...plain, ...TOGGLE });
+    await assert.rejects(selection.run(["c"], () => Promise.reject(new Error("no"))));
+    selection.follow(["d"], null);
+    assert.deepEqual([...selection.ids], []);
   });
 });
 

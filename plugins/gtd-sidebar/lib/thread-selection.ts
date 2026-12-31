@@ -23,8 +23,10 @@ export class ThreadSelection {
   private anchor: readonly string[] | null = null;
   private order: readonly string[] = [];
   private openThreadId: string | null = null;
-  /** Threads an action runs on. They may leave the list and come back if it fails. */
-  private readonly held = new Set<string>();
+  /** The threads of each running action. They may leave the list and come back if it fails. */
+  private readonly held = new Set<ReadonlySet<string>>();
+  /** Counts the user's own changes, so an action that ends late leaves a newer selection alone. */
+  private edits = 0;
 
   get ids(): ReadonlySet<string> {
     return this.store.getState().ids;
@@ -36,12 +38,12 @@ export class ThreadSelection {
     if (order === this.order) return;
     this.order = order;
     if (this.ids.size === 0) return;
-    const listed = new Set(order);
-    this.keep((id) => listed.has(id) || this.held.has(id));
+    this.dropUnlisted();
   }
 
   /** Answers a click on a row or header; returns whether the click was a selection. */
   click(targets: readonly string[], keys: SelectionKeys): boolean {
+    this.edits += 1;
     if (!keys.shiftKey) {
       this.anchor = targets;
       this.replace(NONE);
@@ -73,6 +75,7 @@ export class ThreadSelection {
   }
 
   clear(): void {
+    this.edits += 1;
     this.anchor = null;
     this.replace(NONE);
   }
@@ -80,14 +83,25 @@ export class ThreadSelection {
   /**
    * Runs `action` on `ids`. They stay selected while it moves them on and off
    * the list, and after it only the ones it returns do: those it did not change.
+   * A selection the user has changed since then is theirs and stays.
    */
   async run(ids: readonly string[], action: () => Promise<readonly string[]>): Promise<void> {
-    for (const id of ids) this.held.add(id);
-    const kept = await action();
-    for (const id of ids) this.held.delete(id);
-    const done = new Set(ids);
-    for (const id of kept) done.delete(id);
-    this.keep((id) => !done.has(id));
+    const held = new Set(ids);
+    const { edits } = this;
+    this.held.add(held);
+    try {
+      const kept = new Set(await action());
+      if (edits === this.edits) this.keep((id) => !held.has(id) || kept.has(id));
+    } finally {
+      this.held.delete(held);
+      this.dropUnlisted();
+    }
+  }
+
+  private dropUnlisted(): void {
+    const listed = new Set(this.order);
+    for (const held of this.held) for (const id of held) listed.add(id);
+    this.keep((id) => listed.has(id));
   }
 
   /** The first and last place of `targets` in the list, or null when none is on it. */

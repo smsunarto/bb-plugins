@@ -78,7 +78,11 @@ export function useSelectionMenu({
     /** Threads that come along although they aren't selected. */
     const alongside = (familyOf: (id: string) => readonly string[]) =>
       new Set(ids.flatMap(familyOf).filter((id) => !selected.has(id))).size;
-    const subthreads = (count: number) => (count === 1 ? "1 subthread" : `${count} subthreads`);
+    // The list has no hidden threads, so what it counts is only the least.
+    const subthreads = (count: number) =>
+      count === 0
+        ? "any hidden subthreads"
+        : `at least ${count === 1 ? "1 subthread" : `${count} subthreads`}`;
 
     const row = (
       item: Omit<MenuRow, "run">,
@@ -105,7 +109,10 @@ export function useSelectionMenu({
     const moves: MenuRow[] = [];
     const move = (
       id: ThreadActionPlan[number]["id"],
-      describe: (label: string) => { label: string; detail?: string | undefined },
+      describe: (
+        label: string,
+        labels: readonly string[],
+      ) => { label: string; detail?: string | undefined },
       action: () => Promise<LeftAlone>,
       failure: (what: string) => string,
     ) => {
@@ -113,7 +120,10 @@ export function useSelectionMenu({
       const first = own[0];
       if (first === undefined || own.includes(undefined)) return;
       const disabledReason = own.find((entry) => entry?.disabledReason)?.disabledReason;
-      const { label, detail } = describe(first.label);
+      const { label, detail } = describe(
+        first.label,
+        own.map((entry) => entry!.label),
+      );
       moves.push(
         row(
           {
@@ -132,6 +142,11 @@ export function useSelectionMenu({
       );
     };
 
+    /** Snooze and Wake take each thread's whole family. */
+    const withFamilies = (label: string) => ({
+      label,
+      detail: `And ${subthreads(alongside((id) => rosterFamilyIds(threads, id)))}`,
+    });
     move(
       "settle",
       (label) => {
@@ -139,7 +154,7 @@ export function useSelectionMenu({
         return {
           label: `${label} ${threadCount(ids.length)}`,
           // Settle is bb's Archive; bb's own menu has it under that name.
-          detail: count === 0 ? "Archives them" : `Archives them and ${subthreads(count)}`,
+          detail: `Archives them and ${subthreads(count)}`,
         };
       },
       () => settleAll(sdk.threads, ids, () => requests.requestArchive(prepareSettle(ids))),
@@ -147,10 +162,7 @@ export function useSelectionMenu({
     );
     move(
       "snooze-tomorrow",
-      (label) => {
-        const count = alongside((id) => rosterFamilyIds(threads, id));
-        return { label, detail: count === 0 ? undefined : `And ${subthreads(count)}` };
-      },
+      withFamilies,
       async () => {
         const families = new Map(ids.map((id) => [id, rosterFamilyIds(threads, id)]));
         // A selected parent's snooze covers its selected children.
@@ -168,7 +180,7 @@ export function useSelectionMenu({
     );
     move(
       "wake-now",
-      (label) => ({ label }),
+      withFamilies,
       () => {
         handOffRowFocus(document, ids.at(-1)!);
         return forEachThread(ids, lifecycle.tryUnsnooze);
@@ -177,7 +189,11 @@ export function useSelectionMenu({
     );
     move(
       "unsettle",
-      (label) => ({ label: `${label} ${threadCount(ids.length)}` }),
+      (label, labels) => ({
+        label: `${label} ${threadCount(ids.length)}`,
+        // Un-settle takes one thread; Unarchive, on the Archived shelf, its family.
+        detail: labels.includes("Unarchive") ? "And subthreads archived with them" : undefined,
+      }),
       async () => {
         handOffRowFocus(document, ids.at(-1)!);
         const kept: string[] = [];

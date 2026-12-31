@@ -201,7 +201,11 @@ export function RowMenuArea({
         onClearSelection={() => selection?.clear()}
         triggerRef={triggerRef}
         onOpenChange={(open) => {
-          if (!open) store.setState({ openId: null });
+          if (open) return;
+          store.setState({ openId: null });
+          // Dropped, or every later draw of the list would work it out again.
+          // A row's own menu stays: Rename still needs it to hand focus back.
+          setMenu((current) => (current?.kind === "selection" ? null : current));
         }}
       />
       {sheet !== null && target !== null ? (
