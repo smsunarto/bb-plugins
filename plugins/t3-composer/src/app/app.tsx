@@ -18,7 +18,7 @@ import { useCaptainProjectGuard } from "./captain-projects/useCaptainProjectGuar
 import { mountPromptStackBannerStyle } from "../prompt-stack-banner-style";
 // workaround:t3-composer/prompt-stack-banner-chrome end
 import { ComposerHandleProvider, useComposerHandle } from "./composer/composer-handle";
-import { PromptBoxInternal } from "./composer/PromptBoxInternal";
+import { PromptBox } from "./composer/PromptBox";
 import { currentVoiceActionState } from "./composer/useVoiceActionTransition";
 import { useSettingKeywords } from "./keywords/useSettingKeywords";
 import { openPromptStashPicker } from "./templates/events";
@@ -64,7 +64,7 @@ function T3Composer() {
       <ComposerSettings />
       <CaptainProjectGuard />
       {preset}
-      <PromptBoxInternal {...expanded} />
+      <PromptBox {...expanded} />
     </>
   );
   return (

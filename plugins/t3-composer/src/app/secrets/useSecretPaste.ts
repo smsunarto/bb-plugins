@@ -1,15 +1,8 @@
-import {
-  experimental_useRpcMutation as useRpcMutation,
-  type ComposerMention,
-  type PluginComposerApi,
-} from "@get-bb/plugin-sdk/app";
-import type { Editor } from "@tiptap/react";
+import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sdk/app";
 import { nanoid } from "nanoid";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  promptEditorInlineContentFromValue,
-  promptEditorValueFromDoc,
-} from "../editor/prompt-editor-serialization";
+import { useCallback, useMemo, useState } from "react";
+import { useComposerHandle, useEditorSession } from "../composer/composer-handle";
+import { useLatest } from "../useLatest";
 import { SCOTT_SECRETS_PLUGIN_ID, scottSecretsEphemeralContract } from "../../contract/secrets";
 import {
   detectPastedSecrets,
@@ -26,18 +19,6 @@ import {
   stageDetectedSecrets,
   type StagedSecret,
 } from "./state";
-
-export const PENDING_SECRETS_SUBMIT_BLOCKED_REASON =
-  "Secure or remove pending secrets before sending.";
-
-export interface UseSecretPasteOptions {
-  composer: PluginComposerApi;
-  editorRef: { current: Editor | null };
-  lastSyncedEditorValueRef: {
-    current: { text: string; mentions: readonly ComposerMention[] } | null;
-  };
-  onChangeRef: { current: (text: string, mentions: readonly ComposerMention[]) => void };
-}
 
 export interface SecretPasteHandleOptions {
   /** True when the user pressed Cmd/Ctrl+Shift+V (raw paste bypasses interception). */
@@ -106,12 +87,9 @@ function sanitizeRpcError(error: unknown, secretValues: readonly string[]): stri
   return message;
 }
 
-export function useSecretPaste({
-  composer,
-  editorRef,
-  lastSyncedEditorValueRef,
-  onChangeRef,
-}: UseSecretPasteOptions): SecretPasteController {
+export function useSecretPaste(): SecretPasteController {
+  const composer = useComposerHandle();
+  const session = useEditorSession();
   const composerKey = composer.key;
   // Staged secrets live strictly in local React state (never written into composer draft or localStorage).
   // Keying by `composerKey` discards staged secrets immediately when switching threads/drafts.
@@ -120,12 +98,7 @@ export function useSecretPaste({
   );
   const state = scopedState.key === composerKey ? scopedState : emptyScopedState(composerKey);
 
-  const stagedRef = useRef(state.stagedSecrets);
-  const composerRef = useRef(composer);
-  useEffect(() => {
-    stagedRef.current = state.stagedSecrets;
-    composerRef.current = composer;
-  }, [state.stagedSecrets, composer]);
+  const latest = useLatest({ staged: state.stagedSecrets, composer });
 
   const storeMutation = useRpcMutation({
     contract: scottSecretsEphemeralContract,
@@ -143,39 +116,6 @@ export function useSecretPaste({
     [composerKey],
   );
 
-  const insertPlainText = useCallback(
-    (text: string, { ensureLeadingNewline = false } = {}) => {
-      if (text.length === 0) return;
-      const currentEditor = editorRef.current;
-      if (!currentEditor || currentEditor.isDestroyed) {
-        const currentText = composerRef.current.draft.text;
-        const separator =
-          ensureLeadingNewline && currentText.length > 0 && !currentText.endsWith("\n") ? "\n" : "";
-        onChangeRef.current(
-          `${currentText}${separator}${text}`,
-          composerRef.current.draft.mentions,
-        );
-        return;
-      }
-
-      const selection = currentEditor.state.selection;
-      const before = currentEditor.state.doc.textBetween(0, selection.from, "\n", "\n");
-      const prefix =
-        ensureLeadingNewline && before.length > 0 && !before.endsWith("\n") ? "\n" : "";
-      const contentText = `${prefix}${text}`;
-      currentEditor
-        .chain()
-        .focus()
-        .insertContent(promptEditorInlineContentFromValue({ text: contentText, mentions: [] }))
-        .setMeta("uiEvent", "paste")
-        .run();
-      const nextValue = promptEditorValueFromDoc(currentEditor.state.doc);
-      lastSyncedEditorValueRef.current = nextValue;
-      onChangeRef.current(nextValue.text, nextValue.mentions);
-    },
-    [editorRef, lastSyncedEditorValueRef, onChangeRef],
-  );
-
   const handlePaste = useCallback(
     (event: ClipboardEvent, options: SecretPasteHandleOptions): boolean => {
       if (options.skip) return false;
@@ -188,7 +128,7 @@ export function useSecretPaste({
       const plainText = clipboardData.getData("text/plain") ?? "";
       if (plainText.length === 0) return false;
 
-      const existingNames = new Set(stagedRef.current.map((secret) => secret.name));
+      const existingNames = new Set(latest.current.staged.map((secret) => secret.name));
       const detection = detectPastedSecrets(plainText, { existingNames });
       if (!detection.hasSecrets) return false;
 
@@ -202,11 +142,11 @@ export function useSecretPaste({
       }));
 
       if (detection.remainingText.length > 0) {
-        insertPlainText(detection.remainingText);
+        session.insertPasted(detection.remainingText);
       }
       return true;
     },
-    [insertPlainText, updateState],
+    [latest, session, updateState],
   );
 
   const toggleReveal = useCallback(
@@ -233,15 +173,18 @@ export function useSecretPaste({
     [updateState],
   );
 
-  const suggestRenameFor = useCallback((id: string): string => {
-    const current = stagedRef.current;
-    const target = current.find((secret) => secret.id === id);
-    if (!target) return "SECRET_KEY";
-    const otherNames = new Set(
-      current.filter((secret) => secret.id !== id).map((secret) => secret.name),
-    );
-    return suggestUniqueVariableName(target.name, otherNames);
-  }, []);
+  const suggestRenameFor = useCallback(
+    (id: string): string => {
+      const current = latest.current.staged;
+      const target = current.find((secret) => secret.id === id);
+      if (!target) return "SECRET_KEY";
+      const otherNames = new Set(
+        current.filter((secret) => secret.id !== id).map((secret) => secret.name),
+      );
+      return suggestUniqueVariableName(target.name, otherNames);
+    },
+    [latest],
+  );
 
   const removeSecret = useCallback(
     (id: string) => {
@@ -290,14 +233,14 @@ export function useSecretPaste({
       }
 
       updateState((current) => ({ ...current, secureError: null, confirmPasteRaw: false }));
-      const target = resolveEphemeralTarget(composerRef.current);
+      const target = resolveEphemeralTarget(latest.current.composer);
       try {
         const result = await storeMutation.mutate({
           ...target,
           secrets: items.map((item) => ({ name: item.name, value: item.value })),
         });
         const refsText = formatStoredSecretReferences(result.stored);
-        insertPlainText(refsText, { ensureLeadingNewline: true });
+        session.insertPasted(refsText, { ownLine: true });
 
         const securedIds = new Set(items.map((item) => item.id));
         updateState((current) => {
@@ -320,20 +263,20 @@ export function useSecretPaste({
         updateState((current) => ({ ...current, secureError: message }));
       }
     },
-    [insertPlainText, storeMutation, updateState],
+    [latest, session, storeMutation, updateState],
   );
 
   const secureAll = useCallback(async () => {
-    await secureSubset(stagedRef.current);
-  }, [secureSubset]);
+    await secureSubset(latest.current.staged);
+  }, [latest, secureSubset]);
 
   const secureOne = useCallback(
     async (id: string) => {
-      const target = stagedRef.current.find((item) => item.id === id);
+      const target = latest.current.staged.find((item) => item.id === id);
       if (!target) return;
       await secureSubset([target]);
     },
-    [secureSubset],
+    [latest, secureSubset],
   );
 
   const requestPasteAsIs = useCallback(() => {
@@ -345,12 +288,12 @@ export function useSecretPaste({
   }, [updateState]);
 
   const confirmPasteAsIs = useCallback(() => {
-    const items = stagedRef.current;
+    const items = latest.current.staged;
     if (items.length === 0) return;
     const raw = formatRawSecretsForPaste(items);
     updateState((current) => emptyScopedState(current.key));
-    insertPlainText(raw, { ensureLeadingNewline: true });
-  }, [insertPlainText, updateState]);
+    session.insertPasted(raw, { ownLine: true });
+  }, [latest, session, updateState]);
 
   const warnPendingSubmit = useCallback(() => {
     updateState((current) => ({ ...current, submitBlockedNotice: true }));

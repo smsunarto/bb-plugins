@@ -13,11 +13,12 @@ import {
   type MouseEvent,
 } from "react";
 import { isValidSecretVariableName, suggestUniqueVariableName } from "../../core/secret-detect";
-import { findConflictingSecret, type StagedSecret } from "./state";
 import {
+  findConflictingSecret,
   PENDING_SECRETS_SUBMIT_BLOCKED_REASON,
-  type SecretPasteController,
-} from "./useSecretPaste";
+  type StagedSecret,
+} from "./state";
+import { type SecretPasteController } from "./useSecretPaste";
 
 const TOUCH_BUTTON = "max-md:min-h-11 pointer-coarse:min-h-11";
 const TOUCH_ICON_BUTTON = "size-6 max-md:size-11 pointer-coarse:size-11 shrink-0";

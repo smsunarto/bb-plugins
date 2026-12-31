@@ -29,8 +29,6 @@ export interface DismissedTriggerRange {
 
 export interface TriggerSyncResult {
   nextDismissed: DismissedTriggerRange | null;
-  nextTriggerKey: string;
-  triggerKeyChanged: boolean;
   nextMenu: ComposerMenuState;
 }
 
@@ -78,7 +76,6 @@ export function computeNextTriggerState(
   triggers: readonly TypeaheadTrigger[],
   previousDismissed: DismissedTriggerRange | null,
   isRestoringAppliedMention: boolean,
-  previousTriggerKey: string,
   previousMenu: ComposerMenuState,
 ): TriggerSyncResult {
   const caretPosition = editor.state.selection.from;
@@ -97,9 +94,6 @@ export function computeNextTriggerState(
   const nextTrigger = isSuppressedByDismissed(nextDismissed, isRestoring, caretPosition)
     ? null
     : detectedTrigger;
-  const nextTriggerKey = nextTrigger
-    ? `${nextTrigger.kind}:${nextTrigger.from}:${nextTrigger.to}:${nextTrigger.query}`
-    : "";
 
   const nextMenu: ComposerMenuState = nextTrigger
     ? {
@@ -115,15 +109,10 @@ export function computeNextTriggerState(
       ? previousMenu
       : null;
 
-  return {
-    nextDismissed,
-    nextTriggerKey,
-    triggerKeyChanged: nextTriggerKey !== previousTriggerKey,
-    nextMenu,
-  };
+  return { nextDismissed, nextMenu };
 }
 
-const DEFAULT_MENTION_TRIGGER = "@";
+export const DEFAULT_MENTION_TRIGGER = "@";
 
 export interface DerivedTypeaheadDisplay {
   isUnmatchedMultiwordMention: boolean;

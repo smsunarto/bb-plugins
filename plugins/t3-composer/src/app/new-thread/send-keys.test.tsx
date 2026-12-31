@@ -265,7 +265,7 @@ const writesNext = {
 
 describe("the send keys of the New thread popup", () => {
   it.each([
-    { name: "Enter shows the thread", keys: {}, calls: ["submit"] },
+    { name: "Enter shows the thread", keys: {}, calls: ["thread", "submit"] },
     { name: "Shift+Enter shows the page", keys: shift, calls: ["page", "submit"] },
     { name: "Ctrl+Enter keeps the popup", keys: { ctrlKey: true }, calls: ["popup", "submit"] },
   ])("$name", async ({ keys, calls: expected }) => {

@@ -1,5 +1,15 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useInsertionEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { useComposer, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import type { EditorSession } from "../editor/editor-session";
+import { ComposerController } from "./controller";
 
 /**
  * A holder that is replaced whenever a value its readers show has changed. The handle inside
@@ -9,10 +19,11 @@ type HandleRevision = { composer: PluginComposerApi };
 
 const DraftRevisionContext = createContext<HandleRevision | null>(null);
 const PickerRevisionContext = createContext<HandleRevision | null>(null);
+const ControllerContext = createContext<ComposerController | null>(null);
 
 /**
- * Reads bb's composer once for the whole composer and shares the handle with everything
- * inside.
+ * Reads bb's composer once for the whole composer and shares the handle, and the controller of
+ * what this plugin adds to it, with everything inside.
  *
  * BB renders the composer host once per keystroke to publish the latest draft. Sharing the
  * handle here lets draft readers update while pickers skip draft-only changes.
@@ -49,13 +60,34 @@ export function ComposerHandleProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  return (
-    <PickerRevisionContext.Provider value={pickerRevision}>
-      <DraftRevisionContext.Provider value={draftRevision}>
-        {children}
-      </DraftRevisionContext.Provider>
-    </PickerRevisionContext.Provider>
+  const isTouch = usePointerCoarse();
+  const [controller] = useState(() => new ComposerController(composer, isTouch));
+  useInsertionEffect(
+    () => controller.editor.connect(composer, isTouch),
+    [composer, controller, isTouch],
   );
+
+  return (
+    <ControllerContext.Provider value={controller}>
+      <PickerRevisionContext.Provider value={pickerRevision}>
+        <DraftRevisionContext.Provider value={draftRevision}>
+          {children}
+        </DraftRevisionContext.Provider>
+      </PickerRevisionContext.Provider>
+    </ControllerContext.Provider>
+  );
+}
+
+/** This composer's controller, which is the same for as long as the composer is mounted. */
+export function useComposerController(): ComposerController {
+  const controller = useContext(ControllerContext);
+  if (controller === null) throw new Error("No ComposerHandleProvider above this component");
+  return controller;
+}
+
+/** This composer's editor. */
+export function useEditorSession(): EditorSession {
+  return useComposerController().editor;
 }
 
 function useRevision(context: typeof DraftRevisionContext): PluginComposerApi {

@@ -13,7 +13,7 @@ import {
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import { hiddenProjectIds } from "../captain-projects/hidden-projects";
-import { useComposerHandle } from "../composer/composer-handle";
+import { useComposerHandle, useEditorSession } from "../composer/composer-handle";
 import {
   currentPlaces,
   useCurrentPlaces,
@@ -25,18 +25,17 @@ import { listedModelName, useListedProviders } from "../model-picker/catalog";
 import { isSideChatComposer } from "../composer/side-chat-composer";
 import type { StarredModel } from "../../contract/starred-models";
 import { useStarredModels } from "../model-picker/useStarredModels";
+import type { TypedText } from "../../core/typed-text";
 import { applyMachine } from "./apply-machine";
 import {
   completedKeywords,
   followEdit,
   keywordSelection,
-  spliceTyped,
   standsAt,
   cutKeywords,
   type KeywordMatch,
   type KeywordRequest,
   type KeywordSources,
-  type TypedInput,
 } from "../../core/setting-keywords";
 
 type Removal = ReturnType<typeof cutKeywords>;
@@ -56,22 +55,6 @@ function intactKeywords(
 
 type Providers = readonly CatalogProvider[];
 
-/** By composer key: the text its editor last reported, and which characters the person typed. */
-const edited = new Map<string, { text: string; typed: string }>();
-/**
- * Hears each edit a composer's editor makes. `input` is null for one the person did not type, such
- * as a paste.
- */
-export function noteEdit(key: string, previous: string, text: string, input: TypedInput | null) {
-  const last = edited.get(key);
-  const before = last?.text === previous ? last.typed : "0".repeat(previous.length);
-  edited.set(key, { text, typed: spliceTyped(before, previous, text, input) });
-}
-/** Code put `text` in the draft. Only this hook's own removal of words leaves the rest typed. */
-export function forgetTyped(key: string, text: string) {
-  if (edited.get(key)?.text !== text) edited.delete(key);
-}
-
 /** How long after a failed read of the stars the first retry waits; each later one waits twice as long. */
 const STAR_RETRY_MS = 5_000;
 const STAR_RETRIES = 5;
@@ -83,11 +66,12 @@ const STAR_RETRIES = 5;
  * keyword is removed at once; a project or machine keyword stays in the draft until BB has
  * applied it, so a message sent before then names it rather than switching unseen. A word no
  * loaded list claims stays as typed, and so does a word the person did not type whole, such as one
- * in a prompt link, a paste or a voice transcript: `noteEdit` hears which characters were typed.
+ * in a prompt link, a paste or a voice transcript: the editor session keeps which characters were.
  * Only a newly opened popup, or a phone's New thread page, waits briefly for missing lists.
  */
 export function useSettingKeywords() {
   const composer = useComposerHandle();
+  const { typed } = useEditorSession();
   const sdk = useSdk();
   const { showError } = useComposerRenderer();
   // Reasoning levels come from every ready provider, as before; a starred model only from the
@@ -143,9 +127,9 @@ export function useSettingKeywords() {
     for (const entry of waiting.current) {
       entry.at = entry.at && followEdit(entry.at, previous, text);
     }
-    const last = edited.get(composer.key);
+    const marks = typed.marks(composer.key, text);
     // Code replaced the draft.
-    if (last?.text !== text && previous !== text) {
+    if (marks === null && previous !== text) {
       unresolved.current = [];
       return [];
     }
@@ -153,7 +137,7 @@ export function useSettingKeywords() {
     // through edits, never reinterpret old drafts or act on a late reconnect.
     unresolved.current = intactKeywords(unresolved.current, previous, composer.draft);
     return completedKeywords(previous, composer.draft).filter(
-      ({ from, to }) => last && !last.typed.slice(from, to).includes("0"),
+      ({ from, to }) => marks !== null && !marks.slice(from, to).includes("0"),
     );
   }
 
@@ -185,6 +169,7 @@ export function useSettingKeywords() {
     // A project or machine word waits in the draft for its setting to land.
     removeKeywords(
       composer,
+      typed,
       decided.filter(({ request }) => !request.place).map(({ match }) => match),
       removal,
     );
@@ -201,7 +186,7 @@ export function useSettingKeywords() {
       live: () => mounted.current,
       settled: (entry, landed) => {
         waiting.current.delete(entry);
-        if (landed) removeLanded(composer, entry, seen.current, removal);
+        if (landed) removeLanded(composer, typed, entry, seen.current, removal);
       },
     };
     queue.current = queue.current.then(() => applyRequests(context, currentSelection(), batch));
@@ -235,21 +220,24 @@ export function useSettingKeywords() {
       mounted.current = false;
     };
   }, []);
-  useEffect(() => () => void edited.delete(composer.key), [composer.key]);
 }
 
-/** This hook's own removal of words, which leaves the rest as typed as it was. */
-function cutTyped(composer: PluginComposerApi, text: string, cuts: Removal) {
-  const last = edited.get(composer.key);
-  if (last?.text === text) {
-    edited.set(composer.key, { text: cuts.next.text, typed: cuts.cut(last.typed) });
-  }
+/** Cuts words out of the draft for this hook, which leaves the rest as typed as it was. */
+function cutTyped(
+  composer: PluginComposerApi,
+  typed: TypedText,
+  draft: ComposerDraftSnapshot,
+  words: readonly KeywordMatch[],
+): Removal {
+  const cuts = cutKeywords(draft, words);
+  typed.cut(composer.key, draft.text, cuts);
   return cuts;
 }
 
 /** Removes words just decided, where they were found, and notes the text that leaves. */
 function removeKeywords(
   composer: PluginComposerApi,
+  typed: TypedText,
   matches: readonly KeywordMatch[],
   removal: { current: Removal | null },
 ) {
@@ -257,7 +245,7 @@ function removeKeywords(
   composer.replace((current) => {
     const present = matches.filter((match) => standsAt(current, match));
     if (present.length === 0) return current;
-    removal.current = cutTyped(composer, current.text, cutKeywords(current, present));
+    removal.current = cutTyped(composer, typed, current, present);
     return removal.current.next;
   });
 }
@@ -273,6 +261,7 @@ interface Waiting {
  */
 function removeLanded(
   composer: PluginComposerApi,
+  typed: TypedText,
   entry: Waiting,
   scanned: string | null,
   removal: { current: Removal | null },
@@ -281,7 +270,7 @@ function removeLanded(
     const at =
       entry.at && scanned !== null ? followEdit(entry.at, scanned, current.text) : entry.at;
     if (!at || !standsAt(current, at)) return current;
-    removal.current = cutTyped(composer, current.text, cutKeywords(current, [at]));
+    removal.current = cutTyped(composer, typed, current, [at]);
     return removal.current.next;
   });
 }

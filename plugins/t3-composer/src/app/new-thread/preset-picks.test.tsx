@@ -18,15 +18,14 @@ import {
   type World,
 } from "../../../test/bb-composer";
 import { stubMatchMedia } from "../../../test-setup";
-import { useComposerHandle } from "../composer/composer-handle";
-import { useComposerDispatch } from "../submission/useComposerDispatch";
+import { useComposerController, useComposerHandle } from "../composer/composer-handle";
+import { useSubmission } from "../submission/useSubmission";
 import { ComposerPermissionControl } from "../composer/ComposerPermissionControl";
 import { NewThreadMachineSheet } from "../machine-picker/NewThreadMachineSheet";
 import { clearAllDispatchToasts } from "../toasts/toast-store";
 import { setFanoutTargets } from "../fanout/store";
 import { inTurn } from "./hand-picks";
 import { noHandPicks } from "./pick-by-hand";
-import { noteEdit } from "../keywords/useSettingKeywords";
 import { applyPick, PopupPicksContext, savedPicks, savePicks } from "../bb/saved-picks";
 import { watchPicks } from "../bb/watch-picks";
 
@@ -86,8 +85,8 @@ vi.mock("../model-picker/catalog", async (original) => ({
   usePermissionInfo: () => permissions,
 }));
 /** The plugin's pickers and bb's menus, each reduced to the call its row makes. */
-vi.mock("../composer/PromptBoxInternal", () => ({
-  PromptBoxInternal: function PromptBox() {
+vi.mock("../composer/PromptBox", () => ({
+  PromptBox: function PromptBox() {
     const composer = useComposerHandle();
     const popup = useContext(PopupPicksContext);
     const pick = (label: string, picked: ComposerSelection) => (
@@ -109,18 +108,21 @@ vi.mock("../composer/PromptBoxInternal", () => ({
       </button>
     );
     const anchor = useRef<HTMLDivElement>(null);
-    const { handleDispatchKeyDown, submitNewThread } = useComposerDispatch({
-      surface: "new-thread",
-      startsNewThread: true,
-      composer,
-      isRunning: false,
-      hasModifierSubmit: false,
-      primaryShortcut: undefined,
-      canPrimarySubmit: true,
-      canQueue: false,
-      queued: false,
-      submitPrompt: () => {},
-      focusEditor: () => {},
+    const controller = useComposerController();
+    editor.noteEdit = (...edit) => controller.editor.typed.note(...edit);
+    useSubmission({
+      input: {
+        id: "root-compose-prompt",
+        surface: "new-thread",
+        submission: { enter: { requiresInput: false, run: () => {} }, modifier: null },
+        attachments: {},
+      } as unknown as Parameters<typeof useSubmission>[0]["input"],
+      place: "page",
+      formRef: useRef(null),
+      inputLocked: false,
+      isVoiceActive: false,
+      secrets: { hasPendingSecrets: false, warnPendingSubmit: () => {} },
+      showError: () => {},
     });
     return (
       <>
@@ -142,14 +144,8 @@ vi.mock("../composer/PromptBoxInternal", () => ({
           <div ref={anchor} />
           <NewThreadMachineSheet anchor={anchor} />
         </div>
-        <button
-          onClick={() =>
-            handleDispatchKeyDown(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true }))
-          }
-        >
-          Fire
-        </button>
-        <button onClick={() => submitNewThread(false)}>Fan out</button>
+        <button onClick={() => void controller.submit({ kind: "background" })}>Fire</button>
+        <button onClick={() => void controller.submit({ kind: "send" })}>Fan out</button>
       </>
     );
   },
@@ -200,7 +196,6 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
 beforeAll(() => Promise.all([import("./popup"), import("./preset-picker"), import("../app")]));
 beforeEach(() => {
   world = bbWorld();
-  editor.noteEdit = noteEdit;
   sdk = worldSdk(world);
   started = async () => ({ threadId: "thr_new" });
   const pc = { hostId: "host_pc", environmentProviderId: "project-checkout" };

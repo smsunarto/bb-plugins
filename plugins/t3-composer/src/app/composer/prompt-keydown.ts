@@ -1,8 +1,8 @@
-import type { ComposerDraftSnapshot } from "@get-bb/plugin-sdk/app";
 import type { Editor } from "@tiptap/react";
 import { isImeComposing, isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { areDraftsEqual, isDraftEmpty } from "../../core/draft";
-import { blurPromptEditor } from "./ComposerEditorSlot";
+import type { SendIntent } from "../../core/submission";
+import type { EditorSession } from "../editor/editor-session";
 import {
   exitTrailingBlockquoteBreak,
   insertParagraphBeforeBlockquote,
@@ -12,52 +12,40 @@ import {
   typeaheadSuggestionKey,
   type TypeaheadSuggestion,
 } from "../mentions/typeahead-suggestions";
+import type { ComposerMenu } from "../mentions/useComposerMenu";
+import type { Submission } from "../submission/useSubmission";
+import type { EditorKeys } from "./editor-keys";
 import { isModifierSubmitKeyEvent } from "./modifier-submit-key";
-
-export interface PromptHistorySession {
-  index: number;
-  original: ComposerDraftSnapshot;
-  recalled: ComposerDraftSnapshot;
-}
-
-export interface PromptHistoryInput {
-  entries: readonly ComposerDraftSnapshot[];
-  currentDraft: ComposerDraftSnapshot;
-}
+import type { PromptHistory } from "./usePromptHistory";
 
 export interface PromptKeyDownContext {
-  editor: Editor | null;
-  valueLength: number;
-  isPointerCoarse: boolean;
-  postCompositionKeyDownEvents: WeakSet<KeyboardEvent>;
+  session: EditorSession;
+  keys: EditorKeys;
+  isTouch: boolean;
+  /** Runs bb's own command for a key, if it has one. */
   dispatchAppCommandKey: (event: KeyboardEvent) => boolean;
-  handleComposerMenuKeyDown: (event: KeyboardEvent) => boolean;
-  showTypeaheadMenu: boolean;
-  /** Whether the `/` or `@` menu or a plugin's popup is open. */
-  composerMenuOpen: boolean;
-  /** Whether the open `/` menu has no command to pick yet. */
-  isLoadingCommands: boolean;
-  activeSuggestions: readonly TypeaheadSuggestion[];
-  /** The highlighted row, or -1 when it has left the list. */
-  selectedIndex: number;
-  setSelectedSuggestionKey: (key: string) => void;
+  /** The `/` or `@` menu, or a plugin's popup. */
+  menu: Pick<
+    ComposerMenu,
+    | "handleKeyDown"
+    | "isSuggesting"
+    | "isOpen"
+    | "isLoadingCommands"
+    | "rows"
+    | "selectedIndex"
+    | "setHighlight"
+    | "apply"
+  >;
+  /** Puts a suggestion in, and sends it when it is a command that runs at once. */
   chooseSuggestion: (suggestion: TypeaheadSuggestion) => void;
-  applyTrigger: (suggestion: TypeaheadSuggestion) => void;
-  offeredPromptSuggestion: string | null;
-  dismissPromptSuggestion: () => void;
-  acceptPromptSuggestion: (suggestion: string | null) => boolean;
+  /** The next prompt offered in the empty editor. */
+  offer: { prompt: string | null; dismiss: () => void; accept: () => boolean };
   onEscape?: () => void;
-  history?: PromptHistoryInput;
-  historySession: PromptHistorySession | null;
-  setHistorySession: (session: PromptHistorySession | null) => void;
-  applyHistoryDraft: (draft: ComposerDraftSnapshot) => void;
-  hasModifierSubmit: boolean;
-  onDispatchShortcut?: (event: KeyboardEvent) => boolean;
-  submitModifierPrompt: () => void;
+  history: PromptHistory;
+  submission: Pick<Submission, "hasModifier" | "isBackgroundKey">;
+  submit: (intent: SendIntent) => void;
   /** The New thread popup or page, where Shift+Enter sends and Alt+Enter breaks the line. */
   startsNewThread: boolean;
-  /** `stay` starts the thread without opening it. */
-  submitPrompt: (stay?: boolean) => void;
 }
 
 function hasAnyModifier(event: KeyboardEvent): boolean {
@@ -76,21 +64,19 @@ function isCursorAtEnd(editor: Editor | null): boolean {
 }
 
 function canNavigatePromptHistory(ctx: PromptKeyDownContext, event: KeyboardEvent): boolean {
-  if (!ctx.history || hasAnyModifier(event) || !isCursorAtEnd(ctx.editor)) return false;
-  if (isDraftEmpty(ctx.history.currentDraft)) return true;
-  return (
-    ctx.historySession !== null &&
-    areDraftsEqual(ctx.history.currentDraft, ctx.historySession.recalled)
-  );
+  const { history, recall } = ctx.history;
+  if (!history || hasAnyModifier(event) || !isCursorAtEnd(ctx.session.editor)) return false;
+  if (isDraftEmpty(history.currentDraft)) return true;
+  return recall !== null && areDraftsEqual(history.currentDraft, recall.recalled);
 }
 
 /** The command being typed may be one that is still loading, so it is not sent as text. */
 function holdsLoadingCommand(
-  ctx: PromptKeyDownContext,
+  { menu }: PromptKeyDownContext,
   event: KeyboardEvent,
   staysOnPage: boolean,
 ): boolean {
-  if (!ctx.isLoadingCommands || (hasAnyModifier(event) && !staysOnPage)) return false;
+  if (!menu.isLoadingCommands || (hasAnyModifier(event) && !staysOnPage)) return false;
   if (event.key !== "Tab" && !isNonImeKey(event, "Enter")) return false;
   event.preventDefault();
   return true;
@@ -102,90 +88,72 @@ function handleTypeaheadKeyDown(
   canNavigateHistory: boolean,
   staysOnPage: boolean,
 ): boolean {
+  const { isSuggesting, rows, selectedIndex, setHighlight, apply } = ctx.menu;
   // Ctrl or Command with Enter sends, and with Tab belongs to the browser.
-  if (!ctx.showTypeaheadMenu || event.ctrlKey || event.metaKey) return false;
-  if (ctx.activeSuggestions.length === 0) return holdsLoadingCommand(ctx, event, staysOnPage);
+  if (!isSuggesting || event.ctrlKey || event.metaKey) return false;
+  if (rows.length === 0) return holdsLoadingCommand(ctx, event, staysOnPage);
   const canMove = !hasAnyModifier(event) && !canNavigateHistory;
   if (canMove && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
     event.preventDefault();
-    const step =
-      event.key === "ArrowDown" ? ctx.selectedIndex + 1 : Math.max(ctx.selectedIndex, 0) - 1;
-    const next = ctx.activeSuggestions.at(step % ctx.activeSuggestions.length);
-    if (next) ctx.setSelectedSuggestionKey(typeaheadSuggestionKey(next));
+    // -1 when the highlighted row has left the list.
+    const step = event.key === "ArrowDown" ? selectedIndex + 1 : Math.max(selectedIndex, 0) - 1;
+    const next = rows.at(step % rows.length);
+    if (next) setHighlight(typeaheadSuggestionKey(next));
     return true;
   }
   const isEnter = isNonImeKey(event, "Enter");
   if (!isEnter && event.key !== "Tab") return false;
   event.preventDefault();
-  const selected = ctx.activeSuggestions[ctx.selectedIndex];
+  const selected = rows[selectedIndex];
   if (selected) {
     if (isEnter) ctx.chooseSuggestion(selected);
-    else ctx.applyTrigger(selected);
+    else apply(selected);
   }
   return true;
 }
 
 function handleEscapeKeyDown(ctx: PromptKeyDownContext, event: KeyboardEvent): boolean {
   if (!isNonImeKey(event, "Escape")) return false;
-  if (ctx.offeredPromptSuggestion !== null && ctx.valueLength === 0) {
+  if (ctx.offer.prompt !== null && ctx.session.prompt.text.length === 0) {
     event.preventDefault();
-    ctx.dismissPromptSuggestion();
+    ctx.offer.dismiss();
     return true;
   }
-  if (ctx.onEscape) {
-    ctx.onEscape();
-    return true;
-  }
-  blurPromptEditor(ctx.editor);
+  if (ctx.onEscape) ctx.onEscape();
+  else ctx.session.blur();
   return true;
 }
 
 /** Tab or Right Arrow takes the suggested prompt. */
 function handlePromptSuggestionKey(ctx: PromptKeyDownContext, event: KeyboardEvent): boolean {
-  if (
-    (event.key !== "Tab" && event.key !== "ArrowRight") ||
-    ctx.composerMenuOpen ||
-    hasAnyModifier(event) ||
-    ctx.offeredPromptSuggestion === null
-  ) {
-    return false;
-  }
-  if (!ctx.acceptPromptSuggestion(ctx.offeredPromptSuggestion)) return false;
+  if (event.key !== "Tab" && event.key !== "ArrowRight") return false;
+  if (ctx.menu.isOpen || hasAnyModifier(event) || !ctx.offer.accept()) return false;
   event.preventDefault();
   return true;
 }
 
 function handleHistoryKeyDown(
-  ctx: PromptKeyDownContext,
+  { history: { history, recall, show } }: PromptKeyDownContext,
   event: KeyboardEvent,
   canNavigateHistory: boolean,
 ): boolean {
-  const { history, historySession } = ctx;
   if (!history || !canNavigateHistory) return false;
   if (event.key === "ArrowUp" && history.entries.length > 0) {
     event.preventDefault();
-    const index =
-      historySession === null ? 0 : Math.min(historySession.index + 1, history.entries.length - 1);
+    const index = recall === null ? 0 : Math.min(recall.index + 1, history.entries.length - 1);
     const recalled = history.entries[index]!;
-    ctx.setHistorySession({
-      index,
-      original: historySession?.original ?? history.currentDraft,
-      recalled,
-    });
-    ctx.applyHistoryDraft(recalled);
+    show(recalled, { index, original: recall?.original ?? history.currentDraft, recalled });
     return true;
   }
-  if (event.key === "ArrowDown" && historySession !== null) {
+  if (event.key === "ArrowDown" && recall !== null) {
     event.preventDefault();
-    if (historySession.index === 0) {
-      ctx.applyHistoryDraft(historySession.original);
-      ctx.setHistorySession(null);
+    if (recall.index === 0) {
+      show(recall.original, null);
       return true;
     }
-    const index = historySession.index - 1;
+    const index = recall.index - 1;
     const recalled = history.entries[index]!;
-    ctx.setHistorySession({ ...historySession, index, recalled });
-    ctx.applyHistoryDraft(recalled);
+    show(recalled, { index, original: recall.original, recalled });
     return true;
   }
   return false;
@@ -194,24 +162,25 @@ function handleHistoryKeyDown(
 function handleEnterKeyDown(
   ctx: PromptKeyDownContext,
   event: KeyboardEvent,
-  canSubmitWithEnterKey: boolean,
+  canSendWithEnter: boolean,
   staysOnPage: boolean,
 ): boolean {
   if (!isNonImeKey(event, "Enter")) return false;
+  const { editor } = ctx.session;
   const isAltBreak = ctx.startsNewThread && isEnterWith(event, "altKey");
   const isBreak = isAltBreak || (isEnterWith(event, "shiftKey") && !staysOnPage);
   if (
     isBreak &&
-    ctx.editor &&
-    (insertParagraphBeforeBlockquote(ctx.editor) || exitTrailingBlockquoteBreak(ctx.editor))
+    editor &&
+    (insertParagraphBeforeBlockquote(editor) || exitTrailingBlockquoteBreak(editor))
   ) {
     event.preventDefault();
     return true;
   }
   if (
-    (isBreak || (!canSubmitWithEnterKey && !hasAnyModifier(event))) &&
-    ctx.editor &&
-    applyPromptParagraphNewline(ctx.editor)
+    (isBreak || (!canSendWithEnter && !hasAnyModifier(event))) &&
+    editor &&
+    applyPromptParagraphNewline(editor)
   ) {
     event.preventDefault();
     return true;
@@ -219,41 +188,40 @@ function handleEnterKeyDown(
   if (isAltBreak) {
     event.preventDefault();
     // What the editor itself does for Shift+Enter.
-    ctx.editor?.commands.setHardBreak();
+    editor?.commands.setHardBreak();
     return true;
   }
-  if (!canSubmitWithEnterKey || (event.shiftKey && !staysOnPage)) return false;
+  if (!canSendWithEnter || (event.shiftKey && !staysOnPage)) return false;
   event.preventDefault();
-  ctx.submitPrompt(staysOnPage);
+  ctx.submit({ kind: "send", stay: staysOnPage });
   return true;
 }
 
+/** What a key does in the prompt, tried in order. False leaves it to the editor and the browser. */
 export function handlePromptEditorKeyDown(
   ctx: PromptKeyDownContext,
   event: KeyboardEvent,
-  isOriginalIPadHardwareEnter = false,
+  isHardwareEnter = false,
 ): boolean {
-  if (isImeComposing(event) || ctx.postCompositionKeyDownEvents.has(event)) {
-    return false;
-  }
-  if (ctx.dispatchAppCommandKey(event) || ctx.handleComposerMenuKeyDown(event)) {
-    return true;
-  }
-  const canSubmitWithEnterKey = !ctx.isPointerCoarse || isOriginalIPadHardwareEnter;
+  if (isImeComposing(event) || ctx.keys.hasEndedComposition(event)) return false;
+  if (ctx.dispatchAppCommandKey(event) || ctx.menu.handleKeyDown(event)) return true;
+  const canSendWithEnter = !ctx.isTouch || isHardwareEnter;
   // Where Enter only breaks the line, so does Shift+Enter.
-  const staysOnPage =
-    ctx.startsNewThread && canSubmitWithEnterKey && isEnterWith(event, "shiftKey");
+  const staysOnPage = ctx.startsNewThread && canSendWithEnter && isEnterWith(event, "shiftKey");
   const canNavigateHistory = canNavigatePromptHistory(ctx, event);
   if (handleTypeaheadKeyDown(ctx, event, canNavigateHistory, staysOnPage)) return true;
   if (handleEscapeKeyDown(ctx, event)) return true;
   if (handlePromptSuggestionKey(ctx, event)) return true;
   if (handleHistoryKeyDown(ctx, event, canNavigateHistory)) return true;
-  if (ctx.onDispatchShortcut?.(event)) return true;
-  if (isModifierSubmitKeyEvent(event)) {
+  if (ctx.submission.isBackgroundKey(event)) {
     event.preventDefault();
-    if (ctx.hasModifierSubmit) ctx.submitModifierPrompt();
-    else ctx.submitPrompt();
+    ctx.submit({ kind: "background" });
     return true;
   }
-  return handleEnterKeyDown(ctx, event, canSubmitWithEnterKey, staysOnPage);
+  if (isModifierSubmitKeyEvent(event)) {
+    event.preventDefault();
+    ctx.submit(ctx.submission.hasModifier ? { kind: "modifier" } : { kind: "send" });
+    return true;
+  }
+  return handleEnterKeyDown(ctx, event, canSendWithEnter, staysOnPage);
 }

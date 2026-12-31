@@ -2,12 +2,13 @@ import { useState } from "react";
 import { experimental_useComposerRenderer } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
-import { useComposerHandle } from "./composer-handle";
+import { useComposerController, useComposerHandle } from "./composer-handle";
 import { TooltipHint } from "./LongPressHint";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 
 export function SaveDraftAction({ available }: { available: boolean }) {
   const composer = useComposerHandle();
+  const controller = useComposerController();
   const renderer = experimental_useComposerRenderer();
   const [saving, setSaving] = useState(false);
 
@@ -23,10 +24,7 @@ export function SaveDraftAction({ available }: { available: boolean }) {
     if (disabled) return;
     setSaving(true);
     try {
-      await composer.submit({
-        experimental_mode: "queue-if-active",
-        experimental_data: { kind: "draft" },
-      });
+      await controller.submit({ kind: "draft" });
     } catch (error) {
       renderer.showError(error instanceof Error ? error.message : "Could not save draft");
     } finally {

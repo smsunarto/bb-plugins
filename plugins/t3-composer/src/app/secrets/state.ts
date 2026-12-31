@@ -6,6 +6,9 @@ import {
   type DetectedSecret,
 } from "../../core/secret-detect";
 
+export const PENDING_SECRETS_SUBMIT_BLOCKED_REASON =
+  "Secure or remove pending secrets before sending.";
+
 export interface StagedSecret {
   readonly id: string;
   readonly name: string;

@@ -30,7 +30,8 @@ import { ComposerPlusMenuSlot } from "./PromptBoxActionsMenu";
 import { PromptSuggestionAcceptButton } from "../suggestion/PromptSuggestionOverlay";
 import { PromptStashToolbarButton } from "../templates/PromptStashToolbarButton";
 import { SaveDraftAction } from "./SaveDraftAction";
-import type { VoiceActionTransition } from "./useVoiceActionTransition";
+import type { Submission } from "../submission/useSubmission";
+import type { useVoiceActionTransition } from "./useVoiceActionTransition";
 
 function suppressTouchCompatibilityClick(ownerDocument: Document) {
   const clear = () => {
@@ -51,34 +52,17 @@ function suppressTouchCompatibilityClick(ownerDocument: Document) {
   ownerDocument.addEventListener("keydown", clear, true);
 }
 
-interface PromptSubmitButtonProps {
-  canSubmit: boolean;
-  className: string;
-  disabledReason: string | undefined;
+export interface SendButton {
+  state: Submission["button"];
   /** What the send keys do, shown while there is no reason to show. */
   keys: string | undefined;
-  icon: string | undefined;
-  isBusy: boolean;
-  label: string | undefined;
   onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
   onTouchSubmit: () => void;
-  title: string;
 }
 
-function PromptSubmitButton({
-  canSubmit,
-  className,
-  disabledReason,
-  keys,
-  icon,
-  isBusy,
-  label,
-  onClick,
-  onPointerDown,
-  onTouchSubmit,
-  title,
-}: PromptSubmitButtonProps) {
+function PromptSubmitButton({ state, keys, onClick, onPointerDown, onTouchSubmit }: SendButton) {
+  const { canSubmit, icon, isBusy, label, reason, title } = state;
   const touchRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
   const suppressTouchClickRef = useRef(false);
   const button = (
@@ -141,7 +125,12 @@ function PromptSubmitButton({
         }
         onClick(event);
       }}
-      className={cn(className, label !== undefined && "size-auto h-8 gap-1 px-2")}
+      className={cn(
+        "ml-1",
+        COARSE_POINTER_PROMPT_ACTION_BUTTON_CLASS,
+        "transition-colors",
+        label !== undefined && "size-auto h-8 gap-1 px-2",
+      )}
     >
       {isBusy ? (
         <Spinner className="size-4" />
@@ -166,7 +155,7 @@ function PromptSubmitButton({
     </Button>
   );
 
-  const tooltip = disabledReason ?? keys;
+  const tooltip = reason ?? keys;
   if (!tooltip) return button;
 
   return (
@@ -175,9 +164,7 @@ function PromptSubmitButton({
         label={tooltip}
         // The keys stay on one line, cut only where the window ends. A reason is a sentence to read.
         tooltipClassName={
-          disabledReason
-            ? undefined
-            : "block max-w-(--radix-tooltip-content-available-width) truncate"
+          reason ? undefined : "block max-w-(--radix-tooltip-content-available-width) truncate"
         }
       >
         <span data-promptbox-submit-tooltip="" className="inline-flex shrink-0">
@@ -186,6 +173,14 @@ function PromptSubmitButton({
       </TooltipHint>
     </TooltipProvider>
   );
+}
+
+export interface VoiceButton {
+  input: ExperimentalComposerInput["voice"];
+  /** Where the change between the row and the recording bar has come. */
+  phase: ReturnType<typeof useVoiceActionTransition>;
+  canStart: boolean;
+  onStart: () => void;
 }
 
 export interface PromptBoxActionRowProps {
@@ -198,32 +193,14 @@ export interface PromptBoxActionRowProps {
   onApplyPromptAction: (action: PromptBoxAction) => void;
   ActionsSlot: ComponentType;
   draftSaveAvailable: boolean;
-  voice: ExperimentalComposerInput["voice"];
-  isVoiceActionPresent: boolean;
-  isVoiceActionVisible: boolean;
-  voiceActionTransition: VoiceActionTransition;
-  renderedVoiceActionState: "recording" | "transcribing";
-  showVoiceActionGroup: boolean;
-  canStartVoiceInput: boolean;
-  showVoiceAsPrimaryAction: boolean;
-  onVoicePointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onStartVoiceInput: () => void;
-  onCancelVoiceInput: () => void;
-  offeredPromptSuggestion: string | null;
-  isPointerCoarse: boolean;
-  onAcceptPromptSuggestion: () => void;
-  showStop: boolean;
+  isTouch: boolean;
+  /** The next prompt offered in the empty editor. */
+  offer: { prompt: string | null; accept: () => void };
+  voice: VoiceButton;
+  send: SendButton;
+  /** What the round button at the end does. */
+  primary: "send" | "stop" | "voice";
   onStop?: () => void;
-  canSubmit: boolean;
-  submitIcon: string | undefined;
-  submitLabel: string | undefined;
-  submitDisabledReason: string | undefined;
-  submitKeys: string | undefined;
-  isBusy: boolean;
-  submitTitle: string;
-  onSubmitPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onSubmitClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-  onTouchSubmit: () => void;
 }
 
 export function PromptBoxActionRow({
@@ -236,55 +213,26 @@ export function PromptBoxActionRow({
   onApplyPromptAction,
   ActionsSlot,
   draftSaveAvailable,
+  isTouch,
+  offer,
   voice,
-  isVoiceActionPresent,
-  isVoiceActionVisible,
-  voiceActionTransition,
-  renderedVoiceActionState,
-  showVoiceActionGroup,
-  canStartVoiceInput,
-  showVoiceAsPrimaryAction,
-  onVoicePointerDown,
-  onStartVoiceInput,
-  onCancelVoiceInput,
-  offeredPromptSuggestion,
-  isPointerCoarse,
-  onAcceptPromptSuggestion,
-  showStop,
+  send,
+  primary,
   onStop,
-  canSubmit,
-  submitIcon,
-  submitLabel,
-  submitDisabledReason,
-  submitKeys,
-  isBusy,
-  submitTitle,
-  onSubmitPointerDown,
-  onSubmitClick,
-  onTouchSubmit,
 }: PromptBoxActionRowProps) {
-  const standardActionsVisibility = showVoiceActionGroup
+  const isVoiceActive = voice.phase.showVoiceActionGroup;
+  const standardActionsVisibility = isVoiceActive
     ? "pointer-events-none translate-y-1 opacity-0"
     : "translate-y-0 opacity-100";
-  const hiddenWhileVoiceActive = showVoiceActionGroup ? true : undefined;
+  const hiddenWhileVoiceActive = isVoiceActive ? true : undefined;
 
   return (
     <div
       data-promptbox-action-row=""
-      data-prompt-suggestion-offered={
-        offeredPromptSuggestion === null ? undefined : isPointerCoarse ? "tap" : "tab"
-      }
+      data-prompt-suggestion-offered={offer.prompt === null ? undefined : isTouch ? "tap" : "tab"}
       className="relative flex shrink-0 select-none flex-row flex-wrap items-center gap-3 px-3 pb-2 pt-1"
     >
-      <VoiceRecordingOverlay
-        voice={voice}
-        present={isVoiceActionPresent}
-        visible={isVoiceActionVisible}
-        transition={voiceActionTransition}
-        state={renderedVoiceActionState}
-        submitIcon={submitIcon}
-        onCancel={onCancelVoiceInput}
-      />
+      <VoiceRecordingOverlay voice={voice} submitIcon={send.state.icon} />
       <div
         data-promptbox-expanded-only=""
         data-promptbox-standard-actions=""
@@ -321,38 +269,20 @@ export function PromptBoxActionRow({
           <PromptStashToolbarButton />
         </span>
         {compactBeforeSend}
-        <SecondaryVoiceButton
-          voice={voice}
-          show={!showVoiceActionGroup && (!showVoiceAsPrimaryAction || showStop)}
-          canStartVoiceInput={canStartVoiceInput}
-          onVoicePointerDown={onVoicePointerDown}
-          onStartVoiceInput={onStartVoiceInput}
-        />
-        {offeredPromptSuggestion !== null ? (
-          <PromptSuggestionAcceptButton
-            isPointerCoarse={isPointerCoarse}
-            onAccept={onAcceptPromptSuggestion}
-          />
+        {!isVoiceActive && primary !== "voice" ? (
+          <VoiceStartButton voice={voice} isTouch={isTouch} />
+        ) : null}
+        {offer.prompt !== null ? (
+          <PromptSuggestionAcceptButton isPointerCoarse={isTouch} onAccept={offer.accept} />
         ) : null}
         <div data-promptbox-submit-group="" className="flex shrink-0 flex-row items-center">
-          <PrimarySubmitControl
-            showStop={showStop}
-            onStop={onStop}
-            showVoiceAsPrimaryAction={showVoiceAsPrimaryAction}
-            voiceWarning={voice?.microphoneWarning ?? null}
-            onVoicePointerDown={onVoicePointerDown}
-            onStartVoiceInput={onStartVoiceInput}
-            canSubmit={canSubmit}
-            submitIcon={submitIcon}
-            submitLabel={submitLabel}
-            submitDisabledReason={submitDisabledReason}
-            submitKeys={submitKeys}
-            isBusy={isBusy}
-            submitTitle={submitTitle}
-            onSubmitPointerDown={onSubmitPointerDown}
-            onSubmitClick={onSubmitClick}
-            onTouchSubmit={onTouchSubmit}
-          />
+          {primary === "stop" ? (
+            <StopButton onStop={onStop} />
+          ) : primary === "voice" ? (
+            <VoiceStartButton voice={voice} isTouch={isTouch} isPrimary />
+          ) : (
+            <PromptSubmitButton {...send} />
+          )}
         </div>
       </div>
     </div>
@@ -360,27 +290,18 @@ export function PromptBoxActionRow({
 }
 
 function VoiceRecordingOverlay({
-  voice,
-  present,
-  visible,
-  transition,
-  state,
+  voice: { input, phase },
   submitIcon,
-  onCancel,
 }: {
-  voice: ExperimentalComposerInput["voice"];
-  present: boolean;
-  visible: boolean;
-  transition: VoiceActionTransition;
-  state: "recording" | "transcribing";
+  voice: VoiceButton;
   submitIcon: string | undefined;
-  onCancel: () => void;
 }) {
-  if (!voice || !present) return null;
+  if (!input || !phase.isVoiceActionPresent) return null;
+  const visible = phase.isVoiceActionVisible;
   return (
     <div
       data-promptbox-voice-controls=""
-      data-voice-transition={transition}
+      data-voice-transition={phase.voiceActionTransition}
       inert={visible ? undefined : true}
       aria-hidden={visible ? undefined : true}
       className={cn(
@@ -392,136 +313,72 @@ function VoiceRecordingOverlay({
     >
       <VoiceRecordingBar
         isCompact={false}
-        state={state}
-        delivery={voice.delivery}
-        levels={voice.levels}
-        microphoneWarning={voice.microphoneWarning}
+        state={phase.renderedVoiceActionState}
+        delivery={input.delivery}
+        levels={input.levels}
+        microphoneWarning={input.microphoneWarning}
         submitIcon={submitIcon ?? "ArrowUp"}
-        onConfirm={voice.stop}
-        onSend={voice.send}
-        onCancel={onCancel}
+        onConfirm={input.stop}
+        onSend={input.send}
+        onCancel={phase.cancelVoiceInput}
       />
     </div>
   );
 }
 
-function SecondaryVoiceButton({
-  voice,
-  show,
-  canStartVoiceInput,
-  onVoicePointerDown,
-  onStartVoiceInput,
+/** The microphone, beside the round button or, for an empty draft on a touch screen, as it. */
+function VoiceStartButton({
+  voice: { input, canStart, onStart },
+  isTouch,
+  isPrimary = false,
 }: {
-  voice: ExperimentalComposerInput["voice"];
-  show: boolean;
-  canStartVoiceInput: boolean;
-  onVoicePointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onStartVoiceInput: () => void;
+  voice: VoiceButton;
+  isTouch: boolean;
+  isPrimary?: boolean;
 }) {
-  if (!voice || !show) return null;
+  if (!input) return null;
+  const place = isPrimary
+    ? ({ "data-promptbox-submit-action": "", size: "sm", variant: "default" } as const)
+    : ({ "data-promptbox-expanded-only": "", size: "icon", variant: "ghost" } as const);
   return (
     <VoiceInputButton
+      {...place}
       data-t3-composer-voice=""
-      warning={voice.microphoneWarning ?? null}
-      data-promptbox-expanded-only=""
       type="button"
-      size="icon"
-      variant="ghost"
-      aria-label={!voice.isSupported ? voice.unsupportedMessage : "Start voice input"}
-      disabled={!canStartVoiceInput}
-      onPointerDown={onVoicePointerDown}
-      onClick={onStartVoiceInput}
-      className={COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS}
+      warning={input.microphoneWarning ?? null}
+      aria-label={input.isSupported ? "Start voice input" : input.unsupportedMessage}
+      disabled={!canStart}
+      onPointerDown={(event) => {
+        // A touch leaves the editor's focus alone until recording starts.
+        if (isTouch && event.button === 0) event.preventDefault();
+      }}
+      onClick={onStart}
+      className={
+        isPrimary
+          ? cn("ml-1", COARSE_POINTER_PROMPT_ACTION_BUTTON_CLASS, "transition-colors")
+          : COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS
+      }
     >
       <Icon name="Mic" className="size-4" />
     </VoiceInputButton>
   );
 }
 
-function PrimarySubmitControl({
-  showStop,
-  onStop,
-  showVoiceAsPrimaryAction,
-  voiceWarning,
-  onVoicePointerDown,
-  onStartVoiceInput,
-  canSubmit,
-  submitIcon,
-  submitLabel,
-  submitDisabledReason,
-  submitKeys,
-  isBusy,
-  submitTitle,
-  onSubmitPointerDown,
-  onSubmitClick,
-  onTouchSubmit,
-}: {
-  showStop: boolean;
-  onStop?: () => void;
-  showVoiceAsPrimaryAction: boolean;
-  voiceWarning: string | null;
-  onVoicePointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onStartVoiceInput: () => void;
-  canSubmit: boolean;
-  submitIcon: string | undefined;
-  submitLabel: string | undefined;
-  submitDisabledReason: string | undefined;
-  submitKeys: string | undefined;
-  isBusy: boolean;
-  submitTitle: string;
-  onSubmitPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onSubmitClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-  onTouchSubmit: () => void;
-}) {
-  if (showStop) {
-    return (
-      <Button
-        data-promptbox-submit-action=""
-        type="button"
-        size="icon"
-        variant="secondary"
-        aria-label="Stop run"
-        data-t3-composer-stop=""
-        onPointerDown={(event) => event.preventDefault()}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={onStop}
-        className={COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS}
-      >
-        <Icon name="Square" className="size-3.5 fill-current [&_path]:stroke-0" />
-      </Button>
-    );
-  }
-  if (showVoiceAsPrimaryAction) {
-    return (
-      <VoiceInputButton
-        data-t3-composer-voice=""
-        warning={voiceWarning}
-        data-promptbox-submit-action=""
-        type="button"
-        size="sm"
-        variant="default"
-        aria-label="Start voice input"
-        onPointerDown={onVoicePointerDown}
-        onClick={onStartVoiceInput}
-        className={cn("ml-1", COARSE_POINTER_PROMPT_ACTION_BUTTON_CLASS, "transition-colors")}
-      >
-        <Icon name="Mic" className="size-4" />
-      </VoiceInputButton>
-    );
-  }
+function StopButton({ onStop }: { onStop?: () => void }) {
   return (
-    <PromptSubmitButton
-      canSubmit={canSubmit}
-      icon={submitIcon}
-      label={submitLabel}
-      className={cn("ml-1", COARSE_POINTER_PROMPT_ACTION_BUTTON_CLASS, "transition-colors")}
-      disabledReason={submitDisabledReason}
-      keys={submitKeys}
-      isBusy={isBusy}
-      onPointerDown={onSubmitPointerDown}
-      onClick={onSubmitClick}
-      onTouchSubmit={onTouchSubmit}
-      title={submitTitle}
-    />
+    <Button
+      data-promptbox-submit-action=""
+      type="button"
+      size="icon"
+      variant="secondary"
+      aria-label="Stop run"
+      data-t3-composer-stop=""
+      onPointerDown={(event) => event.preventDefault()}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={onStop}
+      className={COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS}
+    >
+      <Icon name="Square" className="size-3.5 fill-current [&_path]:stroke-0" />
+    </Button>
   );
 }

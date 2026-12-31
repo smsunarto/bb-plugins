@@ -11,15 +11,15 @@ import type {
   PluginCommandContext,
   PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
-import { useRef } from "react";
 import { afterEach, describe, expect, it, vi, onTestFinished } from "vite-plus/test";
-import { ComposerHandleProvider } from "../composer/composer-handle";
+import { ComposerHandleProvider, useComposerController } from "../composer/composer-handle";
 import { isDraftEmpty } from "../../core/draft";
 import { resetUploadsInFlightForTest, restorePromptStash, stashComposerDraft } from "./events";
 import Database from "better-sqlite3";
 import { templateLibrary } from "../../server/templates";
 import { PromptStashToolbarButton } from "./PromptStashToolbarButton";
-import { usePromptStashShortcut } from "./usePromptStashShortcut";
+import { useSubmission } from "../submission/useSubmission";
+import { isTemplateShortcut } from "./shortcut";
 
 const db = new Database(":memory:");
 const library = templateLibrary(db);
@@ -34,6 +34,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   experimental_useRpcMutation: () => ({ mutate }),
   experimental_useRpcQuery: () => ({ data: library.templates() }),
   useComposer: () => mockActiveComposer.current,
+  useBbNavigate: () => ({ toThread: () => {}, toCompose: () => {} }),
   experimental_useActiveComposer: () => mockActiveComposer.current,
   experimental_showErrorToast: mockShowErrorToast,
 }));
@@ -125,29 +126,45 @@ function createMockComposer(initial?: {
   return { composer, focus, replace, submit };
 }
 
-function ShortcutHarness({
-  composer,
-  pendingUploads,
-  isAttaching,
-  showError,
-}: {
+interface HarnessProps {
   composer: PluginComposerApi;
   pendingUploads?: readonly ExperimentalComposerPendingUpload[];
-  isAttaching?: boolean;
   showError: (message: string) => void;
-}) {
-  const formRef = useRef<HTMLFormElement>(null);
-  usePromptStashShortcut({
-    formRef,
-    composer,
-    pendingUploads,
-    isAttaching,
+}
+
+function ShortcutForm({ composer, pendingUploads, showError }: HarnessProps) {
+  const controller = useComposerController();
+  useSubmission({
+    input: {
+      surface: "thread",
+      submission: { enter: { kind: "send", requiresInput: true }, modifier: null },
+      attachments: { pendingUploads },
+    } as unknown as Parameters<typeof useSubmission>[0]["input"],
+    place: "thread",
+    formRef: { current: null },
+    inputLocked: false,
+    isVoiceActive: false,
+    secrets: { hasPendingSecrets: false, warnPendingSubmit: () => {} },
     showError,
   });
   return (
-    <form ref={formRef}>
-      <textarea aria-label="Prompt" defaultValue={composer.draft.text} />
-    </form>
+    <textarea
+      aria-label="Prompt"
+      defaultValue={composer.draft.text}
+      onKeyDown={({ nativeEvent }) => {
+        if (isTemplateShortcut(nativeEvent)) void controller.submit({ kind: "template" });
+      }}
+    />
+  );
+}
+
+/** Mounts a composer as far as its keys go: Cmd/Ctrl+S asks its controller for a template. */
+function renderShortcut(props: HarnessProps) {
+  mockActiveComposer.current = props.composer;
+  return render(
+    <ComposerHandleProvider>
+      <ShortcutForm {...props} />
+    </ComposerHandleProvider>,
   );
 }
 
@@ -194,7 +211,7 @@ describe("Prompt Stash workflow", () => {
     });
     const showError = vi.fn();
 
-    render(<ShortcutHarness composer={composer} showError={showError} />);
+    renderShortcut({ composer, showError });
     const textbox = screen.getByRole("textbox");
     textbox.focus();
 
@@ -227,7 +244,7 @@ describe("Prompt Stash workflow", () => {
     stubPlatform("Linux x86_64");
     const { composer } = createMockComposer({ text: "Linux draft" });
     const showError = vi.fn();
-    render(<ShortcutHarness composer={composer} showError={showError} />);
+    renderShortcut({ composer, showError });
     const textbox = screen.getByRole("textbox");
 
     fireEvent.keyDown(textbox, { key: "s", code: "KeyS", ctrlKey: true });
@@ -243,9 +260,7 @@ describe("Prompt Stash workflow", () => {
       { id: "up_1", file: new File(["abc"], "shot.png", { type: "image/png" }) },
     ] as unknown as readonly ExperimentalComposerPendingUpload[];
 
-    render(
-      <ShortcutHarness composer={composer} pendingUploads={pendingUploads} showError={showError} />,
-    );
+    renderShortcut({ composer, pendingUploads, showError });
     const textbox = screen.getByRole("textbox");
 
     fireEvent.keyDown(textbox, { key: "s", code: "KeyS", metaKey: true });
@@ -280,7 +295,7 @@ describe("Prompt Stash workflow", () => {
       library.changeTemplates(change);
       throw Error("lost reply");
     });
-    render(<ShortcutHarness composer={composer} showError={showError} />);
+    renderShortcut({ composer, showError });
     const save = () => fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", ctrlKey: true });
     save();
     await waitFor(() => expect(showError).toHaveBeenCalledWith("lost reply"));

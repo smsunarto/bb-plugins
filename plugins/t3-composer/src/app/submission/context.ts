@@ -1,15 +1,11 @@
 import { createContext } from "react";
+import type { AfterSend } from "../../core/submission";
 
-/**
- * What a send from the popup leaves on screen: the thread it started, the page behind the popup,
- * or the popup itself, ready for the next prompt.
- */
-export type AfterSend = "thread" | "page" | "popup";
-
+/** What the New thread popup gives the composer inside it. Null in every other composer. */
 export interface NewThreadPopupDispatchApi {
-  /** Shared scope key linking Popup's submit handler and its inner ModelPicker/FanoutBar. */
+  /** Names the popup's picked models, for its submit handler and the pickers inside it alike. */
   fanoutScopeKey: string;
-  /** Says what the NewThreadComposer submit that follows at once shows. Others show the thread. */
+  /** Says what the popup shows after the send that follows at once. */
   armSend: (after: AfterSend) => void;
 }
 

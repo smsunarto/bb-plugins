@@ -8,6 +8,7 @@ import { closeHistory } from "@tiptap/pm/history";
 import type { Slice } from "@tiptap/pm/model";
 import type { EditorView } from "@tiptap/pm/view";
 import type { Editor } from "@tiptap/react";
+import type { EditorSession } from "../editor/editor-session";
 import { attachmentHistoryTransaction } from "../editor/attachment-history";
 import {
   commandMentionTarget,
@@ -16,12 +17,11 @@ import {
   type MentionTarget,
 } from "../../core/mentions";
 import {
-  promptEditorContentFromValue,
   promptEditorInlineContentFromValue,
-  promptEditorValueFromDoc,
   promptEditorValueFromSlice,
   type PromptEditorValue,
 } from "../editor/prompt-editor-serialization";
+import type { AttachmentActions } from "./useAttachments";
 import { promptThreadLinkPasteKey } from "../editor/prompt-thread-link-paste";
 import {
   findPastedThreadLinkCandidates,
@@ -386,16 +386,11 @@ export function recordPastedTextHistory(
 }
 
 export interface PromptPasteContext {
-  editorRef: { current: Editor | null };
-  pasteWithoutFormattingRef: { current: boolean };
-  onAttachFilesRef: { current: ((files: File[]) => unknown) | undefined };
-  attachFilesWithHistoryRef: {
-    current: (files: File[], recordHistory?: (id: string, editor: Editor) => void) => void;
-  };
-  lastSyncedEditorValueRef: {
-    current: { text: string; mentions: readonly ComposerMention[] } | null;
-  };
-  onChangeRef: { current: (text: string, mentions: readonly ComposerMention[]) => void };
+  session: EditorSession;
+  /** Whether the person asked for the bare text, with Cmd/Ctrl+Shift+V. */
+  isPlainPaste: boolean;
+  /** Attaches files, undefined where the composer takes none. */
+  attach: AttachmentActions["attach"] | undefined;
   promptActions: readonly PromptBoxAction[] | undefined;
   parseLink: ThreadLinkParser;
   readCopiedMessage: (html: string) => { text: string; imageUrl: string } | null;
@@ -424,35 +419,42 @@ function buildThreadLinkMetadata(
   };
 }
 
-function attachCopiedMessageImage(ctx: PromptPasteContext, imageUrl: string): void {
-  const editor = ctx.editorRef.current;
-  const href = window.location.href;
+function attachCopiedMessageImage(
+  { session, attach, readCopiedMessageImage, showError }: PromptPasteContext,
+  imageUrl: string,
+): void {
+  const { editor } = session;
+  const { href } = window.location;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30000);
   const isStillCurrent = () =>
-    Boolean(
-      editor &&
-      !editor.isDestroyed &&
-      ctx.editorRef.current === editor &&
-      window.location.href === href,
-    );
-  void ctx
-    .readCopiedMessageImage(imageUrl, controller.signal)
+    editor !== null && session.editor === editor && window.location.href === href;
+  void readCopiedMessageImage(imageUrl, controller.signal)
     .then((file) => {
-      if (isStillCurrent()) ctx.attachFilesWithHistoryRef.current([file]);
+      if (isStillCurrent()) attach?.([file]);
       return undefined;
     })
     .catch(() => {
-      if (isStillCurrent()) ctx.showError("The copied image could not be attached");
+      if (isStillCurrent()) showError("The copied image could not be attached");
     })
     .finally(() => clearTimeout(timer));
 }
 
-function syncEditorValue(ctx: PromptPasteContext, currentEditor: Editor | null): void {
-  if (!currentEditor || currentEditor.isDestroyed) return;
-  const nextValue = trimTrailingPromptNewlines(promptEditorValueFromDoc(currentEditor.state.doc));
-  ctx.lastSyncedEditorValueRef.current = nextValue;
-  ctx.onChangeRef.current(nextValue.text, nextValue.mentions);
+/** Puts pasted text in, noting which of its thread links stay text. */
+function insertPasted(
+  { session }: PromptPasteContext,
+  value: PromptEditorValue,
+  links: object,
+  block = false,
+) {
+  session.insert(value, {
+    block,
+    focus: true,
+    meta: [
+      ["uiEvent", "paste"],
+      [promptThreadLinkPasteKey, links],
+    ],
+  });
 }
 
 function extractPastedFiles(clipboardData: DataTransfer | null): File[] {
@@ -467,71 +469,28 @@ function pasteCopiedMessage(
   event: ClipboardEvent,
   copiedMessage: { text: string; imageUrl: string },
   pastedFiles: File[],
-  skipThreadLinks: boolean,
 ): void {
   event.preventDefault();
-  ctx.editorRef.current
-    ?.chain()
-    .focus()
-    .insertContent(promptEditorInlineContentFromValue({ text: copiedMessage.text, mentions: [] }))
-    .setMeta("uiEvent", "paste")
-    .setMeta(promptThreadLinkPasteKey, { skip: skipThreadLinks })
-    .run();
-  if (!ctx.onAttachFilesRef.current) return;
-  if (pastedFiles.length > 0) ctx.attachFilesWithHistoryRef.current(pastedFiles);
+  insertPasted(ctx, { text: copiedMessage.text, mentions: [] }, { skip: ctx.isPlainPaste });
+  if (!ctx.attach) return;
+  if (pastedFiles.length > 0) ctx.attach(pastedFiles);
   else attachCopiedMessageImage(ctx, copiedMessage.imageUrl);
 }
 
 function pasteLargePlainText(
-  ctx: PromptPasteContext,
+  { attach, session, promptActions }: PromptPasteContext,
   view: EditorView,
   event: ClipboardEvent,
   plainText: string,
 ): void {
   event.preventDefault();
   const file = new File([plainText], "Pasted text.txt", { type: "text/plain" });
-  ctx.attachFilesWithHistoryRef.current([file], (id, currentEditor) => {
-    const previousDoc = currentEditor.state.doc;
-    recordPastedTextHistory(
-      currentEditor,
-      id,
-      promptEditorValueFromPlainText(plainText, ctx.promptActions),
-    );
-    if (!currentEditor.state.doc.eq(previousDoc)) syncEditorValue(ctx, currentEditor);
+  attach?.([file], (id, editor) => {
+    const previousDoc = editor.state.doc;
+    recordPastedTextHistory(editor, id, promptEditorValueFromPlainText(plainText, promptActions));
+    if (!editor.state.doc.eq(previousDoc)) session.report(null, trimTrailingPromptNewlines);
   });
   view.focus();
-}
-
-function pasteBlockquote(
-  ctx: PromptPasteContext,
-  view: EditorView,
-  event: ClipboardEvent,
-  slice: Slice,
-  sliceHasBlockquote: boolean,
-  plainText: string,
-  richClipboard: ParsedRichClipboardValue | null,
-  skipThreadLinks: boolean,
-): void {
-  event.preventDefault();
-  const pastedValue = trimTrailingPromptNewlines(
-    sliceHasBlockquote
-      ? promptEditorValueFromSlice(slice, view.state.schema)
-      : promptEditorValueFromPlainText(plainText, ctx.promptActions),
-  );
-  if (pastedValue.text.length === 0) return;
-  const currentEditor = ctx.editorRef.current;
-  const pastedContent = promptEditorContentFromValue(pastedValue).content ?? [];
-  currentEditor
-    ?.chain()
-    .focus()
-    .insertContent(pastedContent)
-    .setMeta("uiEvent", "paste")
-    .setMeta(
-      promptThreadLinkPasteKey,
-      buildThreadLinkMetadata(pastedValue, richClipboard, skipThreadLinks, ctx.parseLink),
-    )
-    .run();
-  syncEditorValue(ctx, currentEditor);
 }
 
 export function handlePromptEditorPaste(
@@ -540,63 +499,49 @@ export function handlePromptEditorPaste(
   event: ClipboardEvent,
   slice: Slice,
 ): boolean {
-  const skipThreadLinks = ctx.pasteWithoutFormattingRef.current;
-  ctx.pasteWithoutFormattingRef.current = false;
+  const { isPlainPaste, attach, promptActions, parseLink } = ctx;
   const html = event.clipboardData?.getData("text/html") ?? "";
-  const attachFiles = ctx.onAttachFilesRef.current;
   const pastedFiles = extractPastedFiles(event.clipboardData ?? null);
 
-  const copiedMessage = skipThreadLinks ? null : ctx.readCopiedMessage(html);
+  const copiedMessage = isPlainPaste ? null : ctx.readCopiedMessage(html);
   if (copiedMessage) {
-    pasteCopiedMessage(ctx, event, copiedMessage, pastedFiles, skipThreadLinks);
+    pasteCopiedMessage(ctx, event, copiedMessage, pastedFiles);
     return true;
   }
 
   const plainText = event.clipboardData?.getData("text/plain") ?? "";
-  if (attachFiles && pastedFiles.length > 0) {
+  if (attach && pastedFiles.length > 0) {
     event.preventDefault();
-    ctx.attachFilesWithHistoryRef.current(pastedFiles);
-  } else if (attachFiles && plainText.length >= PASTED_TEXT_ATTACHMENT_MIN_LENGTH) {
+    attach(pastedFiles);
+  } else if (attach && plainText.length >= PASTED_TEXT_ATTACHMENT_MIN_LENGTH) {
     pasteLargePlainText(ctx, view, event, plainText);
     return true;
   }
 
   // A copied BB message or a text attachment has already supplied its contents.
-  const richClipboard = html.trim() ? promptEditorValueFromRichHtml(html, ctx.parseLink) : null;
-  const sliceHasBlockquote = promptEditorSliceHasBlockquote(slice);
-  if (sliceHasBlockquote || plainTextHasQuoteLine(plainText)) {
-    pasteBlockquote(
-      ctx,
-      view,
-      event,
-      slice,
-      sliceHasBlockquote,
-      plainText,
-      richClipboard,
-      skipThreadLinks,
+  const rich = html.trim() ? promptEditorValueFromRichHtml(html, parseLink) : null;
+  const hasBlockquote = promptEditorSliceHasBlockquote(slice);
+  if (hasBlockquote || plainTextHasQuoteLine(plainText)) {
+    event.preventDefault();
+    const quote = trimTrailingPromptNewlines(
+      hasBlockquote
+        ? promptEditorValueFromSlice(slice, view.state.schema)
+        : promptEditorValueFromPlainText(plainText, promptActions),
     );
+    if (quote.text.length === 0) return true;
+    insertPasted(ctx, quote, buildThreadLinkMetadata(quote, rich, isPlainPaste, parseLink), true);
+    ctx.session.report(null, trimTrailingPromptNewlines);
     return true;
   }
 
-  const pastedValue = promptEditorValueFromClipboardPaste(
+  const pasted = promptEditorValueFromClipboardPaste(
     event.clipboardData ?? null,
-    ctx.promptActions,
-    richClipboard,
+    promptActions,
+    rich,
   );
-  if (pastedValue === null) {
-    return attachFiles !== undefined && pastedFiles.length > 0;
-  }
+  if (pasted === null) return attach !== undefined && pastedFiles.length > 0;
   event.preventDefault();
-  if (pastedValue.text.length === 0) return true;
-  ctx.editorRef.current
-    ?.chain()
-    .focus()
-    .insertContent(promptEditorInlineContentFromValue(pastedValue))
-    .setMeta("uiEvent", "paste")
-    .setMeta(
-      promptThreadLinkPasteKey,
-      buildThreadLinkMetadata(pastedValue, richClipboard, skipThreadLinks, ctx.parseLink),
-    )
-    .run();
+  if (pasted.text.length === 0) return true;
+  insertPasted(ctx, pasted, buildThreadLinkMetadata(pasted, rich, isPlainPaste, parseLink));
   return true;
 }

@@ -7,7 +7,7 @@ import type {
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { PENDING_SECRETS_SUBMIT_BLOCKED_REASON } from "./useSecretPaste";
+import { PENDING_SECRETS_SUBMIT_BLOCKED_REASON } from "./state";
 
 const ANTHROPIC_KEY = ["sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz1234"].join("-");
 const OPENAI_KEY = ["sk", "proj", "abcdefghijklmnopqrstuvwxyz5678"].join("-");

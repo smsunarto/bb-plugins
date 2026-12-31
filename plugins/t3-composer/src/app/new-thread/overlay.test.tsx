@@ -27,9 +27,10 @@ import { afterEach, expect, it, vi, onTestFinished } from "vite-plus/test";
 import plugin from "../../server/server";
 import { stubMatchMedia } from "../../../test-setup";
 import { savedPicks, savePicks } from "../bb/saved-picks";
-import { NewThreadPopupDispatchContext, type AfterSend } from "../submission/context";
+import type { AfterSend } from "../../core/submission";
+import { NewThreadPopupDispatchContext } from "../submission/context";
 import { offerFailedSend, PopupEditor } from "./overlay";
-import type { FailedSend } from "../submission/useNewThreadDispatch";
+import type { FailedSend } from "../submission/useThreadLauncher";
 import { defaults } from "../../core/presets";
 import { ComposerModelControls } from "../model-picker/ComposerModelControls";
 import { measureSheet } from "./popup";
@@ -103,8 +104,8 @@ function TestHostPicker() {
     </>
   );
 }
-vi.mock("../composer/PromptBoxInternal", () => ({
-  PromptBoxInternal: () => (
+vi.mock("../composer/PromptBox", () => ({
+  PromptBox: () => (
     <div data-promptbox="">
       <span data-testid="editor-mount" />
       {withPicker && <ComposerModelControls fallback={<TestHostPicker />} />}

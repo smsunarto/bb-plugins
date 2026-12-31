@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { Editor } from "@tiptap/core";
 import { Slice } from "@tiptap/pm/model";
+import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { expect, it, vi } from "vite-plus/test";
+import { EditorSession } from "../editor/editor-session";
 import { promptEditorExtensions } from "../editor/prompt-editor-extensions";
 import {
   handlePromptEditorPaste,
@@ -13,17 +15,13 @@ it("skips the rich HTML walk for a copied message or text that becomes an attach
   const editor = new Editor({ extensions: promptEditorExtensions({ getPlaceholder: () => "" }) });
   const parse = vi.spyOn(DOMParser.prototype, "parseFromString");
   const attached: File[] = [];
+  const composer = { key: "draft", draft: { text: "", mentions: [] }, replace: () => {} };
+  const session = new EditorSession(composer as unknown as PluginComposerApi, false);
+  session.attach(editor);
   const ctx: PromptPasteContext = {
-    editorRef: { current: editor },
-    pasteWithoutFormattingRef: { current: false },
-    onAttachFilesRef: { current: undefined },
-    attachFilesWithHistoryRef: {
-      current: (files) => {
-        attached.push(...files);
-      },
-    },
-    lastSyncedEditorValueRef: { current: null },
-    onChangeRef: { current: () => {} },
+    session,
+    isPlainPaste: false,
+    attach: undefined,
     promptActions: undefined,
     parseLink: () => null,
     readCopiedMessage: () => ({ text: "A copied message", imageUrl: "" }),
@@ -51,7 +49,7 @@ it("skips the rich HTML walk for a copied message or text that becomes an attach
     paste("ignored");
     expect(editor.getText()).toBe("A copied message");
     expect(parse).not.toHaveBeenCalled();
-    ctx.onAttachFilesRef.current = () => {};
+    ctx.attach = (files) => void attached.push(...files);
     ctx.readCopiedMessage = () => null;
     paste("a".repeat(PASTED_TEXT_ATTACHMENT_MIN_LENGTH));
     expect(attached).toHaveLength(1);

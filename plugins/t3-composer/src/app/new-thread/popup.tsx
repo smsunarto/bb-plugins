@@ -22,7 +22,8 @@ import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { PersistentResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import { usePrefersReducedMotion } from "@bb-plugins/ui/hooks/use-media-query";
 import { NewThreadPopupDispatchContext } from "../submission/context";
-import { useNewThreadDispatch, type FailedSend } from "../submission/useNewThreadDispatch";
+import { usePopupLaunch } from "../submission/usePopupLaunch";
+import type { FailedSend } from "../submission/useThreadLauncher";
 import { applySelection } from "../composer/apply-selection";
 import { areDraftsEqual, isDraftEmpty } from "../../core/draft";
 import { PopupDraftContext, type PopupDraft } from "./popup-draft";
@@ -182,7 +183,7 @@ function Popup({
 }) {
   const scope = usePortalScopeProps();
   const titleId = useId();
-  const { submit, error, dispatchContextValue } = useNewThreadDispatch({
+  const { submit, error, dispatch } = usePopupLaunch({
     draft,
     editorRef,
     onSent,
@@ -219,7 +220,7 @@ function Popup({
         </p>
       )}
 
-      <NewThreadPopupDispatchContext.Provider value={dispatchContextValue}>
+      <NewThreadPopupDispatchContext.Provider value={dispatch}>
         <PopupSelection.Provider value={track}>
           <PopupPicksContext.Provider value={picks}>
             <PopupDraftContext.Provider value={draft}>

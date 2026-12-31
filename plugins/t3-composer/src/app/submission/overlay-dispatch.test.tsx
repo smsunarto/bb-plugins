@@ -17,7 +17,7 @@ const { mutate, toThread } = vi.hoisted(() => ({ mutate: vi.fn(), toThread: vi.f
 
 let Renderer: ComponentType;
 const TestHandle = createContext<{ selection: ComposerSelection; isEmpty: boolean } | null>(null);
-vi.mock("../composer/PromptBoxInternal", () => ({ PromptBoxInternal: () => null }));
+vi.mock("../composer/PromptBox", () => ({ PromptBox: () => null }));
 vi.mock("../keywords/useSettingKeywords", () => ({ useSettingKeywords: () => {} }));
 vi.mock("../captain-projects/useCaptainProjectGuard", () => ({ useCaptainProjectGuard: () => {} }));
 vi.mock("../machine-picker/machine-data", () => ({

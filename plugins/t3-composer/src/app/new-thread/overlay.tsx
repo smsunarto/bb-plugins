@@ -20,7 +20,7 @@ import {
   getDispatchToastsSnapshot,
   pushDispatchToast,
 } from "../toasts/toast-store";
-import type { FailedSend } from "../submission/useNewThreadDispatch";
+import type { FailedSend } from "../submission/useThreadLauncher";
 import { clearFanoutTargets, setFanoutTargets } from "../fanout/store";
 
 /** Hears each selection of a composer with presets, before it paints. */

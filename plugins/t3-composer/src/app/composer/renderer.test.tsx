@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { experimental_useComposerRenderer } from "@get-bb/plugin-sdk/app";
 import type {
   ComposerAttachment,
   ComposerDraftSnapshot,
@@ -20,6 +21,7 @@ import type {
 import { editorIn, input, typeDraft } from "../../../test/typing";
 import * as composerHandle from "./composer-handle";
 import { SaveDraftAction } from "./SaveDraftAction";
+import { useSendPlace, useSubmission } from "../submission/useSubmission";
 import {
   changeStarredModels,
   starKey,
@@ -107,10 +109,25 @@ function starServer(initial: readonly StarredModel[] = []) {
   };
 }
 
-/** The save action as the composer mounts it: under the one reader of bb's composer. */
+function Sends() {
+  const { input } = experimental_useComposerRenderer();
+  useSubmission({
+    input: { ...input, attachments: input.attachments ?? {} },
+    place: useSendPlace(input),
+    formRef: useRef(null),
+    inputLocked: false,
+    isVoiceActive: false,
+    secrets: { hasPendingSecrets: false, warnPendingSubmit: () => {} },
+    showError: () => {},
+  });
+  return null;
+}
+
+/** The save action as the composer mounts it: beside what sends, under one reader of bb's composer. */
 function SaveDraft({ available }: { available: boolean }) {
   return (
     <composerHandle.ComposerHandleProvider>
+      <Sends />
       <SaveDraftAction available={available} />
     </composerHandle.ComposerHandleProvider>
   );

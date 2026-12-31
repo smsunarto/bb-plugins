@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vite-plus/test";
 import type { ComposerMention } from "@get-bb/plugin-sdk/app";
-import {
-  arePromptEditorValuesEqual,
-  suppressPromptEditorAnchorActivation,
-} from "./PromptBoxInternal";
+import { arePromptsEqual } from "../editor/editor-session";
+import { suppressPromptEditorAnchorActivation } from "./usePromptEditor";
 
 function dispatchThroughEditorTarget({
   eventName,
@@ -78,7 +76,7 @@ describe("suppressPromptEditorAnchorActivation", () => {
   });
 });
 
-describe("arePromptEditorValuesEqual", () => {
+describe("arePromptsEqual", () => {
   it("compares cloned mention values without serializing the prompt text", () => {
     const mention: ComposerMention = {
       from: 4,
@@ -92,13 +90,13 @@ describe("arePromptEditorValuesEqual", () => {
     const left = { text: "see @a.ts", mentions: [mention] };
 
     expect(
-      arePromptEditorValuesEqual(left, {
+      arePromptsEqual(left, {
         text: left.text,
         mentions: [{ ...mention }],
       }),
     ).toBe(true);
     expect(
-      arePromptEditorValuesEqual(left, {
+      arePromptsEqual(left, {
         text: left.text,
         mentions: [{ ...mention, path: "src/b.ts" }],
       }),
@@ -128,7 +126,7 @@ describe("arePromptEditorValuesEqual", () => {
     };
 
     expect(
-      arePromptEditorValuesEqual(
+      arePromptsEqual(
         { text: "Alice", mentions: [mention] },
         { text: "Alice", mentions: [reordered] },
       ),
