@@ -120,8 +120,13 @@ export function useRailOptions() {
   if (waiting.length < Object.keys(pressed).length) setPressed(Object.fromEntries(waiting));
   return useMemo(() => {
     const pluginId = "gtd-sidebar";
-    function save(key: string, patch: () => Promise<Record<string, string | boolean>>) {
-      const write = writes.then(async () => {
+    /** `settled` runs in the step that sets the failure, so no draw shows one without the other. */
+    function save(
+      key: string,
+      patch: () => Promise<Record<string, string | boolean>>,
+      settled: (ok: boolean) => void,
+    ) {
+      writes = writes.then(async () => {
         let ok = true;
         try {
           await sdk.plugins.updateSettings({ pluginId, values: await patch() });
@@ -129,29 +134,29 @@ export function useRailOptions() {
           ok = false;
         }
         setFailed((keys) => ({ ...keys, [key]: !ok }));
-        return ok;
+        settled(ok);
       });
-      writes = write;
-      return write;
     }
     const pinned = (id: string) => pressed[id]?.on ?? savedPin(saved, id);
-    async function togglePin(id: string) {
+    function togglePin(id: string) {
       const pin: PressedPin = { on: !pinned(id) };
       setPressed((pins) => ({ ...pins, [id]: pin }));
-      const ok = await save(id, async () => {
+      const patch = async () => {
         // `saved` can trail a write that has just landed.
         const { railVisibility } = (await sdk.plugins.getSettings({ pluginId })).values;
         const others = String(railVisibility ?? "")
           .split(",")
           .filter((part) => part && !part.startsWith(id + "="));
         return { railVisibility: [...others, id + "=" + (pin.on ? ALWAYS : "More")].join(",") };
-      });
-      setPressed((pins) => {
-        // A later press of the same pin replaced this one.
-        if (pins[id] !== pin) return pins;
-        const { [id]: _, ...rest } = pins;
-        return ok ? { ...rest, [id]: { ...pin, saved: true } } : rest;
-      });
+      };
+      save(id, patch, (ok) =>
+        setPressed((pins) => {
+          // A later press of the same pin replaced this one.
+          if (pins[id] !== pin) return pins;
+          const { [id]: _, ...rest } = pins;
+          return ok ? { ...rest, [id]: { ...pin, saved: true } } : rest;
+        }),
+      );
     }
     const failure = Object.values(failed).includes(true)
       ? "Could not save settings. Try again."
@@ -164,10 +169,13 @@ export function useRailOptions() {
         <DropdownMenuRadioGroup
           // No choice is ticked until the saved one is known.
           value={!ready ? "" : values?.groupThreadsByProject === false ? "flat" : "group"}
-          onValueChange={async (v) => {
+          onValueChange={(v) => {
             setSaving(true);
-            await save("display", async () => ({ groupThreadsByProject: v === "group" }));
-            setSaving(false);
+            save(
+              "display",
+              async () => ({ groupThreadsByProject: v === "group" }),
+              () => setSaving(false),
+            );
           }}
         >
           <DropdownMenuRadioItem disabled={!ready || saving} value="group">
