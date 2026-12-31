@@ -5,7 +5,7 @@ import { SidebarSlot } from "@bb-plugins/ui/sidebar-slot";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useMemo, type ReactNode } from "react";
-import { cn } from "../../lib/utils.ts";
+import { cn } from "@bb-plugins/ui/utils";
 import { LeaveDialog } from "./confirm.tsx";
 import { useLiveUpdates, useSources } from "./data.ts";
 import { HeaderActions, HeaderTitle } from "./header.tsx";

@@ -1,7 +1,7 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
 import { useState } from "react";
-import { cn } from "../../lib/utils.ts";
+import { cn } from "@bb-plugins/ui/utils";
 import { ICON } from "./icons.tsx";
 import { Search, SCROLL, useGo } from "./page.tsx";
 import type { Route } from "./routes.ts";

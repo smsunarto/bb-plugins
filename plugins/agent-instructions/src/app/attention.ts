@@ -1,8 +1,8 @@
-import type { CatalogListing } from "../catalog/contract.ts";
-import type { McpHealth, McpServer } from "../mcp/contract.ts";
-import { overflowingProviders } from "../shared/rule-editor.ts";
-import type { RulesState } from "../shared/rules.ts";
-import type { Targets } from "../shared/targets.ts";
+import type { CatalogListing } from "../contract/catalog.ts";
+import type { McpHealth, McpServer } from "../contract/mcp.ts";
+import { overflowingProviders } from "../core/rule-editor.ts";
+import type { RulesState } from "../core/rules.ts";
+import type { Targets } from "../core/targets.ts";
 import {
   retryFailed,
   useCatalog,

@@ -1,7 +1,7 @@
 import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
-import { compose, MAX_INSTRUCTIONS_LENGTH } from "../../shared/rules.ts";
-import type { AgentInstructionsContext } from "../lib/context.ts";
-import { describeConditions, loadTargets } from "../lib/targets.ts";
+import { compose, MAX_INSTRUCTIONS_LENGTH } from "../../core/rules.ts";
+import type { AgentInstructionsContext } from "../context.ts";
+import { describeConditions, loadTargets } from "../targets.ts";
 
 export function preview(ctx: AgentInstructionsContext) {
   return cliCommand({

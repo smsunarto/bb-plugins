@@ -4,12 +4,12 @@ import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { experimental_PluginRpcRefusal } from "@get-bb/plugin-sdk";
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import type { ComponentProps } from "react";
-import type { CatalogListing } from "../catalog/contract.ts";
-import type { LocalServer, McpServer } from "../mcp/contract.ts";
-import type { Preview } from "../preview/preview.ts";
-import { readOnlyRefusal } from "../shared/block.ts";
-import type { Rule, RulesState } from "../shared/rules.ts";
-import type { Targets } from "../shared/targets.ts";
+import type { CatalogListing } from "../contract/catalog.ts";
+import type { LocalServer, McpServer } from "../contract/mcp.ts";
+import type { Preview } from "../contract/preview.ts";
+import { readOnlyRefusal } from "../core/block.ts";
+import type { Rule, RulesState } from "../core/rules.ts";
+import type { Targets } from "../core/targets.ts";
 
 // The DOM must exist before the SDK's render harness is evaluated.
 installDom();

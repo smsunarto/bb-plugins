@@ -2,10 +2,10 @@ import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState, type ReactNode } from "react";
-import { cn } from "../../../lib/utils.ts";
-import type { DocumentSource } from "../../documents/model.ts";
-import type { DuplicateLine, DuplicateSkill, LineHome } from "../../duplicates/model.ts";
-import type { LocalServer, McpHealth, McpServer } from "../../mcp/contract.ts";
+import { cn } from "@bb-plugins/ui/utils";
+import type { DocumentSource } from "../../contract/documents.ts";
+import type { DuplicateLine, DuplicateSkill, LineHome } from "../../contract/duplicates.ts";
+import type { LocalServer, McpHealth, McpServer } from "../../contract/mcp.ts";
 import { IconChip } from "../chips.tsx";
 import { Confirm } from "../confirm.tsx";
 import {

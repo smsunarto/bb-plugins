@@ -4,7 +4,7 @@ import { Checkbox } from "@bb-plugins/ui/checkbox";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Switch } from "@bb-plugins/ui/switch";
 import { useState, type ReactNode } from "react";
-import { cn } from "../../lib/utils.ts";
+import { cn } from "@bb-plugins/ui/utils";
 import { Hint } from "./hint.tsx";
 import { Act, Nothing, PageLink, SCROLL, TOUCH } from "./page.tsx";
 import type { Route } from "./routes.ts";

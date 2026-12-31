@@ -11,21 +11,20 @@ import {
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
-import { publishesSettled } from "./catalog/publish.ts";
+import { publishesSettled } from "./server/publish/publisher.ts";
 import hostEntry from "./host.ts";
 import plugin from "./server/server.ts";
-import { isReadOnlyRefusal } from "./shared/block.ts";
-import { ANYWHERE } from "./shared/rules.ts";
-import { syncHostMethods } from "./sync/host-contract.ts";
+import { isReadOnlyRefusal } from "./core/block.ts";
+import { ANYWHERE } from "./core/rules.ts";
+import { syncHostMethods } from "./contract/mirror.ts";
 import {
   conflictPathFor,
   isSafeSyncPath,
   MAX_SYNC_FILE_BYTES,
   MAX_SYNC_PATH_BYTES,
-  readSyncFile,
   sha256Bytes,
-  SymlinkRefusedError,
-} from "./sync/paths.ts";
+} from "./core/sync-paths.ts";
+import { readSyncFile, SymlinkRefusedError } from "./files/sync-tree.ts";
 
 /** Disposers for plugin and host instances, run newest first. */
 const cleanup: Array<() => unknown> = [];

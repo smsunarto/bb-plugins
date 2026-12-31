@@ -1,5 +1,5 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import type { AgentInstructionsContext } from "../lib/context.ts";
+import type { AgentInstructionsContext } from "../context.ts";
 
 export function syncCommand(ctx: AgentInstructionsContext) {
   return cliCommand({

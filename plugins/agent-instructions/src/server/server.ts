@@ -1,65 +1,37 @@
-import { defineCli, defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { join } from "node:path";
 // workaround:agent-instructions/codex-file-citations begin
 import { withCodexFileCitations } from "./codex-file-citations.ts";
 // workaround:agent-instructions/codex-file-citations end
-import { catalogContracts } from "../catalog/contract.ts";
-import { openPublisher, PublishStopped } from "../catalog/publish.ts";
-import {
-  composeDevinAgentsMd,
-  publishDevin,
-  resolveDevinDir,
-  type DevinPublishReport,
-} from "../devin/publish.ts";
-import { settlesWithin } from "../shared/deadline.ts";
-import { catalogHandlers } from "../catalog/rpc.ts";
-import { documentContracts } from "../documents/model.ts";
-import { documentHandlers } from "../documents/server.ts";
-import { hostContract, hostSignals } from "../host-contract.ts";
-import { duplicateContracts } from "../duplicates/model.ts";
-import { duplicateHandlers } from "../duplicates/server.ts";
-import { mcpContracts } from "../mcp/contract.ts";
-import { openMcp } from "../mcp/server.ts";
-import { previewContracts } from "../preview/preview.ts";
-import { previewHandlers } from "../preview/server.ts";
-import { projectContracts } from "../projects/model.ts";
-import { projectHandlers } from "../projects/server.ts";
-import { promptContract, promptHandlers } from "../prompts/server/server.ts";
-import { openSourceStore } from "../source/store.ts";
-import { openSyncManager } from "../sync/manager.ts";
+import { openPublisher } from "./publish/publisher.ts";
+import { PublishStopped } from "./publish/user-tier.ts";
+import { composeDevinAgentsMd } from "../core/devin-text.ts";
+import { publishDevin, resolveDevinDir, type DevinPublishReport } from "../files/devin-links.ts";
+import { settlesWithin } from "./deadline.ts";
+import { catalogHandlers } from "./catalog.ts";
+import { documentHandlers } from "./documents.ts";
+import { hostContract, hostSignals } from "../contract/host.ts";
+import { duplicateHandlers } from "./duplicates.ts";
+import { openMcp } from "./mcp.ts";
+import { previewHandlers } from "./preview.ts";
+import { projectHandlers } from "./projects.ts";
+import { promptHandlers } from "./prompts.ts";
+import { contract } from "../contract/contract.ts";
+import { loadTargets } from "./targets.ts";
+import { openSourceStore } from "./source/store.ts";
+import { openSyncManager } from "./sync/manager.ts";
 import { add } from "./command/add.ts";
 import { catalogCommand } from "./command/catalog.ts";
 import { editCommands } from "./command/edit.ts";
 import { list } from "./command/list.ts";
 import { pathCommand } from "./command/path.ts";
 import { preview } from "./command/preview.ts";
-import { publishCommand, publishFindings } from "./command/publish.ts";
+import { publishFindings } from "../core/publish-findings.ts";
+import { publishCommand } from "./command/publish.ts";
 import { remove } from "./command/remove.ts";
 import { syncCommand } from "./command/sync.ts";
-import type { AgentInstructionsContext } from "./lib/context.ts";
-import { openRemovedTargets } from "./lib/removed-targets.ts";
-import { changeRule, changeRuleContract } from "./rpc/change-rule.ts";
-import { models, modelsContract } from "./rpc/models.ts";
-import { rules, rulesContract } from "./rpc/rules.ts";
-import { saveRules, saveRulesContract } from "./rpc/save-rules.ts";
-import { targets, targetsContract } from "./rpc/targets.ts";
-
-export const contract = defineRpcContract({
-  ...documentContracts,
-  ...catalogContracts,
-  ...previewContracts,
-  ...duplicateContracts,
-  ...projectContracts,
-  ...mcpContracts,
-  plugins: promptContract.plugins,
-  file: promptContract.file,
-  save: promptContract.save,
-  rules: rulesContract,
-  saveRules: saveRulesContract,
-  changeRule: changeRuleContract,
-  targets: targetsContract,
-  models: modelsContract,
-});
+import type { AgentInstructionsContext } from "./context.ts";
+import { openRemovedTargets } from "./removed-targets.ts";
 
 /** The longest dispose waits for a running publish and the store's disk work, together. */
 const DISPOSE_DEADLINE_MS = 3_000;
@@ -155,15 +127,26 @@ async function startPlugin(
     plugins: prompts.plugins,
     file: prompts.file,
     save: prompts.save,
-    rules: () => rules(ctx),
-    saveRules: (input) => saveRules(ctx, input),
-    changeRule: (input) => changeRule(ctx, input),
+    rules: async () => {
+      await store.reloadFromDisk("disk");
+      return store.rulesState();
+    },
+    saveRules: (input) => store.saveRules(input.rules, input.revision),
+    changeRule: (input) => store.changeRule(input),
     // A project leaves no event, so opening the page is when a removed one is noticed.
     targets: () => {
       void removedTargets.check();
-      return targets(ctx);
+      return loadTargets(bb);
     },
-    models: (input) => models(ctx, input),
+    models: async ({ provider }) => {
+      const listed = await bb.sdk.providers.models({
+        providerId: provider,
+        signal: AbortSignal.timeout(15_000),
+      });
+      return {
+        models: listed.models.map(({ model, displayName }) => ({ id: model, name: displayName })),
+      };
+    },
   });
 
   bb.cli.register(

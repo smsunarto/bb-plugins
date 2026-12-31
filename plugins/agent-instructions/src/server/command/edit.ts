@@ -6,11 +6,11 @@ import {
   type PluginCliCommand,
   type PluginCliContext,
 } from "@get-bb/plugin-sdk";
-import { catalogChange, type CatalogChange } from "../../catalog/contract.ts";
-import { MAX_FILE_BYTES } from "../../catalog/edit-rules.ts";
-import type { catalogHandlers } from "../../catalog/rpc.ts";
-import type { AgentInstructionsContext } from "../lib/context.ts";
-import { callerEnvironment } from "../lib/targets.ts";
+import { catalogChange, type CatalogChange } from "../../contract/catalog.ts";
+import { MAX_FILE_BYTES } from "../../core/edit-rules.ts";
+import type { catalogHandlers } from "../catalog.ts";
+import type { AgentInstructionsContext } from "../context.ts";
+import { callerEnvironment } from "../targets.ts";
 
 type Handlers = ReturnType<typeof catalogHandlers>;
 

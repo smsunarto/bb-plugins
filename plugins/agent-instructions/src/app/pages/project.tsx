@@ -2,8 +2,8 @@ import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { cn } from "../../../lib/utils.ts";
-import type { DocumentSource } from "../../documents/model.ts";
+import { cn } from "@bb-plugins/ui/utils";
+import type { DocumentSource } from "../../contract/documents.ts";
 import { AgentStack, IconChip, machineIcon, Universal } from "../chips.tsx";
 import { messageOf, useSources, useTargets } from "../data.ts";
 import { EditorFrame, useEditing, type SaveOutcome, type Stored } from "../editing.tsx";

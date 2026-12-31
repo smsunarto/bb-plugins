@@ -1,6 +1,6 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import type { AgentInstructionsContext } from "../lib/context.ts";
-import { callerHost } from "../lib/targets.ts";
+import type { AgentInstructionsContext } from "../context.ts";
+import { callerHost } from "../targets.ts";
 
 export function pathCommand(ctx: AgentInstructionsContext) {
   return cliCommand({

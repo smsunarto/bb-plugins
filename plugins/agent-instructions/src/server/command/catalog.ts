@@ -1,6 +1,6 @@
-import { blockOf } from "../../shared/block.ts";
+import { blockOf } from "../../core/block.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
-import type { AgentInstructionsContext } from "../lib/context.ts";
+import type { AgentInstructionsContext } from "../context.ts";
 
 export function catalogCommand(ctx: AgentInstructionsContext) {
   return cliCommand({

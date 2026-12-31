@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
-import type { LocalServer, McpHealth, McpServer, SignInStart } from "../mcp/contract.ts";
-import { GATEWAY } from "../shared/gateway.ts";
+import type { LocalServer, McpHealth, McpServer, SignInStart } from "../contract/mcp.ts";
+import { GATEWAY } from "../core/gateway.ts";
 
 // The DOM must exist before the SDK's render harness is evaluated.
 installDom();

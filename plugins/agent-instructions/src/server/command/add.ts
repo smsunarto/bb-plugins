@@ -1,8 +1,8 @@
 import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
-import { newRuleId, ruleSchema, type Rule } from "../../shared/rules.ts";
-import type { Target } from "../../shared/targets.ts";
-import type { AgentInstructionsContext } from "../lib/context.ts";
-import { describeConditions, loadTargets } from "../lib/targets.ts";
+import { newRuleId, ruleSchema, type Rule } from "../../core/rules.ts";
+import type { Target } from "../../core/targets.ts";
+import type { AgentInstructionsContext } from "../context.ts";
+import { describeConditions, loadTargets } from "../targets.ts";
 
 const scope = (noun: string) =>
   ({

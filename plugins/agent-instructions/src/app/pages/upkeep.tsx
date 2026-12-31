@@ -4,8 +4,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover"
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { cn } from "../../../lib/utils.ts";
-import type { CatalogListing } from "../../catalog/contract.ts";
+import { cn } from "@bb-plugins/ui/utils";
+import type { CatalogListing } from "../../contract/catalog.ts";
 import { useIssues, type Issue } from "../attention.ts";
 import { messageOf, refusalOf, useCatalog, useCatalogChange, useMcp } from "../data.ts";
 import { ICON } from "../icons.tsx";
