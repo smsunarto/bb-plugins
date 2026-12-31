@@ -34,4 +34,11 @@ export const MIGRATIONS: readonly string[] = [
     last_reply TEXT,
     usage TEXT NOT NULL
   );`,
+  // What Changes and Commits first showed (project/snapshots.ts): how many reads of a view began, and what the `kept`th found.
+  `CREATE TABLE snapshots (
+    key TEXT PRIMARY KEY,
+    claimed INTEGER NOT NULL,
+    kept INTEGER,
+    body TEXT
+  );`,
 ];

@@ -116,18 +116,15 @@ export function createWebLookups(bb: FakeBb) {
 
 // ── Project state ───────────────────────────────────────────────────────────
 
-export interface SnapshotStorage {
-  get(key: string): Promise<unknown>;
-  set(key: string, value: unknown): Promise<void>;
-}
+type Storage = BbPluginApi["storage"];
+const snapshots = Snapshots.layer.pipe(Layer.provide(Database.layer));
 
-export function createProjectSource({ sdk }: { sdk: unknown }, storage: SnapshotStorage) {
+export function createProjectSource({ sdk }: { sdk: unknown }, storage: Storage) {
   const run = serve(
-    { sdk, storage: { kv: storage } },
-    Layer.mergeAll(
-      ProjectChanges.layer.pipe(Layer.provide(Snapshots.layer)),
-      ProjectThreads.layer,
-    ).pipe(Layer.provide(SourceControl.layer)),
+    { sdk, storage },
+    Layer.mergeAll(ProjectChanges.layer.pipe(Layer.provide(snapshots)), ProjectThreads.layer).pipe(
+      Layer.provide(SourceControl.layer),
+    ),
   );
   return {
     changes: (
@@ -145,8 +142,8 @@ export function createProjectSource({ sdk }: { sdk: unknown }, storage: Snapshot
   };
 }
 
-export function createSnapshots(storage: SnapshotStorage) {
-  const run = serve({ storage: { kv: storage } }, Snapshots.layer);
+export function createSnapshots(storage: Storage) {
+  const run = serve({ storage }, snapshots);
   const kept =
     <V extends ChangesView | CommitsView>(pick: (all: Snapshots["Service"]) => KeptView<V>) =>
     (key: string, threadId: string, refresh: boolean, live: () => Promise<V | ProjectFailure>) =>

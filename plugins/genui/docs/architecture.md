@@ -439,7 +439,7 @@ the components it names:
   model writes `Changes()` and no data. Threads reads threads in any project
   (a parent's workers often live in another), leaves out deleted ones, and
   opens each in its own project; Changes and Commits keep a snapshot
-  per reply (plugin storage), so an old reply keeps showing what it showed,
+  per reply (the plugin's database), so an old reply keeps showing what it showed,
   with a Refresh. Threads also shows each thread's latest message, the
   question or approval it waits on, its model and reasoning level, and
   "Waiting on N running workers" for an idle parent. Pull requests are left
@@ -682,8 +682,8 @@ Imports go one way: `core` ← `contract` ← `host`, `server` and `app`.
     services that `services.ts` wires. Unloading the plugin interrupts what
     still runs and closes any preview browser.
   - `database.ts` and `migrations.ts`: the one SQLite database and its ordered
-    migrations. `replies/stored-uis.ts`, `replies/usage.ts` and `web/cache.ts`
-    own their tables in it.
+    migrations. `replies/stored-uis.ts`, `replies/usage.ts`,
+    `project/snapshots.ts` and `web/cache.ts` own their tables in it.
   - `files/`: the confined file loader, also for the gallery and the diagram
     font in `assets/fonts/`, and the video leases.
   - `project/`: what Project components read. `checkout.ts` asks the Source

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vite-plus/test";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import type { ChangesView } from "../../core/components/project/project";
 import { createProjectSource, createSnapshots } from "../../../test/server";
 import { diffQuery, problemFailure } from "./diff";
@@ -40,7 +41,6 @@ function pluginReads(reads: Record<string, (input: never) => unknown>) {
 /** A BB with threads in two projects and one checkout; only what source.ts calls. */
 function fakeBb(overrides: Fake = {}) {
   const calls: { method: string; args: unknown }[] = [];
-  const kv = new Map<string, unknown>();
   const threads: Record<string, object> = {
     thr_mine00: {
       id: "thr_mine00",
@@ -293,12 +293,10 @@ function fakeBb(overrides: Fake = {}) {
     }),
     ...overrides,
   };
-  const storage = {
-    get: async (key: string) => kv.get(key) as never,
-    set: async (key: string, value: unknown) => void kv.set(key, structuredClone(value)),
-  };
-  const source = createProjectSource({ sdk }, storage);
-  return { source, calls, kv, threads, sdk };
+  const { bb, harness } = createFakePluginHost({ pluginId: "genui" });
+  onTestFinished(() => harness.lifecycle.dispose());
+  const source = createProjectSource({ sdk }, bb.storage);
+  return { source, calls, storage: bb.storage, threads, sdk };
 }
 
 function thread(
@@ -443,61 +441,44 @@ describe("Changes", () => {
     expect(calls.filter((call) => call.method === "files")).toHaveLength(1);
   });
 
-  it.each(["loading", "saving"])(
-    "keeps a refresh ahead of an older snapshot still %s",
-    async (phase) => {
-      const { source, kv } = fakeBb();
-      const base = await source.commits("thr_mine00", null);
-      if (!base.ok) throw new Error("expected a commit list");
-      let enter!: () => void;
-      let release!: () => void;
-      const started = new Promise<void>((resolve) => {
-        enter = resolve;
-      });
-      const hold = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      let firstWrite = true;
-      const snapshots = createSnapshots({
-        get: async (key) => kv.get(key) as never,
-        set: async (key, value) => {
-          if (phase === "saving" && firstWrite) {
-            firstWrite = false;
-            enter();
-            await hold;
-          }
-          kv.set(key, value);
-        },
-      });
-      const old = snapshots.commits("key", "thread", false, async () => {
-        if (phase === "loading") {
-          enter();
-          await hold;
-        }
-        return { ...base, stored: true, head: "older" };
-      });
-      await started;
-      const newer = { ...base, stored: true, head: "newer" };
-      const refresh = snapshots.commits("key", "thread", true, async () => newer);
-      if (phase === "loading") expect(await refresh).toEqual(newer);
-      release();
-      await Promise.all([old, refresh]);
-      expect(await snapshots.commits("key", "thread", false, async () => base)).toEqual(newer);
-    },
-  );
+  it("keeps a refresh ahead of an older read still under way", async () => {
+    const { source, storage } = fakeBb();
+    const base = await source.commits("thr_mine00", null);
+    if (!base.ok) throw new Error("expected a commit list");
+    let enter!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => (enter = resolve));
+    const hold = new Promise<void>((resolve) => (release = resolve));
+    const snapshots = createSnapshots(storage);
+    const old = snapshots.commits("key", "thread", false, async () => {
+      enter();
+      await hold;
+      return { ...base, stored: true, head: "older" };
+    });
+    await started;
+    const newer = { ...base, stored: true, head: "newer" };
+    // The refresh doesn't wait for the older read.
+    expect(await snapshots.commits("key", "thread", true, async () => newer)).toEqual(newer);
+    release();
+    expect(await old).toMatchObject({ head: "older", stored: false });
+    expect(await snapshots.commits("key", "thread", false, async () => base)).toEqual(newer);
+  });
 
   it("never keeps a commit's changes: a commit cannot change", async () => {
-    const { source, kv } = fakeBb();
-    const view = await source.changes("thr_mine00", { kind: "commit", sha: "abc1234" }, null, {
-      blockKey: "b",
-      refresh: false,
-    });
+    const { source, calls } = fakeBb();
+    const read = () =>
+      source.changes("thr_mine00", { kind: "commit", sha: "abc1234" }, null, {
+        blockKey: "b",
+        refresh: false,
+      });
+    const view = await read();
     expect(view).toMatchObject({
       ok: true,
       stored: false,
       scope: { kind: "commit", sha: "abc1234def", subject: "Fix" },
     });
-    expect(kv.size).toBe(0);
+    await read();
+    expect(calls.filter((call) => call.method === "files")).toHaveLength(2);
   });
 
   it("reads a harness thread's changes from its first ready work environment", async () => {

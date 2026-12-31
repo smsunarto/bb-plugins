@@ -1,10 +1,10 @@
-// What Changes and Commits first showed in a reply, kept in plugin storage so
-// an old reply keeps meaning what it meant. Keyed by the thread, the reply's
+// What Changes and Commits first showed in a reply, kept in the plugin's
+// database so an old reply keeps meaning what it meant. Keyed by the thread, the reply's
 // block (the runtime's `blockKey`) and the request, so a block that streamed
 // through `Changes()` before settling on `Changes("uncommitted")` never shows
 // one as the other.
 import { createHash } from "node:crypto";
-import { Clock, Context, Effect, Layer } from "effect";
+import { Context, Effect, Layer } from "effect";
 import { z } from "zod";
 import { changesViewSchema, commitsViewSchema } from "../../contract/project";
 import type {
@@ -13,11 +13,12 @@ import type {
   FilePatch,
   ProjectRequest,
 } from "../../core/components/project/project";
-import { attempt, Bb, type CallFailed } from "../bb";
+import { attempt, Bb, CallFailed } from "../bb";
+import { Database } from "../database";
 import { SharedWork } from "../shared";
 import type { ProjectFailed } from "./failure";
 
-/** BB's kv rows hold at most 256 KB; leave room for the envelope. */
+/** What one kept view may take, patches included. */
 export const SNAPSHOT_BYTES = 240_000;
 
 /** One file's patch larger than this is not kept: it would crowd out every other file's. */
@@ -25,7 +26,7 @@ export const PATCH_BYTES = 96_000;
 
 const VERSION = 1;
 
-/** A stored row. Rows written before `asOf` say when their view was read instead. */
+/** A kept view, with what it is a view of. */
 const envelopeOf = <V extends ChangesView | CommitsView>(
   kind: string,
   threadId: string,
@@ -36,11 +37,15 @@ const envelopeOf = <V extends ChangesView | CommitsView>(
       v: z.literal(VERSION),
       kind: z.literal(kind),
       threadId: z.literal(threadId),
-      /** When the read behind the view began: of two reads, the later one is kept. */
-      asOf: z.number().optional(),
       view,
     })
-    .transform((row) => ({ view: row.view, asOf: row.asOf ?? row.view.takenAt }));
+    .transform((row) => row.view);
+
+/** Counts a read that begins now, and answers its number: a later read's is higher, in every copy of the plugin. */
+const CLAIM = `INSERT INTO snapshots (key, claimed) VALUES (?, 1)
+  ON CONFLICT (key) DO UPDATE SET claimed = claimed + 1 RETURNING claimed`;
+/** Keeps a read's view, unless a read that began later kept its own first. */
+const KEEP = "UPDATE snapshots SET body = ?, kept = ? WHERE key = ? AND (kept IS NULL OR kept < ?)";
 
 export function snapshotKey(threadId: string, blockKey: string, request: ProjectRequest): string {
   const digest = createHash("sha256")
@@ -50,13 +55,13 @@ export function snapshotKey(threadId: string, blockKey: string, request: Project
   return `snapshot:${threadId}:${digest}`;
 }
 
-/** What a value takes in storage, as counted against SNAPSHOT_BYTES. */
+/** What a value takes when kept, as counted against SNAPSHOT_BYTES. */
 export function bytes(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value));
 }
 
 /**
- * `view` cut to what fits in one storage row: every file's row if they fit
+ * `view` cut to what fits in one kept view: every file's row if they fit
  * (else the first ones, marked truncated), then whole patches in file order
  * while they fit. A file whose patch isn't kept says so when opened.
  */
@@ -106,62 +111,82 @@ export class Snapshots extends Context.Service<
   { readonly changes: KeptView<ChangesView>; readonly commits: KeptView<CommitsView> }
 >()("genui/server/Snapshots") {
   /**
-   * Cold reads of one block share one read. A refresh takes over at once, even
-   * from a read still under way, whose view is then shown but not kept. While a
-   * reload has two copies of the plugin running, the copy whose read began last
-   * wins, whichever finishes last: storage has no compare-and-set, so each
-   * looks at the row just before it writes.
+   * Cold reads of one block share one read. A refresh starts at once, even while
+   * a slow read is under way. Of two reads, the one that began last is kept,
+   * whichever finishes last, also while a reload has two copies of the plugin
+   * running: the number a read claims as it begins is compared in the same
+   * statement that writes its view.
    */
   static readonly layer = Layer.effect(
     Snapshots,
     Effect.gen(function* () {
       const { kv } = (yield* Bb).storage;
-      const { share, settled } = yield* SharedWork;
-      /** The read that may keep its view, per key, while one runs. */
-      const owners = new Map<string, number>();
-      let issued = 0;
+      const { use } = yield* Database;
+      const { share } = yield* SharedWork;
+      /** The newest read under way per key, which cold reads join. */
+      const newest = new Map<string, number>();
+      let started = 0;
 
       const kept = <V extends ChangesView | CommitsView>(
         kind: string,
         view: z.ZodType<V>,
       ): KeptView<V> => {
-        const saved = (key: string, threadId: string) =>
-          attempt(() => kv.get(key)).pipe(
-            Effect.map((row) => envelopeOf(kind, threadId, view).safeParse(row).data ?? null),
-            Effect.orElseSucceed(() => null),
+        const saved = Effect.fnUntraced(
+          function* (key: string, threadId: string) {
+            const row = yield* use((db) =>
+              db
+                .prepare<[string], { body: string | null }>(
+                  "SELECT body FROM snapshots WHERE key = ?",
+                )
+                .get(key),
+            );
+            const body = row?.body ?? null;
+            // Views kept before this table are in bb's key-value rows.
+            const envelope = yield* body === null
+              ? attempt(() => kv.get(key))
+              : Effect.try({ try: (): unknown => JSON.parse(body), catch: CallFailed.from });
+            return envelopeOf(kind, threadId, view).safeParse(envelope).data ?? null;
+          },
+          Effect.orElseSucceed(() => null),
+        );
+        /** What the database can't do costs the kept copy, not the answer. */
+        const unlessBroken = <A>(work: Effect.Effect<A, CallFailed>, otherwise: A) =>
+          work.pipe(
+            Effect.catch(({ message }) =>
+              Effect.as(Effect.logWarning(`could not keep a ${kind} view: ${message}`), otherwise),
+            ),
           );
         return ({ key, threadId, refresh, live }) =>
           Effect.suspend(() => {
-            const running = owners.get(key);
-            const own = running === undefined || refresh ? ++issued : running;
-            owners.set(key, own);
-            const owned = () => owners.get(key) === own;
-            const writing = `snapshot-write:${key}`;
+            const running = newest.get(key);
+            const own = running === undefined || refresh ? ++started : running;
+            newest.set(key, own);
 
             const read = Effect.gen(function* () {
               if (!refresh) {
-                yield* settled(writing);
-                const row = yield* saved(key, threadId);
-                if (row !== null) return row.view;
+                const view = yield* saved(key, threadId);
+                if (view !== null) return view;
               }
-              const asOf = yield* Clock.currentTimeMillis;
-              const fresh = yield* live;
-              // Another read's write already under way has to end before this one can replace it.
-              yield* settled(writing);
-              const row = owned() ? yield* saved(key, threadId) : null;
-              if (!owned() || (row !== null && row.asOf > asOf)) return { ...fresh, stored: false };
-              yield* share(
-                writing,
-                attempt(() => kv.set(key, { v: VERSION, kind, threadId, asOf, view: fresh })),
+              const claim = yield* unlessBroken(
+                use((db) => db.prepare<[string], { claimed: number }>(CLAIM).get(key)!.claimed),
+                null,
               );
-              return fresh;
+              const fresh = yield* live;
+              const body = JSON.stringify({ v: VERSION, kind, threadId, view: fresh });
+              const isKept =
+                claim !== null &&
+                (yield* unlessBroken(
+                  use((db) => db.prepare(KEEP).run(body, claim, key, claim).changes === 1),
+                  false,
+                ));
+              return isKept ? fresh : { ...fresh, stored: false };
             });
             return share(
               `snapshot:${key}:${own}`,
               Effect.ensuring(
                 read,
                 Effect.sync(() => {
-                  if (owned()) owners.delete(key);
+                  if (newest.get(key) === own) newest.delete(key);
                 }),
               ),
             );

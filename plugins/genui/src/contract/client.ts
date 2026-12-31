@@ -14,23 +14,24 @@ const unchecked: StandardSchemaV1 = {
 
 const tags: { readonly [Method in keyof Contract]?: unknown } = readTags;
 
-const method = <Method extends keyof Contract>(name: Method) => ({
-  [name]: { input: unchecked, output: unchecked, tags: tags[name] },
-});
+/** What the app reads and writes through bb's cache. */
+const METHODS = [
+  "app_library",
+  "get_ui",
+  "project_changes",
+  "project_commits",
+  "project_environment",
+  "project_environments",
+  "project_patches",
+  "project_plugins",
+  "project_threads",
+  "read_selections",
+  "share_selection",
+  "usage_stats",
+  "web_photo",
+  "web_search",
+] as const satisfies readonly (keyof Contract)[];
 
-export const clientContract = {
-  ...method("app_library"),
-  ...method("get_ui"),
-  ...method("project_changes"),
-  ...method("project_commits"),
-  ...method("project_environment"),
-  ...method("project_environments"),
-  ...method("project_patches"),
-  ...method("project_plugins"),
-  ...method("project_threads"),
-  ...method("read_selections"),
-  ...method("share_selection"),
-  ...method("usage_stats"),
-  ...method("web_photo"),
-  ...method("web_search"),
-} as unknown as Contract;
+export const clientContract = Object.fromEntries(
+  METHODS.map((name) => [name, { input: unchecked, output: unchecked, tags: tags[name] }]),
+) as unknown as Pick<Contract, (typeof METHODS)[number]>;

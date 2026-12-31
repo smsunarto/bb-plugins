@@ -58,6 +58,7 @@ const copyToClipboard = vi.hoisted(() => vi.fn<typeof PluginSdkApp.experimental_
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   ...(await importOriginal<typeof PluginSdkApp>()),
   useComposers: () => [],
+  useRealtimeConnectionState: () => "connected",
   useSdk: () => sdk,
   useBbNavigate: () => navigate,
   experimental_usePluginId: () => "genui",

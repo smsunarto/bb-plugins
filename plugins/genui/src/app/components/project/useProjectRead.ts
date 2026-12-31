@@ -1,5 +1,6 @@
 // One read of BB's state for a project component: what it shows while the
 // checkout is being created, when a read fails, and while things move.
+import { useRealtimeConnectionState } from "@get-bb/plugin-sdk/app";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ProjectFailure } from "../../../core/components/project/project";
@@ -18,7 +19,7 @@ const isPending = (answer: { readonly ok: boolean }) => retryable(answer)?.reaso
 /** Asks again after `delay(unchanged)`, `unchanged` being how many answers in a row were as the newest (`signature`). Null: not at all. */
 function usePolling(
   signature: string | null,
-  visible: boolean,
+  watched: boolean,
   delay: (unchanged: number) => number,
   ask: () => Promise<void>,
 ) {
@@ -26,7 +27,7 @@ function usePolling(
   const changed = useRef({ signature, at: 0 });
   useEffect(() => {
     if (changed.current.signature !== signature) changed.current = { signature, at: asked.started };
-    if (signature === null || !visible || asked.started !== asked.ended) return;
+    if (signature === null || !watched || asked.started !== asked.ended) return;
     const timer = setTimeout(
       () => {
         setAsked(({ started, ended }) => ({ started: started + 1, ended }));
@@ -35,14 +36,15 @@ function usePolling(
       delay(asked.started - changed.current.at),
     );
     return () => clearTimeout(timer);
-  }, [signature, visible, asked, delay, ask]);
+  }, [signature, watched, asked, delay, ask]);
 }
 
 /**
  * A later read that fails keeps what is shown; a failure is shown only while
  * nothing is being read, and `retry` asks again after it. While `live(answer)`
  * holds, or BB is still creating the checkout, the read repeats with backoff.
- * Nothing repeats off screen (`visible`).
+ * Nothing repeats off screen (`visible`) or while the page has lost BB, which
+ * has every read asked again once it is back.
  */
 export function useProjectRead<M extends ProjectMethod>(
   method: M,
@@ -77,7 +79,8 @@ export function useProjectRead<M extends ProjectMethod>(
     () => (moving && newest !== undefined ? answerSignature(newest) : null),
     [moving, newest],
   );
-  usePolling(signature, visible, pending ? settingUpDelay : pollDelay, refetch);
+  const connected = useRealtimeConnectionState() === "connected";
+  usePolling(signature, visible && connected, pending ? settingUpDelay : pollDelay, refetch);
 
   const send = useWrite(method);
   const [refresh, setRefresh] = useState<"idle" | "asking" | "asked">("idle");
