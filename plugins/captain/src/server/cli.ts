@@ -15,7 +15,7 @@ import { archiveCommand } from "./commands/archive.ts";
 import { askBindCommand, askCommand, askResolveCommand, askShowCommand } from "./commands/ask.ts";
 import { claimCommand, createCommand, releaseCommand } from "./commands/create.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { driveReadCommand, driveWriteCommand } from "./commands/drive.ts";
+import { drivePurgeCommand, driveReadCommand, driveWriteCommand } from "./commands/drive.ts";
 import { newCommand } from "./commands/new.ts";
 import { postClearCommand, postCommand } from "./commands/post.ts";
 import { dispatchCommand } from "./commands/dispatch.ts";
@@ -68,6 +68,7 @@ export function captainCli(deps: CommandDeps) {
     "repo remove": repoRemoveCommand(deps),
     "drive read": driveReadCommand(deps),
     "drive write": driveWriteCommand(deps),
+    "drive purge": drivePurgeCommand(deps),
     create: createCommand(deps),
     claim: claimCommand(deps),
     release: releaseCommand(deps),
@@ -136,6 +137,7 @@ export const commandPolicies = {
   "repo remove": "freeze",
   "drive read": "allow",
   "drive write": "allow",
+  "drive purge": "freeze",
   create: "freeze",
   claim: "freeze",
   release: "freeze",

@@ -55,7 +55,8 @@ const option = (args: string[], name: string) => {
 // supplying a file to the command tool. Restrict writes to scratch paths.
 async function stage(s: Session, thread: string, args: string[]) {
   const path = args[2] ?? "";
-  const scratch = /^(?:NOTES\.md|(?:briefs|findings|crew)\/[a-zA-Z0-9][\w.-]*\.(?:md|txt|json))$/u;
+  const scratch =
+    /^(?:NOTES\.md|(?:tmp|crew)\/(?:[a-zA-Z0-9][\w-]*\/)?[a-zA-Z0-9][\w.-]*\.(?:md|txt|json))$/u;
   if (!scratch.test(path) || (thread !== s.captainId && !path.startsWith("crew/")))
     return denied("protected fixture file");
   const response = await s.run(args, thread, "/drive");

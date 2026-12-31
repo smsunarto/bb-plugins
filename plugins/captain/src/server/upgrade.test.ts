@@ -11,6 +11,7 @@ import {
   runPasses,
   type FakeOptions,
 } from "../../test/test-host.ts";
+import { bodyHash } from "./default-routines.ts";
 import plugin from "./server.ts";
 import type { Database } from "./store/migrations.ts";
 
@@ -43,6 +44,9 @@ function dump(db: Database): Record<string, unknown[]> {
     tables.map(({ name }) => [name, db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all()]),
   );
 }
+
+const isSweep = (row: unknown): row is object =>
+  (row as { default_key?: unknown }).default_key === "drive-sweep";
 
 /** What the fixture's own session had no reason to write: a review round, a saved ladder, a ship. */
 function addSettledRows(db: Database): void {
@@ -86,8 +90,19 @@ test("an install on Linear keeps every row through the upgrade and a second rest
   for (const table of ["captains", "asks", "notes", "issue_threads", "review_rounds", "routines"])
     expect(before[table]!.length, table).toBeGreaterThan(0);
   await runPasses(host);
-  // A table this version adds, and nothing else, differs.
-  Object.assign(before, { crew_starts: [] });
+  // Tables added since, and nothing else, differ.
+  Object.assign(before, { crew_starts: [], drive_purges: [] });
+  // The unedited Drive sweep takes this version's text, on a schedule that runs it.
+  const instruction = host.server.files.read("routines/drive-sweep");
+  const sweeps = before["routines"]!.filter(isSweep);
+  expect(sweeps).toHaveLength(2);
+  for (const row of sweeps)
+    Object.assign(row, {
+      instruction,
+      seeded_hash: bodyHash(instruction),
+      automation_id: expect.any(String),
+      updated_at: expect.any(Number),
+    });
   expect(dump(host.database())).toEqual(before);
   await host.reload();
   await runPasses(host);

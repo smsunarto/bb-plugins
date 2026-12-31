@@ -3,16 +3,20 @@ import { join } from "node:path";
 import { readCallerFile } from "../caller.ts";
 import {
   CREW_DRIVE_DIR,
+  TMP_DRIVE_DIR,
   DRIVE_FILE_MAX_BYTES,
   DrivePathError,
   inCrewDir,
   resolveDrivePath,
 } from "../drive.ts";
+import { stripUnsafeText } from "../../contract/link.ts";
 import { driveTag } from "../../contract/rpc.ts";
-import { render, refuseWith } from "../output.ts";
+import { listOutside, purgeDrive, type Outside, type Purged, type Tally } from "../drive-purge.ts";
+import { render, refuseWith, type Item } from "../output.ts";
 import { driveSignature } from "../overview.ts";
 import {
   CAPTAIN_JSON_OPTIONS,
+  JSON_OPTION,
   ensureStorageRoot,
   runCaptainCommand,
   type CommandDeps,
@@ -167,6 +171,137 @@ export function driveWriteCommand(deps: CommandDeps) {
           deps.bb.rpc.experimental_invalidate([driveTag(captain.threadId)]);
           return render(
             [{ id: path, ok: true, state: "written", detail: `${bytes} bytes`, data: { bytes } }],
+            json,
+          );
+        },
+      );
+    },
+  });
+}
+
+/**
+ * Folders listed one by one; the rest are one row, so a full Drive still prints a short
+ * list. `--json` lists every folder outside, since the sweep has to look at each.
+ */
+const PURGE_ROWS = 20;
+
+function sizeText(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  const power = Math.min(4, Math.floor(Math.log10(bytes) / 3));
+  return `${(bytes / 1000 ** power).toFixed(1)} ${["B", "kB", "MB", "GB", "TB"][power]}`;
+}
+const tallyText = ({ files, bytes }: Tally) =>
+  `${files} ${files === 1 ? "file" : "files"}, ${sizeText(bytes)}`;
+/** A name from the disk on one line: crew choose names in the Drive. `--json` has the exact `path`. */
+const nameText = (path: string) => stripUnsafeText(path, "?").slice(0, 120);
+
+/** The largest rows, then one that sums up the rest. */
+function largest<T extends Tally & { path: string }>(
+  rows: readonly T[],
+  state: string,
+  item: (row: T) => Item,
+  limit = PURGE_ROWS,
+): Item[] {
+  const sorted = [...rows].sort(
+    (a, b) => b.bytes - a.bytes || b.files - a.files || a.path.localeCompare(b.path),
+  );
+  const rest = sorted.slice(limit);
+  if (rest.length === 0) return sorted.map(item);
+  const sum = { files: 0, bytes: 0 };
+  for (const { files, bytes } of rest) {
+    sum.files += files;
+    sum.bytes += bytes;
+  }
+  const more = `${rest.length} more folders`;
+  return [
+    ...sorted.slice(0, limit).map(item),
+    { id: more, ok: true, state, detail: tallyText(sum), data: sum },
+  ];
+}
+
+const outsideItem = ({ path, files, bytes, newest, partial }: Outside): Item => {
+  const changed = newest === null ? null : new Date(newest).toISOString();
+  return {
+    id: nameText(path),
+    ok: true,
+    state: "outside",
+    detail: [
+      `${path === "." ? "loose " : ""}${tallyText({ files, bytes })}`,
+      ...(changed === null ? [] : [`newest change ${changed.slice(0, 10)}`]),
+      ...(partial ? ["not all of it could be read"] : []),
+    ].join(", "),
+    data: { path, files, bytes, newest: changed, partial },
+  };
+};
+
+function purgeItems({ folders, total, kept, failed }: Purged, state: string): Item[] {
+  const { emptyFolders, ...sum } = total;
+  return [
+    ...largest([...folders.values()], state, (row) => ({
+      id: nameText(row.path),
+      ok: true,
+      state,
+      detail: tallyText(row),
+      data: { ...row },
+    })),
+    {
+      id: "total",
+      ok: true,
+      state,
+      detail: `${tallyText(sum)}, ${emptyFolders} empty ${emptyFolders === 1 ? "folder" : "folders"}`,
+      data: total,
+    },
+    {
+      id: "rest",
+      ok: true,
+      state: "kept",
+      detail: `${tallyText(kept.openTask)} of open tasks; ${tallyText(kept.recent)} changed in the last 3 days`,
+      data: { openTask: kept.openTask, recent: kept.recent },
+    },
+    ...failed.slice(0, PURGE_ROWS).map(({ path, reason }) => ({
+      id: nameText(path),
+      ok: false,
+      state: "failed",
+      detail: reason,
+      data: { reason },
+    })),
+    ...(failed.length > PURGE_ROWS
+      ? [{ id: `${failed.length - PURGE_ROWS} more`, ok: false, state: "failed" }]
+      : []),
+  ];
+}
+
+export function drivePurgeCommand(deps: CommandDeps) {
+  return cliCommand({
+    summary: `Show what the daily purge would delete from ${TMP_DRIVE_DIR}/ and ${CREW_DRIVE_DIR}/ in your Drive, or delete it now`,
+    description: `Lists files that have not changed for 3 days and whose path holds no open task's key, such as ${TMP_DRIVE_DIR}/BBP-12/. Captain deletes these once a day by itself; --delete does it now. Then lists what lies outside the two folders, which Captain never deletes. Only the Captain thread itself runs it.`,
+    options: {
+      delete: {
+        type: "boolean",
+        description: "Delete the listed files; without it nothing changes",
+      },
+      json: JSON_OPTION,
+    },
+    run(input, ctx) {
+      const { json, delete: remove } = input.options;
+      if (ctx.threadId === undefined)
+        refuseWith("only a Captain purges its Drive", "run it in the Captain thread");
+      return runCaptainCommand(
+        deps,
+        "captain drive purge",
+        ctx,
+        { action: "purge the Drive" },
+        async ({ captain }) => {
+          const { purged, driveDir, check } = await purgeDrive(deps, captain.threadId, {
+            remove,
+            signal: ctx.signal,
+          });
+          const outside = await listOutside(driveDir, check);
+          return render(
+            [
+              ...purgeItems(purged, remove ? "deleted" : "would delete"),
+              ...largest(outside, "outside", outsideItem, json ? Infinity : PURGE_ROWS),
+            ],
             json,
           );
         },
