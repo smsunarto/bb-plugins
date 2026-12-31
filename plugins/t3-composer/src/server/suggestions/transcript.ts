@@ -1,4 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { Effect } from "effect";
 import { T3_COMPOSER_PLUGIN_ID } from "../../contract/inline-prompts";
 
 export type PromptSuggestionThreadEventRow = Awaited<
@@ -51,18 +52,15 @@ export type TurnInspectionResult =
 export interface FetchPromptSuggestionTurnOptions {
   readonly pageSize?: number;
   readonly maxPages?: number;
-  readonly maxUserChars?: number;
-  readonly signal?: AbortSignal;
 }
 
-export type ListThreadEvents = (args: {
+export type ListThreadEvents<E> = (args: {
   readonly threadId: string;
   readonly types: typeof PROMPT_SUGGESTION_EVENT_TYPES;
   readonly order: "desc";
   readonly limit: string;
   readonly beforeSeq?: string;
-  readonly signal?: AbortSignal;
-}) => Promise<readonly PromptSuggestionThreadEventRow[]>;
+}) => Effect.Effect<readonly PromptSuggestionThreadEventRow[], E>;
 
 function isContextClear(row: PromptSuggestionThreadEventRow): boolean {
   if (row.type === "thread/context/cleared") return true;
@@ -332,43 +330,38 @@ export function inspectPromptSuggestionTurn(
 }
 
 /** Pages backward through lightweight turn events via `beforeSeq` until eligibility is decided. */
-export async function fetchPromptSuggestionTurn(
-  listEvents: ListThreadEvents,
+export const fetchPromptSuggestionTurn = Effect.fnUntraced(function* <E>(
+  listEvents: ListThreadEvents<E>,
   threadId: string,
-  options: FetchPromptSuggestionTurnOptions = {},
-): Promise<PromptSuggestionTurn | null> {
-  const pageSize = options.pageSize ?? DEFAULT_EVENTS_PAGE_SIZE;
-  const maxPages = options.maxPages ?? DEFAULT_MAX_EVENT_PAGES;
+  {
+    pageSize = DEFAULT_EVENTS_PAGE_SIZE,
+    maxPages = DEFAULT_MAX_EVENT_PAGES,
+  }: FetchPromptSuggestionTurnOptions = {},
+): Effect.fn.Return<PromptSuggestionTurn | null, E> {
   const collected: PromptSuggestionThreadEventRow[] = [];
   let beforeSeq: string | undefined;
 
   for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
-    const page = await listEvents({
+    const page = yield* listEvents({
       threadId,
       types: PROMPT_SUGGESTION_EVENT_TYPES,
       order: "desc",
       limit: String(pageSize),
       beforeSeq,
-      signal: options.signal,
     });
-
-    if (page.length === 0) break;
     collected.push(...page);
 
-    const inspection = inspectPromptSuggestionTurn(collected, {
-      maxUserChars: options.maxUserChars,
-    });
+    const inspection = inspectPromptSuggestionTurn(collected);
     if (inspection.status === "ready") return inspection.turn;
     if (inspection.status === "ineligible") return null;
 
-    if (page.length < pageSize) break;
-    const oldest = page[page.length - 1];
-    if (oldest === undefined || oldest.seq <= 1) break;
+    const oldest = page.at(-1);
+    if (oldest === undefined || page.length < pageSize || oldest.seq <= 1) break;
     beforeSeq = String(oldest.seq);
   }
 
   return null;
-}
+});
 
 export function buildPromptSuggestionTranscript(
   turn: PromptSuggestionTurn,

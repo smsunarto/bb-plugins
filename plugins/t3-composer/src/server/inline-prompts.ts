@@ -1,18 +1,13 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { INLINE_PROMPT_PROVIDER_ID, inlinePromptsContract } from "../contract/inline-prompts";
+import { Context, Effect, Layer } from "effect";
+import { Bb } from "./bb";
 
 /** A prompt is sent whole with each message; anything larger belongs in a skill the agent loads. */
 const MAX_PROMPT_BYTES = 32 * 1024;
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u;
 const INLINE_KEY = /^inline:[ \t]*true[ \t]*$/mu;
-
-export interface InlinePrompt {
-  name: string;
-  body: string;
-}
 
 /** The body of a SKILL.md marked `inline: true`, or null when the file is not an inline prompt. */
 export function parseInlinePrompt(source: string): string | null {
@@ -22,59 +17,47 @@ export function parseInlinePrompt(source: string): string | null {
   return body.length > 0 ? body : null;
 }
 
-async function readInlinePrompt(skillsDir: string, name: string): Promise<InlinePrompt | null> {
-  if (!SKILL_NAME.test(name)) return null;
-  let source: Buffer;
-  try {
-    source = await readFile(path.join(skillsDir, name, "SKILL.md"));
-  } catch {
-    return null;
+/**
+ * Inline prompts among bb's user-tier skills, by directory name, which is the skill's name there.
+ * bb publishes those skills into its data directory on this server, so every client and checkout
+ * host sees the same prompts.
+ */
+export class InlinePrompts extends Context.Service<
+  InlinePrompts,
+  {
+    readonly names: Effect.Effect<string[]>;
+    /** The prompt's text, or null when no inline prompt has that name. */
+    readonly read: (name: string) => Effect.Effect<string | null>;
   }
-  if (source.length > MAX_PROMPT_BYTES) return null;
-  const body = parseInlinePrompt(source.toString("utf8"));
-  return body === null ? null : { name, body };
-}
+>()("t3-composer/server/InlinePrompts") {
+  static readonly layer = Layer.effect(
+    InlinePrompts,
+    Effect.gen(function* () {
+      const bb = yield* Bb;
+      const skillsDir = () => path.join(bb.server.experimental_dataDir, "skills");
 
-/** Inline prompts among bb's user-tier skills, by directory name, which is the skill's name there. */
-export async function listInlinePrompts(skillsDir: string): Promise<InlinePrompt[]> {
-  let entries: string[];
-  try {
-    entries = await readdir(skillsDir);
-  } catch {
-    return [];
-  }
-  const prompts = await Promise.all(entries.map((name) => readInlinePrompt(skillsDir, name)));
-  return prompts
-    .filter((prompt): prompt is InlinePrompt => prompt !== null)
-    .sort((left, right) => left.name.localeCompare(right.name));
-}
+      const read = Effect.fnUntraced(function* (name: string) {
+        if (!SKILL_NAME.test(name)) return null;
+        const source = yield* Effect.tryPromise(() =>
+          readFile(path.join(skillsDir(), name, "SKILL.md")),
+        ).pipe(Effect.orElseSucceed(() => null));
+        if (source === null || source.length > MAX_PROMPT_BYTES) return null;
+        return parseInlinePrompt(source.toString("utf8"));
+      });
 
-export function registerInlinePrompts(bb: BbPluginApi) {
-  // bb publishes user-tier skills into its data directory on this server, so every client and
-  // checkout host sees the same prompts.
-  const skillsDir = () => path.join(bb.server.experimental_dataDir, "skills");
-
-  bb.rpc.register(inlinePromptsContract, {
-    async inlinePrompts() {
-      const prompts = await listInlinePrompts(skillsDir());
-      return { names: prompts.map((prompt) => prompt.name) };
-    },
-  });
-
-  // The composer inserts these pills from its `/` menu; a provider needs a trigger, but `@`
-  // searches find nothing here, so the `@` menu is unchanged.
-  bb.ui.registerMentionProvider({
-    id: INLINE_PROMPT_PROVIDER_ID,
-    label: "Inline prompts",
-    search: () => [],
-    async resolve(name) {
-      const prompt = await readInlinePrompt(skillsDir(), name);
-      if (prompt === null) {
-        throw new Error(
-          `/${name} is no longer an inline prompt. Remove the pill and pick it again from the / menu.`,
+      const names = Effect.gen(function* () {
+        const entries = yield* Effect.tryPromise(() => readdir(skillsDir())).pipe(
+          Effect.orElseSucceed((): string[] => []),
         );
-      }
-      return { context: prompt.body };
-    },
-  });
+        const inline = yield* Effect.filter(
+          entries,
+          (name) => read(name).pipe(Effect.map((body) => body !== null)),
+          { concurrency: "unbounded" },
+        );
+        return inline.sort((left, right) => left.localeCompare(right));
+      });
+
+      return InlinePrompts.of({ names, read });
+    }),
+  );
 }

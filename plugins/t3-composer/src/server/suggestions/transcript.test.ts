@@ -1,13 +1,25 @@
+import { Effect } from "effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   buildPromptSuggestionTranscript,
   fetchPromptSuggestionTurn,
+  type ListThreadEvents,
   inspectPromptSuggestionTurn,
   PROMPT_SUGGESTION_EVENT_TYPES,
   truncateHead,
   truncateHeadTail,
   type PromptSuggestionThreadEventRow,
 } from "./transcript";
+
+/** The turn found by paging through a promise-based event list, as bb's SDK is. */
+const fetchTurn = (
+  list: (args: Parameters<ListThreadEvents<never>>[0]) => Promise<PromptSuggestionThreadEventRow[]>,
+  threadId: string,
+  options?: { pageSize?: number },
+) =>
+  Effect.runPromise(
+    fetchPromptSuggestionTurn((args) => Effect.promise(() => list(args)), threadId, options),
+  );
 
 function turnCompleted(seq: number, status: "completed" | "failed" | "interrupted" = "completed") {
   return {
@@ -339,7 +351,7 @@ describe("inspectPromptSuggestionTurn and buildPromptSuggestionTranscript", () =
         return filtered.slice(0, Number(limit));
       },
     );
-    expect(await fetchPromptSuggestionTurn(listEvents, "thr-1", { pageSize: 2 })).toEqual({
+    expect(await fetchTurn(listEvents, "thr-1", { pageSize: 2 })).toEqual({
       turnKey: "5",
       lastUserMessage: "inspect the failing modal",
     });
@@ -392,7 +404,7 @@ describe("inspectPromptSuggestionTurn and buildPromptSuggestionTranscript", () =
     );
     expect(inspectPromptSuggestionTurn(failedFirstThenCompleted)).toEqual({ status: "need_more" });
     const listEvents = vi.fn(async () => failedFirstThenCompleted);
-    expect(await fetchPromptSuggestionTurn(listEvents, "thr-1")).toBeNull();
+    expect(await fetchTurn(listEvents, "thr-1")).toBeNull();
   });
 
   it("omits agent-only input blocks from the user message", () => {
@@ -529,7 +541,7 @@ describe("fetchPromptSuggestionTurn", () => {
       },
     );
 
-    const turn = await fetchPromptSuggestionTurn(listEvents, "thr-1");
+    const turn = await fetchTurn(listEvents, "thr-1");
     expect(turn).toEqual({
       turnKey: "175",
       lastUserMessage: "refactor the parser and run tests",
@@ -559,7 +571,7 @@ describe("fetchPromptSuggestionTurn", () => {
       },
     );
 
-    const turn = await fetchPromptSuggestionTurn(listEvents, "thr-1", { pageSize: 10 });
+    const turn = await fetchTurn(listEvents, "thr-1", { pageSize: 10 });
     expect(turn).toEqual({
       turnKey: "29",
       lastUserMessage: "ship the fix",
@@ -570,7 +582,7 @@ describe("fetchPromptSuggestionTurn", () => {
 
   it("stops paging immediately when the latest turn failed", async () => {
     const listEvents = vi.fn(async () => desc(turnRequested(50, "t"), turnCompleted(51, "failed")));
-    expect(await fetchPromptSuggestionTurn(listEvents, "thr-1", { pageSize: 2 })).toBeNull();
+    expect(await fetchTurn(listEvents, "thr-1", { pageSize: 2 })).toBeNull();
     expect(listEvents).toHaveBeenCalledTimes(1);
   });
 });

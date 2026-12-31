@@ -27,6 +27,8 @@ export const changeSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("delete"), ...target }),
 ]);
 export const imports = z.array(z.object({ title, text: z.string().refine((s) => !!s.trim()) }));
+export type TemplateChange = z.infer<typeof changeSchema>;
+export type TemplateImport = z.infer<typeof imports>[number];
 export const templateContract = defineRpcContract({
   templates: { input: z.null(), output: z.array(entry), tags: () => ["templates"] },
   changeTemplates: { input: changeSchema, output: z.number() },

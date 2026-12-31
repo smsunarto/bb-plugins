@@ -330,4 +330,53 @@ describe("startThreads batch RPC", () => {
       ],
     });
   });
+
+  it("answers in the picked order and lets slow starts finish after another is refused", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const spawn = vi.fn(async ({ model }: { model: string }) => {
+      if (model === "refused") throw new Error("No quota");
+      if (model === "slow") await held;
+      return { id: `thr_${model}` };
+    });
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "t3-composer",
+      sdk: { threads: { spawn: spawn as never } },
+    });
+    onTestFinished(() => harness.lifecycle.dispose());
+    await plugin(bb);
+
+    const answer = harness.behavior.callRpc("startThreads", {
+      request: baseRequest({
+        environment: { type: "host", hostId: "host_1", workspace: { type: "personal" } },
+      }),
+      targets: ["slow", "refused", "quick"].map((model) => ({
+        providerId: "anthropic",
+        model,
+        reasoningLevel: "high",
+      })),
+    });
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(3));
+    release();
+
+    expect(await answer).toEqual({
+      results: [
+        { model: "slow", providerId: "anthropic", threadId: "thr_slow" },
+        { model: "refused", providerId: "anthropic", error: "No quota" },
+        { model: "quick", providerId: "anthropic", threadId: "thr_quick" },
+      ],
+    });
+  });
+
+  it("refuses a single thread in bb's own words", async () => {
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "t3-composer",
+      sdk: { threads: { spawn: vi.fn().mockRejectedValue(new Error("Project not found")) } },
+    });
+    onTestFinished(() => harness.lifecycle.dispose());
+    await plugin(bb);
+    await expect(harness.behavior.callRpc("startThread", baseRequest())).rejects.toThrow(
+      /^Project not found$/u,
+    );
+  });
 });
