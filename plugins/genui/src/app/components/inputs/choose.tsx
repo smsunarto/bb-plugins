@@ -145,14 +145,14 @@ function SelectionMark({
       aria-hidden
       className={cn(
         "flex size-4 shrink-0 items-center justify-center border transition-colors duration-150 motion-reduce:transition-none",
-        multiple ? "rounded-[5px]" : "rounded-full",
+        multiple ? "rounded-sm" : "rounded-full",
         checked
           ? "border-transparent bg-primary text-primary-foreground"
           : "border-border bg-background",
-        onImage && "absolute right-2 top-2 shadow-[0_1px_3px_rgb(0_0_0/0.25)]",
+        onImage && "absolute right-2 top-2 shadow-sm",
         // Over the picture's own button, so a press on the mark picks.
         onImage && "z-10",
-        onImage && !checked && "border-white/80 bg-black/20 backdrop-blur-sm",
+        onImage && !checked && "border-white/80 bg-black/40 backdrop-blur-sm",
       )}
     >
       {!checked ? null : multiple ? (
@@ -213,8 +213,8 @@ function OptionCard({
           "relative flex min-w-0 flex-1 cursor-pointer touch-manipulation flex-col overflow-hidden rounded-lg border bg-background text-left transition-[border-color,box-shadow,background-color] duration-150 motion-reduce:transition-none",
           TILE_FOCUS,
           checked
-            ? "border-primary shadow-[0_0_0_1px_var(--primary)]"
-            : "border-border hover:border-foreground/25 [@media(hover:hover)]:hover:bg-surface-recessed/50",
+            ? "border-primary ring-1 ring-primary"
+            : "border-border hover:border-foreground/20 hover:bg-surface-recessed/50",
         )}
       >
         {option.image === null ? null : (
@@ -469,17 +469,17 @@ function SwatchChip({
         "group/swatch flex min-w-0 cursor-pointer touch-manipulation items-center gap-2 rounded-lg border bg-background p-1 pr-2 min-h-13 text-left transition-[border-color,box-shadow,background-color] duration-150 motion-reduce:transition-none",
         TILE_FOCUS,
         checked
-          ? "border-primary shadow-[0_0_0_1px_var(--primary)]"
-          : "border-border hover:border-foreground/25 [@media(hover:hover)]:hover:bg-surface-recessed/50",
+          ? "border-primary ring-1 ring-primary"
+          : "border-border hover:border-foreground/20 hover:bg-surface-recessed/50",
       )}
     >
       <span
         aria-hidden
-        className="relative flex size-9 shrink-0 items-center justify-center rounded-md ring-1 ring-inset ring-foreground/10"
+        className="relative flex size-9 shrink-0 items-center justify-center rounded-md ring-1 ring-inset ring-foreground/20"
         style={{ backgroundColor: value }}
       >
         {checked ? (
-          <span className="flex size-5 items-center justify-center rounded-full bg-background text-foreground shadow-[0_1px_3px_rgb(0_0_0/0.25)]">
+          <span className="flex size-5 items-center justify-center rounded-full bg-background text-foreground shadow-sm">
             <CheckMark className="size-3" />
           </span>
         ) : null}
@@ -569,7 +569,7 @@ function FollowUpRow({
 }) {
   const rise = useEntrance<HTMLLIElement>(RISE);
   return (
-    <li ref={rise} className="min-w-0 border-t border-border/70">
+    <li ref={rise} className="min-w-0 border-t border-border">
       <ActionHint
         hint={
           actionIntent([{ kind: "action", type: "send", text: prompt }], {
@@ -593,7 +593,7 @@ function FollowUpRow({
             {prompt}
           </span>
           {pressed ? (
-            <CheckMark className="size-3.5 shrink-0 text-[var(--color-timeline-accent,var(--primary))]" />
+            <CheckMark className="size-3.5 shrink-0 text-timeline-accent" />
           ) : (
             <Icon
               name="Sent"
@@ -698,7 +698,7 @@ export function Carousel({ props }: { props: Props }) {
   const fade =
     edges.start && edges.end
       ? undefined
-      : `linear-gradient(to right, transparent, #000 ${edges.start ? "0px" : EDGE_FADE}, #000 calc(100% - ${edges.end ? "0px" : EDGE_FADE}), transparent)`;
+      : `linear-gradient(to right, transparent, black ${edges.start ? "0px" : EDGE_FADE}, black calc(100% - ${edges.end ? "0px" : EDGE_FADE}), transparent)`;
   return (
     <div className="group/carousel relative min-w-0">
       {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- arrow keys scroll the cards */}

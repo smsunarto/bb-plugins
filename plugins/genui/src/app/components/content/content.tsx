@@ -35,12 +35,12 @@ import { FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from ".
 const CALLOUT: Record<Tone, { surface: string; icon: string }> = {
   neutral: { surface: "bg-surface-recessed", icon: "Info" },
   info: {
-    surface: "bg-[color-mix(in_oklch,var(--color-timeline-accent,var(--primary))_8%,transparent)]",
+    surface: "bg-timeline-accent/12",
     icon: "Info",
   },
-  good: { surface: "bg-success/8", icon: "CircleCheck" },
-  warn: { surface: "bg-warning/10", icon: "AlertTriangle" },
-  bad: { surface: "bg-destructive/8", icon: "CircleX" },
+  good: { surface: "bg-success/12", icon: "CircleCheck" },
+  warn: { surface: "bg-warning/12", icon: "AlertTriangle" },
+  bad: { surface: "bg-destructive/10", icon: "CircleX" },
 };
 
 export function Callout({ props }: { props: Props }) {
@@ -135,7 +135,7 @@ export function KeyValue({ props }: { props: Props }) {
         {pairs.map(([label, value], index) => (
           <div
             key={index}
-            className="col-span-full grid grid-cols-subgrid gap-y-1 border-b border-border/60 py-2 first:pt-0 last:border-b-0 last:pb-0"
+            className="col-span-full grid grid-cols-subgrid gap-y-1 border-b border-border py-2 first:pt-0 last:border-b-0 last:pb-0"
           >
             <dt
               className="min-w-0 truncate text-xs leading-5 text-muted-foreground @sm:text-sm"

@@ -33,7 +33,7 @@ const SCALAR_CLASS: Record<JsonKind, string> = {
   object: "",
   array: "",
   string: "text-success",
-  number: "text-[var(--color-timeline-accent,var(--primary))]",
+  number: "text-timeline-accent",
   boolean: "text-warning-text",
   null: "italic text-muted-foreground",
 };

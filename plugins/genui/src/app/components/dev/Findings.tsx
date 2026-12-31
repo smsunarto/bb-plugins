@@ -90,14 +90,14 @@ const SEVERITY_STYLE: Record<
   medium: { icon: "AlertTriangle", ink: "text-warning-text", fill: "bg-warning", tone: "warn" },
   low: {
     icon: "Info",
-    ink: "text-[var(--color-timeline-accent,var(--primary))]",
-    fill: "bg-[var(--color-timeline-accent,var(--primary))]",
+    ink: "text-timeline-accent",
+    fill: "bg-timeline-accent",
     tone: "info",
   },
   info: {
     icon: "Info",
     ink: "text-muted-foreground",
-    fill: "bg-muted-foreground/40",
+    fill: "bg-muted-foreground/45",
     tone: "info",
   },
 };
@@ -325,7 +325,7 @@ function SendButton({
           "h-7 w-fit max-w-full gap-1 px-2 text-xs",
           (!primary || pressed) && "bg-background text-foreground",
           pressed &&
-            "border-transparent bg-surface-recessed ring-2 ring-[var(--color-timeline-accent,var(--primary))] ring-offset-1 ring-offset-background",
+            "border-transparent bg-surface-recessed ring-2 ring-timeline-accent ring-offset-1 ring-offset-background",
         )}
       >
         <Icon
@@ -719,7 +719,7 @@ function ReviewEvidence({
       : `${formatNumber(review.artifacts.length)} ${review.artifacts.length === 1 ? "artifact" : "artifacts"}`,
   ].filter((part) => part !== null);
   return (
-    <section aria-label="Review evidence" className="min-w-0 border-t border-border/60 pt-2">
+    <section aria-label="Review evidence" className="min-w-0 border-t border-border pt-2">
       <Disclosure
         open={open}
         onToggle={onToggle}
@@ -736,7 +736,7 @@ function ReviewEvidence({
         {() => (
           <div className="flex min-w-0 flex-col gap-2 pb-1 pl-[22px] pt-1">
             {review.evidence.length === 0 ? null : (
-              <ul className="m-0 flex min-w-0 list-disc flex-col gap-1 pl-4 text-xs leading-5 text-muted-foreground marker:text-muted-foreground/60">
+              <ul className="m-0 flex min-w-0 list-disc flex-col gap-1 pl-4 text-xs leading-5 text-muted-foreground marker:text-muted-foreground">
                 {review.evidence.map((entry, index) => (
                   <li key={index} className="[overflow-wrap:anywhere]">
                     <ToolText text={entry} />
@@ -956,7 +956,7 @@ export function Findings({ props }: { props: Props }) {
             </div>
             <div className="flex min-w-0 flex-col gap-2">
               {listed.length === 0 ? (
-                <p className="m-0 flex items-center gap-1 border-t border-border/60 pt-2 text-xs leading-5 text-muted-foreground">
+                <p className="m-0 flex items-center gap-1 border-t border-border pt-2 text-xs leading-5 text-muted-foreground">
                   <Icon name="CircleCheck" aria-hidden className="size-3.5 text-success" />
                   Every finding is confirmed, rejected or won't be fixed.
                 </p>
@@ -970,7 +970,7 @@ export function Findings({ props }: { props: Props }) {
                     group.severity ??
                     (groupMode === "area" ? "No area" : "No file")
                   }
-                  className="flex min-w-0 flex-col border-t border-border/60 pt-2"
+                  className="flex min-w-0 flex-col border-t border-border pt-2"
                 >
                   <GroupHeader
                     group={groups.find((full) => full.key === group.key) ?? group}

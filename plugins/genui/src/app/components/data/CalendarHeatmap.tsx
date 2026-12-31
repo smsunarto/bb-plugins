@@ -26,6 +26,7 @@ import {
 } from "./chartKit";
 import { heatLevel } from "./chartMath";
 import { ErrorLine } from "../content/display";
+import { mix } from "../kit/colors";
 
 const GAP = 3;
 /** 9px squares keep a full year (53 weeks) inside a desktop chat column. */
@@ -38,7 +39,7 @@ const MONTH_ROW = 16;
 const LEVELS = 4;
 /** Shade of each level above zero, as a share of the tone. */
 const LEVEL_MIX = [30, 52, 76, 100] as const;
-const EMPTY = "color-mix(in oklch, var(--muted-foreground) 13%, var(--background))";
+const EMPTY = mix("var(--muted-foreground)", 13);
 const WEEKDAY_ROWS = [
   [1, "Mon"],
   [3, "Wed"],
@@ -91,10 +92,7 @@ export function CalendarHeatmap({ props }: { props: Props }) {
   const color = TONE_STROKE[tone(props.tone)];
   const stats = calendarStats(values);
   const peak = stats.peak!.value;
-  const shade = (level: number) =>
-    level === 0
-      ? EMPTY
-      : `color-mix(in oklab, ${color} ${LEVEL_MIX[level - 1]}%, var(--background))`;
+  const shade = (level: number) => (level === 0 ? EMPTY : mix(color, LEVEL_MIX[level - 1]));
   const dayColor = (day: number) => {
     const value = values.get(day);
     return shade(value === undefined ? 0 : heatLevel(value, peak, LEVELS));
@@ -242,11 +240,7 @@ export function CalendarHeatmap({ props }: { props: Props }) {
       >
         <span className="mr-1">Less</span>
         {Array.from({ length: LEVELS + 1 }, (_, level) => (
-          <span
-            key={level}
-            className="size-2.5 rounded-[2px]"
-            style={{ background: shade(level) }}
-          />
+          <span key={level} className="size-2.5 rounded-xs" style={{ background: shade(level) }} />
         ))}
         <span className="ml-1">More</span>
       </div>

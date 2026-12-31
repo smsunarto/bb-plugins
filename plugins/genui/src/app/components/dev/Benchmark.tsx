@@ -51,19 +51,13 @@ import {
   unitInfo,
 } from "../../../core/kit/perf-units";
 import { propsKey, usePersistedState } from "../../block/usePersistedState";
-import {
-  ACCENT,
-  optionalText,
-  TONE_BADGE,
-  TONE_TEXT,
-  type Props,
-  type Tone,
-} from "../../block/values";
+import { optionalText, TONE_BADGE, TONE_TEXT, type Props, type Tone } from "../../block/values";
 import { GROW, useWidth } from "../data/chartKit";
 import { EmptyState, ErrorLine } from "../content/display";
 import { FOCUS_RING } from "../kit/styles";
 import { GROW_X, RISE, useEntrance } from "../kit/motion";
 import { Frame, gridLines, Heading, Quiet } from "../kit/frame";
+import { ACCENT, tint } from "../kit/colors";
 
 /** Rows shown before "Show N more". */
 const ROW_PAGE = 30;
@@ -74,12 +68,11 @@ const VERDICT_TONE: Record<Verdict, Tone> = { better: "good", worse: "bad", same
 const VERDICT_FILL: Record<Verdict, string> = {
   better: "bg-success",
   worse: "bg-destructive",
-  same: "bg-muted-foreground/60",
+  same: "bg-muted-foreground/45",
 };
 /** An after measured under other conditions: hatched in the caution tone, neither better nor worse. */
 const INCOMPARABLE_FILL: CSSProperties = {
-  background:
-    "repeating-linear-gradient(135deg, var(--warning) 0 3px, color-mix(in oklch, var(--warning) 25%, transparent) 3px 6px)",
+  background: `repeating-linear-gradient(135deg, var(--warning) 0 3px, ${tint("var(--warning)", 25)} 3px 6px)`,
 };
 const STATUS_TONE: Record<RunStatus, Tone> = {
   ok: "neutral",
@@ -188,7 +181,7 @@ function Comparisons({ report }: { report: CompareReport }) {
         aria-hidden
       >
         <span className="inline-flex items-center gap-1">
-          <span className="h-2 w-3 rounded-full bg-muted-foreground/30" />
+          <span className="h-2 w-3 rounded-full bg-muted-foreground/25" />
           Before
         </span>
         <span className="inline-flex items-center gap-1">
@@ -268,7 +261,7 @@ function ComparisonRow({
     <li
       ref={rise}
       aria-label={summary}
-      className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-b border-border/60 py-2 last:border-b-0 @lg:grid-cols-[minmax(0,32%)_minmax(0,1fr)_auto_5.5rem]"
+      className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-b border-border py-2 last:border-b-0 @lg:grid-cols-[minmax(0,32%)_minmax(0,1fr)_auto_5.5rem]"
     >
       <div className="flex min-w-0 flex-col">
         <span className="truncate text-[13px] leading-5 text-foreground" title={row.name}>
@@ -287,7 +280,7 @@ function ComparisonRow({
         aria-hidden
         className="col-span-2 row-start-2 flex min-w-0 flex-col gap-1 @lg:col-span-1 @lg:col-start-2 @lg:row-start-1"
       >
-        <Bar width={width(row.before)} className="bg-muted-foreground/30" />
+        <Bar width={width(row.before)} className="bg-muted-foreground/25" />
         <Bar
           width={width(row.after)}
           className={!row.comparable || row.verdict === "same" ? "" : VERDICT_FILL[row.verdict]}
@@ -538,7 +531,7 @@ function RunRow({
     })),
   ];
   return (
-    <li ref={rise} className="min-w-0 border-b border-border/60 last:border-b-0">
+    <li ref={rise} className="min-w-0 border-b border-border last:border-b-0">
       <button
         type="button"
         aria-expanded={open}
@@ -905,7 +898,7 @@ function AllRuns({ report, persistId }: { report: AllRunsReport; persistId: stri
               <div
                 // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- rows are grids that stack at narrow widths, which a table can't
                 role="row"
-                className={cn("border-b border-border/60 pb-1", index === 0 ? "pt-1" : "pt-3")}
+                className={cn("border-b border-border pb-1", index === 0 ? "pt-1" : "pt-3")}
               >
                 <span
                   // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- rows are grids that stack at narrow widths, which a table can't
@@ -1018,7 +1011,7 @@ function RunRecordRow({
       // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- rows are grids that stack at narrow widths, which a table can't
       role="row"
       className={cn(
-        "grid min-w-0 grid-cols-1 gap-x-3 gap-y-2 border-b border-border/60 py-2 last:border-b-0",
+        "grid min-w-0 grid-cols-1 gap-x-3 gap-y-2 border-b border-border py-2 last:border-b-0",
         table && WIDE_ROW,
       )}
     >
@@ -1041,7 +1034,7 @@ function RunRecordRow({
             {recorded.map((key, index) => (
               <span key={key}>
                 {index === 0 ? "" : " · "}
-                <span className="text-muted-foreground/75">{key}</span> {run.context[key]}
+                <span className="text-muted-foreground/80">{key}</span> {run.context[key]}
               </span>
             ))}
           </span>

@@ -67,7 +67,7 @@ export const groupAnchor = (group: ComponentGroup) => `genui-gallery-group-${gro
 const ICON_BUTTON = "size-9 max-md:size-11 pointer-coarse:size-11 [&_[data-icon-root]]:size-4";
 /** The closed search trigger, drawn like the shadcn Input it opens into. */
 const FIELD = "h-9 rounded-md border border-input max-md:h-11 pointer-coarse:h-11";
-const KBD = "[@media(pointer:coarse)]:hidden";
+const KBD = "pointer-coarse:hidden";
 /** Space kept between the header and a group heading it scrolls to, or the search list and the screen's bottom. */
 const GAP = 12;
 

@@ -255,11 +255,7 @@ export function Progress({ props }: { props: Props }) {
         value={value}
         max={max}
         indicatorRef={fill}
-        indicatorClassName={
-          toneName === "neutral"
-            ? "bg-[var(--color-timeline-accent,var(--primary))]"
-            : TONE_DOT[toneName]
-        }
+        indicatorClassName={toneName === "neutral" ? "bg-timeline-accent" : TONE_DOT[toneName]}
         indicatorStyle={{ transitionTimingFunction: EASE_OUT_EXPO }}
       />
     </div>

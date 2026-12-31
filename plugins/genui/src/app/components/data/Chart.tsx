@@ -50,6 +50,7 @@ import {
   ScatterChart,
 } from "./chartTypes";
 import { CHART_DRAW_MS, FADE, type Entrance } from "../kit/motion";
+import { mix } from "../kit/colors";
 
 const PLOT_HEIGHT = 168;
 const PAD_TOP = 8;
@@ -434,7 +435,7 @@ function XYChart({
                   <span className="inline-flex items-center gap-1 text-muted-foreground">
                     <span
                       aria-hidden
-                      className="size-2 rounded-[2px]"
+                      className="size-2 rounded-xs"
                       style={{ background: entry.color }}
                     />
                     {entry.name || "Value"}
@@ -478,7 +479,7 @@ function sliceArcs(shares: readonly number[], center: number, radius: number): s
   });
 }
 /** "Other" reads as the remainder: quieter than any series color. */
-const OTHER_COLOR = "color-mix(in oklch, var(--muted-foreground) 28%, var(--background))";
+const OTHER_COLOR = mix("var(--muted-foreground)", 28);
 
 function Donut({
   labels,
@@ -584,7 +585,7 @@ function Donut({
           >
             <span
               aria-hidden
-              className="size-2 shrink-0 rounded-[2px]"
+              className="size-2 shrink-0 rounded-xs"
               style={{ background: colors[index] }}
             />
             <span className="min-w-0 flex-1 truncate text-muted-foreground" title={slice.label}>

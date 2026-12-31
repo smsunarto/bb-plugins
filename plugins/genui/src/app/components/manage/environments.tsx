@@ -97,7 +97,7 @@ const THREAD_LINES = 3;
 export const STATE_TEXT: Record<PullRequestState, string> = {
   open: "text-success",
   draft: "text-[var(--tertiary-foreground)]",
-  merged: "text-[var(--pr-merged,var(--color-timeline-accent,var(--primary)))]",
+  merged: "text-(--pr-merged,var(--timeline-accent))",
   closed: "text-destructive",
 };
 export const STATE_ICON: Record<PullRequestState, string> = {
@@ -388,7 +388,7 @@ function EnvironmentList({
           />
         ) : null}
         {view.threadsTruncated ? (
-          <QuietLine icon="Info" className="border-t border-border/60 px-3 py-2">
+          <QuietLine icon="Info" className="border-t border-border px-3 py-2">
             This project has more threads than were read: thread counts may be short.
           </QuietLine>
         ) : null}
@@ -487,7 +487,7 @@ function EnvironmentRow({
     </>
   );
   return (
-    <li ref={setRef} className="min-w-0 border-b border-border/60 last:border-b-0">
+    <li ref={setRef} className="min-w-0 border-b border-border last:border-b-0">
       {opening === null ? (
         <div
           className="flex min-w-0 items-center gap-2 px-3 pt-2"

@@ -72,27 +72,25 @@ import {
   TableRow,
 } from "@bb-plugins/ui/table";
 import { IconButton, WithTooltip } from "../kit/iconButton";
+import { ACCENT, tint } from "../kit/colors";
 
 /** Places a "needs you" item names before "and N more". */
 const NEEDS_PLACES = 2;
-
-const ACCENT = "var(--color-timeline-accent,var(--primary))";
 
 /** Notes: small prose at every width (BB's markdown sizes its own paragraphs up on phones). */
 const SMALL_PROSE =
   "min-w-0 text-xs leading-[18px] text-foreground [overflow-wrap:anywhere] [&_li]:text-xs [&_p]:my-0 [&_p]:text-xs [&_p]:leading-[18px] [&>:first-child]:mt-0 [&>:last-child]:mb-0";
 
 /** Diagonal hatching for what was only claimed: the accent, never the success green. */
-const HATCH = `repeating-linear-gradient(135deg, color-mix(in oklch, ${ACCENT} 30%, transparent) 0 1.5px, transparent 1.5px 5px)`;
+const HATCH = `repeating-linear-gradient(135deg, ${tint(ACCENT, 30)} 0 1.5px, transparent 1.5px 5px)`;
 
 /** The fill of a status in the cells, the bar and the legend. */
 const CELL_STYLE: Record<AcceptanceStatus, string> = {
-  passed: "bg-success/14",
-  failed: "bg-destructive/12",
-  blocked: "bg-warning/18",
+  passed: "bg-success/12",
+  failed: "bg-destructive/10",
+  blocked: "bg-warning/12",
   untested: "border border-dashed border-muted-foreground/40",
-  claimed:
-    "border border-[color-mix(in_oklch,var(--color-timeline-accent,var(--primary))_45%,transparent)]",
+  claimed: "border border-timeline-accent/45",
   skipped: "bg-surface-recessed",
 };
 
@@ -110,7 +108,7 @@ const STATUS_INK: Record<AcceptanceStatus, string> = {
   failed: "text-destructive",
   blocked: "text-warning-text",
   untested: "text-muted-foreground",
-  claimed: "text-[var(--color-timeline-accent,var(--primary))]",
+  claimed: "text-timeline-accent",
   skipped: "text-muted-foreground",
 };
 
@@ -211,11 +209,7 @@ function StatusMark({
       );
     case "claimed":
       return (
-        <svg
-          viewBox="0 0 14 14"
-          aria-hidden
-          className={cn(common, "text-[var(--color-timeline-accent,var(--primary))]")}
-        >
+        <svg viewBox="0 0 14 14" aria-hidden className={cn(common, "text-timeline-accent")}>
           <circle cx="7" cy="7" r="5.9" fill="none" stroke="currentColor" strokeWidth="1.3" />
           {HATCH_LINES.map((line, index) => (
             <line
@@ -426,8 +420,7 @@ function StatusBar({
           style={{
             flex: `${counts[status]} 1 0`,
             backgroundImage: status === "claimed" ? HATCH : undefined,
-            backgroundColor:
-              status === "claimed" ? `color-mix(in oklch, ${ACCENT} 18%, transparent)` : undefined,
+            backgroundColor: status === "claimed" ? tint(ACCENT, 18) : undefined,
           }}
         />
       ))}
@@ -1137,7 +1130,7 @@ function CriterionCard({
   return (
     <li
       ref={rise}
-      className="flex min-w-0 flex-col gap-2 rounded-lg bg-surface-recessed/70 px-3 py-3"
+      className="flex min-w-0 flex-col gap-2 rounded-lg bg-surface-recessed/50 px-3 py-3"
     >
       <div className="flex min-w-0 items-start gap-2">
         <div className="min-w-0 flex-1">
@@ -1202,7 +1195,7 @@ function CheckRow({
         ? `claimed by ${check.by}`
         : `by ${check.by}`;
   return (
-    <li ref={rise} className="min-w-0 border-t border-border/60 first:border-t-0">
+    <li ref={rise} className="min-w-0 border-t border-border first:border-t-0">
       <Disclosure
         open={open}
         onToggle={onToggle}

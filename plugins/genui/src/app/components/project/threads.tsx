@@ -170,8 +170,7 @@ export function LiveDot({ tone, live }: { tone: Tone; live: boolean }) {
       className={cn(
         "inline-flex size-2 shrink-0 rounded-full",
         TONE_DOT[tone],
-        live &&
-          "animate-pulse shadow-[0_0_0_3px_color-mix(in_oklch,var(--color-timeline-accent,var(--primary))_22%,transparent)] motion-reduce:animate-none",
+        live && "animate-pulse ring-3 ring-timeline-accent/22 motion-reduce:animate-none",
       )}
     />
   );
@@ -205,7 +204,7 @@ function ThreadList({ view, now }: { view: ThreadsView; now: number }) {
           <ShowAll count={view.threads.length} noun="threads" onClick={() => setExpanded(true)} />
         ) : null}
         {view.truncated ? (
-          <QuietLine icon="Info" className="border-t border-border/60 px-3 py-2">
+          <QuietLine icon="Info" className="border-t border-border px-3 py-2">
             Only the first {formatNumber(view.threads.length)} subthreads are listed.
           </QuietLine>
         ) : null}
@@ -238,7 +237,7 @@ function ThreadRow({ thread, now }: { thread: ThreadInfo; now: number }) {
   const agent = thread.provider.name ?? thread.provider.id;
   const open = () => navigate.toThread(thread.id);
   return (
-    <li ref={rise} className="min-w-0 border-b border-border/60 last:border-b-0">
+    <li ref={rise} className="min-w-0 border-b border-border last:border-b-0">
       <button
         type="button"
         onClick={open}
@@ -331,7 +330,7 @@ function PendingCard({
   return (
     <fieldset
       aria-label="Waiting for you"
-      className="m-0 min-w-0 border-0 rounded-md bg-warning/10 px-3 py-2 text-xs leading-5"
+      className="m-0 min-w-0 border-0 rounded-md bg-warning/12 px-3 py-2 text-xs leading-5"
     >
       <div className="flex min-w-0 items-start gap-1">
         <Icon
@@ -360,7 +359,7 @@ function PendingCard({
       {pending.text === null ? null : pending.code ? (
         <code
           title={pending.text}
-          className="mt-1 line-clamp-3 min-w-0 rounded bg-background/70 px-1 py-1 font-mono text-[11px] leading-4 text-foreground [overflow-wrap:anywhere]"
+          className="mt-1 line-clamp-3 min-w-0 rounded bg-background/85 px-1 py-1 font-mono text-[11px] leading-4 text-foreground [overflow-wrap:anywhere]"
         >
           {pending.text}
         </code>
@@ -476,10 +475,10 @@ function ProjectLabel({ name }: { name: string | null }) {
 
 function MissingRow({ id }: { id: string }) {
   return (
-    <li className="flex min-w-0 items-center gap-2 border-b border-border/60 px-3 py-2 last:border-b-0">
+    <li className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
       <span
         aria-hidden
-        className="size-2 shrink-0 rounded-full border border-muted-foreground/50"
+        className="size-2 shrink-0 rounded-full border border-muted-foreground/40"
       />
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="truncate font-mono text-xs leading-5 text-muted-foreground" title={id}>

@@ -36,7 +36,7 @@ const BASE = `
  --background: Canvas; --foreground: CanvasText; --card: Canvas;
  --muted: color-mix(in srgb,CanvasText 8%,Canvas); --muted-foreground: GrayText;
  --surface-recessed: var(--muted); --border: color-mix(in srgb,CanvasText 18%,Canvas);
- --primary: Highlight; --primary-foreground: HighlightText; --radius: .5rem;
+ --primary: Highlight; --primary-foreground: HighlightText; --timeline-accent: var(--primary); --radius: .5rem;
  --font-sans: var(--preview-font);
  --bb-monokai-ui-font: var(--preview-font); --preview-font: -apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display",system-ui,sans-serif;
  --font-mono: ui-monospace,monospace;

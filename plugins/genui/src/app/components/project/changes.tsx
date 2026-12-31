@@ -380,7 +380,7 @@ function FileList({
         {view.filter === null ? null : (
           <QuietLine
             icon="Filter"
-            className="border-b border-border/60 px-3 min-h-8 items-center py-1"
+            className="border-b border-border px-3 min-h-8 items-center py-1"
           >
             Only {view.filter.join(", ")}
           </QuietLine>
@@ -407,7 +407,7 @@ function FileList({
           />
         ) : null}
         {view.listTruncated ? (
-          <QuietLine icon="Info" className="border-t border-border/60 px-3 py-2">
+          <QuietLine icon="Info" className="border-t border-border px-3 py-2">
             {view.stored
               ? "BB listed, or this snapshot kept, only part of the changed files."
               : "BB listed only part of the changed files."}
@@ -443,7 +443,7 @@ function RatioBar({ additions, deletions }: { additions: number; deletions: numb
   return (
     <span aria-hidden className="hidden shrink-0 gap-px min-[420px]:flex">
       {colors.map((color, index) => (
-        <span key={index} className={cn("size-1.5 rounded-[1px]", color)} />
+        <span key={index} className={cn("size-1.5 rounded-xs", color)} />
       ))}
     </span>
   );
@@ -473,7 +473,7 @@ function FileRow({
   const { directory, name } = splitPath(file.path);
   const counted = file.diff !== "binary";
   return (
-    <li ref={rise} className="min-w-0 border-b border-border/60 last:border-b-0">
+    <li ref={rise} className="min-w-0 border-b border-border last:border-b-0">
       <div className="group/file flex min-w-0 items-center pr-2 transition-colors duration-150 hover:bg-state-hover">
         <button
           type="button"
@@ -568,7 +568,7 @@ function FileRow({
 
 function DiffFrame({ children }: { children: ReactNode }) {
   return (
-    <div className="max-h-96 min-w-0 overflow-auto border-t border-border/60 bg-background text-xs">
+    <div className="max-h-96 min-w-0 overflow-auto border-t border-border bg-background text-xs">
       {children}
     </div>
   );
@@ -608,7 +608,7 @@ function FileDiff({
 
 /** Where a diff would be. */
 function DiffBox({ children }: { children: ReactNode }) {
-  return <div className="border-t border-border/60 bg-surface-recessed/50">{children}</div>;
+  return <div className="border-t border-border bg-surface-recessed/50">{children}</div>;
 }
 
 function DiffNote({ icon, children }: { icon: string; children: ReactNode }) {

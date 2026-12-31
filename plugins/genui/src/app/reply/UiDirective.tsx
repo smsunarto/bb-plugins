@@ -42,7 +42,7 @@ function StoredUi({
           variant="plain"
           size="xs"
           onClick={() => void refetch()}
-          className="-my-1 h-auto px-1 py-0 text-xs text-foreground underline underline-offset-3 [@media(pointer:coarse)]:min-h-11"
+          className="-my-1 h-auto px-1 py-0 text-xs text-foreground underline underline-offset-3 pointer-coarse:min-h-11"
         >
           Try again
         </CompactButton>

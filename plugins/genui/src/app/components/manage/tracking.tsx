@@ -69,6 +69,7 @@ import { Item, ItemGroup } from "@bb-plugins/ui/item";
 import { Progress } from "@bb-plugins/ui/progress";
 import { IconButton } from "../kit/iconButton";
 import { useReviewLinks } from "../../block/reviewLinks";
+import { ACCENT, mix, tint } from "../kit/colors";
 
 /** Cards a column shows before "N more", and how many each press adds. */
 const COLUMN_PAGE = 8;
@@ -78,8 +79,8 @@ const STATUS_ROWS = 30;
 /** Labels a card shows before "+N". */
 const CARD_LABELS = 3;
 
-const ACCENT_BG = "bg-[var(--color-timeline-accent,var(--primary))]";
-const ACCENT_TEXT = "text-[var(--color-timeline-accent,var(--primary))]";
+const ACCENT_BG = "bg-timeline-accent";
+const ACCENT_TEXT = "text-timeline-accent";
 
 /** Notes and details: small prose at every width (BB's markdown sizes its own paragraphs up on phones). */
 const SMALL_PROSE =
@@ -324,7 +325,7 @@ function LiveDot({ agents }: { agents: number }) {
     <span title={label} className="relative flex size-2 shrink-0">
       <span
         aria-hidden
-        className="absolute inset-0 animate-ping rounded-full bg-success/60 motion-reduce:animate-none"
+        className="absolute inset-0 animate-ping rounded-full bg-success/70 motion-reduce:animate-none"
       />
       <span aria-hidden className="relative size-2 rounded-full bg-success" />
       <span className="sr-only">{label}</span>
@@ -437,7 +438,7 @@ function Card({
     </>
   );
   const surface = cn(
-    "flex w-full min-w-0 flex-col gap-2 rounded-lg border border-border bg-background px-3 py-2 text-left shadow-[0_1px_2px_rgb(0_0_0/0.04)]",
+    "flex w-full min-w-0 flex-col gap-2 rounded-lg border border-border bg-background px-3 py-2 text-left shadow-xs",
     late && "border-destructive/40",
   );
   const interactive = cn(
@@ -701,7 +702,7 @@ export function Board({ props }: { props: Props }) {
               "flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 h-6 py-0 text-xs max-md:h-11 pointer-coarse:h-11 leading-5 transition-colors duration-150",
               FOCUS_RING,
               index === active
-                ? "bg-background font-medium text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.08)]"
+                ? "bg-background font-medium text-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
@@ -749,8 +750,8 @@ export function Board({ props }: { props: Props }) {
 /** Bar colour per status: the track is a wash of it, progress the full colour. */
 const ROADMAP_COLOR: Record<RoadmapStatus, string> = {
   done: "var(--success)",
-  active: "var(--color-timeline-accent,var(--primary))",
-  planned: "color-mix(in oklch, var(--muted-foreground) 70%, var(--background))",
+  active: ACCENT,
+  planned: mix("var(--muted-foreground)", 70),
   blocked: "var(--destructive)",
   "at-risk": "var(--warning)",
 };
@@ -801,7 +802,7 @@ function Diamond({ color, className }: { color: string; className?: string }) {
   return (
     <span
       aria-hidden
-      className={cn("block size-2.5 rotate-45 rounded-[2px]", className)}
+      className={cn("block size-2.5 rotate-45 rounded-xs", className)}
       style={{ background: color }}
     />
   );
@@ -854,14 +855,14 @@ function Bar({
       aria-hidden
       onClick={onSelect}
       className={cn(
-        "absolute top-1/2 h-4 min-w-1 origin-left -translate-y-1/2 cursor-pointer overflow-hidden rounded-[5px] transition-shadow duration-150",
+        "absolute top-1/2 h-4 min-w-1 origin-left -translate-y-1/2 cursor-pointer overflow-hidden rounded-sm transition-shadow duration-150",
         item.late && "ring-1 ring-destructive",
-        selected && "ring-2 ring-foreground/35",
+        selected && "ring-2 ring-foreground/40",
       )}
       style={{
         left: `${left}%`,
         width: `${width}%`,
-        background: `color-mix(in oklch, ${color} 24%, transparent)`,
+        background: tint(color, 24),
       }}
     >
       <span
@@ -874,7 +875,7 @@ function Bar({
       />
       {item.status === "planned" && progress === 0 ? (
         <span
-          className="absolute inset-0 rounded-[5px] border border-dashed"
+          className="absolute inset-0 rounded-sm border border-dashed"
           style={{ borderColor: color }}
         />
       ) : null}
@@ -1050,11 +1051,7 @@ function DependencyLines({
           vectorEffect="non-scaling-stroke"
           strokeWidth={1.25}
           strokeLinejoin="round"
-          stroke={
-            line.overlap
-              ? "var(--warning)"
-              : "color-mix(in oklch, var(--muted-foreground) 55%, transparent)"
-          }
+          stroke={line.overlap ? "var(--warning)" : tint("var(--muted-foreground)", 55)}
           strokeDasharray={line.overlap ? "3 2" : undefined}
         />
       ))}
@@ -1076,7 +1073,7 @@ function Legend({ roadmap }: { roadmap: RoadmapData }) {
       {statuses.map((status) => (
         <span key={status} className="inline-flex items-center gap-1">
           <span
-            className="block h-2 w-3 rounded-[3px]"
+            className="block h-2 w-3 rounded-sm"
             style={{ background: ROADMAP_COLOR[status] }}
           />
           {ROADMAP_STATUS_LABEL[status]}
@@ -1198,7 +1195,7 @@ function RoadmapList({
                                   style={{
                                     left: `${axisShare(item.start, roadmap) * 100}%`,
                                     width: `${(axisShare(item.end + 1, roadmap) - axisShare(item.start, roadmap)) * 100}%`,
-                                    background: `color-mix(in oklch, ${color} 30%, transparent)`,
+                                    background: tint(color, 30),
                                   }}
                                 >
                                   <span
@@ -1309,7 +1306,7 @@ function Gantt({
               <span
                 key={tick.day}
                 aria-hidden
-                className={cn("absolute inset-y-0 w-px", tick.major ? "bg-border" : "bg-border/45")}
+                className={cn("absolute inset-y-0 w-px", tick.major ? "bg-border" : "bg-border/70")}
                 style={{ left: `${axisShare(tick.day, roadmap) * 100}%` }}
               />
             ))}
@@ -1457,10 +1454,10 @@ const HEALTH_TONE: Record<Health, Tone> = {
 /** The summary strip: one segment per status, worst first like the rows. */
 const STRIP_FILL: Record<Health, string> = {
   "off-track": TONE_DOT.bad,
-  blocked: "bg-destructive/55",
+  blocked: "bg-destructive/70",
   "at-risk": TONE_DOT.warn,
   "on-track": TONE_DOT.good,
-  "not-started": "bg-muted-foreground/30",
+  "not-started": "bg-muted-foreground/25",
   done: TONE_DOT.info,
 };
 
@@ -1626,7 +1623,7 @@ export function Status({ props }: { props: Props }) {
           ))}
           {report.unknown > 0 ? (
             <span
-              className="h-full min-w-[3px] bg-muted-foreground/20"
+              className="h-full min-w-[3px] bg-muted-foreground/25"
               style={{ flex: `${report.unknown} 1 0` }}
             />
           ) : null}

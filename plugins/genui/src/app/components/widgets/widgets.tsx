@@ -143,7 +143,7 @@ export function Timer({ props }: { props: Props }) {
           <div
             className={cn(
               "h-full w-full origin-left rounded-full transition-transform ease-linear motion-reduce:transition-none",
-              done ? "bg-success" : "bg-[var(--color-timeline-accent,var(--primary))]",
+              done ? "bg-success" : "bg-timeline-accent",
             )}
             style={{ transform: `scaleX(${ratio})`, transitionDuration: `${TICK_MS}ms` }}
           />
@@ -216,8 +216,8 @@ function QuizOption({
         "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         !locked &&
           "cursor-pointer border-border bg-background text-foreground hover:bg-state-hover",
-        correct && "border-success/40 bg-success/10 text-foreground",
-        wrong && "border-destructive/35 bg-destructive/8 text-foreground",
+        correct && "border-success/40 bg-success/12 text-foreground",
+        wrong && "border-destructive/40 bg-destructive/10 text-foreground",
         locked &&
           !correct &&
           !wrong &&

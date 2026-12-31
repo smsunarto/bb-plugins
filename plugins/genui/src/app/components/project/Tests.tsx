@@ -52,9 +52,9 @@ const ANSI_CLASS: Record<AnsiColor, string> = {
   red: "text-destructive",
   green: "text-success",
   yellow: "text-warning-text",
-  blue: "text-[var(--color-timeline-accent,var(--primary))]",
-  magenta: "text-[var(--color-timeline-accent,var(--primary))]",
-  cyan: "text-[var(--color-timeline-accent,var(--primary))]",
+  blue: "text-timeline-accent",
+  magenta: "text-timeline-accent",
+  cyan: "text-timeline-accent",
   dim: "text-muted-foreground",
 };
 
@@ -153,7 +153,7 @@ function AnsiText({ segments, base }: { segments: readonly AnsiSegment[]; base: 
         className={cn(
           segment.color !== null && ANSI_CLASS[segment.color],
           segment.bold && "font-semibold",
-          segment.inverse && "rounded-[2px] bg-[color-mix(in_oklch,currentColor_18%,transparent)]",
+          segment.inverse && "rounded-xs bg-current/18",
         )}
       >
         {shorten(segment.text)}
@@ -532,7 +532,7 @@ function Group({ group }: { group: TestGroup }) {
   const status = group.counts.passed > 0 ? "passed" : "skipped";
   const summary = countsText(group.counts);
   return (
-    <li ref={rise} className="min-w-0 border-b border-border/60 last:border-b-0">
+    <li ref={rise} className="min-w-0 border-b border-border last:border-b-0">
       <Disclosure
         defaultOpen={false}
         label={`${label}: ${summary}`}
@@ -626,7 +626,7 @@ function Summary({ run, title }: { run: TestRun; title: string | null }) {
       status: "skipped" as const,
       count: skipped,
       label: "skipped",
-      fill: "bg-muted-foreground/35",
+      fill: "bg-muted-foreground/25",
       ink: "text-muted-foreground",
     },
   ];

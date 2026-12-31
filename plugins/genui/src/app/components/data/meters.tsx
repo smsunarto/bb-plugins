@@ -18,6 +18,7 @@ import { formatValue, mouseLeave, sliceColor, TONE_STROKE } from "./chartKit";
 import { dialPoint, intensity, percentages } from "./chartMath";
 import { ErrorLine } from "../content/display";
 import { CHART_DRAW_MS, GROW_X, useEntrance } from "../kit/motion";
+import { mix } from "../kit/colors";
 
 const DIAL_WIDTH = 200;
 const DIAL_STROKE = 14;
@@ -105,7 +106,7 @@ export function Gauge({ props }: { props: PropsOf<"Gauge"> }) {
 }
 
 /** An explicit neutral part reads as the quiet remainder. */
-const NEUTRAL_PART = "color-mix(in oklch, var(--muted-foreground) 45%, var(--background))";
+const NEUTRAL_PART = mix("var(--muted-foreground)", 45);
 
 interface Part {
   readonly label: string;
@@ -190,7 +191,7 @@ export function SegmentedBar({ props }: { props: Props }) {
           >
             <span
               aria-hidden
-              className="size-2 shrink-0 rounded-[2px]"
+              className="size-2 shrink-0 rounded-xs"
               style={{ background: part.color }}
             />
             <span className="min-w-0 flex-1 truncate text-muted-foreground" title={part.label}>

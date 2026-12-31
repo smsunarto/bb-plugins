@@ -36,6 +36,8 @@ import { propsKey, usePersistedState } from "../../block/usePersistedState";
 import { formatNumber, type Props } from "../../block/values";
 import { useWidth } from "../data/chartKit";
 import {
+  CHANGED_COLOR,
+  CHANGED_RGB,
   changedRegions,
   DEFAULT_TOLERANCE,
   diffGrid,
@@ -98,13 +100,10 @@ const PANE_GAP = 8;
 const STACK_BELOW = 640;
 const ZOOM_STEP = 1.5;
 const BLINK_MS = 650;
-/** The changed-pixel tint: a fixed red-magenta, the convention of pixel-diff tools, readable on light and dark pages. */
-const CHANGED_RGB = [255, 0, 80] as const;
-const CHANGED_CSS = `rgb(${CHANGED_RGB.join(" ")})`;
 
 /** The chip laid over a pane's corner: readable over any image. */
 const PANE_TAG =
-  "pointer-events-none absolute z-10 max-w-[calc(50%-0.75rem)] truncate rounded-[5px] bg-background/85 px-1 text-[10.5px] font-medium leading-[18px] text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.12)]";
+  "pointer-events-none absolute z-10 max-w-[calc(50%-0.75rem)] truncate rounded-sm bg-background/85 px-1 text-[10.5px] font-medium leading-[18px] text-foreground shadow-xs";
 
 export function Compare({ props }: { props: Props }) {
   const read = useMemo(() => readCompare(props.images), [props.images]);
@@ -657,7 +656,7 @@ function Identity({
         : null;
   const showLabel = !(part === "Reference" && !image.named);
   return (
-    <div className="flex min-w-0 flex-col gap-1 rounded-lg bg-surface-recessed/60 px-3 py-2">
+    <div className="flex min-w-0 flex-col gap-1 rounded-lg bg-surface-recessed/50 px-3 py-2">
       <div className="flex min-w-0 items-center gap-2">
         <Badge variant="secondary" className="h-5 px-1 py-0 font-medium">
           {part}
@@ -1070,7 +1069,7 @@ export function Stage(props: StageProps) {
       <Loading label={`Loading ${label}`} className="absolute inset-0 rounded-none" />
     ) : decoded.status === "failed" ? (
       <p className="absolute inset-0 m-0 flex items-center justify-center p-4">
-        <span className="rounded-md bg-background/90 px-2 py-1 text-center text-xs leading-5 text-destructive shadow-[0_1px_2px_rgb(0_0_0/0.12)]">
+        <span className="rounded-md bg-background/85 px-2 py-1 text-center text-xs leading-5 text-destructive shadow-xs">
           Couldn't load {label}
         </span>
       </p>
@@ -1194,11 +1193,11 @@ export function Stage(props: StageProps) {
         >
           <span
             aria-hidden
-            className="absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-white shadow-[0_0_3px_rgb(0_0_0/0.45)]"
+            className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-white ring-1 ring-black/15"
           />
           <span
             aria-hidden
-            className="absolute left-1/2 top-1/2 flex h-8 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center gap-[3px] rounded-full bg-white shadow-[0_0_0_1px_rgb(0_0_0/0.12),0_1px_4px_rgb(0_0_0/0.3)]"
+            className="absolute left-1/2 top-1/2 flex h-8 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center gap-[3px] rounded-full bg-white shadow-sm ring-1 ring-black/15"
           >
             <span className="h-3 w-px rounded-full bg-neutral-500" />
             <span className="h-3 w-px rounded-full bg-neutral-500" />
@@ -1227,7 +1226,11 @@ export function Stage(props: StageProps) {
   } else {
     const ready = diff.status === "ready" ? diff : null;
     panes = (
-      <div data-compare-pane className={paneClass} style={paneStyle}>
+      <div
+        data-compare-pane
+        className={paneClass}
+        style={{ ...paneStyle, "--changed": CHANGED_COLOR } as CSSProperties}
+      >
         {layer(referenceImage, reference.label, image, undefined, "opacity-30 grayscale")}
         {ready && ready.changed > 0 ? (
           <div
@@ -1254,14 +1257,14 @@ export function Stage(props: StageProps) {
                 data-compare-marker
                 title={`Region ${position + 1}: ${Math.round(region.width)}×${Math.round(region.height)} px`}
                 className={cn(
-                  "absolute cursor-zoom-in rounded-[3px] border-[1.5px] p-0 transition-[border-color,box-shadow] duration-150 hover:shadow-[0_0_0_3px_rgb(255_0_80/0.25)]",
-                  props.selected === position ? "border-foreground" : "border-[rgb(255_0_80)]",
+                  "absolute cursor-zoom-in rounded-sm border-2 p-0 transition-[border-color,box-shadow] duration-150 hover:ring-3 hover:ring-(--changed)/25",
+                  props.selected === position ? "border-foreground" : "border-(--changed)",
                 )}
                 style={{ left, top, width: boxWidth, height: boxHeight }}
               />
               <span
                 aria-hidden
-                className="pointer-events-none absolute rounded-sm bg-[rgb(255_0_80)] px-1 text-[10px] font-semibold leading-4 text-white"
+                className="pointer-events-none absolute rounded-sm bg-(--changed) px-1 text-[10px] font-semibold leading-4 text-white"
                 style={{ left, top: top < 18 ? top + boxHeight + 2 : top - 18 }}
               >
                 {position + 1}
@@ -1274,7 +1277,7 @@ export function Stage(props: StageProps) {
           referenceImage.status !== "ready" ? reference.label : candidateLabel,
         )}
         <span className={cn(PANE_TAG, "left-2 top-2 inline-flex items-center gap-1")}>
-          <span aria-hidden className="size-2 rounded-[2px]" style={{ background: CHANGED_CSS }} />
+          <span aria-hidden className="size-2 rounded-xs bg-(--changed)" />
           {diff.status === "ready" ? (
             `Changed in ${candidateLabel}`
           ) : diff.status === "failed" ? (

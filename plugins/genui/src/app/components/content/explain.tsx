@@ -25,7 +25,6 @@ import {
   useUiRuntime,
 } from "../../block/runtime";
 import {
-  ACCENT,
   INFO_WASH,
   isNode,
   list,
@@ -69,6 +68,7 @@ import { Badge } from "@bb-plugins/ui/badge";
 import { Toggle } from "@bb-plugins/ui/toggle";
 import { IconButton } from "../kit/iconButton";
 import { linkUrls, useReviewLinks } from "../../block/reviewLinks";
+import { ACCENT, tint } from "../kit/colors";
 
 /** Outline buttons sit on the page color, as inputs.tsx's quiet buttons do. */
 const QUIET = "bg-background";
@@ -427,7 +427,7 @@ function ListItem({ row, leading, choice }: { row: ListRow; leading: Leading; ch
       ) : pressed ? (
         <>
           <span className="sr-only">In your message</span>
-          <CheckMark className="size-4 shrink-0 text-[var(--color-timeline-accent,var(--primary))]" />
+          <CheckMark className="size-4 shrink-0 text-timeline-accent" />
         </>
       ) : replies && choice.waits ? (
         <Skeleton aria-hidden className="size-3.5 shrink-0 rounded-sm" />
@@ -443,7 +443,7 @@ function ListItem({ row, leading, choice }: { row: ListRow; leading: Leading; ch
   );
 
   return (
-    <li ref={rise} className="min-w-0 border-b border-border/60 last:border-b-0">
+    <li ref={rise} className="min-w-0 border-b border-border last:border-b-0">
       {interactive ? (
         <ActionHint hint={hint} align="end">
           <button
@@ -464,10 +464,9 @@ function ListItem({ row, leading, choice }: { row: ListRow; leading: Leading; ch
               }
             }}
             className={cn(
-              // The hover wash bleeds past the text column with shadows, which take no layout space.
-              "group/row flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-md min-h-10 py-2 text-left transition-[background-color,box-shadow] duration-150 hover:bg-state-hover hover:shadow-[-0.5rem_0_0_var(--state-hover),0.5rem_0_0_var(--state-hover)] disabled:cursor-default disabled:opacity-60",
-              pressed &&
-                "bg-state-hover shadow-[-0.5rem_0_0_var(--state-hover),0.5rem_0_0_var(--state-hover)]",
+              // Wider than the text column, so the hover wash has room around the text.
+              "group/row -mx-2 flex w-[calc(100%+1rem)] min-w-0 cursor-pointer items-center gap-3 rounded-md px-2 min-h-10 py-2 text-left transition-colors duration-150 hover:bg-state-hover disabled:cursor-default disabled:opacity-60",
+              pressed && "bg-state-hover",
               FOCUS_RING,
             )}
           >
@@ -614,11 +613,7 @@ function DayCell({
                 ? "font-medium text-foreground"
                 : "text-muted-foreground",
         )}
-        style={
-          today && !selected
-            ? { color: ACCENT, background: `color-mix(in oklch, ${ACCENT} 14%, transparent)` }
-            : undefined
-        }
+        style={today && !selected ? { color: ACCENT, background: tint(ACCENT, 14) } : undefined}
       >
         {number}
       </span>
@@ -666,7 +661,7 @@ function DayEvents({
 }) {
   const fade = useEntrance<HTMLDivElement>(FADE);
   return (
-    <div ref={fade} className="flex min-w-0 flex-col gap-1 border-t border-border/60 pt-3">
+    <div ref={fade} className="flex min-w-0 flex-col gap-1 border-t border-border pt-3">
       <h4 className="m-0 text-xs font-medium leading-5 text-muted-foreground">{heading}</h4>
       {events.length === 0 ? (
         <p className="m-0 text-sm leading-5 text-muted-foreground">Nothing on this day</p>
@@ -867,7 +862,7 @@ export function Calendar({ props }: { props: Props }) {
                 key={`${monthKey(month)}:${row}`}
                 // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- rows are grids that stack at narrow widths, which a table can't
                 role="row"
-                className="grid grid-cols-7 gap-1 border-t border-border/60 py-1"
+                className="grid grid-cols-7 gap-1 border-t border-border py-1"
               >
                 {week.map((day, column) => {
                   if (day === null)

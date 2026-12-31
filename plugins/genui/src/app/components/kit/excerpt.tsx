@@ -7,6 +7,7 @@ import { workspacePath } from "../../../core/components/project/test-results";
 import { useUiRuntime, type TextFile, type UiRuntime } from "../../block/runtime";
 import { formatNumber } from "../../block/values";
 import { OpenFileButton, ReportPathsContext, ShownPath, useShownPath, waitsForRoot } from "./paths";
+import { ACCENT, tint } from "./colors";
 
 /**
  * Paths to try for a reported path, in order: as given, inside the checkout,
@@ -82,21 +83,21 @@ export type MarkTone = "bad" | "warn" | "info";
 
 /** The wash over a marked line; the sticky gutter lays it over the background so code scrolling under it stays hidden. */
 const MARK_TINT: Record<MarkTone, string> = {
-  bad: "color-mix(in oklch, var(--destructive) 9%, transparent)",
-  warn: "color-mix(in oklch, var(--warning) 14%, transparent)",
-  info: "color-mix(in oklch, var(--color-timeline-accent, var(--primary)) 10%, transparent)",
+  bad: tint("var(--destructive)", 9),
+  warn: tint("var(--warning)", 14),
+  info: tint(ACCENT, 10),
 };
 
 const MARK_GUTTER: Record<MarkTone, string> = {
   bad: "border-destructive text-destructive",
   warn: "border-warning text-warning-text",
-  info: "border-[var(--color-timeline-accent,var(--primary))] text-foreground",
+  info: "border-timeline-accent text-foreground",
 };
 
 const MARK_UNDERLINE: Record<MarkTone, string> = {
   bad: "decoration-destructive",
   warn: "decoration-warning",
-  info: "decoration-[var(--color-timeline-accent,var(--primary))]",
+  info: "decoration-timeline-accent",
 };
 
 /** The span a column marks on its line: to `endColumn`, else the word (or one character) at `column`. */
@@ -205,7 +206,7 @@ export function CodeExcerpt({
     <>
       <ExcerptLines lines={all.slice(from - 1, to)} first={from} mark={mark} tone={tone} />
       {hidden > 0 ? (
-        <p className="m-0 border-t border-border/60 px-3 py-1 text-[11px] leading-5 text-muted-foreground">
+        <p className="m-0 border-t border-border px-3 py-1 text-[11px] leading-5 text-muted-foreground">
           {formatNumber(hidden)} more marked {hidden === 1 ? "line" : "lines"} to line{" "}
           {formatNumber(mark.end)}
         </p>

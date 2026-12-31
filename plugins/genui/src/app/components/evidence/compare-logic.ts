@@ -4,6 +4,10 @@
 import type { Size } from "../../../core/components/evidence/compare";
 import { clampView, fitScale, type Placement, type Point, type View } from "../media/zoomMath";
 
+/** The changed-pixel tint: a fixed red-magenta, the convention of pixel-diff tools, readable on light and dark pages. */
+export const CHANGED_RGB = [255, 0, 80] as const;
+export const CHANGED_COLOR = `rgb(${CHANGED_RGB.join(" ")})`;
+
 /** Pick the nearest region in pane coordinates. Tiny regions can be closer
  * than a fingertip, so painted order must not decide which one receives a tap. */
 export function regionAtPoint(

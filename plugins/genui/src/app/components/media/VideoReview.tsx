@@ -20,7 +20,8 @@ import {
 } from "../../../core/components/media/video-review";
 import { useHeldPlace } from "../../block/heldPlace";
 import { useUiRuntime } from "../../block/runtime";
-import { ACCENT, type Props } from "../../block/values";
+import type { Props } from "../../block/values";
+import { ACCENT } from "../kit/colors";
 import { ErrorLine } from "../content/display";
 import { Segmented } from "../kit/frame";
 import { useHeightHold } from "../content/media";
@@ -286,7 +287,7 @@ function Scene({ scene, mode, full, fullscreen, retry }: SceneProps) {
             />
           ))}
         {state.status === "buffering" && (
-          <output className="pointer-events-none absolute top-2 left-2 rounded-md bg-background/90 px-2 py-1 text-xs">
+          <output className="pointer-events-none absolute top-2 left-2 rounded-md bg-background/85 px-2 py-1 text-xs">
             Buffering…
           </output>
         )}

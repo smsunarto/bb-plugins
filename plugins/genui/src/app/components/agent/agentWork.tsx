@@ -606,10 +606,10 @@ function RetryAxis({ attempts }: { attempts: RetriesShape["attempts"] }) {
             className={cn(
               "flex h-4 min-w-0 items-center justify-center overflow-hidden rounded-sm text-[10px] leading-none font-medium tabular-nums",
               attempt.status === "passed"
-                ? "bg-success/80 text-background"
+                ? "bg-success/70 text-background"
                 : attempt.status === "running"
-                  ? "animate-pulse bg-[var(--color-timeline-accent,var(--primary))] text-background motion-reduce:animate-none"
-                  : "bg-destructive/75 text-background",
+                  ? "animate-pulse bg-timeline-accent text-background motion-reduce:animate-none"
+                  : "bg-destructive/70 text-background",
             )}
             style={{
               flex: `${share(attempt.duration)} 1 0`,

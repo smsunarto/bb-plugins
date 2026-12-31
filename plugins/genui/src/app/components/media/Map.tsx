@@ -58,6 +58,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Loading } from "../kit/loading";
 import { Button } from "@bb-plugins/ui/button";
 import { IconButton } from "../kit/iconButton";
+import { mix } from "../kit/colors";
 
 /** How long the last place must stay unchanged before its name is looked up (it may still be streaming its lat/lng). */
 const SETTLE_MS = 700;
@@ -248,7 +249,7 @@ const DAY_COLORS = PALETTE.filter((_, index) => index !== 1);
 
 function dayColor(group: number): string {
   const color = DAY_COLORS[group % DAY_COLORS.length];
-  return group < DAY_COLORS.length ? color : `color-mix(in oklch, ${color} 50%, var(--background))`;
+  return group < DAY_COLORS.length ? color : mix(color, 50);
 }
 
 /** A pin dropping in on a tour: falls from a little above while it fades in. */

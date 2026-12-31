@@ -188,7 +188,7 @@ function EditableRow({
       // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- rows are grids that stack at narrow widths, which a table can't
       role="row"
       data-row={index}
-      className="relative grid min-w-0 grid-cols-1 gap-2 rounded-lg bg-surface-recessed py-3 pl-3 pr-10 @lg:items-center @lg:rounded-none @lg:border-b @lg:border-border/60 @lg:bg-transparent @lg:px-0 @lg:py-1 @lg:[grid-template-columns:var(--cols)] @lg:last:border-b-0"
+      className="relative grid min-w-0 grid-cols-1 gap-2 rounded-lg bg-surface-recessed py-3 pl-3 pr-10 @lg:items-center @lg:rounded-none @lg:border-b @lg:border-border @lg:bg-transparent @lg:px-0 @lg:py-1 @lg:[grid-template-columns:var(--cols)] @lg:last:border-b-0"
     >
       {columns.map((column, position) => {
         const field = `${id}-${position}`;

@@ -14,7 +14,7 @@ import {
   type SVGProps,
 } from "react";
 import { cn } from "@bb-plugins/ui/utils";
-import { ACCENT, finiteNumber, formatNumber, isObject, tone, type Tone } from "../../block/values";
+import { finiteNumber, formatNumber, isObject, tone, type Tone } from "../../block/values";
 import type { Value } from "../../../core/language/types";
 import { FOCUS_RING } from "../kit/styles";
 import { EmptyState } from "../content/display";
@@ -26,11 +26,12 @@ import {
   useEntrance,
   type Entrance,
 } from "../kit/motion";
+import { ACCENT, mix } from "../kit/colors";
 
 /** Series colors in order: the accent, its quiet counterpart, then the tones. */
 export const PALETTE = [
   ACCENT,
-  "color-mix(in oklch, var(--muted-foreground) 55%, var(--background))",
+  mix("var(--muted-foreground)", 55),
   "var(--success)",
   "var(--warning)",
   "var(--destructive)",
@@ -40,7 +41,7 @@ export const PALETTE = [
 /** The palette, then softened palette colors past its end so neighbors never repeat. */
 export function sliceColor(position: number): string {
   const color = PALETTE[position % PALETTE.length]!;
-  return position < PALETTE.length ? color : `color-mix(in oklch, ${color} 50%, var(--background))`;
+  return position < PALETTE.length ? color : mix(color, 50);
 }
 
 /** One drawn color per tone; neutral and info take the accent, like a chart's first series. */
@@ -238,7 +239,7 @@ export function SeriesLegend({
                 ? "h-0.5 w-3 rounded-full"
                 : swatch === "dot"
                   ? "size-2 rounded-full"
-                  : "size-2 rounded-[2px]",
+                  : "size-2 rounded-xs",
             )}
             style={{ background: entry.color }}
           />
@@ -251,7 +252,7 @@ export function SeriesLegend({
 
 /** The floating readout's surface. */
 export const TOOLTIP =
-  "pointer-events-none absolute z-10 min-w-[7rem] rounded-md border border-border bg-background px-3 py-2 text-xs shadow-[0_4px_12px_rgb(0_0_0/0.08)]";
+  "pointer-events-none absolute z-10 min-w-[7rem] rounded-md border border-border bg-background px-3 py-2 text-xs shadow-md";
 
 /**
  * A readout for something spanning `top`..`bottom` at `x` in a frame `width`
@@ -310,11 +311,7 @@ export function TooltipRow({
     <div className="flex items-center justify-between gap-3 leading-5">
       <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
         {color === undefined ? null : (
-          <span
-            aria-hidden
-            className="size-2 shrink-0 rounded-[2px]"
-            style={{ background: color }}
-          />
+          <span aria-hidden className="size-2 shrink-0 rounded-xs" style={{ background: color }} />
         )}
         <span className="truncate" title={name}>
           {name}

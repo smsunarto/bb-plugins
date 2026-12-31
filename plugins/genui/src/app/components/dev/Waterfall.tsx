@@ -19,7 +19,7 @@ import {
   type Span,
   type Waterfall as WaterfallData,
 } from "../../../core/components/dev/waterfall";
-import { ACCENT, optionalText, TONE_TEXT, type Props } from "../../block/values";
+import { optionalText, TONE_TEXT, type Props } from "../../block/values";
 import { actionIntent } from "../inputs/action-logic";
 import { TONE_STROKE } from "../data/chartKit";
 import { EmptyState, ErrorLine } from "../content/display";
@@ -30,6 +30,7 @@ import { GROW_X, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "../ki
 import { Frame, gridLines, Heading, Quiet } from "../kit/frame";
 import { useOpenUrl } from "../kit/links";
 import { useReviewLinks } from "../../block/reviewLinks";
+import { ACCENT, mix } from "../kit/colors";
 
 /** Rows shown before "Show N more", and how many each press adds. */
 const ROW_PAGE = 60;
@@ -38,11 +39,11 @@ const INDENT_PX = 12;
 const MAX_INDENT_LEVELS = 6;
 
 const PHASE_COLOR: Record<PhaseName, string> = {
-  blocked: "color-mix(in oklab, var(--muted-foreground) 40%, var(--background))",
-  dns: "color-mix(in oklab, var(--success) 50%, var(--color-timeline-accent, var(--primary)))",
+  blocked: mix("var(--muted-foreground)", 40),
+  dns: mix("var(--success)", 50, ACCENT),
   connect: "var(--warning)",
   ssl: "var(--attention)",
-  send: "color-mix(in oklab, var(--success) 55%, var(--background))",
+  send: mix("var(--success)", 55),
   wait: "var(--success)",
   receive: ACCENT,
 };
@@ -161,7 +162,7 @@ function WaterfallView({ data }: { data: WaterfallData }) {
         >
           {phasesUsed.map((name) => (
             <span key={name} className="inline-flex items-center gap-1">
-              <span className="size-2 rounded-[2px]" style={{ background: PHASE_COLOR[name] }} />
+              <span className="size-2 rounded-xs" style={{ background: PHASE_COLOR[name] }} />
               {PHASE_LABEL[name]}
             </span>
           ))}
@@ -293,7 +294,7 @@ function Row({
   return (
     <li
       ref={outer}
-      className={cn("min-w-0 border-b border-border/40 last:border-b-0", SMOOTH_HEIGHT_CLASS)}
+      className={cn("min-w-0 border-b border-border last:border-b-0", SMOOTH_HEIGHT_CLASS)}
     >
       <div ref={inner} className="min-w-0">
         <div
@@ -403,7 +404,7 @@ function Row({
             </span>
             {hovered ? (
               <span
-                className="pointer-events-none absolute bottom-full z-10 mb-1 whitespace-nowrap rounded-md border border-border bg-background px-1 text-[10.5px] leading-[18px] tabular-nums text-foreground shadow-[0_4px_12px_rgb(0_0_0/0.08)]"
+                className="pointer-events-none absolute bottom-full z-10 mb-1 whitespace-nowrap rounded-md border border-border bg-background px-1 text-[10.5px] leading-[18px] tabular-nums text-foreground shadow-md"
                 style={left < 60 ? { left: `${left}%` } : { right: `${100 - end}%` }}
               >
                 {formatMs(span.start)} → {formatMs(span.end)} · {duration}
@@ -428,7 +429,7 @@ function Bar({ span, left, width }: { span: Span; left: number; width: number })
   const grow = useEntrance<HTMLDivElement>(GROW_X);
   const duration = span.end - span.start;
   const color = span.track
-    ? "color-mix(in oklab, var(--muted-foreground) 22%, var(--background))"
+    ? mix("var(--muted-foreground)", 22)
     : span.failed
       ? "var(--destructive)"
       : span.tone !== null
@@ -439,16 +440,14 @@ function Bar({ span, left, width }: { span: Span; left: number; width: number })
       ref={grow}
       // Centred by margin, not translate: the grow-in animation owns `transform`.
       className={cn(
-        "absolute top-1/2 min-w-[2px] origin-left overflow-hidden rounded-[3px]",
+        "absolute top-1/2 min-w-[2px] origin-left overflow-hidden rounded-sm",
         span.track ? "-mt-[3px] h-1.5" : "-mt-[5px] h-2.5",
       )}
       style={{
         left: `${left}%`,
         width: `${width}%`,
         background:
-          span.phases.length > 0 && !span.failed
-            ? "color-mix(in oklab, var(--muted-foreground) 18%, var(--background))"
-            : color,
+          span.phases.length > 0 && !span.failed ? mix("var(--muted-foreground)", 18) : color,
       }}
     >
       {span.failed
@@ -557,7 +556,7 @@ function Detail({ data, span }: { data: WaterfallData; span: Span }) {
             <div key={phase.name} className="flex min-w-0 items-center gap-1">
               <span
                 aria-hidden
-                className="size-2 shrink-0 rounded-[2px]"
+                className="size-2 shrink-0 rounded-xs"
                 style={{ background: PHASE_COLOR[phase.name] }}
               />
               <dt className="text-muted-foreground">{PHASE_LABEL[phase.name]}</dt>

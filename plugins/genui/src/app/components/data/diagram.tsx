@@ -24,7 +24,7 @@ import { cn } from "@bb-plugins/ui/utils";
 import type { Size } from "../../../core/components/evidence/compare";
 import { RenderNodes } from "../../block/render";
 import { useUiRuntime } from "../../block/runtime";
-import { ACCENT } from "../../block/values";
+import {} from "../../block/values";
 import { Prose } from "../content/display";
 import { detailFor, mermaidNodeId, type DiagramDetail } from "../content/explain-logic";
 import { FOCUS_RING } from "../kit/styles";
@@ -33,6 +33,7 @@ import { sketchPalette, type SketchPalette } from "./sketch";
 import { diagramPicture } from "./diagramPicture";
 import { FullScreen, ViewerButton, ZoomPane } from "../media/viewer";
 import { IconButton } from "../kit/iconButton";
+import { ACCENT, mix } from "../kit/colors";
 
 /** The attribute that marks a decorated node; its value is the detail key. */
 const NODE_ATTR = "data-genui-node";
@@ -69,9 +70,9 @@ const NODE_CSS = `
 [${NODE_ATTR}]{cursor:pointer;outline:none;-webkit-tap-highlight-color:transparent}
 [${NODE_ATTR}]:not(.rough-node) ${SHAPES}{stroke:${ACCENT}!important;transition:fill 150ms,stroke-width 150ms}
 @media (hover:hover) and (pointer:fine){
-[${NODE_ATTR}]:not(.rough-node):hover ${SHAPES}{fill:color-mix(in oklab,${ACCENT} 12%,var(--background))!important}
+[${NODE_ATTR}]:not(.rough-node):hover ${SHAPES}{fill:${mix(ACCENT, 12)}!important}
 }
-[${NODE_ATTR}]:not(.rough-node)[${SELECTED_ATTR}] ${SHAPES}{fill:color-mix(in oklab,${ACCENT} 22%,var(--background))!important;stroke-width:2px!important}
+[${NODE_ATTR}]:not(.rough-node)[${SELECTED_ATTR}] ${SHAPES}{fill:${mix(ACCENT, 22)}!important;stroke-width:2px!important}
 [${NODE_ATTR}]:not(.rough-node):focus-visible ${SHAPES}{stroke:var(--ring)!important;stroke-width:2.5px!important}
 ${roughNodeCss("html:not(.dark)", sketchPalette(false))}
 ${roughNodeCss("html.dark", sketchPalette(true))}
@@ -511,7 +512,7 @@ export function DiagramViewer({
             <section
               id={popupId}
               aria-label={title}
-              className="absolute inset-x-3 bottom-16 z-20 mx-auto flex max-h-[min(50dvh,30rem)] max-w-md flex-col overflow-hidden rounded-xl border border-border bg-background text-foreground shadow-[0_8px_30px_rgb(0_0_0/0.18)] sm:left-auto sm:right-4 sm:mx-0 sm:w-96"
+              className="absolute inset-x-3 bottom-16 z-20 mx-auto flex max-h-[min(50dvh,30rem)] max-w-md flex-col overflow-hidden rounded-xl border border-border bg-background text-foreground shadow-lg sm:left-auto sm:right-4 sm:mx-0 sm:w-96"
             >
               <div className="flex min-w-0 shrink-0 items-center gap-1 py-1 pl-1 pr-1">
                 <CollapsibleTrigger

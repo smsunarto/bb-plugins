@@ -134,11 +134,10 @@ function ButtonView({ props }: { props: Props }) {
         className={cn(
           "w-fit max-w-full gap-1 text-[13px] max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
           !filled && "bg-background text-foreground",
-          pressed &&
-            "ring-2 ring-[var(--color-timeline-accent,var(--primary))] ring-offset-1 ring-offset-background",
+          pressed && "ring-2 ring-timeline-accent ring-offset-1 ring-offset-background",
           pressed && !filled && "border-transparent bg-surface-recessed",
           destructive &&
-            "border-destructive/40 text-destructive hover:bg-destructive/8 hover:text-destructive focus-visible:ring-destructive/60",
+            "border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive focus-visible:ring-destructive/60",
         )}
       >
         {icon === null ? null : <Icon name={icon} aria-hidden className="size-3.5 shrink-0" />}

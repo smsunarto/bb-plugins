@@ -172,7 +172,7 @@ function CommitList({
           <ShowAll count={allowed.length} noun="commits" onClick={() => setExpanded(true)} />
         ) : null}
         {shown.length < total && !collapsed ? (
-          <QuietLine className="border-t border-border/60 px-3 py-2">
+          <QuietLine className="border-t border-border px-3 py-2">
             {formatNumber(shown.length)} of {formatNumber(total)} commits
           </QuietLine>
         ) : null}
@@ -196,7 +196,7 @@ function CommitRow({
   const [mounted, setMounted] = useState(false);
   if (open && !mounted) setMounted(true);
   return (
-    <li ref={rise} className="min-w-0 border-b border-border/60 last:border-b-0">
+    <li ref={rise} className="min-w-0 border-b border-border last:border-b-0">
       <button
         type="button"
         aria-expanded={open}
@@ -242,7 +242,7 @@ function CommitRow({
         id={`${id}-changes`}
         aria-label={`Changes in ${commit.shortSha}`}
         hidden={!open}
-        className={open ? "block border-t border-border/60 bg-surface-recessed/40 pl-5" : "hidden"}
+        className={open ? "block border-t border-border bg-surface-recessed/50 pl-5" : "hidden"}
       >
         {mounted ? <CommitChanges threadId={threadId} sha={commit.sha} /> : null}
       </section>

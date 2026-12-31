@@ -5,6 +5,7 @@ import { cn } from "@bb-plugins/ui/utils";
 import { useContext, type ReactNode } from "react";
 import { CardDepthContext } from "../../block/runtime";
 import { FADE, RISE, useEntrance, type Entrance } from "./motion";
+import { tint } from "./colors";
 
 /* workaround:genui/show-all-at-end end */
 
@@ -186,7 +187,7 @@ export function Segmented<T extends string>({
 export function gridLines(step: number, span: number): string | undefined {
   if (!(step > 0) || !(span > 0)) return undefined;
   const percent = (step / span) * 100;
-  return `repeating-linear-gradient(to right, color-mix(in oklch, var(--border) 70%, transparent) 0 1px, transparent 1px ${percent}%)`;
+  return `repeating-linear-gradient(to right, ${tint("var(--border)", 70)} 0 1px, transparent 1px ${percent}%)`;
 }
 
 /** A heading's status line as plain text for its title, when it is all text. */

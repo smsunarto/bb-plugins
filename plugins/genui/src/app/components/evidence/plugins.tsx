@@ -111,7 +111,7 @@ function PluginLine({ row }: { row: PluginRow }) {
   return (
     <li
       ref={rise}
-      className="flex min-w-0 items-start gap-2 border-b border-border/60 px-3 py-2 last:border-b-0"
+      className="flex min-w-0 items-start gap-2 border-b border-border px-3 py-2 last:border-b-0"
     >
       {state.found ? (
         <PluginIcon
@@ -123,7 +123,7 @@ function PluginLine({ row }: { row: PluginRow }) {
         <Icon
           name="Puzzle"
           aria-hidden
-          className="mt-0.5 size-4 shrink-0 text-muted-foreground/60"
+          className="mt-0.5 size-4 shrink-0 text-muted-foreground/70"
         />
       )}
       <div className="flex min-w-0 flex-1 flex-col gap-1">

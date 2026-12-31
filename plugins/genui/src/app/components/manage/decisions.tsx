@@ -80,6 +80,7 @@ import { Label } from "@bb-plugins/ui/label";
 import { Checkbox } from "@bb-plugins/ui/checkbox";
 import { Item, ItemGroup } from "@bb-plugins/ui/item";
 import { IconButton, WithTooltip } from "../kit/iconButton";
+import { ACCENT, tint } from "../kit/colors";
 
 /** Rows shown before "Show all N". */
 const PLAN_ROWS = 20;
@@ -418,7 +419,7 @@ export function Plan({ props }: { props: Props }) {
                 className={cn(
                   "w-fit max-w-full gap-1 text-[13px]",
                   approved &&
-                    "border-transparent bg-surface-recessed text-foreground ring-2 ring-[var(--color-timeline-accent,var(--primary))] ring-offset-1 ring-offset-background",
+                    "border-transparent bg-surface-recessed text-foreground ring-2 ring-timeline-accent ring-offset-1 ring-offset-background",
                 )}
               >
                 {approved ? <Icon name="Check" aria-hidden className="size-3.5 shrink-0" /> : null}
@@ -450,7 +451,7 @@ export function Plan({ props }: { props: Props }) {
 function scoreTint(score: number | null, scale: number): string | undefined {
   if (score === null) return undefined;
   const ratio = Math.min(1, Math.max(0, score / scale));
-  return `color-mix(in oklch, var(--color-timeline-accent, var(--primary)) ${Math.round(4 + ratio * 34)}%, transparent)`;
+  return tint(ACCENT, Math.round(4 + ratio * 34));
 }
 
 function acceptWeights(count: number) {
@@ -869,7 +870,7 @@ export function Decision({ props }: { props: Props }) {
                     value={entry.total}
                     max={model.scale}
                     className="h-1"
-                    indicatorClassName="bg-[var(--color-timeline-accent,var(--primary))]"
+                    indicatorClassName="bg-timeline-accent"
                   />
                   <dl className="m-0 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1">
                     {model.criteria.map((criterion, index) => (
@@ -950,7 +951,7 @@ function NumberField({
           setDraft(raw);
           onChange(raw.trim() === "" ? null : readNumber(raw.replace(",", ".")));
         }}
-        className="h-7 w-[4.5rem] px-2 text-[13px] tabular-nums placeholder:text-muted-foreground/60"
+        className="h-7 w-[4.5rem] px-2 text-[13px] tabular-nums placeholder:text-muted-foreground/70"
       />
     </span>
   );
@@ -966,11 +967,11 @@ function RangeBar({ estimate, max }: { estimate: TaskEstimate; max: number }) {
     <div aria-hidden className="relative h-4">
       <div className="absolute inset-x-0 top-1/2 h-px bg-border/70" />
       <div
-        className="absolute top-1 h-2 rounded-full bg-[color-mix(in_oklch,var(--color-timeline-accent,var(--primary))_28%,transparent)] transition-[left,width] duration-300 motion-reduce:transition-none"
+        className="absolute top-1 h-2 rounded-full bg-timeline-accent/25 transition-[left,width] duration-300 motion-reduce:transition-none"
         style={{ left: at(low), width: `max(4px, ${((high - low) / max) * 100}%)` }}
       />
       <div
-        className="absolute top-0 h-4 w-0.5 -translate-x-1/2 rounded-full bg-[var(--color-timeline-accent,var(--primary))] transition-[left] duration-300 motion-reduce:transition-none"
+        className="absolute top-0 h-4 w-0.5 -translate-x-1/2 rounded-full bg-timeline-accent transition-[left] duration-300 motion-reduce:transition-none"
         style={{ left: at(estimate.likely) }}
       />
       <div
@@ -1092,14 +1093,11 @@ function TotalRange({
   const at = (value: number) => (span > 0 ? ((value - low) / span) * 100 : 50);
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <div
-        aria-hidden
-        className="relative mx-1 mt-4 h-2 rounded-full bg-[color-mix(in_oklch,var(--color-timeline-accent,var(--primary))_18%,transparent)]"
-      >
+      <div aria-hidden className="relative mx-1 mt-4 h-2 rounded-full bg-timeline-accent/25">
         {marks.map((mark) => (
           <span
             key={mark.label}
-            className="absolute -top-1 h-4 w-0.5 -translate-x-1/2 rounded-full bg-[var(--color-timeline-accent,var(--primary))] transition-[left] duration-300 motion-reduce:transition-none"
+            className="absolute -top-1 h-4 w-0.5 -translate-x-1/2 rounded-full bg-timeline-accent transition-[left] duration-300 motion-reduce:transition-none"
             style={{ left: `${at(mark.value)}%` }}
           />
         ))}
@@ -1225,7 +1223,7 @@ export function Estimate({ props }: { props: Props }) {
             </QuietLine>
           </EmptyState>
         ) : (
-          <div className="flex min-w-0 flex-col gap-3 border-b border-border/60 px-3 py-3">
+          <div className="flex min-w-0 flex-col gap-3 border-b border-border px-3 py-3">
             <div
               aria-live="polite"
               className="grid min-w-0 grid-cols-2 gap-x-6 gap-y-2 @md:grid-cols-4"
@@ -1288,12 +1286,9 @@ export function Estimate({ props }: { props: Props }) {
         {shown.length < estimates.length ? (
           <ShowAll count={estimates.length} noun="tasks" onClick={() => setShowAll(true)} />
         ) : null}
-        <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 px-3 py-2 text-[11px] leading-4 text-muted-foreground">
+        <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3 py-2 text-[11px] leading-4 text-muted-foreground">
           <span className="inline-flex items-center gap-1">
-            <span
-              aria-hidden
-              className="inline-block h-3 w-0.5 rounded-full bg-[var(--color-timeline-accent,var(--primary))]"
-            />
+            <span aria-hidden className="inline-block h-3 w-0.5 rounded-full bg-timeline-accent" />
             likely
           </span>
           <span className="inline-flex items-center gap-1">

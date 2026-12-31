@@ -650,13 +650,13 @@ function Pin({
     >
       <span
         className={cn(
-          "flex size-7 items-center justify-center rounded-full text-xs font-semibold leading-none tabular-nums shadow-[0_1px_4px_rgb(0_0_0/0.35)] ring-2 transition-[transform,background-color,color] duration-150 motion-reduce:transition-none group-focus-visible/pin:ring-ring",
+          "flex size-7 items-center justify-center rounded-full text-xs font-semibold leading-none tabular-nums shadow-sm ring-2 transition-[transform,background-color,color] duration-150 motion-reduce:transition-none group-focus-visible/pin:ring-ring",
           // A hairline of the opposite ink keeps a pin visible on light and dark pictures alike.
           selected
             ? "bg-foreground text-background ring-background"
             : "bg-background text-foreground ring-foreground/20",
           lit && "scale-110",
-          lit && !selected && "ring-[var(--color-timeline-accent,var(--primary))]",
+          lit && !selected && "ring-timeline-accent",
         )}
       >
         {point.number}

@@ -18,7 +18,8 @@ import { RadioGroup, RadioGroupItem } from "@bb-plugins/ui/radio-group";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { cn } from "@bb-plugins/ui/utils";
 import { useUiRuntime } from "../../block/runtime";
-import { ACCENT, list, text } from "../../block/values";
+import { list, text } from "../../block/values";
+import { ACCENT } from "../kit/colors";
 import {
   addItem,
   isoDate,

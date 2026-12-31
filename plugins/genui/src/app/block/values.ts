@@ -38,21 +38,17 @@ export function nodes(value: Value | undefined): UiNode[] {
   return listOf(value).filter(isNode);
 }
 
-/** BB's timeline accent (a muted blue in the stock themes), else the primary ink. */
-export const ACCENT = "var(--color-timeline-accent,var(--primary))";
-
 /** Text color per tone; neutral inherits. */
 export const TONE_TEXT: Record<Tone, string> = {
   neutral: "",
   good: "text-success",
   warn: "text-warning-text",
   bad: "text-destructive",
-  info: "text-[var(--color-timeline-accent,var(--primary))]",
+  info: "text-timeline-accent",
 };
 
 /** The info tone's faint wash with its ink, for marks that aren't badges (Steps' current step). */
-export const INFO_WASH =
-  "bg-[color-mix(in_oklch,var(--color-timeline-accent,var(--primary))_12%,transparent)] text-[var(--color-timeline-accent,var(--primary))]";
+export const INFO_WASH = "bg-timeline-accent/12 text-timeline-accent";
 
 /** Status-dot fill per tone. */
 export const TONE_DOT: Record<Tone, string> = {
@@ -60,7 +56,7 @@ export const TONE_DOT: Record<Tone, string> = {
   good: "bg-success",
   warn: "bg-warning",
   bad: "bg-destructive",
-  info: "bg-[var(--color-timeline-accent,var(--primary))]",
+  info: "bg-timeline-accent",
 };
 
 /** StatusDot tone per tone. */

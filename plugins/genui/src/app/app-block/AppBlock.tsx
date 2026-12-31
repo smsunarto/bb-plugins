@@ -580,7 +580,7 @@ function AppToolbar({
   return (
     <div
       className={cn(
-        "z-10 flex items-center gap-1 rounded-lg border border-border bg-background/90 p-1 shadow-sm transition-opacity duration-150",
+        "z-10 flex items-center gap-1 rounded-lg border border-border bg-background/85 p-1 shadow-sm transition-opacity duration-150",
         // Give adjacent buttons real hit areas. On small and touch screens
         // keep the toolbar in its own row so it can't cover app controls.
         "max-md:[&_button]:size-11 pointer-coarse:[&_button]:size-11",

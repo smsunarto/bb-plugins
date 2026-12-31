@@ -5,7 +5,7 @@
 // Geometry lives in chartMath.ts, the statistics in core/distribution.ts.
 import { useId, useState } from "react";
 import { cn } from "@bb-plugins/ui/utils";
-import { ACCENT, formatNumber } from "../../block/values";
+import { formatNumber } from "../../block/values";
 import {
   boxSummary,
   EDGES_ERROR,
@@ -51,6 +51,7 @@ import {
 } from "./chartMath";
 import { ErrorLine } from "../content/display";
 import { CHART_DRAW_MS, FADE, GROW_X, useEntrance, type Entrance } from "../kit/motion";
+import { ACCENT, mix, tint } from "../kit/colors";
 
 const PAD_TOP = 8;
 const PAD_BOTTOM = 22;
@@ -531,7 +532,7 @@ function FunnelBar({ width, color, index }: { width: number; color: string; inde
   return (
     <div
       ref={ref}
-      className="h-full min-w-[3px] rounded-[5px] transition-[width] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+      className="h-full min-w-[3px] rounded-sm transition-[width] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
       style={{ width: `${width * 100}%`, background: color }}
     />
   );
@@ -585,7 +586,7 @@ export function FunnelChart({
   // Deeper stages fade a little toward the background: the eye follows the drop. Mixed in
   // oklab, which keeps the hue; oklch would swing a blue toward violet on the way to white.
   const color = (index: number) =>
-    `color-mix(in oklab, ${ACCENT} ${last === 0 ? 100 : Math.round(100 - (index / last) * 45)}%, var(--background))`;
+    mix(ACCENT, last === 0 ? 100 : Math.round(100 - (index / last) * 45));
   const first = stages[0]!.label;
   return (
     <ol className="m-0 flex min-w-0 list-none flex-col p-0">
@@ -644,7 +645,7 @@ const HEAT_LABEL_SPACING = 40;
 
 /** The accent, from a faint wash at the lowest value to full at the highest. */
 function heatColor(t: number): string {
-  return `color-mix(in oklab, ${ACCENT} ${Math.round(10 + t * 90)}%, var(--background))`;
+  return mix(ACCENT, Math.round(10 + t * 90));
 }
 
 /** Labels are the columns, each series a row; one color scale across all cells. */
@@ -782,11 +783,7 @@ export function HeatmapChart({
                         width={Math.max(0, cellWidth - 2)}
                         height={cellHeight - 2}
                         rx={3}
-                        fill={
-                          cell === null
-                            ? "color-mix(in oklch, var(--muted-foreground) 7%, transparent)"
-                            : heatColor(shade)
-                        }
+                        fill={cell === null ? tint("var(--muted-foreground)", 7) : heatColor(shade)}
                         className="transition-[fill] duration-300 motion-reduce:transition-none"
                       />
                       {fits ? (
