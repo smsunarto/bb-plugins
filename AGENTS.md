@@ -4,6 +4,7 @@
 
 - Run `bb plugin dev <test-plugin-path>` against the separate test instance described under Environment; reuse a watcher only when its instance and source path match this task.
 - Run `vp check` for format, lint and types, `vp test run <file>` for a focused test, and `vp run check:affected` before handoff. Use `bunx --no-install vp` if the global CLI is absent.
+- **Test memory limit:** a run stops the worker that takes it over 8 GB, all its processes together. Fix the runaway first; if the tests really need more, set `BB_TEST_MEMORY_GB=<n>`. `bun test` has no limit, so never use it here; most folders stop it at once.
 - Import tests from `vite-plus/test`. Keep shared dependency versions in the root catalog. Declare cross-plugin test dependencies as `workspace:*` devDependencies.
 
 ## Dev Preferences

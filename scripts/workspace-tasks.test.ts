@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "vite-plus/test";
 import { owners } from "./test-projects";
@@ -28,6 +28,23 @@ test("Vite Task resolves every plugin bundle through the UI link and every check
       if (script in workspace.scripts)
         expect(tasks[workspace.dir + "#" + script].command).toBe(workspace.scripts[script]);
     }
+  }
+});
+
+test("bun test, which has no memory limit, stops at once in the root and in workspace folders", () => {
+  const workspaces = readWorkspaces(process.cwd()).filter(
+    ({ dir }) =>
+      // Captain's folder has its own owner, who adds the file there.
+      dir !== "plugins/captain" && existsSync(resolve(dir, "vite.config.ts")),
+  );
+  const file = resolve("scripts/workspace-dependencies.test.ts");
+  for (const dir of [".", "scripts", ...workspaces.map((workspace) => workspace.dir)]) {
+    const { status, stderr } = spawnSync(resolve("node_modules/.bin/bun"), ["test", file], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    expect(stderr, dir).toContain("Use `vp test run <file>`");
+    expect(status, dir).toBe(1);
   }
 });
 
