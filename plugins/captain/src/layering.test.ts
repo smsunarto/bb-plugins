@@ -107,3 +107,28 @@ test("only the server entry binds Effect to the Plugin SDK", () => {
   );
   expect(binding).toEqual(["server/runtime.ts imports @bb-plugins/effect-bridge"]);
 });
+
+test("bb starts without the tabs, the settings and the Adopt dialog, which load after it", () => {
+  const started = new Set<string>();
+  const visit = (file: string) => {
+    if (started.has(file)) return;
+    started.add(file);
+    // A lazy `import()` and an erased `import type` load nothing at the start.
+    const source = readFileSync(file, "utf8")
+      .replace(/\bimport\(/g, "later(")
+      .replace(/^import type\b[^;]*;/gms, "");
+    for (const specifier of specifiers(source))
+      if (specifier.startsWith(".")) visit(resolve(dirname(file), specifier));
+  };
+  visit(join(SRC, "app/app.tsx"));
+  const names = [...started].map((file) => relative(join(SRC, "app"), file));
+  expect(names).toEqual(expect.arrayContaining(["banner.tsx", "header-row.tsx"]));
+  const later = new Set([
+    "overview.tsx",
+    "routines.tsx",
+    "plan-tab.tsx",
+    "settings.tsx",
+    "adopt-dialog.tsx",
+  ]);
+  expect(names.filter((name) => later.has(name))).toEqual([]);
+});

@@ -75,12 +75,7 @@ import {
   useNow,
 } from "./item-controls.tsx";
 import { FOCUS_OUTLINE, TAP } from "./banner-tokens.ts";
-import {
-  NO_INPUT,
-  readStoredJson,
-  useStoredThreadState,
-  writeStoredJson,
-} from "./collapsed-storage.ts";
+import { readStoredJson, useStoredThreadState, writeStoredJson } from "./collapsed-storage.ts";
 import { useCaptainQuery } from "./rpc-hooks.ts";
 import { useOneClickShip, type SendShip } from "./ship-check.ts";
 import { captainUi, useCaptainUi } from "./captain-ui.ts";
@@ -93,7 +88,6 @@ import { useOtherDraft } from "./other-drafts.ts";
 import { itemTitle, SnoozedList, useOnRevealSnoozed } from "./snooze.tsx";
 import { TASK_GROUPS, taskGroup, TaskRow, type TaskGroup } from "./task-status.tsx";
 import { SurfaceLive } from "./elapsed.tsx";
-import { useIsCaptain } from "./header-hints.ts";
 import { ItemText, LoadingShimmer } from "./item-text.tsx";
 import {
   LoadingStatus,
@@ -104,15 +98,6 @@ import {
   useSettled,
   useSteadyRead,
 } from "./loading.tsx";
-
-/**
- * Shown only on a live Captain's thread: one shared, cached read of the Captain ids. bb closes a
- * panel whose tab is hidden, and takes the first answer for the last, so until the ids are read
- * this answers from what the browser last knew of the thread.
- */
-export function useOverviewVisible({ threadId }: ExperimentalThreadTabProps): boolean {
-  return useIsCaptain(threadId, useCaptainQuery("captains", NO_INPUT).data?.ids);
-}
 
 type SectionId = "needs" | "tasks" | "routines" | "drive";
 type Collapsed = Record<SectionId | TaskGroup, boolean>;

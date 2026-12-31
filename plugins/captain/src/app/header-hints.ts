@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo } from "react";
 import { experimental_usePluginId as usePluginId } from "@get-bb/plugin-sdk/app";
-import { readStoredJson, removeStoredKey, writeStoredJson } from "./collapsed-storage.ts";
+import { NO_INPUT, readStoredJson, removeStoredKey, writeStoredJson } from "./collapsed-storage.ts";
+import { useCaptainQuery } from "./rpc-hooks.ts";
 
 // Keep the owner so an archived Captain invalidates its crew's hints even
 // before their individual crewOf reads resolve. Hints never authorize a read.
@@ -88,4 +89,13 @@ export function reconcileHeaders(
   const added = [...captains].filter((id) => !known.has(id));
   if (next.length === current.length && added.length === 0) return;
   save(key, [...next, ...added.map((id): Hint => [id, id])]);
+}
+
+/**
+ * Whether a Captain's own tabs show on a thread: only on a live Captain's, by one shared, cached
+ * read of the ids. bb closes a panel whose tab is hidden, and takes the first answer for the last,
+ * so until the ids are read this answers from what the browser last knew of the thread.
+ */
+export function useOnCaptain({ threadId }: { threadId: string }): boolean {
+  return useIsCaptain(threadId, useCaptainQuery("captains", NO_INPUT).data?.ids);
 }

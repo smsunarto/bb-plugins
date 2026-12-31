@@ -26,7 +26,7 @@ import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../core/
 import * as A from "../../test/app-fixtures.ts";
 import { compileCss, CONTROLS_CSS, ROOT, TOUCH_TYPE } from "../../test/browser-css.ts";
 import * as F from "../../test/oneline-fixtures.ts";
-import { openAdopt } from "./adopt.tsx";
+import { openAdopt } from "./adopt.ts";
 import { revealSnoozed } from "./snooze.tsx";
 
 /** A task key long enough that it must clip on a phone. */
