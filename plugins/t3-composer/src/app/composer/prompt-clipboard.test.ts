@@ -17,7 +17,7 @@ it("skips the rich HTML walk for a copied message or text that becomes an attach
   const attached: File[] = [];
   const composer = { key: "draft", draft: { text: "", mentions: [] }, replace: () => {} };
   const session = new EditorSession(composer as unknown as PluginComposerApi, false);
-  session.attach(editor);
+  session.attach(editor, composer.draft);
   const ctx: PromptPasteContext = {
     session,
     isPlainPaste: false,

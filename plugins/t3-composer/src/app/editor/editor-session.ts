@@ -79,10 +79,10 @@ export class EditorSession {
     this.follower = follower;
   }
 
-  attach(editor: Editor) {
+  /** Takes an editor made with `opened`. `pull` brings it what the draft has become since. */
+  attach(editor: Editor, opened: Prompt) {
     this.mounted = editor;
-    // The draft may have changed while the editor was made, so the first pull always runs.
-    this.synced = null;
+    this.synced = opened;
     if (!this.wantsFocus) return;
     this.wantsFocus = false;
     if (!this.isTouch) this.focusEnd();

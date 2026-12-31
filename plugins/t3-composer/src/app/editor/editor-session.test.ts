@@ -34,7 +34,7 @@ function start(text = "", { isTouch = false } = {}) {
       onUpdate: () => session.report(null),
     });
     editors.push(editor);
-    session.attach(editor);
+    session.attach(editor, { text: "", mentions: [] });
     session.pull(bb.draft);
     return editor;
   }

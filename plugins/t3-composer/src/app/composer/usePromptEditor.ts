@@ -103,7 +103,8 @@ export function usePromptEditor(options: PromptEditorOptions) {
   const shownPlaceholder = options.hidesPlaceholder ? "" : placeholder;
   const enterKeyHint = isTouch ? "enter" : "send";
   // The draft the editor opens on. Later ones reach it through `pull`.
-  const [content] = useState(() => promptEditorContentFromValue(draft));
+  const [opened] = useState(() => ({ text: draft.text, mentions: draft.mentions }));
+  const [content] = useState(() => promptEditorContentFromValue(opened));
 
   const extensions = useMemo(() => {
     const links = () => latest.current.renderer.threadLinks;
@@ -245,9 +246,9 @@ export function usePromptEditor(options: PromptEditorOptions) {
 
   useLayoutEffect(() => {
     if (!editor) return;
-    session.attach(editor);
+    session.attach(editor, opened);
     return () => session.detach();
-  }, [editor, session]);
+  }, [editor, opened, session]);
 
   useEffect(() => {
     if (editor) session.setEditable(isEditable);
