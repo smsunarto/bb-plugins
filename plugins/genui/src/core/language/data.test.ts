@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { LIMITS } from "../catalog";
+import { LIMITS } from "./builtins";
 import {
   collectLoads,
   compile,

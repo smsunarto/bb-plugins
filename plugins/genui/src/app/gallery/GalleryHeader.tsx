@@ -33,13 +33,8 @@ import { Kbd } from "@bb-plugins/ui/kbd";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Input } from "@bb-plugins/ui/input";
 import { cn } from "@bb-plugins/ui/utils";
-import {
-  callSignature,
-  COMPONENTS,
-  type CatalogComponentSpec,
-  type ComponentGroup,
-  type ComponentName,
-} from "../../core/catalog";
+import { callSignature, COMPONENTS, type ComponentName } from "../../core/catalog";
+import type { CatalogComponentSpec, ComponentGroup } from "../../core/components/spec";
 import { variantName } from "../block/FrameFooter";
 import {
   componentsIn,

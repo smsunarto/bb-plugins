@@ -12,7 +12,7 @@ import type {
   ProjectResult,
 } from "../src/core/components/project/project";
 import type { DataRequest, LoadedData } from "../src/core/language";
-import type { SearchedImage } from "../src/core/markdown";
+import type { SearchedImage } from "../src/core/components/text";
 import type { StoredUi } from "../src/core/reply/reply";
 import { Bb } from "../src/server/bb";
 import { Bundles } from "../src/server/browser-bundle";

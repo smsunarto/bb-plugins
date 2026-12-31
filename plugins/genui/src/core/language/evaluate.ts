@@ -1,13 +1,8 @@
 import { readVideoReview } from "../components/media/video-review";
 import type { ArrowExpr, CallExpr, Expr, Program, WatchRule } from "./ast";
-import {
-  CONSTANTS,
-  FORBIDDEN_PROPERTIES,
-  LIMITS,
-  type ComponentName,
-  type ComponentSpec,
-  type ParamSpec,
-} from "../catalog";
+import { CONSTANTS, FORBIDDEN_PROPERTIES, LIMITS } from "./builtins";
+import type { ComponentName } from "../catalog";
+import type { ComponentSpec, ParamSpec } from "../components/spec";
 import { validateCheckListRuntime } from "./checks";
 import { DiagnosticList, type Pos } from "./diagnostics";
 import {

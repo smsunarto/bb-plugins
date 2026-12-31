@@ -1,7 +1,7 @@
 // The UI spec language: compile once (server and client), then evaluate on
 // every state change. Pure TypeScript, no eval, no host globals.
 import type { Program, Statement } from "./ast";
-import { LIMITS } from "../catalog";
+import { LIMITS } from "./builtins";
 import { DiagnosticList } from "./diagnostics";
 import { tokenize } from "./lexer";
 import { parse } from "./parser";

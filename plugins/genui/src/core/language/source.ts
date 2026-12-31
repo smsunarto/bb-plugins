@@ -1,7 +1,8 @@
 // Where a Table's, Chart's or Metric's numbers come from: the `source:` the
 // model wrote, else the files its data was Loaded from (`loadedFrom`, set by
 // the evaluator). Shared by the caption under the component and its markdown.
-import { COMPONENTS, type CatalogComponentSpec, type ComponentName } from "../catalog";
+import { COMPONENTS, type ComponentName } from "../catalog";
+import type { CatalogComponentSpec } from "../components/spec";
 import { parseUrl } from "../kit/fields";
 import type { Value } from "./types";
 

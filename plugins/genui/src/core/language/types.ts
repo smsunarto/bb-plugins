@@ -1,7 +1,8 @@
 // Shared contract between the language core (core/), the React renderer (ui/),
 // and the server tool (server.ts). Pure data: no React, no DOM, no Node APIs.
 
-import type { COMPONENTS, ComponentName, ParamSpec } from "../catalog";
+import type { COMPONENTS, ComponentName } from "../catalog";
+import type { ParamSpec } from "../components/spec";
 import type { SnippetShown } from "./data";
 import type { SourcedName } from "./source";
 

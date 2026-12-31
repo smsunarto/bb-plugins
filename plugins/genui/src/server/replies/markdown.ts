@@ -8,8 +8,8 @@ import { Effect } from "effect";
 import { projectRequestKey } from "../../core/components/project/project";
 import { collectLoads, compile, dataKey, evaluate, initialState } from "../../core/language";
 import type { UiNode } from "../../core/language/types";
+import { fence } from "../../core/components/text";
 import {
-  fence,
   imageSearches,
   projectRequests,
   toMarkdownWithProject,

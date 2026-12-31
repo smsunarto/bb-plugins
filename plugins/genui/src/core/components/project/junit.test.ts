@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { LIMITS } from "../../catalog";
+import { LIMITS } from "../../language/builtins";
 import { JUnitError, parseXml, readJUnit } from "./junit";
 
 function refusal(source: string): string {

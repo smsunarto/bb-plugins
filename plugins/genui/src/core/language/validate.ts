@@ -1,19 +1,20 @@
 import type { CallExpr, Decl, Expr, NamedArg, Program, Statement, WatchRule } from "./ast";
 import {
   ACTIONS,
-  COMPONENTS,
   CONSTANTS,
   FORBIDDEN_PROPERTIES,
   FUNCTIONS,
   METHODS,
-  TAUGHT_COMPONENTS,
-  type CatalogComponentSpec,
-  type ComponentSpec,
   type FunctionName,
-  type ParamKind,
-  type ParamSpec,
-  type StateKind,
-} from "../catalog";
+} from "./builtins";
+import { COMPONENTS, TAUGHT_COMPONENTS } from "../catalog";
+import type {
+  CatalogComponentSpec,
+  ComponentSpec,
+  ParamKind,
+  ParamSpec,
+  StateKind,
+} from "../components/spec";
 import { CHECK_TYPES, SHORTHAND_CHECKS, validateCheckRule } from "./checks";
 import type { DiagnosticList, Pos } from "./diagnostics";
 import { loadPath } from "./data";

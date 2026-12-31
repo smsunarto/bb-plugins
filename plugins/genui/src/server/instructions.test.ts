@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ACTIONS, TAUGHT_COMPONENTS } from "../core/catalog";
+import { ACTIONS } from "../core/language/builtins";
+import { TAUGHT_COMPONENTS } from "../core/catalog";
 import {
   collectLoads,
   compile,

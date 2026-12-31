@@ -1,6 +1,7 @@
 // How often replies used each component, as the Usage page reads it.
 import * as z from "zod";
-import { COMPONENTS, type ComponentGroup, type ComponentName } from "../core/catalog";
+import { COMPONENTS, type ComponentName } from "../core/catalog";
+import type { ComponentGroup } from "../core/components/spec";
 import type { Usage, UsageStats } from "../core/reply/usage";
 import { schemaFor } from "./schema";
 

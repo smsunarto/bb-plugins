@@ -6,8 +6,8 @@ import {
   toMarkdown,
   toMarkdownWithImages,
   wikiPhotos,
-  type SearchedImage,
 } from "./markdown";
+import type { SearchedImage } from "./components/text";
 import {
   markdown,
   markdownWithExactState,

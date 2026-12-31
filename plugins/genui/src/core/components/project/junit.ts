@@ -5,7 +5,7 @@
 // predefined entities and character references, every tag closed in order.
 // It reads the text in one pass with indexOf, and its output is never longer
 // than its input, so the data loader's size limit bounds the work.
-import { LIMITS } from "../../catalog";
+import { LIMITS } from "../../language/builtins";
 import type { Value } from "../../language/types";
 
 /** A reason the file is not a readable JUnit report, already phrased for the user. */

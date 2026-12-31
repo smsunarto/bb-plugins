@@ -3,7 +3,7 @@
 import type { Effect } from "effect";
 import type { ProjectRequest, ProjectResult } from "../../core/components/project/project";
 import type { DataRequest, LoadedData } from "../../core/language";
-import type { SearchedImage } from "../../core/markdown";
+import type { SearchedImage } from "../../core/components/text";
 
 /** Whether a picture or video loads. */
 export type MediaCheck = (

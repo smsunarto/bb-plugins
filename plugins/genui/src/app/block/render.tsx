@@ -10,7 +10,8 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { COMPONENTS, type CatalogComponentSpec, type ComponentName } from "../../core/catalog";
+import { COMPONENTS, type ComponentName } from "../../core/catalog";
+import type { CatalogComponentSpec } from "../../core/components/spec";
 import { isSourced, sourceCaption } from "../../core/language/source";
 import type { ComponentNode, PropsOf, UiNode } from "../../core/language/types";
 import { Acceptance } from "../components/evidence/Acceptance";

@@ -1,13 +1,8 @@
 // What the gallery's header lists and finds: the catalog's components group by
 // group, and a query matched against their names, groups, summaries and
 // example variants, best match first. Pure; GalleryHeader renders it.
-import {
-  COMPONENTS,
-  TAUGHT_COMPONENTS,
-  type CatalogComponentSpec,
-  type ComponentGroup,
-  type ComponentName,
-} from "../../core/catalog";
+import { COMPONENTS, TAUGHT_COMPONENTS, type ComponentName } from "../../core/catalog";
+import type { CatalogComponentSpec, ComponentGroup } from "../../core/components/spec";
 
 /** The order groups appear in the gallery. */
 export const GALLERY_GROUPS: readonly ComponentGroup[] = [

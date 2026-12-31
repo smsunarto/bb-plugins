@@ -1,7 +1,8 @@
 // Counts which components a reply's blocks use, by name only: no text, value
 // or path from a block leaves this module.
 import type { Expr, Statement } from "../language/ast";
-import { COMPONENTS, TAUGHT_COMPONENTS, type ComponentGroup, type ComponentName } from "../catalog";
+import { COMPONENTS, TAUGHT_COMPONENTS, type ComponentName } from "../catalog";
+import type { ComponentGroup } from "../components/spec";
 import { compile } from "../language/index";
 import type { ReplyBlock, StoredUi } from "./reply";
 

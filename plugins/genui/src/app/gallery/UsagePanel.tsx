@@ -5,7 +5,8 @@
 import { useState } from "react";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@bb-plugins/ui/empty";
-import type { ComponentGroup, ComponentName } from "../../core/catalog";
+import type { ComponentGroup } from "../../core/components/spec";
+import type { ComponentName } from "../../core/catalog";
 import type { ComponentUsage, UsageReport, UsageStats } from "../../core/reply/usage";
 import { useLastGood, useRead, useWrite } from "../reads";
 import { COLUMNS, count, STATUS_ROW, UsageSkeleton, WIDE } from "./UsageSkeleton";

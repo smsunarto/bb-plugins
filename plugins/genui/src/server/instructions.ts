@@ -3,14 +3,9 @@ import {
   PLUGIN_INSTRUCTIONS_MAX_CHARS,
   TOOL_INSTRUCTIONS_MAX_CHARS,
 } from "@bb-plugins/instructions";
-import {
-  ACTIONS,
-  callSignature,
-  COMPONENTS,
-  componentSignature,
-  type ComponentGroup,
-  TAUGHT_COMPONENTS,
-} from "../core/catalog";
+import { ACTIONS } from "../core/language/builtins";
+import { callSignature, COMPONENTS, componentSignature, TAUGHT_COMPONENTS } from "../core/catalog";
+import type { ComponentGroup } from "../core/components/spec";
 
 const instructionText = instructionFiles(import.meta.url);
 

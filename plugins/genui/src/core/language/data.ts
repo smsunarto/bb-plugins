@@ -2,7 +2,7 @@
 // evaluation, so agents bind tool results instead of retyping their values;
 // `Snippet("path", from, to)` shows lines of a file the same way.
 import type { Expr, Program } from "./ast";
-import { LIMITS } from "../catalog";
+import { LIMITS } from "./builtins";
 import type { Pos } from "./diagnostics";
 import { JUnitError, readJUnit } from "../components/project/junit";
 import type { Value } from "./types";
