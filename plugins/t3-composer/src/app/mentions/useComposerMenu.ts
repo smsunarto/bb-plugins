@@ -15,10 +15,9 @@ import {
   type TypeaheadTrigger,
 } from "./find-active-trigger";
 import { insertPills, spaceAfter, type Pill } from "./insert-pills";
-import { typeaheadOptionId } from "./MentionMenu";
 import { deriveTypeaheadDisplay, type ComposerMenuState } from "./trigger-sync";
 import { dismissedAt, TriggerTracker } from "./trigger-tracker";
-import type { TypeaheadSuggestion } from "./typeahead-suggestions";
+import { typeaheadOptionId, type TypeaheadSuggestion } from "./typeahead-suggestions";
 import { useHeldRows } from "./useHeldRows";
 import { inlinePromptMentionTarget } from "./useInlinePrompts";
 import { isAntigravity, useMenuCommands } from "./useMenuCommands";

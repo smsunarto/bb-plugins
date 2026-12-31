@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 import { ComposerHandleProvider, usePickerComposer } from "../composer/composer-handle";
 import { starKey } from "../../contract/starred-models";
 import { useModelCatalog } from "./catalog";
-import { ModelPickerContent } from "./ModelPicker";
+import { ModelPickerContent } from "./ModelPickerContent";
 import { resetWindow } from "../../../test/reset-window";
 
 const provider = (id: string, displayName: string) => ({

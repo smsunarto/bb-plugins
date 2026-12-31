@@ -1,5 +1,5 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { z } from "zod";
+import * as z from "zod";
 
 // An inline prompt is a bb user-tier skill whose SKILL.md frontmatter has `inline: true`. Picking
 // it from the `/` menu inserts a pill that sends the skill's body with the message, instead of a

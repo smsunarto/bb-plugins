@@ -7,14 +7,11 @@ import {
   type ExperimentalComposerPendingUpload as PendingAttachmentUpload,
   type ExperimentalComposerRendererApi,
 } from "@get-bb/plugin-sdk/app";
-import { isImageAttachment, isVideoAttachment, wrappedIndex } from "../../core/attachments";
+import { isVideoAttachment, wrappedIndex } from "../../core/attachments";
+import { FILE_TILE_CLASS, IMAGE_TILE_CLASS } from "./attachment-tile";
 import { useComposerHandle } from "./composer-handle";
 import { LongPressHint, TooltipHint, type LongPressAction } from "./LongPressHint";
-import {
-  groupContextMentions,
-  withoutMentions,
-  type ContextMentionGroup,
-} from "../../core/context-mentions";
+import { withoutMentions, type ContextMentionGroup } from "../../core/context-mentions";
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -22,20 +19,6 @@ import { Spinner } from "@bb-plugins/ui/spinner";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { cn } from "@bb-plugins/ui/utils";
 
-function resolveAttachmentPreviewSrc(
-  renderer: ExperimentalComposerRendererApi,
-  path: string,
-  attachmentProjectId: string | undefined,
-): string {
-  return renderer.attachmentSrc(path, attachmentProjectId);
-}
-
-/* ChatGPT-style tiles: 120px tall, image tiles square, file tiles wider with a name footer. */
-const TILE_CLASS =
-  "relative flex h-[120px] shrink-0 flex-col overflow-hidden rounded-xl border border-foreground/10 bg-background";
-const IMAGE_TILE_CLASS = `${TILE_CLASS} w-[120px]`;
-const NO_PENDING_UPLOADS: readonly PendingAttachmentUpload[] = [];
-const FILE_TILE_CLASS = `${TILE_CLASS} w-[160px]`;
 function RemoveButton({ label, onRemove }: { label: string; onRemove: () => void }) {
   return (
     <Button
@@ -55,22 +38,6 @@ function RemoveButton({ label, onRemove }: { label: string; onRemove: () => void
         <Icon name="X" className="size-3" />
       </span>
     </Button>
-  );
-}
-
-interface AttachmentPreviewProps {
-  attachments: readonly ComposerAttachment[];
-  pendingUploads?: readonly PendingAttachmentUpload[];
-  attachmentProjectId?: string;
-  expandedImagePath: string | null;
-  onExpandedImagePathChange: (path: string | null) => void;
-  onRemoveAttachment?: (path: string) => void;
-}
-
-function isImageUpload(upload: PendingAttachmentUpload): boolean {
-  return (
-    upload.file.type.startsWith("image/") ||
-    isVideoAttachment({ path: upload.file.name, mimeType: upload.file.type })
   );
 }
 
@@ -322,116 +289,127 @@ function inPickOrder(
   return tiles;
 }
 
-export function AttachmentPreview({
-  attachments,
-  pendingUploads = NO_PENDING_UPLOADS,
-  attachmentProjectId,
-  expandedImagePath,
-  onExpandedImagePathChange,
-  onRemoveAttachment,
-}: AttachmentPreviewProps) {
-  const renderer = useComposerRenderer();
-  const contextGroups = groupContextMentions(useComposerHandle().draft.mentions);
-  const imageAttachments = attachments.filter(
-    (attachment) => isImageAttachment(attachment) || isVideoAttachment(attachment),
-  );
-  const nonImageAttachments = attachments.filter(
-    (attachment) => !isImageAttachment(attachment) && !isVideoAttachment(attachment),
-  );
-  const imageUploads = pendingUploads.filter(isImageUpload);
-  const fileUploads = pendingUploads.filter((upload) => !isImageUpload(upload));
-  const attachmentImageItems = imageAttachments.map((attachment) => ({
+/** A picture as bb serves it. */
+function pictureOf(
+  renderer: ExperimentalComposerRendererApi,
+  attachment: ComposerAttachment,
+  attachmentProjectId: string | undefined,
+) {
+  return {
     mediaType: isVideoAttachment(attachment) ? ("video" as const) : ("image" as const),
     alt: attachment.name,
-    src: resolveAttachmentPreviewSrc(
-      renderer,
-      attachment.path,
-      attachment.sourceProjectId ?? attachmentProjectId,
-    ),
-  }));
-  const hasMultipleAttachmentImages = imageAttachments.length > 1;
-  const expandedImageIndex = imageAttachments.findIndex((item) => item.path === expandedImagePath);
-  const currentAttachmentImage = attachmentImageItems[expandedImageIndex];
+    src: renderer.attachmentSrc(attachment.path, attachment.sourceProjectId ?? attachmentProjectId),
+  };
+}
 
-  useEffect(() => {
-    if (expandedImagePath !== null && expandedImageIndex < 0) onExpandedImagePathChange(null);
-  }, [expandedImagePath, expandedImageIndex, onExpandedImagePathChange]);
-
-  function stepImage(direction: "previous" | "next") {
-    if (expandedImageIndex < 0 || !hasMultipleAttachmentImages) return;
-    const index = wrappedIndex({
-      currentIndex: expandedImageIndex,
-      direction,
-      itemCount: imageAttachments.length,
-    });
-    onExpandedImagePathChange(imageAttachments[index]!.path);
-  }
-
-  // The row stays mounted, empty and hidden, so other plugins can
-  // place chips in its context slot (see composer.css).
+export function AttachmentTiles({
+  pictures,
+  files,
+  pictureUploads,
+  fileUploads,
+  contextGroups,
+  attachmentProjectId,
+  onExpand,
+  onRemove,
+}: {
+  pictures: readonly ComposerAttachment[];
+  files: readonly ComposerAttachment[];
+  pictureUploads: readonly PendingAttachmentUpload[];
+  fileUploads: readonly PendingAttachmentUpload[];
+  contextGroups: readonly ContextMentionGroup[];
+  attachmentProjectId: string | undefined;
+  onExpand: (path: string) => void;
+  onRemove: ((path: string) => void) | undefined;
+}) {
+  const renderer = useComposerRenderer();
   return (
     <>
-      <div data-t3-attachments="" className="flex flex-wrap items-end gap-2 p-1">
-        {inPickOrder(
-          nonImageAttachments,
-          fileUploads,
-          (attachment) => (
-            <AttachedFileTile
-              key={attachment.path}
-              attachment={attachment}
-              onRemove={onRemoveAttachment ? () => onRemoveAttachment(attachment.path) : undefined}
-            />
-          ),
-          FileUploadPreview,
-        )}
-        {inPickOrder(
-          imageAttachments,
-          imageUploads,
-          (attachment, index) => (
+      {inPickOrder(
+        files,
+        fileUploads,
+        (attachment) => (
+          <AttachedFileTile
+            key={attachment.path}
+            attachment={attachment}
+            onRemove={onRemove ? () => onRemove(attachment.path) : undefined}
+          />
+        ),
+        FileUploadPreview,
+      )}
+      {inPickOrder(
+        pictures,
+        pictureUploads,
+        (attachment) => {
+          const { mediaType, src } = pictureOf(renderer, attachment, attachmentProjectId);
+          return (
             <div key={attachment.path} className={IMAGE_TILE_CLASS}>
               <button
                 type="button"
                 className="block size-full cursor-zoom-in"
-                onClick={() => onExpandedImagePathChange(attachment.path)}
+                onClick={() => onExpand(attachment.path)}
                 aria-label={attachment.name}
               >
-                {isVideoAttachment(attachment) ? (
-                  <VideoThumbnail src={attachmentImageItems[index]!.src} />
+                {mediaType === "video" ? (
+                  <VideoThumbnail src={src} />
                 ) : (
-                  <ImageThumbnail
-                    key={attachmentImageItems[index]!.src}
-                    src={attachmentImageItems[index]!.src}
-                    alt={attachment.name}
-                  />
+                  <ImageThumbnail key={src} src={src} alt={attachment.name} />
                 )}
               </button>
-              {onRemoveAttachment ? (
+              {onRemove ? (
                 <RemoveButton
                   label={`Remove ${attachment.name}`}
-                  onRemove={() => onRemoveAttachment(attachment.path)}
+                  onRemove={() => onRemove(attachment.path)}
                 />
               ) : null}
             </div>
-          ),
-          ImageUploadPreview,
-        )}
-        {contextGroups.map((group) => (
-          <ContextMentionChip key={group.key} group={group} />
-        ))}
-        {/* Other plugins portal attachment-like chips here, such as Agentation's staged annotations. */}
-        <span data-composer-context-slot="" className="contents" />
-      </div>
-
-      <ImageLightbox
-        imageSrc={currentAttachmentImage?.src ?? null}
-        imageAlt={currentAttachmentImage?.alt ?? "Attached image"}
-        title="Attached media preview"
-        mediaType={currentAttachmentImage?.mediaType}
-        hasMultipleImages={hasMultipleAttachmentImages}
-        onPrevious={() => stepImage("previous")}
-        onNext={() => stepImage("next")}
-        onClose={() => onExpandedImagePathChange(null)}
-      />
+          );
+        },
+        ImageUploadPreview,
+      )}
+      {contextGroups.map((group) => (
+        <ContextMentionChip key={group.key} group={group} />
+      ))}
     </>
+  );
+}
+
+/** The picture opened from its tile, full screen. */
+export function AttachmentLightbox({
+  pictures,
+  attachmentProjectId,
+  expandedPath,
+  onExpand,
+}: {
+  pictures: readonly ComposerAttachment[];
+  attachmentProjectId: string | undefined;
+  expandedPath: string | null;
+  onExpand: (path: string | null) => void;
+}) {
+  const renderer = useComposerRenderer();
+  const index = pictures.findIndex((item) => item.path === expandedPath);
+  const expanded = pictures[index] && pictureOf(renderer, pictures[index], attachmentProjectId);
+  const hasMultiple = pictures.length > 1;
+
+  useEffect(() => {
+    if (expandedPath !== null && index < 0) onExpand(null);
+  }, [expandedPath, index, onExpand]);
+
+  function step(direction: "previous" | "next") {
+    if (index < 0 || !hasMultiple) return;
+    const next = wrappedIndex({ currentIndex: index, direction, itemCount: pictures.length });
+    onExpand(pictures[next]!.path);
+  }
+
+  return (
+    <ImageLightbox
+      imageSrc={expanded?.src ?? null}
+      imageAlt={expanded?.alt ?? "Attached image"}
+      title="Attached media preview"
+      mediaType={expanded?.mediaType}
+      hasMultipleImages={hasMultiple}
+      onPrevious={() => step("previous")}
+      onNext={() => step("next")}
+      onClose={() => onExpand(null)}
+    />
   );
 }

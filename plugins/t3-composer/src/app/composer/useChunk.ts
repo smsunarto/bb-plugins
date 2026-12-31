@@ -2,6 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 
 const loaded = new Map<unknown, object>();
 
+/** Loads code kept out of the startup bundle, and keeps it for every later `useChunk`. */
+export async function keepChunk<Chunk extends object>(load: () => Promise<Chunk>): Promise<Chunk> {
+  const chunk = await load();
+  loaded.set(load, chunk);
+  return chunk;
+}
+
 /**
  * Code kept out of the startup bundle, loaded once `isNeeded` and kept for every later mount.
  * `chunk` is null until it is there, and after a failure, where `retry` loads it again. `load`
@@ -16,8 +23,8 @@ export function useChunk<Chunk extends object>(load: () => Promise<Chunk>, isNee
   useEffect(() => {
     if (!isMissing) return;
     let isLatest = true;
-    load().then(
-      (arrived) => setArrived(loaded.set(load, arrived).size),
+    keepChunk(load).then(
+      () => setArrived((count) => count + 1),
       () => isLatest && setHasFailed(true),
     );
     return () => {

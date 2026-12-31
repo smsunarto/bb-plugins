@@ -124,3 +124,26 @@ function modelServiceTiers(
     ];
   });
 }
+
+/** The model's speeds in order, with the current one and the one a press moves to. */
+export function speedCycle(speed: SpeedTrait) {
+  const tiers =
+    speed.kind === "toggle"
+      ? [{ id: DEFAULT_SERVICE_TIER, label: "Normal", isDefault: true }, speed.tier]
+      : speed.options;
+  // An unknown tier reads as Normal throughout, so the label and bolt agree.
+  const at = Math.max(
+    0,
+    tiers.findIndex((tier) => tier.id === speed.current),
+  );
+  const current = tiers[at]!;
+  return {
+    current,
+    next: tiers[(at + 1) % tiers.length]!,
+    /** The faster tier in use, by the provider's label; Ultrafast gets the double bolt. */
+    active:
+      current.id === DEFAULT_SERVICE_TIER
+        ? null
+        : { label: current.label, ultra: current.id === "ultrafast" },
+  };
+}

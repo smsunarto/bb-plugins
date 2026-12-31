@@ -102,3 +102,28 @@ function commandSuggestionKey(item: ExperimentalComposerCommandSuggestion): stri
 export function typeaheadSuggestionKey(item: TypeaheadSuggestion): string {
   return item.kind === "command" ? commandSuggestionKey(item) : item.key;
 }
+
+/** The DOM id of a typeahead row, for the editor's `aria-activedescendant`. */
+export function typeaheadOptionId(listboxId: string, index: number): string {
+  return `${listboxId}-option-${index}`;
+}
+
+export function typeaheadResultsLength(state: TypeaheadMenuState): number {
+  return state.state.kind === "results"
+    ? state.state.groups.reduce((count, group) => count + group.suggestions.length, 0)
+    : 0;
+}
+
+/** What a screen reader hears as the menu's state changes; the composer keeps the live region. */
+export function typeaheadAnnouncement(state: TypeaheadMenuState): string {
+  const resultsLength = typeaheadResultsLength(state);
+  const inner = state.state;
+  const noun = state.trigger === "command" ? "command" : "mention";
+  if (inner.kind === "loading") return `Searching ${noun}s`;
+  if (inner.kind === "error") return `Failed to load ${noun}s`;
+  if (inner.kind !== "results") return "";
+  if (inner.rest === "loading") return `Searching ${noun}s`;
+  if (inner.rest === "error") return `${resultsLength} ${noun}s. Failed to load the rest`;
+  if (resultsLength === 0) return `No ${noun}s found`;
+  return `${resultsLength} ${resultsLength === 1 ? noun : `${noun}s`}`;
+}

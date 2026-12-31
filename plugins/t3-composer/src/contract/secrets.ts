@@ -1,5 +1,5 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { z } from "zod";
+import * as z from "zod";
 
 export const SCOTT_SECRETS_PLUGIN_ID = "scott-secrets";
 

@@ -4,7 +4,7 @@ import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
 
 import { placementOf, placementSelection } from "./placement";
 
-import { z } from "zod";
+import * as z from "zod";
 
 export const presetSetting = "newThreadPresets";
 const schema = z

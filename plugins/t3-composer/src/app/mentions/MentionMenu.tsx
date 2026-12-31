@@ -18,7 +18,10 @@ import { Spinner } from "@bb-plugins/ui/spinner";
 import { TruncateStart } from "@bb-plugins/ui/truncate-start";
 import { cn } from "@bb-plugins/ui/utils";
 import { commandMentionTarget } from "../../core/mentions";
+import { MENU_FRAME_CLASS, MENU_LIST_CLASS } from "./menu-frame";
 import {
+  typeaheadOptionId,
+  typeaheadResultsLength,
   typeaheadSuggestionKey,
   type MenuMentionGroup,
   type MenuMentionSuggestion,
@@ -34,11 +37,6 @@ interface MentionMenuProps {
   onApply: (item: TypeaheadSuggestion) => void;
   onRetry: () => void;
   onDismiss?: () => void;
-}
-
-/** The DOM id of a typeahead row, for the editor's `aria-activedescendant`. */
-export function typeaheadOptionId(listboxId: string, index: number): string {
-  return `${listboxId}-option-${index}`;
 }
 
 interface MentionResultsProps {
@@ -667,26 +665,6 @@ function CommandResults({
   );
 }
 
-function typeaheadResultsLength(state: TypeaheadMenuState): number {
-  return state.state.kind === "results"
-    ? state.state.groups.reduce((count, group) => count + group.suggestions.length, 0)
-    : 0;
-}
-
-/** What a screen reader hears as the menu's state changes; the composer keeps the live region. */
-export function typeaheadAnnouncement(state: TypeaheadMenuState): string {
-  const resultsLength = typeaheadResultsLength(state);
-  const inner = state.state;
-  const noun = state.trigger === "command" ? "command" : "mention";
-  if (inner.kind === "loading") return `Searching ${noun}s`;
-  if (inner.kind === "error") return `Failed to load ${noun}s`;
-  if (inner.kind !== "results") return "";
-  if (inner.rest === "loading") return `Searching ${noun}s`;
-  if (inner.rest === "error") return `${resultsLength} ${noun}s. Failed to load the rest`;
-  if (resultsLength === 0) return `No ${noun}s found`;
-  return `${resultsLength} ${resultsLength === 1 ? noun : `${noun}s`}`;
-}
-
 function MenuBody({
   scrollRef,
   state,
@@ -781,18 +759,11 @@ export function MentionMenu({
   }, [resultsLength, selectedIndex]);
 
   return (
-    <div className="@container/mention-menu flex max-h-(--promptbox-typeahead-max-height) flex-col overflow-hidden rounded-md border border-border bg-popover text-popover-foreground">
+    <div className={MENU_FRAME_CLASS}>
       <div
         ref={scrollRef}
         data-t3-typeahead-list=""
-        // One size from the first state shown to the last: the menu opens above the composer, so
-        // any change in its height moved its top edge and every row. The list's own maximum,
-        // 192px of rows on desktop and 320px of 44px touch rows, is the size; a short composer
-        // still caps it through the outer max height, and fewer rows leave space below them.
-        className={cn(
-          "h-48 min-h-0 overflow-y-auto pointer-coarse:h-80",
-          rest === "error" && "scroll-pb-11",
-        )}
+        className={cn(MENU_LIST_CLASS, rest === "error" && "scroll-pb-11")}
         onScroll={(event) => {
           scrolledRef.current = event.currentTarget.scrollTop > 0;
         }}

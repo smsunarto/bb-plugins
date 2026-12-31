@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import type { ComposerMention } from "@get-bb/plugin-sdk/app";
 import type { JSONContent } from "@tiptap/react";
 import { Fragment, Slice, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";

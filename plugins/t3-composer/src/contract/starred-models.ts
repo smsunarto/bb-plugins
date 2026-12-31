@@ -1,5 +1,5 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { z } from "zod";
+import * as z from "zod";
 
 // Starred models are one list per BB server, so every device shows the same stars. This module
 // is shared by the server entry and the app bundle; keep it free of server-only imports.

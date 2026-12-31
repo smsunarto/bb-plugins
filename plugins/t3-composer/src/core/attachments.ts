@@ -20,6 +20,11 @@ export function isVideoAttachment({
   );
 }
 
+/** Shown as a picture rather than as a file. */
+export function isPictureAttachment(attachment: ComposerAttachment): boolean {
+  return isImageAttachment(attachment) || isVideoAttachment(attachment);
+}
+
 export function wrappedIndex({
   currentIndex,
   direction,

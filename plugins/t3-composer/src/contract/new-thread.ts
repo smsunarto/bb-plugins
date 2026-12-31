@@ -1,5 +1,5 @@
 import { defineRpcContract, type NewThreadRequest } from "@get-bb/plugin-sdk";
-import { z } from "zod";
+import * as z from "zod";
 
 const newThreadRequestSchema = z.object({
   projectId: z.string().min(1),

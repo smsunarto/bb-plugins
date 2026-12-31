@@ -24,8 +24,8 @@ import { markComposerHost } from "../bb/composer-host";
 import type { EditorSession } from "../editor/editor-session";
 import { FanoutModelBarSlot } from "../fanout/FanoutModelBarSlot";
 import { insertDroppedThreads } from "../mentions/insert-pills";
-import { MentionMenu, typeaheadAnnouncement } from "../mentions/MentionMenu";
-import type { TypeaheadSuggestion } from "../mentions/typeahead-suggestions";
+import { MentionMenuSlot } from "../mentions/MentionMenuSlot";
+import { typeaheadAnnouncement, type TypeaheadSuggestion } from "../mentions/typeahead-suggestions";
 import { useComposerMenu, type ComposerMenu } from "../mentions/useComposerMenu";
 import { useMenuAria } from "../mentions/useMenuAria";
 import { SecretPasteTraySlot } from "../secrets/SecretPasteTraySlot";
@@ -33,7 +33,8 @@ import { useSecretPaste } from "../secrets/useSecretPaste";
 import { useSendPlace, useSubmission } from "../submission/useSubmission";
 import { promptSuggestionToAccept, usePromptSuggestion } from "../suggestion/usePromptSuggestion";
 import { isTemplateShortcut } from "../templates/shortcut";
-import { AttachmentPreview } from "./AttachmentPreview";
+import { AttachmentRow } from "./AttachmentRow";
+import { usePreloadedChunks } from "./chunks";
 import { useComposerController, useComposerHandle } from "./composer-handle";
 import { ComposerEditorSlot } from "./ComposerEditorSlot";
 import { ComposerPopupHost } from "./ComposerPopupHost";
@@ -164,6 +165,7 @@ export function PromptBox({
   const isThreadLayout = surface === "thread" || isSideChat;
   const { items = [], pendingUploads, isAttaching = false } = files;
 
+  usePreloadedChunks();
   // The stylesheet finds BB's composer wrapper by this mark, not by an ancestor `:has()`.
   useLayoutEffect(() => markComposerHost(formRef.current, "data-t3-composer-host"), []);
   useLayoutEffect(
@@ -397,7 +399,7 @@ export function PromptBox({
         >
           <div data-promptbox-expanded-only="" inert={isVoiceActive ? true : undefined}>
             <SecretPasteTraySlot state={secrets} />
-            <AttachmentPreview
+            <AttachmentRow
               attachments={items}
               pendingUploads={pendingUploads}
               attachmentProjectId={files.projectId}
@@ -453,7 +455,7 @@ export function PromptBox({
                 onClose={() => menu.dismiss(true)}
               />
             ) : (
-              <MentionMenu
+              <MentionMenuSlot
                 state={menu.state}
                 selectedIndex={menu.selectedIndex}
                 listboxId={menu.listboxId}

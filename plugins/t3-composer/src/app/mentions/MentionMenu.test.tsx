@@ -3,7 +3,8 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { ExperimentalComposerMentionSuggestion } from "@get-bb/plugin-sdk/app";
-import { MentionMenu, typeaheadAnnouncement, typeaheadOptionId } from "./MentionMenu";
+import { MentionMenu } from "./MentionMenu";
+import { typeaheadAnnouncement, typeaheadOptionId } from "./typeahead-suggestions";
 import type { TypeaheadMenuState } from "./typeahead-suggestions";
 
 afterEach(cleanup);

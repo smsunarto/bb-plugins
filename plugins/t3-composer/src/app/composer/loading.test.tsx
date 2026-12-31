@@ -7,8 +7,9 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { renderWithPortals } from "../../../test/portals";
 import { useEffect } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { AttachmentPreview } from "./AttachmentPreview";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { AttachmentRow } from "./AttachmentRow";
+import { preloadChunks } from "./chunks";
 import { ComposerHandleProvider } from "./composer-handle";
 import { parsePromptLinkUrl } from "../../core/prompt-link-url";
 import { openPromptStashPicker } from "../templates/draft-templates";
@@ -59,6 +60,7 @@ describe("the pasted-secrets tray", () => {
 });
 
 describe("an attached image", () => {
+  beforeAll(preloadChunks);
   const image: ComposerAttachment = {
     type: "localImage",
     path: "/a/shot.png",
@@ -70,7 +72,7 @@ describe("an attached image", () => {
       {
         component: () => (
           <ComposerHandleProvider>
-            <AttachmentPreview
+            <AttachmentRow
               attachments={[image]}
               expandedImagePath={null}
               onExpandedImagePathChange={() => {}}

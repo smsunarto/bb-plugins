@@ -1,5 +1,5 @@
-import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { ChunkFailure } from "../composer/ChunkFailure";
 import { useChunk } from "../composer/useChunk";
 import type { SecretPasteController } from "./useSecretPaste";
 
@@ -22,20 +22,7 @@ export function SecretPasteTraySlot({ state }: { state: SecretPasteController })
       className="mx-2 mt-2 flex flex-col gap-2 rounded-lg border border-border bg-surface-recessed p-2.5 text-xs"
     >
       {isFailed ? (
-        <div className="flex items-center justify-between gap-2">
-          <span title="Could not load the pasted secrets" className="truncate text-destructive">
-            Could not load the pasted secrets
-          </span>
-          <Button
-            type="button"
-            size="xs"
-            variant="secondary"
-            className={`${TOUCH_HEIGHT} max-md:min-w-11 pointer-coarse:min-w-11`}
-            onClick={retry}
-          >
-            Retry
-          </Button>
-        </div>
+        <ChunkFailure message="Could not load the pasted secrets" onRetry={retry} />
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">

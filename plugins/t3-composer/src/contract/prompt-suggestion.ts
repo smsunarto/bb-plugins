@@ -1,5 +1,5 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { z } from "zod";
+import * as z from "zod";
 
 export const PROMPT_SUGGESTIONS_SETTING_KEY = "promptSuggestionsEnabled";
 export const PROMPT_SUGGESTIONS_TAG = "prompt-suggestions";
