@@ -13,7 +13,6 @@ import { withCaptainLock } from "../locks.ts";
 import { drivePreview } from "../routines.ts";
 import { Refusal, refuse, refuseWith, render } from "../output.ts";
 import { setPushLevel } from "../push.ts";
-import { OWNER_TABLES } from "../store/switch.ts";
 import { CAPTAIN_JSON_OPTIONS, ensureStorageRoot, type CommandDeps } from "./deps.ts";
 import {
   continuation,
@@ -545,7 +544,7 @@ function preview(
       target.home
         ? `Copy ${from} to a clean successor Drive, and each routine's automation to the shared project`
         : `Copy ${from} to a clean successor Drive and replace its project folder`,
-      `Rebind captains (including hidden state), notices and ${OWNER_TABLES.join(", ")}. Reset timeline links to task fallback and refresh registry.`,
+      "Rebind the Captain, with everything it owns, to the new thread. Reset timeline links to task fallback and refresh registry.",
     );
   }
   for (const c of crew)

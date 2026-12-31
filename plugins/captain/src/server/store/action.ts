@@ -1,3 +1,4 @@
+import { parseColumn } from "./sql.ts";
 import {
   browserSessionRefSchema,
   checkLinkLabel,
@@ -5,8 +6,6 @@ import {
   type BrowserSessionRef,
   type ItemLink,
 } from "../../core/link.ts";
-import { ensureColumns, type Database } from "./migrations.ts";
-import { parseColumn } from "./references.ts";
 
 /**
  * The direct action an access ask or a blocker note stores: a link
@@ -16,18 +15,6 @@ import { parseColumn } from "./references.ts";
  */
 export type Action = { link: ItemLink | null; browser: BrowserSessionRef | null };
 export const NO_ACTION: Action = { link: null, browser: null };
-
-/** The action columns, in `actionColumns` order. */
-const ACTION_COLUMNS = [
-  "link_url TEXT",
-  "link_label TEXT",
-  "link_bb_browser INTEGER",
-  "browser_session TEXT",
-] as const;
-
-export function addActionColumns(db: Database, table: "asks" | "notes"): void {
-  ensureColumns(db, table, ACTION_COLUMNS);
-}
 
 export type ActionRecord = {
   link_url: string | null;

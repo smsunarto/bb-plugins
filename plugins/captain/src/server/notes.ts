@@ -1,5 +1,3 @@
-import { ensureColumns, idList, IN_IDS } from "./store/migrations.ts";
-import { visibleReference } from "./store/references.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   NOTE_KINDS,
@@ -20,7 +18,6 @@ import {
   actionColumns,
   actionFields,
   actionOf,
-  addActionColumns,
   mergeAction,
   NO_ACTION,
   sameAction,
@@ -35,14 +32,14 @@ import {
 } from "./ship-links.ts";
 import { MESSAGE_SEQ_NONE, visibleMessageSeq } from "./store.ts";
 import { nextPrefixedId } from "./store/asks.ts";
+import { openDatabase } from "./store/schema.ts";
+import { activeThread, idList, IN_IDS, sqlOps, visibleReference } from "./store/sql.ts";
 
 /**
  * Notes: what the Captain tells the user on the Needs you banner that needs no
  * click, as `bb captain post` writes them. Kept apart from asks, which the
  * user answers: a note has no options, no answer and nothing sent back.
  */
-
-type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
 export { NOTE_KINDS, type NoteKind };
 export type NoteDismisser = "user" | "captain";
@@ -66,7 +63,7 @@ export type Note = {
   browser: BrowserSessionRef | null;
 };
 
-const NOTE_COLS = `id, captain_id AS captainId, kind, linear_issue_id AS issueId, linear_issue_key AS taskKey, text, detail,
+const NOTE_COLS = `id, ${activeThread("notes")} AS captainId, kind, linear_issue_id AS issueId, linear_issue_key AS taskKey, text, detail,
   posted_at AS postedAt, message_seq AS messageSeq, seen_at AS seenAt,
   dismissed_at AS dismissedAt, link_url, link_label, link_bb_browser, browser_session`;
 type RawNote = Omit<Note, "link" | "browser"> & ActionRecord;
@@ -93,50 +90,24 @@ const toNote = ({
 const ON_BANNER = `dismissed_at IS NULL AND (kind = 'blocker'
   OR (posted_at > ? AND (seen_at IS NULL OR seen_at > ?)))`;
 
-/**
- * The `notes` table in `captain/data.db`. Created on its own, like
- * `pending_adoptions`, so it takes no slot in the numbered migrations.
- */
+/** The `notes` table in `captain/data.db`. */
 export function openNotes(bb: Pick<BbPluginApi, "storage">) {
-  const db: Database = bb.storage.database();
-  db.exec(`CREATE TABLE IF NOT EXISTS notes (
-    id TEXT PRIMARY KEY,
-    captain_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('answer', 'result', 'blocker')),
-    task_key TEXT,
-    text TEXT NOT NULL,
-    detail TEXT NOT NULL,
-    posted_at INTEGER NOT NULL,
-    message_seq INTEGER,
-    seen_at INTEGER,
-    dismissed_at INTEGER,
-    -- Audit only: who took the note off the banner. Nothing reads it.
-    dismissed_by TEXT CHECK (dismissed_by IN ('user', 'captain'))
-  );
-  CREATE INDEX IF NOT EXISTS notes_on_banner ON notes (captain_id, posted_at)
-    WHERE dismissed_at IS NULL`);
-  // A blocker's direct action (BBP-210), added to a table that may predate it.
-  addActionColumns(db, "notes");
-  ensureColumns(db, "notes", [
-    "linear_issue_id TEXT",
-    "linear_issue_key TEXT",
-    "excluded_archive_locator TEXT",
-  ]);
-  db.exec("CREATE INDEX IF NOT EXISTS notes_native ON notes(captain_id,kind,linear_issue_id)");
+  const db = openDatabase(bb);
+  const { owner } = sqlOps(db);
   const visible = visibleReference;
   const windows = (now: number) => [now - NOTE_TTL_MS, now - NOTE_SEEN_TTL_MS] as const;
   const select = db.prepare<[string], RawNote>(
     `SELECT ${NOTE_COLS} FROM notes WHERE ${visible} AND id = ?`,
   );
-  const onBanner = db.prepare<[string, number, number], RawNote>(
+  const onBanner = db.prepare<[string | null, number, number], RawNote>(
     `SELECT ${NOTE_COLS} FROM notes WHERE ${visible} AND captain_id = ? AND ${ON_BANNER} ORDER BY posted_at, rowid`,
   );
-  const unlinked = db.prepare<[string, number, number], RawNote>(
+  const unlinked = db.prepare<[string | null, number, number], RawNote>(
     `SELECT ${NOTE_COLS} FROM notes WHERE ${visible} AND captain_id = ? AND message_seq IS NULL AND ${ON_BANNER}
      ORDER BY posted_at, rowid`,
   );
   const findOnBanner = db.prepare<
-    [string, NoteKind, string | null, string, number, number],
+    [string | null, NoteKind, string | null, string, number, number],
     RawNote
   >(
     `SELECT ${NOTE_COLS} FROM notes WHERE ${visible} AND captain_id = ? AND kind = ? AND linear_issue_id IS ? AND text = ?
@@ -145,7 +116,7 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
   const imageTexts = db.prepare<[number, number], { detail: string }>(
     `SELECT detail FROM notes WHERE ${ON_BANNER} AND instr(detail, 'captain-image:')`,
   );
-  const openBlockers = db.prepare<[string], { count: number }>(
+  const openBlockers = db.prepare<[string | null], { count: number }>(
     `SELECT COUNT(*) AS count FROM notes
      WHERE ${visible} AND captain_id = ? AND kind = 'blocker' AND dismissed_at IS NULL`,
   );
@@ -176,20 +147,21 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
   return {
     note: (id: string): Note | null => maybeNote(select.get(id.trim().toLowerCase())),
     onBannerOf: (captainId: string, now: number): Note[] =>
-      onBanner.all(captainId, ...windows(now)).map(toNote),
+      onBanner.all(owner(captainId), ...windows(now)).map(toNote),
     /** The text of every note on any Captain's banner that shows an image. */
     imageTexts: (now: number): string[] =>
       imageTexts.all(...windows(now)).map(({ detail }) => detail),
-    openBlockerCount: (captainId: string): number => openBlockers.get(captainId)?.count ?? 0,
+    openBlockerCount: (captainId: string): number => openBlockers.get(owner(captainId))?.count ?? 0,
     unlinkedOf: (captainId: string, now: number): Note[] =>
-      unlinked.all(captainId, ...windows(now)).map(toNote),
+      unlinked.all(owner(captainId), ...windows(now)).map(toNote),
     findOnBanner: (
       captainId: string,
       kind: NoteKind,
       taskKey: string | null,
       text: string,
       now: number,
-    ): Note | null => maybeNote(findOnBanner.get(captainId, kind, taskKey, text, ...windows(now))),
+    ): Note | null =>
+      maybeNote(findOnBanner.get(owner(captainId), kind, taskKey, text, ...windows(now))),
     post(
       note: Pick<
         Note,
@@ -203,7 +175,7 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
         const id = nextPrefixedId(db, "notes", "n");
         insert.run(
           id,
-          note.captainId,
+          owner(note.captainId),
           note.kind,
           note.taskKey,
           note.issueId ?? null,

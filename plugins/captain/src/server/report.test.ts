@@ -764,7 +764,7 @@ test("missing evidence uses the partial Captain index", async () => {
   const store = issuesTables(db);
   const prepare = vi.spyOn(db, "prepare");
   store.missingEvidence(s.captainId);
-  const sql = prepare.mock.calls[0]?.[0];
+  const sql = prepare.mock.calls.at(-1)?.[0];
   prepare.mockRestore();
   const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(s.captainId);
   expect(plan).toContainEqual(
@@ -773,25 +773,6 @@ test("missing evidence uses the partial Captain index", async () => {
     }),
   );
 });
-
-test.each([
-  [{ metadata: "Missing attachment", "preview:one": "Could not load image" }, "Missing attachment"],
-  [{ "preview:one": "Could not load image: HTTP 404" }, undefined],
-  ["Plain text", "Plain text"],
-])(
-  "of the failures an earlier build saved, only the report's own is kept: %j",
-  async (old, kept) => {
-    const s = await reportHost();
-    await ok(s.report());
-    s.host.bb.storage
-      .database()
-      .prepare("UPDATE crew_reports SET evidence_error=?")
-      .run(typeof old === "string" ? old : JSON.stringify(old));
-    await s.host.reload();
-    const [row] = s.host.server.store.missingEvidence(s.captainId);
-    expect(row?.error).toBe(kept);
-  },
-);
 
 test("unresolved delivery survives reads and reload, with one targeted retry and idempotent ack", async () => {
   const { host, report, as, passAt, rpc, captainId, wakes } = await reportHost();
@@ -879,41 +860,6 @@ test("an uncertain retry stays visible across reload without sending twice", asy
   await rpc("dismiss", { captainId, key });
   expect(await read()).toEqual([]);
   expect(wakes()).toHaveLength(count);
-});
-
-test("baseline only historical deliveries on upgrade and preserve new pending reports", async () => {
-  const { host, report, passAt, captainId } = await reportHost();
-  await ok(report());
-  const db = host.bb.storage.database();
-  const routine = host.server.store.routinesOf(captainId)[0]!;
-  host.server.store.recordRoutineRun(
-    {
-      routineId: routine.id,
-      trigger: "schedule",
-      status: "sent",
-      reason: null,
-      at: 10,
-      wakeId: "historic",
-    },
-    true,
-    "historic",
-  );
-  db.exec(
-    "DROP INDEX report_outcomes; ALTER TABLE crew_reports DROP COLUMN outcome_state; ALTER TABLE routine_runs DROP COLUMN outcome_state;",
-  );
-  await host.reload();
-  await passAt(1e6);
-  expect(host.server.store.pendingObligations(captainId, 1e7)).toEqual([]);
-  expect(host.server.store.surfacedObligations(captainId, 1e7)).toEqual([]);
-  expect(host.server.store.routineRuns(routine.id)[0]).toMatchObject({
-    outcomeState: "handled",
-    outcomeAction: "pre-tracking",
-  });
-  await ok(report("Final: new work"));
-  await host.reload();
-  await passAt(2e6);
-  await passAt(3e6);
-  expect(host.server.store.surfacedObligations(captainId, 1e7)).toHaveLength(1);
 });
 
 test.each([

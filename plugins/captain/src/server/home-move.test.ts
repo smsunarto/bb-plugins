@@ -38,13 +38,14 @@ async function ownSession() {
   const crew = await s.dispatch("BBP-1");
   host.stopThread(crew);
   host.updateThread(id, { sectionId: "sec_1", pinnedAt: 7 });
+  const key = host.captainKey(id);
   host.database().exec(`
-    UPDATE captains SET hidden_at=1 WHERE thread_id='${id}';
+    UPDATE captains SET hidden_at=1 WHERE active_thread_id='${id}';
     INSERT INTO captain_icons VALUES('${id}','icon','Star',1);
-    INSERT INTO asks(id,captain_id,kind,text,detail,asked_at,message_seq) VALUES('ask','${id}','decision','what','',1,31);
+    INSERT INTO asks(id,captain_id,kind,text,detail,asked_at,message_seq) VALUES('ask','${key}','decision','what','',1,31);
     INSERT INTO review_rounds(captain_id,task_id,repo,target_repo,branch,round,version,base_ref,base_sha,current_sha,reviewer_thread_id,report_floor,findings_json,dispositions_json,accepted_decisions_json,fixture_refs_json,check_evidence_json,final_round,updated_at)
-      VALUES('${id}','task','r','r','b',1,1,'main','a','b','thr_r',0,'[]','[]','[]','[]','[]',0,1);
-    INSERT INTO notes(id,captain_id,kind,text,detail,posted_at) VALUES('note','${id}','blocker','why','',1);`);
+      VALUES('${key}','task','r','r','b',1,1,'main','a','b','thr_r',0,'[]','[]','[]','[]','[]',0,1);
+    INSERT INTO notes(id,captain_id,kind,text,detail,posted_at) VALUES('note','${key}','blocker','why','',1);`);
   writeFileSync(join(host.storageRoot, id, "NOTES.md"), "handoff");
   const folder = join(host.captainsDir, "plugins");
   writeFileSync(join(folder, "watch.py"), "mine");
@@ -100,7 +101,10 @@ async function ownSession() {
     expect(host.projectFolders.get(own)).toEqual(oldFolders);
     for (const table of ["asks", "notes", "captain_repos", "crew_roles", "review_rounds"])
       expect(
-        host.database().prepare(`SELECT 1 FROM ${table} WHERE captain_id=?`).get(now),
+        host
+          .database()
+          .prepare(`SELECT 1 FROM ${table} WHERE captain_id=?`)
+          .get(host.captainKey(now)),
         table,
       ).toBeTruthy();
     // A leftover row of the removed table stays as it is.
@@ -355,7 +359,7 @@ test("a start bb has not confirmed holds up the move, and one that ran out goes 
   await s.expectWhole("shared");
   expect(
     host.database().prepare("SELECT captain_id FROM crew_starts WHERE id='start_1'").get(),
-  ).toEqual({ captain_id: s.owner() });
+  ).toEqual({ captain_id: host.captainKey(s.owner()) });
 });
 
 test("archive refuses a Captain in the middle of a move, by name too", async () => {

@@ -1519,10 +1519,13 @@ test("contract recovery cannot bypass missing projects, retired rows, other Capt
   s.host.updateThread(id, { projectId: "proj_plugins" });
   const db = s.host.bb.storage.database();
   const other = await newCaptain(s.host, ["--name", "Shadow", "--repo", "bb-plugins"]);
-  db.prepare("UPDATE crew_roles SET captain_id = ? WHERE thread_id = ?").run(other, id);
+  db.prepare("UPDATE crew_roles SET captain_id = ? WHERE thread_id = ?").run(
+    s.host.captainKey(other),
+    id,
+  );
   expectCliRefused(await read(), "Missing crew role");
   db.prepare("UPDATE crew_roles SET captain_id = ?, role = 'plan' WHERE thread_id = ?").run(
-    s.captainId,
+    s.host.captainKey(s.captainId),
     id,
   );
   expectCliRefused(await read(), "Missing crew role");

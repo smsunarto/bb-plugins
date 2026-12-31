@@ -26,7 +26,7 @@ export class Shared extends Context.Service<Shared, Fork>()("captain/server/Shar
 }
 
 export type Runtime = {
-  /** For everything bb calls: RPC handlers, CLI commands and hooks. */
+  /** For RPC handlers and hooks. An unload waits for these; a CLI command uses `run`. */
   entry: PluginRuntime<Shared>["run"];
   service: PluginRuntime<Shared>["service"];
   /** Work nobody waits for; a failure is logged. */

@@ -1,11 +1,7 @@
 import { join } from "node:path";
-import Database from "better-sqlite3";
 import { describe, expect, test } from "vite-plus/test";
 import { PLAN_MAX_BYTES } from "../core/ask-answer.ts";
 import { planReviewOf } from "./crew.ts";
-import { MIGRATIONS } from "./store.ts";
-import { addActionColumns } from "./store/action.ts";
-import { ensureUnnumberedTables } from "./store/migrations.ts";
 import {
   captainSession,
   expectCliOk,
@@ -255,44 +251,6 @@ describe("answering a plan ask", () => {
       threadId: captainId,
       text: '[captain] a1 answered "Revise" · BBP-1 Approve the plan · Board drag reorder',
     });
-  });
-});
-
-describe("an asks table from before plan asks", () => {
-  test("is rebuilt once to take the plan kind, keeping every row, column and later answer", () => {
-    const db = new Database(":memory:");
-    for (const statement of MIGRATIONS) db.exec(statement);
-    // The table as an installed Captain has it: the old CHECK, and the columns added since.
-    addActionColumns(db as never, "asks");
-    db.exec("ALTER TABLE asks ADD COLUMN option_details TEXT");
-    db.prepare(
-      `INSERT INTO asks (id, captain_id, task_key, kind, text, detail, options, asked_at, link_url, option_details)
-       VALUES ('a1', 'thr_c', 'K-1', 'decision', 'Pick', 'd', '["A","B"]', 1, 'https://x.dev', '[null,"why"]')`,
-    ).run();
-    const columnsOf = () =>
-      db
-        .prepare<[], { name: string }>("PRAGMA table_info(asks)")
-        .all()
-        .map(({ name }) => name);
-    const insertAsk = (id: string, kind: string, at: number) => () =>
-      db
-        .prepare(
-          "INSERT INTO asks (id, captain_id, kind, text, detail, asked_at) VALUES (?, 'thr_c', ?, 'Approve', 'p', ?)",
-        )
-        .run(id, kind, at);
-    const before = columnsOf();
-    expect(insertAsk("a2", "plan", 2)).toThrow(/CHECK constraint failed/u);
-
-    ensureUnnumberedTables(db as never);
-    ensureUnnumberedTables(db as never);
-
-    // BBP-269's steps columns and BBP-281's dismissal are added after it.
-    expect(columnsOf()).toEqual([...before, "feedback", "steps", "step_progress", "dismissed_at"]);
-    expect(db.prepare("SELECT id, kind, link_url, option_details FROM asks").all()).toEqual([
-      { id: "a1", kind: "decision", link_url: "https://x.dev", option_details: '[null,"why"]' },
-    ]);
-    insertAsk("a2", "plan", 2)();
-    expect(insertAsk("a3", "other", 3)).toThrow(/CHECK constraint failed/u);
   });
 });
 

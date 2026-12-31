@@ -9,7 +9,7 @@ import {
 } from "./fallback.ts";
 import { readPool, rungEligibility } from "./ladder.ts";
 import { FALLBACK_CHECK_BUDGET_MS, HEALTH_DEADLINE_MS } from "./rung-checks.ts";
-import { MIGRATIONS, NOTICE } from "./store.ts";
+import { NOTICE } from "./store.ts";
 import {
   captainSession,
   writeDrive,
@@ -1245,38 +1245,6 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     expect(fb(failed)?.heldSeq).not.toBeNull();
     expect(hasLog(host, `fallback hold on ${failed} not checked`)).toBe(true);
   });
-
-  test.each([
-    { sentBefore: false, when: "still unsent at the upgrade" },
-    { sentBefore: true, when: "sent before the upgrade" },
-  ])(
-    "a hold an earlier version stamped checked, its wake $when, is read again after the upgrade",
-    async ({ sentBefore }) => {
-      const { host, fb, captainId, failed } = await heldAgy(true);
-      runAgain(host, failed, AGY_QUOTA_TEXT);
-      await runPasses(host);
-
-      // What the version before BBP-231 saved at this point: the released hold stamped checked.
-      const db = host.bb.storage.database();
-      db.prepare("UPDATE fallbacks SET held_checked_at = ? WHERE failed_thread_id = ?").run(
-        host.threads.get(failed)?.updatedAt,
-        failed,
-      );
-      if (sentBefore) {
-        // The earlier version then sent the owed wake, and kept skipping the hold.
-        host.sendFails.delete(captainId);
-        await runPasses(host);
-        expect(fb(failed)?.wokeAt).toEqual(expect.any(Number));
-      }
-      db.prepare("DELETE FROM _bb_migrations WHERE id = ?").run(
-        MIGRATIONS.findIndex((sql) => sql.includes("fallback_hold_recheck_owed")),
-      );
-      await host.reload();
-      host.sendFails.delete(captainId);
-      await runPasses(host, 3);
-      expectSecondBlocked(host, captainId, failed);
-    },
-  );
 
   test("hold checks that hang stop at their budget, so the pass still sends its stall wakes", async () => {
     const { host, fb, as, captainId } = await agyQuotaIdle(CODEX_OUT, {

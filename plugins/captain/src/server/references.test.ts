@@ -217,8 +217,8 @@ test("native ask and pending adoption recover by ID after a rename and cold mult
 test("rows archived with an unmoved task never join reads, updates or taskless dedupe", async () => {
   const { host, captainId: c } = await captainSession();
   const db = host.bb.storage.database();
-  db.exec(`INSERT INTO asks(id,captain_id,kind,task_key,text,detail,asked_at,answer,answer_delivered_at,dismissed_at,excluded_archive_locator) VALUES('a1','${c}','access','BBP-8','old','',1,'dismissed',2,2,'{}');
- INSERT INTO fallbacks(failed_thread_id,captain_id,task_id,task_key,role,from_rung,from_label,skipped,created_at,woke_at,excluded_archive_locator) VALUES('thr_history','${c}','closed','BBP-8','review',1,'x','[]',1,2,'{}');
+  db.exec(`INSERT INTO asks(id,captain_id,kind,task_key,text,detail,asked_at,answer,answer_delivered_at,dismissed_at,excluded_archive_locator) VALUES('a1','${host.captainKey(c)}','access','BBP-8','old','',1,'dismissed',2,2,'{}');
+ INSERT INTO fallbacks(failed_thread_id,captain_id,task_id,task_key,role,from_rung,from_label,skipped,created_at,woke_at,excluded_archive_locator) VALUES('thr_history','${host.captainKey(c)}','closed','BBP-8','review',1,'x','[]',1,2,'{}');
  INSERT INTO issue_verdicts(task_id,task_key,field,value,written_at,recorded_at,excluded_archive_locator) VALUES('closed','BBP-8','review','passed','then',1,'{}');`);
   const { store } = host.server;
   expect(store.ask("a1")).toBeNull();
@@ -234,7 +234,7 @@ test("rows archived with an unmoved task never join reads, updates or taskless d
     options: [],
   });
   db.exec("UPDATE captain_maintenance SET enabled=1");
-  db.prepare("UPDATE asks SET answer='ok' WHERE id=?").run(ask.id);
+  expect(store.answerAsk(ask.id, "ok", "user", 1)).toBe(true);
   expect(db.prepare("SELECT id FROM held_answer_comments").all()).toEqual([{ id: ask.id }]);
 });
 test("tell preflights each normalized native key just once", async () => {

@@ -1,3 +1,4 @@
+import { activeThread, sqlOps, type Database } from "./sql.ts";
 import {
   ROUTINE_RUNS_KEPT,
   ROUTINES_PER_CAPTAIN,
@@ -7,8 +8,6 @@ import {
   type Schedule,
 } from "../../core/routines.ts";
 import { Refusal, type Blocker, refuseWith } from "../output.ts";
-import { ensureColumns, type Database } from "./migrations.ts";
-import { sqlOps } from "./references.ts";
 
 /** Automations work retried each maintenance pass. */
 export type Cleanup =
@@ -24,7 +23,7 @@ export type Cleanup =
 
 export type RoutineDefaultSeed = { defaultKey: string; seededHash: string };
 
-const ROUTINE_COLS = `id, captain_id AS captainId, name, instruction, schedule,
+const ROUTINE_COLS = `id, ${activeThread("routines")} AS captainId, name, instruction, schedule,
   automation_id AS automationId, created_at AS createdAt, updated_at AS updatedAt,
   fired_at AS firedAt, delivered_at AS deliveredAt,origin_default_key AS originDefaultKey,default_key AS defaultKey`;
 const ROUTINE_SEED_COLS = `${ROUTINE_COLS}, seeded_hash AS seededHash`;
@@ -76,8 +75,11 @@ const toRoutineRun = ({ automationRunId, ...rest }: RawRun): RoutineRun => ({
 
 type Ops = ReturnType<typeof sqlOps>;
 
+/** A routine that was ever a default stays one: an edit clears only its live `default_key`. */
+const KEEP_ORIGIN = "origin_default_key = COALESCE(origin_default_key, ?)";
+
 function nameBlocker(
-  get: Ops["get"],
+  { get, owner }: Ops,
   captainId: string,
   name: string,
   exceptId: string | null,
@@ -85,7 +87,7 @@ function nameBlocker(
 ) {
   const taken = get<{ id: string }>(
     "SELECT id FROM routines WHERE captain_id = ? AND name = ? COLLATE NOCASE",
-    [captainId, name],
+    [owner(captainId), name],
   );
   if (taken !== undefined && taken.id !== exceptId) {
     blockers.push({
@@ -126,11 +128,8 @@ function addCleanupRow(run: Ops["run"], c: CleanupInput, error: string, at: numb
 }
 
 export function routinesTables(db: Database) {
-  ensureColumns(db, "routines", ["origin_default_key TEXT"]);
-  db.exec(`UPDATE routines SET origin_default_key=default_key WHERE origin_default_key IS NULL AND default_key IS NOT NULL;
-CREATE TRIGGER IF NOT EXISTS routine_origin AFTER INSERT ON routines WHEN NEW.default_key IS NOT NULL BEGIN UPDATE routines SET origin_default_key=NEW.default_key WHERE id=NEW.id; END;
-CREATE TRIGGER IF NOT EXISTS routine_seed AFTER UPDATE OF default_key ON routines WHEN NEW.default_key IS NOT NULL AND NEW.origin_default_key IS NULL BEGIN UPDATE routines SET origin_default_key=NEW.default_key WHERE id=NEW.id; END;`);
-  const { run, get, all } = sqlOps(db);
+  const ops = sqlOps(db);
+  const { run, get, all, owner } = ops;
   const byIdSql = `SELECT ${ROUTINE_COLS} FROM routines WHERE id = ?`;
 
   return {
@@ -140,20 +139,21 @@ CREATE TRIGGER IF NOT EXISTS routine_seed AFTER UPDATE OF default_key ON routine
     },
     findRoutine(captainId: string, address: string): Routine | null {
       const wanted = address.trim();
+      const own = owner(captainId);
       const row =
         get<RawRoutine>(`SELECT ${ROUTINE_COLS} FROM routines WHERE captain_id = ? AND id = ?`, [
-          captainId,
+          own,
           wanted.toLowerCase(),
         ]) ??
         get<RawRoutine>(
           `SELECT ${ROUTINE_COLS} FROM routines WHERE captain_id = ? AND name = ? COLLATE NOCASE`,
-          [captainId, wanted],
+          [own, wanted],
         );
       return row === undefined ? null : toRoutine(row);
     },
     routinesOf: (captainId: string): Routine[] =>
       all<RawRoutine>(`SELECT ${ROUTINE_COLS} FROM routines WHERE captain_id = ? ORDER BY seq`, [
-        captainId,
+        owner(captainId),
       ]).map(toRoutine),
     allRoutines: (): Routine[] =>
       all<RawRoutine>(`SELECT ${ROUTINE_COLS} FROM routines ORDER BY seq`).map(toRoutine),
@@ -162,16 +162,17 @@ CREATE TRIGGER IF NOT EXISTS routine_seed AFTER UPDATE OF default_key ON routine
     ): { routine: Routine; defaultKey: string | null; seededHash: string | null }[] =>
       all<RawRoutineWithSeed>(
         `SELECT ${ROUTINE_SEED_COLS} FROM routines WHERE captain_id = ? ORDER BY seq`,
-        [captainId],
+        [owner(captainId)],
       ).map(({ defaultKey, seededHash, ...row }) => ({
         routine: toRoutine({ ...row, defaultKey }),
         defaultKey,
         seededHash,
       })),
     setRoutineDefaultSeed(id: string, defaultKey: string | null, seededHash: string | null): void {
-      run("UPDATE routines SET default_key = ?, seeded_hash = ? WHERE id = ?", [
+      run(`UPDATE routines SET default_key = ?, seeded_hash = ?, ${KEEP_ORIGIN} WHERE id = ?`, [
         defaultKey,
         seededHash,
+        defaultKey,
         id,
       ]);
     },
@@ -182,31 +183,32 @@ CREATE TRIGGER IF NOT EXISTS routine_seed AFTER UPDATE OF default_key ON routine
         const blockers: Blocker[] = [];
         const count =
           get<{ count: number }>("SELECT COUNT(*) AS count FROM routines WHERE captain_id = ?", [
-            f.captainId,
+            owner(f.captainId),
           ])?.count ?? 0;
         if (count >= ROUTINES_PER_CAPTAIN)
           blockers.push({
             reason: `a Captain has at most ${ROUTINES_PER_CAPTAIN} routines`,
             fix: "bb captain routine remove <id> first",
           });
-        nameBlocker(get, f.captainId, f.name, null, blockers);
+        nameBlocker(ops, f.captainId, f.name, null, blockers);
         if (blockers.length > 0) throw new Refusal(blockers);
         const next =
           (get<{ seq: number | null }>("SELECT seq FROM sqlite_sequence WHERE name = 'routines'")
             ?.seq ?? 0) + 1;
         const id = `r${next}`;
         run(
-          `INSERT INTO routines (seq, id, captain_id, name, instruction, schedule, created_at, updated_at, default_key, seeded_hash)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO routines (seq, id, captain_id, name, instruction, schedule, created_at, updated_at, default_key, origin_default_key, seeded_hash)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             next,
             id,
-            f.captainId,
+            owner(f.captainId),
             f.name,
             f.instruction,
             JSON.stringify(f.schedule),
             f.at,
             f.at,
+            f.defaultSeed?.defaultKey ?? null,
             f.defaultSeed?.defaultKey ?? null,
             f.defaultSeed?.seededHash ?? null,
           ],
@@ -233,7 +235,7 @@ CREATE TRIGGER IF NOT EXISTS routine_seed AFTER UPDATE OF default_key ON routine
         const current = toRoutine({ ...baseRow, defaultKey: existingKey });
         if (patch.name !== undefined) {
           const blockers: Blocker[] = [];
-          nameBlocker(get, current.captainId, patch.name, id, blockers);
+          nameBlocker(ops, current.captainId, patch.name, id, blockers);
           if (blockers.length > 0) throw new Refusal(blockers);
         }
         const next = { ...current, ...patch };
@@ -241,15 +243,18 @@ CREATE TRIGGER IF NOT EXISTS routine_seed AFTER UPDATE OF default_key ON routine
           patch.instruction !== undefined &&
           patch.instruction.trim() !== current.instruction.trim() &&
           patch.seededHash === undefined;
+        const defaultKey =
+          patch.defaultKey !== undefined ? patch.defaultKey : bodyEdited ? null : existingKey;
         run(
-          `UPDATE routines SET name = ?, instruction = ?, schedule = ?, automation_id = ?, updated_at = ?, default_key = ?, seeded_hash = ? WHERE id = ?`,
+          `UPDATE routines SET name = ?, instruction = ?, schedule = ?, automation_id = ?, updated_at = ?, default_key = ?, ${KEEP_ORIGIN}, seeded_hash = ? WHERE id = ?`,
           [
             next.name,
             next.instruction,
             JSON.stringify(next.schedule),
             next.automationId,
             at,
-            patch.defaultKey !== undefined ? patch.defaultKey : bodyEdited ? null : existingKey,
+            defaultKey,
+            defaultKey,
             patch.seededHash !== undefined ? patch.seededHash : bodyEdited ? null : existingHash,
             id,
           ],

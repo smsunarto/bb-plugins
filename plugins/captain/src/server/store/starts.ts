@@ -1,7 +1,6 @@
+import { activeThread, parseColumn, sqlOps, type Database } from "./sql.ts";
 import { z } from "zod";
 import { parseRole, type Role } from "../../core/roles.ts";
-import type { Database } from "./migrations.ts";
-import { parseColumn, sqlOps } from "./references.ts";
 import type { Round } from "./rounds.ts";
 
 /** Far past bb's own 75 s wait for an answer, and what its server may still do after that. */
@@ -36,27 +35,13 @@ type Raw = Omit<CrewStart, "role" | "round"> & { role: string; round: string | n
 // Written by this module alone from a `Round`, so its shape is checked no further.
 const roundSchema = z.custom<Round>((value) => typeof value === "object" && value !== null);
 
-const SELECT = `SELECT id, captain_id AS captainId, linear_issue_id AS taskId, linear_issue_key AS taskKey, role,
+const SELECT = `SELECT id, ${activeThread("crew_starts")} AS captainId, linear_issue_id AS taskId, linear_issue_key AS taskKey, role,
   rung, base_branch AS baseBranch, started_at AS startedAt, rule_id AS ruleId, round_json AS round, restarts, failure
   FROM crew_starts`;
 
 export function startTables(db: Database) {
-  db.exec(`CREATE TABLE IF NOT EXISTS crew_starts (
-    id TEXT PRIMARY KEY,
-    captain_id TEXT NOT NULL,
-    linear_issue_id TEXT NOT NULL,
-    linear_issue_key TEXT NOT NULL,
-    role TEXT NOT NULL,
-    rung INTEGER,
-    base_branch TEXT,
-    started_at INTEGER NOT NULL,
-    rule_id INTEGER NOT NULL,
-    round_json TEXT,
-    restarts TEXT,
-    failure TEXT
-  )`);
-  const { run, all } = sqlOps(db);
-  const read = (where: string, params: string[]): CrewStart[] =>
+  const { run, all, owner } = sqlOps(db);
+  const read = (where: string, params: (string | null)[]): CrewStart[] =>
     all<Raw>(`${SELECT} ${where} ORDER BY started_at, rowid`, params).flatMap((row) => {
       const role = parseRole(row.role);
       return role === null ? [] : [{ ...row, role, round: parseColumn(row.round, roundSchema) }];
@@ -65,7 +50,7 @@ export function startTables(db: Database) {
     openStart: (s: Omit<CrewStart, "failure">): void => {
       run(`INSERT INTO crew_starts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`, [
         s.id,
-        s.captainId,
+        owner(s.captainId),
         s.taskId,
         s.taskKey,
         s.role,
@@ -80,7 +65,7 @@ export function startTables(db: Database) {
     crewStart: (id: string): CrewStart | null => read("WHERE id = ?", [id])[0] ?? null,
     /** Every start not settled yet, oldest first, of one Captain or of all. */
     crewStarts: (captainId?: string): CrewStart[] =>
-      captainId === undefined ? read("", []) : read("WHERE captain_id = ?", [captainId]),
+      captainId === undefined ? read("", []) : read("WHERE captain_id = ?", [owner(captainId)]),
     failStart: (id: string, failure: string): void => {
       run("UPDATE crew_starts SET failure = ? WHERE id = ?", [failure, id]);
     },

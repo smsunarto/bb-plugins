@@ -1,4 +1,4 @@
-import type { Database } from "./migrations.ts";
+import type { Database } from "./sql.ts";
 
 /** Columns only a Captain on the old local Tasks filled in. */
 const LOCAL_COLUMNS = [

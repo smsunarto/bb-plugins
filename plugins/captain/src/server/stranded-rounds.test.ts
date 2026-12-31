@@ -1,5 +1,5 @@
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, onTestFinished, test } from "vite-plus/test";
+import { describe, expect, test } from "vite-plus/test";
+import { oldDatabase } from "../../test/old-database.ts";
 import { openStore } from "./store.ts";
 import type { Round } from "./store/rounds.ts";
 
@@ -9,20 +9,27 @@ const TASK = "issue-1";
 // Rounds that switch-model left on a former Captain id before it moved them.
 describe("stranded rounds", () => {
   function stranded(predecessors: [owner: string, former: string][]) {
-    const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
-    onTestFinished(() => harness.lifecycle.dispose());
-    const load = () => openStore(bb);
-    const store = load();
-    const db = bb.storage.database();
+    const { bb, db } = oldDatabase("before-captain-ids");
     for (const pair of predecessors)
       db.prepare("INSERT INTO captain_predecessors(captain_id,former_id) VALUES(?,?)").run(...pair);
-    /** Record the task's next saves as the plugin does: from its latest round, or a fresh one. */
+    /** Record the task's next saves as that build did: each after the Captain's latest on the task. */
     const save = (captainId: string, labels: string[], patch: Partial<Round> = {}) => {
-      for (const label of labels) {
-        const round = store.reviewRound(captainId, patch.taskId ?? TASK);
-        store.saveRound({ ...(round ?? fresh(captainId)), ...patch, currentSha: label }, 1);
-      }
+      for (const label of labels)
+        db.prepare(
+          `INSERT INTO review_rounds(bb_project_id,captain_id,linear_issue_id,repo,target_repo,branch,round,version,base_ref,
+             base_sha,current_sha,reviewer_thread_id,report_floor,findings_json,dispositions_json,
+             accepted_decisions_json,fixture_refs_json,check_evidence_json,final_round,updated_at)
+           VALUES ('proj_a',@captain,@issue,@repo,'org/a','feature',1,
+             (SELECT COALESCE(MAX(version),0)+1 FROM review_rounds WHERE captain_id=@captain AND linear_issue_id=@issue),
+             'main','base',@label,'thr_reviewer',0,'[]','{}','[]','[]','[]',0,1)`,
+        ).run({
+          captain: captainId,
+          issue: patch.taskId ?? TASK,
+          repo: patch.repo ?? "org/a",
+          label,
+        });
     };
+    const load = () => openStore(bb);
     const rows = () =>
       db
         .prepare<[], Record<string, unknown> & { captain_id: string; version: number }>(
@@ -130,35 +137,3 @@ describe("stranded rounds", () => {
     expect(rows()).toEqual(before);
   });
 });
-
-function fresh(captainId: string): Round {
-  return {
-    bbProjectId: "proj_a",
-    captainId,
-    taskId: TASK,
-    repo: "org/a",
-    hostId: null,
-    targetRepo: "org/a",
-    branch: "feature",
-    round: 1,
-    version: 0,
-    baseRef: "main",
-    baseSha: "base",
-    priorSha: null,
-    priorBase: null,
-    currentSha: "",
-    reviewerThreadId: "thr_reviewer",
-    sourceReportCommentId: null,
-    sourceReportToken: null,
-    reportFloor: 0,
-    findings: [{ id: "F1", severity: "high", blocker: true, detail: "x", introduced: 1 }],
-    dispositions: {},
-    acceptedDecisions: [],
-    fixtureRefs: [],
-    checkEvidence: [],
-    finalRound: false,
-    rescopeReason: null,
-    standaloneBaseline: null,
-    updatedAt: 0,
-  };
-}

@@ -1,3 +1,4 @@
+import { parseColumn } from "./store/sql.ts";
 import { call, within, type Work } from "./effects.ts";
 import { Effect } from "effect";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -5,7 +6,6 @@ import { z } from "zod";
 import { ladderSchema, rungLabel, type LadderRole, type Rung } from "../core/ladder.ts";
 import { ROLE_SPECS } from "../core/roles.ts";
 import type { RungCheck } from "./rung-checks.ts";
-import { parseColumn } from "./store/references.ts";
 import type { Store } from "./store.ts";
 
 /**

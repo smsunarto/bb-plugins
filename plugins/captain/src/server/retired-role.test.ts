@@ -31,7 +31,7 @@ async function retiredHost() {
         `INSERT INTO served_instructions (thread_id, captain_id, spec, text, fingerprint, served_at)
          VALUES (?, ?, ?, '# Role: Plan', 'old', 1) ON CONFLICT (thread_id) DO UPDATE SET spec = excluded.spec`,
       )
-      .run(thread, captainId, spec);
+      .run(thread, host.captainKey(captainId), spec);
     host.updateThread(thread, { status: "idle" });
     return thread;
   };
@@ -59,7 +59,7 @@ describe("a retired Plan role in stored data", () => {
          VALUES ('thr_failed', ?, 'task_x', 'BBP-2', 'plan', 1, 'claude-code x high', 2,
            'codex y high', NULL, '[]', 1)`,
       )
-      .run(captainId);
+      .run(host.captainKey(captainId));
 
     expect(host.server.store.crewRole(planned)).toBeNull();
     expect(host.server.store.fallback("thr_failed")).toBeNull();

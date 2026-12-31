@@ -4,7 +4,6 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import {
-  captainHost,
   captainSession,
   deferred,
   expectCliOk,
@@ -27,7 +26,6 @@ import {
 } from "../../test/tasks-v2-fake.ts";
 import { checks, finding, H1 } from "../../test/review-round.ts";
 import { openStore } from "./store.ts";
-import { OWNER_TABLES } from "./store/switch.ts";
 
 const setRoutineInstruction = (host: CaptainHost, id: string, text: string, newId?: string) =>
   host.bb.storage
@@ -179,6 +177,7 @@ test("dry run, transactional rollback and retry across a failed archive", async 
   const s = await switchSession();
   const { host, id, move, store, registry } = s;
   const db = host.bb.storage.database();
+  const key = host.captainKey(id);
   s.addMember("thr_member");
   await s.setMeta("thr_member", { crew: { captainId: id, taskKey: "P-1" } });
   const bytes = Buffer.from([0, 255, 0, 10]);
@@ -186,18 +185,18 @@ test("dry run, transactional rollback and retry across a failed archive", async 
   db.exec(`
  UPDATE captains SET hidden_at=1;
  INSERT INTO captain_icons VALUES('${id}','icon','star',1);
- INSERT INTO crew_roles(thread_id,captain_id,role) VALUES('thr_member','${id}','implement');
- INSERT INTO asks(id,captain_id,kind,text,detail,asked_at) VALUES('ask','${id}','decision','what','',1);
- INSERT INTO notes(id,captain_id,kind,text,detail,posted_at) VALUES('note','${id}','blocker','why','',1);
- INSERT INTO last_seen VALUES('${id}','desktop',1);
- INSERT INTO crew_rules(captain_id,text,created_at) VALUES('${id}','rule',1);
- INSERT INTO fallbacks(failed_thread_id,captain_id,task_id,task_key,role,from_rung,from_label,skipped,created_at) VALUES('thr_bad','${id}','task','P-1','implement',1,'test','[]',1);
- INSERT INTO served_instructions VALUES('${id}','${id}','{}','text','hash',1);
- INSERT INTO task_owners(captain_id,task_id,task_key,source,recorded_at) VALUES('${id}','task','P-1','claimed',1);
- INSERT INTO issue_threads(thread_id,task_id,task_key,captain_id,source,attached_at,updated_at) VALUES('thr_member','task','P-1','${id}','dispatch',1,1);
- INSERT INTO crew_reports(thread_id,task_id,task_key,captain_id,notify,created_at) VALUES('thr_member','task','P-1','${id}',1,1);
- INSERT INTO pending_adoptions(thread_id,captain_id,task_key,task_id) VALUES('thr_other','${id}','P-2',NULL);
- INSERT INTO notices(key,first_seen) VALUES('health:${id}:123',1);
+ INSERT INTO crew_roles(thread_id,captain_id,role) VALUES('thr_member','${key}','implement');
+ INSERT INTO asks(id,captain_id,kind,text,detail,asked_at) VALUES('ask','${key}','decision','what','',1);
+ INSERT INTO notes(id,captain_id,kind,text,detail,posted_at) VALUES('note','${key}','blocker','why','',1);
+ INSERT INTO last_seen VALUES('${key}','desktop',1);
+ INSERT INTO crew_rules(captain_id,text,created_at) VALUES('${key}','rule',1);
+ INSERT INTO fallbacks(failed_thread_id,captain_id,task_id,task_key,role,from_rung,from_label,skipped,created_at) VALUES('thr_bad','${key}','task','P-1','implement',1,'test','[]',1);
+ INSERT INTO served_instructions VALUES('${id}','${key}','{}','text','hash',1);
+ INSERT INTO task_owners(captain_id,task_id,task_key,source,recorded_at) VALUES('${key}','task','P-1','claimed',1);
+ INSERT INTO issue_threads(thread_id,task_id,task_key,captain_id,source,attached_at,updated_at) VALUES('thr_member','task','P-1','${key}','dispatch',1,1);
+ INSERT INTO crew_reports(thread_id,task_id,task_key,captain_id,notify,created_at) VALUES('thr_member','task','P-1','${key}',1,1);
+ INSERT INTO pending_adoptions(thread_id,captain_id,task_key,task_id) VALUES('thr_other','${key}','P-2',NULL);
+ INSERT INTO notices(key,first_seen) VALUES('health:${key}:123',1);
  CREATE TRIGGER fail_move BEFORE UPDATE ON asks BEGIN SELECT RAISE(ABORT,'reject move'); END;`);
   const preview = await move("Plugins", "--dry-run");
   for (const s of ["thr_member", "section", "Remove old captain metadata"])
@@ -226,9 +225,11 @@ test("dry run, transactional rollback and retry across a failed archive", async 
   for (const table of tables.split(" ")) {
     const all = db.prepare(`SELECT captain_id FROM ${table}`).all();
     expect(all.length, table).toBeGreaterThan(0);
-    expect(all, table).toEqual(all.map(() => ({ captain_id: next })));
+    expect(all, table).toEqual(all.map(() => ({ captain_id: key })));
   }
-  expect(db.prepare("SELECT key FROM notices WHERE key=?").get(`health:${next}:123`)).toBeTruthy();
+  expect(host.captainKey(next)).toBe(key);
+  expect(store.noticeSeenAt(`health:${next}:123`)).toBe(1);
+  expect(store.noticeSeenAt(`health:${id}:123`)).toBeNull();
   // A leftover row of the removed table stays as it is.
   expect(db.prepare("SELECT thread_id FROM captain_icons").all()).toEqual([{ thread_id: id }]);
   const file = join(host.storageRoot, next, "binary");
@@ -238,7 +239,7 @@ test("dry run, transactional rollback and retry across a failed archive", async 
   expect(remaining.stdout).toContain("Archive " + id);
   expect(remaining.stdout).not.toMatch(/Spawn|Copy|Rebind|Remove old captain metadata/);
   expect(db.prepare("SELECT * FROM last_seen").get()).toEqual({
-    captain_id: next,
+    captain_id: key,
     client: "desktop",
     at: 1,
   });
@@ -546,14 +547,14 @@ test.each(["pause", "copy", "reparent", "archive", "resume"] as const)(
     setRoutineInstruction(host, store.routinesOf(id)[0]!.id, "Custom  bytes\n", "r18");
     db.prepare("INSERT INTO served_instructions VALUES(?,?,?,'text','hash',1)").run(
       id,
-      id,
+      host.captainKey(id),
       JSON.stringify({ drive }),
     );
     const initial = store.routinesOf(id);
     const disabled = s.auto(initial[0]!);
     disabled.enabled = false;
     db.exec(
-      `INSERT INTO asks(id,captain_id,kind,text,detail,asked_at,message_seq) VALUES('a','${id}','decision','q','d',1,31)`,
+      `INSERT INTO asks(id,captain_id,kind,text,detail,asked_at,message_seq) VALUES('a','${host.captainKey(id)}','decision','q','d',1,31)`,
     );
     s.addMember("thr_crew");
     await s.setMeta("thr_crew", { crew: { captainId: id, extra: 8 } });
@@ -573,7 +574,7 @@ test.each(["pause", "copy", "reparent", "archive", "resume"] as const)(
         .prepare(
           "SELECT json_extract(spec,'$.drive') AS drive FROM served_instructions WHERE captain_id=?",
         )
-        .get(id),
+        .get(host.captainKey(id)),
     ).toEqual({ drive });
     expect(res.stderr).toBe("");
     expect(res.exitCode).toBe(0);
@@ -589,7 +590,7 @@ test.each(["pause", "copy", "reparent", "archive", "resume"] as const)(
     expect(await s.getMeta("thr_crew")).toMatchObject({ crew: { captainId: id, extra: 8 } });
     expect(await s.getMeta(id)).toMatchObject({ captain: { name: "Plugins" } });
     expect(db.prepare("SELECT captain_id,message_seq FROM asks WHERE id='a'").get()).toEqual({
-      captain_id: id,
+      captain_id: host.captainKey(id),
       message_seq: 31,
     });
     const folders = host.projectFolders.get("proj_cap_plugins")?.map((f) => f.path);
@@ -653,9 +654,10 @@ test("preflight lists every live and archived blocker without writing, then rech
       activity: { ...empty, [keys[i % 4]!]: i + 1 },
       queuedWork: i === 4 ? "failed" : i === 5 ? "waiting" : "none",
     });
-  const insert = `INSERT INTO write_intents VALUES('op','key','create_task','${id}','org','team',NULL,'sender',NULL,'author','hash','{}','pending',NULL,NULL,1,1)`;
+  const key = host.captainKey(id);
+  const insert = `INSERT INTO write_intents VALUES('op','key','create_task','${key}','org','team',NULL,'sender',NULL,'author','hash','{}','pending',NULL,NULL,1,1)`;
   db.exec(
-    `${insert}; INSERT INTO crew_reports(thread_id,task_id,task_key,captain_id,notify,created_at,delivery_state) VALUES('thr_busy0','task','P-1','${id}',1,1,'pending')`,
+    `${insert}; INSERT INTO crew_reports(thread_id,task_id,task_key,captain_id,notify,created_at,delivery_state) VALUES('thr_busy0','task','P-1','${key}',1,1,'pending')`,
   );
   const changes = () => db.prepare("SELECT total_changes() AS n").get();
   const before = changes();
@@ -836,7 +838,9 @@ async function reviewed() {
     owners: () =>
       host
         .database()
-        .prepare<[], { id: string }>("SELECT DISTINCT captain_id AS id FROM review_rounds")
+        .prepare<[], { id: string }>(
+          "SELECT DISTINCT active_thread_id AS id FROM review_rounds LEFT JOIN captains USING (captain_id)",
+        )
         .all()
         .map(({ id }) => id),
   };
@@ -878,26 +882,18 @@ test("review rounds follow a move and its abort", async () => {
 });
 
 test.each(
-  (["unbound", "bound", "bound without its rounds"] as const).flatMap((stage) =>
+  (["unbound", "bound"] as const).flatMap((stage) =>
     (["commit", "abort"] as const).map((outcome) => [stage, outcome] as const),
   ),
 )("a reload during a move that is %s, then %s, leaves one owner", async (stage, outcome) => {
   const s = await reviewed();
   const { captainId, host, owners } = s;
-  const db = host.database();
   if (stage === "unbound") {
     host.sdkFailing.add("projects.get");
     expect((await s.move()).exitCode).toBe(1);
     host.sdkFailing.clear();
     expect(host.server.store.modelMove(captainId)?.message).toBeNull();
-    // An earlier move left the rounds one id further back.
-    db.prepare("INSERT INTO captain_predecessors VALUES(?,'thr_former')").run(captainId);
-    db.exec("UPDATE review_rounds SET captain_id='thr_former'");
-  } else {
-    await s.interrupt();
-    if (stage === "bound without its rounds")
-      db.prepare("UPDATE review_rounds SET captain_id=?").run(captainId);
-  }
+  } else await s.interrupt();
   const next = host.server.store.modelMove(captainId)!.successor;
   await host.reload();
   expect(owners()).toEqual([stage === "unbound" ? captainId : next]);
@@ -905,25 +901,4 @@ test.each(
   const owner = outcome === "commit" ? next : captainId;
   expect(owners()).toEqual([owner]);
   expect(await s.show(owner)).toEqual(s.before);
-});
-
-test("every table with a Captain id column moves or is a deliberate exception", async () => {
-  const exceptions = {
-    // A queue for archived Captains, keyed with held_routine_events. An archived Captain
-    // cannot move, and a pause meant for an old id must not pause the successor's routines.
-    held_pauses: "captain_id",
-  };
-  const host = await captainHost();
-  const columns = host
-    .database()
-    .prepare<[], { name: string; col: string }>(
-      `SELECT t.name, c.name AS col FROM sqlite_master t, pragma_table_info(t.name) c
-       WHERE t.type = 'table' AND (c.name = 'captain' OR c.name LIKE '%captain%id%') ORDER BY 1`,
-    )
-    .all();
-  const moved = Object.fromEntries(OWNER_TABLES.map((table) => [table, "captain_id"]));
-  expect(Object.fromEntries(columns.map(({ name, col }) => [name, col]))).toEqual({
-    ...moved,
-    ...exceptions,
-  });
 });

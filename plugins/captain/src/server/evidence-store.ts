@@ -1,9 +1,9 @@
+import { parseColumn } from "./store/sql.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, readdir, stat, rm, realpath } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { CommandDeps } from "./commands/deps.ts";
-import { parseColumn } from "./store/references.ts";
 
 type BB = CommandDeps["bb"];
 type Store = CommandDeps["store"];

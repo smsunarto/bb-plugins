@@ -6,6 +6,7 @@
  * current PR/branch tip (`headMoved`) and CI checks, never re-deriving commits,
  * files, repo, or target branch from changing task state.
  */
+import { parseColumn } from "./store/sql.ts";
 import { parsePullRequestUrl } from "@bb-plugins/review-request/pull-request-url";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
@@ -38,7 +39,6 @@ import { Refusal, refusal, refuseWith, type Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { type ShipVerdict } from "../core/roles.ts";
 import type { Ask } from "./store.ts";
-import { parseColumn } from "./store/references.ts";
 import { tasksFor, type TasksTask, type TasksTaskPullRequests } from "./tasks-client.ts";
 
 const execFileAsync = promisify(execFile);

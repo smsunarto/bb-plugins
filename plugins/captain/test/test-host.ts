@@ -17,7 +17,7 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, expect } from "vite-plus/test";
+import { afterAll, afterEach, expect } from "vite-plus/test";
 import type { ShipSummary } from "../src/core/ship.ts";
 import type { ROUTINE_ENV } from "../src/server/automations-client.ts";
 import { EMPTY_CHECKS, type ShipDataProvider } from "../src/server/ship-data.ts";
@@ -331,6 +331,18 @@ function fakeAutomations(now: () => number = Date.now) {
   }
   return Object.assign(state, { call });
 }
+
+/**
+ * A Captain's own `captain_id` keys its rows and means nothing outside the store:
+ * bb, the CLI, the app and other plugins all name a Captain by its thread.
+ */
+const leakedIds: string[] = [];
+function watchIds<T>(where: string, value: T): T {
+  const id = /\bcap_[0-9A-Za-z]+/u.exec(JSON.stringify(value) ?? "")?.[0];
+  if (id !== undefined) leakedIds.push(`${where}: ${id}`);
+  return value;
+}
+afterEach(() => expect(leakedIds.splice(0)).toEqual([]));
 
 const built: { root: string; dispose(): Promise<void> }[] = [];
 // Closing each host's database waits for the disk, and one file builds up to 76 hosts.
@@ -1325,6 +1337,7 @@ function gated<T extends object>(sdk: T, gate: FakeHostState["sdkGate"], path = 
             // An RPC to another plugin goes by its method, such as `automations_create`.
             const { method } = (args[0] ?? {}) as { method?: string };
             const call = name === "plugins.callRpc" ? String(method) : name;
+            watchIds(call, args);
             gate.before?.(call);
             const result = await value(...args);
             gate.after?.(call);
@@ -1370,6 +1383,14 @@ function hostHelpers(s: FakeHostState, cur: () => ReturnType<typeof createFakePl
         actorKind: "user",
       }),
     database: () => cur().bb.storage.database(),
+    /** The id that keys the rows of the Captain now running on `threadId`, for a test's own SQL. */
+    captainKey: (threadId: string): string =>
+      cur()
+        .bb.storage.database()
+        .prepare<[string], { id: string }>(
+          "SELECT captain_id AS id FROM captains WHERE active_thread_id = ?",
+        )
+        .get(threadId)!.id,
     currentInspection: insp,
     sdkCalls: <T = Rec>(p: string) =>
       insp()
@@ -1377,15 +1398,18 @@ function hostHelpers(s: FakeHostState, cur: () => ReturnType<typeof createFakePl
         .map(([a]) => (a ?? {}) as T),
     logs: () => insp().logEntries,
     rpcInvalidations: () => insp().experimental_rpcInvalidations,
-    callRpc: (m: string, i: unknown, opts?: Parameters<ReturnType<typeof beh>["callRpc"]>[2]) =>
-      beh().callRpc(m, i, opts),
+    callRpc: async (
+      m: string,
+      i: unknown,
+      opts?: Parameters<ReturnType<typeof beh>["callRpc"]>[2],
+    ) => watchIds(m, await beh().callRpc(m, i, opts)),
     emitThread: (
       event: Parameters<ReturnType<typeof beh>["emitThreadEvent"]>[0],
       thread: Partial<Thread> & { id: string },
       extra?: Rec,
     ) => beh().emitThreadEvent(event, { thread: makeThread(thread), ...extra } as never),
-    runCli: (argv: string[], opt: { threadId?: string; cwd?: string } = {}) =>
-      beh().runCli(argv, opt),
+    runCli: async (argv: string[], opt: { threadId?: string; cwd?: string } = {}) =>
+      watchIds(argv.join(" "), await beh().runCli(argv, opt)),
     resolveConfig: (ov: Parameters<typeof makePluginAgentConfigurationContext>[0]) =>
       beh().resolveAgentConfiguration(makePluginAgentConfigurationContext(ov)),
   };
