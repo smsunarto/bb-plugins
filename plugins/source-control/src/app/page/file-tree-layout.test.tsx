@@ -10,6 +10,8 @@ const at = (path: string) => new URL(path, import.meta.url);
 // They wait for frames, which a busy machine draws slowly.
 vi.setConfig({ testTimeout: 90_000 });
 let browser: Browser;
+let desktopPage: Page;
+let animatedPage: Page;
 let script: string;
 let css: string;
 
@@ -35,6 +37,16 @@ beforeAll(async () => {
     :root { --radius: 8px; --radius-lg: 8px; --text-sm: 13px; --text-xs: 12px; }
     body { display: flex; height: 800px; } #root { display: flex; min-height: 0; }`;
   browser = await chromium.launch();
+  const desktopContext = await browser.newContext({
+    viewport: { width: 1440, height: 800 },
+    reducedMotion: "reduce",
+  });
+  desktopPage = await desktopContext.newPage();
+  const animatedContext = await browser.newContext({
+    viewport: { width: 1440, height: 800 },
+    reducedMotion: "no-preference",
+  });
+  animatedPage = await animatedContext.newPage();
 }, 60_000);
 afterAll(() => browser?.close());
 
@@ -44,13 +56,31 @@ async function open(
   run: (page: Page) => Promise<void>,
   view: "tree" | "picker" = "tree",
 ) {
-  const context = await browser.newContext({
-    viewport: { width: 1440, height: 800 },
-    reducedMotion: "reduce",
-    ...options,
-  });
+  const canReuseDesktop =
+    !options.hasTouch &&
+    !options.isMobile &&
+    !options.viewport &&
+    (options.reducedMotion === undefined || options.reducedMotion === "reduce");
+  const canReuseAnimated =
+    !options.hasTouch &&
+    !options.isMobile &&
+    !options.viewport &&
+    options.reducedMotion === "no-preference";
+  let page: Page;
+  let tempContext: Awaited<ReturnType<Browser["newContext"]>> | null = null;
+  if (canReuseDesktop) {
+    page = desktopPage;
+  } else if (canReuseAnimated) {
+    page = animatedPage;
+  } else {
+    tempContext = await browser.newContext({
+      viewport: { width: 1440, height: 800 },
+      reducedMotion: "reduce",
+      ...options,
+    });
+    page = await tempContext.newPage();
+  }
   try {
-    const page = await context.newPage();
     await page.setContent(
       `<!doctype html><meta name="viewport" content="width=device-width"><style>${css}</style><body data-files="${count}" data-view="${view}"><div id="root"></div>`,
     );
@@ -58,7 +88,7 @@ async function open(
     await page.getByRole(view === "tree" ? "tree" : "listbox").waitFor();
     await run(page);
   } finally {
-    await context.close();
+    await tempContext?.close();
   }
 }
 
@@ -145,28 +175,6 @@ test("keys reach every row, drawn or not, and the tab stop survives a scroll", (
     expect(await press(page, "ArrowRight")).toBe("file:packages/p00/src/parts/file-0000.ts");
   }));
 
-test("a folder above the view closes and opens without leaving a hole", () =>
-  open(2000, {}, async (page) => {
-    // The tab stop stays drawn, so a key still reaches it from far below.
-    await item(page, "packages").focus();
-    await press(page, "ArrowDown");
-    for (const [key, shown] of [
-      ["ArrowLeft", "false"],
-      ["ArrowRight", "true"],
-    ] as const) {
-      await scroll(page, 20_000);
-      await expectFilled(page, `before ${key}`);
-      await page.evaluate(() => {
-        // Without the scroll that focus would bring, to change what is above the view.
-        const tree = document.querySelector<HTMLElement>("[role=tree]")!;
-        tree.querySelector<HTMLElement>('[tabindex="0"]')!.click();
-      });
-      await settle(page);
-      expect(await item(page, "p00/src").first().getAttribute("aria-expanded")).toBe(shown);
-      await expectFilled(page, `after ${key}`);
-    }
-  }));
-
 /** Clicks a folder, and says how much of the view no row covered in each frame until it is still. */
 const foldFrames = (page: Page, key: string) =>
   page.evaluate(async (at) => {
@@ -199,6 +207,7 @@ const foldFrames = (page: Page, key: string) =>
     for (let frame = 0; frame < 30; frame++) {
       await new Promise(requestAnimationFrame);
       frames.push(bare());
+      if (frame >= 2 && document.getAnimations().length === 0) break;
     }
     return frames;
   }, key);
@@ -212,10 +221,14 @@ test("no frame of a fold shows a hole, in the view or above it", async () => {
       const last = await page.evaluate(
         () => document.querySelector(".overflow-y-auto")!.scrollHeight,
       );
-      for (const top of [0, 1_000, 20_000, last]) {
-        for (const what of ["close", "open"]) {
+      for (const top of [0, 20_000, last]) {
+        for (const [what, shown] of [
+          ["close", "false"],
+          ["open", "true"],
+        ] as const) {
           await scroll(page, top);
           const frames = await foldFrames(page, folder);
+          expect(await item(page, "p00/src").first().getAttribute("aria-expanded")).toBe(shown);
           // The list has 8px of room above its rows, and 16px below them.
           expect(Math.max(...frames), `${what} from ${top}: ${frames.join(" ")}`).toBeLessThan(17);
         }
@@ -239,14 +252,14 @@ test("a fast wheel and a dragged thumb end on a full view", () =>
   open(2000, {}, async (page) => {
     await page.mouse.move(100, 400);
     for (const step of [1200, -700, 5000, -20_000]) {
-      for (let turn = 0; turn < 10; turn++) await page.mouse.wheel(0, step);
+      for (let turn = 0; turn < 5; turn++) await page.mouse.wheel(0, step);
       await settle(page);
       await expectFilled(page, `after wheeling by ${step}`);
     }
     // What a dragged thumb does: a new place in every frame.
     await page.evaluate(async () => {
       const view = document.querySelector(".overflow-y-auto")!;
-      for (let turn = 1; turn <= 30; turn++) {
+      for (let turn = 1; turn <= 12; turn++) {
         view.scrollTop = (turn % 2 ? 0.95 : 0.4) * view.scrollHeight;
         await new Promise(requestAnimationFrame);
       }

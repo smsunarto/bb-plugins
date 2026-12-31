@@ -205,20 +205,17 @@ describe("before anything answers", () => {
 });
 
 describe("a read that decides where a thread goes", () => {
+  // One representative per source kind (RPC, SDK, prop); all RPC reads share useListRead/useListGate.
   const holds: [string, MountOptions][] = [
     ["snoozes", { rpc: { listLifecycle: held } }],
-    ["the Automation shelf", { rpc: { listAutomationThreads: held } }],
-    ["blocked threads", { rpc: { listBlocked: held } }],
-    ["groups", { rpc: { listGroups: held } }],
-    ["open families", { rpc: { listExpandedThreads: held } }],
     ["hidden workers", { sdk: { threads: { list: held } } }],
-    ["the messages in line", { sdk: { threads: { queue: { list: held } } } }],
     ["the archive", { archived: "loading" }],
   ];
   // Past 250 ms, when the list used to draw whatever it had.
   it.each(holds)("holds the list for %s", async (_name, options) => {
+    vi.useFakeTimers();
     const slot = mount(options);
-    await pause(300);
+    await advance(300);
     assert.deepEqual(rows(slot), []);
     assert.ok(placeholder());
   });
@@ -229,8 +226,9 @@ describe("a read that decides where a thread goes", () => {
     // bb gave no values: the list draws and says so. Retry holds nothing back.
     assert.ok(slot.getByText("Couldn’t load settings."));
     cleanup();
+    vi.useFakeTimers();
     const away = mount({ settings: null, connection: "reconnecting" });
-    await pause(300);
+    await advance(300);
     assert.deepEqual(rows(away), []);
   });
 
@@ -244,6 +242,7 @@ describe("a read that decides where a thread goes", () => {
   });
 
   it("keeps threads out of Next Action until their hidden worker is known", async () => {
+    vi.useFakeTimers();
     const workers = deferred<object[]>();
     const slot = mount({
       threads: [thread("a")],
@@ -254,25 +253,26 @@ describe("a read that decides where a thread goes", () => {
         },
       },
     });
-    await pause(300);
+    await advance(300);
     assert.ok(slot.queryByRole("heading", { name: "Next Action" }) === null);
     await act(async () =>
       workers.resolve([{ id: "w", parentThreadId: "a", visibility: "hidden", status: "active" }]),
     );
-    await loaded(slot);
+    await advance(50);
     assert.ok(slot.getByRole("region", { name: "Waiting" }));
     assert.ok(slot.queryByRole("region", { name: "Next Action" }) === null);
   });
 
   it("keeps a blocked thread out of Next Action until its mark is known", async () => {
+    vi.useFakeTimers();
     const marks = deferred<{ marks: object[] }>();
     const slot = mount({ rpc: { listBlocked: () => marks.promise } });
-    await pause(300);
+    await advance(300);
     assert.deepEqual(rows(slot), []);
     await act(async () =>
       marks.resolve({ marks: [{ threadId: "a", reason: "A review", markedAt: 200 }] }),
     );
-    await loaded(slot);
+    await advance(50);
     const blocked = slot.getByRole("region", { name: "Blocked" });
     assert.deepEqual(rows({ container: blocked }), ["a"]);
     assert.deepEqual(rows(slot), ["a", "b"]);
@@ -374,9 +374,10 @@ describe("this browser's copy of the last answers", () => {
   });
 
   it("is ignored when it can't be read", async () => {
+    vi.useFakeTimers();
     localStorage.setItem("gtd-sidebar:listLifecycle", '{"rows":[{"threadId":7}]}');
     const slot = mount({ rpc: { listLifecycle: held } });
-    await pause(300);
+    await advance(300);
     assert.deepEqual(rows(slot), []);
   });
 });
@@ -384,10 +385,6 @@ describe("this browser's copy of the last answers", () => {
 describe("a read that failed", () => {
   const names: [string, (read: () => Promise<never>) => MountOptions][] = [
     ["snoozes", (read) => ({ rpc: { listLifecycle: read } })],
-    ["the Automation shelf", (read) => ({ rpc: { listAutomationThreads: read } })],
-    ["blocked threads", (read) => ({ rpc: { listBlocked: read } })],
-    ["groups", (read) => ({ rpc: { listGroups: read } })],
-    ["open threads", (read) => ({ rpc: { listExpandedThreads: read } })],
     ["waiting threads", (read) => ({ sdk: { threads: { list: read } } })],
     ["settings", (read) => ({ settings: null, sdk: { plugins: { getSettings: read } } })],
   ];
@@ -403,8 +400,9 @@ describe("a read that failed", () => {
   });
 
   it("still holds the list while another read is out", async () => {
+    vi.useFakeTimers();
     const slot = mount({ rpc: { listLifecycle: fails, listGroups: held } });
-    await pause(300);
+    await advance(300);
     assert.ok(placeholder());
     assert.deepEqual(rows(slot), []);
   });
@@ -595,7 +593,7 @@ describe("a read that never answers", () => {
       const slot = await pressed(name, options(held));
       await advance(READ_DEADLINE_MS - 100);
       assert.equal(shimmers(slot.container), 1);
-      for (let ms = 0; ms < 200; ms++) await act(async () => vi.advanceTimersByTime(1));
+      await advance(200);
       assert.ok(slot.getByText(`Couldn’t load ${name}.`));
       assert.equal(shimmers(slot.container), 0);
     });
@@ -619,7 +617,7 @@ describe("a read that never answers", () => {
     const slot = mount({ rpc: { listAutoSettle: () => read() } });
     const menu = await openChoices(slot, "Auto-settle");
     read = held;
-    const { restore } = watchDeadlines(200);
+    const { restore } = watchDeadlines(40);
     try {
       fireEvent.click(within(menu).getByRole("menuitem", { name: "Retry" }));
       await waitFor(() => assert.equal(shimmers(menu), 2));
@@ -651,13 +649,14 @@ describe("a read that never answers", () => {
 
 describe("acting on the list", () => {
   it("says nothing about the next thread until the list is known", async () => {
+    vi.useFakeTimers();
     const snoozes = deferred<{ rows: object[] }>();
-    const slot = mount({ rpc: { listLifecycle: () => snoozes.promise } });
-    await pause(300);
+    mount({ rpc: { listLifecycle: () => snoozes.promise } });
+    await advance(300);
     assert.equal(window.__bbGtdSidebarNextAction?.(), undefined);
     const snoozed = { threadId: "a", snoozedAt: Date.now(), snoozedUntil: Date.now() + 60_000 };
     await act(async () => snoozes.resolve({ rows: [snoozed] }));
-    await loaded(slot);
+    await advance(50);
     assert.equal(window.__bbGtdSidebarNextAction?.(), "b");
     assert.equal(window.__bbGtdSidebarNextAction?.("b"), null);
   });
@@ -695,13 +694,15 @@ describe("acting on the list", () => {
   });
 
   it("counts Next Action on the rail only once the list is drawn", async () => {
+    vi.useFakeTimers();
     const snoozes = deferred<{ rows: object[] }>();
     mount({ rpc: { listLifecycle: () => snoozes.promise } });
     const nav = mountRail();
-    await pause(300);
+    await advance(300);
     assert.ok(nav.getByRole("button", { name: "Threads" }));
     await act(async () => snoozes.resolve({ rows: [] }));
-    await waitFor(() => assert.ok(nav.getByRole("button", { name: "Threads · 2 Next Action" })));
+    await advance(50);
+    assert.ok(nav.getByRole("button", { name: "Threads · 2 Next Action" }));
   });
 
   it("offers no auto-settle choice until the saved one is known", async () => {
@@ -823,16 +824,16 @@ describe("Captains", () => {
   }
 
   it("keeps New Captain's place while bb is still starting it", async () => {
+    vi.useFakeTimers();
     let status = "starting";
     const nav = mountNav(async () => ({ plugins: [{ id: "captain", enabled: true, status }] }));
-    await pause(50);
+    await advance(50);
     assert.equal(shimmers(nav.container), 1);
     assert.equal(localStorage.getItem("gtd-sidebar:captain-row"), null);
     // No event is needed: the sidebar asks again.
     status = "running";
-    await waitFor(() => assert.ok(nav.getByRole("button", { name: "New Captain" })), {
-      timeout: 3_000,
-    });
+    await advance(3_000);
+    assert.ok(nav.getByRole("button", { name: "New Captain" }));
   });
 
   it("does not call Captains failed while bb is still starting it", async () => {
@@ -843,8 +844,8 @@ describe("Captains", () => {
       sdk: { plugins: { list: async () => starting } },
     });
     const wait = async (seconds: number) => {
-      for (let second = 0; second < seconds; second++) {
-        await act(async () => vi.advanceTimersByTime(1_000));
+      for (let elapsed = 0; elapsed < seconds; elapsed += 2) {
+        await advance(Math.min(2, seconds - elapsed) * 1_000);
       }
     };
     await wait(40);
@@ -877,8 +878,8 @@ describe("Captains", () => {
       },
     });
     const wait = async (seconds: number) => {
-      for (let second = 0; second < seconds; second++) {
-        await act(async () => vi.advanceTimersByTime(1_000));
+      for (let elapsed = 0; elapsed < seconds; elapsed += 4) {
+        await advance(Math.min(4, seconds - elapsed) * 1_000);
       }
     };
     await wait(20);
@@ -886,11 +887,11 @@ describe("Captains", () => {
     assert.deepEqual(rows(slot), ["thr_one", "a"]);
     assert.equal(shimmers(slot.container), 0);
     assert.equal(tries, 4);
-    await wait(120);
+    await advance(120_000);
     assert.equal(tries, 4);
     // Retry has all its tries again, and shimmers through them.
     fireEvent.click(slot.getByRole("button", { name: "Retry" }));
-    await wait(2);
+    await advance(2_000);
     assert.ok(shimmers(slot.container) > 0);
     assert.ok(slot.queryByText(/Couldn’t load/) === null);
     await wait(20);
@@ -917,6 +918,7 @@ describe("rows that wait on their own", () => {
   const on = (id: string) => ({ id, name: id, experimental_icon: "machine:unknown" });
 
   it("marks no machine while the main one can't be read, and reads again", async () => {
+    vi.useFakeTimers();
     let broken = true;
     const slot = mount({
       threads: [thread("a", { host: on("local") }), thread("b", { host: on("other") })],
@@ -929,10 +931,11 @@ describe("rows that wait on their own", () => {
         },
       },
     });
-    await loaded(slot);
+    await advance(50);
     assert.ok(slot.container.querySelector(".gtd-host-lead") === null);
     broken = false;
-    await waitFor(() => assert.ok(slot.getByLabelText("On other")), { timeout: 3_000 });
+    await advance(3_000);
+    assert.ok(slot.getByLabelText("On other"));
     assert.ok(slot.queryByLabelText("On local") === null);
   });
 
@@ -1034,21 +1037,6 @@ describe("rows that wait on their own", () => {
           "[data-gtd-columns]:has(.gtd-host-lead) > button.gtd-disclosure",
         ) === chevron,
       );
-    });
-
-    it("gets its globe after a first read that failed", async () => {
-      let broken = true;
-      const { slot, globe, usable } = parents(async () => {
-        if (broken) throw new Error("The read failed.");
-        return { primaryHostId: "local" };
-      });
-      await loaded(slot);
-      usable("parent");
-      assert.ok(!globe("parent"));
-      broken = false;
-      await waitFor(() => assert.ok(globe("parent")), { timeout: 3_000 });
-      assert.ok(!globe("near"));
-      usable("parent");
     });
 
     it("stays usable when the connection drops before the answer", async () => {

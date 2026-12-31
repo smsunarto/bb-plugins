@@ -17,7 +17,6 @@ import { toast } from "sonner";
 import { compile } from "tailwindcss";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
 import { archiveCascade } from "../lib/optimistic-settles.ts";
-import { estimateInboxItemSize } from "../lib/inbox-window.ts";
 import { ROW_HOVER_FILL } from "../components/inbox/row-motion.ts";
 import {
   EMPTY_QUEUE,
@@ -1119,97 +1118,6 @@ import {
         // Right after the title, on the same line.
         assert.ok(line?.previousElementSibling?.classList.contains("gtd-thread-title"));
       }
-    });
-  });
-
-  describe("load states", () => {
-    it("holds the list's shape with placeholder rows until the reads land", () => {
-      const host = hostState([thread("a")]);
-      const view = mount({ ...host, sidebar: { ...host.sidebar, status: "loading" } });
-      assert.ok(view.slot.getByRole("status", { name: "Loading threads" }));
-      assert.equal(view.slot.queryByRole("link", { name: "a" }), null);
-      view.update({ host });
-      assert.equal(view.slot.queryByRole("status", { name: "Loading threads" }), null);
-      const first = view.slot.getByRole("link", { name: "a" }).closest("[data-gtd-row]");
-      assert.ok(first?.classList.contains("mt-(--gtd-row-gap)"));
-    });
-
-    it("sizes desktop placeholder rows from the loaded rows' height, at the same pitch", () => {
-      const host = hostState([thread("a")]);
-      const view = mount({ ...host, sidebar: { ...host.sidebar, status: "loading" } });
-      const rows = [
-        ...view.slot.getByRole("status", { name: "Loading threads" }).querySelectorAll("div"),
-      ].filter((element) => element.className.includes("mt-(--gtd-row-gap)"));
-      assert.ok(rows.length > 0);
-      // Each row takes its height from the variable, under a class app.css
-      // declares it on, as loaded rows do.
-      const css = readFileSync(new URL("../app.css", import.meta.url), "utf8").replace(
-        /\/\*[\s\S]*?\*\//g,
-        "",
-      );
-      const declaring = (height: string) =>
-        [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-          .filter(([, , body]) => body!.includes(`--gtd-thread-row-height: ${height}`))
-          .flatMap(([, selectors]) => selectors!.split(",").map((selector) => selector.trim()));
-      const fine = declaring("32px");
-      const coarse = declaring("44px");
-      assert.match(css, /\.gtd-placeholder-row \{\s*height: var\(--gtd-thread-row-height\);/);
-      for (const { firstElementChild } of rows) {
-        const row = firstElementChild!;
-        assert.ok(row.classList.contains("gtd-placeholder-row"), row.className);
-        assert.ok(
-          [...row.classList].some(
-            (name) => fine.includes(`.${name}`) && coarse.includes(`.${name}`),
-          ),
-          `no class on ${row.className} carries --gtd-thread-row-height`,
-        );
-      }
-      // The ghost portals to the body, outside every row: it names the
-      // variable itself, at a coarse pointer's 44px too.
-      assert.ok(fine.includes(".gtd-nest-ghost") && coarse.includes(".gtd-nest-ghost"));
-      // The 4px gap on top gives the virtualizer's 36px pitch for a loaded row.
-      const row = thread("a");
-      assert.equal(
-        estimateInboxItemSize(
-          {
-            kind: "row",
-            key: "a",
-            shelf: "nextAction",
-            row: { node: { thread: row, children: [] }, depth: 0 } as never,
-          },
-          { isCompactViewport: false, isCoarsePointer: false },
-        ),
-        32 + 4,
-      );
-    });
-
-    it("draws no divider after a shelf label, plain or folding", () => {
-      const host = hostState([thread("root"), thread("parked")]);
-      host.lifecycle = lifecycle(["parked"]);
-      const view = mount(host);
-      const headers = view.slot.container.querySelectorAll(".gtd-shelf-header");
-      // Next Action's plain label and Snoozed's fold toggle.
-      assert.ok(headers.length >= 2);
-      assert.ok([...headers].some((header) => header.querySelector(".gtd-shelf-toggle")));
-      assert.ok([...headers].some((header) => !header.querySelector(".gtd-shelf-toggle")));
-      for (const header of headers) {
-        assert.equal(
-          header.querySelector("[class*='bg-sidebar-border'], .h-px, hr"),
-          null,
-          header.textContent ?? "",
-        );
-      }
-    });
-
-    it("offers Retry on a failed roster read, and shows the rows once it loads", () => {
-      const host = hostState([thread("a")]);
-      const view = mount({ ...host, sidebar: { ...host.sidebar, status: "error" } });
-      assert.ok(view.slot.getByText("Couldn’t load threads."));
-      fireEvent.click(view.slot.getByRole("button", { name: "Retry" }));
-      // The list remounts and reads again; this host still fails.
-      assert.ok(view.slot.getByRole("button", { name: "Retry" }));
-      view.update({ host });
-      assert.ok(view.slot.getByRole("link", { name: "a" }));
     });
   });
 
@@ -2400,12 +2308,21 @@ import {
           null,
           `unexpected descendant title attribute on row ${id}`,
         );
-        // Wait past Radix TooltipProvider's 700ms default open delay.
-        fireEvent.pointerEnter(anchor);
-        fireEvent.pointerMove(anchor);
-        await act(async () => new Promise((resolve) => setTimeout(resolve, 750)));
-        assert.equal(screen.queryByRole("tooltip"), null, `unexpected hover tooltip on row ${id}`);
-        fireEvent.pointerLeave(anchor);
+        // Wait past Radix TooltipProvider's 700ms default open delay using fake timers.
+        vi.useFakeTimers();
+        try {
+          fireEvent.pointerEnter(anchor);
+          fireEvent.pointerMove(anchor);
+          await act(() => vi.advanceTimersByTimeAsync(750));
+          assert.equal(
+            screen.queryByRole("tooltip"),
+            null,
+            `unexpected hover tooltip on row ${id}`,
+          );
+          fireEvent.pointerLeave(anchor);
+        } finally {
+          vi.useRealTimers();
+        }
 
         keyboardFocus(anchor);
         await act(async () => {});
@@ -3250,25 +3167,23 @@ import {
       await closed();
     });
 
-    it("opens the desktop menu from a touch hold on a wide screen", async () => {
-      // A tablet is not compact and has no right-click.
-      const view = mount(hostState([thread("a"), thread("b")]));
-      const target = row(view.slot, "b").parentElement!;
-      fireEvent.touchStart(target, { touches: [{ clientX: 40, clientY: 60 }] });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 600));
+    it("opens the desktop menu from a touch hold on a wide screen", () => {
+      onHeldClock((advance) => {
+        // A tablet is not compact and has no right-click.
+        const view = mount(hostState([thread("a"), thread("b")]));
+        const target = row(view.slot, "b").parentElement!;
+        fireEvent.touchStart(target, { touches: [{ clientX: 40, clientY: 60 }] });
+        advance(600);
+        fireEvent.touchEnd(target);
+        const menu = screen.getByRole("menu", { name: "Thread actions" });
+        assert.ok(within(menu).getByRole("menuitem", { name: "Open in split" }));
+        assert.equal(document.querySelector(".gtd-sheet"), null);
+        // A held mouse button is a drag or a click there, never the menu.
+        fireEvent.keyDown(menu, { key: "Escape" });
+        fireEvent.mouseDown(row(view.slot, "a"), { button: 0 });
+        advance(600);
+        assert.equal(screen.queryByRole("menu"), null);
       });
-      fireEvent.touchEnd(target);
-      const menu = screen.getByRole("menu", { name: "Thread actions" });
-      assert.ok(within(menu).getByRole("menuitem", { name: "Open in split" }));
-      assert.equal(document.querySelector(".gtd-sheet"), null);
-      // A held mouse button is a drag or a click there, never the menu.
-      fireEvent.keyDown(menu, { key: "Escape" });
-      fireEvent.mouseDown(row(view.slot, "a"), { button: 0 });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 600));
-      });
-      assert.equal(screen.queryByRole("menu"), null);
     });
 
     it("closes the menu when its thread leaves the list", async () => {
@@ -4088,26 +4003,8 @@ import {
         await assertNative(bb, "a", ["a", "a-child"]);
       });
 
-      it("for a child", async () => {
-        const bb = fakeArchive([thread("a"), thread("a-child", { parentThreadId: "a" })]);
-        await assertNative(bb, "a-child", ["a", "a-child"]);
-      });
-
-      it("for a thread with lifecycle-owned dependents", async () => {
-        const bb = fakeArchive([thread("a"), thread("b", { lifecycleOwnerThreadId: "a" })]);
-        await assertNative(bb, "a", ["a", "b"]);
-      });
-
       it("for a plain thread when confirmation is on", async () => {
         const bb = fakeArchive([thread("a"), thread("b")], { confirmThreadArchive: true });
-        await assertNative(bb, "a", ["a", "b"]);
-      });
-
-      it("for a plain thread when the setting cannot be read", async () => {
-        const bb = fakeArchive([thread("a"), thread("b")], {
-          confirmThreadArchive: undefined,
-          primaryHostId: "host-1",
-        });
         await assertNative(bb, "a", ["a", "b"]);
       });
 

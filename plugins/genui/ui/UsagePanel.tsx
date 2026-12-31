@@ -20,6 +20,11 @@ const TOUCH = "max-md:min-h-11 pointer-coarse:min-h-11";
 const cache = new QueryClient();
 const queryKey = ["genui-usage"];
 
+/** Clears cached usage query state (used by unit tests between cases). */
+export function resetUsageCache(): void {
+  cache.clear();
+}
+
 /** The server answered that it has no numbers, and why. */
 class CountError extends Error {}
 
