@@ -348,6 +348,7 @@ agent's renames.
 - Drag a card to a split pane, or Cmd/Ctrl-click to open one.
 - Drag a card onto another to nest it, or onto a project header to un-nest it.
 - Drag a project group header onto another group to reorder the project in bb.
+- Cmd-drag a pinned icon in the rail (Ctrl-drag off macOS), or press Option/Alt+Up or Down on it, to move it. The order is bb's own navigation order.
 - bb's search, its thread shortcuts, and modifier-click split-open all keep working.
 
 ## Configuration

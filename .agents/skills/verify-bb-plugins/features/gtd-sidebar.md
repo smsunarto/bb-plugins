@@ -48,6 +48,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - `gtd-keyboard` drives rows by keyboard: `Tab` to park buttons, `Shift+F10` menus, arrow keys through families, and bb's thread jump keys.
 - `gtd-capy-navigation` registers `GTD Sidebar (Capy List)` as an alternative sidebar navigation.
 - `gtd-rail-pins` puts a navigation item on the rail, or takes it off, from the pin at the end of its row in the rail's `More` menu.
+- `gtd-rail-reorder` moves a pinned rail icon by Cmd-drag (Ctrl-drag off macOS) or Option/Alt+Up and Down.
 - `gtd-search` opens every shelf and group while bb's sidebar search has a query.
 - `gtd-captain-rows` keeps Captain threads open: Settle and Snooze stay disabled, and a `Needs you` count shows on the row.
 - `gtd-row-badges` draws other plugins' row badges as chips after the title.
@@ -210,6 +211,10 @@ Preconditions:
   - **Failed save.** Run `network route "**/plugins/gtd-sidebar/settings*" --abort`, then press a pin. It goes back, the menu shows `Could not save settings. Try again.`, and `More` draws `!`. Run `network unroute` and press it again to clear the message.
   - **Tooltip and hover.** Headless Chrome shows `Pin to rail` / `Unpin from rail` on a hovered pin, but the row's hover fill needs `(hover: hover)`.
   - Restore the recorded value with `"$TB" plugin config gtd-sidebar set railVisibility "<value>"`.
+- **Rail reorder (`gtd-rail-reorder`).** Record `"$TB" settings ui get <key> --json` for `sidebar.pluginPanelOrder` and `sidebar.visiblePluginPanels`, which bb writes along with the order, and `railVisibility` as above. Hold Ctrl on Linux and drag a rail icon at least 8px along the rail.
+  - The icon lifts, its neighbors slide, and the drop holds after a reload. The first move adds `custom-order=Always show` to `railVisibility`; the order goes to `sidebar.pluginPanelOrder`, which stays as it was when the icons land in the order bb already had.
+  - Escape, or a drop beside the rail, puts the icon back and opens nothing.
+  - Restore all three: `"$TB" settings ui set <key> '<json list>'` for the two bb keys, and `railVisibility`.
 - **Proof.** Capture the sidebar before and after each mutation with `agent-browser --session "$RUN" screenshot "$EV/gtd-<state>.png"` and `agent-browser --session "$RUN" snapshot -i -c -s '[data-gtd-sidebar-thread-list]' > "$EV/gtd-<state>.snapshot.txt"`.
 - **Cleanup.** Run `"$TB" project delete <alpha-id> --yes` and `"$TB" project delete <beta-id> --yes`, then remove `$FX`.
 - **Restore.** Return every key in `$EV/gtd-settings-before.json` you changed (the mirrored `automaticallyNameThreads` and `mobileHaptics` are `true`, not the plugin defaults) and the project order. Record `"$TB" settings ui list --json` before the run and diff it after. Run `bun scripts/phone-shot.ts stop --session "$RUN-phone"` if you started it, close `$RUN-phone`, and remove your `customAgents` entry.
