@@ -29,7 +29,7 @@ export function isContextMention(mention: {
   );
 }
 
-export function contextMentionKey(mention: PluginMention): string {
+function contextMentionKey(mention: PluginMention): string {
   return `${mention.pluginId}:${mention.provider}`;
 }
 

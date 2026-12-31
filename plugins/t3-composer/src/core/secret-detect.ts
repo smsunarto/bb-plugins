@@ -177,7 +177,7 @@ export function isValidSecretVariableName(name: string): boolean {
   return SECRET_VARIABLE_NAME_REGEX.test(name);
 }
 
-export function isPublicEnvName(name: string): boolean {
+function isPublicEnvName(name: string): boolean {
   const upper = name.toUpperCase();
   return PUBLIC_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
 }

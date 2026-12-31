@@ -12,7 +12,7 @@ import { promptActionCommandFromAction, type PromptActionCommand } from "./promp
 type Prompt = Pick<ComposerDraftSnapshot, "text" | "mentions">;
 
 /** The prompt with `command` in front, in place of the command that leads it now. */
-export function withLeadingCommand(
+function withLeadingCommand(
   { text, mentions }: Prompt,
   { target, serializedText, trailingText }: PromptActionCommand,
 ): Prompt {

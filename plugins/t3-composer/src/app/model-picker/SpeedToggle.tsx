@@ -13,7 +13,7 @@ import { speedCycle, type SpeedTrait } from "../../core/traits";
  * item, so the panel's arrow keys reach it; the phone sheet's menu items drop their labels, so
  * there it is a plain button.
  */
-export function PanelIconButton(props: {
+function PanelIconButton(props: {
   large: boolean;
   label: string;
   tooltip: string;

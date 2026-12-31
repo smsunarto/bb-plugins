@@ -21,7 +21,7 @@ const COMPOSER_EDITOR_MAX_HEIGHT_BY_LAYOUT: Record<ComposerEditorLayout, string>
   "root-compose": "calc(var(--bb-shell-height, 100dvh) * 0.7 - 3rem)",
 };
 
-export function blurPromptEditor(editor: Editor | null | undefined): void {
+function blurPromptEditor(editor: Editor | null | undefined): void {
   editor?.view.dom.blur();
   window.getSelection()?.removeAllRanges();
 }

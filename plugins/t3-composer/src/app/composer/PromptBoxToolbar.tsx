@@ -52,7 +52,7 @@ function suppressTouchCompatibilityClick(ownerDocument: Document) {
   ownerDocument.addEventListener("keydown", clear, true);
 }
 
-export interface SendButton {
+interface SendButton {
   state: Submission["button"];
   /** What the send keys do, shown while there is no reason to show. */
   keys: string | undefined;
@@ -175,7 +175,7 @@ function PromptSubmitButton({ state, keys, onClick, onPointerDown, onTouchSubmit
   );
 }
 
-export interface VoiceButton {
+interface VoiceButton {
   input: ExperimentalComposerInput["voice"];
   /** Where the change between the row and the recording bar has come. */
   phase: ReturnType<typeof useVoiceActionTransition>;

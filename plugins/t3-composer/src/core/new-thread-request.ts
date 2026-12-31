@@ -126,7 +126,7 @@ function mapAttachmentToPromptInput(
   };
 }
 
-export function buildPromptInputFromDraft(draft: ComposerDraftSnapshot): NewThreadRequest["input"] {
+function buildPromptInputFromDraft(draft: ComposerDraftSnapshot): NewThreadRequest["input"] {
   const parts: NewThreadRequest["input"] = [];
   if (draft.text.trim().length > 0 || draft.mentions.length > 0) {
     parts.push({

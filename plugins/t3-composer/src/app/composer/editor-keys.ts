@@ -3,7 +3,7 @@ import { isImeComposing, isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 /** How long after a composition ends Safari may still send the keydown that ended it. */
 const SAFARI_POST_COMPOSITION_KEYDOWN_WINDOW_MS = 500;
 
-export function isIPadOSWebKit(): boolean {
+function isIPadOSWebKit(): boolean {
   if (typeof navigator === "undefined") return false;
   const isAppleWebKit =
     /Apple Computer/u.test(navigator.vendor) && /\bAppleWebKit\//u.test(navigator.userAgent);

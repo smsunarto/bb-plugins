@@ -10,7 +10,7 @@ import type { HandPicks } from "../new-thread/pick-by-hand";
  * other values with it, such as the model on a machine that lacks the old one: only the value
  * the user reached for counts. bb resets the pickers for a new project, which picks none.
  */
-export function changedByHand(before: ComposerSelection, after: ComposerSelection): Picked | null {
+function changedByHand(before: ComposerSelection, after: ComposerSelection): Picked | null {
   if (after.projectId !== before.projectId) return null;
   if (JSON.stringify(after.environment) !== JSON.stringify(before.environment)) {
     const was = placementOf(before.environment);

@@ -36,7 +36,7 @@ const QUERY_KEYS = [
 
 const THREAD_PATH_REGEX = /^\/(?:projects\/[^/]+\/)?threads\/([^/?#]+)/u;
 
-export function threadIdFromPathname(pathname: string): string | null {
+function threadIdFromPathname(pathname: string): string | null {
   const match = THREAD_PATH_REGEX.exec(pathname);
   return match?.[1] ? decodeURIComponent(match[1]) : null;
 }

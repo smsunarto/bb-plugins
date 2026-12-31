@@ -29,7 +29,7 @@ export interface Traits {
   daybreak: AgentSwitchTrait | null;
 }
 
-export const DAYBREAK_OPTION_ID = "daybreak";
+const DAYBREAK_OPTION_ID = "daybreak";
 
 export const DEFAULT_SERVICE_TIER = "default";
 

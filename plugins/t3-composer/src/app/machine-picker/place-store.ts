@@ -2,7 +2,7 @@ import type { PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
 import type { EnvironmentProvider, Host, Project } from "../../core/placement";
 import { ResourceCache, type Resource } from "./resource-cache";
 
-export type ProjectSummary = Awaited<ReturnType<PluginBrowserBbSdk["projects"]["list"]>>[number];
+type ProjectSummary = Awaited<ReturnType<PluginBrowserBbSdk["projects"]["list"]>>[number];
 
 export interface Places {
   projects: readonly ProjectSummary[];
