@@ -17,6 +17,7 @@ import {
   EVERYTHING,
   applyPluginAction,
   composerInUse,
+  drawsUi,
   LAYOUT,
   SHARED,
   assertReservation,
@@ -331,15 +332,42 @@ describe("plugins", () => {
       expect(report).toEqual({ applied: [], failed: [`${kind} bb--composer`], exceptions: [] });
   });
 
-  test("the composer in use is the pick, else the installed one, else bb's own", () => {
+  test("the composer in use is the exact pick, else the installed one, else bb's own", () => {
     const own = plugin("bb--composer");
     const t3 = plugin("t3-composer");
-    expect(composerInUse([t3], "__automatic__")).toBe("t3-composer");
-    expect(composerInUse([own, t3], "__automatic__")).toBe("t3-composer");
-    expect(composerInUse([own, t3], "bb--composer/composer")).toBe("bb--composer");
-    expect(composerInUse([t3], "bb--composer/composer")).toBe("t3-composer");
-    expect(composerInUse([own], "__automatic__")).toBe("bb--composer");
+    const all = [own, t3, plugin("monokai")];
+    expect(composerInUse(all, "bb--composer/composer")).toBe("bb--composer/composer");
+    // Automatic, a stale key, a bare plugin id, another plugin's key, and no value.
+    for (const pick of [
+      "__automatic__",
+      "bb--composer/retired",
+      "bb--composer",
+      "monokai/theme",
+      undefined,
+    ])
+      expect(composerInUse(all, pick)).toBe("t3-composer/composer");
+    expect(composerInUse([t3], "bb--composer/composer")).toBe("t3-composer/composer");
+    expect(composerInUse([own], "__automatic__")).toBe("bb--composer/composer");
     expect(composerInUse([], "__automatic__")).toBeNull();
+  });
+
+  test("a running plugin whose frontend bb skips does not count as the composer", () => {
+    const own = plugin("bb--composer", {
+      status: "running",
+      app: { bundle: { compatible: true } },
+    });
+    const t3 = (over: Partial<Plugin>) =>
+      plugin("t3-composer", { ...own, id: "t3-composer", ...over });
+    const drawn = (over: Partial<Plugin>) =>
+      composerInUse([own, t3(over)].filter(drawsUi), "__automatic__");
+    expect(drawn({})).toBe("t3-composer/composer");
+    for (const over of [
+      { app: { bundle: null } },
+      { app: { bundle: { compatible: false } } },
+      { status: "error" },
+      { enabled: false },
+    ])
+      expect(drawn(over)).toBe("bb--composer/composer");
   });
 
   test("a setting that defaults to a path marks its plugin for isolation", () => {

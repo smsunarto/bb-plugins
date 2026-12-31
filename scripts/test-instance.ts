@@ -116,6 +116,8 @@ export type Plugin = {
   enabled: boolean;
   version: string;
   status?: string;
+  /** `bundle` is null when the frontend did not build. */
+  app?: { bundle: { compatible: boolean } | null };
   source: string;
   rootDir: string;
 };
@@ -454,17 +456,23 @@ export function applyPluginAction(
   return result.ok;
 }
 
-/** The one installed plugin that draws a composer; bb registers composers only in the browser. */
-const COMPOSER = "t3-composer";
+/**
+ * Every composer, in the order bb picks one by itself: installed, then its own.
+ * Listed here because bb registers composers only in the browser.
+ */
+const COMPOSERS = ["t3-composer/composer", "bb--composer/composer"];
+
+/** Whether bb's browser loads the plugin's frontend; one that failed to build can still be running. */
+export const drawsUi = (plugin: Plugin): boolean =>
+  plugin.enabled && plugin.status === "running" && plugin.app?.bundle?.compatible === true;
 
 /**
- * The plugin bb should draw the composer with: the picked one when it is on,
- * else an installed composer, else bb's own. Null when none is on.
+ * The composer bb should draw: the pick when it is exactly the key of one that
+ * is on, else the first that is on. Null when none is.
  */
 export function composerInUse(on: Plugin[], pick: Json | undefined): string | null {
-  const picked = typeof pick === "string" ? pick.split("/")[0] : undefined;
-  const ids = new Set(on.map((plugin) => plugin.id));
-  return [picked, COMPOSER, "bb--composer"].find((id) => id && ids.has(id)) ?? null;
+  const keys = COMPOSERS.filter((key) => on.some((plugin) => key.startsWith(`${plugin.id}/`)));
+  return keys.find((key) => key === pick) ?? keys[0] ?? null;
 }
 
 type Shortcut = {
@@ -1448,10 +1456,7 @@ function checkComposer({ state, report, live }: Mirror): void {
     live.filter((plugin) => plugin.enabled),
     pick(liveRead<Ui>(read)),
   );
-  const actual = composerInUse(
-    testPlugins(state).filter((plugin) => plugin.enabled && plugin.status === "running"),
-    pick(testJson<Ui>(state, read)),
-  );
+  const actual = composerInUse(testPlugins(state).filter(drawsUi), pick(testJson<Ui>(state, read)));
   if (actual !== wanted)
     report.failed.push(`composer: test uses ${actual ?? "none"}, live ${wanted ?? "none"}`);
 }
