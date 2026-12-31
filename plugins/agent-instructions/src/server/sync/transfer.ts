@@ -68,8 +68,12 @@ export const fetchFiles = Effect.fnUntraced(function* (
   while (remaining.length > 0) {
     const asked = remaining.slice(0, FILES_PER_CALL);
     const { files, missing } = yield* mirror.readFiles(asked);
-    const answered = new Set(missing);
-    for (const file of files.filter(({ path }) => asked.includes(path))) {
+    // An answer only counts for a path this call asked for. Taking the machine's word that a later
+    // one is missing would skip reading it, and so lose an edit that a push then overwrites.
+    const wanted = new Set(asked);
+    const answered = new Set(missing.filter((path) => wanted.has(path)));
+    for (const file of files) {
+      if (!wanted.has(file.path)) continue;
       answered.add(file.path);
       const bytes = Buffer.from(file.base64, "base64");
       const reason = unusable(file, bytes, expected);

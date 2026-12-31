@@ -342,7 +342,7 @@ const make = Effect.fnUntraced(function* ({ rewatchAfter }: { rewatchAfter: Dura
   /** Where agents on `hostId` edit the files: the source folder on the server, else its mirror. */
   const editablePath = Effect.fnUntraced(function* (hostId: string | undefined) {
     const primary = yield* hosts.primaryId;
-    if (hostId === undefined || hostId === primary)
+    if (!hostId || hostId === primary)
       return { hostId: hostId ?? primary, path: source.sourceDir, role: "server" as const };
     const machine = machineOf(hostId);
     machine.mirrorDir ??= (yield* mirrorOn(hosts.client, hostId).info).mirrorDir;

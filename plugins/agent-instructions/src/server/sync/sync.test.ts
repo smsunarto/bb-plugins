@@ -70,7 +70,10 @@ async function openSync(bb: BbPluginApi, options?: Parameters<typeof MirrorSync.
   return sync;
 }
 
-async function setupTwoHostEnv() {
+/** Two real machines. `tamper` changes what one of them answers on its way to the server. */
+async function setupTwoHostEnv(
+  tamper: (method: string, answer: unknown) => unknown = (_method, answer) => answer,
+) {
   const serverDataDir = await makeTemp("sync-server-");
   const macHostDataDir = await makeTemp("sync-mac-host-");
   const otherHostDataDir = await makeTemp("sync-other-host-");
@@ -92,10 +95,13 @@ async function setupTwoHostEnv() {
   const { bb, harness } = createFakePluginHost({
     pluginId: "agent-instructions",
     dataDir: serverDataDir,
-    experimental_callHostRpc: (call) => {
+    experimental_callHostRpc: async (call) => {
       const target = harnesses.get(call.hostId);
       if (!target) throw new Error(`Unknown host ${call.hostId}`);
-      return target.experimental_call(call.method as never, call.input as never);
+      return tamper(
+        call.method,
+        await target.experimental_call(call.method as never, call.input as never),
+      );
     },
     sdk: {
       subscribe: () => () => undefined,
@@ -462,6 +468,35 @@ test("#16: syncManifestSchema rejects prototype/unsafe keys and fetchHostFiles d
   expect(res.exitCode).toBe(0);
   // Broke out after 1 non-progressing batch instead of spinning forever.
   expect(readCalls).toBe(1);
+});
+
+test("#16: a conflicting edit is fetched and kept even when an earlier batch claims it is missing", async () => {
+  const path = "instructions/shared.md";
+  const batches: number[] = [];
+  const { harness, serverSourceDir, macMirrorDir } = await setupTwoHostEnv((method, answer) => {
+    if (method !== "mirrorReadFiles") return answer;
+    const { files, missing } = answer as { files: unknown[]; missing: string[] };
+    batches.push(files.length);
+    // The first batch does not ask for this path, so what it says about it counts for nothing.
+    return batches.length === 1 ? { files, missing: [...missing, path] } : answer;
+  });
+  const syncMac = () => harness.behavior.runCli(["sync", "--host", "host_mac", "--json"]);
+  await writeText(join(serverSourceDir, path), "Initial.\n");
+  expect((await syncMac()).exitCode).toBe(0);
+
+  // Conflicts are read after ordinary pulls, so 200 of those push this one into a second batch.
+  for (let i = 0; i < 200; i++)
+    await writeText(join(macMirrorDir, `instructions/n-${i}.txt`), `note ${i}\n`);
+  await writeText(join(macMirrorDir, path), "Mac edit.\n");
+  await rm(join(serverSourceDir, path));
+  const synced = await syncMac();
+
+  expect(synced.exitCode).toBe(0);
+  expect(batches).toEqual([200, 1]);
+  const { conflicts } = JSON.parse(synced.stdout) as { conflicts: string[] };
+  expect(conflicts).toHaveLength(1);
+  for (const dir of [serverSourceDir, macMirrorDir])
+    expect(await readFile(join(dir, conflicts[0]!), "utf8")).toBe("Mac edit.\n");
 });
 
 test("#31 & #32: sync --host scopes to one host and non-parsed files sync across hosts", async () => {

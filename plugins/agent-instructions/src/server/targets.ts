@@ -11,7 +11,7 @@ const make = Effect.gen(function* () {
 
   /** The machine and workspace path of the thread that ran a command. */
   const callerEnvironment = Effect.fnUntraced(function* (threadId: string | undefined) {
-    if (threadId === undefined) return undefined;
+    if (!threadId) return undefined;
     const { environmentId } = yield* attempt(() => bb.sdk.threads.get({ threadId }));
     if (!environmentId) return undefined;
     const { hostId, path } = yield* attempt(() => bb.sdk.environments.get({ environmentId }));
