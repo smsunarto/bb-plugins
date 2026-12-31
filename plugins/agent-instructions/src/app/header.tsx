@@ -123,7 +123,7 @@ export function HeaderTitle({ route }: { route: Route }) {
 
 /**
  * An item's on switch. bb Monokai draws every button in a phone's title bar as a 44px circle, so
- * there the switch is drawn inside its button instead of being the button.
+ * there the switch is drawn inside its button, at the shared one's size, instead of being the button.
  */
 function TitleSwitch({
   label,
@@ -159,13 +159,11 @@ function TitleSwitch({
       <span
         aria-hidden
         className={cn(
-          "flex h-4.5 w-8 items-center rounded-full p-0.5",
-          checked ? "justify-end bg-foreground" : "bg-input",
+          "flex h-4 w-7 items-center rounded-full p-0.5",
+          checked ? "justify-end bg-foreground" : "bg-muted inset-ring inset-ring-input",
         )}
       >
-        <span
-          className={cn("size-3.5 rounded-full", checked ? "bg-background" : "bg-foreground")}
-        />
+        <span className={cn("size-3 rounded-full", checked ? "bg-background" : "bg-foreground")} />
       </span>
     </button>
   );
