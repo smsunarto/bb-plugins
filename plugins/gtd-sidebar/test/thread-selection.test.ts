@@ -377,7 +377,7 @@ describe("menu", () => {
       "Snooze until tomorrowAnd any hidden subthreads",
       "Pin",
       "Mark unread",
-      "Delete 3 threads",
+      "Delete 3 threadsAnd any hidden subthreads",
       "Clear selection",
     ]);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
@@ -451,7 +451,12 @@ describe("menu", () => {
     click("a", TOGGLE);
     click("done", TOGGLE);
     openMenu(link("a"));
-    assert.deepEqual(items(), ["Pin", "Mark unread", "Delete 2 threads", "Clear selection"]);
+    assert.deepEqual(items(), [
+      "Pin",
+      "Mark unread",
+      "Delete 2 threadsAnd any hidden subthreads",
+      "Clear selection",
+    ]);
   });
 
   it("says when an action takes along subthreads that aren't selected", async () => {
@@ -468,6 +473,7 @@ describe("menu", () => {
       "Settle 2 threadsArchives them and at least 2 subthreads",
       "Snooze until tomorrowAnd at least 2 subthreads",
     ]);
+    assert.ok(items().includes("Delete 2 threadsAnd at least 2 subthreads"));
   });
 });
 

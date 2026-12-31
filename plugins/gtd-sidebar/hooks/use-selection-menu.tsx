@@ -142,11 +142,9 @@ export function useSelectionMenu({
       );
     };
 
-    /** Snooze and Wake take each thread's whole family. */
-    const withFamilies = (label: string) => ({
-      label,
-      detail: `And ${subthreads(alongside((id) => rosterFamilyIds(threads, id)))}`,
-    });
+    /** Snooze, Wake and Delete take each thread's whole family. */
+    const familyDetail = `And ${subthreads(alongside((id) => rosterFamilyIds(threads, id)))}`;
+    const withFamilies = (label: string) => ({ label, detail: familyDetail });
     move(
       "settle",
       (label) => {
@@ -242,6 +240,8 @@ export function useSelectionMenu({
       {
         key: "selection/delete",
         label: `Delete ${threadCount(ids.length)}`,
+        // bb deletes the whole tree, and its dialog counts only the threads it shows.
+        detail: familyDetail,
         icon: registryIcon("Trash2"),
         destructive: true,
       },
