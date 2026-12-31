@@ -2,6 +2,8 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -53,9 +55,13 @@ const ACCESSIBILITY = {
 interface Reorder {
   /** False in the phone layout and until the saved settings are known. */
   enabled: boolean;
+  lifted: boolean;
   step: (id: string, by: 1 | -1) => void;
 }
-const ReorderContext = createContext<Reorder>({ enabled: false, step: () => {} });
+const ReorderContext = createContext<Reorder>({ enabled: false, lifted: false, step: () => {} });
+
+/** Whether an icon is being dragged. */
+export const useIconLifted = () => useContext(ReorderContext).lifted;
 
 /** Cmd on a Mac, where Ctrl-press is a right-click, and Ctrl elsewhere. */
 function isReorderPress(event: PointerEvent): boolean {
@@ -63,29 +69,33 @@ function isReorderPress(event: PointerEvent): boolean {
   return /^(Mac|iP)/.test(navigator.platform) ? event.metaKey : event.ctrlKey;
 }
 
+/** Ends a press whose release may never be seen. dnd-kit cancels its drag on this, too. */
+const cancelPress = () => void document.dispatchEvent(new PointerEvent("pointercancel"));
+
 /**
  * Drops every click from the start of a drag until its button is released.
  * dnd-kit stops doing so soon after Escape, while the button can still be down.
+ * Abort the result to end it sooner.
  */
-function holdClicks() {
+function holdClicks(): AbortController {
   const released = new AbortController();
-  const on = <Type extends keyof WindowEventMap>(
-    type: Type,
-    listener: (event: WindowEventMap[Type]) => void,
-  ) => window.addEventListener(type, listener, { capture: true, signal: released.signal });
+  const on = (type: string, listener: (event: Event) => void) =>
+    window.addEventListener(type, listener, { capture: true, signal: released.signal });
   // The browser sends the click along with the release.
   const release = () => setTimeout(() => released.abort());
   on("pointerup", release);
   on("pointercancel", release);
   on("pointerdown", () => released.abort());
+  on("visibilitychange", cancelPress);
+  on("blur", (event) => {
+    // An element's blur passes here too.
+    if (event.target === window) cancelPress();
+  });
   on("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
   });
-  // Escape ends the drag and nothing else.
-  on("keydown", (event) => {
-    if (event.key === "Escape") event.preventDefault();
-  });
+  return released;
 }
 
 /** The rail's column of icons, in which the pinned `items` can be moved. */
@@ -106,10 +116,28 @@ export function RailReorder({
   const [status, setStatus] = useState("");
   const column = useRef<HTMLDivElement>(null);
   const bounds = useRef<DOMRect | null>(null);
+  const hold = useRef<AbortController | null>(null);
   const portalScope = usePortalScopeProps();
   const reducedMotion = usePrefersReducedMotion();
   const sensors = useSensors(useSensor(PointerSensor, SENSOR_OPTIONS));
-  const ids = useMemo(() => items.map((item) => item.id), [items]);
+  // A new badge brings new items. The same ids in the same order redraw no icon.
+  const sequence = JSON.stringify(items.map((item) => item.id));
+  const ids = useMemo<string[]>(() => JSON.parse(sequence), [sequence]);
+  useEffect(
+    () => () => {
+      if (hold.current && !hold.current.signal.aborted) cancelPress();
+    },
+    [],
+  );
+  useLayoutEffect(() => {
+    if (!lifted) return;
+    // Escape ends the drag and nothing else.
+    const keep = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") event.preventDefault();
+    };
+    window.addEventListener("keydown", keep, true);
+    return () => window.removeEventListener("keydown", keep, true);
+  }, [lifted]);
 
   const move = useCommittedEvent((id: string, to: number) => {
     const from = ids.indexOf(id);
@@ -118,8 +146,12 @@ export function RailReorder({
     setStatus(`${items[from]!.label} moved to ${to + 1} of ${ids.length}`);
   });
   const reorder = useMemo<Reorder>(
-    () => ({ enabled, step: (id, by) => move(id, ids.indexOf(id) + by) }),
-    [enabled, ids, move],
+    () => ({
+      enabled,
+      lifted: lifted !== null,
+      step: (id, by) => move(id, ids.indexOf(id) + by),
+    }),
+    [enabled, lifted, ids, move],
   );
   // The pointer's own place counts: the icon it carries never leaves the rail sideways.
   const collision = useCallback<CollisionDetection>((args) => {
@@ -138,7 +170,8 @@ export function RailReorder({
       modifiers={VERTICAL}
       accessibility={ACCESSIBILITY}
       onDragStart={({ active }: DragStartEvent) => {
-        holdClicks();
+        hold.current?.abort();
+        hold.current = holdClicks();
         bounds.current = column.current!.closest("nav")!.getBoundingClientRect();
         setLifted(items.find((item) => item.id === active.id) ?? null);
       }}

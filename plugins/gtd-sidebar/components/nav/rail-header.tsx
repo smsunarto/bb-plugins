@@ -137,6 +137,9 @@ export function useRailOptions() {
           await sdk.plugins.updateSettings({ pluginId, values: await patch() });
         } catch {
           ok = false;
+          // A reload ends the request here, though it may still land. The page
+          // it closes runs no more timers, so it won't send bb the old order.
+          if (key === CUSTOM_ORDER) await new Promise((resolve) => setTimeout(resolve));
         }
         setFailed((keys) => ({ ...keys, [key]: !ok }));
         settled(ok);
@@ -151,28 +154,20 @@ export function useRailOptions() {
       return { railVisibility: [...others, id + "=" + (on ? ALWAYS : "More")].join(",") };
     }
     const pinned = (id: string) => pressed[id]?.on ?? savedPin(saved, id);
-    function saveCustomOrder(settled: (ok: boolean) => void) {
-      save(
-        CUSTOM_ORDER,
-        () => withEntry(CUSTOM_ORDER, true),
-        (ok) => {
-          if (ok) setPressed((pins) => ({ ...pins, [CUSTOM_ORDER]: { on: true, saved: true } }));
-          settled(ok);
-        },
-      );
-    }
-    function togglePin(id: string) {
-      const pin: PressedPin = { on: !pinned(id) };
+    /** Shows at once, then saves. A failed save takes it back along with `undo`. */
+    function setPin(id: string, on: boolean, undo?: () => void) {
+      const pin: PressedPin = { on };
       setPressed((pins) => ({ ...pins, [id]: pin }));
-      const patch = () => withEntry(id, pin.on);
-      save(id, patch, (ok) =>
+      const patch = () => withEntry(id, on);
+      save(id, patch, (ok) => {
         setPressed((pins) => {
           // A later press of the same pin replaced this one.
           if (pins[id] !== pin) return pins;
           const { [id]: _, ...rest } = pins;
           return ok ? { ...rest, [id]: { ...pin, saved: true } } : rest;
-        }),
-      );
+        });
+        if (!ok) undo?.();
+      });
     }
     const failure = Object.values(failed).includes(true)
       ? "Could not save settings. Try again."
@@ -207,9 +202,9 @@ export function useRailOptions() {
       failure,
       options,
       pinned,
-      togglePin,
+      togglePin: (id: string) => setPin(id, !pinned(id)),
       customOrder: pinned(CUSTOM_ORDER),
-      saveCustomOrder,
+      saveCustomOrder: (undo: () => void) => setPin(CUSTOM_ORDER, true, undo),
       state,
       retry,
       blank: !values,

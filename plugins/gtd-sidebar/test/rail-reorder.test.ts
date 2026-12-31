@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
-import { createElement, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  createElement,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type {
   ExperimentalSidebarNavigationItem,
   ExperimentalSidebarNavigationProps,
 } from "@get-bb/plugin-sdk/app";
-import { installReactDom, makeNavItem as item, setWindowMatchMedia } from "./helpers.ts";
+import { deferred, installReactDom, makeNavItem as item, setWindowMatchMedia } from "./helpers.ts";
 
 installReactDom();
 // jsdom's listeners take only its own signals.
@@ -60,6 +67,9 @@ function makeBb() {
     orders: [] as string[][],
     opened: [] as string[],
     splits: [] as string[],
+    /** The icons drawn, by item. */
+    drawn: [] as string[],
+    /** Runs before a settings write lands. Throw to fail it. */
     gate: async () => {},
     change(next: Partial<Shown>) {
       Object.assign(bb, next);
@@ -97,12 +107,20 @@ vi.doMock("@get-bb/plugin-sdk/app", () => ({
       activeItemId: null,
       isHomeActive: true,
       isShortcutModifierHeld: false,
-      actions: {
-        ...bb.actions,
-        // bb drops the calls of a component that has gone.
-        setOrder: (ids: readonly string[]) => mounted.current && bb.actions.setOrder(ids),
-      },
+      actions: useMemo(
+        () => ({
+          ...bb.actions,
+          // bb drops the calls of a component that has gone.
+          setOrder: (ids: readonly string[]) => mounted.current && bb.actions.setOrder(ids),
+        }),
+        [],
+      ),
     };
+  },
+  experimental_SidebarNavigationIcon: ({ icon }: { icon: unknown }) => {
+    const drawn = bb.items.find((entry) => entry.icon === icon);
+    if (drawn) bb.drawn.push(drawn.id);
+    return null;
   },
   experimental_useSidebarNavigationSplit: (id: string) => ({
     splitProps: { onPointerDown: () => bb.splits.push(id) },
@@ -114,9 +132,19 @@ vi.doMock("@get-bb/plugin-sdk/app", () => ({
     return { values, isLoading: values === undefined };
   },
 }));
-const { LinearRail } = await import("../components/nav/linear-rail.tsx");
 const { COMPACT_VIEWPORT_QUERY } = await import("@bb-plugins/ui/hooks/use-compact-viewport");
-const { disposeCaptainAvailability } = await import("../hooks/use-captain.ts");
+const load = async () => ({
+  ...(await import("../components/nav/linear-rail.tsx")),
+  ...(await import("../hooks/use-captain.ts")),
+});
+let app = await load();
+/** Closes the windows and forgets all that the plugin held in memory. */
+async function reload() {
+  cleanup();
+  app.disposeCaptainAvailability();
+  vi.resetModules();
+  app = await load();
+}
 
 const pause = (ms = 0) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
@@ -129,7 +157,7 @@ function openWindow({ compact = false } = {}) {
       component: (props: ExperimentalSidebarNavigationProps) => {
         const [hidden, hide] = useState(false);
         setHidden = hide;
-        return hidden ? null : createElement(LinearRail, props);
+        return hidden ? null : createElement(app.LinearRail, props);
       },
     },
     { isCompactViewport: compact, placement: "rail", experimental_Original: () => null },
@@ -164,6 +192,7 @@ function openWindow({ compact = false } = {}) {
     tile,
     rail,
     at,
+    dragging: () => slot.container.querySelector("[data-gtd-rail-dragging]") !== null,
     status: () => slot.container.querySelector("output")!.textContent,
     press: (id: string, keys: object = { ctrlKey: true }) =>
       fireEvent.pointerDown(tile(id), { ...mouse, ...at(id), ...keys }),
@@ -196,6 +225,7 @@ function openWindow({ compact = false } = {}) {
 
 const originalRect = Element.prototype.getBoundingClientRect;
 const originalMatchMedia = window.matchMedia;
+const originalScrollIntoView = Element.prototype.scrollIntoView;
 const originalPlatform = Object.getOwnPropertyDescriptor(navigator, "platform");
 const setPlatform = (value: string) =>
   Object.defineProperty(navigator, "platform", { value, configurable: true });
@@ -217,8 +247,9 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  disposeCaptainAvailability();
+  app.disposeCaptainAvailability();
   Element.prototype.getBoundingClientRect = originalRect;
+  Element.prototype.scrollIntoView = originalScrollIntoView;
   window.matchMedia = originalMatchMedia;
   if (originalPlatform) Object.defineProperty(navigator, "platform", originalPlatform);
   else Reflect.deleteProperty(navigator, "platform");
@@ -293,9 +324,8 @@ describe("moving the rail's icons", () => {
   });
 
   it("keeps two quick moves made while the first is saving", async () => {
-    let land!: () => void;
-    const held = new Promise<void>((resolve) => (land = resolve));
-    bb.gate = () => held;
+    const held = deferred();
+    bb.gate = () => held.promise;
     const t = openWindow();
     await t.drag(SEARCH, INSTRUCTIONS);
     await t.drag(SOURCE_CONTROL, INSTRUCTIONS);
@@ -304,53 +334,121 @@ describe("moving the rail's icons", () => {
     assert.deepEqual(t.rail(), [SLOPCOP, INSTRUCTIONS, SOURCE_CONTROL, SEARCH]);
     t.key(SOURCE_CONTROL, "ArrowUp");
     assert.deepEqual(t.rail(), order);
-    assert.deepEqual(bb.orders, []);
-    land();
-    await waitFor(() => assert.equal(bb.orders.length, 1));
+    held.resolve();
+    await waitFor(() => assert.equal(bb.saved, LIVE + MOVED));
     await pause();
     assert.deepEqual(t.rail(), order);
-    assert.equal(bb.saved, LIVE + MOVED);
+    bb.settings = { railVisibility: bb.saved };
+    await reload();
+    assert.deepEqual(openWindow().rail(), order);
   });
 
-  it("finishes the first move when the rail goes away and returns while it saves", async () => {
-    for (const returns of ["before", "after"]) {
-      bb = makeBb();
-      let land!: () => void;
-      const held = new Promise<void>((resolve) => (land = resolve));
-      bb.gate = () => held;
-      const t = openWindow();
-      await t.drag(SEARCH, INSTRUCTIONS);
-      const order = [SOURCE_CONTROL, SLOPCOP, INSTRUCTIONS, SEARCH];
-      t.hide(true);
-      if (returns === "before") t.hide(false);
-      land();
-      await waitFor(() => assert.equal(bb.saved, LIVE + MOVED));
-      await pause();
-      if (returns === "after") t.hide(false);
-      // bb has not sent the saved settings yet, and the move still shows.
-      assert.deepEqual(t.rail(), order);
-      act(() => bb.change({ settings: { railVisibility: bb.saved } }));
-      assert.deepEqual(t.rail(), order);
-      assert.equal(bb.orders.length, 1);
-      cleanup();
-      assert.deepEqual(openWindow().rail(), order);
-      cleanup();
-    }
+  it("keeps the first move through a reload once its save is on the way", async () => {
+    const before = [SOURCE_CONTROL, SEARCH, SLOPCOP, INSTRUCTIONS];
+    const order = [SOURCE_CONTROL, SLOPCOP, INSTRUCTIONS, SEARCH];
+    const held = deferred();
+    let ordersAtSave = -1;
+    bb.gate = () => {
+      ordersAtSave = bb.orders.length;
+      return held.promise;
+    };
+    const t = openWindow();
+    t.press(SEARCH);
+    await t.to({ ...t.at(SEARCH), clientY: t.at(SEARCH).clientY + 9 });
+    await t.to(t.at(INSTRUCTIONS));
+    // Before the drop there is nothing to keep.
+    await reload();
+    fireEvent.pointerUp(document);
+    let next = openWindow();
+    assert.deepEqual(next.rail(), before);
+    assert.deepEqual(bb.orders, []);
+
+    // bb has the order, and the record of the move is still on its way.
+    const other = openWindow();
+    await next.drag(SEARCH, INSTRUCTIONS);
+    await waitFor(() => assert.equal(ordersAtSave, 1));
+    assert.deepEqual(next.rail(), order);
+    assert.deepEqual(other.rail(), before);
+    await reload();
+    next = openWindow();
+    assert.deepEqual(next.rail(), before);
+
+    held.resolve();
+    await waitFor(() => assert.equal(bb.saved, LIVE + MOVED));
+    act(() => bb.change({ settings: { railVisibility: bb.saved } }));
+    assert.deepEqual(next.rail(), order);
+    await reload();
+    assert.deepEqual(openWindow().rail(), order);
+    assert.equal(bb.orders.length, 1);
+  });
+
+  it("takes nothing back when a reload cuts off a save that still lands", async () => {
+    const held = deferred();
+    const gate = vi.fn(() => held.promise);
+    bb.gate = gate;
+    const t = openWindow();
+    await t.drag(SEARCH, INSTRUCTIONS);
+    await waitFor(() => assert.equal(gate.mock.calls.length, 1));
+    // The page's request fails, and the page runs no more timers.
+    const timers = vi.spyOn(globalThis, "setTimeout").mockImplementation((() => 0) as never);
+    held.reject(new Error("aborted"));
+    for (let step = 0; step < 20; step++) await Promise.resolve();
+    timers.mockRestore();
+    await reload();
+    bb.settings = { railVisibility: (bb.saved = LIVE + MOVED) };
+    assert.equal(bb.orders.length, 1);
+    assert.deepEqual(openWindow().rail(), [SOURCE_CONTROL, SLOPCOP, INSTRUCTIONS, SEARCH]);
+  });
+
+  it("finishes the first move when the rail goes away while it saves", async () => {
+    const held = deferred();
+    bb.gate = () => held.promise;
+    const t = openWindow();
+    await t.drag(SEARCH, INSTRUCTIONS);
+    t.hide(true);
+    held.resolve();
+    await waitFor(() => assert.equal(bb.saved, LIVE + MOVED));
+    act(() => bb.change({ settings: { railVisibility: bb.saved } }));
+    t.hide(false);
+    assert.deepEqual(t.rail(), [SOURCE_CONTROL, SLOPCOP, INSTRUCTIONS, SEARCH]);
+  });
+
+  it("redraws only the icon whose badge changes", () => {
+    openWindow();
+    const items = bb.items.map((entry) =>
+      entry.id === SLOPCOP ? { ...entry, badge: { count: 3 } as never } : entry,
+    );
+    bb.drawn = [];
+    act(() => bb.change({ items }));
+    assert.deepEqual([...new Set(bb.drawn)], [SLOPCOP]);
   });
 
   it("puts the icon back and says so when the save fails, and saves a retry", async () => {
-    let fail!: () => void;
-    bb.gate = () => new Promise((_, reject) => (fail = () => reject(new Error("offline"))));
+    const held = deferred();
+    bb.gate = () => held.promise;
     const t = openWindow();
     const before = t.rail();
+    const order = bb.items.map(({ id }) => id);
     await t.drag(SEARCH, INSTRUCTIONS);
-    assert.notDeepEqual(t.rail(), before);
-    await waitFor(() => assert.ok(fail));
-    fail();
+    await t.drag(SLOPCOP, SOURCE_CONTROL);
+    const moved = [SLOPCOP, SOURCE_CONTROL, INSTRUCTIONS, SEARCH];
+    assert.deepEqual(t.rail(), moved);
+    const seen = new Set<string>();
+    const watch = new MutationObserver(() => seen.add(String(t.rail())));
+    watch.observe(t.slot.container, { childList: true, subtree: true, attributes: true });
+    held.reject(new Error("offline"));
     await waitFor(() => assert.deepEqual(t.rail(), before));
+    await pause();
+    watch.disconnect();
+    // Neither in between nor after does the rail show a third order.
+    assert.deepEqual([...seen], [String(before)]);
+    assert.deepEqual(
+      bb.items.map(({ id }) => id),
+      order,
+    );
     const more = t.slot.getByRole("button", { name: /^More/ });
     assert.equal(more.ariaLabel, "More · Could not save settings. Try again.");
-    assert.deepEqual(bb.orders, []);
+    assert.equal(bb.saved, LIVE);
     bb.gate = async () => {};
     await t.drag(SEARCH, INSTRUCTIONS);
     await waitFor(() => assert.equal(more.ariaLabel, "More"));
@@ -365,7 +463,11 @@ describe("moving the rail's icons", () => {
     const before = [SOURCE_CONTROL, SEARCH, SLOPCOP, INSTRUCTIONS];
     assert.deepEqual(t.rail(), before);
     t.key(SEARCH, "ArrowDown");
-    await t.drag(SEARCH, INSTRUCTIONS);
+    t.press(SEARCH);
+    await t.to(t.at(INSTRUCTIONS));
+    await t.to(t.at(INSTRUCTIONS));
+    assert.equal(t.dragging(), false);
+    await t.release(t.slot.container);
     assert.deepEqual(t.rail(), before);
     assert.deepEqual(bb.orders, []);
     assert.equal(bb.saved, LIVE);
@@ -378,7 +480,10 @@ describe("moving the rail's icons", () => {
       const before = t.rail();
       const touch = compact ? {} : { pointerType: "touch" };
       t.press(SEARCH, { ctrlKey: true, ...touch });
-      await t.to(t.at(INSTRUCTIONS));
+      // dnd-kit takes the first move past its distance only as the start.
+      await t.to(t.at(INSTRUCTIONS), { ctrlKey: true, ...touch });
+      await t.to(t.at(INSTRUCTIONS), { ctrlKey: true, ...touch });
+      assert.equal(t.dragging(), false);
       await t.release(t.tile(SEARCH));
       if (compact) {
         t.key(SEARCH, "ArrowDown");
@@ -410,6 +515,8 @@ describe("the rail's other gestures", () => {
     const before = t.rail();
     t.press(SLOPCOP, {});
     await t.to(t.at(SOURCE_CONTROL), {});
+    await t.to(t.at(SOURCE_CONTROL), {});
+    assert.equal(t.dragging(), false);
     fireEvent.pointerUp(document);
     assert.deepEqual(bb.splits, [SLOPCOP]);
     assert.deepEqual(t.rail(), before);
@@ -421,7 +528,7 @@ describe("the rail's other gestures", () => {
     t.press(SEARCH);
     const { clientX, clientY } = t.at(SEARCH);
     await t.to({ clientX: clientX + 4, clientY: clientY + 5 });
-    assert.equal(t.slot.container.querySelector("[data-gtd-rail-dragging]") === null, true);
+    assert.equal(t.dragging(), false);
     await t.release(t.tile(SEARCH));
     assert.deepEqual(bb.opened, ["tab " + SEARCH]);
     assert.deepEqual(bb.splits, []);
@@ -433,6 +540,8 @@ describe("the rail's other gestures", () => {
     const before = t.rail();
     t.press(SEARCH, { ctrlKey: true });
     await t.to(t.at(INSTRUCTIONS));
+    await t.to(t.at(INSTRUCTIONS));
+    assert.equal(t.dragging(), false);
     fireEvent.pointerUp(document);
     assert.deepEqual(t.rail(), before);
     t.press(SEARCH, { metaKey: true });
@@ -449,7 +558,7 @@ describe("ending a move", () => {
     const { clientX, clientY } = t.at(SEARCH);
     await t.to({ clientX, clientY: clientY + 9 });
     await t.to(t.at(INSTRUCTIONS));
-    assert.equal(t.slot.container.querySelector("[data-gtd-rail-dragging]") !== null, true);
+    assert.equal(t.dragging(), true);
     assert.equal(t.tile(SEARCH).hasAttribute("data-gtd-lifted"), true);
   };
 
@@ -459,7 +568,7 @@ describe("ending a move", () => {
     await lift(t);
     assert.equal(fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" }), false);
     await pause(120);
-    assert.equal(t.slot.container.querySelector("[data-gtd-rail-dragging]") === null, true);
+    assert.equal(t.dragging(), false);
     await t.release(t.tile(SEARCH));
     assert.deepEqual(t.rail(), before);
     assert.deepEqual(bb.opened, []);
@@ -468,6 +577,47 @@ describe("ending a move", () => {
     t.press(SEARCH);
     await t.release(t.tile(SEARCH));
     assert.deepEqual(bb.opened, ["tab " + SEARCH]);
+  });
+
+  it("ends the drag and lets clicks and Escape through when the release may go unseen", async () => {
+    const ends: Record<string, (t: ReturnType<typeof openWindow>) => Promise<void> | void> = {
+      hidden: () => void fireEvent(document, new Event("visibilitychange", { bubbles: true })),
+      blurred: () => void fireEvent(window, new Event("blur")),
+      "blurred after Escape": () => {
+        fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" });
+        fireEvent(window, new Event("blur"));
+      },
+      unmounted: (t) => t.hide(true),
+    };
+    for (const [name, end] of Object.entries(ends)) {
+      const t = openWindow();
+      const before = t.rail();
+      await lift(t);
+      await end(t);
+      // dnd-kit drops clicks for another 50ms.
+      await pause(60);
+      if (name === "unmounted") t.hide(false);
+      assert.equal(t.dragging(), false, name);
+      // The button never came up. Enter on an icon is a click.
+      fireEvent.click(t.tile(SEARCH));
+      assert.deepEqual(bb.opened, ["current " + SEARCH], name);
+      assert.equal(fireEvent.keyDown(document.body, { key: "Escape" }), true, name);
+      assert.deepEqual(t.rail(), before);
+      cleanup();
+      bb.opened = [];
+    }
+  });
+
+  it("takes Escape only while the drag is on, and keeps clicks held past an element's blur", async () => {
+    const t = openWindow();
+    await lift(t);
+    assert.equal(fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" }), false);
+    assert.equal(fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" }), true);
+    await pause(60);
+    fireEvent.blur(t.tile(SEARCH));
+    await pause();
+    await t.release(t.tile(SEARCH));
+    assert.deepEqual(bb.opened, []);
   });
 
   it("cancels when dropped beside the rail", async () => {
@@ -492,6 +642,45 @@ describe("ending a move", () => {
   });
 });
 
+describe("tooltips and a move", () => {
+  const tooltips = () =>
+    [...document.querySelectorAll('[role="tooltip"]')].map((tip) => tip.textContent);
+  const mouse = { pointerId: 1, pointerType: "mouse" };
+
+  it("opens none for a hover that began before the press", async () => {
+    const t = openWindow();
+    const tiles = [t.slot.getByRole("button", { name: "Threads" }), t.tile(SEARCH)];
+    for (const tile of tiles) fireEvent.pointerMove(tile, mouse);
+    await pause(200);
+    t.press(SEARCH);
+    await t.to({ ...t.at(SEARCH), clientY: t.at(SEARCH).clientY + 10 });
+    assert.equal(t.dragging(), true);
+    await pause(600);
+    assert.deepEqual(tooltips(), []);
+    await t.release(t.tile(SEARCH));
+    await pause(60);
+    assert.deepEqual(tooltips(), []);
+  });
+
+  it("closes the next icon's, opened on the way to the drag's 8px", async () => {
+    const t = openWindow();
+    fireEvent.pointerMove(t.tile(SEARCH), mouse);
+    await pause(750);
+    assert.deepEqual(tooltips(), ["Search threads · ⌘K"]);
+    t.press(SEARCH);
+    const near = { ...t.at(SEARCH), clientY: t.at(SEARCH).clientY + 6 };
+    fireEvent.pointerMove(t.tile(SLOPCOP), { ...mouse, ...near });
+    assert.equal(t.dragging(), false);
+    assert.deepEqual(tooltips(), ["SlopCop"]);
+    await t.to({ ...t.at(SEARCH), clientY: t.at(SEARCH).clientY + 10 });
+    assert.equal(t.dragging(), true);
+    assert.deepEqual(tooltips(), []);
+    await t.release(t.tile(SEARCH));
+    await pause(60);
+    assert.deepEqual(tooltips(), []);
+  });
+});
+
 describe("moving with the keyboard", () => {
   it("moves the focused icon a place at a time, keeps its focus and says where it is", async () => {
     const t = openWindow();
@@ -501,13 +690,15 @@ describe("moving with the keyboard", () => {
     );
     assert.equal(t.key(SEARCH, "ArrowDown"), false);
     assert.equal(t.status(), "Search threads moved to 3 of 4");
-    t.key(SEARCH, "ArrowDown");
-    t.key(SEARCH, "ArrowDown");
+    // Each further press goes to whatever kept the focus.
+    const again = (key: string) =>
+      fireEvent.keyDown(document.activeElement!, { key, altKey: true });
+    again("ArrowDown");
+    again("ArrowDown");
     assert.deepEqual(t.rail(), [SOURCE_CONTROL, SLOPCOP, INSTRUCTIONS, SEARCH]);
     assert.equal(t.status(), "Search threads moved to 4 of 4");
     assert.equal(document.activeElement === t.tile(SEARCH), true);
-    await waitFor(() => assert.equal(bb.orders.length, 1));
-    for (let step = 0; step < 4; step++) t.key(SEARCH, "ArrowUp");
+    for (let step = 0; step < 4; step++) again("ArrowUp");
     assert.deepEqual(t.rail(), [SEARCH, SOURCE_CONTROL, SLOPCOP, INSTRUCTIONS]);
     assert.deepEqual(bb.opened, []);
   });

@@ -387,7 +387,7 @@ requests.
 | Supporting preference              | Default                   | Purpose                                                                                                                                        |
 | ---------------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | Local machine (`localMachineId`)   | bb's primary host         | The machine you sit at: its threads omit the globe, and project folders open there. This does not move threads or change their execution host. |
-| Rail visibility (`railVisibility`) | Source Control and Search | Which navigation items the rail shows. Set it with the pins in the rail's **More** menu, not by hand.                                          |
+| Rail visibility (`railVisibility`) | Source Control and Search | Which navigation items the rail shows, and whether you moved its icons. Set it with the pins in the rail's **More** menu, not by hand.         |
 
 ### Opt-in and migration behavior
 
