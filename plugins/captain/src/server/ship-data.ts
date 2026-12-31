@@ -800,7 +800,7 @@ async function refuseUnreadOwners(
   const links = await orClassify(
     () => deps.tasks.taskThreads(task.id),
     "cannot verify task links",
-    "retry when Tasks is reachable",
+    "retry when Linear is reachable",
   );
   verifyNativeOwners(deps.store, captainId, task.id, links, unavailableThreadIds);
 }
@@ -969,7 +969,7 @@ async function shipPolicy(
   const crew = await orClassify(
     () => readCrew(deps, captain.threadId, signal),
     "could not read crew threads for " + task.key,
-    "retry once Tasks and bb threads are reachable",
+    "retry once Linear and bb threads are reachable",
   );
   const round = deps.store.reviewRound(captain.threadId, task.id);
   let id = bbProjectId ?? round?.bbProjectId;
@@ -1060,7 +1060,7 @@ export function createShipService(provider: ShipDataProvider) {
     const prResult: TasksTaskPullRequests = await orClassify(
       () => deps.tasks.listTaskPullRequests(task.id),
       `could not read pull requests for ${task.key}`,
-      "retry once Tasks is reachable",
+      "retry once Linear is reachable",
     );
     await refuseUnreadOwners(deps, captain.threadId, task, prResult.unavailableThreadIds);
     const openPrs = await resolveAttachedOpenPrs(
@@ -1082,7 +1082,7 @@ export function createShipService(provider: ShipDataProvider) {
     const crewInfo = await orClassify(
       () => readTaskCrewInfo(deps, captain.threadId, task.id, crew),
       `could not read crew threads for ${task.key}`,
-      "retry once Tasks and bb threads are reachable",
+      "retry once Linear and bb threads are reachable",
     );
     const round = deps.store.reviewRound(captain.threadId, task.id, configuredRepo);
     const classified = pickDirectOrPrPath({

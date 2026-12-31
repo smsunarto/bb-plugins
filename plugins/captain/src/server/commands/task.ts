@@ -27,7 +27,7 @@ import { oneLine, PRIORITIES } from "./create.ts";
 const SETTABLE = ["done", "canceled"] as const;
 type Settable = (typeof SETTABLE)[number];
 
-/** A comment as `bb tasks show --json` prints it, with `source` nested. */
+/** A comment as `bb linear issue show --json` prints it, with `source` nested. */
 const commentJson = (c: TasksComment) => ({
   id: c.id,
   ...(c.parentId === undefined ? {} : { parentId: c.parentId }),
@@ -149,7 +149,7 @@ export function taskShowCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Show a task: its brief, status, comments, pull requests and crew reports",
     description:
-      "Use bb tasks show <key> --json for the native issue. Here --json includes task, attachments, pullRequests, comments and reports[] from Captain's own record: every report and milestone, with each wake's delivery. Fetch a listed file with bb tasks attachment get <id> --out <path>.",
+      "Use bb linear issue show <key> --json for the native issue. Here --json includes task, attachments, pullRequests, comments and reports[] from Captain's own record: every report and milestone, with each wake's delivery. Fetch a listed file with bb linear issue attachment get <id> --out <path>.",
     positionals: [{ ...TASK_KEY_POSITIONAL, required: false }],
     options: { ...CAPTAIN_JSON_OPTIONS, issue: ISSUE_OPTION },
     run: ({ positionals, options }, ctx) =>

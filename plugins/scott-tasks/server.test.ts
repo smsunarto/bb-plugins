@@ -38,8 +38,8 @@ test("Captain refuses a v2 write after negotiating with the real major-1 handler
     pluginId: "captain",
     sdk: {
       plugins: {
-        callRpc: async ({ pluginId, method, input, outputSchema }) => {
-          expect(pluginId).toBe("scott-tasks");
+        // Captain's client now asks Linear Agent, so this hands its calls to Tasks.
+        callRpc: async ({ method, input, outputSchema }) => {
           calls.push(method);
           return outputSchema.parse(await call(method, input));
         },

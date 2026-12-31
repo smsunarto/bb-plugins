@@ -114,7 +114,8 @@ function setup() {
     pluginId: "captain",
     sdk: {
       plugins: {
-        callRpc: async ({ method, input, outputSchema }) => {
+        callRpc: async ({ pluginId, method, input, outputSchema }) => {
+          expect(pluginId).toBe("linear-agent");
           wire.push(method);
           const override = overrides.get(method);
           return outputSchema.parse(override ? await override() : await call(method, input));

@@ -42,12 +42,14 @@ async function start(sdk: Sdk = {}) {
     pluginId: "captain",
     sdk: {
       plugins: {
-        callRpc: async ({ method, input, outputSchema }) =>
-          outputSchema.parse(
+        callRpc: async ({ pluginId, method, input, outputSchema }) => {
+          expect(pluginId).toBe("linear-agent");
+          return outputSchema.parse(
             await harness.behavior.callRpc(method, input, {
               experimental_caller: { kind: "plugin", pluginId: "captain" },
             }),
-          ),
+          );
+        },
       },
     },
   });

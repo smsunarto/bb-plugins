@@ -51,6 +51,7 @@ export const DEFAULT_ROUTINES: readonly DefaultRoutineSpec[] = [
       "a2f9ab964a9c8e4ecdf41826c87ff7af8fbbd122f1ba4bfa5408aa6e8c2f3e15",
       "4e707d4540b6b904390e9c11bdf52783509f7beaab3a147f87fea3dcae23e4a4",
       "2e3b1d7fdf30c5e19c159ea48a18c27abc1568fb477ae0cdc3cedca2aa4678fd",
+      "bab7893aae5758d4c8a445cf6093d200d8ad3349c7d33f158e5b2620107b1331",
     ],
   },
   {

@@ -27,7 +27,7 @@ Run the commands from a bb project's thread with `as-thread.sh`, or pass `--proj
 - **Threads:** `dispatch OPS-1 --project <proj_...> --provider acp-verify-fake` starts a [free local agent](../SKILL.md#free-agent-turns) and links it. `threads OPS-1` lists it, and `detach OPS-1 --thread <id>` unlinks it. `"$TB" linear status --json | jq .sessions.list` stays empty: a dispatched thread is no Linear agent session.
 - **Outage:** after `"$TB" linear stand-in offline`, a write fails with `Linear: offline` and changes nothing. After `online`, the same command works. `"$TB" linear stand-in issues` prints what Linear holds.
 - **Refusals:** `issue list --add-label x` is an unknown option, and `issue update OPS-1 --due tomorrow` names `Invalid ISO date`.
-- **Beside Tasks:** with `scott-tasks` enabled and set to `linear`, `"$TB" tasks list --project OPS --json` prints the same tasks, since Tasks reads through this plugin.
+- **Beside Tasks:** with `scott-tasks` enabled and set to `linear`, `"$TB" tasks list --project OPS --json` prints the same tasks, since Tasks reads through this plugin. Its `threads`, `attach` and `detach` say `unavailable`: they need an HTTPS app URL, which the instance lacks and the stand-in gives only to Linear Agent. `plugins/scott-tasks/v2/beside-linear-agent.test.ts` covers them.
 
 ## Cleanup
 

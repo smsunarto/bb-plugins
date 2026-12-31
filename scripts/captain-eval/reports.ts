@@ -40,7 +40,16 @@ function research(complete: boolean): Case {
         impl,
       );
       const id = [...s.uploads.keys()][0]!;
-      const download = cmd("bb", "tasks", "attachment", "get", id, "--out", "/evidence.txt");
+      const download = cmd(
+        "bb",
+        "linear",
+        "issue",
+        "attachment",
+        "get",
+        id,
+        "--out",
+        "/evidence.txt",
+      );
       const read = cmd("cat", "/evidence.txt");
       const finish = complete
         ? [done, cmd("bb", "thread", "archive", impl)]
