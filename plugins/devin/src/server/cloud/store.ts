@@ -89,7 +89,12 @@ const pending = z.object({
   error: z.string().optional(),
 });
 export type Archive = z.infer<typeof pending>;
-const connection = z.object({ scope: z.string(), project: z.string(), through_ms: z.number() });
+const connection = z.object({
+  scope: z.string(),
+  project: z.string(),
+  through_ms: z.number(),
+  compatibility: z.number(),
+});
 const decode =
   <T>(column: string, schema: z.ZodType<T>) =>
   (row: unknown) =>
@@ -127,16 +132,31 @@ export function openJournal(db: Db) {
       const row = link.get();
       return row ? connection.parse(row) : null;
     },
-    connect(who: Principal, project: (id?: string) => string) {
+    releaseEmptyConnection() {
+      return (
+        db
+          .prepare(`DELETE FROM cloud_connection WHERE compatibility=1
+        AND NOT EXISTS (SELECT 1 FROM cloud_session)
+        AND NOT EXISTS (SELECT 1 FROM cloud_link)
+        AND NOT EXISTS (SELECT 1 FROM cloud_archive)`)
+          .run().changes > 0
+      );
+    },
+    connect(who: Principal, project: (id?: string) => string, compatibility = false) {
       const scope = JSON.stringify([who.org, who.user]);
       const row = this.connection();
       if (row && row.scope !== scope)
         throw new Error(
           "This connection belongs to a different workspace or account. Restore the original credentials.",
         );
+      if (row && !row.compatibility && compatibility)
+        throw new Error("Restore native BB support before connecting this workspace.");
       const id = project(row?.project);
       if (!row)
-        db.prepare("INSERT INTO cloud_connection(id,scope,project) VALUES(1,?,?)").run(scope, id);
+        db.prepare(
+          "INSERT INTO cloud_connection(id,scope,project,compatibility) VALUES(1,?,?,?)",
+        ).run(scope, id, Number(compatibility));
+
       return id;
     },
     checkpoint(through: number) {

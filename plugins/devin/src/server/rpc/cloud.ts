@@ -14,6 +14,7 @@ const notice = z.object({
 export type Notice = z.infer<typeof notice>;
 const status = z.object({
   supported: z.boolean(),
+  mode: z.enum(["native", "compat", "cli"]).optional(),
   configured: z.boolean(),
   online: z.boolean(),
   lastSync: z.number(),

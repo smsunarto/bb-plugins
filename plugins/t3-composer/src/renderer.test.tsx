@@ -3351,11 +3351,11 @@ describe("providers the model picker offers", () => {
     ]);
   });
 
-  function devinMachine(selection: ComposerSelection, local = true) {
+  function devinMachine(selection: ComposerSelection, local = true, native = true) {
     const cloud = {
       ...PROVIDERS[2]!,
       id: "devin-cloud",
-      pickerParentId: "devin",
+      ...(native ? { pickerParentId: "devin" } : {}),
       placement: "server",
     };
     const host = machine(selection, () => [
@@ -3431,6 +3431,19 @@ describe("providers the model picker offers", () => {
       }
     },
   );
+
+  it("keeps one Devin on BB 0.52.1 after the catalog loads without picker metadata", async () => {
+    const host = devinMachine(OPUS_HIGH, true, false);
+    const { slot } = await mountComposer({}, undefined, host.options);
+    try {
+      await openModelPicker(slot);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin", "codex"]));
+      expect(catalogStore.pickerParentId("devin-cloud")).toBe("devin");
+      expect(host.reads.mock.calls.map(([args]) => args.providerId)).not.toContain("devin-cloud");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
 
   it("hides Cloud in the rail and search of a regular draft", async () => {
     const host = devinMachine(OPUS_HIGH);

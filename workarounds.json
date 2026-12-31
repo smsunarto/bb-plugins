@@ -2,6 +2,36 @@
   "$comment": "Plugin code that compensates for a bb defect. `bun scripts/workarounds.ts check` probes the installed bb; `remove <id>` deletes an entry's files and marked blocks. See AGENTS.md, bb workarounds.",
   "workarounds": [
     {
+      "id": "devin-external-sessions",
+      "defect": "BB 0.52.1 cannot passively bind a server provider to an external session, replay history quietly, or distinguish a provider archive from Stop. The Devin plugin uses a locally acknowledged turn, its own stored source IDs and archive events for those threads.",
+      "verifiedOn": "0.52.1",
+      "upstream": "https://github.com/get-bb/bb/pull/10764",
+      "files": [
+        "plugins/devin/src/server/cloud/compat-access.ts",
+        "plugins/devin/src/server/cloud/compat-archive.ts",
+        "plugins/devin/src/server/cloud/compat-binding.ts",
+        "plugins/devin/src/server/cloud/compat-history.ts",
+        "plugins/devin/src/server/cloud/compat-interactions.ts",
+        "plugins/devin/src/server/cloud/compat-links.ts",
+        "plugins/devin/src/server/cloud/compat-replay.ts",
+        "plugins/devin/src/server/cloud/compat.ts",
+        "plugins/devin/test/compat-fixture.ts",
+        "plugins/devin/test/compat-interactions.test.ts",
+        "plugins/devin/test/compat-replay.test.ts",
+        "plugins/devin/test/compat.test.ts"
+      ],
+      "manual": "New sessions use the native API automatically when advertised. Keep this adapter for old thread identities until core can adopt them, then remove compatibility routing from the provider and tests. Retire the T3 catalog fallback once installed versions include pickerParentId. Keep the published SQLite migrations in order.",
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": [
+        "bunx --no-install vp test run plugins/devin",
+        "bb plugin build plugins/devin"
+      ],
+      "verify": "Link an externally created disposable session on BB 0.52.1. Verify no prompt or VM wake, one searchable copy after reload, and that Settle followed by Undo keeps the job awake. Upgrade in place and check the same thread IDs, project, transcript, replies and archive actions."
+    },
+    {
       "id": "monokai/lazy-work-image",
       "defect": "Before bb 0.52.1, ImageWorkRowBody gives its lazy image no height before decode, and WebKit can leave an expanded Viewed image row at zero height indefinitely. Fixed in 0.52.1, which loads an unsized image eagerly and then sets its width and height, so the rule skips sized images and matches nothing there. It stays for older bb: remove it once monokai's engines.bb starts at 0.52.1. The probes are null because a fixed host does not retire it.",
       "verifiedOn": "0.52.1",

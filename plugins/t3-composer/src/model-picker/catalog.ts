@@ -145,6 +145,18 @@ const MAX_ROUTES = 32;
 /** Insertion order is recency: `touchRoute` moves a record to the end. */
 const eligibility = new Map<string, RouteEligibility>();
 
+// workaround:devin-external-sessions
+// The same relationship must hold before and after the first catalog read.
+function compatibilityParent(id: string) {
+  return id === "devin-cloud" ? "devin" : undefined;
+}
+
+function withPickerParent(provider: CatalogProvider): CatalogProvider {
+  if (provider.pickerParentId) return provider;
+  const parent = compatibilityParent(provider.id);
+  return parent ? { ...provider, pickerParentId: parent } : provider;
+}
+
 /** Group membership belongs to the provider, independent of which machine listed it. */
 export function pickerParentId(providerId: string | undefined): string | undefined {
   if (!providerId) return undefined;
@@ -153,7 +165,7 @@ export function pickerParentId(providerId: string | undefined): string | undefin
     if (provider) return provider.pickerParentId;
   }
   // The popup reads saved preferences synchronously, even on a cold start with no catalog.
-  return providerId === "devin-cloud" ? "devin" : undefined;
+  return compatibilityParent(providerId);
 }
 
 /**
@@ -339,7 +351,14 @@ function load(
     .then(async (result) => {
       // A read its host's reconnect superseded lists no providers.
       const entered =
-        !read.superseded && storeEligibility(routing, providerId, seq, readEpoch, result.providers);
+        !read.superseded &&
+        storeEligibility(
+          routing,
+          providerId,
+          seq,
+          readEpoch,
+          result.providers.map(withPickerParent),
+        );
       // Started before the machine's providers last changed: read again for a fresh list.
       if (readEpoch !== epoch && watched.has(key)) queueRerun(key, { revalidate: true });
       const provider = result.providers.find((entry) => entry.id === providerId);

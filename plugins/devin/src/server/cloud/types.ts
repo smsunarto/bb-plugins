@@ -17,9 +17,12 @@ export type Transcript = { id: string; createdAt: number } & (
   | { role: "tool"; name: string; result: string; status: "failed" | "interrupted" | "completed" }
 );
 
-// BB 0.52.1's SDK has a server bridge, but lacks the optional external session port.
+// Core writes in-process. On older servers the same operations cross the SDK.
+type Result<T> = T | Promise<T>;
 export interface ExternalHost {
   assertOwner(userId?: string): void;
+  checkProject?(id: string): Promise<void>;
+  compatibility?: boolean;
   project(input: { name: string; projectId?: string }): string;
   bind(input: {
     threadId?: string;
@@ -28,13 +31,15 @@ export interface ExternalHost {
     title: string;
     createdAt: number;
     archived: boolean;
-  }): string;
-  reflect(input: Identity & { archived: boolean; title?: string; previousTitle?: string }): void;
-  replay(input: Identity & { entries: readonly Transcript[] }): number;
-  revoke(input: Identity): void;
+  }): Result<string>;
+  reflect(
+    input: Identity & { archived: boolean; title?: string; previousTitle?: string },
+  ): Result<void>;
+  replay(input: Identity & { entries: readonly Transcript[] }): Result<number>;
+  revoke(input: Identity): Result<void>;
 }
-export type CloudHost = Host & { externalSessions: ExternalHost };
-export function supportsSync(host: Host): host is CloudHost {
+export type CloudHost = Omit<Host, "externalSessions"> & { externalSessions: ExternalHost };
+export function supportsSync(host: Host): host is Host & CloudHost {
   if (!("externalSessions" in host)) return false;
   const port = host.externalSessions;
   return (

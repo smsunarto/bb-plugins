@@ -123,10 +123,12 @@ export class Live {
       if (!socket.connected || !this.peer.current() || this.ended)
         throw new CloudError("Connection superseded.");
       const buffered = this.buffer ?? [];
+      if (!draft) await this.restore(buffered);
+      if (!this.peer.current() || this.ended || !socket.connected)
+        throw new CloudError("Stale connection.");
       this.buffer = null;
       this.initialized = true;
-      if (!draft) this.restore(buffered);
-      else for (const event of buffered) this.consume(event);
+      for (const event of buffered) this.consume(event);
       this.peer.changed();
     } catch (error) {
       this.dispose();
@@ -142,7 +144,7 @@ export class Live {
       this.backgroundTools.add(item.id);
     else if (foreground !== "idle") open.push(item);
   }
-  private replay(past: Notification[]) {
+  private async replay(past: Notification[]) {
     const open: Tool[] = [];
     const { row, host } = this.peer;
     for (const p of past) {
@@ -164,16 +166,27 @@ export class Live {
       entries.push(value);
     }
     entries.sort((a, b) => a.createdAt - b.createdAt);
+    // Native replay stores synchronously. The compatibility adapter queues
+    // pages per thread until BB confirms each preceding turn.
+    const pages = [];
     for (let n = 0; n < entries.length; n += 200)
-      host.externalSessions.replay({ ...identity(row), entries: entries.slice(n, n + 200) });
+      pages.push(
+        Promise.resolve(
+          host.externalSessions.replay({ ...identity(row), entries: entries.slice(n, n + 200) }),
+        ),
+      );
+    await Promise.all(pages);
     this.timeline.discardClosed();
     return open;
   }
-  private restore(packets: Notification[]) {
+  private async restore(buffer: Notification[]) {
+    const packets = buffer.splice(0);
     const marker = packets.findIndex(isReplayComplete);
     const past = marker === -1 ? packets : packets.slice(0, marker);
     const { row } = this.peer;
-    const open = this.replay(past);
+    const open = await this.replay(past);
+    if (!this.peer.current() || this.ended) return;
+    this.initialized = true;
     const live =
       marker < 0
         ? packets.filter((p) => p.id !== undefined || p.method === "$/cancel_request")
@@ -407,7 +420,7 @@ export class Live {
     void this.peer.host
       .requestInteraction(args)
       .then(async (answer) => {
-        if (signal.aborted || !this.ready) return;
+        if (signal.aborted || !this.ready) return undefined;
         await this.peer.validate();
         if (
           this.peer.current() &&

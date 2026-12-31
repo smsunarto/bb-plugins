@@ -90,10 +90,13 @@ export class CloudSync {
   private status: string | null = "Connecting to Devin Cloud…";
   private catalog: ReadonlySet<string> | null = null;
   private listed = false;
+  private creating = 0;
   constructor(opts: Options) {
     this.opts = opts;
-    this.projectId = opts.store.connect(opts.who, (projectId) =>
-      opts.host.externalSessions.project({ name: "Devin Cloud", projectId }),
+    this.projectId = opts.store.connect(
+      opts.who,
+      (projectId) => opts.host.externalSessions.project({ name: "Devin Cloud", projectId }),
+      opts.host.externalSessions.compatibility,
     );
     this.archives = new Archives({
       store: opts.store,
@@ -278,18 +281,24 @@ export class CloudSync {
         await this.accept(job, full, summaries?.get(job.id));
       } catch (e) {
         complete = false;
-        if (!this.stopped && store.get(job.id)) this.warn(job.id, describeError(e));
+        if (this.stopped) return;
+        if (store.get(job.id)) this.warn(job.id, describeError(e));
+        else if (e instanceof CloudError) this.status ??= e.message;
       }
     });
     if (full)
       for (const old of store.all()) {
-        if (!records.has(old.id) && old.access !== "draft" && old.access !== "revoked")
+        if (!records.has(old.id) && old.access !== "draft")
           queue.push(async () => {
             if (this.opts.filter && !this.opts.filter.has(old.id)) return;
             try {
               const latest = store.get(old.id);
               if (!latest || latest.updatedAt !== old.updatedAt) return;
-              if (latest.access !== "assigned-away") this.pause(latest, "unverified");
+              if (latest.access === "revoked") {
+                await this.revoke(latest);
+                return;
+              }
+              if (latest.access !== "assigned-away") await this.pause(latest, "unverified");
               await this.detail(old.id);
             } catch {
               complete = false;
@@ -319,6 +328,8 @@ export class CloudSync {
       name: "Devin Cloud",
       projectId: this.projectId,
     });
+    await host.externalSessions.checkProject?.(this.projectId);
+    this.guard();
     const since = !full && previous?.through_ms ? previous.through_ms - OVERLAP : undefined;
     const catalog = full
       ? network.api.automations(who).catch(() => null)
@@ -351,7 +362,7 @@ export class CloudSync {
     } else this.partial = true;
     this.lastScan = Date.now();
     if (this.partial)
-      this.status = "Some Devin sessions could not be verified. Check permissions and retry.";
+      this.status ??= "Some Devin sessions could not be verified. Check permissions and retry.";
   }
   private async passiveFallback(records: Map<string, Details>) {
     const { who, store } = this.opts;
@@ -391,7 +402,7 @@ export class CloudSync {
         (error.code === 403 || error.code === 410)
       ) {
         const old = this.opts.store.get(id);
-        if (old) this.revoke(old);
+        if (old) await this.revoke(old);
       }
       throw error;
     }
@@ -408,7 +419,7 @@ export class CloudSync {
     this.attaching.delete(id);
     this.hydrating.delete(id);
   }
-  private revoke(row: Binding) {
+  private async revoke(row: Binding) {
     this.detach(row.id);
     const next: Binding = {
       ...row,
@@ -420,28 +431,41 @@ export class CloudSync {
       readOnly: true,
     };
     this.opts.store.save(next);
-    this.archives.reconcile(next, row);
-    this.opts.host.externalSessions.revoke(identity(row));
+    await this.archives.reconcile(next, row);
+    await this.opts.host.externalSessions.revoke(identity(row));
     this.opts.store.forget(row.threadId);
     this.opts.notify(row.threadId);
   }
-  private pause(row: Binding, reason: "assigned-away" | "unverified") {
-    if (row.access === reason) return;
+  private checkLocalArchive(id: string) {
+    // Older BB can commit a local archive while the listener is offline.
+    // Only a recorded operation authorizes a write back to Devin on restart.
+    return (
+      this.failures.has(id) || (!this.lastScan && this.opts.host.externalSessions.compatibility)
+    );
+  }
+  private async pause(row: Binding, reason: "assigned-away" | "unverified") {
+    if (row.access === reason) {
+      if (reason === "assigned-away" && this.checkLocalArchive(row.id)) {
+        await this.reflect(row, true);
+        this.failures.delete(row.id);
+      }
+      return;
+    }
     this.detach(row.id, true);
     this.failures.delete(row.id);
     const next: Binding = { ...row, access: reason, readOnly: true };
     this.opts.store.save(next);
-    this.archives.reconcile(next, row);
-    if (reason === "assigned-away") this.reflect(next, true);
+    await this.archives.reconcile(next, row);
+    if (reason === "assigned-away") await this.reflect(next, true);
     this.opts.notify(row.threadId);
   }
-  private warn(id: string, message: string) {
+  warn(id: string, message: string) {
     this.failures.set(id, message);
     const row = this.opts.store.get(id);
     if (row) this.opts.notify(row.threadId);
   }
-  private reflect(row: Binding, archived: boolean, old?: Binding) {
-    this.opts.host.externalSessions.reflect({
+  private async reflect(row: Binding, archived: boolean, old?: Binding) {
+    await this.opts.host.externalSessions.reflect({
       ...identity(row),
       archived,
       title: row.title,
@@ -454,15 +478,15 @@ export class CloudSync {
     const reason = inclusion(job, this.opts.who, this.catalog);
     if (reason === "unknown") {
       this.partial = true;
-      if (old) this.pause(old, "unverified");
+      if (old) await this.pause(old, "unverified");
       return false;
     }
     if (reason === "other") {
-      if (old && old.access !== "assigned-away") this.pause(old, "unverified");
+      if (old && old.access !== "assigned-away") await this.pause(old, "unverified");
       if (old) {
         await this.detail(old.id);
         const latest = this.opts.store.get(old.id);
-        if (latest?.updatedAt === old.updatedAt) this.pause(latest, "assigned-away");
+        if (latest?.updatedAt === old.updatedAt) await this.pause(latest, "assigned-away");
       }
       return false;
     }
@@ -471,24 +495,33 @@ export class CloudSync {
   private async accept(job: Session, full: boolean, summary?: Details) {
     const { who, store, host } = this.opts;
     const old = store.get(job.id);
+    if (!old && this.creating) {
+      this.partial = true;
+      return;
+    }
+    if (old?.access === "revoked") {
+      await this.revoke(old);
+      return;
+    }
     if (old && old.updatedAt > job.updatedAt) return;
     if (!(await this.eligible(job, old))) return;
     this.guard();
     if (store.get(job.id)?.updatedAt !== old?.updatedAt) return;
     const threadId =
       old?.threadId ??
-      host.externalSessions.bind({
+      (await host.externalSessions.bind({
         projectId: this.projectId,
         providerThreadId: job.id,
         title: job.title,
         createdAt: job.createdAt,
         archived: job.archived,
-      });
+      }));
+    this.guard();
     const row = snapshot(job, threadId, !allowReply(job, who), old);
     store.save(row);
-    this.archives.reconcile(row, old);
-    if (changed(row, old) || (full && this.archives.held(row.id)))
-      this.reflect(row, this.archives.held(row.id) || row.archived, old);
+    await this.archives.reconcile(row, old);
+    if (changed(row, old) || this.checkLocalArchive(row.id) || (full && this.archives.held(row.id)))
+      await this.reflect(row, this.archives.held(row.id) || row.archived, old);
     const attach = wantsLiveUpdates(row, job);
     if (attach) await this.attach(row);
     else if (row.lifecycle === "suspended") this.detachIdle(row.id);
@@ -533,7 +566,10 @@ export class CloudSync {
   }
   private async hydrate(row: Binding, info: Details) {
     const pending = this.hydrating.get(row.id);
-    if (pending) return pending;
+    if (pending) {
+      await pending;
+      return;
+    }
     const generation = this.generations.get(row.id);
     const { store, host, network, who } = this.opts;
     const current = () => {
@@ -545,7 +581,7 @@ export class CloudSync {
         this.generations.get(row.id) !== generation ||
         latest.updatedAt > row.updatedAt
       )
-        return;
+        return undefined;
       return latest;
     };
     const task = (async () => {
@@ -571,7 +607,7 @@ export class CloudSync {
                     author: m.username ?? m.user_id ?? undefined,
                   },
             );
-          if (entries.length) host.externalSessions.replay({ ...identity(row), entries });
+          if (entries.length) await host.externalSessions.replay({ ...identity(row), entries });
         }
       }
       const latest = current();
@@ -682,7 +718,7 @@ export class CloudSync {
     const current = this.row(ref);
     if (reason === "other" || reason === "unknown") {
       if (reason === "other") await this.detail(row.id);
-      this.pause(current, reason === "other" ? "assigned-away" : "unverified");
+      await this.pause(current, reason === "other" ? "assigned-away" : "unverified");
       throw new CloudError(
         "This session is no longer assigned to you or access could not be verified.",
       );
@@ -691,9 +727,9 @@ export class CloudSync {
       throw new CloudError("Waiting for Devin’s latest session state.");
     const next = snapshot(job, row.threadId, !allowReply(job, this.opts.who), current);
     this.opts.store.save(next);
-    this.archives.reconcile(next, current);
+    await this.archives.reconcile(next, current);
     if (next.archived !== current.archived && !this.archives.held(next.id))
-      this.reflect(next, next.archived, current);
+      await this.reflect(next, next.archived, current);
     return this.row(ref);
   }
   checkSend(params: Identity & { input: Turn["input"] }) {
@@ -733,6 +769,14 @@ export class CloudSync {
     await peer.interrupt();
   }
   async prepare(params: Launch) {
+    this.creating++;
+    try {
+      return await this.createDraft(params);
+    } finally {
+      this.creating--;
+    }
+  }
+  private async createDraft(params: Launch) {
     this.guard();
     if (!this.connected)
       throw new CloudError("Connect Devin Cloud in Settings → Devin before sending.");
@@ -750,7 +794,7 @@ export class CloudSync {
       const id = await draft.draft(who, repo);
       this.guard();
       const createdAt = Date.now();
-      const threadId = host.externalSessions.bind({
+      const threadId = await host.externalSessions.bind({
         threadId: params.threadId,
         projectId: params.projectId,
         providerThreadId: id,
@@ -758,6 +802,7 @@ export class CloudSync {
         title: "Devin Cloud session",
         archived: false,
       });
+      this.guard();
       const row: Binding = {
         id,
         threadId,
@@ -780,6 +825,7 @@ export class CloudSync {
       };
       store.save(row);
       active = await this.attach(row, draft);
+      return { providerThreadId: id };
     } catch (error) {
       draft.dispose();
       throw error;

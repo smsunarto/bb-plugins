@@ -8,12 +8,14 @@ import { CLOUD_PROVIDER_ID, STATUS_TAG, sessionTag } from "../../shared/cloud.ts
 import { DEVIN_PROVIDER_ID } from "../../shared/devin.ts";
 import { Api } from "./api.ts";
 import { Acp, CloudError } from "./connection.ts";
+import { compatibility } from "./compat.ts";
 import { CloudSync, describeError } from "./sync.ts";
 import { identity, openJournal } from "./store.ts";
 import { sessionId } from "./metadata.ts";
 import {
   supportsSync,
   type Bridge,
+  type CloudHost,
   type Host,
   type Identity,
   type Launch,
@@ -43,13 +45,13 @@ function supportsExternalSessions(providers: BbPluginApi["providers"]) {
   );
 }
 
-function requireOwner(host: Host | undefined, userId?: string) {
-  if (!host || !supportsSync(host))
+function requireOwner(host: CloudHost | undefined, userId?: string) {
+  if (!host)
     throw new CloudError("The Devin Cloud bridge is unavailable. Reconnect before trying again.");
   host.externalSessions.assertOwner(userId);
 }
 
-function ownerRpc(getHost: () => Host | undefined) {
+function ownerRpc(getHost: () => CloudHost | undefined) {
   return function restricted<T, R>(handler: (input: T) => Promise<R>) {
     return (input: T, context: { experimental_user: { id: string } }) => {
       const id = context.experimental_user?.id;
@@ -60,7 +62,52 @@ function ownerRpc(getHost: () => Host | undefined) {
   };
 }
 
-export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
+function cloudCommands(
+  getHost: () => CloudHost | undefined,
+  supported: () => boolean,
+  status: () => { online: boolean },
+  refresh: () => Promise<{ online: boolean }>,
+  action: (args: { operationId: string; action: "undo" }) => Promise<null>,
+) {
+  return defineCli({
+    name: "devin",
+    summary: "Inspect and refresh the server connection to Devin Cloud",
+    commands: {
+      status: cliCommand({
+        summary: "Show sync health, project and pending archives",
+        async run() {
+          if (supported()) requireOwner(getHost());
+          return { exitCode: 0, stdout: JSON.stringify(status()), stderr: "" };
+        },
+      }),
+      sync: cliCommand({
+        summary: "Refresh eligible sessions and retry the connection",
+        async run() {
+          requireOwner(getHost());
+          const info = await refresh();
+          return { exitCode: info.online ? 0 : 1, stdout: JSON.stringify(info), stderr: "" };
+        },
+      }),
+      undo: cliCommand({
+        summary: "Cancel a queued Cloud archive before its deadline",
+        options: {
+          operation: {
+            type: "string",
+            description: "Operation ID from bb devin status",
+            required: true,
+          },
+        },
+        async run({ options }) {
+          requireOwner(getHost());
+          await action({ operationId: options.operation, action: "undo" });
+          return { exitCode: 0, stdout: "Cancelled", stderr: "" };
+        },
+      }),
+    },
+  });
+}
+export async function cloudProvider(bb: BbPluginApi, connect = networkFor, onEnabled?: () => void) {
+  const native = supportsExternalSessions(bb.providers);
   const settings = bb.settings.define({
     cloudToken: {
       type: "string",
@@ -75,6 +122,12 @@ export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
       description: "Optional org- identifier. Leave blank to use the default session workspace.",
       default: "",
     },
+    cloudImportProject: {
+      type: "project",
+      label: "Cloud import project",
+      description:
+        "On BB without native sync, select the destination before connecting. Defaults to Personal. New jobs started in BB stay in their own project.",
+    },
     cloudSessionIds: {
       type: "string",
       label: "Limit sync to sessions",
@@ -83,25 +136,30 @@ export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
       default: "",
     },
   });
-  const supported = supportsExternalSessions(bb.providers);
+
   const store = openJournal(bb.storage.database());
   let engine: CloudSync | undefined;
-  let host: Host | undefined;
+  let bridge: Host | undefined;
+  let host: CloudHost | undefined;
   let lifetime: AbortController | undefined;
-  let issue: string | null = supported ? setup : "Update BB to enable native Devin Cloud sync.";
-  let configured = false;
+  let configured = Boolean((await settings.get()).cloudToken?.trim());
+  const supported = () => native || configured || !!store.connection();
+  let issue: string | null = setup;
+  const compat = compatibility(bb, store, current);
   let reconnect: ReturnType<typeof setTimeout> | undefined;
   let loading: Promise<void> | undefined;
   const notify = (threadId?: string) =>
     bb.rpc.experimental_invalidate(threadId ? [sessionTag(threadId)] : [STATUS_TAG]);
-  const restricted = ownerRpc(() => host);
+  const getHost = () => host;
+  const restricted = ownerRpc(getHost);
   function current() {
     if (!engine) throw new CloudError(issue ?? setup);
     return engine;
   }
   function status() {
     return {
-      supported,
+      supported: supported(),
+      mode: native ? ("native" as const) : supported() ? ("compat" as const) : ("cli" as const),
       configured,
       online: false,
       lastSync: 0,
@@ -117,23 +175,37 @@ export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
     clearTimeout(reconnect);
     lifetime?.abort();
     lifetime = undefined;
+    if (!native) host = undefined;
     loading = undefined;
     engine = undefined;
   }
   function begin() {
     if (loading) return loading;
-    const target = host;
-    if (!target || !supportsSync(target)) return Promise.resolve();
+    const target = bridge;
+    if (!target || (native && !supportsSync(target))) return Promise.resolve();
     stop();
     const controller = new AbortController();
     lifetime = controller;
     const { signal } = controller;
     loading = (async () => {
-      target.externalSessions.assertOwner();
       const config = await settings.get();
       if (signal.aborted) return;
       const token = config.cloudToken?.trim() ?? "";
       configured = !!token;
+      if (!native && !configured) store.releaseEmptyConnection();
+      if (!supported()) {
+        issue = setup;
+        return;
+      }
+      const owner = native && supportsSync(target) ? target.externalSessions : undefined;
+      const connected = await compat.connect(
+        target,
+        signal,
+        config.cloudImportProject?.trim() || undefined,
+        owner,
+      );
+      if (signal.aborted) return;
+      host = connected;
       if (!configured) {
         issue = setup;
         return;
@@ -147,7 +219,7 @@ export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
       const network = connect(token, signal);
       const who = await network.api.identify(config.cloudOrganization);
       if (signal.aborted) return;
-      const sync = new CloudSync({ host: target, store, who, network, signal, notify, filter });
+      const sync = new CloudSync({ host: connected, store, who, network, signal, notify, filter });
       engine = sync;
       issue = null;
       void sync.start();
@@ -168,7 +240,9 @@ export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
       });
     return loading;
   }
-  settings.onChange(() => {
+  settings.onChange((next) => {
+    configured = Boolean(next.cloudToken?.trim());
+    if (supported()) onEnabled?.();
     stop();
     void begin();
   });
@@ -179,7 +253,7 @@ export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
   };
   async function action(input: { operationId: string; action: "undo" | "dismiss" | "retry" }) {
     const sync = current();
-    if (input.action === "undo") sync.archives.undo(input.operationId);
+    if (input.action === "undo") await sync.archives.undo(input.operationId);
     else if (input.action === "dismiss") sync.archives.dismiss(input.operationId);
     else {
       const op = store.archives().find((a) => a.id === input.operationId);
@@ -191,29 +265,33 @@ export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
     return null;
   }
   function factory(bridgeHost: Host) {
-    host = bridgeHost;
+    bridge = bridgeHost;
+    host = native && supportsSync(bridgeHost) ? bridgeHost : undefined;
     const externalSessions = {
       pickerParentId: DEVIN_PROVIDER_ID,
-      prepare: (args: Launch) => current().prepare(args),
+      async prepare(args: Launch) {
+        await current().prepare(args);
+      },
       checkSend: (params: Identity & { input: Turn["input"] }) => current().checkSend(params),
       archive: (ref: Identity) => current().archives.settle(ref),
       unarchive: (ref: Identity) => current().archives.reopen(ref),
     };
-    const bridge: Bridge & { externalSessions: typeof externalSessions } = {
-      externalSessions,
+    const handlers: Bridge & { externalSessions?: typeof externalSessions } = {
+      ...(native ? { externalSessions } : {}),
       async listModels() {
         return engine?.connected ? models : { models: [] };
       },
-      async threadStart() {
+      async threadStart({ threadId }) {
+        if (!native) return compat.start(threadId);
         throw new CloudError("Devin Cloud requires an existing session binding.");
       },
       async threadResume(params) {
         return current().resume(params);
       },
-      turnStart: (params) => current().send(params),
-      turnSteer: (params) => current().send(params),
+      turnStart: (params) => compat.send(params),
+      turnSteer: (params) => compat.send(params),
       async threadStop(params) {
-        await current().stop(params);
+        await compat.stop(params);
         return {};
       },
       async recoverThreads({ threads }) {
@@ -221,17 +299,18 @@ export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
         return { inFlight: (await engine?.recover(threads)) ?? [] };
       },
       dispose() {
-        if (host === bridgeHost) {
+        if (bridge === bridgeHost) {
+          bridge = undefined;
           host = undefined;
           stop();
         }
       },
     };
-    return bridge;
+    return handlers;
   }
   const declaration = {
     id: CLOUD_PROVIDER_ID,
-    displayName: "Devin",
+    displayName: native ? "Devin" : "Devin Cloud",
     family: "acp",
     icon: "./assets/icon.svg",
     strings: {
@@ -257,50 +336,33 @@ export function cloudProvider(bb: BbPluginApi, connect = networkFor) {
     composerActions: [],
     completedTurnDisplay: "flat",
   } satisfies PluginProviderDeclaration;
-  const cli = defineCli({
-    name: "devin",
-    summary: "Inspect and refresh the server connection to Devin Cloud",
-    commands: {
-      status: cliCommand({
-        summary: "Show sync health, project and pending archives",
-        async run() {
-          if (supported) requireOwner(host);
-          return { exitCode: 0, stdout: JSON.stringify(status()), stderr: "" };
-        },
-      }),
-      sync: cliCommand({
-        summary: "Refresh eligible sessions and retry the connection",
-        async run() {
-          requireOwner(host);
-          const info = await refresh();
-          return { exitCode: info.online ? 0 : 1, stdout: JSON.stringify(info), stderr: "" };
-        },
-      }),
-      undo: cliCommand({
-        summary: "Cancel a queued Cloud archive before its deadline",
-        options: {
-          operation: {
-            type: "string",
-            description: "Operation ID from bb devin status",
-            required: true,
-          },
-        },
-        async run({ options }) {
-          requireOwner(host);
-          await action({ operationId: options.operation, action: "undo" });
-          return { exitCode: 0, stdout: "Cancelled", stderr: "" };
-        },
-      }),
-    },
-  });
+  const cli = cloudCommands(getHost, supported, status, refresh, action);
   const readStatus = async () => status();
   return {
     declaration,
     cli,
-    supported,
-    forget: (threadId: string) => engine?.forget(threadId),
+    get supported() {
+      return supported();
+    },
+    register() {
+      // The experimental server bridge and the experiment reader arrived
+      // together. Keep the CLI-only provider loadable on pre-bridge releases.
+      if (!native && typeof bb.experimental_experiment !== "function") return;
+      bb.providers.register(declaration);
+      compat.register(native);
+    },
+    forget(threadId: string) {
+      if (engine) engine.forget(threadId);
+      else store.forget(threadId);
+      compat.forget(threadId);
+      if (!native && !configured && store.releaseEmptyConnection()) {
+        stop();
+        notify();
+      }
+    },
     rpc: {
-      cloudStatus: supported ? restricted(readStatus) : readStatus,
+      cloudStatus: (input: null, context: { experimental_user: { id: string } }) =>
+        supported() ? restricted(readStatus)(input, context) : readStatus(),
       refreshCloud: restricted(refresh),
       synchronized: restricted(
         async ({ threadId }: { threadId: string }) => engine?.view(threadId) ?? null,
