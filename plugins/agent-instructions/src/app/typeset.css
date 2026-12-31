@@ -152,9 +152,14 @@
   li::marker {
     color: var(--muted-foreground);
   }
-  :is(li, li > div) > :is(p, ul, ol, blockquote),
-  :is(li, li > div) > .tableWrapper {
-    margin-block-start: 0.5em;
+  :is(li, li > div) {
+    > p,
+    > ul,
+    > ol,
+    > blockquote,
+    > .tableWrapper {
+      margin-block-start: 0.5em;
+    }
   }
 
   /* Task lists: a row of the box and the text. */
@@ -169,15 +174,20 @@
     vertical-align: -0.1em;
     accent-color: var(--primary);
   }
-  /* A finger's target: 44px wide, short of the text, and as tall as the rows' spacing allows. */
-  @media (max-width: 47.99rem), (pointer: coarse) {
+  /* A finger's target: 44px each way, clear of the text. The rows open up to fit it, by 6px more
+   * than Typeset's. */
+  @media (width < 48rem), (pointer: coarse) {
+    ul[data-type="taskList"] > li {
+      margin-block-start: calc(44px - 1em * var(--typeset-leading));
+    }
     ul[data-type="taskList"] > li > label {
       position: relative;
       align-self: flex-start;
     }
     ul[data-type="taskList"] > li > label::after {
       position: absolute;
-      inset: -0.25em -0.4em -0.25em auto;
+      inset-block: calc((1em * var(--typeset-leading) - 44px) / 2);
+      right: -0.4em;
       width: 44px;
       content: "";
     }
@@ -259,23 +269,50 @@
   }
 
   /* A heading owns the space above text or another heading, and a rule that above a heading. */
-  :is(h1, h2, h3, h4, h5, h6) + :is(h1, h2, h3, h4, h5, h6, p) {
-    margin-block-start: 1em;
+  :is(h1, h2, h3, h4, h5, h6) {
+    + h1,
+    + h2,
+    + h3,
+    + h4,
+    + h5,
+    + h6,
+    + p {
+      margin-block-start: 1em;
+    }
   }
-  hr + :is(h1, h2, h3, h4) {
-    margin-block-start: var(--typeset-flow);
+  hr {
+    + h1,
+    + h2,
+    + h3,
+    + h4 {
+      margin-block-start: var(--typeset-flow);
+    }
   }
 
   /* The first block of the text, a list item, a quote or a cell adds no space above. */
-  > :is(h1, h2, h3, h4, h5, h6, p, ul, ol, pre, blockquote, hr, img):first-child,
-  > .tableWrapper:first-child,
-  /* The caret tiptap draws before a table, a rule or a picture is a block of its own. */
-  > .ProseMirror-gapcursor:first-child + :is(hr, img),
-  > .ProseMirror-gapcursor:first-child + .tableWrapper,
-  > :first-child > :is(li, p):first-child,
-  :is(li, li > div, blockquote, th, td)
-    > :is(h1, h2, h3, h4, h5, h6, p, ul, ol, pre, blockquote, hr, img):first-child,
-  :is(li, li > div, blockquote) > .tableWrapper:first-child {
+  h1:first-child,
+  h2:first-child,
+  h3:first-child,
+  h4:first-child,
+  h5:first-child,
+  h6:first-child,
+  p:first-child,
+  ul:first-child,
+  ol:first-child,
+  pre:first-child,
+  blockquote:first-child,
+  hr:first-child,
+  img:first-child,
+  .tableWrapper:first-child,
+  > :first-child > li:first-child {
     margin-block-start: 0;
+  }
+  /* The caret tiptap draws before a table, a rule or a picture is a block of its own. */
+  .ProseMirror-gapcursor:first-child {
+    + hr,
+    + img,
+    + .tableWrapper {
+      margin-block-start: 0;
+    }
   }
 }

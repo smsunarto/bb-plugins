@@ -33,9 +33,6 @@ SOFTWARE.
 `src/app/typeset.css` is adapted from shadcn/typeset (<https://ui.shadcn.com/typeset.css>, read
 2026-12-31), part of `shadcn-ui/ui`, under the MIT License.
 
-MIT License.
-The comment above each glyph names its icon there.
-
 MIT License
 
 Copyright (c) 2023 shadcn

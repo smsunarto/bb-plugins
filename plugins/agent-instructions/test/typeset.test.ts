@@ -107,41 +107,51 @@ test("on a phone only a wide table or code block scrolls, and it draws no bar", 
     expect(
       await page.evaluate(() => [
         document.documentElement.scrollWidth,
-        ...[...document.querySelectorAll<HTMLElement>("pre, .tableWrapper")].map(
+        ...[...document.querySelectorAll("pre, .tableWrapper")].map(
           (block) =>
-            block.scrollWidth > block.clientWidth && block.offsetHeight - block.clientHeight,
+            block.scrollWidth > block.clientWidth && getComputedStyle(block).scrollbarWidth,
         ),
       ]),
-    ).toEqual([390, 0, 0]);
+    ).toEqual([390, "none", "none"]);
   });
 }, 30_000);
 
-test("a tap beside a task's box ticks it, and one on its text does not", async () => {
-  const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
-  await inText(phone, async (page) => {
-    const task = page.locator("[data-type=taskList] > li").first();
-    await task.scrollIntoViewIfNeeded();
-    const box = (await task.locator("input").boundingBox())!;
-    const ticked = () => page.evaluate(() => window.markdown.includes("- [x] open"));
-    await page.touchscreen.tap(box.x - 20, box.y + box.height + 9);
-    expect(await ticked()).toBe(true);
-    await page.touchscreen.tap(box.x - 20, box.y - 9);
-    expect(await ticked()).toBe(false);
-    const text = (await task.locator("p").boundingBox())!;
-    await page.touchscreen.tap(text.x + 1, text.y + text.height / 2);
-    expect(await ticked()).toBe(false);
-    // The next task's target starts where this one's ends.
-    const targets = await page.locator("[data-type=taskList] > li > label").evaluateAll((labels) =>
-      labels.map((label) => {
-        const { top, bottom } = label.getBoundingClientRect();
-        const grow = -parseFloat(getComputedStyle(label, "::after").top);
-        return [top - grow, bottom + grow];
-      }),
-    );
-    expect(targets[1]![0]! - targets[0]![1]!).toBeCloseTo(0, 0);
-    expect(targets[0]![1]! - targets[0]![0]!).toBeGreaterThan(37);
-  });
-}, 30_000);
+for (const [name, width] of [
+  ["phone", 390],
+  ["tablet", 1024],
+] as const)
+  test(`on a ${name} a task's box takes taps 44px each way, and its text takes its own`, async () => {
+    const touch = { viewport: { width, height: 844 }, isMobile: true, hasTouch: true };
+    await inText(touch, async (page) => {
+      await show(page, "Before\n\n- [ ] open\n  - [ ] nested\n- [x] done\n\nAfter");
+      // The points, one a pixel, at which each box is what a finger lands on.
+      const targets = await page
+        .locator("[data-type=taskList] > li > label")
+        .evaluateAll((labels) =>
+          labels.map((label) => {
+            const box = label.querySelector("input")!.getBoundingClientRect();
+            const x = box.x + box.width / 2;
+            const y = box.y + box.height / 2;
+            const hits = (at: (step: number) => [number, number]) =>
+              Array.from({ length: 200 }, (_, step) => at(step - 100)).filter(
+                (point) => document.elementFromPoint(...point)?.closest("label") === label,
+              ).length;
+            return [hits((step) => [x + step, y]), hits((step) => [x, y + step])];
+          }),
+        );
+      expect(targets.length).toBe(3);
+      // Each point counts for one box only, so the targets don't overlap either.
+      expect(Math.min(...targets.flat())).toBeGreaterThanOrEqual(44);
+      const task = page.locator("[data-type=taskList] > li").first();
+      const box = (await task.locator("input").first().boundingBox())!;
+      const ticked = () => page.evaluate(() => window.markdown.includes("- [x] open"));
+      await page.touchscreen.tap(box.x - 20, box.y + box.height + 12);
+      expect(await ticked()).toBe(true);
+      const text = (await task.locator("p").first().boundingBox())!;
+      await page.touchscreen.tap(text.x + 1, text.y + text.height / 2);
+      expect(await ticked()).toBe(true);
+    });
+  }, 30_000);
 
 test("a tablet's text is never under the 16px at which iOS zooms in", async () => {
   await inText(
