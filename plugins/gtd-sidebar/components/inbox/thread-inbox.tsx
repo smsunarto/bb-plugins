@@ -140,6 +140,10 @@ import type { LineageLookup } from "../../lib/lineage";
 import { isOwnWork, isShelvedThread, SIDEBAR_LIFECYCLES } from "../../lib/settled-threads";
 import { isLongLivedThread, stayOpenReason } from "../../lib/long-lived";
 import { useStableThreads } from "../../hooks/use-stable-threads";
+import { useDismissSelection, useListSelection } from "../../hooks/use-thread-selection";
+import { useSelectionMenu } from "../../hooks/use-selection-menu";
+import { threadCount } from "../../lib/selection-actions";
+import type { ThreadSelection } from "../../lib/thread-selection";
 import { useMinuteClock } from "../../hooks/use-minute-clock";
 import { NewThreadFab } from "./new-thread-fab";
 import { NewCaptainDialog, type NewCaptainRequest } from "./new-captain-dialog";
@@ -612,6 +616,7 @@ function InboxList({
         key={group.projectId}
         meta={meta}
         families={group.families}
+        threadIds={rowThreadIds(group.rows)}
         expanded={!isGroupCollapsed(key)}
         allPinned={allPinned}
         canSnoozeAny={canSnoozeAny}
@@ -672,6 +677,7 @@ function InboxList({
           projectId={group.projectId}
           name={projectNameById.get(group.projectId) ?? "Unknown project"}
           families={group.families}
+          threadIds={rowThreadIds(group.rows)}
           attention={group.attention}
           expanded={!isGroupCollapsed(key)}
           onToggle={() => toggleGroup(key)}
@@ -698,7 +704,7 @@ function InboxList({
   // moves itself through the sortable's transform instead.
   const dragSource = sidebarDrag.drag.source;
   const dragGhostTitle = dragSource?.kind === "thread" ? titleFor(dragSource.threadId) : null;
-  const { command, settleBatch, canSettle } = useRowCommands({
+  const { command, settleBatch, prepareSettle, canSettle } = useRowCommands({
     activeThreadId,
     onNavigate,
     lifecycle,
@@ -764,7 +770,7 @@ function InboxList({
         return;
       }
       handOffRowFocus(document, threadIds[0]!);
-      for (const id of threadIds) unsettle(id);
+      for (const id of threadIds) void unsettle(id);
     },
   );
   const dragBatch = useDragBatchController({
@@ -834,6 +840,33 @@ function InboxList({
       threadGroups,
       openCreateGroupDialog,
     );
+  const selection = useListSelection(windowLayout.threadIds, activeThreadId, !isCompactViewport);
+  const selectionMenu = useSelectionMenu({
+    selection,
+    threads: drawnThreads,
+    lifecycle,
+    prepareSettle,
+    unsettle,
+  });
+  const resolveSelection = (ids: ReadonlySet<string>) => {
+    const drawnIds = new Set(
+      windowLayout.items.flatMap((item) => (item.kind === "row" ? [item.row.node.thread.id] : [])),
+    );
+    const listed = new Map(
+      (Object.keys(shelves) as InboxShelf[]).flatMap((shelf) =>
+        shelves[shelf].map((row) => [row.node.thread.id, { shelf, row }] as const),
+      ),
+    );
+    const rows = [...ids].flatMap((id) => {
+      const entry = listed.get(id);
+      if (entry === undefined) return [];
+      const { shelf, row } = entry;
+      const plan = listedRowPlan(shelf, row, lifecycle, command, settleOwner);
+      return [{ thread: row.node.thread, plan }];
+    });
+    if (rows.length === 0) return null;
+    return selectionMenu(rows, rows.filter(({ thread }) => !drawnIds.has(thread.id)).length);
+  };
   const scrollRef = useRef<HTMLDivElement>(null);
   const isCoarsePointer = usePointerCoarse();
   const closeOpenSwipeRow = useCloseOpenSwipeRow();
@@ -880,6 +913,8 @@ function InboxList({
             >
               <RowMenuArea
                 resolveTarget={resolveMenuTarget}
+                selection={selection}
+                resolveSelection={resolveSelection}
                 isCompactViewport={isCompactViewport}
                 ref={scrollRef}
                 data-gtd-thread-scroll={isCompactViewport ? "compact" : "desktop"}
@@ -955,6 +990,7 @@ function InboxList({
                   ) : null}
                 </div>
               </RowMenuArea>
+              {selection === null ? null : <SelectionStatus selection={selection} />}
               {isCompactViewport ? (
                 <NewThreadFab onPress={onNewThreadFab} />
               ) : (
@@ -1023,6 +1059,16 @@ function DragBatchListFrame({
       {children}
     </div>
   );
+}
+
+/** Says how many threads are selected, and lets Escape or a press elsewhere clear them. */
+function SelectionStatus({ selection }: { selection: ThreadSelection }) {
+  const count = useDismissSelection(selection);
+  return <output className="sr-only">{count === 0 ? "" : `${threadCount(count)} selected`}</output>;
+}
+
+function rowThreadIds(rows: readonly VisibleInboxRow[]): string[] {
+  return rows.map(({ node }) => node.thread.id);
 }
 
 const DRAG_BATCH_VERB: Record<DragBatchActionKind, string> = {
@@ -1126,11 +1172,13 @@ function useDrawnThreads(
     [now, settles.threads],
   );
   const settleOwner = settles.owner;
-  const unsettle = useCommittedEvent((threadId: string) => {
+  /** Answers whether the thread came back. */
+  const unsettle = useCommittedEvent(async (threadId: string) => {
     const thread = sidebarThreads.find((entry) => entry.id === threadId);
-    if (thread === undefined) return;
-    if (isShelvedThread(thread, now)) settleOwner.unsettle(thread);
-    else void settleOwner.unarchiveFamily(thread);
+    if (thread === undefined) return false;
+    return isShelvedThread(thread, now)
+      ? settleOwner.unsettle(thread)
+      : settleOwner.unarchiveFamily(thread);
   });
   return {
     settleOwner,
@@ -1236,6 +1284,25 @@ function useDragClickGuard() {
     }
   });
   return { onAnyDragEnd, onClickCapture };
+}
+
+/** The GTD moves that lead a listed row's menu. */
+function listedRowPlan(
+  shelf: InboxShelf,
+  { node }: VisibleInboxRow,
+  lifecycle: LifecycleApi,
+  command: DispatchRowCommand,
+  settleOwner: SettleOwner,
+) {
+  const parked = isParked(shelf);
+  return rowActionPlan(
+    parked ? shelf : "active",
+    node.thread.id,
+    !parked && canParkFamily(node, lifecycle),
+    command,
+    parked ? null : stayOpenReason(node.thread),
+    settleOwner.isBusy(node.thread.id) ? SETTLE_WAIT_REASON : null,
+  );
 }
 
 /**
@@ -1344,14 +1411,7 @@ function menuTargetFor(
 
     return {
       thread: row.node.thread,
-      plan: rowActionPlan(
-        parked ? shelf : "active",
-        threadId,
-        !parked && canParkFamily(row.node, lifecycle),
-        command,
-        parked ? null : stayOpenReason(row.node.thread),
-        settleOwner.isBusy(threadId) ? SETTLE_WAIT_REASON : null,
-      ),
+      plan: listedRowPlan(shelf, row, lifecycle, command, settleOwner),
       extraRows,
     };
   }
@@ -1902,7 +1962,7 @@ function useRowCommands({
   activeThreadId: PluginThreadListProps["activeThreadId"];
   onNavigate: PluginThreadListProps["onNavigate"];
   lifecycle: LifecycleApi;
-  unsettle: (threadId: string) => void;
+  unsettle: (threadId: string) => Promise<boolean>;
   visibleActiveRows: readonly {
     shelf: ActiveThreadShelf;
     row: VisibleInboxRow;
@@ -2007,7 +2067,11 @@ function useRowCommands({
     settleOwner.settle(thread, thread.id !== activeThreadId && isPlainThread(threads, thread.id));
   });
 
-  const settleBatch = useCommittedEvent((threadIds: readonly string[]) => {
+  /**
+   * The threads of a batch that may settle. If the open one is among them, the
+   * list advances past the whole batch.
+   */
+  const advancePastBatch = useCommittedEvent((threadIds: readonly string[], asksOnce: boolean) => {
     const batchSet = new Set(threadIds);
     const eligibleThreads = threadIds
       .map((id) => threads.find((entry) => entry.id === id))
@@ -2018,8 +2082,6 @@ function useRowCommands({
           !isLongLivedThread(thread) &&
           !settleOwner.isBusy(thread.id),
       );
-    if (eligibleThreads.length === 0) return;
-
     // If the currently open thread is part of the batch, advance once to the
     // nearest visible row in its shelf that is NOT being settled by this batch.
     if (activeThreadId !== null && batchSet.has(activeThreadId)) {
@@ -2041,7 +2103,9 @@ function useRowCommands({
           );
         const nextThreadId = nextThreadIdAfterSettle(section, activeThreadId, activeThreadId);
         if (nextThreadId !== null) {
-          const awaitsArchive = archiveAsksFirst(threads, activeThreadId);
+          const awaitsArchive = asksOnce
+            ? eligibleThreads.some(({ id }) => archiveAsksFirst(threads, id))
+            : archiveAsksFirst(threads, activeThreadId);
           pendingAdvanceRef.current = {
             settledThreadId: activeThreadId,
             nextThreadId,
@@ -2052,10 +2116,20 @@ function useRowCommands({
       }
     }
 
-    for (const thread of eligibleThreads) {
+    return eligibleThreads;
+  });
+
+  const settleBatch = useCommittedEvent((threadIds: readonly string[]) => {
+    for (const thread of advancePastBatch(threadIds, false)) {
       settleOwner.settle(thread, thread.id !== activeThreadId && isPlainThread(threads, thread.id));
     }
   });
+
+  // bb asks once about a whole selection, so any thread it may ask about holds
+  // the advance.
+  const prepareSettle = useCommittedEvent((threadIds: readonly string[]) =>
+    advancePastBatch(threadIds, true).map(({ id }) => id),
+  );
 
   // The palette's settle row and navigation's New Captain action run through
   // this mounted list. Publish in a layout effect so navigation sees the
@@ -2113,7 +2187,7 @@ function useRowCommands({
       case "restore":
         handOffRowFocus(document, command.threadId);
         if (command.shelf === "snoozed") lifecycle.unsnooze(command.threadId);
-        else unsettle(command.threadId);
+        else void unsettle(command.threadId);
         return;
       case "toggle-read":
         runActionIfPresent(threads, command.threadId, READ_ACTION_KEY, runAction);
@@ -2124,7 +2198,7 @@ function useRowCommands({
     }
   });
 
-  return { command, settleBatch, canSettle };
+  return { command, settleBatch, prepareSettle, canSettle };
 }
 
 function runActionIfPresent(

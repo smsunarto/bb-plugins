@@ -179,7 +179,9 @@ export function makeLifecycleApi<T extends Partial<LifecycleApi> = Record<never,
     wakeAtFor: () => wakeAt,
     snoozedAtFor: (row) => (snoozedIds.includes(row.id) ? wakeAt - 3_600_000 : null),
     snooze: () => {},
+    snoozeSeveral: async () => ({ failed: [] }),
     unsnooze: () => {},
+    tryUnsnooze: async () => {},
     ...overrides,
   };
 }

@@ -36,8 +36,8 @@ export interface ExtraMenuRow {
   run(value?: string): void;
 }
 
-/** One menu row, from the GTD plan or from bb's thread action registry. */
-interface MenuRow {
+/** One menu row, from the GTD plan, bb's thread action registry or the selection. */
+export interface MenuRow {
   key: string;
   label: string;
   /** A muted second line, such as a choice list's current value. */
@@ -212,7 +212,11 @@ export function ThreadContextMenuItems({
   extraRows?: readonly ExtraMenuRow[];
   requestRename: () => void;
 }) {
-  const groups = useThreadMenuGroups(thread, plan, extraRows, requestRename);
+  return <ContextMenuRows groups={useThreadMenuGroups(thread, plan, extraRows, requestRename)} />;
+}
+
+/** A desktop menu's rows, a rule between two groups. */
+export function ContextMenuRows({ groups }: { groups: readonly MenuRow[][] }) {
   return groups.map((group, index) => (
     <Fragment key={group[0]!.key}>
       {index > 0 && <MenuSeparator />}

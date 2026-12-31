@@ -4,6 +4,12 @@
 
 ### Minor Changes
 
+- Select several threads and act on them together. Shift-click takes a range,
+  Cmd/Ctrl-Shift-click adds or removes one, and a project's or group's header
+  takes all of its threads. Right-click the selection to settle, snooze, pin,
+  mark read or unread, or delete them all, with one confirmation and one Undo.
+  Threads an action failed for are named and stay selected. Escape or a click
+  elsewhere clears. Desktop only. Ported from bb's bulk thread actions.
 - A thread whose next turn bb's concurrency limit holds now stands in
   **Waiting** with a clock, instead of in Next Action as if it needed you. Its
   tooltip says how many threads run and where. A thread that waits for a hidden

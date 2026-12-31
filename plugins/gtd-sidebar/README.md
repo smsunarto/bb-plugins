@@ -334,6 +334,17 @@ agent's renames.
   crossings and menu-item taps play a selection haptic when enabled in
   settings. Haptics run only inside bb's mobile app (no iOS Safari switch overlay or Android
   browser `navigator.vibrate` fallback). On a tablet the same hold opens the desktop menu.
+- Select several threads on a desktop with bb's own keys. Shift-click takes the range from
+  the thread selected last, or the open one. Cmd/Ctrl-Shift-click adds or removes one.
+  A project's or group's header stands for all its threads, folded or not. Escape, a plain
+  click or a press elsewhere clears.
+  - Right-click a selected row or header (or press Shift+F10 on it) to settle, snooze, wake,
+    un-settle, pin, mark read or unread, or delete them all. An action shows only when every
+    selected thread has it, and the menu counts the subthreads it takes along and the threads
+    in folded groups. Settle archives, so bb asks once and offers one Undo.
+  - Threads an action failed for are named in a toast and stay selected.
+  - The menu holds GTD Sidebar's actions only. For bb's or another plugin's own actions,
+    open a single thread's menu. Dragging a selected row still moves that row alone.
 - Drag a card to a split pane, or Cmd/Ctrl-click to open one.
 - Drag a card onto another to nest it, or onto a project header to un-nest it.
 - Drag a project group header onto another group to reorder the project in bb.

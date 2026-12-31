@@ -27,6 +27,7 @@ import { FadingText } from "./thread-details";
 import { ShelvedRows } from "./thread-row-frame";
 import { MenuSurface, openMenuFromKeyboard } from "./menu-surface";
 import { ProjectMenuItems } from "./project-menu-items";
+import { SELECTED_TINT, useHeaderSelection } from "../../hooks/use-thread-selection";
 import { useNestProjectHeader } from "../../hooks/use-nest-drag";
 import { DRAG_KIND } from "../../lib/sidebar-drag";
 import type { InboxShelf } from "../../lib/inbox-tree";
@@ -59,6 +60,7 @@ export function ProjectGroup({
   shelf,
   name,
   families,
+  threadIds,
   attention,
   expanded,
   onToggle,
@@ -100,6 +102,7 @@ export function ProjectGroup({
   // color and no quick New thread, which belongs on live work.
   const parked = shelf === "snoozed";
   const panelId = useId();
+  const headerSelection = useHeaderSelection(threadIds);
 
   const header = (
     <ProjectGroupHeader
@@ -113,7 +116,8 @@ export function ProjectGroup({
       isCompactViewport={isCompactViewport}
       useTouchSheet={useTouchSheet}
       isDropOver={drop.isOver}
-      onToggle={onToggle}
+      selected={headerSelection.attributes}
+      onToggleClick={headerSelection.onClick(onToggle)}
       onNewThread={parked ? undefined : () => onNewThread(projectId)}
       onSortablePointerDown={(event) => sortable?.listeners?.onPointerDown?.(event)}
       longPressProps={longPress}
@@ -239,7 +243,8 @@ interface ProjectGroupHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   isCompactViewport: boolean;
   useTouchSheet: boolean;
   isDropOver: boolean;
-  onToggle: () => void;
+  selected: ReturnType<typeof useHeaderSelection>["attributes"];
+  onToggleClick: (event: React.MouseEvent) => void;
   /** Absent on parked shelves, which draw no New thread button. */
   onNewThread?: () => void;
   onSortablePointerDown?: (event: React.PointerEvent<HTMLDivElement>) => void;
@@ -260,7 +265,8 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
       isCompactViewport,
       useTouchSheet,
       isDropOver,
-      onToggle,
+      selected,
+      onToggleClick,
       onNewThread,
       onSortablePointerDown,
       longPressProps,
@@ -286,10 +292,12 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
     return (
       <div
         {...triggerProps}
+        {...selected}
         ref={setCombinedRef}
         data-index={measureIndex}
         className={cn(
           "gtd-project-group-header group/pg",
+          SELECTED_TINT,
           isCompactViewport && "gtd-project-group-header-touch",
         )}
         data-drop-target={isDropOver ? "true" : undefined}
@@ -309,7 +317,7 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
       >
         <button
           type="button"
-          onClick={onToggle}
+          onClick={onToggleClick}
           onKeyDown={(event) => {
             if (!useTouchSheet) openMenuFromKeyboard(event);
           }}
@@ -416,6 +424,8 @@ export interface ProjectGroupProps extends HeaderMeasureProps {
   shelf: InboxShelf;
   name: string;
   families: number;
+  /** Its threads, which a Shift-click on the header selects. */
+  threadIds: readonly string[];
   attention: number;
   expanded: boolean;
   onToggle: () => void;
