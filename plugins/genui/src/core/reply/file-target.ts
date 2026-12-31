@@ -1,5 +1,5 @@
 // Where a path a spec names opens in BB's file preview. It follows the rule
-// data-source.ts reads by, so a file a spec can show is a file it can open:
+// server/files/thread-files.ts reads by, so a file a spec can show is a file it can open:
 // `$BB_THREAD_STORAGE/…` and absolute paths inside the thread storage open in
 // the storage; relative paths and absolute paths inside the workspace open in
 // the workspace; absolute paths in the host's /tmp open on the host; any

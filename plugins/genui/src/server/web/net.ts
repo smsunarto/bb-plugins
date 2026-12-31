@@ -220,15 +220,20 @@ function hop(url: URL, options: GetOptions, deadline: AbortSignal): Promise<Hop>
   });
 }
 
-/** GETs `input` under the rules above. */
-export async function safeGet(input: string, options: GetOptions): Promise<Fetched> {
+/** GETs `input` under the rules above. Aborting `signal` drops the connection. */
+export async function safeGet(
+  input: string,
+  options: GetOptions,
+  signal?: AbortSignal,
+): Promise<Fetched> {
   let url: URL;
   try {
     url = new URL(input);
   } catch {
     return { ok: false, error: "the link is not a valid URL" };
   }
-  const deadline = AbortSignal.timeout(options.timeoutMs);
+  const timeout = AbortSignal.timeout(options.timeoutMs);
+  const deadline = signal === undefined ? timeout : AbortSignal.any([timeout, signal]);
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
     const refused = refusal(url);
     if (refused !== null) return { ok: false, error: refused };

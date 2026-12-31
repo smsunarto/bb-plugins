@@ -42,7 +42,7 @@ export interface ThreadActions {
 /**
  * The checkout a thread's files open in: its own environment, else for a bb
  * harness thread its first ready work environment, as the reads
- * (data-source.ts) and shown paths (useWorkspaceRoot) take it. It stands in
+ * (server/files/thread-files.ts) and shown paths (useWorkspaceRoot) take it. It stands in
  * for the checkout only: /tmp stays with the own environment's host or the
  * thread storage's.
  */
@@ -79,7 +79,7 @@ export function useThreadActions(): ThreadActions {
       const open = (target: ExperimentalLiveFileTarget) =>
         navigate.experimental_openFilePreview({ target, location });
       // An absolute path is placed by the thread's roots (core/file-target.ts),
-      // the same ones data-source.ts reads Image(path) and Load(path) from; a
+      // the same ones thread-files.ts reads Image(path) and Load(path) from; a
       // `$BB_THREAD_STORAGE/` path needs neither the thread nor its roots.
       const absolute = path.startsWith("/");
       const [thread, storage] = await Promise.all([

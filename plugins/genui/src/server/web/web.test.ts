@@ -1,10 +1,17 @@
 import { imageByteLimit, MAX_REMOTE_IMAGE_BYTES } from "./lookups";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vite-plus/test";
-import { CACHE_MIGRATIONS, WebCache } from "./cache";
-import { findWikiPhoto, pickImage } from "./commons";
+import { MIGRATIONS } from "../migrations";
+import { WebCache } from "./cache";
+import { Effect } from "effect";
+import { findWikiPhoto as findWikiPhotoEffect, pickImage } from "./commons";
 import { pickLocation } from "./geocode";
 import { declaresImage, sniffImage } from "./image";
+import type { Fetched } from "./net";
+
+/** The lookup with a plain function answering its GETs. */
+const findWikiPhoto = (title: string, get: (url: string) => Promise<Fetched>) =>
+  Effect.runPromise(findWikiPhotoEffect(title, (url) => Effect.promise(() => get(url))));
 
 const bytes = (...values: number[]) => Uint8Array.from(values);
 const text = (value: string) => new TextEncoder().encode(value);
@@ -301,7 +308,7 @@ describe("findWikiPhoto", () => {
 describe("WebCache", () => {
   function cacheAt(clock: { now: number }, maxBytes: number) {
     const db = new Database(":memory:");
-    for (const statement of CACHE_MIGRATIONS) db.exec(statement);
+    for (const statement of MIGRATIONS) db.exec(statement);
     return new WebCache(
       () => db,
       maxBytes,
@@ -342,7 +349,7 @@ describe("WebCache", () => {
   it("keeps its size right as entries are replaced and evicted, also for a cache opened later", () => {
     const clock = { now: 0 };
     const db = new Database(":memory:");
-    for (const statement of CACHE_MIGRATIONS) db.exec(statement);
+    for (const statement of MIGRATIONS) db.exec(statement);
     const cache = new WebCache(
       () => db,
       4_000,
@@ -372,7 +379,7 @@ describe("WebCache", () => {
   it("writes nothing for a read soon after the last one", () => {
     const clock = { now: 0 };
     const db = new Database(":memory:");
-    for (const statement of CACHE_MIGRATIONS) db.exec(statement);
+    for (const statement of MIGRATIONS) db.exec(statement);
     const cache = new WebCache(
       () => db,
       1_000_000,

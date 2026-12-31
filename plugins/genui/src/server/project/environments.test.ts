@@ -1,17 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { EnvironmentDetail } from "../../core/components/manage/environments";
 import {
   checkoutFailure,
   checkoutStatus,
-  createEnvironmentsSource,
   environmentKind,
   environmentLife,
   type EnvironmentEntry,
   type ThreadEntry,
-  type WorkspaceEntry,
-} from "./environments";
-import { mapLimit } from "../../core/kit/map-limit";
+} from "./environment-rows";
+import { createEnvironmentsSource } from "../../../test/server";
+import type { CheckoutRead } from "./checkout";
 
 /** BB's environment record as `bb environment list --json` prints it, trimmed to what Environments reads. */
 function environment(id: string, overrides: Partial<EnvironmentEntry> = {}): EnvironmentEntry {
@@ -64,7 +62,7 @@ function thread(
 }
 
 /** Source Control's checkoutStatus for a branch 2 ahead and 1 behind its base, with uncommitted work. */
-function workspace(branch: string, overrides: Partial<WorkspaceEntry> = {}): WorkspaceEntry {
+function workspace(branch: string, overrides: Partial<CheckoutRead> = {}): CheckoutRead {
   return {
     state: "read",
     head: { kind: "branch", name: branch, sha: "82af8f087df1cb963097461359446d9a69b36dc9" },
@@ -106,6 +104,12 @@ function status(
     ...extra,
   };
 }
+
+/** A list's arguments without the signal every read carries. */
+const asked = (args: object) => {
+  const { signal: _, ...rest } = args as { signal?: AbortSignal };
+  return rest;
+};
 
 /**
  * `bb.sdk.plugins.callRpc` for Source Control, answering from
@@ -202,8 +206,8 @@ function fakeBb(
         if (found === undefined) throw new Error("404");
         return found;
       },
-      list: async (args: unknown) => {
-        calls.push({ method: "threads.list", args });
+      list: async (args: object) => {
+        calls.push({ method: "threads.list", args: asked(args) });
         const read = page(threads, args);
         if (
           calls.filter((call) => call.method === "threads.list").length === options.startAfterPages
@@ -216,8 +220,8 @@ function fakeBb(
       events: { list: async () => [{ createdAt: 80 }] },
     },
     environments: {
-      list: async (args: unknown) => {
-        calls.push({ method: "environments.list", args });
+      list: async (args: object) => {
+        calls.push({ method: "environments.list", args: asked(args) });
         // BB leaves destroyed environments out of the default list, and a broken projectId filter would leak proj_b's.
         return page(
           Object.values(environments).filter((entry) => entry.status !== "destroyed"),
@@ -247,7 +251,7 @@ function fakeBb(
       },
     }),
   };
-  return { source: createEnvironmentsSource(sdk as unknown as BbPluginApi["sdk"]), calls };
+  return { source: createEnvironmentsSource(sdk), calls };
 }
 
 describe("environments: the list", () => {
@@ -632,7 +636,7 @@ function fakeBbWithoutBase() {
         Object.fromEntries(keys.map((key) => [key, status("wt/env_wt01", null)])),
     }),
   };
-  return { source: createEnvironmentsSource(sdk as unknown as BbPluginApi["sdk"]), calls };
+  return { source: createEnvironmentsSource(sdk), calls };
 }
 
 describe("environments: mapping BB's records", () => {
@@ -716,27 +720,5 @@ describe("environments: mapping BB's records", () => {
       ahead: null,
       behind: null,
     });
-  });
-
-  it("runs at most `limit` at a time and keeps the order", async () => {
-    let running = 0;
-    let peak = 0;
-    const gates = new Map<number, () => void>();
-    const all = mapLimit([1, 2, 3, 4, 5], 2, async (value) => {
-      running += 1;
-      peak = Math.max(peak, running);
-      // The project's TypeScript lib predates Promise.withResolvers.
-      await new Promise<void>((resolve) => gates.set(value, resolve));
-      running -= 1;
-      return value * 10;
-    });
-    // Finish out of order: each release lets the next item start.
-    for (const value of [2, 1, 4, 3, 5]) {
-      while (!gates.has(value)) await Promise.resolve();
-      gates.get(value)?.();
-    }
-    expect(await all).toEqual([10, 20, 30, 40, 50]);
-    expect(peak).toBe(2);
-    expect(await mapLimit([], 3, async () => 1)).toEqual([]);
   });
 });

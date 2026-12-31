@@ -1,16 +1,24 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
-import { addUsage, asksUser, NO_USAGE, replyUsage } from "./usage";
+import { replyBlocks, type StoredUi } from "./reply";
+import { addUsage, asksUser, NO_USAGE, shownUsage } from "./usage";
 
-const none = async () => null;
+const none = () => null;
+const replyUsage = (text: string, find: (id: string) => StoredUi | null) =>
+  shownUsage(
+    replyBlocks(text).map((block) => ({
+      block,
+      ui: block.kind === "fence" ? block : find(block.id),
+    })),
+  );
 const fence = (spec: string) => `\`\`\`ui\n${spec}\n\`\`\``;
 
 describe("what a reply used", () => {
-  it("counts every component call, nested ones too, and one block per component", async () => {
+  it("counts every component call, nested ones too, and one block per component", () => {
     const spec = `$n = 1
 rows = ["a", "b"].map(x => Text(x))
 Card("Work", [Slider($n, 0, 9), $n > 3 ? Metric("Big", $n) : Metric("Small", \`\${$n}\`), Stack(rows), Button("Go", Send("go"))])`;
-    expect(await replyUsage(fence(spec), none)).toEqual({
+    expect(replyUsage(fence(spec), none)).toEqual({
       ui: 1,
       app: 0,
       tool: 0,
@@ -26,9 +34,9 @@ Card("Work", [Slider($n, 0, 9), $n > 3 ? Metric("Big", $n) : Metric("Small", \`\
     });
   });
 
-  it("counts a ::ui line as the block it shows, and an app without looking inside", async () => {
+  it("counts a ::ui line as the block it shows, and an app without looking inside", () => {
     const text = '::ui{id="aaaaaaaaaa"}\n\n::ui{id="bbbbbbbbbb"}\n\n::ui{id="gone000000"}';
-    const usage = await replyUsage(text, async (id) =>
+    const usage = replyUsage(text, (id) =>
       id === "aaaaaaaaaa"
         ? { source: 'Card("A", [])', language: "ui" }
         : id === "bbbbbbbbbb"
@@ -44,22 +52,22 @@ Card("Work", [Slider($n, 0, 9), $n > 3 ? Metric("Big", $n) : Metric("Small", \`\
     });
   });
 
-  it("counts a broken block and the components it names", async () => {
-    const usage = await replyUsage(fence('Card("Plan", [Choice("Plan", ["Basic"])])'), none);
+  it("counts a broken block and the components it names", () => {
+    const usage = replyUsage(fence('Card("Plan", [Choice("Plan", ["Basic"])])'), none);
     expect(usage.broken).toBe(1);
     expect(Object.keys(usage.components)).toEqual(["Card", "Choice"]);
   });
 
-  it("counts a block past the limits as broken, without parsing it whole", async () => {
+  it("counts a block past the limits as broken, without parsing it whole", () => {
     const deep = `Card("A", [Text(${"`${".repeat(3_900)}1${"}`".repeat(3_900)})])`;
     const long = `Card("${"x".repeat(200_000)}")`;
     for (const spec of [deep, long]) {
-      expect(await replyUsage(fence(spec), none)).toMatchObject({ ui: 1, broken: 1 });
+      expect(replyUsage(fence(spec), none)).toMatchObject({ ui: 1, broken: 1 });
     }
   });
 
-  it("keeps names and counts, never what a block says", async () => {
-    const usage = await replyUsage(
+  it("keeps names and counts, never what a block says", () => {
+    const usage = replyUsage(
       fence(
         '$secret = "hunter2"\nCard("Private title", [Text($secret), Load("/tmp/private.json")])',
       ),

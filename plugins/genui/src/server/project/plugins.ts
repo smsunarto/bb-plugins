@@ -1,15 +1,16 @@
 // Plugins: BB's state of the plugins a reply names, by id, through the SDK's
 // plugin list. Only the ids asked for and the few fields the component shows
 // are returned. Readers that ask at the same moment share one list.
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { Clock, Context, Effect, Layer } from "effect";
 import {
   PLUGIN_ID,
   type PluginInfo,
   type PluginState,
 } from "../../core/components/evidence/plugins";
 import type { PluginsResult } from "../../core/components/project/project";
-
-type Sdk = BbPluginApi["sdk"];
+import { answerWithin, attempt, Bb } from "../bb";
+import { SharedWork } from "../shared";
+import { orFailure, refused } from "./failure";
 
 /** The fields of BB's plugin list entry Plugins reads. */
 export interface PluginEntry {
@@ -23,14 +24,7 @@ export interface PluginEntry {
   readonly statusDetail: string | null;
 }
 
-/** How long BB may take to list its plugins. */
-const LIST_DEADLINE_MS = 10_000;
-
-export interface PluginsSource {
-  plugins(ids: readonly string[]): Promise<PluginsResult>;
-}
-
-export function pluginInfo(entry: PluginEntry): PluginInfo {
+function pluginInfo(entry: PluginEntry): PluginInfo {
   return {
     found: true,
     id: entry.id,
@@ -44,41 +38,39 @@ export function pluginInfo(entry: PluginEntry): PluginInfo {
   };
 }
 
-export function createPluginsSource(sdk: Sdk): PluginsSource {
-  let listing: Promise<readonly PluginEntry[]> | null = null;
-
-  function list(): Promise<readonly PluginEntry[]> {
-    if (listing !== null) return listing;
-    const reading: Promise<readonly PluginEntry[]> = sdk.plugins
-      .list({ signal: AbortSignal.timeout(LIST_DEADLINE_MS) })
-      .then((answer) => answer.plugins)
-      .finally(() => {
-        listing = null;
+export class ProjectPlugins extends Context.Service<
+  ProjectPlugins,
+  { readonly plugins: (ids: readonly string[]) => Effect.Effect<PluginsResult> }
+>()("genui/server/ProjectPlugins") {
+  static readonly layer = Layer.effect(
+    ProjectPlugins,
+    Effect.gen(function* () {
+      const bb = yield* Bb;
+      const { share } = yield* SharedWork;
+      const installed = share(
+        "plugins",
+        attempt((signal) => bb.sdk.plugins.list({ signal })).pipe(
+          answerWithin("10 seconds"),
+          Effect.map(
+            ({ plugins }) =>
+              new Map<string, PluginEntry>(plugins.map((entry) => [entry.id, entry])),
+          ),
+        ),
+      );
+      return ProjectPlugins.of({
+        plugins: (ids) =>
+          Effect.gen(function* () {
+            const invalid = ids.find((id) => !PLUGIN_ID.test(id));
+            if (invalid !== undefined)
+              return yield* refused("invalid", `"${invalid}" is not a plugin id`);
+            const known = yield* installed;
+            const plugins = ids.map((id): PluginState => {
+              const entry = known.get(id);
+              return entry === undefined ? { found: false, id } : pluginInfo(entry);
+            });
+            return { ok: true as const, plugins, fetchedAt: yield* Clock.currentTimeMillis };
+          }).pipe(orFailure("BB couldn't list its plugins")),
       });
-    listing = reading;
-    return reading;
-  }
-
-  return {
-    async plugins(ids) {
-      const invalid = ids.find((id) => !PLUGIN_ID.test(id));
-      if (invalid !== undefined)
-        return { ok: false, reason: "invalid", message: `"${invalid}" is not a plugin id` };
-      try {
-        const installed = new Map((await list()).map((entry) => [entry.id, entry]));
-        const plugins = ids.map((id): PluginState => {
-          const entry = installed.get(id);
-          return entry === undefined ? { found: false, id } : pluginInfo(entry);
-        });
-        return { ok: true, plugins, fetchedAt: Date.now() };
-      } catch (cause) {
-        const message = cause instanceof Error ? cause.message : String(cause);
-        return {
-          ok: false,
-          reason: "unavailable",
-          message: `BB couldn't list its plugins: ${message}`,
-        };
-      }
-    },
-  };
+    }),
+  );
 }

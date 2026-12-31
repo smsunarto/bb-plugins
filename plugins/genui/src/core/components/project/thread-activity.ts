@@ -1,6 +1,6 @@
 // What a Threads row says a thread is doing beyond its status: its latest
 // assistant message, the question or approval it waits on, and the workers
-// (running subthreads) an idle parent waits for. The backend (project/source.ts)
+// (running subthreads) an idle parent waits for. The backend (server/project/thread-rows.ts)
 // maps BB's answers through these; the renderer and the markdown fallback read
 // the results. Pure: nothing here talks to BB.
 import { objectRecord as record } from "../../kit/fields";

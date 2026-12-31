@@ -6,6 +6,7 @@
 // cap, and scales thumbnails server-side to the width asked for. Also the
 // lead photo of a Wikipedia article (Map places that name one), accepted only
 // when it is a Commons file whose author and free licence can be credited.
+import { Effect } from "effect";
 import type { FoundImage, WikiPhoto } from "../../contract/web";
 import { parseJson, type Fetched } from "./net";
 
@@ -194,23 +195,18 @@ export function fileInfoUrl(file: string): string {
   return `${API}?${params}`;
 }
 
+/** GETs one JSON address. */
+type Get = (url: string) => Effect.Effect<Fetched>;
+
 /** Older cache entries have only the thumbnail and the credited file page.
  * Resolve that exact file, never a new search result, when opened. */
-export async function legacyOriginal(
-  page: URL,
-  get: (url: string) => Promise<Fetched>,
-): Promise<string | null> {
+export const legacyOriginal = Effect.fnUntraced(function* (page: URL, get: Get) {
   const prefix = "/wiki/File:";
   if (page.origin !== "https://commons.wikimedia.org" || !page.pathname.startsWith(prefix))
     return null;
-  let file: string;
-  try {
-    file = decodeURIComponent(page.pathname.slice(prefix.length)).replace(/ /g, "_");
-  } catch {
-    return null;
-  }
-  if (!file || file.includes("|")) return null;
-  const info = await get(fileInfoUrl(file));
+  const file = decoded(page.pathname.slice(prefix.length))?.replace(/ /g, "_") ?? "";
+  if (file === "" || file.includes("|")) return null;
+  const info = yield* get(fileInfoUrl(file));
   if (!info.ok) return null;
   const pages = record(record(parseJson(info.body)).query).pages;
   const entries = record(Array.isArray(pages) ? pages[0] : undefined).imageinfo;
@@ -218,6 +214,14 @@ export async function legacyOriginal(
   return commonsFile(url, ORIGINAL_HOSTS) === file && !url?.includes("/commons/thumb/")
     ? url
     : null;
+});
+
+function decoded(text: string): string | null {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return null;
+  }
 }
 
 /** Licences a photo can be shown under with a credit: Creative Commons (CC BY, CC BY-SA, CC0) or public domain. */
@@ -285,16 +289,16 @@ export type WikiLookup =
   | { readonly ok: false; readonly error: string };
 
 /** The credited lead photo of the English Wikipedia article `title`, fetched with `get`. */
-export async function findWikiPhoto(
+export const findWikiPhoto = Effect.fnUntraced(function* (
   title: string,
-  get: (url: string) => Promise<Fetched>,
-): Promise<WikiLookup> {
-  const summary = await get(summaryUrl(title));
+  get: Get,
+): Effect.fn.Return<WikiLookup> {
+  const summary = yield* get(summaryUrl(title));
   if (!summary.ok)
     return summary.status === 404 ? { ok: true, photo: null } : { ok: false, error: summary.error };
   const lead = leadFile(parseJson(summary.body));
   if (lead === null) return { ok: true, photo: null };
-  const info = await get(fileInfoUrl(lead.file));
+  const info = yield* get(fileInfoUrl(lead.file));
   if (!info.ok) return { ok: false, error: info.error };
   return { ok: true, photo: pickWikiPhoto(parseJson(info.body), lead) };
-}
+});

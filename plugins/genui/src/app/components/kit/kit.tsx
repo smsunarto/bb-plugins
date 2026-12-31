@@ -742,7 +742,7 @@ function WorkspaceRootResolver({
 /**
  * The thread's checkout path while `needed`; null where there is none, and
  * while `pending`: until bb has said, or set the checkout up. It is its own environment's, else for a bb harness thread its
- * first work environment's once ready, by the rule data-source.ts reads files
+ * first work environment's once ready, by the rule server/files/thread-files.ts reads files
  * and Fence.tsx opens them with (core/work-environment.ts). Render `resolver`
  * anywhere in the report: it is the only part that reads bb, follows the
  * thread and environment live (a worktree turning ready re-renders it), and

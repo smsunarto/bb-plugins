@@ -1,7 +1,7 @@
 // What the BB-backed Project components (Changes, Commits, Threads,
 // Environments) show: the shapes the backend (project/) answers
 // with, which the renderer and the markdown fallback both read, and the pure
-// helpers they share. Nothing here talks to BB; project/source.ts does.
+// helpers they share. Nothing here talks to BB; server/project/ does.
 // Environments' own shapes are in environments.ts, Plugins' in plugins.ts.
 import type { EnvironmentsView } from "../manage/environments";
 import type { PluginsView } from "../evidence/plugins";

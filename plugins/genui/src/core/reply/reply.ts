@@ -10,9 +10,6 @@ export interface StoredUi {
   readonly language: FenceLanguage;
 }
 
-/** Finds a stored UI the reply's thread may show, or null. */
-export type FindUi = (id: string) => Promise<StoredUi | null>;
-
 export const UI_ID = /^[a-z0-9]{10}$/;
 
 /**

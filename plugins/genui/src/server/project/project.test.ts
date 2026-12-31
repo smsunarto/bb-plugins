@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { ChangesView } from "../../core/components/project/project";
-import { createSnapshots, fitChanges, snapshotKey } from "./snapshots";
-import { createProjectSource, diffQuery, MAX_SUBTHREADS, problemFailure } from "./source";
+import { createProjectSource, createSnapshots } from "../../../test/server";
+import { diffQuery, problemFailure } from "./diff";
+import { fitChanges, snapshotKey } from "./snapshots";
+import { MAX_SUBTHREADS } from "./thread-rows";
 
 type Fake = Record<string, Record<string, (args: never) => unknown>>;
+
+/** A list's arguments without the signal every read carries. */
+const asked = (args: object) => {
+  const { signal: _, ...rest } = args as { signal?: AbortSignal };
+  return rest;
+};
 
 /**
  * `bb.sdk.plugins.callRpc` for Source Control, answering from
@@ -166,7 +173,7 @@ function fakeBb(overrides: Fake = {}) {
         includeHidden?: boolean;
         limit: number;
       }) => {
-        calls.push({ method: "threads.list", args });
+        calls.push({ method: "threads.list", args: asked(args) });
         return Object.values(threads)
           .filter((entry) => {
             const listed = entry as {
@@ -290,7 +297,7 @@ function fakeBb(overrides: Fake = {}) {
     get: async (key: string) => kv.get(key) as never,
     set: async (key: string, value: unknown) => void kv.set(key, structuredClone(value)),
   };
-  const source = createProjectSource({ sdk } as unknown as BbPluginApi, storage);
+  const source = createProjectSource({ sdk }, storage);
   return { source, calls, kv, threads, sdk };
 }
 

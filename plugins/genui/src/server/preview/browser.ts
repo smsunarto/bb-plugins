@@ -1,24 +1,27 @@
+// Photographs a prepared block in the server's own sandboxed Chromium: no
+// network, no user profile, no BB page. The browser lives for one preview.
 import { createRequire } from "node:module";
+import { Effect } from "effect";
 import type { Browser, Page } from "playwright-core";
-import { APP_SANDBOX, buildSrcdoc, resolveTheme } from "../../core/app-block/appDocument";
 import type { PreviewPage } from "../../contract/preview";
+import { APP_SANDBOX, buildSrcdoc, resolveTheme } from "../../core/app-block/appDocument";
+import { attempt, CallFailed } from "../bb";
 import { inspectLayout } from "./layout";
-import type { prepareUi } from "./ui";
+import type { PreparedBlock } from "./prepare";
 
 declare const genuiPreview: PreviewPage;
 
-type Content =
-  | Awaited<ReturnType<typeof prepareUi>>
-  | { kind: "app"; html: string; scripts: string[] };
-
 export interface PreviewOptions {
-  width?: number;
-  appearance?: "light" | "dark";
+  /** One viewport width; a tablet's and a phone's when absent. */
+  readonly width?: number;
+  readonly appearance?: "light" | "dark";
 }
 
 export type PreviewPart =
   | { type: "image"; mimeType: "image/png"; data: string }
   | { type: "text"; text: string };
+
+type Theme = NonNullable<PreviewOptions["appearance"]>;
 
 const MAX_HEIGHT = 1600;
 const MAX_PNG_BYTES = 1_500_000;
@@ -46,7 +49,7 @@ svg, img, iframe { display: block; }
 }
 `;
 
-async function mountApp(page: Page, content: Extract<Content, { kind: "app" }>) {
+async function mountApp(page: Page, content: Extract<PreparedBlock, { kind: "app" }>) {
   const style = await page.evaluate(() => {
     const computed = getComputedStyle(document.documentElement);
     return Object.fromEntries(
@@ -79,9 +82,10 @@ async function mountApp(page: Page, content: Extract<Content, { kind: "app" }>) 
   return frame;
 }
 
-async function capture(
+/** Runs `block` in an empty page and photographs it, with what looked wrong on the way. */
+const capture = Effect.fnUntraced(function* (
   page: Page,
-  content: Content,
+  block: PreparedBlock,
   css: string,
   appearance: string,
   width: number,
@@ -92,76 +96,73 @@ async function capture(
   };
   page.on("pageerror", (error) => note(`exception: ${error.message}`));
   page.on("console", (message) => note(`${message.type()}: ${message.text()}`));
-  await page.setContent(
-    `<!doctype html><html class="${appearance}" style="color-scheme:${appearance}"><body></body></html>`,
+  yield* attempt(() =>
+    page.setContent(
+      `<!doctype html><html class="${appearance}" style="color-scheme:${appearance}"><body></body></html>`,
+    ),
   );
-  await page.addStyleTag({ content: BASE });
-  if (css) await page.addStyleTag({ content: css });
+  yield* attempt(() => page.addStyleTag({ content: BASE }));
+  if (css !== "") yield* attempt(() => page.addStyleTag({ content: css }));
   let frame = page.mainFrame();
-  if (content.kind === "app") {
-    frame = await mountApp(page, content);
+  if (block.kind === "app") {
+    frame = yield* attempt(() => mountApp(page, block));
   } else {
-    if (content.project) note("Live project data is unavailable in the offline preview.");
-    await page.addStyleTag({ content: content.css });
-    await page.addScriptTag({ content: content.script });
-    await page.evaluate(
-      (json) => genuiPreview.mount(JSON.parse(json)),
-      JSON.stringify(content.data),
+    if (block.project) note("Live project data is unavailable in the offline preview.");
+    yield* attempt(() => page.addStyleTag({ content: block.css }));
+    yield* attempt(() => page.addScriptTag({ content: block.script }));
+    yield* attempt(() =>
+      page.evaluate((json) => genuiPreview.mount(JSON.parse(json)), JSON.stringify(block.data)),
     );
   }
-  const measured = await frame.evaluate(inspectLayout);
-  const height = Math.min(MAX_HEIGHT, Math.max(80, measured.height));
-  if (content.kind === "app") {
-    await page.locator("iframe").evaluate((node, px) => {
-      node.style.height = px + "px";
-    }, height);
-  }
-  const png = await page.screenshot({
-    type: "png",
-    clip: { x: 0, y: 0, width, height },
-    timeout: 5000,
-  });
-  const report = { ...measured, capturedHeight: height, console: messages };
-  const parts: PreviewPart[] = [{ type: "text", text: JSON.stringify(report) }];
-  if (png.length <= MAX_PNG_BYTES) {
-    parts.push({ type: "image", mimeType: "image/png", data: png.toString("base64") });
-  } else {
-    parts.push({ type: "text", text: "PNG too large. Preview a smaller section." });
-  }
-  return parts;
-}
 
-export async function previewInBrowser(
-  content: Content,
-  css: string,
-  options: PreviewOptions,
-  signal: AbortSignal,
-) {
-  const { chromium }: typeof import("playwright-core") = requireModule("playwright-core");
-  const appearance = options.appearance ?? "dark";
-  const widths = options.width ? [options.width] : [768, 390];
-  signal.throwIfAborted();
-  let browser: Browser;
-  try {
-    browser = await chromium.launch({ headless: true, chromiumSandbox: true, timeout: 8000 });
-  } catch (cause) {
-    const missing = cause instanceof Error && cause.message.includes("Executable doesn't exist");
-    throw new Error(
-      missing
-        ? "Preview needs Chromium. Run playwright-core install --only-shell chromium in the plugin checkout on the BB server."
-        : "Could not launch sandboxed Chromium on the BB server. Check browser installation and OS support.",
-      { cause },
+  const measured = yield* attempt(() => frame.evaluate(inspectLayout));
+  const height = Math.min(MAX_HEIGHT, Math.max(80, measured.height));
+  if (block.kind === "app") {
+    yield* attempt(() =>
+      page.locator("iframe").evaluate((node, px) => {
+        node.style.height = px + "px";
+      }, height),
     );
   }
-  const stop = () => {
-    void browser.close().catch(() => {});
-  };
-  signal.addEventListener("abort", stop, { once: true });
-  try {
-    const parts: PreviewPart[] = [];
-    for (const width of widths) {
-      signal.throwIfAborted();
-      const context = await browser.newContext({
+  const png = yield* attempt(() =>
+    page.screenshot({ type: "png", clip: { x: 0, y: 0, width, height }, timeout: 5000 }),
+  );
+  const report = { ...measured, capturedHeight: height, console: messages };
+  const picture: PreviewPart =
+    png.length <= MAX_PNG_BYTES
+      ? { type: "image", mimeType: "image/png", data: png.toString("base64") }
+      : { type: "text", text: "PNG too large. Preview a smaller section." };
+  return [{ type: "text", text: JSON.stringify(report) } satisfies PreviewPart, picture];
+});
+
+/**
+ * Chromium for as long as the scope is open. Launching can't be interrupted, so
+ * a browser that comes up after the preview was cancelled is still closed;
+ * Playwright's own timeout bounds that wait.
+ */
+const openBrowser = Effect.acquireRelease(
+  attempt(() => {
+    const { chromium }: typeof import("playwright-core") = requireModule("playwright-core");
+    return chromium.launch({ headless: true, chromiumSandbox: true, timeout: 8000 });
+  }).pipe(
+    Effect.mapError(({ message, code, cause }) => {
+      const missing = message.includes("Executable doesn't exist");
+      return new CallFailed({
+        message: missing
+          ? "Preview needs Chromium. Run playwright-core install --only-shell chromium in the plugin checkout on the BB server."
+          : "Could not launch sandboxed Chromium on the BB server. Check browser installation and OS support.",
+        code,
+        cause,
+      });
+    }),
+  ),
+  (browser) => Effect.ignore(attempt(() => browser.close())),
+);
+
+const openPage = Effect.fnUntraced(function* (browser: Browser, width: number, appearance: Theme) {
+  const context = yield* Effect.acquireRelease(
+    attempt(() =>
+      browser.newContext({
         viewport: { width, height: MAX_HEIGHT },
         colorScheme: appearance,
         reducedMotion: "reduce",
@@ -169,15 +170,27 @@ export async function previewInBrowser(
         serviceWorkers: "block",
         acceptDownloads: false,
         hasTouch: width <= 480,
-      });
-      await context.route("**/*", (route) => route.abort());
-      const page = await context.newPage();
-      parts.push(...(await capture(page, content, css, appearance, width)));
-      await context.close();
-    }
-    return parts;
-  } finally {
-    signal.removeEventListener("abort", stop);
-    await browser.close();
-  }
-}
+      }),
+    ),
+    (opened) => Effect.ignore(attempt(() => opened.close())),
+  );
+  yield* attempt(() => context.route("**/*", (route) => route.abort()));
+  return yield* attempt(() => context.newPage());
+});
+
+/** The block at each width: a report of its layout and console, then its picture. */
+export const photograph = Effect.fnUntraced(function* (
+  block: PreparedBlock,
+  css: string,
+  { width, appearance = "dark" }: PreviewOptions,
+) {
+  const browser = yield* openBrowser;
+  const shots = yield* Effect.forEach(width === undefined ? [768, 390] : [width], (each) =>
+    Effect.scoped(
+      Effect.flatMap(openPage(browser, each, appearance), (page) =>
+        capture(page, block, css, appearance, each),
+      ),
+    ),
+  );
+  return shots.flat();
+}, Effect.scoped);

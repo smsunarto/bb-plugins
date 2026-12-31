@@ -1,5 +1,10 @@
-import type { SelectionInput } from "../contract/selections";
+// What a reader last picked in a thread's UI, for the agent's ui_state tool.
+// Held in memory only, and only while the shareSelections setting is on.
+import { Context, Effect, Layer } from "effect";
+import type { SelectionInput, SelectionSnapshot } from "../contract/selections";
 import type { ModelState } from "../core/reply/modelState";
+import type { CallFailed } from "./bb";
+import { Settings } from "./settings";
 
 type Snapshot = { values: ModelState; updatedAt: number; revisions: Map<string, number> };
 
@@ -44,15 +49,51 @@ export class Selections {
     return true;
   }
 
-  read(threadId: string) {
+  read(threadId: string): SelectionSnapshot[] {
     const recent = this.threads.get(threadId);
     if (!recent) return [];
     const cutoff = Date.now() - TTL;
-    const snapshots = [];
+    const snapshots: SelectionSnapshot[] = [];
     for (const [block, { values, updatedAt }] of recent) {
       if (updatedAt < cutoff) recent.delete(block);
       else if (Object.keys(values).length) snapshots.push({ block, updatedAt, values });
     }
     return snapshots.reverse();
   }
+}
+
+export class SharedSelections extends Context.Service<
+  SharedSelections,
+  {
+    /** The thread's selections, newest first; none while sharing is off. */
+    readonly read: (
+      threadId: string,
+    ) => Effect.Effect<
+      { readonly enabled: boolean; readonly selections: SelectionSnapshot[] },
+      CallFailed
+    >;
+    /** Whether the update was taken: not while sharing is off, nor when a newer one arrived first. */
+    readonly update: (input: SelectionInput) => Effect.Effect<boolean, CallFailed>;
+    readonly clear: (threadId: string) => void;
+  }
+>()("genui/server/SharedSelections") {
+  static readonly layer = Layer.effect(
+    SharedSelections,
+    Effect.map(Settings, (settings) => {
+      const held = new Selections();
+      settings.onShareSelections((on) => {
+        if (!on) held.clear();
+      });
+      return SharedSelections.of({
+        read: (threadId) =>
+          Effect.map(settings.shareSelections, (enabled) => ({
+            enabled,
+            selections: enabled ? held.read(threadId) : [],
+          })),
+        update: (input) =>
+          Effect.map(settings.shareSelections, (enabled) => enabled && held.update(input)),
+        clear: (threadId) => held.clear(threadId),
+      });
+    }),
+  );
 }

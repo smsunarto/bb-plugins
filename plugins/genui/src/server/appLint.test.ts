@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { describe, expect, it } from "vite-plus/test";
-import { packagePath } from "./files/data-source";
+import { packagePath } from "./files/package";
 import { checkApp, lintApp } from "./appLint";
 
 /** `line severity: first words` per finding, enough to tell them apart. */

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { createPluginsSource, type PluginEntry } from "./plugins";
+import { createPluginsSource } from "../../../test/server";
+import type { PluginEntry } from "./plugins";
 
 function entry(id: string, overrides: Partial<PluginEntry> = {}): PluginEntry {
   return {

@@ -2,14 +2,13 @@ import { describe, expect, it } from "vite-plus/test";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { readFileSync } from "node:fs";
 import {
+  checkSpec,
   loadGalleryVideo,
   loadThreadFile,
   loadThreadImage,
-  MAX_DATA_BYTES,
-  MAX_IMAGE_BYTES,
-} from "./data-source";
-import { checkSpec } from "../fallback";
-import { previewThreadVideo } from "./video-source";
+  previewThreadVideo,
+} from "../../../test/server";
+import { MAX_DATA_BYTES, MAX_IMAGE_BYTES } from "./read";
 
 const WORKSPACE = "/work/repo";
 const STORAGE = "/home/u/.bb/thread-storage/thr_1";
@@ -365,9 +364,7 @@ describe("check_ui image access", () => {
     const checked = await checkSpec(
       spec,
       (request) => loadThreadFile(bb, "thr_1", request.path, request),
-      undefined,
-      undefined,
-      (src) => loadThreadImage(bb, "thr_1", src),
+      { image: (src) => loadThreadImage(bb, "thr_1", src) },
     );
     expect(checked.ok).toBe(false);
     expect(checked.report).toContain(outside);
@@ -385,13 +382,9 @@ describe("check_ui image access", () => {
       },
     });
     const check = (spec: string) =>
-      checkSpec(
-        spec,
-        (request) => loadThreadFile(bb, "thr_1", request.path, request),
-        undefined,
-        undefined,
-        (src) => loadThreadImage(bb, "thr_1", src),
-      );
+      checkSpec(spec, (request) => loadThreadFile(bb, "thr_1", request.path, request), {
+        image: (src) => loadThreadImage(bb, "thr_1", src),
+      });
     expect((await check('Gallery(["shots/ok.png"])')).ok).toBe(true);
     const missing = await check('Gallery(["shots/missing.png"])');
     expect(missing.ok).toBe(false);

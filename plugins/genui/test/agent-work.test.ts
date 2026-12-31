@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { examplesOf } from "../src/server/examples";
-import { checkSpec } from "../src/server/fallback";
+import { checkSpec } from "./server";
 import { TAUGHT_COMPONENTS } from "../src/core/catalog";
 import { compile } from "../src/core/language/index";
 import { specToMarkdown } from "../src/core/markdown";

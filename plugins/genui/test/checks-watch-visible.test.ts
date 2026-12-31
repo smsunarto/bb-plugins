@@ -10,7 +10,7 @@ import {
   MAX_WATCH_PASSES,
   probeInteractions,
 } from "../src/core/language/index";
-import { checkSpec } from "../src/server/fallback";
+import { checkSpec } from "./server";
 import type { ComponentNode, UiState } from "../src/core/language/types";
 
 function compileOk(source: string) {

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { createWebLookups } from "./lookups";
+import { createWebLookups } from "../../../test/server";
 import { safeGet } from "./net";
 
 vi.mock("./net", async (original) => ({

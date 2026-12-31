@@ -3,7 +3,7 @@
 import type { Expr, Statement } from "../language/ast";
 import { COMPONENTS, TAUGHT_COMPONENTS, type ComponentGroup, type ComponentName } from "../catalog";
 import { compile } from "../language/index";
-import { replyBlocks, type FindUi, type StoredUi } from "./reply";
+import type { ReplyBlock, StoredUi } from "./reply";
 
 /** What some replies used. Counts from separate replies add up. */
 export interface Usage {
@@ -125,15 +125,16 @@ function blockUsage({ source, language }: StoredUi, tool: number): Usage {
   return { ui: 1, app: 0, tool, broken: program === null ? 1 : 0, components };
 }
 
-/** What one reply's blocks use. A `::ui` line whose UI is gone counts as nothing. */
-export async function replyUsage(text: string, findUi: FindUi): Promise<Usage> {
+/** What one reply's blocks use. A `::ui` line whose UI is gone (`ui` null) counts as nothing. */
+export function shownUsage(
+  blocks: readonly { readonly block: ReplyBlock; readonly ui: StoredUi | null }[],
+): Usage {
   let usage = NO_USAGE;
-  for (const block of replyBlocks(text)) {
-    const shown = block.kind === "fence" ? block : await findUi(block.id);
-    if (shown === null) continue;
+  for (const { block, ui } of blocks) {
+    if (ui === null) continue;
     const tool = block.kind === "directive" ? 1 : 0;
     try {
-      usage = addUsage(usage, blockUsage(shown, tool));
+      usage = addUsage(usage, blockUsage(ui, tool));
     } catch {
       // Whatever a reply holds, it costs its own block and never the whole count.
       usage = addUsage(usage, { ...NO_USAGE, ui: 1, tool, broken: 1 });

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { DataRequest, LoadedData } from "../core/language";
-import { mayHaveBlocks } from "../core/reply/reply";
-import { brokenBlocks, checkSpec, renderReplyMarkdown } from "./fallback";
-import { compile, evaluate, initialState } from "../core/language";
-import { localImages } from "../core/markdown";
+import type { DataRequest, LoadedData } from "../../core/language";
+import { mayHaveBlocks } from "../../core/reply/reply";
+import { brokenBlocks, checkSpec, renderReplyMarkdown } from "../../../test/server";
+import { compile, evaluate, initialState } from "../../core/language";
+import { localImages } from "../../core/markdown";
 
 const reply = [
   "Pro costs **$290** a month for 10 seats.",
@@ -190,11 +190,11 @@ it("checks a local image revealed by a toggle, deduplicating shared images", asy
     `$more = false
 Card("Evidence", [Toggle($more, "More"), Image("good.png"), $more ? Image("/home/codex/scratch/missing.png") : Image("good.png")])`,
     async () => ({ ok: false, error: "unused" }),
-    undefined,
-    undefined,
-    async (path) => {
-      paths.push(path);
-      return path === "good.png" ? { ok: true } : { ok: false, error: "outside allowed roots" };
+    {
+      image: async (path) => {
+        paths.push(path);
+        return path === "good.png" ? { ok: true } : { ok: false, error: "outside allowed roots" };
+      },
     },
   );
   expect(result.ok).toBe(false);
@@ -208,15 +208,15 @@ it("checks videos after input changes and posters through the image loader", asy
   const result = await checkSpec(
     '$clip = "a.mp4"\nCard("Demo", [Choice($clip, ["a.mp4", "missing.mp4"]), Video($clip, poster: "poster.png", caption: "Playback")])',
     async () => ({ ok: false, error: "unused" }),
-    undefined,
-    undefined,
-    async (path) => {
-      images.push(path);
-      return { ok: true };
-    },
-    async (path) => {
-      videos.push(path);
-      return path === "missing.mp4" ? { ok: false, error: "file not found" } : { ok: true };
+    {
+      image: async (path) => {
+        images.push(path);
+        return { ok: true };
+      },
+      video: async (path) => {
+        videos.push(path);
+        return path === "missing.mp4" ? { ok: false, error: "file not found" } : { ok: true };
+      },
     },
   );
   expect(result.ok).toBe(false);
@@ -229,17 +229,8 @@ it("checks videos after input changes and posters through the image loader", asy
 describe("web images", () => {
   const check = (
     spec: string,
-    load: (url: string) => Promise<{ ok: true } | { ok: false; error: string }>,
-  ) =>
-    checkSpec(
-      spec,
-      async () => ({ ok: false, error: "unused" }),
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      load,
-    );
+    linkedImage: (url: string) => Promise<{ ok: true } | { ok: false; error: string }>,
+  ) => checkSpec(spec, async () => ({ ok: false, error: "unused" }), { linkedImage });
 
   it("fails a block whose web image doesn't load, checking each link once", async () => {
     const urls: string[] = [];
@@ -323,18 +314,14 @@ describe("brokenBlocks", () => {
 it("renders ::ui lines as markdown, and says when one is gone", async () => {
   const text =
     'Before.\n\n::ui{id="aaaaaaaaaa" status="your turn"}\n\n::ui{id="cccccccccc"}\n\n::ui{id="bbbbbbbbbb"}\nAfter.';
-  const markdown = await renderReplyMarkdown(
-    text,
-    async () => ({ ok: false, error: "unused" }),
-    undefined,
-    undefined,
-    async (id) =>
+  const markdown = await renderReplyMarkdown(text, async () => ({ ok: false, error: "unused" }), {
+    findUi: async (id) =>
       id === "aaaaaaaaaa"
         ? { source: 'Metric("Requests", "18.2k")', language: "ui" }
         : id === "cccccccccc"
           ? { source: "<title>Orbit</title>", language: "app" }
           : null,
-  );
+  });
   expect(markdown).toContain("18.2k");
   expect(markdown).toContain("_Interactive app: Orbit.");
   expect(markdown).toContain("_This UI is no longer available._\nAfter.");

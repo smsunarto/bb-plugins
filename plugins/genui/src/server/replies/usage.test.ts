@@ -1,8 +1,7 @@
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
-import { createDatabase } from "../database";
-import { usageText } from "../usage-text";
-import { createUsage } from "./usage";
+import { createDatabase, createUsage } from "../../../test/server";
+import { usageText } from "./usage-text";
 
 type Thread = ReturnType<typeof makeThreadResponse>;
 interface Reply {
@@ -93,7 +92,7 @@ function world() {
     listed,
     reading,
     onRead: (run: () => void) => (onRead = run),
-    usage: createUsage(host.bb, createDatabase(host.bb), async () => null),
+    usage: createUsage(host.bb, createDatabase(host.bb)),
     thread(id: string, replies: string[], overrides: Partial<Thread> = {}) {
       clock += 10;
       threads.set(id, {

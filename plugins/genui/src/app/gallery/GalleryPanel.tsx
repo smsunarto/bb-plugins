@@ -104,7 +104,7 @@ function examplesByComponent(names: readonly string[]): ReadonlyMap<ComponentNam
   return byComponent;
 }
 
-/** Whether a listing for `scope` reads `file`'s source (as readGallery in data-source.ts decides). */
+/** Whether a listing for `scope` reads `file`'s source (as readGallery in server/files/gallery.ts decides). */
 function inScope(file: string, scope: string): boolean {
   const name = base(file);
   return scope === "" || name === scope || name.split("-")[0] === scope;

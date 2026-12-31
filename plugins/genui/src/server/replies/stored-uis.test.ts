@@ -1,7 +1,6 @@
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { createDatabase } from "../database";
-import { createStoredUis } from "./stored-ui";
+import { createDatabase, createStoredUis } from "../../../test/server";
 
 type Thread = ReturnType<typeof makeThreadResponse>;
 

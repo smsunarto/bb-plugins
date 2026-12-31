@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { checkSpec } from "../src/server/fallback";
+import { checkSpec } from "./server";
 import {
   compile,
   compileStreaming,

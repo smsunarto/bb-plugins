@@ -485,3 +485,28 @@ describe("repairing a reply whose UI block fails", () => {
     }
   });
 });
+
+it("stops the count it started, and the read under it, when the plugin unloads", async () => {
+  let reading: AbortSignal | undefined;
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "genui",
+    sdk: {
+      threads: {
+        list: ({ signal }) =>
+          new Promise((_, reject) => {
+            reading = signal;
+            signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          }),
+      },
+    },
+  });
+  await plugin(bb);
+  // The page's own call ends at once: nobody waits for the count.
+  await expect(harness.behavior.callRpc("usage_stats", null)).resolves.toMatchObject({
+    report: null,
+  });
+  await expect.poll(() => reading).toBeDefined();
+  expect(reading?.aborted).toBe(false);
+  await harness.lifecycle.dispose();
+  expect(reading?.aborted).toBe(true);
+});

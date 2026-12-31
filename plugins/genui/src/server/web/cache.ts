@@ -5,19 +5,6 @@
 // until then.
 import type Database from "better-sqlite3";
 
-/** Append-only migrations for `bb.storage.migrate`. */
-export const CACHE_MIGRATIONS: readonly string[] = [
-  `CREATE TABLE web_cache (
-    key TEXT PRIMARY KEY,
-    body BLOB NOT NULL,
-    meta TEXT NOT NULL,
-    bytes INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL,
-    used_at INTEGER NOT NULL
-  );
-  CREATE INDEX web_cache_used ON web_cache (used_at);`,
-];
-
 /** A read moves an entry up the eviction order at most this often, so repeat reads write nothing. */
 const TOUCH_MS = 10 * 60_000;
 

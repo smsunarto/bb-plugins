@@ -14,12 +14,7 @@ import {
 } from "../src/core/language";
 import type { UiNode } from "../src/core/language/types";
 import { COMPONENTS, TAUGHT_COMPONENTS } from "../src/core/catalog";
-import {
-  listGallery,
-  loadGalleryFile,
-  readGallery,
-  readGallerySpec,
-} from "../src/server/files/data-source";
+import { listGallery, loadGalleryFile, readGallery, readGallerySpec } from "./server";
 import { examplesOf } from "../src/server/examples";
 import { GALLERY_LAYOUT } from "../src/app/gallery/galleryLayout.generated";
 import { galleryFingerprint, galleryInputs } from "../scripts/gallery-fingerprint";

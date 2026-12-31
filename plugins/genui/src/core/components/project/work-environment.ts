@@ -5,7 +5,7 @@
 //
 // A work environment stands in only as the checkout. It never makes its host
 // eligible for /tmp reads: that authority stays with the thread's own
-// environment and its thread storage (data-source.ts, ui/Fence.tsx).
+// environment and its thread storage (server/files/thread-files.ts, app/reply/Fence.tsx).
 
 /** The fields of a thread that say where it works; `workEnvironmentIds` is absent before bb 0.52. */
 export interface WorkingThread {

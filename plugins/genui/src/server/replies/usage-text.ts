@@ -1,4 +1,4 @@
-import type { UsageReport } from "../core/reply/usage";
+import type { UsageReport } from "../../core/reply/usage";
 
 /** `bb genui stats` as text: the totals, then one line per component. */
 export function usageText(report: UsageReport, all: boolean): string {

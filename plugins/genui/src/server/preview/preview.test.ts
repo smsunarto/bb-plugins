@@ -1,10 +1,10 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, it, onTestFinished } from "vite-plus/test";
 import { pathToFileURL } from "node:url";
-import { packagePath } from "../files/data-source";
+import { prepareUi } from "../../../test/server";
+import { packagePath } from "../files/package";
 import plugin from "../server";
-import { blockLanguage } from "./tool";
-import { prepareUi } from "./ui";
+import { blockLanguage } from "../tools";
 
 async function setup(built = false) {
   const { bb, harness } = createFakePluginHost({
@@ -43,9 +43,7 @@ it("refuses oversized file lists and never starts unrelated checkout discovery",
   const { bb, harness } = createFakePluginHost({ pluginId: "genui" });
   onTestFinished(() => harness.lifecycle.dispose());
   const spec = Array.from({ length: 17 }, (_, i) => `Json(Load("file${i}"))`).join("\n");
-  await expect(prepareUi(bb, "one", spec, new AbortController().signal)).rejects.toThrow(
-    "16 files",
-  );
+  await expect(prepareUi(bb, "one", spec)).rejects.toThrow("16 files");
   expect(harness.inspection.sdk.calls).toHaveLength(0);
 });
 
@@ -75,9 +73,7 @@ it("bounds concurrent reads on the checkout host and stops the queue on failure"
   onTestFinished(() => harness.lifecycle.dispose());
   const spec = Array.from({ length: 9 }, (_, i) => `Json(Load("${i}.json"))`).join("\n");
   try {
-    await expect(prepareUi(bb, "one", spec, new AbortController().signal)).rejects.toThrow(
-      "missing file",
-    );
+    await expect(prepareUi(bb, "one", spec)).rejects.toThrow("missing file");
   } finally {
     release();
   }

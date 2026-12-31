@@ -4,17 +4,15 @@
 // disabled, and the pull request through `statusForThread`, as Source
 // Control last read it for the threads on that checkout. The schemas copy
 // only the fields this plugin reads; zod drops the rest.
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { JsonValue } from "@get-bb/plugin-sdk";
+import { Context, Effect, Layer } from "effect";
 import { z } from "zod";
 import {
   MAX_STATUS_KEYS,
   parseThreadStatuses,
   type ThreadStatus,
 } from "../../core/components/project/sourceControl";
-
-type Sdk = BbPluginApi["sdk"];
-
-const SOURCE_CONTROL = "source-control";
+import { attempt, Bb, type CallFailed } from "../bb";
 
 const problemSchema = z.object({
   kind: z.string(),
@@ -25,7 +23,7 @@ const problemSchema = z.object({
 /** Why Source Control couldn't read the checkout. */
 export type CheckoutProblem = z.infer<typeof problemSchema>;
 
-function read<T extends z.ZodType>(value: T) {
+function answered<T extends z.ZodType>(value: T) {
   return z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(true), value }),
     z.object({ ok: z.literal(false), problem: problemSchema }),
@@ -92,67 +90,89 @@ const fileSchema = z.object({
 /** One changed file, as `checkoutFiles` lists it. */
 export type CheckoutFile = z.infer<typeof fileSchema>;
 
-const filesSchema = read(
-  z.object({ files: z.array(fileSchema), truncated: z.boolean(), patches: z.array(patchSchema) }),
-);
-const patchesSchema = read(z.object({ patches: z.array(patchSchema) }));
+const filesSchema = z.object({
+  files: z.array(fileSchema),
+  truncated: z.boolean(),
+  patches: z.array(patchSchema),
+});
+const patchesSchema = z.object({ patches: z.array(patchSchema) });
 
-/** The checkout measured against `base`; null measures against its default branch. */
-export function checkoutStatus(sdk: Sdk, environmentId: string, base: string | null) {
-  return sdk.plugins.callRpc({
-    pluginId: SOURCE_CONTROL,
-    method: "checkoutStatus",
-    input: { environmentId, base },
-    outputSchema: read(statusSchema),
-  });
-}
+/** What Source Control answers: what was asked for, or why it couldn't read the checkout. */
+export type CheckoutAnswer<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly problem: CheckoutProblem };
 
-export function checkoutFiles(sdk: Sdk, environmentId: string, target: CheckoutTarget) {
-  return sdk.plugins.callRpc({
-    pluginId: SOURCE_CONTROL,
-    method: "checkoutFiles",
-    input: { environmentId, target },
-    outputSchema: filesSchema,
-  });
-}
-
-/** Most files one `checkoutPatches` call takes. */
+/** Most files one `patches` call takes. */
 export const PATCH_BATCH = 25;
 
-export function checkoutPatches(
-  sdk: Sdk,
-  environmentId: string,
-  target: CheckoutTarget,
-  files: readonly Pick<CheckoutFile, "path" | "previousPath">[],
-) {
-  return sdk.plugins.callRpc({
-    pluginId: SOURCE_CONTROL,
-    method: "checkoutPatches",
-    input: {
-      environmentId,
-      target,
-      files: files.map(({ path, previousPath }) => ({ path, previousPath })),
-    },
-    outputSchema: patchesSchema,
-  });
-}
-
-/**
- * Each thread's row as Source Control's `statusForThread` gives it, keyed by
- * thread id: its pull request, status line and tone, from Source Control's
- * store, so asking never reads a host or GitHub. Rows that don't parse are
- * left out.
- */
-export async function threadStatuses(
-  sdk: Sdk,
-  threadIds: readonly string[],
-): Promise<Record<string, ThreadStatus>> {
-  if (threadIds.length === 0) return {};
-  const rows = await sdk.plugins.callRpc({
-    pluginId: SOURCE_CONTROL,
-    method: "statusForThread",
-    input: { keys: [...new Set(threadIds)].slice(0, MAX_STATUS_KEYS) },
-    outputSchema: z.record(z.string(), z.unknown()),
-  });
-  return parseThreadStatuses(rows);
+/** Source Control's reads. Each fails only when the plugin can't be called at all. */
+export class SourceControl extends Context.Service<
+  SourceControl,
+  {
+    /** The checkout measured against `base`; null measures against its default branch. */
+    readonly status: (
+      environmentId: string,
+      base: string | null,
+    ) => Effect.Effect<CheckoutAnswer<z.infer<typeof statusSchema>>, CallFailed>;
+    readonly files: (
+      environmentId: string,
+      target: CheckoutTarget,
+    ) => Effect.Effect<CheckoutAnswer<z.infer<typeof filesSchema>>, CallFailed>;
+    readonly patches: (
+      environmentId: string,
+      target: CheckoutTarget,
+      files: readonly Pick<CheckoutFile, "path" | "previousPath">[],
+    ) => Effect.Effect<CheckoutAnswer<z.infer<typeof patchesSchema>>, CallFailed>;
+    /**
+     * Each thread's row as `statusForThread` gives it, keyed by thread id: its
+     * pull request, status line and tone, from Source Control's store, so
+     * asking never reads a host or GitHub. Rows that don't parse are left out.
+     */
+    readonly threadStatuses: (
+      threadIds: readonly string[],
+    ) => Effect.Effect<Readonly<Record<string, ThreadStatus>>, CallFailed>;
+  }
+>()("genui/server/SourceControl") {
+  static readonly layer = Layer.effect(
+    SourceControl,
+    Effect.map(Bb, (bb) => {
+      const call = <T>(method: string, input: JsonValue, outputSchema: z.ZodType<T>) =>
+        attempt((signal) =>
+          bb.sdk.plugins.callRpc({
+            pluginId: "source-control",
+            method,
+            input,
+            outputSchema,
+            signal,
+          }),
+        );
+      return SourceControl.of({
+        status: (environmentId, base) =>
+          call("checkoutStatus", { environmentId, base }, answered(statusSchema)),
+        files: (environmentId, target) =>
+          call("checkoutFiles", { environmentId, target }, answered(filesSchema)),
+        patches: (environmentId, target, files) =>
+          call(
+            "checkoutPatches",
+            {
+              environmentId,
+              target,
+              files: files.map(({ path, previousPath }) => ({ path, previousPath })),
+            },
+            answered(patchesSchema),
+          ),
+        threadStatuses: (threadIds) =>
+          threadIds.length === 0
+            ? Effect.succeed({})
+            : Effect.map(
+                call(
+                  "statusForThread",
+                  { keys: [...new Set(threadIds)].slice(0, MAX_STATUS_KEYS) },
+                  z.record(z.string(), z.unknown()),
+                ),
+                parseThreadStatuses,
+              ),
+      });
+    }),
+  );
 }

@@ -1,7 +1,7 @@
 import { safeGet } from "./net";
 import { it, expect, vi, afterEach } from "vite-plus/test";
 import { WebCache } from "./cache";
-import { createWebLookups } from "./lookups";
+import { createWebLookups } from "../../../test/server";
 vi.mock("./net", async (original) => ({
   ...(await original<typeof import("./net")>()),
   safeGet: vi.fn(async () => ({ ok: false, error: "offline" })),
