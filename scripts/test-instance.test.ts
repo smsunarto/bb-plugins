@@ -321,6 +321,7 @@ describe("plugins", () => {
       ["disable", failing(mayStay, from("direct"))],
       ["disable", failing(mayStay, from("catalog"))],
       ["disable", failing(mayStay, { ...refusal, error: "database is locked" })],
+      ["disable", failing(mayStay, { ...refusal, error: "It can't be turned off mid-write." })],
       ["disable", failing(mayStay, "fetch failed")],
       // The planner's isolated plugins, and a built-in that defaults to a real path.
       ["disable", failing(mustGoOff, refusal)],
@@ -338,6 +339,7 @@ describe("plugins", () => {
     expect(composerInUse([own, t3], "bb--composer/composer")).toBe("bb--composer");
     expect(composerInUse([t3], "bb--composer/composer")).toBe("t3-composer");
     expect(composerInUse([own], "__automatic__")).toBe("bb--composer");
+    expect(composerInUse([], "__automatic__")).toBeNull();
   });
 
   test("a setting that defaults to a path marks its plugin for isolation", () => {

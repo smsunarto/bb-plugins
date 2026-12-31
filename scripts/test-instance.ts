@@ -416,7 +416,7 @@ export function planPlugins(input: PluginPlanInput): {
 const REFUSED_DISABLE = z.object({
   ok: z.literal(false),
   // bb 0.52's required-plugins.ts. If bb rewords it, the disable fails as before.
-  error: z.string().regex(/can.t be turned off/),
+  error: z.string().regex(/^bb needs its .+, so this plugin can't be turned off\./),
   plugin: z.object({ id: z.string(), provenance: z.literal("builtin") }),
 });
 
@@ -459,12 +459,12 @@ const COMPOSER = "t3-composer";
 
 /**
  * The plugin bb should draw the composer with: the picked one when it is on,
- * else an installed composer, else bb's own.
+ * else an installed composer, else bb's own. Null when none is on.
  */
-export function composerInUse(on: Plugin[], pick: Json | undefined): string {
+export function composerInUse(on: Plugin[], pick: Json | undefined): string | null {
   const picked = typeof pick === "string" ? pick.split("/")[0] : undefined;
   const ids = new Set(on.map((plugin) => plugin.id));
-  return [picked, COMPOSER].find((id) => id && ids.has(id)) ?? "bb--composer";
+  return [picked, COMPOSER, "bb--composer"].find((id) => id && ids.has(id)) ?? null;
 }
 
 type Shortcut = {
@@ -1443,6 +1443,7 @@ function checkComposer({ state, report, live }: Mirror): void {
   const read = ["settings", "ui", "list", "--json"];
   type Ui = { preferences: UiPreferences };
   const pick = (ui: Ui) => ui.preferences["composer.provider"]?.value;
+  // Live's choice, even while its plugin is reloading or broken there.
   const wanted = composerInUse(
     live.filter((plugin) => plugin.enabled),
     pick(liveRead<Ui>(read)),
@@ -1451,7 +1452,8 @@ function checkComposer({ state, report, live }: Mirror): void {
     testPlugins(state).filter((plugin) => plugin.enabled && plugin.status === "running"),
     pick(testJson<Ui>(state, read)),
   );
-  if (actual !== wanted) report.failed.push(`composer: test uses ${actual}, live ${wanted}`);
+  if (actual !== wanted)
+    report.failed.push(`composer: test uses ${actual ?? "none"}, live ${wanted ?? "none"}`);
 }
 
 function mirror(state: State, changed: string[]): Report {
