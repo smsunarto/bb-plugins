@@ -246,6 +246,8 @@ export function pastWorld(family: PastFamily) {
   const byId = new Map(family.threads.map((thread) => [thread.id, thread]));
   /** Children bb archives with their parent that its list doesn't show. */
   const unlisted: string[] = [];
+  /** The messages waiting anywhere in bb. */
+  const queue: object[] = [];
   const under = (threadId: string): string[] =>
     family.threads
       .filter((thread) => thread.parentThreadId === threadId)
@@ -255,8 +257,13 @@ export function pastWorld(family: PastFamily) {
   const sdk = {
     threads: {
       sidebarPage: async () => ({ nextCursor: null, threads: live() }),
-      list: async ({ threadIds }: { threadIds?: readonly string[] }) =>
-        live().filter((row) => threadIds?.includes(row.id) ?? true),
+      list: async (args: { threadIds?: readonly string[]; originPluginId?: string }) =>
+        live().filter(
+          (row) =>
+            (args.threadIds?.includes(row.id) ?? true) &&
+            (args.originPluginId === undefined || row.originPluginId === args.originPluginId),
+        ),
+      queue: { list: async () => queue },
       experimental_listCascade: async ({ threadIds }: { threadIds: readonly string[] }) => ({
         threads: threadIds.map((threadId) => ({ threadId, cascadeThreadIds: cascade(threadId) })),
       }),
@@ -288,7 +295,7 @@ export function pastWorld(family: PastFamily) {
       },
     },
   };
-  return { archived, rows, unlisted, sdk };
+  return { archived, rows, unlisted, queue, sdk };
 }
 
 /** Later than any time a test asks at, so a read counts as made now. */

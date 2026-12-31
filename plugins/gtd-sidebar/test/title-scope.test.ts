@@ -8,6 +8,7 @@ import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { chromium, type Browser } from "playwright-core";
 import { compile } from "tailwindcss";
 import {
+  EMPTY_QUEUE,
   CAPTAIN_RUNNING_PLUGINS,
   installInboxDomShims,
   makeSettledThread,
@@ -124,7 +125,7 @@ async function drawList(title: string, phone = false): Promise<HTMLElement> {
       },
       sdk: {
         subscribe: () => () => {},
-        threads: { list: () => Promise.resolve([]) },
+        threads: { list: () => Promise.resolve([]), queue: EMPTY_QUEUE },
         hosts: { list: async () => [] },
         plugins: { list: async () => ({ plugins: CAPTAIN_RUNNING_PLUGINS }) },
         system: { config: () => ({ primaryHostId: "local" }) },

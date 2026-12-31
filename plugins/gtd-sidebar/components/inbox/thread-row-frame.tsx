@@ -20,6 +20,7 @@ import { Icon } from "../hugeicon";
 import { cn } from "@bb-plugins/ui/utils";
 import { blockedLine } from "../../lib/blocked-line";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
+import { hasUnreadReply } from "../../lib/inbox-tree";
 import { compactShelfInset, depthStep } from "../../lib/inbox-window";
 import { useThreadRename, type ThreadRename } from "./inline-rename";
 import { openMenuFromKeyboard } from "./menu-surface";
@@ -395,7 +396,7 @@ export function ThreadRowFrame({
       />
       {isUnread ? (
         <span id={unreadId} className="sr-only">
-          {thread.isUnread ? "Unread response" : "Unread response in subthreads"}
+          {hasUnreadReply(thread) ? "Unread response" : "Unread response in subthreads"}
         </span>
       ) : null}
       {blockedReason === undefined ? null : (

@@ -3,7 +3,11 @@ import type {
   PluginSidebarThread,
   PluginSidebarThreadsState,
 } from "@get-bb/plugin-sdk/app";
-import { createFakePluginHost, type CreateFakePluginHostOptions } from "@get-bb/plugin-sdk/testing";
+import {
+  createFakePluginHost,
+  makeQueueEntry,
+  type CreateFakePluginHostOptions,
+} from "@get-bb/plugin-sdk/testing";
 import { installDom } from "@bb-plugins/testing";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
 import type { ListGate } from "../hooks/use-list-gate.ts";
@@ -15,6 +19,74 @@ import type { ListGate } from "../hooks/use-list-gate.ts";
 export const CAPTAIN_RUNNING_PLUGINS = [
   { id: "captain", enabled: true, status: "running" },
 ] as const;
+
+/** `sdk.threads.queue` with no message waiting anywhere. */
+export const EMPTY_QUEUE = { list: async () => [] };
+
+/** bb's reason for a turn its concurrency limit holds. */
+export const SLOTS = "16 of 16 running on host Dev PC";
+
+type QueueEntry = ReturnType<typeof makeQueueEntry>;
+
+/** A message in bb's queue, simply next in line unless `overrides` say more, in the state bb gives it. */
+export const message = (threadId: string, overrides: Partial<QueueEntry> = {}): QueueEntry => {
+  const entry = makeQueueEntry({ id: `msg_${threadId}`, threadId, waitingOn: null, ...overrides });
+  const state =
+    entry.failureReason !== null
+      ? "failed_exhausted"
+      : entry.sendAt !== null
+        ? "scheduled"
+        : entry.waitingOn !== null
+          ? "waiting"
+          : "queued";
+  return { ...entry, state };
+};
+
+/** `answer`, or a rejection once `signal` aborts, as a fetch gives. */
+export const likeFetch = <T>(signal: AbortSignal | undefined, answer: () => Promise<T>) =>
+  new Promise<T>((resolve, reject) => {
+    signal?.throwIfAborted();
+    signal?.addEventListener("abort", () => reject(signal.reason));
+    answer().then(resolve, reject);
+  });
+
+/** One bb's concurrency limit holds. */
+export const heldMessage = (threadId: string, overrides: Partial<QueueEntry> = {}) =>
+  message(threadId, {
+    waitingOn: { kind: "plugin", pluginId: "concurrency-limit", reason: SLOTS },
+    ...overrides,
+  });
+
+/** bb's news to `threadId` of how a child's turn ended, which it gathers for two seconds. */
+export const notice = (
+  threadId: string,
+  child: string,
+  status: "completed" | "failed" | "interrupted",
+  waitingOn: QueueEntry["waitingOn"] = { kind: "time" },
+) =>
+  message(threadId, {
+    waitingOn,
+    sendAt: waitingOn?.kind === "time" ? 2_000 : null,
+    systemNotice: {
+      kind: `child-${status}`,
+      subject: {
+        kind: "thread",
+        threadId: child,
+        threadName: child,
+        outcomes: [{ threadId: child, status }],
+      },
+    },
+  });
+
+/** A hidden worker of the thread `parent`. */
+export const worker = (id: string, status: string, overrides: object = {}) => ({
+  id,
+  parentThreadId: "parent",
+  lifecycleOwnerThreadId: null,
+  visibility: "hidden",
+  status,
+  ...overrides,
+});
 
 export function makeSidebarThread(
   id: string,
@@ -474,6 +546,7 @@ export async function withGtdPlugin<T>(
     sdk: {
       subscribe: () => () => {},
       ...options.sdk,
+      threads: { list: async () => [], queue: EMPTY_QUEUE, ...options.sdk?.threads },
     },
   });
   await plugin(host.bb);

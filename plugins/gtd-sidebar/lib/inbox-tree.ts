@@ -1,4 +1,5 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
+import { heldReason } from "./held.ts";
 import { activeSectionFor, asksUser, effectiveParentThreadId } from "./inbox.ts";
 import { lineageOf, type LineageLookup } from "./lineage.ts";
 import { isLongLivedThread } from "./long-lived.ts";
@@ -54,6 +55,14 @@ export interface VisibleInboxRow {
   lastChild: boolean;
   statusThread: PluginSidebarThread;
   isUnread: boolean;
+}
+
+/**
+ * Whether the thread left a reply for the user to read. While its next turn is
+ * held in line it waits, as a running thread does, whatever its last turn left.
+ */
+export function hasUnreadReply(thread: PluginSidebarThread): boolean {
+  return thread.isUnread && heldReason(thread) === undefined;
 }
 
 function statusPriority(thread: PluginSidebarThread): number {
@@ -209,7 +218,7 @@ function createInboxNode(
     // bb's own pinned order, shared with the built-in sidebar's drag order.
     pinOrderKey: thread.isPinned ? thread.pinSortKey : null,
     statusThread: thread,
-    hasUnread: thread.isUnread,
+    hasUnread: hasUnreadReply(thread),
   };
 }
 
@@ -448,7 +457,7 @@ type PendingInboxRow = Omit<VisibleInboxRow, "expanded" | "statusThread" | "isUn
  */
 function rowIsUnread(node: InboxThreadNode, expanded: boolean, underLongLived: boolean): boolean {
   if (underLongLived) return false;
-  return expanded ? node.thread.isUnread : node.hasUnread;
+  return expanded ? hasUnreadReply(node.thread) : node.hasUnread;
 }
 
 /** The tree guides a child of `row` draws: one digit per open ancestor. */

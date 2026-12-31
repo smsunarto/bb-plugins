@@ -8,6 +8,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { cn } from "@bb-plugins/ui/utils";
 import { Icon } from "../hugeicon";
+import { heldLine, heldReason } from "../../lib/held";
 import { outranksBlocked } from "../../lib/inbox";
 import { relativeTimeLabel } from "../../lib/relative-time";
 import { useMinuteClock } from "../../hooks/use-minute-clock";
@@ -53,6 +54,18 @@ export function StatusOrTime({
 }) {
   const rowStatus = useSidebarThreadRowStatus(thread.id);
   if (shortcut) return <ShortcutPill shortcut={shortcut} />;
+  const held = heldReason(thread);
+  if (held !== undefined) {
+    // bb's clock, over a status another plugin sets, with bb's reason for its general label.
+    return (
+      <>
+        <span aria-hidden className="flex">
+          <ThreadStatusGlyph indicator="queued-waiting" size="compact" />
+        </span>
+        <span className="sr-only">{heldLine(held)}</span>
+      </>
+    );
+  }
   // The row's description says it with the reason (thread-row-frame).
   if (isBlocked && !outranksBlocked(thread)) {
     return <Icon name="Blocked" className="size-3.5 text-muted-foreground" aria-hidden />;

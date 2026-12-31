@@ -14,6 +14,7 @@ import { stayOpenReason } from "./long-lived.ts";
 import { pickNextActionThreadId } from "./inbox.ts";
 import type { AutoSettleBehavior } from "./rpc-contract.ts";
 import { resolveShelf, type ThreadLifecycleRow } from "./lifecycle.ts";
+import { queuedTurns, readWorkers, waitingWork } from "./waiting-work.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BUSY_STATUSES = new Set(["active", "pending", "starting", "stopping"]);
@@ -152,6 +153,8 @@ export interface KeepContext {
   autoSettleBehaviorByThreadId: ReadonlyMap<string, AutoSettleBehavior>;
   /** The threads that marked themselves blocked. */
   blockedIds: ReadonlySet<string>;
+  /** The threads that wait for a hidden worker, or for a slot under bb's limit. */
+  waitingIds: ReadonlySet<string>;
 }
 
 /**
@@ -163,7 +166,7 @@ export function rowKeepReason(thread: SweepThread, context: KeepContext): KeepRe
   if (thread.providerId === "devin-cloud") return "opted out";
   if (thread.visibility === "hidden") return "hidden";
   if (thread.pinnedAt !== null) return "pinned";
-  if (isSweepThreadWorking(thread)) return "working";
+  if (isSweepThreadWorking(thread) || context.waitingIds.has(thread.id)) return "working";
   // The last turn or a queued one broke off, so the last reply is not the last
   // word. A state this build doesn't know counts as one.
   if (
@@ -240,6 +243,7 @@ export function selectNextActionThread(
     snoozeByThreadId: ReadonlyMap<string, ThreadLifecycleRow>;
     automationIds: ReadonlySet<string>;
     blockedIds: ReadonlySet<string>;
+    waitingIds: ReadonlySet<string>;
     excludeThreadId?: string;
   },
 ): string | null {
@@ -264,7 +268,7 @@ export function selectNextActionThread(
     if (thread.pinnedAt !== null) return false;
     if (stayOpenReason(thread) !== null) return false;
     const needsUser = thread.hasPendingInteraction === true;
-    const isWorking = isAgentWorking(thread);
+    const isWorking = isAgentWorking(thread) || context.waitingIds.has(thread.id);
     if (
       resolveShelf(
         context.snoozeByThreadId.get(thread.id),
@@ -374,6 +378,18 @@ export async function fetchActiveSweepThreads(
   return results;
 }
 
+/** The threads `waitingWork` finds, whose own rows look idle. */
+export function fetchWaitingIds(
+  { sdk }: BbPluginApi,
+  signal = new AbortController().signal,
+): Promise<ReadonlySet<string>> {
+  return within(signal, BB_READ_TIMEOUT_MS, async (bounded) => {
+    const workers = await readWorkers(sdk, bounded);
+    const queue = await sdk.threads.queue.list({ signal: bounded });
+    return new Set(waitingWork(workers, queuedTurns(queue)).keys());
+  });
+}
+
 /** The first reason any thread gives, reading a few at a time. */
 async function firstReason(
   threads: readonly SweepThread[],
@@ -414,9 +430,10 @@ export function createAutoSettleService(deps: AutoSettleServiceDeps) {
   /** When each family found with something open may be read again. */
   const recheckAt = new Map<string, number>();
 
-  const keepContext = async (): Promise<KeepContext> => ({
+  const keepContext = async (waitingIds: ReadonlySet<string>): Promise<KeepContext> => ({
     now: now(),
     idleDays: (await deps.readConfig()).idleDays,
+    waitingIds,
     snoozeByThreadId: new Map(deps.readSnoozes().map((row) => [row.threadId, row])),
     autoSettleBehaviorByThreadId: deps.readAutoSettleOverrides(),
     blockedIds: deps.readBlockedIds(),
@@ -424,7 +441,8 @@ export function createAutoSettleService(deps: AutoSettleServiceDeps) {
 
   async function sweep(stop = new AbortController().signal): Promise<AutoSettleSweepResult> {
     const result: AutoSettleSweepResult = { settled: [], kept: [] };
-    const context = await keepContext();
+    // What a family waits for is read once one passes on its rows (`familiesToCheck`).
+    const context = await keepContext(new Set());
     if (stop.aborted || context.idleDays <= 0) return result;
     const signal = AbortSignal.any([stop, AbortSignal.timeout(deadlineMs)]);
     let budget = MAX_ARCHIVE_PER_SWEEP;
@@ -460,7 +478,10 @@ export function createAutoSettleService(deps: AutoSettleServiceDeps) {
         bb.log.info(`Auto-settle waits for Source Control, which it needs: ${String(error)}`);
       return [];
     }
-    return due.slice(0, MAX_FAMILY_CHECKS_PER_SWEEP);
+    const waitingIds = await fetchWaitingIds(bb, signal);
+    return due
+      .filter((family) => !family.some(({ id }) => waitingIds.has(id)))
+      .slice(0, MAX_FAMILY_CHECKS_PER_SWEEP);
   }
 
   /** Archives the thread and all under it; returns every thread archived. */
@@ -533,7 +554,7 @@ export function createAutoSettleService(deps: AutoSettleServiceDeps) {
       }),
     );
     if (rows.length !== ids.length) return "gone";
-    const context = await keepContext();
+    const context = await keepContext(await fetchWaitingIds(bb, signal));
     return firstReason(rows.map(sweepThread), async (thread) => rowKeepReason(thread, context));
   }
 

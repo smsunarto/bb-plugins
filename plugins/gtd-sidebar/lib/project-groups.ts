@@ -1,6 +1,11 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { arrayMove } from "@dnd-kit/sortable";
-import type { InboxShelf, InboxThreadNode, VisibleInboxRow } from "./inbox-tree.ts";
+import {
+  hasUnreadReply,
+  type InboxShelf,
+  type InboxThreadNode,
+  type VisibleInboxRow,
+} from "./inbox-tree.ts";
 import { isLongLivedThread } from "./long-lived.ts";
 import type { CustomGroupMeta } from "./thread-groups.ts";
 
@@ -136,7 +141,7 @@ function familyNeedsUser(node: InboxThreadNode): boolean {
     status.indicator === "waiting-for-input" ||
     status.indicator === "unread-error" ||
     status.indicator === "unread-success" ||
-    (isLongLivedThread(node.thread) ? node.hasUnread : status.isUnread)
+    (isLongLivedThread(node.thread) ? node.hasUnread : hasUnreadReply(status))
   );
 }
 

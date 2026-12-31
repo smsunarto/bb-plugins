@@ -7,6 +7,7 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import type { ThreadGroupRecord } from "../lib/rpc-contract.ts";
 import {
+  EMPTY_QUEUE,
   installInboxDomShims,
   makeLifecycleApi,
   makeSettledThread,
@@ -71,6 +72,7 @@ import {
           };
         },
         list: async () => [],
+        queue: EMPTY_QUEUE,
         experimental_listCascade: async ({ threadIds }: { threadIds: string[] }) => ({
           threads: threadIds.map((threadId) => ({ threadId, cascadeThreadIds: [] })),
         }),

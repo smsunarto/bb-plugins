@@ -112,6 +112,8 @@ describe("review activity", () => {
       parentThreadId: "parent",
       originPluginId: "review",
       visibility: "hidden",
+      // A worker that reports to its parent is in held-list.test.ts.
+      parentNotifications: "off",
       status,
     }),
     activity: {
@@ -152,6 +154,7 @@ describe("review activity", () => {
     list: PluginBrowserBbSdk["threads"]["list"],
     subjects = [thread("parent"), thread("other")],
     snoozed = false,
+    queue: PluginBrowserBbSdk["threads"]["queue"]["list"] = async () => [],
   ) {
     let notify = (_change: string) => {};
     const slot = renderSlot(
@@ -159,8 +162,9 @@ describe("review activity", () => {
       { subjects },
       {
         sdk: {
-          threads: { list },
-          subscribe: ({ callback }) => {
+          threads: { list, queue: { list: queue } },
+          subscribe: ({ event, callback }) => {
+            if (event !== "thread:changed") return () => {};
             notify = (change) => callback({ id: "review", changes: [change] } as never);
             return () => {
               notify = () => {};
@@ -231,7 +235,7 @@ describe("review activity", () => {
   });
 
   it("reads each worker list a bounded page at a time until a short page", async () => {
-    const { WORKER_PAGE_SIZE } = await import("../hooks/use-hidden-worker-activity.ts");
+    const { WORKER_PAGE_SIZE } = await import("../lib/waiting-work.ts");
     const filler = Array.from({ length: WORKER_PAGE_SIZE }, (_, index) =>
       review(`idle-${index}`, "idle"),
     );

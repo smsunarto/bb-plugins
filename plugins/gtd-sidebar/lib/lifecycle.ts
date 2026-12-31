@@ -7,6 +7,7 @@
  */
 
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
+import { heldReason } from "./held.ts";
 
 const RUNNING_RUNTIME_STATUSES = new Set<PluginSidebarThread["runtimeStatus"]>([
   "active",
@@ -15,8 +16,12 @@ const RUNNING_RUNTIME_STATUSES = new Set<PluginSidebarThread["runtimeStatus"]>([
   "stopping",
 ]);
 
-/** A command can outlive its turn indefinitely, for example a preview server. */
+/**
+ * Whether the next move is the agent's: a turn runs, or is held in line. A
+ * command can outlive its turn indefinitely, for example a preview server.
+ */
 export function isThreadWorking(thread: PluginSidebarThread): boolean {
+  if (heldReason(thread) !== undefined) return true;
   const { activity, indicator, runtimeStatus } = thread;
   if (activity.workflows > 0 || activity.backgroundAgents > 0 || activity.planMode > 0) return true;
   if (indicator === "runtime" || RUNNING_RUNTIME_STATUSES.has(runtimeStatus)) return true;

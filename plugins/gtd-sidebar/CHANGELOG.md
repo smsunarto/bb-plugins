@@ -4,6 +4,11 @@
 
 ### Minor Changes
 
+- A thread whose next turn bb's concurrency limit holds now stands in
+  **Waiting** with a clock, instead of in Next Action as if it needed you. Its
+  tooltip says how many threads run and where. A thread that waits for a hidden
+  reviewer or advisor stays in Waiting while that one is held, and until its
+  finished work arrives. Auto-settle and "What's next" pass over both.
 - **Blocked** is a new section above Next Action for threads that can't go on
   until something outside them changes. An agent puts its own thread there with
   the new `mark_blocked` tool and one line saying why, which shows in the row's

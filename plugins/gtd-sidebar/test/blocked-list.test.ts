@@ -8,6 +8,7 @@ import { pageCss } from "@bb-plugins/testing/page-css";
 import { chromium } from "playwright-core";
 import { BLOCKED_REASON_MAX, type BlockedMark } from "../lib/blocked-line.ts";
 import {
+  EMPTY_QUEUE,
   CAPTAIN_RUNNING_PLUGINS,
   installInboxDomShims,
   makeSidebarProjects,
@@ -125,7 +126,7 @@ async function draw(threads: readonly PluginSidebarThread[], phone = false) {
       rpc,
       sdk: {
         subscribe: () => () => {},
-        threads: { list: async () => [] },
+        threads: { list: async () => [], queue: EMPTY_QUEUE },
         hosts: { list: async () => [] },
         plugins: { list: async () => ({ plugins: CAPTAIN_RUNNING_PLUGINS }) },
         system: { config: async () => ({ primaryHostId: "local" }) },

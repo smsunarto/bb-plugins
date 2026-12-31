@@ -67,7 +67,7 @@ export function computeCustomGroupUrgency(rows: readonly VisibleInboxRow[]): Cus
     } else if (row.isUnread || status.indicator === "unread-success") {
       attentionCount += 1;
     }
-    if (isThreadWorking(status)) hasWorking = true;
+    if (isThreadWorking(row.node.statusThread)) hasWorking = true;
   }
 
   const tone: CustomGroupUrgency["tone"] = hasError
