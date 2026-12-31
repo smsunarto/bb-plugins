@@ -22,6 +22,7 @@ import {
 } from "../tasks-client.ts";
 import type { CrewReport } from "../store.ts";
 import { oneLine, PRIORITIES } from "./create.ts";
+import { call } from "../effects.ts";
 
 /** Statuses `task status` sets; the rest follow dispatch, verdicts and shipping. */
 const SETTABLE = ["done", "canceled"] as const;
@@ -113,7 +114,9 @@ export function taskListCommand(deps: CommandDeps) {
     run: ({ options }, ctx) =>
       runCaptainCommand(deps, "captain task list", ctx, options, async ({ captain }) => {
         const statuses = parseStatuses(options.status);
-        const read = await tasksOrRefuse(() => ownedTasks(deps, captain.threadId, statuses));
+        const read = await deps.run(
+          tasksOrRefuse(call(() => ownedTasks(deps, captain.threadId, statuses))),
+        );
         const tasks = read.tasks
           .map((t) => ({
             key: t.key,
@@ -162,17 +165,21 @@ export function taskShowCommand(deps: CommandDeps) {
           const task = await requireTask(deps, captain, positionals.task ?? "", options.issue);
           const tasks = tasksFor(deps.tasks, captain.threadId);
           const notes: string[] = [];
-          const files = await tasksOrRefuse(() => tasks.allAttachments(task.id));
+          const files = await deps.run(tasksOrRefuse(call(() => tasks.allAttachments(task.id))));
           const attachments = files.filter((a) => !a.commentId);
-          const [comments, prs] = await tasksOrRefuse(() =>
-            Promise.all([
-              tasks.listComments(task.id, undefined, files),
-              tasks.listTaskPullRequests(task.id).catch((error: unknown) => {
-                if (!(error instanceof TasksError)) throw error;
-                notes.push(`warning: pull requests not read: ${error.message}`);
-                return NO_PULL_REQUESTS;
-              }),
-            ]),
+          const [comments, prs] = await deps.run(
+            tasksOrRefuse(
+              call(() =>
+                Promise.all([
+                  tasks.listComments(task.id, undefined, files),
+                  tasks.listTaskPullRequests(task.id).catch((error: unknown) => {
+                    if (!(error instanceof TasksError)) throw error;
+                    notes.push(`warning: pull requests not read: ${error.message}`);
+                    return NO_PULL_REQUESTS;
+                  }),
+                ]),
+              ),
+            ),
           );
           const reports = withFirstLines(deps, deps.store.reportsOfTask(task.id), comments);
           const stderr = notes.length === 0 ? {} : { stderr: `${notes.join("\n")}\n` };
@@ -255,18 +262,22 @@ export function taskStatusCommand(deps: CommandDeps) {
                   fix: `pass ${SETTABLE.join(" or ")}`,
                 },
               ];
-          const resolved = await tasksOrRefuse(() =>
-            resolveTask(deps, captain, positionals.task, options.issue),
+          const resolved = await deps.run(
+            tasksOrRefuse(resolveTask(deps, captain, positionals.task, options.issue)),
           );
           if ("blocker" in resolved) blockers.push(resolved.blocker);
           if (blockers.length > 0 || !("task" in resolved)) throw new Refusal(blockers);
           const { task } = resolved;
-          const updated = await tasksOrRefuse(() =>
-            tasksFor(deps.tasks, captain.threadId).updateTaskStatus({
-              taskId: task.id,
-              status: status as Settable,
-              authorName: `${captain.name} Captain`,
-            }),
+          const updated = await deps.run(
+            tasksOrRefuse(
+              call(() =>
+                tasksFor(deps.tasks, captain.threadId).updateTaskStatus({
+                  taskId: task.id,
+                  status: status as Settable,
+                  authorName: `${captain.name} Captain`,
+                }),
+              ),
+            ),
           );
           const notes: string[] = [];
           const reason = options.reason?.trim() || null;

@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 import { expect, test, vi } from "vite-plus/test";
 import { writeDrive, crewSpawns, newCaptain, png } from "../../test/test-host.ts";
 import { bound, openTestAsk, refusal, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
@@ -307,7 +308,9 @@ test("missing reviewed commit and failed reads block shipping", async () => {
       throw new Error("offline");
     },
   ])
-    await expect(verifyReviewedHead({ hasCommit }, "good/repo", "head", signal)).rejects.toThrow();
+    await expect(
+      run(verifyReviewedHead({ hasCommit }, "good/repo", "head"), signal),
+    ).rejects.toThrow();
 });
 
 test("a timeout and authoritative absence permit a single retry of the preallocated UUID", async () => {
@@ -403,7 +406,7 @@ test.each([false, true])(
     const threadId = await dispatch("BBP-3");
     v2.links = [];
     expect(await dispatch("BBP-3")).toBe(threadId);
-    expect(await host.server.issues.read([threadId], captainId)).toMatchObject([
+    expect(await run(host.server.issues.read([threadId], captainId))).toMatchObject([
       { task: { id: uuid(3) } },
     ]);
     expect(() => verifyNativeOwners(store, captainId, uuid(3), [], [])).toThrow(/unresolved/u);

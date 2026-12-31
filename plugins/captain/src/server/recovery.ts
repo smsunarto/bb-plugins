@@ -1,8 +1,9 @@
 import { isNotFound } from "./audience.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
+import { Effect } from "effect";
 import { JSON_OPTION, type CommandDeps } from "./commands/deps.ts";
 import { isActive, listChildren, steer } from "./crew.ts";
-import { mapLimit } from "./deadline.ts";
+import { call } from "./effects.ts";
 import { Refusal, refuseWith } from "./output.ts";
 import { NO_CREW_WORK, PENDING_QUEUE_STATES, wakeToken } from "./routines.ts";
 import { readStopped } from "./stopped.ts";
@@ -11,11 +12,11 @@ const REPORT_NOTICE =
   "Maintenance ended. Check report delivery and retry a freeze-refused bb captain report only if still unposted.";
 
 /** A live Captain's crew, at rest, whose report maintenance may have refused or held. */
-async function owingReports({ bb, store }: CommandDeps): Promise<string[]> {
+async function owingReports({ bb, run, store }: CommandDeps): Promise<string[]> {
   const owing: string[] = [];
   for (const { threadId } of store.liveCaptains()) {
     const roles = new Map(store.crewRolesOf(threadId).map((r) => [r.threadId, r]));
-    for (const t of await listChildren(bb, threadId, false)) {
+    for (const t of await run(listChildren(bb, threadId, false))) {
       const { activity } = t;
       if (
         isActive(t.status) ||
@@ -52,16 +53,22 @@ async function recover(d: CommandDeps) {
   const stopped: string[] = [];
   // Maintenance never ran on this server.
   if (at === null) return { sent, stopped, resumed: [] };
-  await mapLimit(await owingReports(d), 4, async (id) => {
+  const remind = async (id: string) => {
     // Crew the user stopped hears on the first recover after they continue it.
     // Unread counts as stopped; one bb no longer has is `deliver`'s to settle.
-    if (await readStopped(d.bb, id).catch((error) => !isNotFound(error))) stopped.push(id);
+    if (await d.run(readStopped(d.bb, id)).catch((error) => !isNotFound(error))) stopped.push(id);
     else
       await deliver(d, id, `report:${at}`, REPORT_NOTICE, async (text) => {
-        await steer(d.bb, id, text, null);
+        await d.run(steer(d.bb, id, text, null));
         sent.push(id);
       });
-  });
+  };
+  await d.run(
+    Effect.forEach(await owingReports(d), (id) => call(() => remind(id)), {
+      concurrency: 4,
+      discard: true,
+    }),
+  );
   return { sent, stopped, resumed: await resumeSchedules(d) };
 }
 

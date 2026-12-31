@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 // These downstream tests start after Review verification. rounds.test.ts exercises the CLI gate.
 vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
@@ -867,7 +868,7 @@ describe("bb captain ask", () => {
       host.threads.set(moved.id, moved);
       return { threads: [{ threadId: captainId, descendantIds: ids.slice(1) }] };
     });
-    const rows = await listChildren(host.bb, captainId, false);
+    const rows = await run(listChildren(host.bb, captainId, false));
     expect(rows).toHaveLength(200);
     expect(new Set(rows.map((row) => row.id))).toEqual(new Set(ids.slice(1)));
   });

@@ -3,12 +3,13 @@
  * each is read again here, and this alone decides: one that nothing speaks against is answered, and
  * so is one with just the reason the user had read. The others stay open and say why.
  */
+import { Effect } from "effect";
 import { asksTag } from "../contract/rpc.ts";
 import { isShipApproval, SHIP_ANSWER, shipHold, type ShipHold } from "../core/ship.ts";
 import { resolveAsk } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { errorMessage } from "../core/errors.ts";
-import { mapLimit } from "./deadline.ts";
+import { call, orFail } from "./effects.ts";
 import type { Captain } from "./registry.ts";
 
 export type ShipReadyResult = Omit<ShipHold, "reason"> & {
@@ -23,13 +24,12 @@ const READS = 6;
 /** The longest reason the page may send back as read. */
 const SEEN_MAX = 64;
 
-export async function shipReady(
+export const shipReady = Effect.fnUntraced(function* (
   deps: CommandDeps,
   captain: Captain,
   askIds: readonly string[],
-  /** What the user had read against the one change that was pressed. */
   seen?: string,
-): Promise<ShipReadyResult[]> {
+) {
   const isBlocked = (taskKey: string | null) =>
     deps.notes
       .onBannerOf(captain.threadId, deps.now())
@@ -49,14 +49,18 @@ export async function shipReady(
     return (ask.snoozedUntil ?? 0) > deps.now() ? { reason: "Put off until later" } : ask;
   };
   const reads = new Map(
-    await mapLimit(ids, READS, async (askId) => {
-      const ask = waiting(askId);
-      if ("reason" in ask) return [askId, undefined] as const;
-      deps.ship.evict(askId);
-      return [askId, await deps.ship.review(deps, captain, ask)] as const;
-    }),
+    yield* Effect.forEach(
+      ids,
+      Effect.fnUntraced(function* (askId) {
+        const ask = waiting(askId);
+        if ("reason" in ask) return [askId, undefined] as const;
+        deps.ship.evict(askId);
+        return [askId, yield* deps.ship.review(deps, captain, ask)] as const;
+      }),
+      { concurrency: READS },
+    ),
   );
-  const ship = async (askId: string): Promise<ShipReadyResult> => {
+  const ship = Effect.fnUntraced(function* (askId: string): Effect.fn.Return<ShipReadyResult> {
     const stopped = (hold: ShipHold, at = deps.now()) =>
       ({ askId, state: "stopped", ...hold, at }) as const;
     // Again, as the answers before this one took their time.
@@ -69,18 +73,23 @@ export async function shipReady(
     }
     const hold = shipHold(review, isBlocked(ask.taskKey));
     if (hold !== null && (hold.over || hold.reason !== read)) return stopped(hold, review.readAt);
-    try {
-      const { state, notes } = await resolveAsk(deps, askId, SHIP_ANSWER, null);
-      const reason = state === "undelivered" ? notes.join("; ") : null;
-      return { askId, state, reason, at: deps.now() };
-    } catch (error) {
-      return stopped({ reason: `Not recorded: ${errorMessage(error)}`.slice(0, SEEN_MAX) });
-    }
-  };
+    return yield* call(() => resolveAsk(deps, askId, SHIP_ANSWER, null)).pipe(
+      Effect.map(({ state, notes }): ShipReadyResult => {
+        const reason = state === "undelivered" ? notes.join("; ") : null;
+        return { askId, state, reason, at: deps.now() };
+      }),
+      orFail,
+      Effect.catch((error) =>
+        Effect.succeed(
+          stopped({ reason: `Not recorded: ${errorMessage(error)}`.slice(0, SEEN_MAX) }),
+        ),
+      ),
+    );
+  });
   // One at a time: each answer posts to its task and wakes the same Captain.
   const results: ShipReadyResult[] = [];
-  for (const askId of ids) results.push(await ship(askId));
+  for (const askId of ids) results.push(yield* ship(askId));
   // A stopped change shows its new facts on the banner at once.
   deps.bb.rpc.experimental_invalidate([asksTag(captain.threadId)]);
   return results;
-}
+});

@@ -13,6 +13,7 @@ import { z } from "zod";
 import { isSafeRef } from "../ship-data.ts";
 import { advanceRound, saveRound } from "../rounds.ts";
 import { refuseWith, render } from "../output.ts";
+import { call } from "../effects.ts";
 
 const text = z.string().trim().min(1);
 const severities = [
@@ -149,7 +150,7 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
             options.json,
           );
         };
-        return action === "show" ? execute() : deps.taskGuard(t.id, execute);
+        return action === "show" ? execute() : deps.run(deps.taskGuard(t.id, () => call(execute)));
       }),
   });
 }

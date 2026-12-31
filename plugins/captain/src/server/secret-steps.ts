@@ -147,11 +147,11 @@ async function checkoutOf(deps: Pick<CommandDeps, "bb">, threadId: string) {
 }
 
 /** Why `threadId` may not hold `ask`'s secret request, or null: it is the ask's Captain or its task's crew. */
-async function threadProblem(deps: Pick<CommandDeps, "bb">, ask: Ask, threadId: string) {
+async function threadProblem(deps: Pick<CommandDeps, "bb" | "run">, ask: Ask, threadId: string) {
   if (threadId === ask.captainId) return null;
   if (ask.taskKey === null)
     return `${ask.id} has no task, so only its Captain (${ask.captainId}) holds its secret request`;
-  const meta = (await listCrewMetadata(deps.bb, ask.captainId, [threadId])).get(threadId);
+  const meta = (await deps.run(listCrewMetadata(deps.bb, ask.captainId, [threadId]))).get(threadId);
   const matches = ask.issueId
     ? meta?.issueId === ask.issueId
     : meta?.taskKey?.toUpperCase() === ask.taskKey.toUpperCase();
@@ -287,7 +287,7 @@ const FIT_FIX =
  * the binding from the ask as it is after those reads.
  */
 export async function bindSecretStep(
-  deps: Pick<CommandDeps, "bb" | "store">,
+  deps: Pick<CommandDeps, "bb" | "run" | "store">,
   input: BindInput,
 ): Promise<{
   ask: Ask;

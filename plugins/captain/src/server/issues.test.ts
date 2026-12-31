@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 // These downstream tests start after Review verification. rounds.test.ts exercises the CLI gate.
 vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
@@ -141,13 +142,13 @@ describe("issue table invariants: unchanged reads and changed-since", () => {
       attachChild(id, task.id, task.key);
       return id;
     });
-    await host.server.issues.read(ids, captainId);
+    await run(host.server.issues.read(ids, captainId));
     const db = host.bb.storage.database();
     const prepare = vi.spyOn(db, "prepare");
     const changes = () => (db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
     const before = changes();
     prepare.mockClear();
-    await host.server.issues.read(ids, captainId);
+    await run(host.server.issues.read(ids, captainId));
     const prepared = prepare.mock.calls.length;
     prepare.mockRestore();
     expect(changes()).toBe(before);

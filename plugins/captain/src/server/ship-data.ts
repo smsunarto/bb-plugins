@@ -10,6 +10,7 @@ import { parsePullRequestUrl } from "@bb-plugins/review-request/pull-request-url
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { Clock, Effect } from "effect";
 import { z } from "zod";
 import {
   derivePrChangeKey,
@@ -32,8 +33,8 @@ import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { repoPolicy } from "./repos.ts";
 import { crewOnTask, readCrew, findCaptainRepo, type CrewThread } from "./crew.ts";
 import { errorMessage, httpStatus } from "../core/errors.ts";
-import { withDeadline } from "./deadline.ts";
-import { Refusal, type Blocker, refuseWith } from "./output.ts";
+import { attempt, call, orFail, readOnce, within, type Work } from "./effects.ts";
+import { Refusal, refusal, refuseWith, type Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { type ShipVerdict } from "../core/roles.ts";
 import type { Ask } from "./store.ts";
@@ -321,17 +322,16 @@ export function resolveTaskRepo(input: {
   return { repo, several, moved };
 }
 
-/** Whether bb no longer has a project. A read that fails for another reason throws. */
-export async function isProjectDeleted({ bb }: ShipDeps, projectId: string, outer?: AbortSignal) {
-  const read = (signal: AbortSignal) => bb.sdk.projects.get({ projectId, signal });
-  try {
-    await withDeadline(read, CAPTURE_DEADLINE_MS, outer);
-    return false;
-  } catch (error) {
-    if (httpStatus(error) === 404) return true;
-    throw error;
-  }
-}
+/** Whether bb no longer has a project. A read that fails for another reason fails here too. */
+export const isProjectDeleted = ({ bb }: Pick<ShipDeps, "bb">, projectId: string): Work<boolean> =>
+  call((signal) => bb.sdk.projects.get({ projectId, signal })).pipe(
+    within(CAPTURE_DEADLINE_MS),
+    Effect.as(false),
+    Effect.catchIf(
+      (error) => httpStatus(error) === 404,
+      () => Effect.succeed(true),
+    ),
+  );
 
 /** Extracts a standalone `<label>: <value>` line from a task brief, ignoring fenced code blocks. */
 function parseBriefFieldLine(description: string | null | undefined, label: string): string | null {
@@ -725,13 +725,13 @@ type ShipDeps = Pick<
  * Reads the task's Implement branch and Review thread ids via `crew.ts` (`threads.list`), or from
  * `crew` when the caller already read it. Propagates errors.
  */
-export async function readTaskCrewInfo(
+export const readTaskCrewInfo = Effect.fnUntraced(function* (
   deps: Pick<CommandDeps, "bb" | "store" | "issues">,
   captainId: string,
   taskId: string,
   crew?: readonly CrewThread[],
 ) {
-  crew ??= await readCrew(deps, captainId);
+  crew ??= yield* readCrew(deps, captainId);
   const onTask = (m: CrewThread, role: "implement" | "review") =>
     m.role === role && m.rows.some((row) => row.task.id === taskId);
   const anyImpl =
@@ -743,112 +743,133 @@ export async function readTaskCrewInfo(
     implementBaseBranch: anyImpl?.crewRole?.baseBranch ?? null,
     reviewThreadIds: new Set(crew.filter((m) => onTask(m, "review")).map((m) => m.thread.id)),
   };
-}
+});
 
 type ClassifiedShip = Extract<ShipClassification, { ok: true }>;
 const isOpenPr = (pr: ShipPullRequest) => pr.state === "open" || pr.state === "draft";
+/** Reads of the forge for one operation, which all end by the same deadline. */
+const forgeReads = (provider: ShipDataProvider, ms: number) =>
+  Effect.map(Clock.currentTimeMillis, (start) => {
+    return <A>(read: (forge: ShipDataProvider, signal: AbortSignal) => Promise<A>): Work<A> =>
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        call((signal) => read(provider, signal)).pipe(
+          within(Math.max(0, start + ms - now), `no answer in ${ms / 1000}s`),
+        ),
+      );
+  });
+type ForgeRead = Effect.Success<ReturnType<typeof forgeReads>>;
+
 /** A skipped review has no round callback to recheck the target after capture. */
-export async function verifySkippedTip(
+export const verifySkippedTip = Effect.fnUntraced(function* (
   provider: ShipDataProvider,
   target: ClassifiedShip,
   head: string,
 ) {
-  const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
-  const moved = () =>
-    refuseWith("missing or moved ship head", "verify the current commit and target branch");
-  if (target.path === "direct") {
-    const live = await provider.readBranchHead(target.repo, target.crewBranch, signal);
-    if (live?.toLowerCase() !== head) moved();
-    return;
-  }
-  const pr = await provider.readPullRequest(target.repo, target.pr.number, signal);
-  if (
-    !pr ||
-    !isOpenPr(pr) ||
-    pr.number !== target.pr.number ||
-    pr.headSha?.toLowerCase() !== head ||
-    pr.baseBranch !== target.targetBranch ||
-    parseRepoFromPrUrl(pr.url)?.repo.toLowerCase() !== target.repo.toLowerCase()
-  )
-    moved();
-}
+  const forge = yield* forgeReads(provider, CAPTURE_DEADLINE_MS);
+  const isTip =
+    target.path === "direct"
+      ? (yield* forge((f, signal) =>
+          f.readBranchHead(target.repo, target.crewBranch, signal),
+        ))?.toLowerCase() === head
+      : isReviewedPr(
+          yield* forge((f, signal) => f.readPullRequest(target.repo, target.pr.number, signal)),
+          target,
+          head,
+        );
+  if (!isTip)
+    return yield* refusal(
+      "missing or moved ship head",
+      "verify the current commit and target branch",
+    );
+});
 
+/** Whether the pull request is still open at the reviewed head, into the reviewed target. */
+const isReviewedPr = (
+  pr: ShipPullRequest | null,
+  target: Extract<ClassifiedShip, { path: "pr" }>,
+  head: string,
+): boolean =>
+  pr !== null &&
+  isOpenPr(pr) &&
+  pr.number === target.pr.number &&
+  pr.headSha?.toLowerCase() === head &&
+  pr.baseBranch === target.targetBranch &&
+  parseRepoFromPrUrl(pr.url)?.repo.toLowerCase() === target.repo.toLowerCase();
+
+const unclassified = (why: string) => `cannot classify ship path: ${why}`;
 function refuseClassify(why: string, fix: string): never {
-  refuseWith(`cannot classify ship path: ${why}`, fix);
+  refuseWith(unclassified(why), fix);
 }
+const cannotClassify = (why: string, fix: string) => refusal(unclassified(why), fix);
 
-async function orRefuse<T>(
-  run: () => Promise<T>,
+const orRefuse = <A>(
+  read: Work<A>,
   reason: (msg: string) => string,
   fix: string,
-): Promise<T> {
-  try {
-    return await run();
-  } catch (error) {
-    refuseWith(reason(errorMessage(error)), fix);
-  }
-}
+): Effect.Effect<A, Refusal> =>
+  Effect.mapError(read, (error) => new Refusal([{ reason: reason(errorMessage(error)), fix }]));
 
-const orClassify = <T>(run: () => Promise<T>, why: string, fix: string) =>
-  orRefuse(run, (msg) => `cannot classify ship path: ${why} (${msg})`, fix);
+const orClassify = <A>(read: Work<A>, why: string, fix: string) =>
+  orRefuse(read, (msg) => unclassified(`${why} (${msg})`), fix);
 
-async function refuseUnreadOwners(
+const refuseUnreadOwners = Effect.fnUntraced(function* (
   deps: Pick<CommandDeps, "store" | "tasks">,
   captainId: string,
   task: Pick<TasksTask, "id">,
   unavailableThreadIds: readonly string[],
-): Promise<void> {
-  const links = await orClassify(
-    () => deps.tasks.taskThreads(task.id),
+) {
+  const links = yield* orClassify(
+    call(() => deps.tasks.taskThreads(task.id)),
     "cannot verify task links",
     "retry when Tasks is reachable",
   );
-  verifyNativeOwners(deps.store, captainId, task.id, links, unavailableThreadIds);
-}
+  yield* attempt(() =>
+    verifyNativeOwners(deps.store, captainId, task.id, links, unavailableThreadIds),
+  );
+});
 
-async function resolveAttachedOpenPrs(
-  provider: ShipDataProvider,
+const resolveAttachedOpenPrs = Effect.fnUntraced(function* (
+  forge: ForgeRead,
   attachedPrs: readonly { url: string; number: number; title: string; state: string }[],
   prRepo: string,
   repoPath: string,
   taskKey: string,
-  signal: AbortSignal,
-): Promise<ShipPullRequest[]> {
+) {
   const openPrs: ShipPullRequest[] = [];
   for (const attached of attachedPrs) {
     const parsed = parseRepoFromPrUrl(attached.url);
     if (parsed === null)
-      refuseClassify(
+      return yield* cannotClassify(
         `${taskKey} PR #${attached.number} has invalid or non-HTTPS URL ${JSON.stringify(attached.url)}`,
         `attach a valid https://github.com/${prRepo}/pull/<n> URL`,
       );
     if (parsed.repo.toLowerCase() !== prRepo.toLowerCase())
-      refuseClassify(
+      return yield* cannotClassify(
         `${taskKey} PR #${attached.number} belongs to ${parsed.repo}, not ${prRepo}`,
         `detach the mismatched PR or fix Repo: in ${repoPath} or the brief`,
       );
     const normalized = attached.state.trim().toLowerCase();
     if (normalized === "merged" || normalized === "closed") continue;
-    const livePr = await orClassify(
-      () => provider.readPullRequest(prRepo, parsed.number, signal),
+    const livePr = yield* orClassify(
+      forge((f, signal) => f.readPullRequest(prRepo, parsed.number, signal)),
       `gh pr view #${parsed.number} on ${prRepo} failed`,
       `check gh auth and PR #${parsed.number} on ${prRepo}`,
     );
     if (livePr === null)
-      refuseClassify(
+      return yield* cannotClassify(
         `PR #${parsed.number} was not found on ${prRepo}`,
         `check PR #${parsed.number} on ${prRepo}`,
       );
     if (isOpenPr(livePr)) openPrs.push(livePr);
   }
   return openPrs;
-}
+});
 
 function shipBranches(
   task: TasksTask,
   head: string,
   round: ReturnType<ShipDeps["store"]["reviewRound"]>,
-  crewInfo: Awaited<ReturnType<typeof readTaskCrewInfo>>,
+  crewInfo: Effect.Success<ReturnType<typeof readTaskCrewInfo>>,
   repoInfo: ShipRepoInfo,
 ) {
   const standalone =
@@ -958,17 +979,16 @@ function setLru<V>(map: Map<string, V>, key: string, value: V): void {
 
 export type ShipService = ReturnType<typeof createShipService>;
 
-async function shipPolicy(
+const shipPolicy = Effect.fnUntraced(function* (
   deps: ShipDeps,
   captain: Pick<Captain, "threadId">,
   task: TasksTask,
-  signal: AbortSignal,
   bbProjectId?: string,
 ) {
   const owner = deps.registry.get(captain.threadId);
-  if (!owner) return refuseClassify("missing Captain", "check bb captain repo list");
-  const crew = await orClassify(
-    () => readCrew(deps, captain.threadId, signal),
+  if (!owner) return yield* cannotClassify("missing Captain", "check bb captain repo list");
+  const crew = yield* orClassify(
+    readCrew(deps, captain.threadId).pipe(within(CAPTURE_DEADLINE_MS)),
     "could not read crew threads for " + task.key,
     "retry once Tasks and bb threads are reachable",
   );
@@ -982,15 +1002,15 @@ async function shipPolicy(
     // Crew of a project deleted since say nothing about where the task is now.
     for (const each of ids.size > 1 ? ids : [])
       if (
-        await orClassify(
-          () => isProjectDeleted(deps, each, signal),
+        yield* orClassify(
+          isProjectDeleted(deps, each),
           "could not read the checkout projects of " + task.key,
           "retry once bb is reachable",
         )
       )
         ids.delete(each);
     if (ids.size > 1)
-      return refuseClassify(
+      return yield* cannotClassify(
         "multiple checkout projects for " + task.key,
         "resolve conflicting attachments or dispatch Review",
       );
@@ -1001,23 +1021,28 @@ async function shipPolicy(
       ? findCaptainRepo(owner, task.key, task.projectId)
       : owner.repos.find((r) => r.bbProjectId === id);
   if (!project)
-    return refuseClassify(
+    return yield* cannotClassify(
       "unregistered checkout project for " + task.key,
       "check bb captain repo list",
     );
-  const storageRoot = await ensureStorageRoot(deps as CommandDeps).catch(() => null);
+  const storageRoot = yield* call(() => ensureStorageRoot(deps as CommandDeps)).pipe(
+    Effect.orElseSucceed(() => null),
+  );
   const { driveFile: repoPath, body: policy } = repoPolicy(
     deps.drive,
     storageRoot ? join(storageRoot, captain.threadId) : null,
     project,
   );
-  const found = resolveTaskRepo({ ...project, task, driveFile: repoPath, policy, round });
+  const found = yield* attempt(() =>
+    resolveTaskRepo({ ...project, task, driveFile: repoPath, policy, round }),
+  );
   return { ...found, repoPath, policy, crew };
-}
+});
+
 export function createShipService(provider: ShipDataProvider) {
   const reviewCache = new Map<string, { at: number; result: ShipReviewResult }>();
   const lastLiveChecks = new Map<string, LastLiveChecks>();
-  const inFlightReview = new Map<string, Promise<ShipReviewResult>>();
+  const inFlightReview = new Map<string, Effect.Effect<ShipReviewResult>>();
   const reviewGeneration = new Map<string, number>();
 
   const generationOf = (askId: string) => reviewGeneration.get(askId) ?? 0;
@@ -1036,97 +1061,100 @@ export function createShipService(provider: ShipDataProvider) {
       for (const key of map.keys()) if (key.startsWith(prefix)) map.delete(key);
   }
 
-  async function classifyShipPath(
+  const classifyShipPath = Effect.fnUntraced(function* (
+    forge: ForgeRead,
     deps: ShipDeps,
     captain: Pick<Captain, "threadId">,
     task: TasksTask,
     head: string,
-    signal: AbortSignal,
     knownRepo?: ShipRepoInfo,
     bbProjectId?: string,
-  ): Promise<ClassifiedShip> {
-    const ship = await shipPolicy(deps, captain, task, signal, bbProjectId);
+  ): Effect.fn.Return<ClassifiedShip, Error> {
+    const ship = yield* shipPolicy(deps, captain, task, bbProjectId);
     const { repo: configuredRepo, several, repoPath, policy, crew } = ship;
     if (knownRepo && knownRepo.nameWithOwner.toLowerCase() !== configuredRepo.toLowerCase())
-      refuseClassify("mismatched repo", "check Drive");
+      return yield* cannotClassify("mismatched repo", "check Drive");
     const repoInfo =
       knownRepo ??
-      (await orClassify(
-        () => provider.readRepoInfo(configuredRepo, signal),
+      (yield* orClassify(
+        forge((f, signal) => f.readRepoInfo(configuredRepo, signal)),
         `gh repo view ${configuredRepo} failed`,
         `check gh auth and "Repo: ${configuredRepo}" in ${repoPath}`,
       ));
     const prRepo =
       repoInfo.isFork && repoInfo.parent !== null ? repoInfo.parent : repoInfo.nameWithOwner;
-    const prResult: TasksTaskPullRequests = await orClassify(
-      () => deps.tasks.listTaskPullRequests(task.id),
+    const prResult: TasksTaskPullRequests = yield* orClassify(
+      call(() => deps.tasks.listTaskPullRequests(task.id)),
       `could not read pull requests for ${task.key}`,
       "retry once Tasks is reachable",
     );
-    await refuseUnreadOwners(deps, captain.threadId, task, prResult.unavailableThreadIds);
-    const openPrs = await resolveAttachedOpenPrs(
-      provider,
+    yield* refuseUnreadOwners(deps, captain.threadId, task, prResult.unavailableThreadIds);
+    const openPrs = yield* resolveAttachedOpenPrs(
+      forge,
       prResult.pullRequests,
       prRepo,
       repoPath,
       task.key,
-      signal,
     );
     if (openPrs.length === 0) {
-      const found = await orClassify(
-        () => provider.findPullRequestForHead(prRepo, head, signal),
+      const found = yield* orClassify(
+        forge((f, signal) => f.findPullRequestForHead(prRepo, head, signal)),
         `gh pr list on ${prRepo} failed`,
         `check gh auth and retry on ${prRepo}`,
       );
       if (found !== null && isOpenPr(found)) openPrs.push(found);
     }
-    const crewInfo = await orClassify(
-      () => readTaskCrewInfo(deps, captain.threadId, task.id, crew),
+    const crewInfo = yield* orClassify(
+      readTaskCrewInfo(deps, captain.threadId, task.id, crew),
       `could not read crew threads for ${task.key}`,
       "retry once Tasks and bb threads are reachable",
     );
     const round = deps.store.reviewRound(captain.threadId, task.id, configuredRepo);
-    const classified = pickDirectOrPrPath({
-      taskKey: task.key,
-      head,
-      repoInfo,
-      prRepo,
-      briefDirect: briefRemoteSaysDirectShip(task.description),
-      ...shipBranches(task, head, round, crewInfo, repoInfo),
-      reviewThreadIds: crewInfo.reviewThreadIds,
-      openPrs,
-      several,
+    const classified = yield* attempt(() => {
+      const picked = pickDirectOrPrPath({
+        taskKey: task.key,
+        head,
+        repoInfo,
+        prRepo,
+        briefDirect: briefRemoteSaysDirectShip(task.description),
+        ...shipBranches(task, head, round, crewInfo, repoInfo),
+        reviewThreadIds: crewInfo.reviewThreadIds,
+        openPrs,
+        several,
+      });
+      verifyNativePolicy(task.description, policy, configuredRepo, repoInfo, picked);
+      return picked;
     });
-    verifyNativePolicy(task.description, policy, configuredRepo, repoInfo, classified);
-    await verifyReviewedHead(provider, configuredRepo, head, signal);
+    yield* verifyReviewedHead(provider, configuredRepo, head);
     return classified;
-  }
+  });
 
-  async function detectInitialHeadMoved(
+  const detectInitialHeadMoved = Effect.fnUntraced(function* (
+    forge: ForgeRead,
     classified: ClassifiedShip,
     head: string,
-    signal: AbortSignal,
-  ): Promise<ShipHeadMoved | null> {
+  ): Effect.fn.Return<ShipHeadMoved | null, Refusal> {
     if (classified.path !== "direct") {
       const sha = classified.pr.headSha?.toLowerCase() ?? null;
       return sha !== null && sha !== head ? { currentHead: sha, source: "pr" } : null;
     }
-    const remoteHead = await orRefuse(
-      () => provider.readBranchHead(classified.repo, classified.crewBranch, signal),
+    const remoteHead = yield* orRefuse(
+      forge((f, signal) => f.readBranchHead(classified.repo, classified.crewBranch, signal)),
       (msg) =>
         `cannot open ship ask: could not read branch ${classified.crewBranch} on ${classified.repo} (${msg})`,
       `push ${classified.crewBranch} to ${classified.repo} and retry`,
     );
     if (remoteHead === null)
-      refuseWith(
+      return yield* refusal(
         `cannot open ship ask: crew-branch-missing — branch ${classified.crewBranch} is not pushed to ${classified.repo}`,
         `push ${classified.crewBranch} at ${head} to ${classified.repo} before running verdict --ship`,
       );
     const lower = remoteHead.toLowerCase();
     return lower === head ? null : { currentHead: lower, source: "branch" };
-  }
+  });
 
-  async function captureSnapshot(
+  const captureSnapshot = Effect.fnUntraced(function* (
+    forge: ForgeRead,
     deps: ShipDeps,
     input: {
       captainId: string;
@@ -1135,24 +1163,29 @@ export function createShipService(provider: ShipDataProvider) {
       verdict: ShipVerdict;
       classified: ClassifiedShip;
     },
-    signal: AbortSignal,
-  ): Promise<ShipSummary> {
+  ): Effect.fn.Return<ShipSummary, Error> {
     const { task, head, verdict, classified } = input;
     const { path, repo, targetBranch, crewBranch, pr } = classified;
-    const headMoved = await detectInitialHeadMoved(classified, head, signal);
-    const compare = await orRefuse(
-      () => provider.readCompare(repo, targetBranch, head, signal),
+    const headMoved = yield* detectInitialHeadMoved(forge, classified, head);
+    const compare = yield* orRefuse(
+      forge((f, signal) => f.readCompare(repo, targetBranch, head, signal)),
       (msg) => `cannot capture ship snapshot for ${task.key} @${head}: ${msg}`,
       path === "direct"
         ? `push the reviewed head ${head} to ${repo} and retry`
         : `check that ${head} and ${targetBranch} exist on ${repo}`,
     );
-    const checksResult = await provider.readChecks(repo, head, signal).then(
-      (checks) => ({ checks, capturedAt: deps.now() as number | null }),
-      () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
+    const checksResult: LastLiveChecks = yield* forge((f, signal) =>
+      f.readChecks(repo, head, signal),
+    ).pipe(
+      Effect.match({
+        onSuccess: (checks) => ({ checks, capturedAt: deps.now() }),
+        onFailure: () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
+      }),
     );
     const sourceControlKey = path === "pr" ? derivePrChangeKey({ repo, pr }) : null;
-    const reviewRounds = nativeRounds(deps.store, input.captainId, task, verdict, head);
+    const reviewRounds = yield* attempt(() =>
+      nativeRounds(deps.store, input.captainId, task, verdict, head),
+    );
     return {
       path,
       head,
@@ -1174,22 +1207,28 @@ export function createShipService(provider: ShipDataProvider) {
       taskTitle: task.title,
       taskUrl: task.url ?? null,
     };
-  }
+  });
 
   /** Refreshes ONLY the live head, the pull request's state and the CI checks of the immutable snapshot. */
-  async function refreshFromSnapshot(
+  const refreshFromSnapshot = Effect.fnUntraced(function* (
     cacheKey: string,
     snapshot: ShipSummary,
     now: number,
-    signal: AbortSignal,
-  ): Promise<{ summary: ShipSummary; liveHead: ShipLiveHeadState }> {
-    if (snapshot.repo === null) {
+  ): Effect.fn.Return<{ summary: ShipSummary; liveHead: ShipLiveHeadState }, Error> {
+    const { repo } = snapshot;
+    if (repo === null) {
       return { summary: snapshot, liveHead: snapshot.headMoved === null ? "unknown" : "moved" };
     }
-    const [liveRead, checks] = await Promise.all([
-      readLiveHead(provider, snapshot, signal),
-      provider.readChecks(snapshot.repo, snapshot.head, signal).catch(() => null),
-    ]);
+    const forge = yield* forgeReads(provider, LIVE_DEADLINE_MS);
+    const [liveRead, checks] = yield* Effect.all(
+      [
+        readLiveHead(forge, snapshot),
+        forge((f, signal) => f.readChecks(repo, snapshot.head, signal)).pipe(
+          Effect.orElseSucceed(() => null),
+        ),
+      ],
+      { concurrency: "unbounded" },
+    );
     if (snapshot.pr !== null && liveRead.prState !== undefined)
       snapshot = { ...snapshot, pr: { ...snapshot.pr, state: liveRead.prState } };
     const headMoved = liveRead.status === "moved" ? liveRead.moved : snapshot.headMoved;
@@ -1205,13 +1244,13 @@ export function createShipService(provider: ShipDataProvider) {
       summary: { ...snapshot, headMoved, checks, checksCapturedAt: now, checksStale: false },
       liveHead,
     };
-  }
+  });
 
   return {
     /** Evict any cached live review result for an ask (call on answer/supersede). */
     evict: evictAsk,
     provider,
-    async verifyTarget(
+    verifyTarget: Effect.fnUntraced(function* (
       deps: ShipDeps,
       captain: Pick<Captain, "threadId">,
       task: TasksTask,
@@ -1219,20 +1258,19 @@ export function createShipService(provider: ShipDataProvider) {
       knownRepo?: ShipRepoInfo,
       bbProjectId?: string,
     ) {
-      const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
-      return classifyShipPath(
+      return yield* classifyShipPath(
+        yield* forgeReads(provider, CAPTURE_DEADLINE_MS),
         { ...deps, tasks: tasksFor(deps.tasks, captain.threadId) },
         captain,
         task,
         head,
-        signal,
         knownRepo,
         bbProjectId,
       );
-    },
+    }),
 
     /** Classify the ship path AND capture the immutable snapshot before opening a ship ask. */
-    async prepare(
+    prepare(
       deps: ShipDeps,
       captain: Pick<Captain, "threadId">,
       input: {
@@ -1243,41 +1281,45 @@ export function createShipService(provider: ShipDataProvider) {
         classified?: ClassifiedShip;
         bbProjectId?: string;
       },
-    ): Promise<ShipPrepared> {
+    ): Work<ShipPrepared> {
       deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId) };
-      const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
       const head = input.head.toLowerCase();
-      try {
+      return Effect.gen(function* () {
+        const forge = yield* forgeReads(provider, CAPTURE_DEADLINE_MS);
         const classified =
           input.classified ??
-          (await classifyShipPath(
+          (yield* classifyShipPath(
+            forge,
             deps,
             captain,
             input.task,
             head,
-            signal,
             undefined,
             input.bbProjectId,
           ));
         const detail = shipDetail(classified, input.verdict, head, input.reason);
-        const summary = await captureSnapshot(
-          deps,
-          { ...input, captainId: captain.threadId, head, classified },
-          signal,
-        );
-        return { ok: true, classified, detail, summary };
-      } catch (error) {
-        if (error instanceof Refusal) return { ok: false, blockers: error.blockers };
-        throw error;
-      }
+        const summary = yield* captureSnapshot(forge, deps, {
+          ...input,
+          captainId: captain.threadId,
+          head,
+          classified,
+        });
+        return { ok: true as const, classified, detail, summary };
+      }).pipe(
+        Effect.catch((error) =>
+          error instanceof Refusal
+            ? Effect.succeed({ ok: false as const, blockers: error.blockers })
+            : Effect.fail(error),
+        ),
+      );
     },
 
     /** Live review read for one ship ask: reads snapshot only, refreshes head-moved & checks. */
-    async review(
+    review: Effect.fnUntraced(function* (
       deps: ShipDeps,
       _captain: Pick<Captain, "threadId"> & { homeProjectId?: string | null },
       ask: Ask,
-    ): Promise<ShipReviewResult> {
+    ): Effect.fn.Return<ShipReviewResult> {
       if (ask.kind !== "ship") return { summary: null, unavailableReason: "not a ship ask" };
       if (ask.head === null || !FULL_SHA_RE.test(ask.head)) {
         return { summary: null, unavailableReason: "ship ask has no recorded full head SHA" };
@@ -1288,7 +1330,7 @@ export function createShipService(provider: ShipDataProvider) {
       const cached = reviewCache.get(cacheKey);
       if (cached !== undefined && now - cached.at < REVIEW_TTL_MS) return cached.result;
       const running = inFlightReview.get(cacheKey);
-      if (running !== undefined) return running;
+      if (running !== undefined) return yield* running;
 
       const gen = generationOf(ask.id);
       const cacheResult = (result: ShipReviewResult) => {
@@ -1297,43 +1339,46 @@ export function createShipService(provider: ShipDataProvider) {
       };
       // Every reader of this one read gets when it began.
       const readAt = now;
-      const promise = (async (): Promise<ShipReviewResult> => {
-        const stored = parseStoredShipSummary(ask.shipData, ask.head);
-        if (stored === null) {
+      const read: Effect.Effect<ShipReviewResult> = readOnce(
+        Effect.gen(function* () {
+          const stored = parseStoredShipSummary(ask.shipData, ask.head);
+          if (stored === null) {
+            return cacheResult({
+              summary: null,
+              unavailableReason: "ship snapshot unavailable for this ask",
+              readAt,
+            });
+          }
+          const { summary, liveHead } = yield* refreshFromSnapshot(cacheKey, stored, deps.now());
           return cacheResult({
-            summary: null,
-            unavailableReason: "ship snapshot unavailable for this ask",
+            summary,
+            unavailableReason: summary.unavailableReason,
+            liveHead,
             readAt,
           });
-        }
-        const { summary, liveHead } = await refreshFromSnapshot(
-          cacheKey,
-          stored,
-          deps.now(),
-          AbortSignal.timeout(LIVE_DEADLINE_MS),
-        );
-        return cacheResult({
-          summary,
-          unavailableReason: summary.unavailableReason,
-          liveHead,
-          readAt,
-        });
-      })()
-        .catch((error: unknown): ShipReviewResult => {
-          const fallback = parseStoredShipSummary(ask.shipData, ask.head);
-          return {
-            summary: fallback && withStaleChecks(fallback, lastLiveChecks.get(cacheKey)),
-            unavailableReason: errorMessage(error),
-            liveHead: fallback?.headMoved != null ? "moved" : "unknown",
-            readAt,
-          };
-        })
-        .finally(() => {
-          if (inFlightReview.get(cacheKey) === promise) inFlightReview.delete(cacheKey);
-        });
-      inFlightReview.set(cacheKey, promise);
-      return promise;
-    },
+        }).pipe(
+          orFail,
+          Effect.catch((error) =>
+            Effect.sync((): ShipReviewResult => {
+              const fallback = parseStoredShipSummary(ask.shipData, ask.head);
+              return {
+                summary: fallback && withStaleChecks(fallback, lastLiveChecks.get(cacheKey)),
+                unavailableReason: errorMessage(error),
+                liveHead: fallback?.headMoved != null ? "moved" : "unknown",
+                readAt,
+              };
+            }),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (inFlightReview.get(cacheKey) === read) inFlightReview.delete(cacheKey);
+            }),
+          ),
+        ),
+      );
+      inFlightReview.set(cacheKey, read);
+      return yield* read;
+    }),
   };
 }
 
@@ -1343,30 +1388,38 @@ type LiveHeadRead = (
   | { status: "unknown" }
 ) & { prState?: ShipPullRequest["state"] | undefined };
 
-async function readLiveHead(
-  provider: ShipDataProvider,
+const readLiveHead = Effect.fnUntraced(function* (
+  forge: ForgeRead,
   snapshot: ShipSummary,
-  signal: AbortSignal,
-): Promise<LiveHeadRead> {
-  const { repo } = snapshot;
+): Effect.fn.Return<LiveHeadRead> {
+  const { repo, crewBranch } = snapshot;
+  const prNumber = snapshot.path === "direct" ? undefined : snapshot.pr?.number;
   if (repo === null) return { status: "unknown" };
-  const isPr = snapshot.path !== "direct" && snapshot.pr !== null;
-  const isBranch =
-    !isPr && snapshot.crewBranch !== null && snapshot.crewBranch !== snapshot.targetBranch;
-  if (!isPr && !isBranch) return { status: "unknown" };
-  const pr = isPr
-    ? await provider.readPullRequest(repo, snapshot.pr!.number, signal).catch(() => null)
-    : null;
+  if (prNumber === undefined && (crewBranch === null || crewBranch === snapshot.targetBranch))
+    return { status: "unknown" };
+  const pr =
+    prNumber === undefined
+      ? null
+      : yield* forge((f, signal) => f.readPullRequest(repo, prNumber, signal)).pipe(
+          Effect.orElseSucceed(() => null),
+        );
   const prState = pr?.state;
-  const raw = isPr
-    ? pr?.headSha
-    : await provider.readBranchHead(repo, snapshot.crewBranch!, signal).catch(() => null);
+  const raw =
+    prNumber === undefined
+      ? yield* forge((f, signal) => f.readBranchHead(repo, crewBranch!, signal)).pipe(
+          Effect.orElseSucceed(() => null),
+        )
+      : pr?.headSha;
   const currentHead = raw?.trim().toLowerCase() ?? "";
   if (currentHead === "") return { status: "unknown", prState };
   return currentHead === snapshot.head
     ? { status: "matched", prState }
-    : { status: "moved", moved: { currentHead, source: isPr ? "pr" : "branch" }, prState };
-}
+    : {
+        status: "moved",
+        moved: { currentHead, source: prNumber === undefined ? "branch" : "pr" },
+        prState,
+      };
+});
 
 export function verifyNativeOwners(
   store: ShipDeps["store"],
@@ -1469,19 +1522,24 @@ export function nativeRounds(
   return Math.max(finals.length, decisions.length + pending.size) || null;
 }
 
-export async function verifyReviewedHead(
+export const verifyReviewedHead = Effect.fnUntraced(function* (
   provider: Pick<ShipDataProvider, "hasCommit">,
   configuredRepo: string,
   head: string,
-  signal: AbortSignal,
 ) {
-  if (
-    !provider.hasCommit ||
-    !(await orClassify(
-      () => provider.hasCommit!(configuredRepo, head, signal),
+  const { hasCommit } = provider;
+  const found =
+    hasCommit !== undefined &&
+    (yield* orClassify(
+      call((signal) => hasCommit.call(provider, configuredRepo, head, signal)).pipe(
+        within(CAPTURE_DEADLINE_MS),
+      ),
       "cannot verify reviewed head",
       "check the trusted repository",
-    ))
-  )
-    refuseClassify("missing reviewed head in " + configuredRepo, "push the reviewed commit first");
-}
+    ));
+  if (!found)
+    return yield* cannotClassify(
+      "missing reviewed head in " + configuredRepo,
+      "push the reviewed commit first",
+    );
+});

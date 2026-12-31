@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 import { describe, expect, test } from "vite-plus/test";
 import { CAPTAIN_DEADLINE_MS, STALL_WAKE_AFTER_MS } from "./check.ts";
 import {
@@ -153,7 +154,7 @@ describe("rung eligibility", () => {
     const read = async () => {
       const calls = host.sdkCalls("plugins.callRpc").length;
       const logs = host.logs().length;
-      const pool = await readPool(host.bb);
+      const pool = await run(readPool(host.bb));
       return {
         pool,
         calls: host

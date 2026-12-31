@@ -15,7 +15,6 @@ import {
 import { errorMessage, httpStatus } from "../core/errors.ts";
 import { mapLimit, sleep, withDeadline } from "./deadline.ts";
 import { hasFallbackCandidates, runFallbacks, type FallbackOptions } from "./fallback.ts";
-import type { Fallback } from "./store.ts";
 import { sendPush } from "./push.ts";
 import { pendingChanges, type InstructionChange } from "./served.ts";
 import type { Captain } from "./registry.ts";
@@ -24,7 +23,7 @@ import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn
 import { settleStarts } from "./starts.ts";
 import { crewTag } from "../contract/rpc.ts";
 import { age, eligibleStall } from "./status.ts";
-import { NOTICE } from "./store.ts";
+import { NOTICE, type Fallback } from "./store.ts";
 import { liveStatusFromThread, type CrewRow } from "./issues.ts";
 import { pushReportUndeliverable, retryReports } from "./reports.ts";
 
@@ -70,6 +69,8 @@ const SEND_DEADLINE_MS = 20_000;
 export type CheckDeps = Pick<
   CommandDeps,
   | "bb"
+  | "run"
+  | "fork"
   | "store"
   | "registry"
   | "tasks"
@@ -171,7 +172,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
             if (!signal?.aborted) deps.bb.log.warn("write recovery paused: " + errorMessage(error));
           })
         : null;
-    await retryReports(deps, signal);
+    await deps.run(retryReports(deps), signal);
     signal?.throwIfAborted();
     const captains = deps.store.liveCaptains();
     const skipped: string[] = [];
@@ -223,7 +224,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       await recovery;
       signal?.throwIfAborted();
       // Deliver reports recovered during this pass without delaying previously due wakes.
-      await retryReports(deps, signal);
+      await deps.run(retryReports(deps), signal);
     }
     const busy =
       deps.store.pendingIntents().length > 0 ||
@@ -298,18 +299,22 @@ const readCaptainMetadata = (
 ): Promise<Map<string, CrewMetadata>> =>
   threads.length === 0
     ? Promise.resolve(new Map())
-    : listCrewMetadata(
-        deps.bb,
-        captain.threadId,
-        threads.map((thread) => thread.id),
-        signal,
-      ).catch((error: unknown) => {
-        if (signal.aborted) throw error;
-        deps.bb.log.warn(
-          `crew metadata read for ${captain.threadId} skipped: ${errorMessage(error)}`,
-        );
-        return new Map();
-      });
+    : deps
+        .run(
+          listCrewMetadata(
+            deps.bb,
+            captain.threadId,
+            threads.map((thread) => thread.id),
+          ),
+          signal,
+        )
+        .catch((error: unknown) => {
+          if (signal.aborted) throw error;
+          deps.bb.log.warn(
+            `crew metadata read for ${captain.threadId} skipped: ${errorMessage(error)}`,
+          );
+          return new Map();
+        });
 
 /** Read the crew rows at most once for the pass; throws only when stall/backfill needs them or signal aborts. */
 const readPassSnapshot = (
@@ -321,7 +326,7 @@ const readPassSnapshot = (
 ): Promise<CrewRow[] | null> =>
   snapshotIds.length === 0
     ? Promise.resolve([])
-    : deps.issues.read(snapshotIds, captainId, signal).catch((error: unknown) => {
+    : deps.run(deps.issues.read(snapshotIds, captainId), signal).catch((error: unknown) => {
         if (signal.aborted || requiredForStalls) throw error;
         deps.bb.log.warn(`crew snapshot for ${captainId} skipped: ${errorMessage(error)}`);
         return null;
@@ -500,7 +505,8 @@ async function surfaceOverdue(
     signal.throwIfAborted();
     if (
       own?.status === "idle" &&
-      !(await readInteractions(deps, [captain.threadId], signal)).get(captain.threadId)?.length
+      !(await deps.run(readInteractions(deps, [captain.threadId]), signal)).get(captain.threadId)
+        ?.length
     ) {
       signal.throwIfAborted();
       for (const r of overdue) deps.store.claimNotice(r.key, now);
@@ -524,7 +530,7 @@ async function checkCaptain(
   await surfaceOverdue(deps, captain, signal, now, overdueMs);
   // Read before the crew, which then lists the thread of each start that ended by now.
   const starts = deps.store.crewStarts(captain.threadId);
-  const threads = await listCrew(deps.bb, captain.threadId, signal);
+  const threads = await deps.run(listCrew(deps.bb, captain.threadId), signal);
   signal.throwIfAborted();
   for (const thread of threads) seenLiveThreadIds.add(thread.id);
   // Before any Tasks read, so a Tasks outage does not hold back the notice.
@@ -534,7 +540,7 @@ async function checkCaptain(
   signal.throwIfAborted();
   const metaByThread = await readCaptainMetadata(deps, captain, threads, signal);
   signal.throwIfAborted();
-  await settleStarts(deps, starts, threads, signal);
+  await deps.run(settleStarts(deps, starts, threads), signal);
   signal.throwIfAborted();
 
   const threadIds = threads.map((thread) => thread.id);
@@ -589,10 +595,12 @@ async function checkCaptain(
   await pushUndeliverable(deps, captain, rows, now, signal);
   signal.throwIfAborted();
   if (neverAttached.length > 0)
-    await reconcileCrew(deps, captain, joinCrew(deps, neverAttached, [], metaByThread), {
+    await deps.run(
+      reconcileCrew(deps, captain, joinCrew(deps, neverAttached, [], metaByThread), {
+        budgetMs: reconcileBudgetMs,
+      }),
       signal,
-      budgetMs: reconcileBudgetMs,
-    });
+    );
   return { crew: threads.length };
 }
 
@@ -737,14 +745,16 @@ async function wakeForStalls(
   const claimed = stalls.filter((stall) => deps.store.claimNotice(stall.key, now));
   if (claimed.length === 0) return;
   try {
-    await steer(
-      deps.bb,
-      captain.threadId,
-      deps.files.read("stall", {
-        threads: claimed.map((s) => s.thread).join(" "),
-        stalls: claimed.map((s) => s.line).join("; "),
-      }),
-      null,
+    await deps.run(
+      steer(
+        deps.bb,
+        captain.threadId,
+        deps.files.read("stall", {
+          threads: claimed.map((s) => s.thread).join(" "),
+          stalls: claimed.map((s) => s.line).join("; "),
+        }),
+        null,
+      ),
     );
   } catch (error) {
     for (const stall of claimed) deps.store.releaseNotice(stall.key, now);
@@ -764,15 +774,17 @@ async function pushUndeliverable(
     signal.throwIfAborted();
     const comment = row.lastNotifyingComment;
     if (comment?.delivery.state !== "undeliverable") continue;
-    await pushReportUndeliverable(
-      { ...deps, now: () => now },
-      {
-        commentId: comment.id,
-        taskKey: row.task.key,
-        threadId: row.threadId,
-        captainId: captain.threadId,
-      },
-      comment.delivery.reason ?? "unknown",
+    await deps.run(
+      pushReportUndeliverable(
+        { ...deps, now: () => now },
+        {
+          commentId: comment.id,
+          taskKey: row.task.key,
+          threadId: row.threadId,
+          captainId: captain.threadId,
+        },
+        comment.delivery.reason ?? "unknown",
+      ),
     );
   }
 }

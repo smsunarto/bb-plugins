@@ -38,6 +38,7 @@ import {
 } from "../ship-data.ts";
 import type { Ask } from "../store.ts";
 import { TasksError, tasksFor, type TasksTask } from "../tasks-client.ts";
+import { call } from "../effects.ts";
 
 /** Statuses a ship-ready review moves to `in_review`; later ones are left alone. */
 const BEFORE_REVIEW: ReadonlySet<string> = new Set(["backlog", "todo", "in_progress"]);
@@ -99,7 +100,7 @@ async function prepareShipAsk(
   classified?: Extract<ShipPrepared, { ok: true }>["classified"],
 ): Promise<ShipPlan> {
   if (verdict === "skipped") {
-    const target = await deps.ship.verifyTarget(deps, captain, task, head);
+    const target = await deps.run(deps.ship.verifyTarget(deps, captain, task, head));
     classified = target;
     const current =
       target.path === "pr"
@@ -123,17 +124,20 @@ async function prepareShipAsk(
     isAskOn(target),
   );
   if (existing !== null) return { target, existing, prepared: null };
-  const prepared = await deps.ship.prepare(deps, captain, {
-    task,
-    head,
-    verdict,
-    reason,
-    classified,
-  });
+  const prepared = await deps.run(
+    deps.ship.prepare(deps, captain, {
+      task,
+      head,
+      verdict,
+      reason,
+      classified,
+    }),
+  );
   if (!prepared.ok) throw new Refusal(prepared.blockers);
   if (verdict === "skipped" && prepared.summary.headMoved)
     throw new Refusal([{ reason: "ship head moved", fix: "verify the current commit" }]);
-  if (verdict === "skipped") await verifySkippedTip(deps.ship.provider, prepared.classified, head);
+  if (verdict === "skipped")
+    await deps.run(verifySkippedTip(deps.ship.provider, prepared.classified, head));
   return { target: prepared.classified, existing: null, prepared };
 }
 
@@ -275,8 +279,8 @@ export function verdictCommand(deps: CommandDeps) {
           head,
           ship: options.ship === true,
         });
-        const resolved = await tasksOrRefuse(() =>
-          resolveTask(deps, captain, positionals.task, options.issue),
+        const resolved = await deps.run(
+          tasksOrRefuse(resolveTask(deps, captain, positionals.task, options.issue)),
         );
         if ("blocker" in resolved) blockers.push(resolved.blocker);
         if (options.ship && field === "review" && "task" in resolved)
@@ -286,37 +290,49 @@ export function verdictCommand(deps: CommandDeps) {
         const { task } = resolved;
         if (options.ship && reason !== null)
           reason = await placeImages(deps, ctx, captain.threadId, reason);
-        return deps.taskGuard(task.id, async () => {
-          const record =
-            field === "review" && value !== "skipped"
-              ? await verifyRound(deps, captain, task, head, value === "passed", options.report)
-              : null;
+        return deps.run(
+          deps.taskGuard(task.id, () =>
+            call(async () => {
+              const record =
+                field === "review" && value !== "skipped"
+                  ? await verifyRound(deps, captain, task, head, value === "passed", options.report)
+                  : null;
 
-          // Classify and capture the snapshot BEFORE mutating Tasks, so an
-          // unclassifiable or unpushed ship ask refuses cleanly without side effects.
-          const shipPlan =
-            options.ship && head !== null && isShipVerdict(value)
-              ? await prepareShipAsk(deps, captain, task, head, value, reason, record?.classified)
-              : null;
-          // An open ship ask for this very verdict stays, but only on the repo the task is in now.
-          const stays = (ask: Ask) =>
-            ask.kind === "ship" && ask.verdict === value && ask.head === head && head !== null;
-          let target = shipPlan?.target ?? record?.classified ?? null;
-          if (field === "review" && !record && !target)
-            if (deps.store.openAsksOnTask(task.id).some(stays))
-              target = await deps.ship.verifyTarget(deps, captain, task, head!);
-          await record?.commit(shipPlan);
-          const { items, notes } = await applyVerdict(deps, captain, task, {
-            field,
-            value,
-            head,
-            reason,
-            shipPlan,
-            target,
-          });
-          await recordOutcome(deps, captain.threadId, "verdict", deps.now(), task.id);
-          return render(items, options.json, notes);
-        });
+              // Classify and capture the snapshot BEFORE mutating Tasks, so an
+              // unclassifiable or unpushed ship ask refuses cleanly without side effects.
+              const shipPlan =
+                options.ship && head !== null && isShipVerdict(value)
+                  ? await prepareShipAsk(
+                      deps,
+                      captain,
+                      task,
+                      head,
+                      value,
+                      reason,
+                      record?.classified,
+                    )
+                  : null;
+              // An open ship ask for this very verdict stays, but only on the repo the task is in now.
+              const stays = (ask: Ask) =>
+                ask.kind === "ship" && ask.verdict === value && ask.head === head && head !== null;
+              let target = shipPlan?.target ?? record?.classified ?? null;
+              if (field === "review" && !record && !target)
+                if (deps.store.openAsksOnTask(task.id).some(stays))
+                  target = await deps.run(deps.ship.verifyTarget(deps, captain, task, head!));
+              await record?.commit(shipPlan);
+              const { items, notes } = await applyVerdict(deps, captain, task, {
+                field,
+                value,
+                head,
+                reason,
+                shipPlan,
+                target,
+              });
+              await recordOutcome(deps, captain.threadId, "verdict", deps.now(), task.id);
+              return render(items, options.json, notes);
+            }),
+          ),
+        );
       }),
   });
 }

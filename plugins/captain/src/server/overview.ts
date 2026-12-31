@@ -10,8 +10,7 @@ import {
   isReviewed,
 } from "../contract/rpc.ts";
 import { buildSourceControlLink, FULL_SHA_RE, isShipApproval } from "../core/ship.ts";
-import type { CommandDeps } from "./commands/deps.ts";
-import { ensureStorageRoot } from "./commands/deps.ts";
+import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { type CrewThread, crewThreadState, joinCrew } from "./crew.ts";
 import { errorMessage } from "../core/errors.ts";
 import { sleep } from "./deadline.ts";

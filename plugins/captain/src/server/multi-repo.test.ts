@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import * as rungChecks from "./rung-checks.ts";
 import { expect, test, vi } from "vite-plus/test";
 import { V2Fake, v2Session } from "../../test/tasks-v2-fake.ts";
@@ -265,10 +266,12 @@ test("Review rechecks an Implement that finished while preflight was checking ru
     const reader = create(...args);
     return {
       ...reader,
-      rungCheck: async (input) => {
+      rungCheck: (input) => {
         entered.resolve();
-        await release.promise;
-        return reader.rungCheck(input);
+        return Effect.andThen(
+          Effect.promise(() => release.promise),
+          reader.rungCheck(input),
+        );
       },
     };
   });

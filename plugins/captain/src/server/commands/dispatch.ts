@@ -6,6 +6,7 @@ import {
   JSON_OPTION,
   type CommandDeps,
 } from "./deps.ts";
+import { call, readOnce } from "../effects.ts";
 
 import { attachReviewer, checkTaskRepo, dispatchRound } from "../rounds.ts";
 import { repoPolicy } from "../repos.ts";
@@ -13,6 +14,7 @@ import { shellWord } from "../asks.ts";
 import { isSafeRef, readRepoLines, sameRepo } from "../ship-data.ts";
 import { roleSources } from "../role-settings.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
+import type { Effect } from "effect";
 import { adoptThread, crewResultItem, pendingPart, runningItem } from "../adopt.ts";
 import { actingFor } from "../caller.ts";
 import {
@@ -20,7 +22,6 @@ import {
   crewOnTask,
   LIVE_STATUSES,
   findCaptainRepo,
-  memoOnce,
   readCrew,
   readCrewAndTasks,
   tasksBlocker,
@@ -50,16 +51,11 @@ import {
   reconcileCrewMember,
   spawnCrew,
   type LinkResult,
+  type ProjectList,
 } from "../spawn.ts";
 import { openStart, settleTask, StartPendingError } from "../starts.ts";
 import { stopBlocker } from "../stopped.ts";
-import {
-  delegateTask,
-  TasksError,
-  tasksFor,
-  type TasksProject,
-  type TasksTask,
-} from "../tasks-client.ts";
+import { delegateTask, TasksError, tasksFor, type TasksTask } from "../tasks-client.ts";
 
 /** One task and role to start, with everything resolved before anything spawns. */
 type Unit = {
@@ -75,7 +71,7 @@ type Plan = RungCtx & {
   units: Unit[];
   crew: CrewThread[];
   poolUnread: boolean;
-  listProjects: () => Promise<TasksProject[]>;
+  listProjects: ProjectList;
 };
 type Flags = {
   bbProjectId?: string;
@@ -202,8 +198,10 @@ export function dispatchCommand(deps: CommandDeps) {
                 ownerRoute(owner).reason + ". Adopt into Captain from the thread's menu moves it",
             },
           ]);
-        const adopted = await deps.taskGuard(`adopt:${flags.thread}`, () =>
-          adoptThread(deps, captain, targets, options.role, flags.thread!, flags),
+        const adopted = await deps.run(
+          deps.taskGuard(`adopt:${flags.thread}`, () =>
+            call(() => adoptThread(deps, captain, targets, options.role, flags.thread!, flags)),
+          ),
         );
         return render([adopted.item], options.json, adopted.notes);
       }
@@ -249,7 +247,7 @@ const retryDispatch = (unit: Unit, flags: Flags) =>
   "rerun " + dispatchIn(unit.bbProjectId, unit, { ...flags, afterAsk: undefined });
 
 async function refreshTask(plan: Plan, units: Unit[], flags: Flags) {
-  const crew = await readCrew(plan.deps, plan.captain.threadId);
+  const crew = await plan.deps.run(readCrew(plan.deps, plan.captain.threadId));
   const fresh = { ...plan, crew, reader: createCheckReader(plan.deps.bb), now: plan.deps.now() };
   const refreshed: Unit[] = [];
   for (const { task, role } of units)
@@ -266,31 +264,42 @@ async function runDispatchPlan(deps: CommandDeps, plan: Plan, flags: Flags, json
   }
   const results = await Promise.all(
     [...byTask].map(([key, units]) =>
-      deps.taskGuard(key, async (waited) => {
-        let current = plan;
-        const roles = units.map((unit) => unit.role);
-        const settled =
-          !flags.dryRun && (await settleTask(deps, plan.captain.threadId, key, roles));
-        if (settled || waited || deps.taskGuard.revision() !== plan.guardRevision) {
-          try {
-            current = await refreshTask(plan, units, flags);
-            units = current.units;
-            const refused = refusedUnits(units);
-            if (refused) return refused;
-          } catch (error) {
-            return units.map((u) => unreadUnit(plan, u, flags, error));
-          }
-        }
-        const items: Item[] = [];
-        for (const unit of units) {
-          const result = await dispatchUnit(current, unit, flags);
-          if (result.item.state === "started" || result.item.state === "starting")
-            await recordOutcome(deps, plan.captain.threadId, "dispatch", deps.now(), unit.task.id);
-          items.push(result.item);
-          notes.push(...result.notes);
-        }
-        return items;
-      }),
+      deps.run(
+        deps.taskGuard(key, (waited) =>
+          call(async () => {
+            let current = plan;
+            const roles = units.map((unit) => unit.role);
+            const settled =
+              !flags.dryRun &&
+              (await deps.run(settleTask(deps, plan.captain.threadId, key, roles)));
+            if (settled || waited || deps.taskGuard.revision() !== plan.guardRevision) {
+              try {
+                current = await refreshTask(plan, units, flags);
+                units = current.units;
+                const refused = refusedUnits(units);
+                if (refused) return refused;
+              } catch (error) {
+                return units.map((u) => unreadUnit(plan, u, flags, error));
+              }
+            }
+            const items: Item[] = [];
+            for (const unit of units) {
+              const result = await dispatchUnit(current, unit, flags);
+              if (result.item.state === "started" || result.item.state === "starting")
+                await recordOutcome(
+                  deps,
+                  plan.captain.threadId,
+                  "dispatch",
+                  deps.now(),
+                  unit.task.id,
+                );
+              items.push(result.item);
+              notes.push(...result.notes);
+            }
+            return items;
+          }),
+        ),
+      ),
     ),
   );
   return render(results.flat(), json, notes);
@@ -312,7 +321,7 @@ const startProject = (captain: Captain, { bbProjectId, task }: Unit) =>
 /** Refuse a start in a project bb deleted, and name the project that holds the repo now. */
 async function checkProjectExists(ctx: RungCtx, unit: Unit, id: string, flags: Flags) {
   const { deps, captain, reader } = ctx;
-  if (!(await reader.projectDeleted(id))) return;
+  if (!(await deps.run(reader.projectDeleted(id)))) return;
   const dir = deps.registry.driveDir(captain.threadId);
   const reposOf = (repo: Captain["repos"][number]) => {
     const { repos, unreadable } = readRepoLines(repoPolicy(deps.drive, dir, repo).body);
@@ -326,7 +335,7 @@ async function checkProjectExists(ctx: RungCtx, unit: Unit, id: string, flags: F
   for (const repo of captain.repos)
     if (
       reposOf(repo).some((name) => wanted && sameRepo(name, wanted)) &&
-      !(await reader.projectDeleted(repo.bbProjectId))
+      !(await deps.run(reader.projectDeleted(repo.bbProjectId)))
     )
       holders.push(repo.bbProjectId);
   unit.blockers.push({
@@ -364,16 +373,15 @@ async function planUnitRung(
   const { role } = unit;
   const bbProjectId = startProject(captain, unit);
   const check = (_rung: number, spec: Rung) =>
-    reader.rungCheck({
-      role,
-      providerId: spec.providerId,
-      settings,
-      bbProjectId,
-    });
-  const choice = await pickRung(roleLadder(deps.store, role).rungs, pool, now, { forced, check });
+    reader.rungCheck({ role, providerId: spec.providerId, settings, bbProjectId });
+  const choice = await deps.run(
+    pickRung(roleLadder(deps.store, role).rungs, pool, now, { forced, check }),
+  );
   // A forced rung skips the pool, not bb: a thread bb would refuse is not started.
   const refusal =
-    choice.rung !== null && choice.forced ? (await check(choice.rung, choice.spec)).refusal : null;
+    choice.rung !== null && choice.forced
+      ? (await deps.run(check(choice.rung, choice.spec))).refusal
+      : null;
   if (choice.rung !== null && refusal !== null) {
     unit.blockers.push({
       reason: `rung ${choice.rung} ${rungLabel(choice.spec)}: ${refusal.reason}`,
@@ -407,7 +415,7 @@ async function planUnit(
   const own = findExistingCrewForTask(ctx.deps, ctx.captain.threadId, crew, task.id, role);
   const members = [...crewOnTask(crew, task, role), ...(own ? [own] : [])];
   for (const thread of new Set(members.map((member) => member.thread))) {
-    const held = await stopBlocker(ctx.deps.bb, thread);
+    const held = await ctx.deps.run(stopBlocker(ctx.deps.bb, thread));
     if (held !== null)
       unit.blockers.push({
         reason: `${task.key}'s ${ROLE_SPECS[role].label} thread ${thread.id}: ${held.reason}`,
@@ -433,11 +441,11 @@ async function validateDispatch(
   const uniqueKeys = [...new Set(keys.map((key) => key.trim().toUpperCase()))];
   const guardRevision = deps.taskGuard.revision();
   const readsPool = forced === undefined;
-  let loaded: Awaited<ReturnType<typeof readCrewAndTasks>>, pool: PoolView | null;
+  let loaded: Effect.Success<ReturnType<typeof readCrewAndTasks>>, pool: PoolView | null;
   try {
     [loaded, pool] = await Promise.all([
-      readCrewAndTasks(deps, captain, uniqueKeys, flags.issue),
-      readsPool ? readPool(deps.bb) : Promise.resolve(null),
+      deps.run(readCrewAndTasks(deps, captain, uniqueKeys, flags.issue)),
+      readsPool ? deps.run(readPool(deps.bb)) : Promise.resolve(null),
     ]);
   } catch (error) {
     if (error instanceof TasksError) return { blockers: [tasksBlocker(error)] };
@@ -462,7 +470,7 @@ async function validateDispatch(
     guardRevision,
     units,
     crew,
-    listProjects: memoOnce(() => deps.tasks.listProjects()),
+    listProjects: readOnce(call(() => deps.tasks.listProjects())),
     poolUnread: readsPool && pool === null,
   };
 }
@@ -626,10 +634,12 @@ async function reconcileExistingUnit(
     existing.meta === null
       ? await converge(deps, captain, unit, existing.thread.id, existing.thread.createdAt)
       : isNeverAttachedCrew(deps, captain.threadId, existing.thread, existing.meta)
-        ? await reconcileCrewMember(deps, captain, existing, {
-            knownTasks: new Map([[unit.task.id, unit.task]]),
-            listProjects: plan.listProjects,
-          })
+        ? await deps.run(
+            reconcileCrewMember(deps, captain, existing, {
+              knownTasks: new Map([[unit.task.id, unit.task]]),
+              listProjects: plan.listProjects,
+            }),
+          )
         : null;
   if (deps.store.ownsTask(captain.threadId, unit.task.id))
     return finished ?? { notes: [], unfinished: null };
@@ -705,24 +715,26 @@ async function dispatchUnit(
     };
   }
   try {
-    const started = await spawnCrew(deps, captain, {
-      bbProjectId: unit.bbProjectId,
-      taskId: unit.task.id,
-      taskKey: unit.task.key,
-      task: unit.task,
-      role,
-      rung: choice.rung,
-      spec: choice.spec,
-      defaults,
-      baseBranch: unit.baseBranch,
-      baseline: flags.baseline,
-      neutralAttachmentIds: flags.neutralAttachmentIds,
-      again: flags.again,
-      afterAsk: flags.afterAsk,
-      known: new Set(crew.map((member) => member.thread.id)),
-      cache: plan.reader,
-      listProjects: plan.listProjects,
-    });
+    const started = await deps.run(
+      spawnCrew(deps, captain, {
+        bbProjectId: unit.bbProjectId,
+        taskId: unit.task.id,
+        taskKey: unit.task.key,
+        task: unit.task,
+        role,
+        rung: choice.rung,
+        spec: choice.spec,
+        defaults,
+        baseBranch: unit.baseBranch,
+        baseline: flags.baseline,
+        neutralAttachmentIds: flags.neutralAttachmentIds,
+        again: flags.again,
+        afterAsk: flags.afterAsk,
+        known: new Set(crew.map((member) => member.thread.id)),
+        cache: plan.reader,
+        listProjects: plan.listProjects,
+      }),
+    );
     notes.push(...started.notes);
     if (started.unfinished) deps.wakeCheck();
     return {
@@ -770,8 +782,8 @@ async function converge(
   // Before the first remote delegation, so a release meanwhile stays a release.
   recordDispatched(deps, captain, unit.task);
   const tasks = tasksFor(deps.tasks, captain.threadId);
-  const result = await finishCrew({ ...deps, tasks }, captain, unit.task, threadId);
-  const push = existing === null ? await applyPushLevel(deps.bb, threadId) : null;
+  const result = await deps.run(finishCrew({ ...deps, tasks }, captain, unit.task, threadId));
+  const push = existing === null ? await deps.run(applyPushLevel(deps.bb, threadId)) : null;
   return { ...result, notes: [...result.notes, ...(push === null ? [] : [push])] };
 }
 
@@ -811,7 +823,8 @@ async function checkCheckout(
   const implementations: CrewThread[] = [];
   if (role === "review")
     for (const member of crewOnTask(crew, task, "implement"))
-      if (!(await reader.projectDeleted(member.thread.projectId))) implementations.push(member);
+      if (!(await deps.run(reader.projectDeleted(member.thread.projectId))))
+        implementations.push(member);
   unit.bbProjectId =
     flags.bbProjectId ?? implementations[0]?.thread.projectId ?? existing?.thread.projectId;
   if (implementations.some((m) => m.thread.projectId !== unit.bbProjectId))

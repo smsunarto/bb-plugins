@@ -61,7 +61,7 @@ export async function planHome(
   projectId: string,
 ): Promise<{ home: HomeMove; blockers: Refusal["blockers"] } | null> {
   const hostId = await serverHost(deps);
-  if (projectId === (await findSharedProject(deps, hostId))) return null;
+  if (projectId === (await deps.run(findSharedProject(deps, hostId)))) return null;
   const { sources = [] }: ProjectWithSources = await deps.bb.sdk.projects.get({ projectId });
   const folder = sources.find((each) => each.hostId === hostId)?.path;
   if (!folder) refuseWith(`Project ${projectId} has no folder on the bb server`, "bb project list");
@@ -74,7 +74,7 @@ export async function planHome(
 export async function sharedPlace(deps: CommandDeps) {
   const hostId = await serverHost(deps);
   return {
-    projectId: await ensureSharedProject(deps, hostId),
+    projectId: await deps.run(ensureSharedProject(deps, hostId)),
     // An environment belongs to its project, so the shared one uses its own.
     environment: { type: "host", hostId, workspace: { type: "unmanaged", path: null } },
   } as const;

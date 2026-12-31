@@ -29,6 +29,7 @@ import {
   type SeedResult,
 } from "./default-routines.ts";
 import { Refusal, refuseWith } from "./output.ts";
+import type { Fork, Run } from "./runtime.ts";
 import { sweepFor, type SweepDeps } from "./sweeps.ts";
 import type { Cleanup, RoutineDefaultSeed, Store } from "./store.ts";
 
@@ -41,6 +42,8 @@ import type { Cleanup, RoutineDefaultSeed, Store } from "./store.ts";
  */
 
 export type RoutinesDeps = {
+  run: Run;
+  fork: Fork;
   driveDir: (id: string) => string | null;
   issues: SweepDeps["issues"];
   bb: Pick<BbPluginApi, "sdk" | "rpc" | "log" | "server" | "onDispose">;
@@ -603,12 +606,13 @@ async function ensureLiveCaptainForFire(
 async function hasWork(c: Ctx, routine: Routine): Promise<boolean> {
   const sweep = sweepFor(routine.instruction);
   if (sweep === undefined) return true;
-  return withDeadline((signal) => sweep(c, routine.captainId, signal), c.threadDeadlineMs).catch(
-    (error: unknown) => {
-      c.bb.log.warn(`crew not read for ${routine.id}, so it runs: ${errorMessage(error)}`);
-      return true;
-    },
-  );
+  return withDeadline(
+    (signal) => c.run(sweep(c, routine.captainId), signal),
+    c.threadDeadlineMs,
+  ).catch((error: unknown) => {
+    c.bb.log.warn(`crew not read for ${routine.id}, so it runs: ${errorMessage(error)}`);
+    return true;
+  });
 }
 
 async function sendRoutineWake(

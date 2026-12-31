@@ -1,3 +1,5 @@
+import { call, within, type Work } from "./effects.ts";
+import { Effect } from "effect";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { ladderSchema, rungLabel, type LadderRole, type Rung } from "../core/ladder.ts";
@@ -64,22 +66,22 @@ export type PoolView = z.infer<typeof poolSchema>;
 const POOL_DEADLINE_MS = 5_000;
 
 /** The pool's accounts, or null when the Account Pooler cannot be read. */
-export async function readPool(bb: Pick<BbPluginApi, "sdk" | "log">): Promise<PoolView | null> {
-  try {
-    return await bb.sdk.plugins.callRpc({
+export const readPool = (bb: Pick<BbPluginApi, "sdk" | "log">): Effect.Effect<PoolView | null> =>
+  call((signal) =>
+    bb.sdk.plugins.callRpc({
       pluginId: "account-pool",
       method: "status.get",
       input: null as never,
       outputSchema: poolSchema,
-      signal: AbortSignal.timeout(POOL_DEADLINE_MS),
-    });
-  } catch (error) {
-    bb.log.warn(
-      `Account Pooler status not read: ${(error as Error | null)?.message ?? "unavailable"}`,
-    );
-    return null;
-  }
-}
+      signal,
+    }),
+  ).pipe(
+    within(POOL_DEADLINE_MS),
+    Effect.catch((error: Error | null) => {
+      bb.log.warn(`Account Pooler status not read: ${error?.message ?? "unavailable"}`);
+      return Effect.succeed(null);
+    }),
+  );
 
 export type Eligibility =
   | { eligible: true }
@@ -166,20 +168,20 @@ export type NoRung = {
  * only until one is picked. A candidate whose check is unread passes, unless
  * `waitOnUnread` stops the pick there.
  */
-export async function pickRung(
+export const pickRung = Effect.fnUntraced(function* (
   ladder: readonly Rung[],
   pool: PoolView | null,
   now: number,
   options: {
     after?: number;
     forced?: number;
-    check?: (rung: number, spec: Rung) => Promise<RungCheck>;
+    check?: (rung: number, spec: Rung) => Work<RungCheck>;
     waitOnUnread?: boolean;
   } = {},
-): Promise<RungChoice | NoRung> {
+): Effect.fn.Return<RungChoice | NoRung, Error> {
   if (options.forced !== undefined) {
     const spec = ladder[options.forced - 1];
-    if (spec === undefined) throw new Error(`no rung ${options.forced}`);
+    if (spec === undefined) return yield* Effect.fail(new Error(`no rung ${options.forced}`));
     return { rung: options.forced, spec, skipped: [], forced: true };
   }
   const skipped: string[] = [];
@@ -188,7 +190,8 @@ export async function pickRung(
   for (let index = options.after ?? 0; index < ladder.length; index++) {
     const spec = ladder[index] as Rung;
     const fromPool = poolEligibility(spec, pool, now);
-    const check = fromPool.eligible ? await options.check?.(index + 1, spec) : undefined;
+    const check =
+      fromPool.eligible && options.check ? yield* options.check(index + 1, spec) : undefined;
     if (check?.unread === true && options.waitOnUnread === true) {
       return { rung: null, skipped, fixes, poolSkipped, waiting: true };
     }
@@ -199,7 +202,7 @@ export async function pickRung(
     if (verdict.fix !== undefined) fixes.push(`rung ${index + 1}: ${verdict.fix}`);
   }
   return { rung: null, skipped, fixes, poolSkipped, waiting: false };
-}
+});
 
 export const RETRY_PLUGIN_ID = "provider-retry";
 
@@ -216,22 +219,22 @@ export type RetryDecision = z.infer<typeof retryDecisionSchema>;
  * means bb runs it again itself, `decline` means it will not. Undefined when
  * provider-retry cannot be read.
  */
-export async function readRetryDecision(
+export const readRetryDecision = (
   bb: Pick<BbPluginApi, "sdk">,
   threadId: string,
-): Promise<RetryDecision | undefined> {
-  try {
-    return await bb.sdk.plugins.callRpc({
+): Effect.Effect<RetryDecision | undefined> =>
+  call((signal) =>
+    bb.sdk.plugins.callRpc({
       pluginId: RETRY_PLUGIN_ID,
       method: "decision.get",
       input: { threadId } as never,
       outputSchema: retryDecisionSchema,
-      signal: AbortSignal.timeout(POOL_DEADLINE_MS),
-    });
-  } catch {
-    return undefined;
-  }
-}
+      signal,
+    }),
+  ).pipe(
+    within(POOL_DEADLINE_MS),
+    Effect.orElseSucceed(() => undefined),
+  );
 
 /** A role's ladder: the saved one from Captain settings, else the default. */
 export function roleLadder(

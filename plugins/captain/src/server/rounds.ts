@@ -8,7 +8,8 @@ import { FULL_SHA_RE, SUPERSEDED_ANSWER } from "../core/ship.ts";
 import { askTags, isAskOn } from "./asks.ts";
 import type { Ask } from "./store.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { findCaptainRepo, firstLine, memoOnce, readCrew } from "./crew.ts";
+import { findCaptainRepo, firstLine, readCrew } from "./crew.ts";
+import { readOnce } from "./effects.ts";
 import { refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { reportTexts } from "./report-files.ts";
@@ -35,7 +36,7 @@ export type SaveDeps = Pick<
   CommandDeps,
   "store" | "ship" | "bb" | "drive" | "registry" | "now" | "wakeCheck"
 >;
-type Deps = SaveDeps & Pick<CommandDeps, "files" | "issues" | "tasks">;
+type Deps = SaveDeps & Pick<CommandDeps, "run" | "files" | "issues" | "tasks">;
 const fail = (reason: string): never =>
   refuseWith(reason, "check bb captain round show and the task's branch, then retry");
 function commit(value: string | null, label: string) {
@@ -156,14 +157,15 @@ async function localScope(
 }
 // One cache per tell batch. Never reuse its observations for a verdict race check.
 export function scopeReads(deps: Deps, captain: Captain) {
-  const crew = memoOnce(() => readCrew(deps, captain.threadId));
+  const crew = readOnce(readCrew(deps, captain.threadId));
   const repos = new Map<string, Promise<ShipRepoInfo>>();
   const bases = new Map<string, Promise<string | null>>();
   return {
     crew,
     async implementBase(task: TasksTask) {
-      return (await readTaskCrewInfo(deps, captain.threadId, task.id, await crew()))
-        .implementBaseBranch;
+      return (
+        await deps.run(readTaskCrewInfo(deps, captain.threadId, task.id, await deps.run(crew)))
+      ).implementBaseBranch;
     },
     repo(name: string, signal: AbortSignal) {
       if (!repos.has(name)) repos.set(name, deps.ship.provider.readRepoInfo(name, signal));
@@ -555,7 +557,7 @@ async function isReviewing(
   const last = deps.store.latestReviewReport(captainId, taskId, reviewerThreadId);
   const due = deps.store.crewRole(reviewerThreadId)?.reportDueSince ?? null;
   if (last && (due === null || last.createdAt >= due)) return false;
-  const member = (await reads.crew()).find(({ thread }) => thread.id === reviewerThreadId);
+  const member = (await deps.run(reads.crew)).find(({ thread }) => thread.id === reviewerThreadId);
   return !!member && ["working", "waiting", "blocked"].includes(crewState(member, deps.now()));
 }
 
@@ -842,7 +844,7 @@ export async function verifyRound(
 
   if (passed) requirePassEvidence(round);
   const classified = repoInfo
-    ? await deps.ship.verifyTarget(deps, captain, task, head, repoInfo, projectId)
+    ? await deps.run(deps.ship.verifyTarget(deps, captain, task, head, repoInfo, projectId))
     : undefined;
   if (classified) checkTarget(round, task, classified);
   return {
@@ -904,7 +906,7 @@ async function roundProject(
   if (
     old?.bbProjectId &&
     old.bbProjectId !== bbProjectId &&
-    !(await isProjectDeleted(deps, old.bbProjectId))
+    !(await deps.run(isProjectDeleted(deps, old.bbProjectId)))
   )
     fail("mismatched review checkout project");
   return bbProjectId;

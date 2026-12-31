@@ -1,4 +1,5 @@
-import { mapLimit } from "./deadline.ts";
+import { call, type Work } from "./effects.ts";
+import { Effect } from "effect";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { activeTasksTag, crewTag } from "../contract/rpc.ts";
 import { ROLE_SPECS } from "../core/roles.ts";
@@ -61,14 +62,8 @@ export type IssuesDeps = {
   now: () => number;
 };
 
-function missingTask(error: unknown) {
-  if (
-    error instanceof Error &&
-    (error.cause as { code?: string } | undefined)?.code === "not_found"
-  )
-    return null;
-  throw error;
-}
+const isMissingTask = (error: Error) =>
+  (error.cause as { code?: string } | undefined)?.code === "not_found";
 const ms = (iso: string): number => Date.parse(iso) || 0;
 const iso = (at: number): string => new Date(at).toISOString();
 const bindingKey = (threadId: string, taskId: string) => `${threadId} ${taskId}`;
@@ -164,23 +159,21 @@ export function liveStatusFromThread(thread: {
         : "idle";
 }
 
-async function fillMissingTasks(
+const fillMissingTasks = Effect.fnUntraced(function* (
   scoped: Pick<TasksClient, "snapshotTasks">,
   missing: readonly string[],
   facts: Map<string, TaskFacts>,
-  signal?: AbortSignal,
   deniedProjects?: Map<string, string>,
-): Promise<void> {
+) {
   if (missing.length === 0) return;
-  const loaded = await scoped.snapshotTasks(missing, signal, deniedProjects);
+  const loaded = yield* call((signal) => scoped.snapshotTasks(missing, signal, deniedProjects));
   for (const [id, task] of loaded) facts.set(id, { task, parentUpdatedAt: null });
-}
+});
 
-async function fillParentTimes(
+const fillParentTimes = Effect.fnUntraced(function* (
   facts: Map<string, TaskFacts>,
-  fetchTask: (id: string) => Promise<CrewTask | null>,
-  signal?: AbortSignal,
-): Promise<void> {
+  fetchTask: (id: string) => Work<CrewTask | null>,
+) {
   const parents = new Map<string, TaskFacts[]>();
   for (const fact of facts.values()) {
     const parent = fact.task.parentId;
@@ -189,16 +182,15 @@ async function fillParentTimes(
     children.push(fact);
     parents.set(parent, children);
   }
-  await mapLimit(
+  yield* Effect.forEach(
     [...parents],
-    4,
-    async ([id, children]) => {
-      const parent = facts.get(id)?.task ?? (await fetchTask(id));
+    Effect.fnUntraced(function* ([id, children]) {
+      const parent = facts.get(id)?.task ?? (yield* fetchTask(id));
       if (parent) for (const child of children) child.parentUpdatedAt = parent.updatedAt;
-    },
-    signal,
+    }),
+    { concurrency: 4 },
   );
-}
+});
 
 export function createIssues(deps: IssuesDeps) {
   let disposed = false;
@@ -245,19 +237,23 @@ export function createIssues(deps: IssuesDeps) {
     stillLoading: (captainId: string, error: unknown): boolean =>
       deps.tasks.forCaptain(captainId).crewLoading(error),
     /** The crew rows of `threadIds` on `captainId`'s tasks. Throws `TasksError`. */
-    async read(
+    read: Effect.fnUntraced(function* (
       threadIds: readonly string[],
       captainId: string,
-      signal?: AbortSignal,
       deniedProjects?: Map<string, string>,
-    ): Promise<CrewRow[]> {
+    ) {
       if (threadIds.length === 0) return [];
       const scoped = deps.tasks.forCaptain(captainId);
-      const { rows } = await scoped.nativeCrew(threadIds, signal, deniedProjects);
-      signal?.throwIfAborted();
+      const { rows } = yield* call((signal) =>
+        scoped.nativeCrew(threadIds, signal, deniedProjects),
+      );
+
       const facts = new Map<string, TaskFacts>();
       for (const row of rows) facts.set(row.task.id, factsOf(row));
-      const fetchTask = (id: string) => scoped.snapshotTask(id).catch(missingTask);
+      const fetchTask = (id: string) =>
+        call(() => scoped.snapshotTask(id)).pipe(
+          Effect.catchIf(isMissingTask, () => Effect.succeed(null)),
+        );
       const missing = [
         ...new Set(
           deps.store
@@ -268,10 +264,10 @@ export function createIssues(deps: IssuesDeps) {
             .map((b) => b.taskId),
         ),
       ];
-      await fillMissingTasks(scoped, missing, facts, signal, deniedProjects);
-      signal?.throwIfAborted();
-      await fillParentTimes(facts, fetchTask, signal);
-      signal?.throwIfAborted();
+      yield* fillMissingTasks(scoped, missing, facts, deniedProjects);
+
+      yield* fillParentTimes(facts, fetchTask);
+
       const links = new Map(rows.map((row) => [bindingKey(row.threadId, row.task.id), row]));
       const times = new Map(
         deps.store
@@ -290,7 +286,7 @@ export function createIssues(deps: IssuesDeps) {
           });
         });
       return join(deps.store, threadIds, local, facts);
-    },
+    }),
     /** These tasks' verdicts from Captain's store, by task id. */
     verdicts: (tasks: readonly TaskRef[]): Map<string, TaskFieldValue[]> =>
       new Map(

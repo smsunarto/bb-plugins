@@ -1,7 +1,8 @@
+import { Effect } from "effect";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { LadderRole } from "../core/ladder.ts";
 import { httpStatus } from "../core/errors.ts";
-import { withDeadline } from "./deadline.ts";
+import { call, readOnce, within, type Work } from "./effects.ts";
 import {
   permissionModeSchema,
   type RoleSource,
@@ -146,44 +147,50 @@ type RungCheckInput = {
 };
 
 export type CheckReaderOptions = {
-  signal?: AbortSignal;
   deadlineMs?: number;
   healthDeadlineMs?: number;
   /** Cap total wall-clock time across every read this reader starts. */
   totalBudgetMs?: number;
 };
 
-async function fetchProviderCatalog(bb: Pick<BbPluginApi, "sdk">): Promise<CatalogViews> {
-  const listed = await bb.sdk.providers.catalog();
+const fetchProviderCatalog = Effect.fnUntraced(function* (bb: Pick<BbPluginApi, "sdk">) {
+  const listed = yield* call(() => bb.sdk.providers.catalog());
   return new Map(
     listed.map(({ id, enabled, pluginEnabled, pluginName }) => [
       id,
       { enabled, pluginEnabled, pluginName },
     ]),
   );
-}
+});
 
 /** Read bb's server-wide provider catalog with a deadline, returning null if unread. */
-export function readProviderCatalog(
+export const readProviderCatalog = (
   bb: Pick<BbPluginApi, "sdk" | "log">,
-  options: { deadlineMs?: number; signal?: AbortSignal } = {},
-): Promise<CatalogViews | null> {
-  return withDeadline(
-    () => fetchProviderCatalog(bb),
-    options.deadlineMs ?? DEADLINE_MS,
-    options.signal,
-  ).catch((error: unknown) => {
-    bb.log.warn(`provider catalog not read: ${(error as Error).message}`);
-    return null;
-  });
-}
+  options: { deadlineMs?: number } = {},
+): Effect.Effect<CatalogViews | null> =>
+  fetchProviderCatalog(bb).pipe(
+    within(options.deadlineMs ?? DEADLINE_MS),
+    orUnread(bb, "provider catalog"),
+  );
 
-function memoMap<V>(load: (key: string) => Promise<V>): (key: string) => Promise<V> {
-  const cache = new Map<string, Promise<V>>();
-  return (key: string) => {
-    let entry = cache.get(key);
-    if (entry === undefined) cache.set(key, (entry = load(key)));
-    return entry;
+/** A read that fails is logged and answers null, so what it checks stays open. */
+const orUnread =
+  (bb: Pick<BbPluginApi, "log">, what: string) =>
+  <A, E extends Error>(self: Effect.Effect<A, E>): Effect.Effect<A | null> =>
+    self.pipe(
+      Effect.tapError((error) =>
+        Effect.sync(() => bb.log.warn(`${what} not read: ${error.message}`)),
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+
+/** Each key's read, made once and shared. */
+function readOncePerKey<A, E>(read: (key: string) => Effect.Effect<A, E>) {
+  const reads = new Map<string, Effect.Effect<A, E>>();
+  return (key: string): Effect.Effect<A, E> => {
+    const known = reads.get(key) ?? readOnce(read(key));
+    reads.set(key, known);
+    return known;
   };
 }
 
@@ -203,71 +210,68 @@ export function createCheckReader(
   const healthDeadlineMs = options.healthDeadlineMs ?? HEALTH_DEADLINE_MS;
   const budgetEndsAt =
     options.totalBudgetMs === undefined ? null : Date.now() + options.totalBudgetMs;
-  let hosts: Promise<Hosts | null> | undefined;
-  let catalogPromise: Promise<CatalogViews | null> | undefined;
-
-  const budgetFor = (maxMs: number): number => {
-    if (options.signal?.aborted) return 0;
-    return budgetEndsAt === null ? maxMs : Math.min(maxMs, Math.max(0, budgetEndsAt - Date.now()));
-  };
-  const read = <T>(
-    what: string,
-    call: (signal: AbortSignal) => Promise<T>,
-    maxMs = deadlineMs,
-  ): Promise<T | null> => {
-    const ms = budgetFor(maxMs);
-    if (ms <= 0) {
+  /** One read within what is left of the budget when it starts. */
+  const read = <A>(what: string, work: Work<A>, maxMs = deadlineMs): Effect.Effect<A | null> =>
+    Effect.suspend(() => {
+      const ms = budgetEndsAt === null ? maxMs : Math.min(maxMs, budgetEndsAt - Date.now());
+      if (ms > 0) return work.pipe(within(ms), orUnread(bb, what));
       bb.log.warn(`${what} not read: check budget exhausted`);
-      return Promise.resolve(null);
-    }
-    return withDeadline(call, ms, options.signal).catch((error: unknown) => {
-      bb.log.warn(`${what} not read: ${(error as Error).message}`);
-      return null;
+      return Effect.succeed(null);
     });
-  };
-  const hostList = () =>
-    (hosts ??= read("machine list", (signal) => bb.sdk.hosts.list({ signal })));
-  const catalog = () =>
-    (catalogPromise ??= read("provider catalog", () => fetchProviderCatalog(bb)));
-  const deleted = new Set<string>();
-  const project = memoMap((projectId) =>
-    read(`project ${projectId}`, (signal) =>
-      bb.sdk.projects.get({ projectId, signal }).catch((error: unknown) => {
-        if (httpStatus(error) === 404) deleted.add(projectId);
-        throw error;
-      }),
+  const hostList = readOnce(
+    read(
+      "machine list",
+      call((signal) => bb.sdk.hosts.list({ signal })),
     ),
   );
-  const providers = memoMap((hostId) =>
-    read(`provider list on ${hostId}`, async (signal) => {
-      const listed = await bb.sdk.providers.list({ hostId, signal });
-      return new Map(
-        listed.map((provider) => [
-          provider.id,
-          {
-            available: provider.available,
-            permissionModes: [...provider.capabilities.permissionModes],
-            reportsHealth: provider.maintenance?.health !== false,
-          },
-        ]),
-      ) as ProviderViews;
-    }),
+  const catalog = readOnce(read("provider catalog", fetchProviderCatalog(bb)));
+  const deleted = new Set<string>();
+  const project = readOncePerKey((projectId) =>
+    read(
+      `project ${projectId}`,
+      call((signal) => bb.sdk.projects.get({ projectId, signal })).pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => httpStatus(error) === 404 && deleted.add(projectId)),
+        ),
+      ),
+    ),
   );
-  const providerStateByKey = memoMap((key) => {
+  const providers = readOncePerKey((hostId) =>
+    read(
+      `provider list on ${hostId}`,
+      call((signal) => bb.sdk.providers.list({ hostId, signal })).pipe(
+        Effect.map(
+          (listed): ProviderViews =>
+            new Map(
+              listed.map((provider) => [
+                provider.id,
+                {
+                  available: provider.available,
+                  permissionModes: [...provider.capabilities.permissionModes],
+                  reportsHealth: provider.maintenance?.health !== false,
+                },
+              ]),
+            ),
+        ),
+      ),
+    ),
+  );
+  const providerStateByKey = readOncePerKey((key) => {
     const [hostId, providerId] = key.split("\0") as [string, string];
     return read(
       `provider state for ${providerId} on ${hostId}`,
-      async (signal) => {
-        const listed = await bb.sdk.system.providerStates({ hostId, providerId, signal });
-        const found = listed.providers.find((candidate) => candidate.providerId === providerId);
-        return found === undefined
-          ? null
-          : {
-              status: found.status,
-              loginCommand: found.loginCommand,
-              localLoginCommand: found.localLoginCommand,
-            };
-      },
+      call((signal) => bb.sdk.system.providerStates({ hostId, providerId, signal })).pipe(
+        Effect.map((listed): ProviderStateView | null => {
+          const found = listed.providers.find((candidate) => candidate.providerId === providerId);
+          return found === undefined
+            ? null
+            : {
+                status: found.status,
+                loginCommand: found.loginCommand,
+                localLoginCommand: found.localLoginCommand,
+              };
+        }),
+      ),
       healthDeadlineMs,
     );
   });
@@ -278,31 +282,32 @@ export function createCheckReader(
     hostList,
     project,
     /** Whether bb answers that the project is gone; false when it could not be read. */
-    projectDeleted: async (projectId: string) => (await project(projectId), deleted.has(projectId)),
+    projectDeleted: (projectId: string) =>
+      Effect.map(project(projectId), () => deleted.has(projectId)),
     /** One rung's check, using the same `resolveRoleDefaults` as `spawnCrew`. */
-    async rungCheck(input: RungCheckInput): Promise<RungCheck> {
+    rungCheck: Effect.fnUntraced(function* (input: RungCheckInput) {
       const defaults = resolveRoleDefaults(input.role, input.settings);
-      const [place, cat] = await Promise.all([
-        spawnPlace(defaults, input.bbProjectId, hostList, project),
-        catalog(),
-      ]);
+      const [place, cat] = yield* Effect.all(
+        [spawnPlace(defaults, input.bbProjectId, hostList, project), catalog],
+        { concurrency: "unbounded" },
+      );
       if (place.kind === "unread") return UNREAD;
       if (place.kind === "refused") return result(place.refusal);
       const disabled = disabledProviderRefusal(input.providerId, cat);
       if (disabled !== null) return result(disabled);
       // Unknown spawn machine (e.g. personal project): fail open, unread: false.
       if (place.kind === "unknown") return result();
-      const list = await providers(place.hostId);
+      const list = yield* providers(place.hostId);
       if (list === null) return UNREAD;
       const listed = listRefusal(input.providerId, list, place.hostId, input.role, defaults);
       if (listed !== null) return result(listed);
       if (list.get(input.providerId)?.reportsHealth === false) return result();
       // Probe error, timeout, or missing row fails open (treated as unknown, unread: false).
-      const state = await providerStateByKey(`${place.hostId}\0${input.providerId}`);
+      const state = yield* providerStateByKey(`${place.hostId}\0${input.providerId}`);
       return result(
         state === null ? null : stateRefusal(input.providerId, ` on ${place.hostId}`, state),
       );
-    },
+    }),
   };
 }
 export type CheckReader = ReturnType<typeof createCheckReader>;
@@ -331,26 +336,26 @@ type Place =
  * known machine that is not connected, or a project with no connected source,
  * is refused: spawn would refuse it.
  */
-async function spawnPlace(
+const spawnPlace = Effect.fnUntraced(function* (
   preset: SpawnFields,
   bbProjectId: string | null,
-  hostList: () => Promise<Hosts | null>,
-  project: (projectId: string) => Promise<Project | null>,
-): Promise<Place> {
+  hostList: Effect.Effect<Hosts | null>,
+  project: (projectId: string) => Effect.Effect<Project | null>,
+): Effect.fn.Return<Place> {
   const refused = (reason: string, fix: string): Place => ({
     kind: "refused",
     refusal: { reason, fix },
   });
   const machineId = preset.machineId ?? null;
   if (machineId === null && bbProjectId === null) return { kind: "unknown" };
-  const hosts = await hostList();
+  const hosts = yield* hostList;
   if (hosts === null) return { kind: "unread" };
   if (machineId !== null) {
     return hosts.some((host) => host.id === machineId && host.status === "connected")
       ? { kind: "host", hostId: machineId }
       : refused(`${machineId} is not connected`, `reconnect ${machineId}, or use another rung`);
   }
-  const found = await project(bbProjectId as string);
+  const found = yield* project(bbProjectId as string);
   if (found === null) return { kind: "unread" };
   if (preset.environmentKind === "project-default" && found.kind === "personal")
     return { kind: "unknown" };
@@ -361,4 +366,4 @@ async function spawnPlace(
         `no connected machine holds ${found.name}`,
         `connect a machine with ${found.name}'s checkout`,
       );
-}
+});

@@ -3,7 +3,7 @@ import { imageInfo, reportImage } from "./item-images.ts";
 import { createHash } from "node:crypto";
 import { tasksFor, type TasksAttachment, type TasksComment } from "./tasks-client.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { memoOnce } from "./crew.ts";
+import { call, readOnce } from "./effects.ts";
 import { refuseWith } from "./output.ts";
 
 export function declarations(body: string) {
@@ -26,7 +26,7 @@ function verifiedBody(body: string, hash: string | null | undefined) {
   throw new Error("Report body changed since submission");
 }
 
-type ReportDeps = Pick<CommandDeps, "tasks" | "store" | "bb">;
+type ReportDeps = Pick<CommandDeps, "run" | "tasks" | "store" | "bb">;
 type ReportRow = NonNullable<ReturnType<ReportDeps["store"]["reportByToken"]>>;
 
 type Posted = Pick<ReportRow, "commentId" | "threadId" | "bodyHash">;
@@ -41,10 +41,10 @@ function postedText(comments: readonly TasksComment[], row: Posted) {
 
 /** Read the texts of a task's reports. Its comments are read once, attached files not at all. */
 export function reportTexts(deps: ReportDeps, captainId: string, taskId: string) {
-  const comments = memoOnce(() =>
-    tasksFor(deps.tasks, captainId).listComments(taskId, undefined, []),
+  const comments = readOnce(
+    call(() => tasksFor(deps.tasks, captainId).listComments(taskId, undefined, [])),
   );
-  return async (row: Posted) => postedText(await comments(), row).body;
+  return async (row: Posted) => postedText(await deps.run(comments), row).body;
 }
 
 async function verifyReport(deps: ReportDeps, captainId: string, row: ReportRow) {

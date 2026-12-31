@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 import { setup as reviewPair, key as reviewKey } from "../../test/review-round.ts";
 import { NOTICE } from "./store.ts";
 import { join } from "node:path";
@@ -450,7 +451,7 @@ describe("bb captain report: delivery & files", () => {
     host.threadHolds.get = hold.promise;
     const ctrl = new AbortController();
     const pushesBefore = host.pushes.length;
-    const pending = retryReports({ bb: host.bb, store, now: () => nextAt }, ctrl.signal);
+    const pending = run(retryReports({ bb: host.bb, store, now: () => nextAt }), ctrl.signal);
     await sleep(10);
     ctrl.abort();
     await expect(pending).rejects.toThrow();
@@ -521,7 +522,7 @@ describe("bb captain report: delivery & files", () => {
     host.sdkGate.after = (path) => {
       if (path === "threads.send") ctrl.abort();
     };
-    await retryReports({ bb: host.bb, store, now: () => at }, ctrl.signal).catch(() => {});
+    await run(retryReports({ bb: host.bb, store, now: () => at }), ctrl.signal).catch(() => {});
     host.sdkGate.after = null;
     expect(ctrl.signal.aborted).toBe(true);
     await passAt(at + 60 * 60_000);

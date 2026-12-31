@@ -557,7 +557,7 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     s.expectSeq(MESSAGE_SEQ_NONE, 1);
   });
 
-  test("coalesces concurrent thread.idle events and passes lifetime.signal", async () => {
+  test("coalesces concurrent thread.idle events", async () => {
     const s = await shipAskSession("BBP-14", { direct: true });
     s.setRows([
       turnRow("turn_err", 10, s.ask.askedAt + 10, s.ask.askedAt + 20, { status: "error" }),
@@ -574,16 +574,25 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     await firstStarted.promise;
     const [idle2, idle3] = [s.idle(), s.idle()];
     expect(s.timelineCalls()).toHaveLength(1);
-    const sig = s.timelineCalls()[0]?.signal;
-    expect(sig).toBeInstanceOf(AbortSignal);
-    expect(sig?.aborted).toBe(false);
 
     s.host.timelineHold.gate = null;
     gate.resolve();
     await Promise.all([idle1, idle2, idle3]);
     s.expectSeq(22, 2);
+  });
+
+  test("a reload aborts the timeline read under way", async () => {
+    const s = await shipAskSession("BBP-14", { direct: true });
+    s.setRows([]);
+    const started = deferred();
+    s.host.timelineHold.gate = deferred().promise;
+    s.host.timelineHold.onCall = () => started.resolve();
+    s.idle().catch(() => undefined);
+    await started.promise;
+    const signal = s.timelineCalls()[0]?.signal;
+    expect(signal?.aborted).toBe(false);
     await s.host.reload();
-    expect(sig?.aborted).toBe(true);
+    expect(signal?.aborted).toBe(true);
   });
 
   test("evict bumps generation and drops inFlightReview so a stale in-flight shipReview cannot poison cache or override persisted seq", async () => {

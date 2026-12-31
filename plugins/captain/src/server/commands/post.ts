@@ -33,7 +33,7 @@ export function parseScopedAction(
 ) {
   const flags = actionFlags(options);
   refuseActionOn(flags, kind, allowed);
-  return parseAction(deps.bb, captainId, flags, deps.now());
+  return deps.run(parseAction(deps.bb, captainId, flags, deps.now()));
 }
 
 export function postCommand(deps: CommandDeps) {

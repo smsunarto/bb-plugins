@@ -100,3 +100,10 @@ test("core and contract import only zod, and contract the SDK's contract helpers
 test("Effect runs on the server only: app, core and contract stay Effect-free", () => {
   expect(violations(["core", "contract", "app"], (specifier) => isEffect(specifier))).toEqual([]);
 });
+test("only the server entry binds Effect to the Plugin SDK", () => {
+  const binding = violations(
+    ["server"],
+    (specifier, _layer, file) => !isTest(file) && specifier.startsWith("@bb-plugins/effect-bridge"),
+  );
+  expect(binding).toEqual(["server/runtime.ts imports @bb-plugins/effect-bridge"]);
+});

@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { vi, describe, expect, onTestFinished, test } from "vite-plus/test";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import { REFUSED_MAX_ATTEMPTS, STALL_WAKE_AFTER_MS } from "./check.ts";
@@ -428,11 +429,12 @@ test.each([{ hasPendingInteraction: true }, { status: "active" as const }, { arc
     const issues = host.server.issues;
     const read = issues.read.bind(issues);
     let count = 0;
-    vi.spyOn(issues, "read").mockImplementation(async (...args) => {
-      const result = await read(...args);
-      if (++count === 2) host.updateThread(id, patch);
-      return result;
-    });
+    vi.spyOn(issues, "read").mockImplementation((...args) =>
+      Effect.tap(read(...args), () => {
+        if (++count === 2) host.updateThread(id, patch);
+        return Effect.void;
+      }),
+    );
     host.sent.length = 0;
     const res = await as(["tell", id, "--if-stalled", "--message", "Report"]);
     expect(count).toBe(2);

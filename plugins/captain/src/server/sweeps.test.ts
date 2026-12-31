@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import {
   captainSession,
@@ -137,7 +138,7 @@ test("a task the read leaves out sends the wake", async () => {
   setTask("done");
   expect(await fire(REBASE)).toMatchObject(SKIPPED);
   host.updateThread(thread, { archivedAt: null, status: "idle" });
-  const read = vi.spyOn(host.server.issues, "read").mockResolvedValue([]);
+  const read = vi.spyOn(host.server.issues, "read").mockReturnValue(Effect.succeed([]));
   expect(await fire(STUCK)).toMatchObject({ state: "sent" });
   expect(await fire(REBASE)).toMatchObject({ state: "sent" });
   expect(read).toHaveBeenCalledTimes(2);
@@ -146,8 +147,8 @@ test("a task the read leaves out sends the wake", async () => {
 test("a crew read that fails or hangs sends the wake", async () => {
   const { host, fire } = await sweepHost({ threadDeadlineMs: 20 });
   const read = vi.spyOn(host.server.issues, "read");
-  read.mockRejectedValueOnce(new Error("Tasks is down"));
+  read.mockReturnValueOnce(Effect.fail(new Error("Tasks is down")));
   expect(await fire(STUCK)).toMatchObject({ state: "sent" });
-  read.mockReturnValueOnce(new Promise(() => {}));
+  read.mockReturnValueOnce(Effect.never);
   expect(await fire(REBASE)).toMatchObject({ state: "sent" });
 });

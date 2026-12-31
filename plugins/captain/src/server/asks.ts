@@ -858,7 +858,7 @@ function alreadySent(bb: CommandDeps["bb"], ask: Ask, text: string): Promise<boo
  * `ask resolve` tries again past the cap.
  */
 export async function deliverAnswer(
-  deps: Pick<CommandDeps, "bb" | "store" | "files" | "now" | "wakeCheck">,
+  deps: Pick<CommandDeps, "bb" | "run" | "store" | "files" | "now" | "wakeCheck">,
   ask: Ask & { answer: string },
 ): Promise<string | null> {
   if (deps.store.maintenance().enabled)
@@ -894,7 +894,7 @@ export async function deliverAnswer(
               feedback: ask.feedback,
             });
     if (ask.deliveryAttempts === 0 || !(await alreadySent(deps.bb, ask, message))) {
-      await steer(deps.bb, ask.captainId, message, null);
+      await deps.run(steer(deps.bb, ask.captainId, message, null));
     }
     deps.store.markAnswerDelivered(ask.id, deps.now());
     changed();
@@ -1233,7 +1233,7 @@ export async function finishSteps(deps: CommandDeps, address: string): Promise<R
  * retries it as it does any answer. Returns the send's warning, or null.
  */
 export async function dismissAsk(
-  deps: Pick<CommandDeps, "store" | "bb" | "ship" | "files" | "now" | "wakeCheck">,
+  deps: Pick<CommandDeps, "run" | "store" | "bb" | "ship" | "files" | "now" | "wakeCheck">,
   address: string,
 ): Promise<{ ask: Ask; warning: string | null }> {
   const ask = askOrRefuse(deps.store, address);

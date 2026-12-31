@@ -222,7 +222,7 @@ export function registerRpc(
     crewReads,
     crewUnavailable,
   });
-  registerEvents(deps, crewReads.changed, lifetime.signal);
+  registerEvents(deps, crewReads.changed);
 }
 
 type CaptainHandlers = Partial<ExperimentalPluginRpcHandlersWithContext<typeof captainContract>>;
@@ -255,7 +255,7 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
       }
       return true;
     },
-    linearProblem: () => linearProblem(deps.client),
+    linearProblem: () => deps.run(linearProblem(deps.client)),
     ladders: () => ({
       affectedCaptains: deps.store.liveCaptains().map(({ threadId, name }) => ({ threadId, name })),
       roles: LADDER_ROLES.map(ladderOf),
@@ -325,12 +325,12 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
       asUser(
         caller,
         "only the user can continue crew they stopped",
-        () => continueCrew(deps, threadId),
+        () => deps.run(continueCrew(deps, threadId)),
         "use Continue in that thread",
       ),
     reopenBrowser: (input, { experimental_caller: caller }) =>
       asUser(caller, "only the user can ask crew to reopen a browser", () =>
-        askToReopen(deps, input.captainId, input.threadId, input.sessionId),
+        deps.run(askToReopen(deps, input.captainId, input.threadId, input.sessionId)),
       ),
     seeNote: ({ captainId, noteIds }, { experimental_caller: caller }) =>
       asUser(caller, "only the user can see a note", () => ({
@@ -372,7 +372,7 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
       asUser(
         caller,
         "only the user ships a change",
-        async () => ({ results: await shipReady(deps, live(captainId), askIds, seen) }),
+        async () => ({ results: await deps.run(shipReady(deps, live(captainId), askIds, seen)) }),
         "ship it in the banner",
       ),
     moveSteps: ({ askId, at, mark }, { experimental_caller: caller }) =>
@@ -391,7 +391,7 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
       const captain = live(captainId);
       const ask = ownedAsk(captainId, askId);
       if (!ask) return { summary: null, unavailableReason: `no ask ${askId} on ${captainId}` };
-      const review = await deps.ship.review(deps, captain, ask);
+      const review = await deps.run(deps.ship.review(deps, captain, ask));
       if (!review.summary) return review;
       const taskUrl = link(
         captainId,
@@ -530,7 +530,7 @@ function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortC
       async () => {
         try {
           const [threads, pending] = await Promise.all([
-            listCrew(bb, captainId, signal),
+            deps.run(listCrew(bb, captainId), signal),
             ownPendingShape(bb, captainId, signal),
           ]);
           if (signal.aborted) return null;
@@ -613,13 +613,9 @@ function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortC
  * is written as it is attached, before its run state or parent next changes,
  * so the same events refresh its row in the thread menus.
  */
-function registerEvents(
-  deps: CommandDeps,
-  changed: (captainId: string) => void,
-  signal: AbortSignal,
-): void {
+function registerEvents(deps: CommandDeps, changed: (captainId: string) => void): void {
   const { bb } = deps;
-  const linkOnIdle = createIdleLinker(deps, signal);
+  const linkOnIdle = createIdleLinker(deps, deps.fork);
   const events = [
     "thread.created",
     "thread.active",
@@ -642,7 +638,7 @@ function registerEvents(
       if (event !== "thread.idle" || deps.store.maintenance().enabled) return;
       const ownCaptain = deps.registry.get(thread.id);
       if (ownCaptain === null) return;
-      return deps.store.guarded("freeze", () => linkOnIdle(ownCaptain.threadId));
+      return deps.store.guarded("freeze", () => deps.run(linkOnIdle(ownCaptain.threadId)));
     });
   }
 }

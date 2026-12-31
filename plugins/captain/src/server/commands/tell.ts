@@ -11,6 +11,7 @@ import {
 } from "./deps.ts";
 import { advanceRound, roundSeed, saveRound, scopeReads } from "../rounds.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
+import { Effect } from "effect";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -34,8 +35,8 @@ import { eligibleStall, looksStalled } from "../status.ts";
 import { isStopped, stopBlocker } from "../stopped.ts";
 import type { CrewRule } from "../store.ts";
 import { errorMessage } from "../../core/errors.ts";
-import { withDeadline, mapLimit } from "../deadline.ts";
 import { adoptionContract } from "../adopt.ts";
+import { call, within } from "../effects.ts";
 
 const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/u;
 
@@ -83,14 +84,13 @@ async function resolveCrew(
       targets.map((raw) => (THREAD_ID.test(raw.trim()) ? raw.trim() : raw.trim().toUpperCase())),
     ),
   ];
-  await mapLimit(
-    targets.filter((k) => !THREAD_ID.test(k)),
-    4,
-    async (key) => {
-      refs.set(key, await requireTask(deps, captain, key, options.issue));
-    },
+  const named = targets.filter((target) => !THREAD_ID.test(target));
+  const resolve = async (key: string) =>
+    void refs.set(key, await requireTask(deps, captain, key, options.issue));
+  await deps.run(
+    Effect.forEach(named, (key) => call(() => resolve(key)), { concurrency: 4, discard: true }),
   );
-  const crew = await tasksOrRefuse(() => readCrew(deps, captain.threadId));
+  const crew = await deps.run(tasksOrRefuse(readCrew(deps, captain.threadId)));
   return options.stalled
     ? crew.filter(
         (m) => looksStalled(deps.store, m, deps.now()) && (role === null || m.role === role),
@@ -204,10 +204,10 @@ export function tellCommand(deps: CommandDeps) {
             rule === null ||
             (!deps.store.ruleSeen(m.thread.id, rule.id) && ruleWaits(m.thread) === null),
         );
-        const catalog = needsSend ? await readProviderCatalog(deps.bb) : null;
+        const catalog = needsSend ? await deps.run(readProviderCatalog(deps.bb)) : null;
         const reads = scopeReads(deps, captain);
         const guard = stallGuard(deps, captain, options.stalled || options["if-stalled"]);
-        const outcomes = await mapLimit(chosen, 4, async (member): Promise<Item> => {
+        const tell = async (member: CrewThread): Promise<Item> => {
           try {
             const send = () =>
               options.continue
@@ -219,7 +219,7 @@ export function tellCommand(deps: CommandDeps) {
             const task = member.rows[0]?.task;
             // Hold the same lock as round writers until the delivered seed is saved.
             return await (task && shouldReview(rule, member)
-              ? deps.taskGuard(task.id, send)
+              ? deps.run(deps.taskGuard(task.id, () => call(send)))
               : send());
           } catch (error) {
             if (chosen.length === 1) throw error;
@@ -233,7 +233,10 @@ export function tellCommand(deps: CommandDeps) {
                   data: { error: errorMessage(error) },
                 };
           }
-        });
+        };
+        const outcomes = await deps.run(
+          Effect.forEach(chosen, (member) => call(() => tell(member)), { concurrency: 4 }),
+        );
         items.push(...outcomes);
         return render(items, options.json, notes);
       });
@@ -322,15 +325,14 @@ function stallGuard(deps: CommandDeps, captain: Captain, enabled: boolean) {
   if (!enabled) return undefined;
   let pending: Promise<CrewThread[]> | undefined;
   return async (id: string) => {
-    pending ??= readCrew(deps, captain.threadId).finally(() => {
+    pending ??= deps.run(readCrew(deps, captain.threadId)).finally(() => {
       pending = undefined;
     });
     const member = (await pending).find((m) => m.thread.id === id);
     if (!member) return false;
     try {
-      const fresh = await withDeadline(
-        (signal) => deps.bb.sdk.threads.get({ threadId: id, signal }),
-        5000,
+      const fresh = await deps.run(
+        call((signal) => deps.bb.sdk.threads.get({ threadId: id, signal })).pipe(within(5000)),
       );
       if (
         fresh.archivedAt != null ||
@@ -345,10 +347,10 @@ function stallGuard(deps: CommandDeps, captain: Captain, enabled: boolean) {
           ? {
               ...member.thread,
               status: fresh.status,
-              stopped: await isStopped(deps.bb, fresh),
+              stopped: await deps.run(isStopped(deps.bb, fresh)),
               hasPendingInteraction: fresh.hasPendingInteraction,
             }
-          : (await listCrew(deps.bb, captain.threadId)).find((t) => t.id === id);
+          : (await deps.run(listCrew(deps.bb, captain.threadId))).find((t) => t.id === id);
       return !!thread && eligibleStall(deps.store, { ...member, thread }, deps.now());
     } catch {
       return false;
@@ -391,7 +393,7 @@ async function tellMember(
   const { taskKey, label } = memberLabels(member);
   const skipped = skipTellItem(deps, member, taskKey, label, rule, catalog);
   if (skipped !== null) return skipped;
-  const held = await stopBlocker(deps.bb, member.thread);
+  const held = await deps.run(stopBlocker(deps.bb, member.thread));
   if (held !== null) {
     if (named) throw new Refusal([held]);
     return {
@@ -417,9 +419,11 @@ async function tellMember(
         detail: "No longer eligible for a stall nudge",
       };
     contract = tellContract(deps, captain, member, taskKey, text);
-    ({ rules } = await steerCrew(deps, captain, member.thread.id, contract.body, {
-      told: rule ?? undefined,
-    }));
+    ({ rules } = await deps.run(
+      steerCrew(deps, captain, member.thread.id, contract.body, {
+        told: rule ?? undefined,
+      }),
+    ));
   } catch (error) {
     return {
       id: member.thread.id,
@@ -473,7 +477,7 @@ async function continueMember(
   const { id } = member.thread;
   const refused = skipTellItem(deps, member, taskKey, label, null, catalog);
   if (refused !== null) return refused;
-  const { state, sent } = await continueStopped(deps, captain, id, { message, member });
+  const { state, sent } = await deps.run(continueStopped(deps, captain, id, { message, member }));
   if (state === "queued" && !sent && message !== "")
     throw new Refusal([
       {

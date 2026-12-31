@@ -53,7 +53,7 @@ import { refuseWith } from "./output.ts";
 
 export type QueueDeps = Pick<
   CommandDeps,
-  "obligationOverdueMs" | "bb" | "store" | "notes" | "registry" | "issues" | "now"
+  "obligationOverdueMs" | "run" | "bb" | "store" | "notes" | "registry" | "issues" | "now"
 >;
 
 /** bb's own reads for the banner; a hung read must not hold the card. */
@@ -86,19 +86,20 @@ export type CrewSnapshot = {
  * thread with no rows.
  */
 export function readCrewSnapshot(
-  deps: Pick<QueueDeps, "bb" | "issues">,
+  deps: Pick<QueueDeps, "run" | "bb" | "issues">,
   captainId: string,
 ): CrewSnapshot {
-  const threads = listCrew(deps.bb, captainId, AbortSignal.timeout(READ_DEADLINE_MS));
+  const threads = deps.run(listCrew(deps.bb, captainId), AbortSignal.timeout(READ_DEADLINE_MS));
   const deniedProjects = new Map<string, string>();
   const read = threads.then(async (listed) => {
     if (listed.length === 0) return { rows: [] as CrewRow[], error: null };
     try {
-      const rows = await deps.issues.read(
-        listed.map((t) => t.id),
-        captainId,
-        undefined,
-        deniedProjects,
+      const rows = await deps.run(
+        deps.issues.read(
+          listed.map((t) => t.id),
+          captainId,
+          deniedProjects,
+        ),
       );
       return { rows, error: null };
     } catch (error) {
@@ -128,7 +129,7 @@ export type CrewReadState = "read" | "loading" | "failed" | "unlisted";
  * The Tasks poll can keep its own recovery probe shareable through an invalidation.
  */
 export function createCrewReads(
-  deps: Pick<QueueDeps, "bb" | "issues">,
+  deps: Pick<QueueDeps, "run" | "bb" | "issues">,
   onSettled?: (id: string, state: CrewReadState) => void,
 ) {
   const inFlight = new Map<string, CrewSnapshot>();
@@ -291,7 +292,7 @@ export async function crewRead(
   // costs no read.
   const [rows, interactions] = await Promise.all([
     crew.rows,
-    readInteractions(deps, waitingThreads(deps.store, captainId, threads, own), signal),
+    deps.run(readInteractions(deps, waitingThreads(deps.store, captainId, threads, own)), signal),
   ]);
   const now = deps.now();
   const members = joinCrew(deps, threads, rows);
@@ -510,7 +511,7 @@ async function collectTaskSessions(
       );
     })
     .map((member) => member.thread.id);
-  return { needing, sessions: await openSessionsOf(deps.bb, threadIds, now, signal) };
+  return { needing, sessions: await deps.run(openSessionsOf(deps.bb, threadIds, now), signal) };
 }
 
 /**
@@ -560,7 +561,7 @@ const ROSTER_STATE_RANK: Readonly<Record<CrewState, number>> = {
  * members still render with their thread title, role and live state.
  */
 export async function crewRoster(
-  deps: Pick<QueueDeps, "bb" | "store" | "registry" | "issues">,
+  deps: Pick<QueueDeps, "run" | "bb" | "store" | "registry" | "issues">,
   captainId: string,
   readCrew: (captainId: string) => CrewSnapshot = (id) => readCrewSnapshot(deps, id),
 ): Promise<CrewRoster> {
@@ -746,7 +747,10 @@ async function rowProblem(
   }
   if (key.startsWith("health:")) return owned(key.startsWith(`health:${captainId}:`));
   if (threadId === undefined || !(await isCrewOf(deps, captainId, threadId))) return notOurs;
-  const pending = await readInteractions(deps, [threadId], AbortSignal.timeout(READ_DEADLINE_MS));
+  const pending = await deps.run(
+    readInteractions(deps, [threadId]),
+    AbortSignal.timeout(READ_DEADLINE_MS),
+  );
   const id = key.slice("blocked:".length);
   return (pending.get(threadId) ?? []).some((entry) => entry.id === id)
     ? null

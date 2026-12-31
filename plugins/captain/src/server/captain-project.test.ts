@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
@@ -91,7 +92,7 @@ describe("new Captains in the shared project", () => {
 
     const deps = { bb: host.bb, captainsDir: host.captainsDir };
     add(host.captainsDir, "proj_mac", "Captains", MAC_HOST);
-    await ensureSharedProject(deps, SERVER_HOST);
+    await run(ensureSharedProject(deps, SERVER_HOST));
     expect(host.sdkCalls("projects.create")).toHaveLength(1);
   });
 
@@ -242,10 +243,10 @@ describe("a Captain still in a project of its own", () => {
     s.host.projectFolders.clear();
     s.host.sdkFailing.add("projects.list");
     const { store, registry } = s.host.server;
-    const warnings = await syncCaptainFolders(
-      { bb: s.host.bb, store, registry },
-      registry.get(s.captainId)!,
-      { hostId: SERVER_HOST },
+    const warnings = await run(
+      syncCaptainFolders({ bb: s.host.bb, store, registry }, registry.get(s.captainId)!, {
+        hostId: SERVER_HOST,
+      }),
     );
     expect(warnings).toEqual(["repo folders not synced: projects.list timed out"]);
     expect(s.folders()).toEqual([join(s.host.storageRoot, s.captainId)]);
@@ -298,10 +299,12 @@ describe("project folders on older bb", () => {
       registry: { driveDir: () => "/drive" },
     } as unknown as ProjectDeps;
     expect(
-      await syncCaptainFolders(
-        deps,
-        { threadId: "thr_a", homeProjectId: "proj_a", ownProject: true, repos: [] },
-        { hostId: "host_a" },
+      await run(
+        syncCaptainFolders(
+          deps,
+          { threadId: "thr_a", homeProjectId: "proj_a", ownProject: true, repos: [] },
+          { hostId: "host_a" },
+        ),
       ),
     ).toEqual(["folders not added: this bb has no project folders (bb 0.51 or later adds them)"]);
     expect(recorded).toEqual([]);

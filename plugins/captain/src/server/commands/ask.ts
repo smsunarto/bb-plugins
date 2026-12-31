@@ -135,10 +135,12 @@ export function askCommand(deps: CommandDeps) {
         const resolved =
           taskKey === null && options.issue === undefined
             ? { task: null }
-            : await resolveTask(deps, captain, taskKey ?? "", options.issue).catch((e: unknown) => {
-                if (e instanceof TasksError) return { blocker: tasksBlocker(e) };
-                throw e;
-              });
+            : await deps
+                .run(resolveTask(deps, captain, taskKey ?? "", options.issue))
+                .catch((e: unknown) => {
+                  if (e instanceof TasksError) return { blocker: tasksBlocker(e) };
+                  throw e;
+                });
         const { options: labels, optionDetails } = splitOptions(options.option);
         const draft = {
           kind,

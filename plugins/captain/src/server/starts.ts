@@ -1,15 +1,15 @@
+import { Data, Effect, Fiber } from "effect";
 import type { CommandDeps } from "./commands/deps.ts";
 import {
   listChildren,
   listCrewMetadata,
-  memoOnce,
   recordDispatched,
   steer,
   type CrewMetadata,
   type ListedThread,
 } from "./crew.ts";
 import { errorMessage, httpStatus } from "../core/errors.ts";
-import { withDeadline } from "./deadline.ts";
+import { attempt, orFail, readOnce, supervised, toItsEnd, within, type Work } from "./effects.ts";
 import { rungPresetName } from "./ladder.ts";
 import { ROLE_SPECS, type Role } from "../core/roles.ts";
 import { attachReviewer, type SaveDeps } from "./rounds.ts";
@@ -31,13 +31,14 @@ const WAKE_DEADLINE_MS = 10_000;
 
 type StartDeps = SaveDeps & Pick<CommandDeps, "issues" | "files" | "taskGuard" | "spawnDeadlineMs">;
 type Spawned = Pick<ListedThread, "id" | "projectId" | "createdAt">;
-type Listing = () => Promise<ListedThread[]>;
+type Listing = Work<ListedThread[]>;
 
 /** bb was asked for a crew thread and has not said whether there is one. */
-export class StartPendingError extends Error {
+export class StartPendingError extends Data.TaggedError("StartPendingError")<{
+  readonly message: string;
+}> {
   constructor(reason: string) {
-    super(`bb has not confirmed the thread (${reason})`);
-    this.name = "StartPendingError";
+    super({ message: `bb has not confirmed the thread (${reason})` });
   }
 }
 
@@ -56,17 +57,16 @@ export function openStart(
 }
 
 /** The thread a start made, by the stamp it carries. A fork copies the stamp and is another thread. */
-async function findMade(
+const findMade = Effect.fnUntraced(function* (
   { bb }: StartDeps,
   { id, captainId, startedAt }: CrewStart,
   list: Listing,
-  signal?: AbortSignal,
-): Promise<ListedThread | undefined> {
-  const young = (await list()).filter((t) => t.createdAt >= startedAt && t.originKind === null);
+) {
+  const young = (yield* list).filter((t) => t.createdAt >= startedAt && t.originKind === null);
   const ids = young.map((thread) => thread.id);
-  const metadata = await listCrewMetadata(bb, captainId, ids, signal);
+  const metadata = yield* listCrewMetadata(bb, captainId, ids);
   return young.find((thread) => metadata.get(thread.id)?.start === id);
-}
+});
 
 /**
  * The one place that decides what became of a start: its thread runs and is
@@ -78,7 +78,7 @@ async function findMade(
  * 500 and up does not say how far the server got. `wake` tells the Captain that
  * no thread came; if that fails the start stays, for the next pass to settle.
  */
-export async function settle(
+export const settle = Effect.fnUntraced(function* (
   deps: StartDeps,
   id: string,
   options: {
@@ -87,21 +87,19 @@ export async function settle(
     wake?: boolean;
     live?: Listing;
     archived?: Listing;
-    signal?: AbortSignal;
   } = {},
-): Promise<Spawned | "open" | null> {
+): Effect.fn.Return<Spawned | "open" | null, Error> {
   const { store, bb } = deps;
-  const { thread, error, signal } = options;
+  const { thread, error } = options;
   const status = httpStatus(error);
   if (status !== null) store.failStart(id, errorMessage(error));
   const start = store.crewStart(id);
   if (start === null) return null;
   const { captainId } = start;
-  const list = (archived: boolean) => () => listChildren(bb, captainId, archived, signal);
+  const list = (archived: boolean) => listChildren(bb, captainId, archived);
   if (thread) return recordStart(deps, start, thread, true);
   if (status === null || status >= 500) {
-    const made = await findMade(deps, start, options.live ?? list(false), signal);
-    signal?.throwIfAborted();
+    const made = yield* findMade(deps, start, options.live ?? list(false));
     const expired = deps.now() - start.startedAt >= START_EXPIRY_MS;
     // bb lists a thread as pending before it knows it can start it, and deletes it when it cannot.
     if (made && (made.status !== "pending" || expired)) return recordStart(deps, start, made);
@@ -109,106 +107,131 @@ export async function settle(
   }
   // A fallback starts its thread again by itself, and the user knows a thread they archived.
   if (options.wake && start.restarts === null) {
-    const archived = await findMade(deps, start, options.archived ?? list(true), signal);
-    signal?.throwIfAborted();
-    if (!archived && store.crewStart(id) !== null) await wakeForLostStart(deps, start, signal);
+    const archived = yield* findMade(deps, start, options.archived ?? list(true));
+    if (!archived && store.crewStart(id) !== null) yield* wakeForLostStart(deps, start);
   }
   store.endStart(id);
   return null;
-}
+});
 
 /** Settle what earlier dispatches left open on a task's roles. True when that ended one. */
-export async function settleTask(
+export const settleTask = Effect.fnUntraced(function* (
   deps: StartDeps,
   captainId: string,
   taskId: string,
   roles: readonly Role[],
-): Promise<boolean> {
+) {
   const starts = deps.store
     .crewStarts(captainId)
     .filter((start) => start.taskId === taskId && roles.includes(start.role));
   // Unread, it stays open: `starting`, and nothing is started.
-  const ends = starts.map(({ id }) => settle(deps, id).catch(() => "open"));
-  return (await Promise.all(ends)).some((end) => end !== "open");
-}
+  const ends = yield* Effect.forEach(
+    starts,
+    ({ id }) =>
+      settle(deps, id).pipe(
+        orFail,
+        Effect.orElseSucceed(() => "open"),
+      ),
+    { concurrency: "unbounded" },
+  );
+  return ends.some((end) => end !== "open");
+});
 
 /**
  * The background check's part, for one Captain's `starts` as they stood before
  * its live children, `threads`, were listed. Reads bb only, so a Linear outage
  * does not hold it back.
  */
-export async function settleStarts(
+export const settleStarts = Effect.fnUntraced(function* (
   deps: StartDeps,
   starts: readonly CrewStart[],
   threads: ListedThread[],
-  signal: AbortSignal,
-): Promise<void> {
-  const live = async () => threads;
-  const archived = memoOnce(() => listChildren(deps.bb, starts[0]!.captainId, true, signal));
+) {
+  const live = Effect.succeed(threads);
+  const archived = readOnce(
+    Effect.suspend(() => listChildren(deps.bb, starts[0]!.captainId, true)),
+  );
   for (const { id, taskId, taskKey, failure } of starts) {
     if (deps.taskGuard.busy(taskId)) continue;
-    try {
-      await deps.taskGuard(taskId, async () => {
-        // bb answered since, and `threads` may be older than what it did: left to the next pass.
-        if (deps.store.crewStart(id)?.failure !== failure) return;
-        await settle(deps, id, { wake: true, live, archived, signal });
-      });
-    } catch (error) {
-      signal.throwIfAborted();
-      deps.bb.log.warn(
-        `start ${id} (${taskKey}) not settled, next pass retries: ${errorMessage(error)}`,
+    yield* deps
+      .taskGuard(
+        taskId,
+        Effect.fnUntraced(function* () {
+          // bb answered since, and `threads` may be older than what it did: left to the next pass.
+          if (deps.store.crewStart(id)?.failure !== failure) return;
+          yield* settle(deps, id, { wake: true, live, archived });
+        }),
+      )
+      .pipe(
+        supervised((error) =>
+          deps.bb.log.warn(
+            `start ${id} (${taskKey}) not settled, next pass retries: ${errorMessage(error)}`,
+          ),
+        ),
       );
-    }
   }
-}
+});
 
 /**
- * Ask bb for a crew thread and record it. Throws bb's refusal, or
+ * Ask bb for a crew thread and record it. Fails with bb's refusal, or with
  * `StartPendingError` when bb gave no answer and no thread is there yet: the
  * answer, should it still come, or the background check then settles the start.
  */
-export async function startThread(
+export const startThread = (
   deps: StartDeps,
   start: Omit<CrewStart, "startedAt" | "failure">,
-  signal: AbortSignal | undefined,
-  request: () => Promise<Spawned>,
-): Promise<Spawned> {
+  request: Work<Spawned>,
+): Work<Spawned> => {
   const { id, taskId } = start;
-  signal?.throwIfAborted();
-  deps.store.openStart({ ...start, startedAt: deps.now() });
   type Answer = { thread?: Spawned; error?: unknown };
-  const answer: Promise<Answer> = request().then(
-    (thread) => ({ thread }),
-    (error: unknown) => ({ error }),
-  );
-  const got = await withDeadline(
-    () => answer,
-    deps.spawnDeadlineMs ?? SPAWN_THREAD_DEADLINE_MS,
-    signal,
-  ).catch((error: unknown): Answer => {
-    // Captain gives up here, and bb does not. The late answer finds the database
-    // closed when the plugin reloaded meanwhile: the next pass then settles it.
-    // So it does for the thread of an aborted caller, who must record no more crew.
-    const settleLate = async () => {
-      const late = await answer;
-      if (signal?.aborted && late.thread) return;
-      await deps.taskGuard(taskId, () => settle(deps, id, { ...late, wake: true }));
+  // From the row to the wait nothing may cut in: a request under way always has a row and a reader.
+  return Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      yield* attempt(() => deps.store.openStart({ ...start, startedAt: deps.now() }));
+      // In a fiber of its own: Captain may give up on the answer, and bb does not.
+      const answer = yield* Effect.forkDetach(
+        request.pipe(
+          Effect.match({
+            onSuccess: (thread): Answer => ({ thread }),
+            onFailure: (error): Answer => ({ error }),
+          }),
+        ),
+        { startImmediately: true },
+      );
+      // The late answer finds the database closed when the plugin reloaded meanwhile: the
+      // next pass then settles it. So it does for the thread of an interrupted caller, who
+      // must record no more crew.
+      const settleLate = (interrupted: boolean) =>
+        Effect.gen(function* () {
+          const late = yield* Fiber.join(answer);
+          if (interrupted && late.thread) return;
+          yield* deps.taskGuard(taskId, () => settle(deps, id, { ...late, wake: true }));
+          deps.wakeCheck();
+        }).pipe(orFail, Effect.ignore, Effect.interruptible, Effect.forkDetach);
+      const got: Answer = yield* restore(
+        within(deps.spawnDeadlineMs ?? SPAWN_THREAD_DEADLINE_MS)(Fiber.join(answer)),
+      ).pipe(
+        Effect.catch((error) => Effect.as(settleLate(false), { error })),
+        Effect.onInterrupt(() => settleLate(true)),
+      );
+      let { error } = got;
+      const end = yield* restore(settle(deps, id, got)).pipe(
+        orFail,
+        Effect.catch((failure) => {
+          error ??= failure;
+          return Effect.succeed("open" as const);
+        }),
+      );
+      if (end === null)
+        return yield* Effect.fail(
+          (error as Error | undefined) ?? new Error("the Captain was archived meanwhile"),
+        );
+      if (end !== "open") return end;
       deps.wakeCheck();
-    };
-    settleLate().catch(() => undefined);
-    return { error };
-  });
-  signal?.throwIfAborted();
-  const end = await settle(deps, id, { ...got, signal }).catch((error: unknown) => {
-    got.error ??= error;
-    return "open" as const;
-  });
-  signal?.throwIfAborted();
-  if (end === null) throw got.error ?? new Error("the Captain was archived meanwhile");
-  if (end !== "open") return end;
-  deps.wakeCheck();
-  throw new StartPendingError(errorMessage(got.error));
-}
+      return yield* Effect.fail(new StartPendingError(errorMessage(error)));
+    }),
+  );
+};
 
 const presetOf = (role: Role, rung: number | null) =>
   rung === null ? ROLE_SPECS[role].label : rungPresetName(role, rung);
@@ -304,11 +327,10 @@ function recordStart(
   });
 }
 
-async function wakeForLostStart(
+const wakeForLostStart = Effect.fnUntraced(function* (
   { bb, store, files, now }: StartDeps,
   start: CrewStart,
-  signal?: AbortSignal,
-): Promise<void> {
+) {
   const key = NOTICE.startLost(start.id);
   const at = now();
   // Claimed first, as every wake is: a pass cut off after the send must not send it twice.
@@ -318,10 +340,10 @@ async function wakeForLostStart(
     task: start.taskKey,
     reason: start.failure ?? `bb had not created it ${START_EXPIRY_MS / 60_000} minutes later`,
   });
-  try {
-    await withDeadline(() => steer(bb, start.captainId, text, null), WAKE_DEADLINE_MS, signal);
-  } catch (error) {
-    store.releaseNotice(key, at);
-    throw error;
-  }
-}
+  yield* toItsEnd(
+    steer(bb, start.captainId, text, null).pipe(
+      within(WAKE_DEADLINE_MS),
+      Effect.tapError(() => Effect.sync(() => store.releaseNotice(key, at))),
+    ),
+  );
+});

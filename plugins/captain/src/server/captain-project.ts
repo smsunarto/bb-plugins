@@ -1,8 +1,10 @@
+import { Effect } from "effect";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { mkdir, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { errorMessage, httpStatus } from "../core/errors.ts";
-import { createKeyedLock } from "./deadline.ts";
+import { call, supervised, type Work } from "./effects.ts";
+import { keyedLock } from "./locks.ts";
 import type { Captain, Registry } from "./registry.ts";
 import type { RepoFolder, Store } from "./store.ts";
 
@@ -56,37 +58,42 @@ const SHARED_PROJECT_NAME = "Captains";
 type SharedProjectDeps = { bb: Pick<BbPluginApi, "sdk">; captainsDir: string };
 
 /** The shared project's id, found by its folder so a rename does not matter; null when there is none. */
-export async function findSharedProject(
+export const findSharedProject = Effect.fnUntraced(function* (
   { bb, captainsDir }: SharedProjectDeps,
   hostId: string,
-): Promise<string | null> {
-  const projects = (await bb.sdk.projects.list()) as ProjectWithSources[];
-  const shared = await canonical(captainsDir);
+) {
+  const projects = (yield* call(() => bb.sdk.projects.list())) as ProjectWithSources[];
+  const shared = yield* canonical(captainsDir);
   for (const { id, sources = [] } of projects)
     for (const source of sources)
-      if (source.hostId === hostId && (await canonical(source.path)) === shared) return id;
+      if (source.hostId === hostId && (yield* canonical(source.path)) === shared) return id;
   return null;
-}
+});
 
 /** One spelling for a folder however it is written: a trailing slash, or a link such as macOS `/tmp`. */
-const canonical = (path: string) => realpath(path).catch(() => resolve(path));
+const canonical = (path: string) =>
+  call(() => realpath(path)).pipe(Effect.orElseSucceed(() => resolve(path)));
 
-const withSharedProjectLock = createKeyedLock();
+const withSharedProjectLock = keyedLock();
 
 /** The shared project's id, made when missing: once, also for two Captains started together. */
-export function ensureSharedProject(deps: SharedProjectDeps, hostId: string): Promise<string> {
-  return withSharedProjectLock("shared", async () => {
-    const found = await findSharedProject(deps, hostId);
-    if (found !== null) return found;
-    await mkdir(deps.captainsDir, { recursive: true });
-    // bb too answers with the existing project when one already has this folder.
-    const project = await deps.bb.sdk.projects.create({
-      name: SHARED_PROJECT_NAME,
-      source: { type: "local_path", hostId, path: deps.captainsDir },
-    });
-    return project.id;
-  });
-}
+export const ensureSharedProject = (deps: SharedProjectDeps, hostId: string): Work<string> =>
+  withSharedProjectLock(
+    "shared",
+    Effect.fnUntraced(function* () {
+      const found = yield* findSharedProject(deps, hostId);
+      if (found !== null) return found;
+      yield* call(() => mkdir(deps.captainsDir, { recursive: true }));
+      // bb too answers with the existing project when one already has this folder.
+      const project = yield* call(() =>
+        deps.bb.sdk.projects.create({
+          name: SHARED_PROJECT_NAME,
+          source: { type: "local_path", hostId, path: deps.captainsDir },
+        }),
+      );
+      return project.id;
+    }),
+  );
 
 /** The project's source on a machine, or null when it has none there. */
 function sourceOn(project: ProjectWithSources, hostId: string): ProjectSource | null {
@@ -98,85 +105,90 @@ function sourceOn(project: ProjectWithSources, hostId: string): ProjectSource | 
  * repo checkouts are: from `projects` when the caller listed them, else from
  * `projects.get`.
  */
-async function captainSource(
+const captainSource = Effect.fnUntraced(function* (
   deps: Pick<ProjectDeps, "bb">,
   projectId: string,
   hostId: string,
   projects?: readonly ProjectWithSources[] | null,
-): Promise<ProjectSource | { warning: string }> {
+) {
   const project =
     projects?.find((each) => each.id === projectId) ??
-    ((await deps.bb.sdk.projects.get({ projectId })) as ProjectWithSources);
+    ((yield* call(() => deps.bb.sdk.projects.get({ projectId }))) as ProjectWithSources);
   return (
     sourceOn(project, hostId) ?? {
       warning: `project ${projectId} has no folder on the bb server's machine`,
     }
   );
-}
+});
 
 const isDuplicate = (error: unknown) =>
   httpStatus(error) === 409 && (error as { code?: string | null }).code === DUPLICATE_FOLDER;
 
 /** Add folders to one source of a Captain's project; a path bb already lists counts as added. */
-async function addFolders(
+const addFolders = Effect.fnUntraced(function* (
   folders: FoldersArea,
   projectId: string,
   source: ProjectSource,
   paths: readonly string[],
-): Promise<{ listed: Set<string>; warnings: string[] }> {
+) {
   const listed = new Set(
-    (await folders.list({ projectId, sourceId: source.id })).map((folder) => folder.path),
+    (yield* call(() => folders.list({ projectId, sourceId: source.id }))).map(
+      (folder) => folder.path,
+    ),
   );
   const warnings: string[] = [];
   for (const path of paths) {
     if (listed.has(path) || path === source.path) continue;
-    try {
-      await folders.add({ projectId, sourceId: source.id, path });
-      listed.add(path);
-    } catch (error) {
-      if (isDuplicate(error)) listed.add(path);
-      else warnings.push(`folder ${path} not added: ${errorMessage(error)}`);
-    }
+    yield* call(() => folders.add({ projectId, sourceId: source.id, path })).pipe(
+      Effect.catchIf(isDuplicate, () => Effect.void),
+      Effect.match({
+        onSuccess: () => void listed.add(path),
+        onFailure: (error) =>
+          void warnings.push(`folder ${path} not added: ${errorMessage(error)}`),
+      }),
+    );
   }
   return { listed, warnings };
-}
+});
 
 /**
  * Remove one recorded folder from a Captain's project, from the source it
  * was added to (the one on `hostId` for a record without a source); an absent
  * folder counts as removed. `removed` is false when bb did not confirm it.
  */
-export async function removeFolder(
+export function removeFolder(
   deps: Pick<ProjectDeps, "bb">,
   projectId: string,
   hostId: string,
   folder: RepoFolder,
-): Promise<{ removed: boolean; warning: string | null }> {
+): Effect.Effect<{ removed: boolean; warning: string | null }> {
   const folders = foldersArea(deps.bb);
   const failed = (reason: string) => ({
     removed: false,
     warning: `folder ${folder.path} not removed: ${reason}`,
   });
-  if (folders === null) return failed(NO_FOLDERS);
-  try {
+  if (folders === null) return Effect.succeed(failed(NO_FOLDERS));
+  return Effect.gen(function* () {
     let sourceId = folder.sourceId;
     if (sourceId === null) {
-      const source = await captainSource(deps, projectId, hostId);
+      const source = yield* captainSource(deps, projectId, hostId);
       if ("warning" in source) return failed(source.warning);
       sourceId = source.id;
     }
-    const found = (await folders.list({ projectId, sourceId })).find(
-      (each) => each.path === folder.path,
-    );
-    if (found !== undefined) await folders.remove({ projectId, sourceId, folderId: found.id });
+    const at = { projectId, sourceId };
+    const found = (yield* call(() => folders.list(at))).find((each) => each.path === folder.path);
+    if (found !== undefined) yield* call(() => folders.remove({ ...at, folderId: found.id }));
     return { removed: true, warning: null };
-  } catch (error) {
-    if (httpStatus(error) === 404) return { removed: true, warning: null };
-    return failed(errorMessage(error));
-  }
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.succeed(
+        httpStatus(error) === 404 ? { removed: true, warning: null } : failed(errorMessage(error)),
+      ),
+    ),
+  );
 }
 
-export async function syncCaptainFolders(
+export const syncCaptainFolders = Effect.fnUntraced(function* (
   deps: ProjectDeps,
   captain: Pick<Captain, "threadId" | "homeProjectId" | "ownProject" | "repos">,
   options: {
@@ -184,12 +196,12 @@ export async function syncCaptainFolders(
     drive?: boolean;
     projects?: readonly ProjectWithSources[];
   },
-): Promise<string[]> {
+) {
   if (captain.ownProject !== true) return [];
   const folders = foldersArea(deps.bb);
   if (folders === null) return [`folders not added: ${NO_FOLDERS}`];
   const warnings: string[] = [];
-  try {
+  yield* Effect.gen(function* () {
     const drive: string[] = [];
     if (options.drive !== false) {
       const dir = deps.registry.driveDir(captain.threadId);
@@ -197,13 +209,16 @@ export async function syncCaptainFolders(
       else warnings.push("Drive folder not added: thread storage is not known yet");
     }
     const projects =
-      captain.repos.length > 0 ? await listProjects(deps.bb, options.projects, warnings) : null;
+      captain.repos.length > 0 ? yield* listProjects(deps.bb, options.projects, warnings) : null;
     const repoPaths = collectRepoPaths(captain.repos, options.hostId, projects, warnings);
-    const source = await captainSource(deps, captain.homeProjectId, options.hostId, projects);
-    if ("warning" in source) return [...warnings, `folders not added: ${source.warning}`];
+    const source = yield* captainSource(deps, captain.homeProjectId, options.hostId, projects);
+    if ("warning" in source) {
+      warnings.push(`folders not added: ${source.warning}`);
+      return;
+    }
     const kept = new Set([...drive, ...repoPaths.values()]);
     for (const [bbProjectId, path] of repoPaths) {
-      const warning = await dropMovedFolder(deps, captain, options.hostId, {
+      const warning = yield* dropMovedFolder(deps, captain, options.hostId, {
         bbProjectId,
         path,
         kept,
@@ -212,7 +227,7 @@ export async function syncCaptainFolders(
       warnings.push(warning);
       repoPaths.delete(bbProjectId);
     }
-    const added = await addFolders(folders, captain.homeProjectId, source, [
+    const added = yield* addFolders(folders, captain.homeProjectId, source, [
       ...drive,
       ...repoPaths.values(),
     ]);
@@ -221,25 +236,23 @@ export async function syncCaptainFolders(
       if (!added.listed.has(path)) continue;
       deps.store.setRepoFolder(captain.threadId, bbProjectId, { path, sourceId: source.id });
     }
-  } catch (error) {
-    warnings.push(`folders not synced: ${errorMessage(error)}`);
-  }
+  }).pipe(supervised((error) => warnings.push(`folders not synced: ${errorMessage(error)}`)));
   return warnings;
-}
+});
 
-async function listProjects(
+const listProjects = Effect.fnUntraced(function* (
   bb: Pick<BbPluginApi, "sdk">,
   given: readonly ProjectWithSources[] | undefined,
   warnings: string[],
-): Promise<readonly ProjectWithSources[] | null> {
+) {
   if (given !== undefined) return given;
-  try {
-    return (await bb.sdk.projects.list()) as ProjectWithSources[];
-  } catch (error) {
-    warnings.push(`repo folders not synced: ${errorMessage(error)}`);
-    return null;
-  }
-}
+  return yield* call(() => bb.sdk.projects.list() as Promise<ProjectWithSources[]>).pipe(
+    Effect.catch((error) => {
+      warnings.push(`repo folders not synced: ${errorMessage(error)}`);
+      return Effect.succeed(null);
+    }),
+  );
+});
 
 function collectRepoPaths(
   repos: Captain["repos"],
@@ -261,20 +274,20 @@ function collectRepoPaths(
   return paths;
 }
 
-async function dropMovedFolder(
+const dropMovedFolder = Effect.fnUntraced(function* (
   deps: ProjectDeps,
   captain: Pick<Captain, "threadId" | "homeProjectId">,
   hostId: string,
   repo: { bbProjectId: string; path: string; kept: ReadonlySet<string> },
-): Promise<string | null> {
+) {
   const before = deps.store.repoFolder(captain.threadId, repo.bbProjectId);
   if (before === null || before.path === repo.path) return null;
   if (!repo.kept.has(before.path)) {
-    const removal = await removeFolder(deps, captain.homeProjectId, hostId, before);
+    const removal = yield* removeFolder(deps, captain.homeProjectId, hostId, before);
     if (!removal.removed) {
       return `${removal.warning ?? `folder ${before.path} not removed`}; ${repo.path} is not added until it is; rerun to retry`;
     }
   }
   deps.store.setRepoFolder(captain.threadId, repo.bbProjectId, null);
   return null;
-}
+});

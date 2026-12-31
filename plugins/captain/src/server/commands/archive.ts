@@ -1,12 +1,13 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { CAPTAINS_TAG } from "../../contract/rpc.ts";
-import { withCaptainLock } from "../deadline.ts";
+import { withCaptainLock } from "../locks.ts";
 import type { Captain } from "../registry.ts";
 import { moveTarget, moveThread } from "./home-move.ts";
 import { discardContinuation, invalidateSwitchUi, recheckDispatch } from "./switch-model.ts";
 import { actingFor } from "../caller.ts";
 import { refuseWith, render, type Item } from "../output.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
+import { call } from "../effects.ts";
 
 /** A page of crew per list call; the loop runs until a list comes back empty. */
 const CREW_PAGE = 200;
@@ -36,13 +37,17 @@ export function archiveCommand(deps: CommandDeps) {
         deps.store.requireAvailable(id);
         return archive(deps, captain, json, null);
       }
-      return withCaptainLock(pending.source, async () => {
-        const current = deps.store.modelMove(id);
-        if (current?.successor !== pending.successor || current.message !== pending.message)
-          refuseWith("Captain changed during the move", "check bb captain status --all");
-        if (await moveThread(deps, pending.source)) deps.store.requireAvailable(id);
-        return archive(deps, captain, json, pending);
-      });
+      return deps.run(
+        withCaptainLock(pending.source, () =>
+          call(async () => {
+            const current = deps.store.modelMove(id);
+            if (current?.successor !== pending.successor || current.message !== pending.message)
+              refuseWith("Captain changed during the move", "check bb captain status --all");
+            if (await moveThread(deps, pending.source)) deps.store.requireAvailable(id);
+            return archive(deps, captain, json, pending);
+          }),
+        ),
+      );
     },
   });
 }

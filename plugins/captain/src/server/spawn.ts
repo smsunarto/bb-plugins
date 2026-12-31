@@ -1,3 +1,4 @@
+import { Data, Effect, Option } from "effect";
 import { randomUUID } from "node:crypto";
 import { dispatchRound, holdsSeveralRepos, roundSeed } from "./rounds.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -6,14 +7,15 @@ import type { CommandDeps } from "./commands/deps.ts";
 import {
   crewMetadataPayload,
   findCaptainRepo,
-  memoOnce,
   taskPrefix,
   type CrewMetadata,
   type CrewThread,
   isPassing,
+  isTasksError,
 } from "./crew.ts";
 import { errorMessage } from "../core/errors.ts";
-import { createKeyedLock, mapLimit, withDeadline } from "./deadline.ts";
+import { call, orFail, readOnce, supervised, within, type Work } from "./effects.ts";
+import { keyedLock, type KeyedLock } from "./locks.ts";
 import { rungPresetName } from "./ladder.ts";
 import { setPushLevel } from "./push.ts";
 import type { Captain } from "./registry.ts";
@@ -44,6 +46,7 @@ export type TaskGuard = ReturnType<typeof createTaskGuard>;
 
 type SpawnDeps = Pick<
   CommandDeps,
+  | "run"
   | "bb"
   | "store"
   | "registry"
@@ -63,12 +66,13 @@ export type SpawnEnvironment = Parameters<BbPluginApi["sdk"]["threads"]["spawn"]
 export type SpawnErrorCode = "spawn_target_invalid" | "spawn_failed" | "task_not_found";
 
 /** A crew spawn could not start: wrong team, bad host/worktree target, or bb refusal. */
-export class SpawnError extends Error {
+export class SpawnError extends Data.TaggedError("SpawnError")<{
   readonly code: SpawnErrorCode;
-  constructor(code: SpawnErrorCode, message: string, options?: { cause?: unknown }) {
-    super(message, options);
-    this.name = "SpawnError";
-    this.code = code;
+  readonly message: string;
+  readonly cause?: unknown;
+}> {
+  constructor(code: SpawnErrorCode, message: string, options: { cause?: unknown } = {}) {
+    super({ code, message, ...options });
   }
 }
 
@@ -179,18 +183,17 @@ export const managedWorktree = (hostId: string, baseBranch: string | null): Spaw
   },
 });
 
-const sdkWithDeadline = <T>(
+const sdkRead = <A>(
   what: string,
-  sdkRead: (signal: AbortSignal) => Promise<T>,
-  signal: AbortSignal | undefined,
-): Promise<T> =>
-  withDeadline(sdkRead, SPAWN_SDK_DEADLINE_MS, signal).catch((error: unknown) => {
-    if (signal?.aborted) throw error instanceof Error ? error : new Error(String(error));
-    if (error instanceof SpawnError) throw error;
-    throw new SpawnError("spawn_failed", `Could not ${what}: ${errorMessage(error)}`, {
-      cause: error,
-    });
-  });
+  read: (signal: AbortSignal) => Promise<A>,
+): Effect.Effect<A, SpawnError> =>
+  call(read).pipe(
+    within(SPAWN_SDK_DEADLINE_MS),
+    Effect.mapError(
+      (cause) =>
+        new SpawnError("spawn_failed", `Could not ${what}: ${errorMessage(cause)}`, { cause }),
+    ),
+  );
 
 /**
  * A role without a pinned machine runs where the linked bb project lives: its
@@ -203,80 +206,71 @@ const sdkWithDeadline = <T>(
  * branch, on the role's pinned machine or where the project lives.
  */
 export type SpawnReadCache = {
-  hostList(): Promise<Awaited<ReturnType<BbPluginApi["sdk"]["hosts"]["list"]>> | null>;
+  hostList: Effect.Effect<Awaited<ReturnType<BbPluginApi["sdk"]["hosts"]["list"]>> | null>;
   project(
     projectId: string,
-  ): Promise<Awaited<ReturnType<BbPluginApi["sdk"]["projects"]["get"]>> | null>;
+  ): Effect.Effect<Awaited<ReturnType<BbPluginApi["sdk"]["projects"]["get"]>> | null>;
 };
 
-async function readCachedOrSdk<T>(
+/** What the rung checks already read, or a read of its own. */
+const readCachedOrSdk = <A>(
   what: string,
-  cache: SpawnReadCache | undefined,
-  fromCache: (cache: SpawnReadCache) => Promise<T | null>,
-  sdkRead: (signal: AbortSignal) => Promise<T>,
-  signal: AbortSignal | undefined,
-): Promise<T> {
-  if (cache === undefined) return sdkWithDeadline(what, sdkRead, signal);
-  const cached = await fromCache(cache);
-  signal?.throwIfAborted();
-  if (cached === null) throw new SpawnError("spawn_failed", `Could not ${what}`);
-  return cached;
-}
+  cached: Effect.Effect<A | null> | undefined,
+  read: (signal: AbortSignal) => Promise<A>,
+): Effect.Effect<A, SpawnError> =>
+  cached === undefined
+    ? sdkRead(what, read)
+    : Effect.flatMap(cached, (known) =>
+        known === null
+          ? Effect.fail(new SpawnError("spawn_failed", `Could not ${what}`))
+          : Effect.succeed(known),
+      );
 
-async function resolveProjectDefaultOnHost(
+const resolveProjectDefaultOnHost = Effect.fnUntraced(function* (
   bb: Pick<BbPluginApi, "sdk">,
   bbProjectId: string,
   hostId: string,
-  signal: AbortSignal | undefined,
-): Promise<SpawnEnvironment> {
-  const config = await sdkWithDeadline(
-    "read bb server config",
-    () => bb.sdk.system.config(),
-    signal,
-  );
-  if (hostId === config.primaryHostId) return { type: "project-default" };
+) {
+  const config = yield* sdkRead("read bb server config", () => bb.sdk.system.config());
+  if (hostId === config.primaryHostId) return PROJECT_DEFAULT;
   const branchTarget: SpawnEnvironment = {
     type: "host",
     hostId,
     workspace: { type: "unmanaged", path: null },
   };
-  const { defaultWorktreeBaseBranch } = await withDeadline(
-    (sig) => bb.sdk.projects.branches({ projectId: bbProjectId, hostId, limit: "1", signal: sig }),
-    SPAWN_SDK_DEADLINE_MS,
-    signal,
-  ).catch((error: unknown) => mapSpawnTargetError(bb, error, branchTarget, signal));
+  const { defaultWorktreeBaseBranch } = yield* call((signal) =>
+    bb.sdk.projects.branches({ projectId: bbProjectId, hostId, limit: "1", signal }),
+  ).pipe(
+    within(SPAWN_SDK_DEADLINE_MS),
+    Effect.catch((error) => spawnTargetError(bb, error, branchTarget)),
+  );
   return defaultWorktreeBaseBranch === null
     ? branchTarget
     : managedWorktree(hostId, defaultWorktreeBaseBranch);
-}
+});
 
-export async function presetSpawnEnvironment(
+const PROJECT_DEFAULT: SpawnEnvironment = { type: "project-default" };
+
+export const presetSpawnEnvironment = Effect.fnUntraced(function* (
   bb: Pick<BbPluginApi, "sdk">,
   defaults: Pick<RoleExecutionDefaults, "machineId" | "environmentKind" | "baseBranch">,
   bbProjectId: string,
   baseBranchOverride: string | undefined,
   cache?: SpawnReadCache,
-  signal?: AbortSignal,
-): Promise<SpawnEnvironment> {
+) {
   const baseBranch = baseBranchOverride ?? defaults.baseBranch;
   if (defaults.machineId !== null) return managedWorktree(defaults.machineId, baseBranch);
 
-  const project = await readCachedOrSdk(
+  const project = yield* readCachedOrSdk(
     `read bb project ${bbProjectId}`,
-    cache,
-    (c) => c.project(bbProjectId),
-    (sig) => bb.sdk.projects.get({ projectId: bbProjectId, signal: sig }),
-    signal,
+    cache?.project(bbProjectId),
+    (signal) => bb.sdk.projects.get({ projectId: bbProjectId, signal }),
   );
   const projectDefault =
     defaults.environmentKind === "project-default" && baseBranchOverride === undefined;
-  if (projectDefault && project.kind === "personal") return { type: "project-default" };
-  const hosts = await readCachedOrSdk(
-    "read machine list",
-    cache,
-    (c) => c.hostList(),
-    (sig) => bb.sdk.hosts.list({ signal: sig }),
-    signal,
+  if (projectDefault && project.kind === "personal") return PROJECT_DEFAULT;
+  const hosts = yield* readCachedOrSdk("read machine list", cache?.hostList, (signal) =>
+    bb.sdk.hosts.list({ signal }),
   );
   const source = findConnectedSource(project, hosts);
   if (!source) {
@@ -287,12 +281,12 @@ export async function presetSpawnEnvironment(
       offline.length === 0
         ? `bb project "${project.name}" has no source folder on any machine`
         : `bb project "${project.name}" has no source folder on a connected machine; it lives on ${offline.join(", ")}`;
-    throw new SpawnError("spawn_target_invalid", reason);
+    return yield* Effect.fail(new SpawnError("spawn_target_invalid", reason));
   }
   return projectDefault
-    ? resolveProjectDefaultOnHost(bb, bbProjectId, source.hostId, signal)
+    ? yield* resolveProjectDefaultOnHost(bb, bbProjectId, source.hostId)
     : managedWorktree(source.hostId, baseBranch);
-}
+});
 
 const SPAWN_TARGET_ERROR_CODES = new Set([
   "host_not_found",
@@ -315,13 +309,12 @@ function isSpawnTargetError(error: unknown): error is Error {
   );
 }
 
-async function mapSpawnTargetError(
+/** bb's refusal of a spawn or its target as a `SpawnError` that names the machine. */
+const spawnTargetError = Effect.fnUntraced(function* (
   bb: Pick<BbPluginApi, "sdk">,
-  error: unknown,
+  error: Error,
   environment: SpawnEnvironment,
-  signal?: AbortSignal,
-): Promise<never> {
-  if (signal?.aborted) throw error;
+): Effect.fn.Return<never, SpawnError> {
   if (
     environment.type === "host" &&
     environment.hostId !== undefined &&
@@ -329,42 +322,38 @@ async function mapSpawnTargetError(
     isSpawnTargetError(error)
   ) {
     const { hostId, workspace } = environment;
-    const machine = await withDeadline(
-      (sig) => bb.sdk.hosts.get({ hostId, signal: sig }),
-      SPAWN_SDK_DEADLINE_MS,
-      signal,
-    )
-      .then((host) => host.name)
-      .catch(() => hostId);
+    const machine = yield* call((signal) => bb.sdk.hosts.get({ hostId, signal })).pipe(
+      within(SPAWN_SDK_DEADLINE_MS),
+      Effect.match({ onSuccess: (host) => host.name, onFailure: () => hostId }),
+    );
     const target =
       workspace.type === "managed-worktree"
         ? `create a worktree on ${machine} from ${workspace.baseBranch.kind === "named" ? workspace.baseBranch.name : "the default branch"}`
         : `open the project folder on ${machine}`;
     const detail = error.message.replace(/^HTTP \d+:\s*/u, "");
-    throw new SpawnError("spawn_target_invalid", `Could not ${target}: ${detail}`, {
+    return yield* new SpawnError("spawn_target_invalid", `Could not ${target}: ${detail}`, {
       cause: error,
     });
   }
-  if (error instanceof SpawnError) throw error;
-  throw new SpawnError("spawn_failed", errorMessage(error), { cause: error });
-}
+  if (error instanceof SpawnError) return yield* error;
+  return yield* new SpawnError("spawn_failed", errorMessage(error), { cause: error });
+});
 
 /** Per-task guard: runs on one task wait for each other; different tasks run in parallel. */
 export function createTaskGuard() {
   const running = new Map<string, Promise<unknown>>();
-  const lock = createKeyedLock(running);
+  const lock = keyedLock(running);
   // A free lock can still have run work since dispatch read crew. Track completions
   // even on failure (a lost spawn reply can leave a thread). One counter avoids
   // retaining task IDs. Unrelated completions only cause an extra validation.
   let revision = 0;
-  const guard: typeof lock = (key, work) =>
-    lock(key, async (waited) => {
-      try {
-        return await work(waited);
-      } finally {
-        revision++;
-      }
-    });
+  const guard: KeyedLock = (key, work) =>
+    lock(key, (waited) =>
+      Effect.ensuring(
+        Effect.suspend(() => work(waited)),
+        Effect.sync(() => void revision++),
+      ),
+    );
   return Object.assign(guard, {
     revision: () => revision,
     /** Whether work on this key runs, for a caller that would sooner come back later. */
@@ -399,54 +388,63 @@ export function checkOwnedProject(
   return { ok: true, project };
 }
 
-/** `checkOwnedProject`, thrown as a `SpawnError`. */
-function verifyOwnedProject(
+/** `checkOwnedProject`, failing with a `SpawnError`. */
+function ownedProject(
   expectedRepo: Repo,
   task: Pick<TasksTask, "key" | "projectId">,
   projects: readonly TasksProject[],
-) {
+): Effect.Effect<TasksProject, SpawnError> {
   const result = checkOwnedProject(expectedRepo, task, projects);
-  if (!result.ok) throw new SpawnError(result.code, result.reason);
-  return result;
+  return result.ok
+    ? Effect.succeed(result.project)
+    : Effect.fail(new SpawnError(result.code, result.reason));
 }
 
-function executionRepo(captain: Captain, id: string) {
-  const repo = captain.repos.find((r) => r.bbProjectId === id);
-  if (!repo)
-    throw new SpawnError(
-      "spawn_failed",
-      "Unregistered checkout project " + id + " (check bb captain repo list)",
-    );
-  return repo;
-}
-function requireCaptainRepo(captain: Captain, taskKey: string, projectId?: string): Repo {
-  const repo = findCaptainRepo(captain, taskKey, projectId);
-  if (!repo) throw new SpawnError("spawn_failed", `${taskKey} is not in this Captain's repos`);
-  return repo;
-}
+const repoOr = (repo: Repo | undefined, missing: string): Effect.Effect<Repo, SpawnError> =>
+  repo ? Effect.succeed(repo) : Effect.fail(new SpawnError("spawn_failed", missing));
 
-async function readSpawnContext(
+const executionRepo = (captain: Captain, id: string) =>
+  repoOr(
+    captain.repos.find((repo) => repo.bbProjectId === id),
+    `Unregistered checkout project ${id} (check bb captain repo list)`,
+  );
+
+const captainRepo = (captain: Captain, taskKey: string, projectId?: string) =>
+  repoOr(findCaptainRepo(captain, taskKey, projectId), `${taskKey} is not in this Captain's repos`);
+
+/** The Captain's repos in Linear, listed once for whoever asks. */
+export type ProjectList = Work<TasksProject[]>;
+
+const readSpawnContext = Effect.fnUntraced(function* (
   deps: Pick<SpawnDeps, "tasks">,
   expectedRepo: Repo,
   input: SeedOptions & {
     taskId: string;
     task?: TasksTask;
-    listProjects?: () => Promise<TasksProject[]>;
+    listProjects?: ProjectList;
   },
 ) {
   const review = input.role === "review";
-  const files = review ? undefined : await deps.tasks.allAttachments(input.taskId);
-  const [task, projects, subtasks, taskAttachments, comments] = await Promise.all([
-    input.task ?? deps.tasks.getTask(input.taskId),
-    input.listProjects?.() ?? deps.tasks.listProjects(),
-    deps.tasks.listSubtasks(input.taskId),
-    review && !input.neutralAttachmentIds?.length
-      ? []
-      : (files?.filter((a) => !a.commentId) ?? deps.tasks.listAttachments(input.taskId)),
-    review ? [] : deps.tasks.listComments(input.taskId, undefined, files),
-  ]);
-  if (task === null) throw new SpawnError("task_not_found", `Task not found: ${input.taskId}`);
-  const { project } = verifyOwnedProject(expectedRepo, task, projects);
+  const files = review ? undefined : yield* call(() => deps.tasks.allAttachments(input.taskId));
+  const [task, projects, subtasks, taskAttachments, comments] = yield* Effect.all(
+    [
+      input.task ? Effect.succeed(input.task) : call(() => deps.tasks.getTask(input.taskId)),
+      input.listProjects ?? call(() => deps.tasks.listProjects()),
+      call(() => deps.tasks.listSubtasks(input.taskId)),
+      files
+        ? Effect.succeed(files.filter((a) => !a.commentId))
+        : input.neutralAttachmentIds?.length
+          ? call(() => deps.tasks.listAttachments(input.taskId))
+          : Effect.succeed([]),
+      files
+        ? call(() => deps.tasks.listComments(input.taskId, undefined, files))
+        : Effect.succeed([]),
+    ],
+    { concurrency: "unbounded" },
+  );
+  if (task === null)
+    return yield* new SpawnError("task_not_found", `Task not found: ${input.taskId}`);
+  const project = yield* ownedProject(expectedRepo, task, projects);
   return {
     task,
     project,
@@ -454,7 +452,7 @@ async function readSpawnContext(
     attachments: review ? taskAttachments : collectAttachments(taskAttachments, comments),
     recentComments: comments.slice(-5),
   };
-}
+});
 
 const NOT_STARTED: readonly string[] = ["backlog", "todo"];
 
@@ -462,52 +460,50 @@ const NOT_STARTED: readonly string[] = ["backlog", "todo"];
  * Move a task to `in_progress` when Linear says now that it is `backlog` or
  * `todo`: `task` can be older than a change by the user, whose word stands.
  */
-async function advanceTaskToInProgress(
+const advanceTaskToInProgress = Effect.fnUntraced(function* (
   deps: Pick<SpawnDeps, "tasks">,
   captain: Pick<Captain, "name">,
   task: Pick<TasksTask, "id" | "key" | "status">,
-  signal?: AbortSignal,
-): Promise<{ note: string | null; owed: TasksError | null }> {
-  signal?.throwIfAborted();
+): Effect.fn.Return<{ note: string | null; owed: TasksError | null }, Error> {
   if (!NOT_STARTED.includes(task.status))
-    return { note: await delegateTask(deps.tasks, task, "app", signal), owed: null };
-  try {
-    await deps.tasks.updateTaskStatus({
+    return {
+      note: yield* call((signal) => delegateTask(deps.tasks, task, "app", signal)),
+      owed: null,
+    };
+  return yield* call(() =>
+    deps.tasks.updateTaskStatus({
       delegate: "app",
       taskId: task.id,
       status: "in_progress",
       from: NOT_STARTED,
       authorName: `${captain.name} Captain`,
-    });
-    return { note: null, owed: null };
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    if (error instanceof TasksError && isPassing(error)) return { note: null, owed: error };
-    return {
-      note: `warning: ${task.key} stayed ${task.status}: ${errorMessage(error)}`,
-      owed: null,
-    };
-  }
-}
+    }),
+  ).pipe(
+    Effect.match({
+      onSuccess: () => ({ note: null, owed: null }),
+      onFailure: (error) =>
+        isTasksError(error) && isPassing(error)
+          ? { note: null, owed: error }
+          : {
+              note: `warning: ${task.key} stayed ${task.status}: ${errorMessage(error)}`,
+              owed: null,
+            },
+    }),
+  );
+});
 
-/** Set a crew thread's push level with a deadline, returning a warning line instead of throwing. */
-export async function applyPushLevel(
+/** Set a crew thread's push level with a deadline, answering with a warning line when it is not set. */
+export const applyPushLevel = (
   bb: Pick<BbPluginApi, "sdk">,
   threadId: string,
-  signal?: AbortSignal,
-): Promise<string | null> {
-  try {
-    const warning = await withDeadline(
-      (sig) => setPushLevel(bb, threadId, sig),
-      SPAWN_SDK_DEADLINE_MS,
-      signal,
-    );
-    return warning === null ? null : `warning: ${warning}`;
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    return `warning: push level not set: ${errorMessage(error)}`;
-  }
-}
+): Effect.Effect<string | null> =>
+  call((signal) => setPushLevel(bb, threadId, signal)).pipe(
+    within(SPAWN_SDK_DEADLINE_MS),
+    Effect.match({
+      onSuccess: (warning) => (warning === null ? null : `warning: ${warning}`),
+      onFailure: (error) => `warning: push level not set: ${errorMessage(error)}`,
+    }),
+  );
 
 /**
  * True when a child carries this Captain's crew metadata and its link or its
@@ -599,49 +595,39 @@ const notLinked = (error: Error): LinkResult => ({
 });
 
 /** Move the task on, and only then count the thread as attached: until then it is finished again. */
-export async function finishCrew(
+export const finishCrew = Effect.fnUntraced(function* (
   deps: Pick<SpawnDeps, "tasks" | "store" | "now">,
   captain: Pick<Captain, "name">,
   task: Pick<TasksTask, "id" | "key" | "status">,
   threadId: string,
-  signal?: AbortSignal,
-): Promise<LinkResult> {
-  const { note, owed } = await advanceTaskToInProgress(deps, captain, task, signal);
+): Effect.fn.Return<LinkResult, Error> {
+  const { note, owed } = yield* advanceTaskToInProgress(deps, captain, task);
   if (owed) return { notes: [], unfinished: { steps: ["status"], error: owed } };
-  signal?.throwIfAborted();
+
   deps.store.markCrewAttached(threadId, deps.now());
   return { notes: note === null ? [] : [note], unfinished: null };
-}
+});
 
 /** Link a recorded thread to its task in Linear and move the task to `in_progress`. */
-async function linkCrew(
+const linkCrew = Effect.fnUntraced(function* (
   deps: Pick<SpawnDeps, "tasks" | "store" | "now">,
   captain: Pick<Captain, "name">,
   task: Pick<TasksTask, "id" | "key" | "status">,
   threadId: string,
-  signal?: AbortSignal,
-): Promise<LinkResult> {
+) {
   const { role, rung } = deps.store.crewRole(threadId)!;
-  try {
-    await deps.tasks.attachThread(
-      {
-        taskId: task.id,
-        threadId,
-        presetName: rung === null ? ROLE_SPECS[role].label : rungPresetName(role, rung),
-      },
-      signal,
-    );
-  } catch (error) {
-    if (signal?.aborted || !(error instanceof TasksError)) throw error;
-    return notLinked(error);
-  }
-  return finishCrew(deps, captain, task, threadId, signal);
-}
+  const presetName = rung === null ? ROLE_SPECS[role].label : rungPresetName(role, rung);
+  return yield* call((signal) =>
+    deps.tasks.attachThread({ taskId: task.id, threadId, presetName }, signal),
+  ).pipe(
+    Effect.andThen(finishCrew(deps, captain, task, threadId)),
+    Effect.catchIf(isTasksError, (error) => Effect.succeed(notLinked(error))),
+  );
+});
 
 export type ReconcileOptions = {
   knownTasks?: ReadonlyMap<string, TasksTask>;
-  listProjects?: () => Promise<TasksProject[]>;
-  signal?: AbortSignal;
+  listProjects?: ProjectList;
 };
 
 /**
@@ -650,58 +636,52 @@ export type ReconcileOptions = {
  * one Captain recorded. A thread with no record, from before `crew_starts`, is
  * recorded from its metadata once Linear confirms the task is in this Captain's repos.
  */
-export async function reconcileCrewMember(
+export const reconcileCrewMember = Effect.fnUntraced(function* (
   deps: SpawnDeps,
   captain: Captain,
   { meta, thread }: Pick<CrewThread, "meta" | "thread">,
   options: ReconcileOptions = {},
-): Promise<LinkResult> {
+) {
   const { threadId: captainId } = captain;
   if (!isNeverAttachedCrew(deps, captainId, thread, meta) || meta === null) return LINKED;
-  const { signal } = options;
-  signal?.throwIfAborted();
   const bindings = crewBindings(deps.store, captainId, thread.id);
   const recorded = bindings.find((bound) => bound.taskId === meta.taskId) ?? bindings[0];
   const { taskId, taskKey } = recorded ?? meta;
-  const link = async (): Promise<LinkResult> => {
-    const issue = await deps.tasks.forCaptain(captainId).getTask(taskId);
-    if (!issue) throw new SpawnError("task_not_found", `Task not found: ${taskId}`);
-    const teamRepo = requireCaptainRepo(captain, taskKey, issue.projectId);
+  const link = Effect.gen(function* () {
+    const issue = yield* call(() => deps.tasks.forCaptain(captainId).getTask(taskId));
+    if (!issue) return yield* new SpawnError("task_not_found", `Task not found: ${taskId}`);
+    const teamRepo = yield* captainRepo(captain, taskKey, issue.projectId);
     const tasks = tasksFor(deps.tasks, captainId, teamRepo.bbProjectId);
     const task = options.knownTasks?.get(taskId) ?? issue;
-    const projects = await (options.listProjects?.() ?? tasks.listProjects());
-    signal?.throwIfAborted();
-    verifyOwnedProject(teamRepo, task, projects);
-    executionRepo(captain, thread.projectId);
+    const projects = yield* options.listProjects ?? call(() => tasks.listProjects());
+    yield* ownedProject(teamRepo, task, projects);
+    yield* executionRepo(captain, thread.projectId);
     if (!recorded) deps.store.transaction(() => recordCrew(deps, thread, meta));
-    return linkCrew({ ...deps, tasks }, captain, task, thread.id, signal);
-  };
-  const result = await link().catch((error: unknown) => {
-    if (signal?.aborted || !(error instanceof TasksError)) throw error;
-    return notLinked(error);
+    return yield* linkCrew({ ...deps, tasks }, captain, task, thread.id);
   });
+  const result = yield* link.pipe(
+    Effect.catchIf(isTasksError, (error) => Effect.succeed(notLinked(error))),
+  );
   // Once, when it is finished: on each try it would undo the user's choice.
-  const push = result.unfinished === null ? await applyPushLevel(deps.bb, thread.id, signal) : null;
-  signal?.throwIfAborted();
+  const push = result.unfinished === null ? yield* applyPushLevel(deps.bb, thread.id) : null;
   return { ...result, notes: [...result.notes, ...(push === null ? [] : [push])] };
-}
+});
 
 /**
  * The background check's part: finish every start of this Captain that is not
  * finished, within a bounded time and concurrency. Left for a later pass: a
- * task another command works on, and crew the user stopped. Errors are logged per thread; an outer abort rethrows immediately.
+ * task another command works on, and crew the user stopped. Errors are logged per thread.
  */
-export async function reconcileCrew(
+export const reconcileCrew = Effect.fnUntraced(function* (
   deps: SpawnDeps,
   captain: Captain,
   crew: readonly CrewThread[],
   options: {
-    listProjects?: () => Promise<TasksProject[]>;
-    signal?: AbortSignal;
+    listProjects?: ProjectList;
     budgetMs?: number;
     concurrency?: number;
   } = {},
-): Promise<void> {
+) {
   const todo = crew.filter(
     ({ thread, meta }) =>
       meta !== null &&
@@ -710,52 +690,39 @@ export async function reconcileCrew(
       !deps.taskGuard.busy(meta.taskId),
   );
   if (todo.length === 0) return;
-  const listProjects = options.listProjects ?? memoOnce(() => deps.tasks.listProjects());
-  const budgetMs = options.budgetMs ?? RECONCILE_BUDGET_MS;
-  const concurrency = Math.max(1, options.concurrency ?? RECONCILE_CONCURRENCY);
-  try {
-    await withDeadline(
-      (scoped) =>
-        mapLimit(
-          todo,
-          concurrency,
-          async (member) => {
-            const { taskId, taskKey } = member.meta!;
-            const paused = (error: unknown) =>
-              deps.bb.log.warn(
-                `reconcile for ${member.thread.id} (${taskKey}) paused, next pass retries: ${errorMessage(error)}`,
-              );
-            try {
-              const { notes, unfinished } = await deps.taskGuard(taskId, () =>
-                reconcileCrewMember(deps, captain, member, { listProjects, signal: scoped }),
-              );
-              for (const note of notes) deps.bb.log.info(note);
-              if (unfinished) paused(unfinished.error);
-            } catch (error) {
-              if (options.signal?.aborted) throw error;
-              if (!scoped.aborted) paused(error);
-            }
-          },
-          scoped,
-        ),
-      budgetMs,
-      options.signal,
-    );
-  } catch (error) {
-    if (options.signal?.aborted) throw error;
+  const listProjects = options.listProjects ?? readOnce(call(() => deps.tasks.listProjects()));
+  const reconcile = (member: CrewThread) => {
+    const { taskId, taskKey } = member.meta!;
+    const paused = (error: Error) =>
+      deps.bb.log.warn(
+        `reconcile for ${member.thread.id} (${taskKey}) paused, next pass retries: ${errorMessage(error)}`,
+      );
+    return deps
+      .taskGuard(taskId, () => reconcileCrewMember(deps, captain, member, { listProjects }))
+      .pipe(
+        Effect.map(({ notes, unfinished }) => {
+          for (const note of notes) deps.bb.log.info(note);
+          if (unfinished) paused(unfinished.error);
+        }),
+        supervised(paused),
+      );
+  };
+  const finished = yield* Effect.forEach(todo, reconcile, {
+    concurrency: Math.max(1, options.concurrency ?? RECONCILE_CONCURRENCY),
+  }).pipe(Effect.timeoutOption(options.budgetMs ?? RECONCILE_BUDGET_MS));
+  if (Option.isNone(finished))
     deps.bb.log.warn(
       `reconcile for ${captain.threadId} reached its time budget; next pass continues`,
     );
-  }
-}
+});
 
 /**
  * Start one crew thread through bb, record it, link it to its task and set its
- * push level. Throws only when no thread is known to run: `StartPendingError`
+ * push level. Fails only when no thread is known to run: `StartPendingError`
  * while bb may still create one, anything else when it will not. What Linear
  * did not confirm for a thread that runs comes back as `unfinished`.
  */
-export async function spawnCrew(
+export const spawnCrew = Effect.fnUntraced(function* (
   deps: SpawnDeps,
   captain: Captain,
   start: {
@@ -782,18 +749,14 @@ export async function spawnCrew(
     /** Optional memoized host/project reader shared with rung checks. */
     cache?: SpawnReadCache;
     /** Optional memoized Tasks project list shared across units in one dispatch or pass. */
-    listProjects?: () => Promise<TasksProject[]>;
-    /** Optional abort signal (from background fallback pass) checked before SDK and store writes. */
-    signal?: AbortSignal;
+    listProjects?: ProjectList;
   },
-): Promise<LinkResult & { threadId: string }> {
-  const { signal } = start;
-  signal?.throwIfAborted();
-  const teamRepo = requireCaptainRepo(captain, start.taskKey, start.task?.projectId);
-  const { bbProjectId } = executionRepo(captain, start.bbProjectId ?? teamRepo.bbProjectId);
+): Effect.fn.Return<{ threadId: string } & LinkResult, Error> {
+  const teamRepo = yield* captainRepo(captain, start.taskKey, start.task?.projectId);
+  const { bbProjectId } = yield* executionRepo(captain, start.bbProjectId ?? teamRepo.bbProjectId);
   deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId, teamRepo.bbProjectId) };
   const open = start.again ? null : openStart(deps, captain.threadId, start.taskId, start.role);
-  if (open) throw open;
+  if (open) return yield* open;
   // Read before the spawn: the new session's CREW.md holds at least these rules.
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   // The task's branch may be in another repo than the worktree, so Review fetches it itself.
@@ -802,38 +765,42 @@ export async function spawnCrew(
       ? { defaults: { ...start.defaults, environmentKind: "new-worktree" as const } }
       : start;
   deps.registry.setPending(captain.threadId, start.taskKey, start.role, start.known);
-  try {
-    const [contextResult, envResult] = await Promise.allSettled([
-      readSpawnContext(deps, teamRepo, {
-        role: start.role,
-        neutralAttachmentIds: start.neutralAttachmentIds,
-        taskId: start.taskId,
-        task: start.task,
-        listProjects: start.listProjects,
-      }),
-      presetSpawnEnvironment(deps.bb, defaults, bbProjectId, baseBranch, start.cache, signal),
-    ]);
-    signal?.throwIfAborted();
-    if (contextResult.status === "rejected") throw contextResult.reason;
-    if (envResult.status === "rejected") throw envResult.reason;
-    const context = contextResult.value;
-    const environment = envResult.value;
+  const launch = Effect.gen(function* () {
+    // Both to their end: what is wrong with the task is told before what is wrong with the machine.
+    const [read, target] = yield* Effect.all(
+      [
+        readSpawnContext(deps, teamRepo, {
+          role: start.role,
+          neutralAttachmentIds: start.neutralAttachmentIds,
+          taskId: start.taskId,
+          task: start.task,
+          listProjects: start.listProjects,
+        }).pipe(Effect.result),
+        presetSpawnEnvironment(deps.bb, defaults, bbProjectId, baseBranch, start.cache).pipe(
+          Effect.result,
+        ),
+      ],
+      { concurrency: "unbounded" },
+    );
+    const context = yield* Effect.fromResult(read);
+    const environment = yield* Effect.fromResult(target);
     const round =
       start.role === "review"
-        ? await dispatchRound(
-            deps,
-            captain,
-            context.task,
-            start.baseBranch ?? "",
-            start.baseline ?? null,
-            reviewFixtures(context.attachments, start.neutralAttachmentIds).map((a) => a.id),
-            environment.type === "host" ? (environment.hostId ?? null) : null,
-            start.restarts,
-            bbProjectId,
-            { again: start.again, afterAsk: start.afterAsk },
+        ? yield* call(() =>
+            dispatchRound(
+              deps,
+              captain,
+              context.task,
+              start.baseBranch ?? "",
+              start.baseline ?? null,
+              reviewFixtures(context.attachments, start.neutralAttachmentIds).map((a) => a.id),
+              environment.type === "host" ? (environment.hostId ?? null) : null,
+              start.restarts,
+              bbProjectId,
+              { again: start.again, afterAsk: start.afterAsk },
+            ),
           )
         : null;
-    signal?.throwIfAborted();
     const crew = {
       captainId: captain.threadId,
       taskId: context.task.id,
@@ -845,59 +812,70 @@ export async function spawnCrew(
     const { restarts } = start;
     const id = randomUUID();
     const row = { ...crew, id, ruleId: rulesInCrewMd, round, restarts: restarts ?? null };
-    const thread = await startThread(deps, row, signal, () =>
-      deps.bb.sdk.threads.spawn({
-        projectId: bbProjectId,
-        environment,
-        parentThreadId: captain.threadId,
-        parentNotifications: "stuck",
-        senderThreadId: captain.threadId,
-        providerId: start.spec.providerId,
-        model: start.spec.model,
-        reasoningLevel: start.spec.reasoningLevel,
-        ...(start.spec.serviceTier === undefined ? {} : { serviceTier: start.spec.serviceTier }),
-        permissionMode: start.defaults.permissionMode,
-        title: crewThreadTitle(context.task),
-        prompt: buildSeedPrompt({
-          ...context,
-          bbProjectId,
-          role: start.role,
-          neutralAttachmentIds: start.neutralAttachmentIds,
-          baseBranch: baseBranch ?? defaults.baseBranch ?? undefined,
-          presetInstructions: start.defaults.instructions,
-          extraInstructions:
-            deps.files.read("crew-recovery", { role: ROLE_SPECS[start.role].label }) +
-            (round ? "\n\n" + roundSeed(deps, round) : ""),
+    const thread = yield* startThread(
+      deps,
+      row,
+      call(() =>
+        deps.bb.sdk.threads.spawn({
+          projectId: bbProjectId,
+          environment,
+          parentThreadId: captain.threadId,
+          parentNotifications: "stuck",
+          senderThreadId: captain.threadId,
+          providerId: start.spec.providerId,
+          model: start.spec.model,
+          reasoningLevel: start.spec.reasoningLevel,
+          ...(start.spec.serviceTier === undefined ? {} : { serviceTier: start.spec.serviceTier }),
+          permissionMode: start.defaults.permissionMode,
+          title: crewThreadTitle(context.task),
+          prompt: buildSeedPrompt({
+            ...context,
+            bbProjectId,
+            role: start.role,
+            neutralAttachmentIds: start.neutralAttachmentIds,
+            baseBranch: baseBranch ?? defaults.baseBranch ?? undefined,
+            presetInstructions: start.defaults.instructions,
+            extraInstructions:
+              deps.files.read("crew-recovery", { role: ROLE_SPECS[start.role].label }) +
+              (round ? "\n\n" + roundSeed(deps, round) : ""),
+          }),
+          pluginMetadata: crewMetadataPayload({
+            ...crew,
+            issueId: crew.taskId,
+            issueKey: crew.taskKey,
+            restarts,
+            start: id,
+          }),
         }),
-        pluginMetadata: crewMetadataPayload({
-          ...crew,
-          issueId: crew.taskId,
-          issueKey: crew.taskKey,
-          restarts,
-          start: id,
-        }),
-      }),
-    ).catch((error: unknown) => {
-      if (error instanceof StartPendingError) throw error;
-      return mapSpawnTargetError(deps.bb, error, environment, signal);
-    });
-    const [link, push] = await Promise.all([
-      linkCrew(deps, captain, context.task, thread.id, signal).catch((error: unknown) => {
+      ),
+    ).pipe(
+      Effect.catch((error): Effect.Effect<never, Error> =>
+        error instanceof StartPendingError
+          ? Effect.fail(error)
+          : spawnTargetError(deps.bb, error, environment),
+      ),
+    );
+    const [link, push] = yield* Effect.all(
+      [
         // The thread runs, so not even an unforeseen fault may read as a failed start.
-        if (signal?.aborted || !(error instanceof Error)) throw error;
-        return notLinked(error);
-      }),
-      applyPushLevel(deps.bb, thread.id, signal),
-    ]);
+        linkCrew(deps, captain, context.task, thread.id).pipe(
+          orFail,
+          Effect.catch((error) => Effect.succeed(notLinked(error))),
+        ),
+        applyPushLevel(deps.bb, thread.id),
+      ],
+      { concurrency: "unbounded" },
+    );
     return {
       threadId: thread.id,
       notes: [...link.notes, ...(push === null ? [] : [push])],
       unfinished: link.unfinished,
     };
-  } finally {
-    deps.registry.clearPending(captain.threadId, start.taskKey);
-  }
-}
+  });
+  return yield* launch.pipe(
+    Effect.ensuring(Effect.sync(() => deps.registry.clearPending(captain.threadId, start.taskKey))),
+  );
+});
 
 /** Adopted threads need the role contract explicitly. */
 export const roleContract = (deps: Pick<CommandDeps, "files">, role: Role): string =>

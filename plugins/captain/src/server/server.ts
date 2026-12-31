@@ -14,6 +14,7 @@ import { createIssues } from "./issues.ts";
 import { createRegistry } from "./registry.ts";
 import { createRoutines } from "./routines.ts";
 import { registerRpc } from "./rpc.ts";
+import { captainRuntime } from "./runtime.ts";
 import { createShipDataProvider, createShipService, type ShipDataProvider } from "./ship-data.ts";
 import { createTaskGuard } from "./spawn.ts";
 import { holdStopped } from "./stopped.ts";
@@ -84,6 +85,7 @@ function warnOn(promise: Promise<unknown>, label: string, warn: (message: string
 
 /** Wires the plugin; holds no logic of its own. Returns the parts tests drive. */
 export async function start(bb: BbPluginApi, options: StartOptions = {}) {
+  const { entry, run, fork } = await captainRuntime(bb);
   const store = openStore(bb);
   registerEvidence(bb, store);
   registerItemImages(bb, store);
@@ -96,6 +98,8 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   const { tasks, native, client } = buildTasks(bb, store, registry, now, warn, options);
   const issues = createIssues({ bb, store, tasks, now });
   const routines = createRoutines({
+    run,
+    fork,
     driveDir: registry.driveDir,
     issues,
     bb,
@@ -108,6 +112,8 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     defaultTimezone: options.defaultTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   });
   const deps: CommandDeps = {
+    run,
+    fork,
     native,
     client,
     bb,
@@ -132,7 +138,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   bb.experimental_hooks.on("message.dispatch", (message) =>
     store.holdsDispatch(message.thread.id)
       ? { action: "wait", reason: "Waiting for Captain handoff", recheckAt: Date.now() + 30000 }
-      : holdStopped(deps, message),
+      : entry(holdStopped(deps, message)),
   );
   const check = createCheck(deps, {
     pokeDebounceMs: options.pokeDebounceMs,
