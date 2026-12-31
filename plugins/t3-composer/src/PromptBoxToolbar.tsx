@@ -27,7 +27,7 @@ import { TooltipHint } from "./LongPressHint";
 import { NewThreadMachineSheet } from "./machine-picker/NewThreadMachineSheet";
 import { ComposerModelControls } from "./model-picker/ComposerModelControls";
 import { ComposerPlusMenuSlot } from "./PromptBoxActionsMenu";
-import { PromptSuggestionAcceptButton } from "./prompt-suggestion/PromptSuggestionOverlay";
+import { PromptSuggestionUseButton } from "./prompt-suggestion/PromptSuggestionOverlay";
 import { PromptStashToolbarButton } from "./prompt-stash/PromptStashToolbarButton";
 import { SaveDraftAction } from "./SaveDraftAction";
 import type { VoiceActionTransition } from "./useVoiceActionTransition";
@@ -271,9 +271,6 @@ export function PromptBoxActionRow({
   return (
     <div
       data-promptbox-action-row=""
-      data-prompt-suggestion-offered={
-        offeredPromptSuggestion === null ? undefined : isPointerCoarse ? "tap" : "tab"
-      }
       className="relative flex shrink-0 select-none flex-row flex-wrap items-center gap-3 px-3 pb-2 pt-1"
     >
       <VoiceRecordingOverlay
@@ -328,11 +325,8 @@ export function PromptBoxActionRow({
           onVoicePointerDown={onVoicePointerDown}
           onStartVoiceInput={onStartVoiceInput}
         />
-        {offeredPromptSuggestion !== null ? (
-          <PromptSuggestionAcceptButton
-            isPointerCoarse={isPointerCoarse}
-            onAccept={onAcceptPromptSuggestion}
-          />
+        {isPointerCoarse && offeredPromptSuggestion !== null ? (
+          <PromptSuggestionUseButton onAccept={onAcceptPromptSuggestion} />
         ) : null}
         <div data-promptbox-submit-group="" className="flex shrink-0 flex-row items-center">
           <PrimarySubmitControl
