@@ -379,24 +379,31 @@ describe("keys", () => {
     assert.ok(screen.getByText("2 threads selected"));
   });
 
-  it("lifts the text of selected rows and headers to the open row's tone", async () => {
-    await mount([thread("a"), thread("x", { projectId: "two" })]);
-    const lifted = "in-data-gtd-selected:text-sidebar-accent-foreground";
-    for (const text of [
-      row("a").querySelector(".gtd-thread-title")!,
-      row("a").querySelector(".tabular-nums")!,
-    ]) {
-      assert.ok(text.classList.contains(lifted), text.className);
-    }
-    // app.css sets a header's name, over any utility, so it lifts it too.
+  it("lifts the text of selected rows and headers off the tint", async () => {
+    await mount([
+      thread("a", { displayTitle: "[Billing] Retry" }),
+      thread("x", { projectId: "two" }),
+      makeSettledThread("done"),
+    ]);
+    press(screen.getByRole("button", { name: /^Settled/ }));
+    // app.css holds the rule: its selectors, as they match while selected.
     const css = readFileSync(new URL("../app.css", import.meta.url), "utf8");
-    click("a", SHIFT);
-    const name = header("One").querySelector(".gtd-project-group-name")!;
-    const lifts = [...css.matchAll(/^([^{}\n]*\[data-gtd-selected\][^{}]*)\{([^}]*)\}/gm)].some(
-      ([, selector, rule]) =>
-        name.matches(selector!) && rule!.includes("color: var(--sidebar-accent-foreground)"),
-    );
-    assert.ok(lifts);
+    const selectors = [...css.matchAll(/([^{}]*)\{([^{}]*)\}/g)]
+      .filter(([, , rule]) => rule!.includes("color: var(--sidebar-accent-foreground)"))
+      .map(([, selector]) => selector!.replace(/\/\*[^]*?\*\//g, ""))
+      .filter((selector) => selector.includes("[data-gtd-selected]"));
+    const isLifted = (element: Element) => selectors.some((selector) => element.matches(selector));
+    const texts = () => [
+      row("a").querySelector(".gtd-thread-title")!,
+      row("a").querySelector('[data-slot="scope-chip"]')!,
+      row("a").querySelector(".tabular-nums")!,
+      row("done").querySelector(".gtd-slim-status-slot")!,
+      header("One").querySelector(".gtd-project-group-name")!,
+    ];
+    assert.deepEqual(texts().map(isLifted), [false, false, false, false, false]);
+    click("a", TOGGLE);
+    click("done", TOGGLE);
+    assert.deepEqual(texts().map(isLifted), [true, true, true, true, true]);
   });
 
   it("does nothing on a phone", async () => {
@@ -746,14 +753,6 @@ describe("actions", () => {
     assert.deepEqual(selected(), ["b", "c", "d"]);
   });
 
-  it("claims nothing when bb's answer can't be read", async () => {
-    readsFail = true;
-    moves = () => [];
-    await act3(/^Delete 3 threads/);
-    assert.deepEqual(toasts, []);
-    assert.deepEqual(selected(), ["b", "c", "d"]);
-  });
-
   it("calls nothing failed, and drops nothing, when the read back fails", async () => {
     const offline = async () => {
       throw new Error("offline");
@@ -780,6 +779,16 @@ describe("actions", () => {
       slot.inspection.navigateCalls.map((call) => (call as { threadId?: string }).threadId),
       ["d"],
     );
+  });
+
+  it("Settle stays on the open thread while bb may ask about another one", async () => {
+    moves = () => [];
+    const slot = await mount([...abcde(), thread("sub", { parentThreadId: "c" })], { open: "b" });
+    click("c", SHIFT);
+    openMenu(link("c"));
+    await run(/^Settle 2 threads/);
+    assert.deepEqual(requested, [["archive", ["b", "c"]]]);
+    assert.deepEqual(slot.inspection.navigateCalls, []);
   });
 
   it("Delete asks bb once, and names what stayed", async () => {
@@ -918,10 +927,7 @@ describe("actions", () => {
       fireEvent.click(item);
       await pause();
     });
-    assert.equal(
-      requested.some(([, ids]) => ids.length === 0),
-      false,
-    );
+    assert.deepEqual(requested, []);
   });
 
   it("writes to at most eight threads at once", async () => {
@@ -1032,8 +1038,53 @@ describe("a selection changed while an action runs", () => {
     assert.deepEqual([...selection.ids], []);
     await first(["a", "b"]);
     await second([]);
-    selection.follow(["c", "d", "a"], null);
+    selection.follow(["c", "d", "e"], null);
     assert.deepEqual([...selection.ids], []);
+    selection.follow(["a", "b", "c", "d"], null);
+    assert.deepEqual([...selection.ids], ["a", "b"]);
+  });
+
+  it("treats what failed as an ordinary pick once its row is on the list", async () => {
+    const selection = ab();
+    // Settle, cancelled in bb's dialog: the rows never left.
+    await start(selection, ["a", "b"])(["a", "b"]);
+    assert.deepEqual([...selection.ids], ["a", "b"]);
+    selection.follow(["b", "c", "d"], null);
+    selection.follow(["a", "b", "c", "d"], null);
+    assert.deepEqual([...selection.ids], ["b"]);
+    // Failed while its row was away: back once, then ordinary too.
+    const finish = start(selection, ["b"]);
+    selection.follow(["a", "c", "d"], null);
+    await finish(["b"]);
+    selection.follow(["a", "b", "c", "d"], null);
+    assert.deepEqual([...selection.ids], ["b"]);
+    selection.follow(["a", "c", "d"], null);
+    selection.follow(["a", "b", "c", "d"], null);
+    assert.deepEqual([...selection.ids], []);
+  });
+
+  it("lets a thread go when the last of two actions ends, whichever failed for it", async () => {
+    for (const [read, snooze, left] of [
+      [[], ["b"], ["b"]],
+      [["b"], [], ["b"]],
+      [[], [], []],
+    ] as const) {
+      const selection = ab();
+      const markRead = start(selection, ["a", "b"]);
+      const park = start(selection, ["a", "b"]);
+      selection.follow(["c", "d"], null);
+      await markRead(read);
+      await park(snooze);
+      selection.follow(["a", "b", "c", "d"], null);
+      assert.deepEqual([...selection.ids], left);
+    }
+  });
+
+  it("lets go of its threads when an action throws", async () => {
+    const selection = ab();
+    await assert.rejects(selection.run(["a", "b"], () => Promise.reject(new Error("no"))));
+    assert.deepEqual([...selection.ids], ["a", "b"]);
+    selection.follow(["b", "c", "d"], null);
     selection.follow(["a", "b", "c", "d"], null);
     assert.deepEqual([...selection.ids], ["b"]);
   });

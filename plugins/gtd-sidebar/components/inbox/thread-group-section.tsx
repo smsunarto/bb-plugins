@@ -14,7 +14,7 @@ import { Icon } from "../hugeicon";
 import { openMenuFromKeyboard } from "./menu-surface";
 import { FadingText } from "./thread-details";
 import { SlidingDisclosure } from "./sliding-disclosure";
-import { SELECTED_TEXT, SELECTED_TINT, useHeaderSelection } from "../../hooks/use-thread-selection";
+import { SELECTED_TINT, useHeaderSelection } from "../../hooks/use-thread-selection";
 import { useIosLongPress } from "../../hooks/use-ios-long-press";
 import type { HeaderMeasureProps } from "../../hooks/use-inbox-window";
 import {
@@ -161,10 +161,7 @@ export function ThreadGroupSection({
               ) : null}
               <span
                 data-gtd-group-count={families}
-                className={cn(
-                  "shrink-0 font-mono text-2xs text-muted-foreground tabular-nums",
-                  SELECTED_TEXT,
-                )}
+                className="gtd-on-tint shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
               >
                 {families}
               </span>

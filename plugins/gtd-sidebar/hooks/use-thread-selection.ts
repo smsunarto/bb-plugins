@@ -26,13 +26,10 @@ export function useListSelection(
 /**
  * The accent over whatever a selected row already draws, so the open thread
  * and a hover still show through. Important, because app.css sets some row
- * fills with the `background` shorthand.
+ * fills with the `background` shorthand. app.css lifts the text on it.
  */
 export const SELECTED_TINT =
   "data-gtd-selected:bg-linear-to-b! data-gtd-selected:from-timeline-accent/25 data-gtd-selected:to-timeline-accent/25";
-
-/** Under the tint, a row's title and time take the tone a title has on an open row. app.css does it for a header's name. */
-export const SELECTED_TEXT = "in-data-gtd-selected:text-sidebar-accent-foreground";
 
 /** Whether the row is selected; the row draws again only when that changes. */
 export function useIsThreadSelected(threadId: string): boolean {

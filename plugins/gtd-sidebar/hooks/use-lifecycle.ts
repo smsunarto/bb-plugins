@@ -171,9 +171,12 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
     return () => clearTimeout(timer);
   }, [now, drawn]);
 
+  const attentionAt = useMemo(
+    () => new Map(threads.map((thread) => [thread.id, thread.latestAttentionAt])),
+    [threads],
+  );
   const write = useCommittedEvent(
     (threadIds: readonly string[], threadId: string, action: LifecycleAction) => {
-      const family = new Set(threadIds);
       const prediction: LifecyclePrediction = {
         threadIds,
         // Never earlier than the family's latest attention: bb stamps that on
@@ -182,12 +185,7 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
           action.kind === "snooze"
             ? {
                 snoozedUntil: action.snoozedUntil,
-                snoozedAt: Math.max(
-                  Date.now(),
-                  ...threads
-                    .filter((thread) => family.has(thread.id))
-                    .map((thread) => thread.latestAttentionAt),
-                ),
+                snoozedAt: Math.max(Date.now(), ...threadIds.map((id) => attentionAt.get(id) ?? 0)),
               }
             : null,
       };

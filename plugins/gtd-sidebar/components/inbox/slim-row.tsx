@@ -11,7 +11,6 @@ import {
   type ParkedShelf,
   type ThreadAction,
 } from "./thread-actions";
-import { SELECTED_TEXT } from "../../hooks/use-thread-selection";
 import { STATUS_SLOT_CLASS, ShortcutPill, StatusOrTime } from "./status-slot";
 import { HostLead, ThreadTitleText } from "./thread-details";
 import { ModelLogo } from "./model-logo";
@@ -110,7 +109,7 @@ const SlimRowBody = memo(function SlimRowBody({
     "text-muted-foreground",
     isUnread && "font-medium text-sidebar-foreground",
     isActive && "text-foreground",
-    SELECTED_TEXT,
+    "gtd-on-tint",
   );
   const status = shortcut ? (
     <ShortcutPill shortcut={shortcut} />
@@ -230,7 +229,7 @@ function SlimRowStatus({
           "gtd-slim-status-slot",
           STATUS_SLOT_CLASS,
           "pointer-events-none relative tabular-nums text-2xs text-muted-foreground",
-          SELECTED_TEXT,
+          "gtd-on-tint",
         )}
       >
         <span

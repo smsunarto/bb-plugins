@@ -1,4 +1,3 @@
-import { SELECTED_TEXT } from "../../hooks/use-thread-selection";
 import {
   memo,
   useCallback,
@@ -390,7 +389,7 @@ function ThreadTitle({
             ? "text-muted-foreground"
             : "text-sidebar-foreground",
     isUnread && "font-medium",
-    SELECTED_TEXT,
+    "gtd-on-tint",
   );
   if (editor !== null) {
     return <span className={cn(typography, "pointer-events-auto relative z-10")}>{editor}</span>;

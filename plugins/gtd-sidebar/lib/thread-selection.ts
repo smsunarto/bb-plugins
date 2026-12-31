@@ -23,10 +23,11 @@ export class ThreadSelection {
   readonly store = createStore<{ ids: ReadonlySet<string> }>(() => ({ ids: NONE }));
   private picked = new Set<string>();
   /**
-   * Picks an action has run on. They may leave the list and come back when it
-   * fails, so they stay picked while they are off it.
+   * Picks an action runs on. It may take them off the list, so they stay
+   * picked meanwhile. Those it failed for stay in here until their rows are
+   * back; from then on they are ordinary picks.
    */
-  private readonly acted = new Set<string>();
+  private readonly acted = new Map<string, { running: number; failed: boolean }>();
   /** What the next range starts from: one thread, or a header's threads. */
   private anchor: readonly string[] = [];
   /** Each thread's place in the list as drawn. */
@@ -46,6 +47,9 @@ export class ThreadSelection {
     if (order === this.order) return;
     this.order = order;
     this.places = new Map(order.map((id, place) => [id, place]));
+    for (const [id, { running }] of this.acted) {
+      if (running === 0 && this.places.has(id)) this.acted.delete(id);
+    }
     for (const id of this.picked) {
       if (!this.places.has(id) && !this.acted.has(id)) this.picked.delete(id);
     }
@@ -91,18 +95,37 @@ export class ThreadSelection {
 
   /**
    * Runs `action` on `ids`. After it only the ones it returns stay picked:
-   * those it did not change, selected again once their rows are back. A
-   * selection the user has changed since then is theirs and stays.
+   * those it did not change, selected again once their rows are back. All do
+   * when it throws. Actions that overlap on a thread let it go when the last
+   * one ends, unless one failed for it. A selection the user has changed since
+   * then is theirs and stays.
    */
   async run(ids: readonly string[], action: () => Promise<readonly string[]>): Promise<void> {
     const { edits } = this;
-    for (const id of ids) this.acted.add(id);
-    const kept = new Set(await action());
-    if (edits !== this.edits) return;
     for (const id of ids) {
-      if (kept.has(id)) continue;
-      this.picked.delete(id);
-      this.acted.delete(id);
+      const earlier = this.acted.get(id);
+      this.acted.set(id, {
+        running: (earlier?.running ?? 0) + 1,
+        failed: earlier !== undefined && earlier.running > 0 && earlier.failed,
+      });
+    }
+    let kept = new Set(ids);
+    try {
+      kept = new Set(await action());
+    } finally {
+      if (edits === this.edits) this.finish(ids, kept);
+    }
+  }
+
+  /** One action on `ids` has ended, and changed all but `kept`. */
+  private finish(ids: readonly string[], kept: ReadonlySet<string>): void {
+    for (const id of ids) {
+      const { running, failed } = this.acted.get(id)!;
+      const now = { running: running - 1, failed: failed || kept.has(id) };
+      this.acted.set(id, now);
+      if (now.running > 0) continue;
+      if (!now.failed) this.picked.delete(id);
+      if (!now.failed || this.places.has(id)) this.acted.delete(id);
     }
     this.publish();
   }
