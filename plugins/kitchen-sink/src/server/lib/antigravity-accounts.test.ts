@@ -1,5 +1,5 @@
 import { expect, onTestFinished, test } from "vite-plus/test";
-import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -246,4 +246,22 @@ test("a file error names no account and leaves no sign-in behind", async () => {
     expect(error?.message).not.toContain("invalid");
   }
   expect(await readdir(folder)).toEqual([`${encodeURIComponent(A)}.json`]);
+});
+
+test("a damaged saved sign-in is not taken for a missing one, and unreadable files name no account", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ks-signins-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const files = fileSignIns(() => dir);
+  const folder = join(dir, "antigravity-sign-ins");
+  expect(await files.read(A)).toBeNull();
+  await files.write(A, "value");
+  expect(await files.read(A)).toBe("value");
+  const [file] = await readdir(folder);
+  await writeFile(join(folder, file!), "{ damaged");
+  expect(await files.read(A)).toBe("");
+  if (process.getuid?.() !== 0) {
+    await chmod(join(folder, file!), 0);
+    const error = await files.read(A).catch((cause: unknown) => cause);
+    expect(String(error)).toBe("Error: Couldn't read a saved sign-in (EACCES)");
+  }
 });

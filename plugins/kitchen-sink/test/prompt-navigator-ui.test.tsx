@@ -133,7 +133,7 @@ function render(items: Array<[string, number, number?]>, props: Partial<ThreadRa
 /** Let the first-frame and settle measurements run. */
 async function settle() {
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await vi.advanceTimersByTimeAsync(150);
   });
 }
 
@@ -145,6 +145,7 @@ const reveals = (slot: { navigateCalls: unknown[] }) =>
   );
 
 beforeEach(() => {
+  vi.useFakeTimers();
   boxes.clear();
   scroll.top = 5000;
   scroll.height = 1_000_000;
@@ -154,7 +155,10 @@ beforeEach(() => {
   hooks.viewportCalls = 0;
   hooks.assistantEnabled = [];
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("PromptNavigator", () => {
   test("every jump goes through bb's reveal", async () => {

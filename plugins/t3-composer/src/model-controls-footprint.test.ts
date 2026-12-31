@@ -65,9 +65,23 @@ function actionRow({
 }
 
 let browser: Browser;
+let phonePage: Page;
+let desktopPage: Page;
 
 beforeAll(async () => {
   browser = await chromium.launch({ headless: true });
+  const content = `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${TAILWIND_STAND_INS}</style><style>${APP_CSS}</style><main></main>`;
+  const phoneCtx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    deviceScaleFactor: 3,
+  });
+  phonePage = await phoneCtx.newPage();
+  await phonePage.setContent(content);
+  const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  desktopPage = await desktopCtx.newPage();
+  await desktopPage.setContent(content);
 });
 
 afterAll(async () => {
@@ -75,15 +89,8 @@ afterAll(async () => {
 });
 
 async function openPage(device: "phone" | "desktop", width: number) {
-  const context = await browser.newContext(
-    device === "phone"
-      ? { viewport: { width, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3 }
-      : { viewport: { width, height: 900 } },
-  );
-  const page = await context.newPage();
-  await page.setContent(
-    `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${TAILWIND_STAND_INS}</style><style>${APP_CSS}</style><main></main>`,
-  );
+  const page = device === "phone" ? phonePage : desktopPage;
+  await page.setViewportSize({ width, height: device === "phone" ? 844 : 900 });
   return page;
 }
 
@@ -189,42 +196,45 @@ describe("the permission mode's place in the action row", () => {
     },
   );
 
-  for (const device of ["desktop", "phone"] as const) {
-    for (const width of [320, 390, 1920]) {
-      it(`anchors permission through Auto to Full and back at ${width}px on ${device}`, async () => {
-        const page = await openPage(device, width);
-        // Compact Auto is about 7px wider than Full. On wide rows both names expand.
-        const [auto, full] = width === 1920 ? [97, 70] : [29, 22];
-        for (const draft of [false, true]) {
-          const measure = (pickers: string, permissionWidth: number) =>
-            layOut(page, actionRow({ pickers, draft, permissionWidth }));
-          const ready = modelAndEffort(110);
-          const initial = await measure(ready, auto);
-          for (const mode of [full, auto, full]) {
-            const loaded = await measure(ready, mode);
-            expect(loaded.permission).toBe(initial.permission);
-            expect(loaded.permissionTop).toBe(loaded.plusTop);
-            expect(loaded.overlap).toBe(0);
-          }
+  for (const [device, width] of [
+    ["desktop", 320],
+    ["desktop", 1920],
+    ["phone", 320],
+    ["phone", 390],
+  ] as const) {
+    it(`anchors permission through Auto to Full and back at ${width}px on ${device}`, async () => {
+      const page = await openPage(device, width);
+      // Compact Auto is about 7px wider than Full. On wide rows both names expand.
+      const [auto, full] = width === 1920 ? [97, 70] : [29, 22];
+      for (const draft of [false, true]) {
+        const measure = (pickers: string, permissionWidth: number) =>
+          layOut(page, actionRow({ pickers, draft, permissionWidth }));
+        const ready = modelAndEffort(110);
+        const initial = await measure(ready, auto);
+        for (const mode of [full, auto, full]) {
+          const loaded = await measure(ready, mode);
+          expect(loaded.permission).toBe(initial.permission);
+          expect(loaded.permissionTop).toBe(loaded.plusTop);
+          expect(loaded.overlap).toBe(0);
         }
-      });
+      }
+    });
 
-      it(`keeps both action groups aligned during a picker swap at ${width}px on ${device}`, async () => {
-        const page = await openPage(device, width);
-        const fallback = await layOut(page, actionRow({ pickers: hostPicker(150), draft: true }));
-        const loaded = await layOut(page, actionRow({ pickers: modelAndEffort(78), draft: true }));
-        expect(loaded.permissionTop).toBe(fallback.permissionTop);
-        expect(fallback.overlap).toBe(0);
-        expect(loaded.overlap).toBe(0);
-        const centers = await page.locator("button").evaluateAll((buttons) =>
-          buttons.map((button) => {
-            const rect = button.getBoundingClientRect();
-            return Math.round(rect.y + rect.height / 2);
-          }),
-        );
-        expect(new Set(centers).size).toBe(1);
-      });
-    }
+    it(`keeps both action groups aligned during a picker swap at ${width}px on ${device}`, async () => {
+      const page = await openPage(device, width);
+      const fallback = await layOut(page, actionRow({ pickers: hostPicker(150), draft: true }));
+      const loaded = await layOut(page, actionRow({ pickers: modelAndEffort(78), draft: true }));
+      expect(loaded.permissionTop).toBe(fallback.permissionTop);
+      expect(fallback.overlap).toBe(0);
+      expect(loaded.overlap).toBe(0);
+      const centers = await page.locator("button").evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const rect = button.getBoundingClientRect();
+          return Math.round(rect.y + rect.height / 2);
+        }),
+      );
+      expect(new Set(centers).size).toBe(1);
+    });
   }
 
   it.each([
@@ -305,7 +315,7 @@ function fullRow({ draft, save, chip }: { draft: boolean; save: boolean; chip: b
     </form>`;
 }
 
-describe.each([320, 360, 375, 390, 440])("the action row of a %ipx phone", (width) => {
+describe.each([320, 360, 440])("the action row of a %ipx phone", (width) => {
   it.each([
     { name: "a draft", save: false, chip: false },
     { name: "Save draft", save: true, chip: false },

@@ -197,7 +197,11 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
 }));
 
 // The first import of these chunks takes longer than a query waits.
-beforeAll(() => Promise.all([import("./popup"), import("./preset-picker"), import("../../app")]));
+let loadedApp: Awaited<ReturnType<typeof loadPluginApp>>;
+beforeAll(async () => {
+  await Promise.all([import("./popup"), import("./preset-picker")]);
+  loadedApp = await loadPluginApp(() => import("../../app"));
+});
 beforeEach(() => {
   world = bbWorld();
   editor.noteEdit = noteEdit;
@@ -230,20 +234,21 @@ const preset = (name: string) => fireEvent.click(screen.getByRole("button", { na
 /** Waits until the composer has stopped changing, unless a provider is still loading. */
 const settle = () =>
   act(async () => {
-    const now = () => JSON.stringify([bb?.calls.length, bb?.selection, bb?.text]);
-    for (let quiet = 0, last = now(); quiet < 8;) {
+    const now = () => JSON.stringify([bb?.calls.length, bb?.selection, bb?.text, bb?.pending]);
+    const isPending = () => !world.loading.size && (bb?.pending ?? 0) > 0;
+    for (let quiet = 0, last = now(); quiet < 5 || isPending();) {
       // oxlint-disable-next-line no-await-in-loop -- each look follows the one before.
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      quiet = now() === last ? quiet + 1 : 0;
-      last = now();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const next = now();
+      quiet = next === last && !isPending() ? quiet + 1 : 0;
+      last = next;
     }
   });
 
 async function popup(projectId = "proj_code") {
-  const app = await loadPluginApp(() => import("../../app"));
-  Renderer = app.composers[0]!.component;
+  Renderer = loadedApp.composers[0]!.component;
   renderSlot(
-    app.appOverlays.find(({ id }) => id === "new-thread")!,
+    loadedApp.appOverlays.find(({ id }) => id === "new-thread")!,
     {},
   );
   const open = async (project = projectId) => {
@@ -271,8 +276,7 @@ async function reopen() {
 
 async function page() {
   stubMatchMedia((query) => /max-width|coarse/.test(query));
-  const app = await loadPluginApp(() => import("../../app"));
-  Renderer = app.composers[0]!.component;
+  Renderer = loadedApp.composers[0]!.component;
   bb = new BbComposer("page", world, { projectId: "proj_code" }, true);
   const view = render(
     <BbHandle.Provider value={bb}>

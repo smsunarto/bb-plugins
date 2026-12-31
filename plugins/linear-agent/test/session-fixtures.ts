@@ -630,6 +630,8 @@ interface ThreadWorld {
   /** Threads bb already holds, newest first, as an interrupted spawn leaves them. */
   existing: Array<{ id: string; projectId: string; sessionId: string; archived?: boolean }>;
   spawnDelayMs: number;
+  /** Optional promise that holds `threads.spawn` until released. */
+  holdSpawn?: Promise<void>;
   /** Called as a spawn is provisioning, before it returns. */
   onSpawn?: () => void;
   /** Event reads to fail before they work, per thread. */
@@ -739,6 +741,7 @@ export function threadSdk(world: ThreadWorld) {
         const id = `thr_${world.spawns.length}`;
         world.metadata.set(id, { ...(args.pluginMetadata as Record<string, unknown>) });
         world.onSpawn?.();
+        if (world.holdSpawn) await world.holdSpawn;
         if (world.spawnDelayMs > 0) await new Promise((r) => setTimeout(r, world.spawnDelayMs));
         return makeThreadResponse({
           id,

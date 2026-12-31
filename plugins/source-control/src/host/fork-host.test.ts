@@ -15,11 +15,18 @@ import { githubRemote } from "../../test/forge.ts";
 import { isolate } from "../../test/isolate.ts";
 import { plainFork } from "../../test/fork-layouts.ts";
 import { git, ref } from "../../test/repos.ts";
-import { LOOKUP_MS } from "./fork.ts";
-import hostEntry from "./host.ts";
+import { execGh } from "../forge/exec-gh.ts";
+import { cachedParentOf, ghParentOf } from "./fork.ts";
+import { createHostEntry } from "./host.ts";
 
+const TEST_LOOKUP_MS = 350;
+const TEST_RETRY_MS = 500;
 const env = await isolate("source-control-fork-host");
-const host = experimental_createHostEntryHarness(hostEntry);
+const host = experimental_createHostEntryHarness(
+  createHostEntry(
+    cachedParentOf(ghParentOf(execGh), { timeoutMs: TEST_LOOKUP_MS, retryMs: TEST_RETRY_MS }),
+  ),
+);
 let shim = "";
 let path = "";
 
@@ -31,7 +38,7 @@ beforeAll(async () => {
     [
       "#!/bin/sh",
       `echo "$*" >> '${shim}/log'`,
-      'case "$*" in *repos/me/slow*) sleep 30;; esac',
+      'case "$*" in *repos/me/slow*) exec sleep 30;; esac',
       `echo '[true,"project/app","main"]'`,
     ].join("\n"),
     { mode: 0o755 },
@@ -83,7 +90,7 @@ test("a GitHub that never answers holds no other write on the repository, and th
   const slow = await forkCheckout("slow");
   const start = performance.now();
   const pushing = push(slow.checkout, slow.head, slow.base);
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await new Promise((resolve) => setTimeout(resolve, 60));
   // Another write on the same repository, asked while GitHub is silent.
   await writeFile(join(slow.checkout, "two.txt"), "two\n");
   const committed = await host.experimental_call("vcsAction", {
@@ -92,33 +99,33 @@ test("a GitHub that never answers holds no other write on the repository, and th
     expected: { head: slow.head, target: slow.base },
   });
   expect(committed).toEqual({ status: "done" });
-  expect(performance.now() - start).toBeLessThan(LOOKUP_MS);
+  expect(performance.now() - start).toBeLessThan(TEST_LOOKUP_MS);
   // Once the bound passes the push goes on, and finds the head the commit moved.
   expect(await pushing).toMatchObject({ status: "conflict" });
-  expect(performance.now() - start).toBeLessThan(LOOKUP_MS + 3_000);
+  expect(performance.now() - start).toBeLessThan(TEST_LOOKUP_MS + 2_000);
   expect(ref(slow.fork, "refs/heads/main")).toBe(slow.base);
 }, 15_000);
 
 test("a write waiting in the queue asks GitHub nothing there: its question timed out and expired while a push held the queue", async () => {
   const slow = await forkCheckout("queued", "me/slow-queued");
   // GitHub cannot say and nothing is remembered, so main pushes to the upstream it tracks,
-  // which takes 13 s. The push starts once its question times out at LOOKUP_MS, and that
-  // answer is asked again RETRY_MS later: 13 s is longer than RETRY_MS, so the answer is due
-  // again while the push runs.
-  await writeFile(join(slow.up, "hooks", "pre-receive"), "#!/bin/sh\ncat >/dev/null\nsleep 13\n");
+  // which takes 0.9 s. The push starts once its question times out at TEST_LOOKUP_MS, and that
+  // answer is asked again TEST_RETRY_MS later: 0.9 s is longer than TEST_RETRY_MS, so the answer
+  // is due again while the push runs.
+  await writeFile(join(slow.up, "hooks", "pre-receive"), "#!/bin/sh\ncat >/dev/null\nsleep 0.9\n");
   await chmod(join(slow.up, "hooks", "pre-receive"), 0o755);
   let pushed = 0;
   const pushing = push(slow.checkout, slow.head, slow.base).then((result) => {
     pushed = performance.now();
     return result;
   });
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await new Promise((resolve) => setTimeout(resolve, 100));
   const tracking = host.experimental_call("vcsAction", {
     path: slow.checkout,
     action: { kind: "track", branch: "main" },
     expected: { head: slow.head, target: slow.base },
   });
-  await new Promise((resolve) => setTimeout(resolve, 5_000));
+  await new Promise((resolve) => setTimeout(resolve, 500));
   await writeFile(join(slow.checkout, "two.txt"), "two\n");
   const committing = host
     .experimental_call("vcsAction", {

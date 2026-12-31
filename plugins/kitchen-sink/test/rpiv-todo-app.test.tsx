@@ -194,6 +194,7 @@ test("renders nothing while paging an empty truncated snapshot and shows no load
 });
 
 test("retries automatically on an idle thread when initial RPC fails while empty", async () => {
+  vi.useFakeTimers();
   let attempts = 0;
   const slot = renderSlot(
     { component: TodoBanner },
@@ -213,16 +214,24 @@ test("retries automatically on an idle thread when initial RPC fails while empty
       },
     },
   );
-  await waitFor(() => expect(attempts).toBe(1));
-  // Never pops up a banner while empty and retrying.
-  expect(slot.container.childNodes).toHaveLength(0);
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(attempts).toBe(1);
+    // Never pops up a banner while empty and retrying.
+    expect(slot.container.childNodes).toHaveLength(0);
 
-  // Automatic bounded retry recovers without requiring realtime events or a Retry button.
-  await waitFor(() => expect(slot.queryByText("#1 Recovered task")).not.toBeNull(), {
-    timeout: 3000,
-  });
-  expect(attempts).toBe(2);
-  slot.unmount();
+    // Automatic bounded retry recovers without requiring realtime events or a Retry button.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(slot.queryByText("#1 Recovered task")).not.toBeNull();
+    expect(attempts).toBe(2);
+  } finally {
+    slot.unmount();
+    vi.useRealTimers();
+  }
 });
 
 /** A press the browser may not turn into a focus change, so a phone keeps the composer's keyboard up. */
@@ -264,6 +273,7 @@ test("pressing the to-do toggle or Retry leaves focus in the composer", async ()
 });
 
 test("an empty running thread does not poll, and a completed tool call refreshes it", async () => {
+  vi.useFakeTimers();
   let notify: (eventTypes: string[]) => void = () => {};
   let items: { id: string; text: string; status: "pending" }[] = [];
   const slot = renderSlot(
@@ -297,24 +307,39 @@ test("an empty running thread does not poll, and a completed tool call refreshes
       rpc: { getRpivTodos: () => ({ items, truncated: false }) },
     },
   );
-  await waitFor(() => expect(slot.inspection.rpcCalls.length).toBe(1));
-  // The old banner polled every 1.2s for the whole turn.
-  await new Promise((resolve) => setTimeout(resolve, 3_000));
-  expect(slot.inspection.rpcCalls.length).toBe(1);
-  expect(slot.container.childNodes).toHaveLength(0);
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(slot.inspection.rpcCalls.length).toBe(1);
+    // The old banner polled every 1.2s for the whole turn.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(slot.inspection.rpcCalls.length).toBe(1);
+    expect(slot.container.childNodes).toHaveLength(0);
 
-  // Unrelated event types do not refresh.
-  await act(async () => notify(["thread/tokenUsage/updated"]));
-  await act(async () => {});
-  expect(slot.inspection.rpcCalls.length).toBe(1);
+    // Unrelated event types do not refresh.
+    await act(async () => notify(["thread/tokenUsage/updated"]));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(slot.inspection.rpcCalls.length).toBe(1);
 
-  items = [{ id: "1", text: "New task", status: "pending" }];
-  await act(async () => notify(["item/completed"]));
-  await slot.findByText("#1 New task", undefined, { timeout: 3_000 });
-  slot.unmount();
+    items = [{ id: "1", text: "New task", status: "pending" }];
+    await act(async () => notify(["item/completed"]));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(slot.queryByText("#1 New task")).not.toBeNull();
+  } finally {
+    slot.unmount();
+    vi.useRealTimers();
+  }
 });
 
 test("a failing running thread backs off instead of retrying every 1.2s", async () => {
+  vi.useFakeTimers();
   let attempts = 0;
   const slot = renderSlot(
     { component: TodoBanner },
@@ -338,11 +363,20 @@ test("a failing running thread backs off instead of retrying every 1.2s", async 
       },
     },
   );
-  await waitFor(() => expect(attempts).toBe(1));
-  // Backoff schedule: 0, 1.2s, 3.6s, 8.4s. Fixed 1.2s polling would make 5 by 4.9s.
-  await new Promise((resolve) => setTimeout(resolve, 4_900));
-  expect(attempts).toBe(3);
-  slot.unmount();
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(attempts).toBe(1);
+    // Backoff schedule: 0, 1.2s, 3.6s, 8.4s. Fixed 1.2s polling would make 5 by 4.9s.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_900);
+    });
+    expect(attempts).toBe(3);
+  } finally {
+    slot.unmount();
+    vi.useRealTimers();
+  }
 });
 
 test("draft edits and unchanged refreshes skip task rows, then only the edited task renders", async () => {

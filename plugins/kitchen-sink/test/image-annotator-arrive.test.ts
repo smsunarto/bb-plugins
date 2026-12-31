@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, test } from "vite-plus/test";
+import { afterEach, beforeAll, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
@@ -23,7 +23,6 @@ afterEach(() => {
 
 const ghost = () => document.querySelector("[data-annotator-ghost]");
 const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function setUp() {
   const host = document.createElement("div");
@@ -66,16 +65,20 @@ test("the landed copy stays over the stage until the stage's own picture mounts 
 });
 
 test("a slow stage keeps the copy for as long as it loads", async () => {
-  const { host, editor, stage, from } = setUp();
-  arrive({ host, src: "blob:picture", from, stage, editor });
-  flights[0]?.land();
-  // Longer than any fixed wait would allow: the copy is the only picture until the stage's arrives.
-  await wait(2000);
-  expect(ghost()).not.toBeNull();
-  stage.append(picture(Promise.resolve()));
-  await frame();
-  await frame();
-  expect(ghost()).toBeNull();
+  vi.useFakeTimers();
+  try {
+    const { host, editor, stage, from } = setUp();
+    arrive({ host, src: "blob:picture", from, stage, editor });
+    flights[0]?.land();
+    // Longer than any fixed wait would allow: the copy is the only picture until the stage's arrives.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(ghost()).not.toBeNull();
+    stage.append(picture(Promise.resolve()));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(ghost()).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a stage that shows an error, or a picture that fails to decode, releases the copy", async () => {
