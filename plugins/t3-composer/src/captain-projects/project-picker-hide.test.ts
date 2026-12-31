@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
-import { publishHiddenProjectIds, resetHiddenProjects } from "./hidden-projects";
+import {
+  publishHiddenProjectIds,
+  resetHiddenProjects,
+} from "../app/captain-projects/hidden-projects";
 import { mountProjectPickerHide } from "./project-picker-hide";
 
 // Markup as bb 0.50.1 renders ProjectSelector (see project-picker-hide.ts), trimmed to the

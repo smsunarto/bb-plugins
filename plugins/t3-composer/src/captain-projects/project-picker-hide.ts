@@ -31,7 +31,10 @@
  * new thread off a hidden project; README.md lists the same dependency.
  */
 import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
-import { hiddenProjectIds, subscribeHiddenProjectIds } from "./hidden-projects";
+import {
+  hiddenProjectIds,
+  subscribeHiddenProjectIds,
+} from "../app/captain-projects/hidden-projects";
 
 const STYLE_MARK = "data-t3-captain-projects-style";
 /** On the `<body>` child that holds the new-thread composer's project picker. */
