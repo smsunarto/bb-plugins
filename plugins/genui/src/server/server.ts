@@ -44,7 +44,10 @@ export default async function plugin(bb: BbPluginApi) {
 
   registerTools(bb, runtime);
   registerCli(bb, runtime);
-  bb.rpc.register(rpcContract, rpcHandlers(runtime));
+  bb.rpc.register(
+    rpcContract,
+    rpcHandlers(runtime, (tags) => bb.rpc.experimental_invalidate(tags)),
+  );
   bb.http.route("GET", "/video-player.js", (context) => videoPlayerResponse(context.req.raw));
 
   bb.agents.configure((context) => {

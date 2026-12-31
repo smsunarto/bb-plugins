@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { waitFor } from "@testing-library/react";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { PluginInfo } from "../../../core/components/evidence/plugins";
 import type { PluginsResult } from "../../../core/components/project/project";
@@ -9,7 +10,7 @@ import { UiRuntimeContext, type UiRuntime } from "../../block/runtime";
 import type { Props } from "../../block/values";
 import { Plugins } from "./plugins";
 
-const calls: { method: string; input: { ids: string[] } }[] = [];
+const project_plugins = vi.fn<(input: unknown) => Promise<PluginsResult>>();
 let settle: (answer: PluginsResult) => void = () => {};
 
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
@@ -18,12 +19,6 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   experimental_PluginIcon: ({ pluginId }: { pluginId: string }) => (
     <i data-plugin-icon={pluginId} />
   ),
-  useRpc: () => ({
-    call: (method: string, input: { ids: string[] }) => {
-      calls.push({ method, input });
-      return new Promise<PluginsResult>((resolve) => (settle = resolve));
-    },
-  }),
 }));
 
 function plugin(id: string, overrides: Partial<PluginInfo> = {}): PluginInfo {
@@ -57,10 +52,8 @@ function runtime(): UiRuntime {
   };
 }
 
-let container: HTMLDivElement;
-let root: Root;
+let slot: ReturnType<typeof renderSlot>;
 beforeEach(() => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal(
     "IntersectionObserver",
     class {
@@ -73,32 +66,34 @@ beforeEach(() => {
     configurable: true,
     value: () => ({ cancel() {} }),
   });
-  calls.length = 0;
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
+  project_plugins.mockReset();
+  project_plugins.mockImplementation(() => new Promise((resolve) => (settle = resolve)));
 });
 afterEach(() => {
-  act(() => root.unmount());
-  container.remove();
+  slot.lifecycle.unmount();
   vi.unstubAllGlobals();
 });
 
-function render(props: Props) {
-  act(() =>
-    root.render(
-      <UiRuntimeContext value={runtime()}>
-        <Plugins props={props} />
-      </UiRuntimeContext>,
-    ),
+const Shown = ({ props }: { props: Props }) => (
+  <UiRuntimeContext value={runtime()}>
+    <Plugins props={props} />
+  </UiRuntimeContext>
+);
+
+async function render(props: Props) {
+  slot = renderSlot(
+    { component: Shown } as never,
+    { props } as never,
+    { pluginId: "genui", rpc: { project_plugins } } as never,
   );
+  await waitFor(() => expect(project_plugins).toHaveBeenCalledTimes(1));
 }
 
-const rows = () => [...container.querySelectorAll("li")].map((row) => row.textContent);
+const rows = () => [...slot.container.querySelectorAll("li")].map((row) => row.textContent);
 
 describe("Plugins", () => {
   it("asks BB once for the ids named and shows each claim beside BB's state", async () => {
-    render({
+    await render({
       items: [
         { id: "genui", action: "reloaded" },
         { id: "source-control", action: "not-reloaded", note: "type-check fails" },
@@ -106,12 +101,12 @@ describe("Plugins", () => {
         { id: "gone", action: "removed" },
       ],
     });
-    expect(calls).toEqual([
-      { method: "project_plugins", input: { ids: ["genui", "source-control", "old", "gone"] } },
+    expect(project_plugins.mock.calls).toEqual([
+      [{ ids: ["genui", "source-control", "old", "gone"] }],
     ]);
-    expect(container.querySelector('output, [role="status"]')?.getAttribute("aria-label")).toBe(
-      "Loading plugins",
-    );
+    expect(
+      slot.container.querySelector('output, [role="status"]')?.getAttribute("aria-label"),
+    ).toBe("Loading plugins");
     await act(async () =>
       settle({
         ok: true,
@@ -124,19 +119,20 @@ describe("Plugins", () => {
         fetchedAt: Date.now(),
       }),
     );
+    await waitFor(() => expect(rows()).toHaveLength(4));
     expect(rows()).toEqual([
       "Generative UIgenuiv0.3.2ReloadedRunning·path · ~/plugins/genui",
       "source-controlv0.1.0Not reloadedRunning·path · ~/plugins/source-controltype-check fails",
       "oldv0.1.0RemovedRunning·path · ~/plugins/oldStill installed.",
       "goneRemovedNot installed",
     ]);
-    expect(container.querySelector("header")?.textContent).toContain("1 needs attention");
-    expect(container.querySelector('[data-plugin-icon="genui"]')).not.toBeNull();
-    expect(calls).toHaveLength(1);
+    expect(slot.container.querySelector("header")?.textContent).toContain("1 needs attention");
+    expect(slot.container.querySelector('[data-plugin-icon="genui"]')).not.toBeNull();
+    expect(project_plugins).toHaveBeenCalledTimes(1);
   });
 
   it("says why when BB can't list its plugins, and what is wrong with unreadable items", async () => {
-    render({ items: [{ id: "solo-fail", action: "reloaded" }] });
+    await render({ items: [{ id: "solo-fail", action: "reloaded" }] });
     await act(async () =>
       settle({
         ok: false,
@@ -144,9 +140,11 @@ describe("Plugins", () => {
         message: "BB couldn't list its plugins: timeout",
       }),
     );
-    expect(container.textContent).toContain("BB couldn't list its plugins: timeout");
-    render({ items: [{ id: "genui", action: "restarted" }] });
-    expect(container.textContent).toContain(
+    await waitFor(() =>
+      expect(slot.container.textContent).toContain("BB couldn't list its plugins: timeout"),
+    );
+    slot.lifecycle.rerender(<Shown props={{ items: [{ id: "genui", action: "restarted" }] }} />);
+    expect(slot.container.textContent).toContain(
       '"genui" needs action installed, reloaded, removed or not-reloaded',
     );
   });

@@ -6,7 +6,7 @@ import {
   type ThreadPullRequest,
 } from "../../../core/components/project/sourceControl";
 import {
-  detailsDue,
+  detailDue,
   ENVIRONMENT_PAGE,
   LIVE_DETAIL_MS,
   pullToShow,
@@ -65,30 +65,12 @@ describe("Environments: rows shown", () => {
 });
 
 describe("Environments: details due", () => {
-  const rows = new Map(
-    [environment("env_a", 1, 1), environment("env_b", 1), environment("env_c", 0)].map((row) => [
-      row.id,
-      row,
-    ]),
-  );
-  const now = 1_000_000;
-
-  it("reads rows on screen never read, in screen order, skipping ones being read and unknown ids", () => {
-    expect(
-      detailsDue(["env_c", "env_a", "env_b", "env_gone"], rows, new Map(), new Set(["env_b"]), now),
-    ).toEqual(["env_c", "env_a"]);
-  });
-
-  it("reads again only rows with a running thread whose detail is stale", () => {
-    const readAt = new Map([
-      ["env_a", now - LIVE_DETAIL_MS - 1],
-      ["env_b", now - LIVE_DETAIL_MS * 10],
-      ["env_c", now],
-    ]);
-    expect(detailsDue(["env_a", "env_b", "env_c"], rows, readAt, new Set(), now)).toEqual([
-      "env_a",
-    ]);
-    expect(detailsDue(["env_a"], rows, new Map([["env_a", now - 1]]), new Set(), now)).toEqual([]);
+  it("reads again only a stale detail of an environment with a running thread", () => {
+    const now = 1_000_000;
+    const running = environment("env_a", 1, 1);
+    expect(detailDue(running, now - LIVE_DETAIL_MS - 1, now)).toBe(true);
+    expect(detailDue(running, now - 1, now)).toBe(false);
+    expect(detailDue(environment("env_b", 1), now - LIVE_DETAIL_MS * 10, now)).toBe(false);
   });
 });
 

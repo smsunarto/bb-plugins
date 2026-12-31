@@ -18,6 +18,7 @@ import {
   threadsResultSchema,
 } from "./project";
 import { selectionInputSchema, selectionSnapshotSchema } from "./selections";
+import { readTags } from "./tags";
 import { usageStatsSchema } from "./usage";
 import {
   locatedSchema,
@@ -40,6 +41,7 @@ export const rpcContract = defineRpcContract({
   read_selections: {
     input: selectionInputSchema.pick({ threadId: true }),
     output: z.array(selectionSnapshotSchema),
+    tags: readTags.read_selections,
   },
   share_selection: { input: selectionInputSchema, output: z.boolean() },
   app_library: {
@@ -129,6 +131,7 @@ export const rpcContract = defineRpcContract({
       refresh: z.boolean(),
     }),
     output: changesResultSchema,
+    tags: readTags.project_changes,
   },
   project_patches: {
     input: z.object({
@@ -141,6 +144,7 @@ export const rpcContract = defineRpcContract({
   project_commits: {
     input: z.object({ threadId: projectThread, blockKey, refresh: z.boolean() }),
     output: commitsResultSchema,
+    tags: readTags.project_commits,
   },
   project_threads: {
     input: z.object({
@@ -163,6 +167,7 @@ export const rpcContract = defineRpcContract({
     // `refresh` counts even when a count just finished.
     input: z.object({ refresh: z.boolean().optional() }).nullish(),
     output: usageStatsSchema,
+    tags: readTags.usage_stats,
   },
   // Plugins: BB's state of the plugins a reply names. Not tied to a thread.
   project_plugins: {

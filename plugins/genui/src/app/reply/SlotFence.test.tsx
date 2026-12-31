@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useSyncExternalStore, type ReactNode } from "react";
+import { act, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { within } from "@testing-library/react";
@@ -82,6 +82,14 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
       {children}
     </a>
   ),
+  experimental_useRpcQuery: ({ method, input }: { method: string; input: unknown }) => {
+    const [data, setData] = useState<unknown>();
+    const asked = JSON.stringify(input);
+    useEffect(() => {
+      void Promise.resolve(rpc.call(method, JSON.parse(asked))).then(setData);
+    }, [method, asked]);
+    return { data, error: null, isLoading: false, isFetching: false, refetch: async () => {} };
+  },
   experimental_useRpcMutation: () => ({ mutate: async () => ({}) }),
   experimental_useRpcKeyedQuery: ({
     keys,

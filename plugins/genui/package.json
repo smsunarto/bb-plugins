@@ -63,7 +63,6 @@
     "@radix-ui/react-tabs": "catalog:",
     "@radix-ui/react-toggle": "catalog:",
     "@radix-ui/react-toggle-group": "catalog:",
-    "@tanstack/react-query": "catalog:",
     "chart.js": "4.6.3",
     "effect": "catalog:",
     "esbuild": "0.28.2",

@@ -1,5 +1,6 @@
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { USAGE_TAG } from "../../contract/tags";
 import { createDatabase, createUsage } from "../../../test/server";
 import { usageText } from "./usage-text";
 
@@ -347,6 +348,16 @@ describe("one count at a time", () => {
     void bb.usage.read({ refresh: false });
     return release;
   }
+
+  it("has open Usage pages read again when it starts, goes on and ends", async () => {
+    const told = bb.host.harness.inspection.experimental_rpcInvalidations;
+    const release = holdCount();
+    await vi.waitFor(() => expect(told).toEqual([[USAGE_TAG]]));
+    release();
+    await bb.usage.count({ force: false });
+    // Two threads read within a second: only the end is worth another read.
+    expect(told).toEqual([[USAGE_TAG], [USAGE_TAG]]);
+  });
 
   it("is shared by everyone who asks while it runs", async () => {
     const release = holdCount();

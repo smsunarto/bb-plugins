@@ -6,6 +6,7 @@ import {
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { compile, evaluate, initialState } from "../src/core/language";
 import { isModelState, modelSelection } from "../src/core/reply/modelState";
+import { selectionsTag } from "../src/contract/tags";
 import { parseAppMessage } from "../src/app/app-block/appBridge";
 import { Selections } from "../src/server/selections";
 import plugin from "../src/server/server";
@@ -129,6 +130,20 @@ it("replaces and clears snapshots, rejects stale writes, and keeps different thr
   await harness.behavior.setSettings({ shareSelections: true });
   expect(await read()).not.toContain("north");
   expect(harness.inspection.sdk.callsTo("threads.send")).toHaveLength(0);
+});
+
+it("has the open windows read what is shared again once it changed", async () => {
+  const harness = await setup();
+  const told = () => harness.inspection.experimental_rpcInvalidations.splice(0);
+  await harness.behavior.callRpc("share_selection", first);
+  expect(told()).toEqual([[selectionsTag("one")]]);
+  // An update that came too late changed nothing.
+  await harness.behavior.callRpc("share_selection", first);
+  expect(told()).toEqual([]);
+  await harness.behavior.emitThreadEvent("thread.archived", {
+    thread: makeThreadResponse({ id: "one" }),
+  });
+  expect(told()).toEqual([[selectionsTag("one")]]);
 });
 
 it("remembers both clients' revisions across replacements and clears", async () => {

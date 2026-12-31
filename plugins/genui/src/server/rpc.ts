@@ -6,6 +6,7 @@ import type {
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import { Effect } from "effect";
 import type { rpcContract } from "../contract/rpc";
+import { keptTag } from "../contract/tags";
 import {
   parseChangesTarget,
   parsePathFilter,
@@ -40,14 +41,24 @@ const invalid = (message: string): ProjectFailure => failure("invalid", message)
 const keepIn = (blockKey: string | null, refresh: boolean): Keep | null =>
   blockKey === null ? null : { blockKey, refresh };
 
-export function rpcHandlers({
-  run,
-}: PluginRuntime<Services>): ExperimentalPluginRpcHandlersWithContext<typeof rpcContract> {
+export function rpcHandlers(
+  { run }: PluginRuntime<Services>,
+  /** Has every open window read what carries these tags again. */
+  invalidate: (tags: readonly string[]) => void,
+): ExperimentalPluginRpcHandlersWithContext<typeof rpcContract> {
   /** Runs a method until its caller stops waiting. Work it shares goes on for the others. */
   const answer =
     <I, A, E>(work: (input: I) => Effect.Effect<A, E, Services>) =>
     (input: I, { experimental_signal: signal }: ExperimentalPluginRpcHandlerContext) =>
       run(work(input), signal);
+
+  /** A refresh replaced what the block keeps: its other copies show the old one. */
+  const refreshed =
+    (threadId: string, blockKey: string | null, refresh: boolean) =>
+    ({ ok }: { readonly ok: boolean }) =>
+      Effect.sync(() => {
+        if (ok && refresh && blockKey !== null) invalidate([keptTag(threadId, blockKey)]);
+      });
 
   return {
     app_library: answer(({ name }) => Effect.flatMap(Bundles, ({ library }) => library(name))),
@@ -103,7 +114,7 @@ export function rpcHandlers({
       if (!paths.ok) return Effect.succeed(invalid(paths.error));
       return Effect.flatMap(ProjectChanges, ({ changes }) =>
         changes(threadId, target.value, paths.value, keepIn(blockKey, refresh)),
-      );
+      ).pipe(Effect.tap(refreshed(threadId, blockKey, refresh)));
     }),
     project_patches: answer(({ threadId, target: written, paths }) => {
       const target = parseChangesTarget(written);
@@ -113,7 +124,9 @@ export function rpcHandlers({
       );
     }),
     project_commits: answer(({ threadId, blockKey, refresh }) =>
-      Effect.flatMap(ProjectChanges, ({ commits }) => commits(threadId, keepIn(blockKey, refresh))),
+      Effect.flatMap(ProjectChanges, ({ commits }) =>
+        commits(threadId, keepIn(blockKey, refresh)),
+      ).pipe(Effect.tap(refreshed(threadId, blockKey, refresh))),
     ),
     project_threads: answer(({ threadId, ids }) =>
       Effect.flatMap(ProjectThreads, ({ threads }) => threads(threadId, ids)),

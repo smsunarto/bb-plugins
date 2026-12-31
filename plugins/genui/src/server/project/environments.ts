@@ -3,7 +3,7 @@
 // status and pull request (read on request, for the rows on screen). Only
 // inside the thread's own project: an environment of another project answers
 // "not found" like an unknown one.
-import { Clock, Context, Effect, Layer } from "effect";
+import { Clock, Context, Effect, Layer, Semaphore } from "effect";
 import {
   byActivity,
   defaultEnvironments,
@@ -49,6 +49,9 @@ const MAX_MISSING_ENVIRONMENTS = 20;
 /** Environments whose detail the markdown fallback reads, and how many at once. */
 const MARKDOWN_DETAILS = 12;
 const DETAILS = { concurrency: 3 } as const;
+
+/** Checkouts read at once for the app on one machine: a slow one holds back only its own. */
+const READS_PER_HOST = 3;
 
 /** How long a thread's project is reused before asking BB again. */
 const PROJECT_CACHE_MS = 60_000;
@@ -352,6 +355,13 @@ export class ProjectEnvironments extends Context.Service<
               .map((thread) => thread.id),
         );
 
+      const hosts = new Map<string | null, Semaphore.Semaphore>();
+      const onHost = (hostId: string | null) => {
+        const known = hosts.get(hostId) ?? Semaphore.makeUnsafe(READS_PER_HOST);
+        hosts.set(hostId, known);
+        return known.withPermit;
+      };
+
       const environment = Effect.fnUntraced(function* (threadId: string, environmentId: string) {
         if (!ENVIRONMENT_ID.test(environmentId))
           return yield* refused("invalid", `"${environmentId}" is not an environment id`);
@@ -362,7 +372,7 @@ export class ProjectEnvironments extends Context.Service<
         // Another project's environment is as invisible here as an unknown one.
         if (found === null || found.projectId !== projectId)
           return yield* refused("not-found", "No such environment in this project");
-        const read = yield* checkoutOf(found);
+        const read = yield* onHost(found.hostId)(checkoutOf(found));
         if (read.branch === null) return yield* detailOf(environmentId, read, [], {});
         const threads = yield* Effect.match(threadsOn(environmentId), {
           onFailure: ({ message }) => ({

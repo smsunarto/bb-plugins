@@ -2,10 +2,10 @@
 // searches, Wikipedia photos, place names and map tiles. Answers are kept for
 // the page's lifetime, so a UI that re-renders, a Gallery that repeats a
 // search or a map panned back over the same streets asks the backend once.
-import { useEffect, useState } from "react";
-import { useRpc, type PluginRpcClient } from "@get-bb/plugin-sdk/app";
+import type { PluginRpcClient } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../../contract/rpc";
 import type { FoundImage, WikiPhoto } from "../../contract/web";
+import { useFixedRead } from "../reads";
 
 export type { FoundImage, WikiPhoto } from "../../contract/web";
 
@@ -20,6 +20,9 @@ export type PlaceResult =
 function failure(cause: unknown): Failure {
   return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
 }
+
+/** A lookup that failed is tried again by the next block that asks. */
+const found = ({ ok }: { readonly ok: boolean }) => ok;
 
 /** Remembers successes for the page's lifetime; failures are dropped so a later render retries. */
 function remember<T extends { readonly ok: boolean }>(
@@ -37,61 +40,33 @@ function remember<T extends { readonly ok: boolean }>(
   return pending;
 }
 
-const searches = new Map<string, Promise<SearchResult>>();
-/** The photos found so far, by search key, readable without waiting (copying a UI as markdown). */
-const found = new Map<string, FoundImage>();
+/** Single spaces: the same words found once. */
+const words = (text: string) => text.trim().replace(/\s+/g, " ");
 
-function searchKey(query: string): string {
-  return query.trim().replace(/\s+/g, " ").toLowerCase();
+/** A lookup's answer, or why bb couldn't be asked; null while it is on its way. */
+function answerOf<T extends { readonly ok: boolean }>({
+  data,
+  error,
+}: {
+  readonly data: T | undefined;
+  readonly error: Error | null;
+}): T | Failure | null {
+  return data ?? (error === null ? null : failure(error));
 }
 
-/** The photo found for `query`; null while searching or when `query` is empty. A photo this page already found is there on the first render. */
+/** The photo found for `query`; null while searching or when `query` is empty. A photo bb already found is there on the first render. */
 export function useImageSearch(query: string): SearchResult | null {
-  const rpc = useRpc<typeof rpcContract>();
-  const key = searchKey(query);
-  const [result, setResult] = useState<{
-    readonly key: string;
-    readonly result: SearchResult;
-  } | null>(null);
-  useEffect(() => {
-    if (key === "") return;
-    let live = true;
-    void remember(searches, key, () => rpc.call("web_search", { query: key })).then((answer) => {
-      if (answer.ok) found.set(key, answer.image);
-      if (live) setResult({ key, result: answer });
-    });
-    return () => {
-      live = false;
-    };
-  }, [rpc, key]);
-  if (result !== null && result.key === key) return result.result;
-  // So a remounted Gallery knows its pictures, and their remembered sizes, from the first frame.
-  const known = key === "" ? undefined : found.get(key);
-  return known === undefined ? null : { ok: true, image: known };
+  const key = words(query).toLowerCase();
+  const read = useFixedRead("web_search", { query: key }, { enabled: key !== "", final: found });
+  return key === "" ? null : answerOf(read);
 }
-
-const wikiRequests = new Map<string, Promise<PhotoResult>>();
 
 /** The credited lead photo of the Wikipedia article `title`; null while looking or when `title` is empty. */
 export function useWikiPhoto(title: string | null): PhotoResult | null {
-  const rpc = useRpc<typeof rpcContract>();
   // Titles keep their case: Wikipedia tells "Bath" from "BATH".
-  const key = title?.trim().replace(/\s+/g, " ") ?? "";
-  const [result, setResult] = useState<{
-    readonly key: string;
-    readonly result: PhotoResult;
-  } | null>(null);
-  useEffect(() => {
-    if (key === "") return;
-    let live = true;
-    void remember(wikiRequests, key, () => rpc.call("web_photo", { title: key })).then((answer) => {
-      if (live) setResult({ key, result: answer });
-    });
-    return () => {
-      live = false;
-    };
-  }, [rpc, key]);
-  return result !== null && result.key === key ? result.result : null;
+  const key = words(title ?? "");
+  const read = useFixedRead("web_photo", { title: key }, { enabled: key !== "", final: found });
+  return key === "" ? null : answerOf(read);
 }
 
 const places = new Map<string, Promise<PlaceResult>>();

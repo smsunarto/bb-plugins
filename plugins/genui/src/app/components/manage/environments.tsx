@@ -5,22 +5,13 @@
 // a few at a time (project_environment). A row opens its newest thread in BB,
 // each thread line its own thread. Read-only: nothing here changes a checkout.
 // It polls, with backoff, only while visible and while a thread runs.
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useReducer,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import {
   experimental_PluginRpcCallError as PluginRpcCallError,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
   UrlLink,
   useBbNavigate,
-  useRpc,
 } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
@@ -47,7 +38,6 @@ import {
   relativeTime,
   RUNNING,
   threadStatusLabel,
-  type EnvironmentsResult,
   type PullRequestState,
 } from "../../../core/components/project/project";
 import {
@@ -60,7 +50,6 @@ import {
   type StatusTone,
 } from "../../../core/components/project/sourceControl";
 import { sourceControlContract } from "../../../contract/source-control";
-import type { rpcContract } from "../../../contract/rpc";
 import { useUiRuntime } from "../../block/runtime";
 import { propsKey, usePersistedState } from "../../block/usePersistedState";
 import {
@@ -72,10 +61,9 @@ import {
   type Tone,
 } from "../../block/values";
 import {
-  DETAIL_CONCURRENCY,
   detailFailed,
   detailMessage,
-  detailsDue,
+  detailDue,
   ENVIRONMENT_PAGE,
   pullToShow,
   shownEnvironments,
@@ -92,10 +80,11 @@ import {
   QuietLine,
   ShowAll,
   useNow,
-  useProjectQuery,
   useVisible,
 } from "../kit/kit";
 import { LiveDot, statusTone } from "../project/threads";
+import { useProjectRead } from "../project/useProjectRead";
+import { useLastGood, useRead } from "../../reads";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -137,17 +126,6 @@ const LIFE_TONE: Record<EnvironmentLife, Tone> = {
   "host-gone": "warn",
 };
 
-interface ReadDetail {
-  /** When it was last read; 0 to have it read again. */
-  readonly at: number;
-  readonly result: EnvironmentDetailResult;
-  /** Why the last read failed, when `result` is from an earlier one. */
-  readonly problem: string | null;
-}
-
-/** The details read so far per thread and environment, kept across remounts so a row reopens with what it showed. */
-const detailCache = new Map<string, ReadDetail>();
-
 export function Environments({ props }: { props: Props }) {
   const { threadId } = useUiRuntime();
   if (threadId === null) {
@@ -179,11 +157,10 @@ function acceptView(stored: unknown): ViewState | null {
 }
 
 function EnvironmentsPanel({ threadId, stateId }: { threadId: string; stateId: string }) {
-  const rpc = useRpc<typeof rpcContract>();
   const [ref, visible] = useVisible<HTMLDivElement>();
-  const { query, refresh, retry } = useProjectQuery<EnvironmentsResult>(
-    `environments\0${threadId}`,
-    () => rpc.call("project_environments", { threadId }),
+  const { query, refresh, retry } = useProjectRead(
+    "project_environments",
+    { threadId },
     {
       visible,
       live: (answer) =>
@@ -196,11 +173,8 @@ function EnvironmentsPanel({ threadId, stateId }: { threadId: string; stateId: s
   const answer = query.status === "ready" ? query.answer : null;
   const view = answer?.ok ? answer : null;
   const now = useNow(visible && view !== null, 15_000);
-  const readDetail = useCallback(
-    (environmentId: string) => rpc.call("project_environment", { threadId, environmentId }),
-    [rpc, threadId],
-  );
-  const details = useDetails(threadId, view, readDetail);
+  /** How often Refresh was pressed: the rows on screen read theirs again too. */
+  const [round, setRound] = useState(0);
   const running =
     view === null
       ? 0
@@ -212,10 +186,10 @@ function EnvironmentsPanel({ threadId, stateId }: { threadId: string; stateId: s
           (sum, environment) => sum + environment.threadCounts.needsInput,
           0,
         );
-  const onRefresh = useCallback(() => {
-    details.reread();
+  const onRefresh = () => {
+    setRound((count) => count + 1);
     void refresh();
-  }, [details, refresh]);
+  };
   return (
     <div ref={ref} className="min-w-0">
       <Panel
@@ -259,7 +233,13 @@ function EnvironmentsPanel({ threadId, stateId }: { threadId: string; stateId: s
         ) : !answer.ok ? (
           <FailureLine failure={answer} onRetry={retry} />
         ) : (
-          <EnvironmentList view={answer} details={details} now={now} stateId={stateId} />
+          <EnvironmentList
+            threadId={threadId}
+            view={answer}
+            round={round}
+            now={now}
+            stateId={stateId}
+          />
         )}
       </Panel>
     </div>
@@ -293,170 +273,77 @@ function LoadingEnvironment() {
   );
 }
 
-interface Details {
-  get(environmentId: string): EnvironmentDetailResult | null;
-  /** Watches a row: its detail is read while it is on screen. Returns the unwatch. */
-  watch(element: Element, environmentId: string): () => void;
-  /** Why the last read of what `get` gives failed, when it is from an earlier one. */
-  problem(environmentId: string): string | null;
-  /** Reads a row again, or (Refresh) every row on screen, showing meanwhile what it had. */
-  reread(environmentId?: string): void;
+/** Rows this far off screen are read too, so scrolling finds them ready. */
+const NEAR = "200px 0px";
+
+interface RowDetail {
+  /** Null while it is on its way. */
+  readonly detail: EnvironmentDetailResult | null;
+  /** Why the last read failed, when `detail` is from an earlier one. */
+  readonly problem: string | null;
+  /** Reads it again, showing meanwhile what it had. */
+  reread(): void;
 }
 
 /**
- * Each environment's git status and pull request, read for the rows on
- * screen, DETAIL_CONCURRENCY at a time; rows with a running thread are read
- * again once their detail is LIVE_DETAIL_MS old (on the list's next poll).
- * A read that failed before its row came on screen is made again; one that
- * fails later keeps what the row shows.
+ * An environment's git status and pull request, read once its row comes near
+ * the screen. While it is there, Refresh (`round`) reads it again, and so does
+ * the list's next poll (`listedAt`) for a running thread whose detail is
+ * LIVE_DETAIL_MS old. A later read that fails keeps what the row shows.
  */
-function useDetails(
+function useDetail(
   threadId: string,
-  view: EnvironmentsView | null,
-  read: (environmentId: string) => Promise<EnvironmentDetailResult>,
-): Details {
-  const [, rerender] = useReducer((count: number) => count + 1, 0);
-  /** The rows on screen, with when each came on. */
-  const onScreen = useRef(new Map<string, number>());
-  const reading = useRef(new Set<string>());
-  const environments = useMemo(
-    () => new Map((view?.environments ?? []).map((environment) => [environment.id, environment])),
-    [view],
+  environment: EnvironmentInfo,
+  { near, round, listedAt }: { near: boolean; round: number; listedAt: number },
+): RowDetail {
+  const [seen, setSeen] = useState(false);
+  if (near && !seen) setSeen(true);
+  const wanted = seen && environment.detail === null && environment.life !== "creating";
+  const { data, error, isFetching, refetch } = useRead(
+    "project_environment",
+    { threadId, environmentId: environment.id },
+    wanted,
   );
-  const order = useMemo(
-    () => (view?.environments ?? []).map((environment) => environment.id),
-    [view],
-  );
-
-  /** What was read of a row; `due` when it is to be read again whatever its age. */
-  const known = useCallback(
-    (environmentId: string): (ReadDetail & { readonly due: boolean }) | null => {
-      const cached = detailCache.get(`${threadId}\0${environmentId}`);
-      if (cached === undefined) return null;
-      const failed = cached.problem !== null || detailFailed(cached.result);
-      return {
-        ...cached,
-        due:
-          cached.at === 0 ||
-          (failed && cached.at < (onScreen.current.get(environmentId) ?? Number.POSITIVE_INFINITY)),
-      };
-    },
-    [threadId],
+  const newest: EnvironmentDetailResult | undefined =
+    error === null ? data : { ok: false, reason: "unavailable", message: error.message };
+  const shown = useLastGood(
+    `environment ${threadId} ${environment.id}`,
+    newest,
+    (detail) => !detailFailed(detail),
   );
 
-  const pump = useRef(() => {});
-  const readDue = useCallback(() => {
-    const free = DETAIL_CONCURRENCY - reading.current.size;
-    if (free <= 0) return;
-    const key = (environmentId: string) => `${threadId}\0${environmentId}`;
-    const readAt = new Map<string, number>();
-    for (const id of order) {
-      const cached = known(id);
-      if (cached !== null && !cached.due) readAt.set(id, cached.at);
-    }
-    const due = detailsDue(
-      order.filter((id) => onScreen.current.has(id)),
-      environments,
-      readAt,
-      reading.current,
-      Date.now(),
-    ).slice(0, free);
-    for (const id of due) {
-      reading.current.add(id);
-      void read(id)
-        .catch((cause: unknown): EnvironmentDetailResult => ({
-          ok: false,
-          reason: "unavailable",
-          message: cause instanceof Error ? cause.message : String(cause),
-        }))
-        .then((result) => {
-          const shown = detailCache.get(key(id))?.result;
-          const keep = shown !== undefined && !detailFailed(shown) && detailFailed(result);
-          detailCache.set(key(id), {
-            at: Date.now(),
-            result: keep ? shown : result,
-            problem: keep ? detailMessage(result) : null,
-          });
-          reading.current.delete(id);
-          rerender();
-          pump.current();
-        });
-    }
-  }, [threadId, order, environments, read, known]);
-
-  // Observers and completed requests should only schedule work for a committed list.
+  const readAt = useRef(0);
   useEffect(() => {
-    pump.current = readDue;
-    readDue();
-    return () => {
-      pump.current = () => {};
-    };
-  }, [readDue]);
-
-  const observer = useRef<IntersectionObserver | null>(null);
-  const ids = useRef(new WeakMap<Element, string>());
-  // Rows' effects run before this component's, so the observer is made by the first row that asks for it.
-  const observing = useRef(() => {
-    observer.current ??= new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          const id = ids.current.get(entry.target);
-          if (id === undefined) continue;
-          if (entry.isIntersecting) {
-            if (!onScreen.current.has(id)) onScreen.current.set(id, Date.now());
-          } else onScreen.current.delete(id);
-        }
-        pump.current();
-      },
-      { rootMargin: "200px 0px" },
-    );
-    return observer.current;
+    if (data !== undefined) readAt.current = Date.now();
+  }, [data]);
+  const again = useEffectEvent((onlyWhenDue: boolean) => {
+    if (!wanted || !near) return;
+    if (onlyWhenDue && !detailDue(environment, readAt.current, Date.now())) return;
+    void refetch();
   });
-  useEffect(
-    () => () => {
-      observer.current?.disconnect();
-      observer.current = null;
-    },
-    [],
-  );
+  useEffect(() => {
+    if (round > 0) again(false);
+  }, [round]);
+  useEffect(() => again(true), [listedAt]);
 
-  return useMemo<Details>(
-    () => ({
-      get(environmentId) {
-        const read = known(environmentId);
-        return read === null || (read.due && detailFailed(read.result)) ? null : read.result;
-      },
-      problem: (environmentId) => known(environmentId)?.problem ?? null,
-      watch(element, environmentId) {
-        ids.current.set(element, environmentId);
-        observing.current().observe(element);
-        return () => {
-          observer.current?.unobserve(element);
-          ids.current.delete(element);
-          onScreen.current.delete(environmentId);
-        };
-      },
-      reread(environmentId) {
-        for (const id of environmentId === undefined ? onScreen.current.keys() : [environmentId]) {
-          const cached = detailCache.get(`${threadId}\0${id}`);
-          if (cached !== undefined) detailCache.set(`${threadId}\0${id}`, { ...cached, at: 0 });
-        }
-        pump.current();
-        rerender();
-      },
-    }),
-    [threadId, known],
-  );
+  const failed = shown === undefined || detailFailed(shown);
+  return {
+    detail: environment.detail ?? (failed && isFetching ? null : (shown ?? null)),
+    problem: !failed && newest !== undefined && detailFailed(newest) ? detailMessage(newest) : null,
+    reread: () => void refetch(),
+  };
 }
 
 function EnvironmentList({
+  threadId,
   view,
-  details,
+  round,
   now,
   stateId,
 }: {
+  threadId: string;
   view: EnvironmentsView;
-  details: Details;
+  round: number;
   now: number;
   stateId: string;
 }) {
@@ -481,9 +368,10 @@ function EnvironmentList({
           {shown.rows.map((environment) => (
             <EnvironmentRow
               key={environment.id}
+              threadId={threadId}
               environment={environment}
-              detail={environment.detail ?? details.get(environment.id)}
-              details={details}
+              round={round}
+              listedAt={view.fetchedAt}
               now={now}
             />
           ))}
@@ -526,25 +414,22 @@ function MoreButton({ count, onClick }: { count: number; onClick: () => void }) 
 }
 
 function EnvironmentRow({
+  threadId,
   environment,
-  detail,
-  details,
+  round,
+  listedAt,
   now,
 }: {
+  threadId: string;
   environment: EnvironmentInfo;
-  detail: EnvironmentDetailResult | null;
-  details: Details;
+  round: number;
+  listedAt: number;
   now: number;
 }) {
   const rise = useEntrance<HTMLLIElement>(RISE);
-  const element = useRef<HTMLLIElement | null>(null);
+  const [element, near] = useVisible<HTMLLIElement>(NEAR);
   const setRef = useMergedRefs(element, rise);
-  useEffect(() => {
-    const node = element.current;
-    if (node === null) return;
-    const unwatch = details.watch(node, environment.id);
-    return () => unwatch();
-  }, [details, environment.id]);
+  const { detail, problem, reread } = useDetail(threadId, environment, { near, round, listedAt });
   const navigate = useBbNavigate();
   const opening = openingThread(environment);
   const title = environmentTitle(environment);
@@ -644,8 +529,8 @@ function EnvironmentRow({
             environment={environment}
             now={now}
             detail={detail}
-            problem={details.problem(environment.id)}
-            onRetry={() => details.reread(environment.id)}
+            problem={problem}
+            onRetry={reread}
           />
         </div>
         {lines.length === 0 ? (

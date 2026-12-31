@@ -6,11 +6,7 @@
 // opens the thread in BB, in its own project. It polls, with backoff, only while visible and while
 // a thread is running or waiting on running workers.
 import { useMemo, useState } from "react";
-import {
-  experimental_ProviderIcon as ProviderIcon,
-  useBbNavigate,
-  useRpc,
-} from "@get-bb/plugin-sdk/app";
+import { experimental_ProviderIcon as ProviderIcon, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
 import {
@@ -18,7 +14,6 @@ import {
   relativeTime,
   RUNNING,
   type ThreadInfo,
-  type ThreadsResult,
   type ThreadsView,
 } from "../../../core/components/project/project";
 import {
@@ -29,7 +24,6 @@ import {
   type LastMessage,
   type PendingAsk,
 } from "../../../core/components/project/thread-activity";
-import type { rpcContract } from "../../../contract/rpc";
 import { useUiRuntime } from "../../block/runtime";
 import { usePersistedState } from "../../block/usePersistedState";
 import { formatNumber, TONE_DOT, TONE_TEXT, type Props, type Tone } from "../../block/values";
@@ -47,9 +41,9 @@ import {
   QuietLine,
   ShowAll,
   useNow,
-  useProjectQuery,
   useVisible,
 } from "../kit/kit";
+import { useProjectRead } from "./useProjectRead";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { WithTooltip } from "../kit/iconButton";
@@ -84,11 +78,10 @@ export function Threads({ props }: { props: Props }) {
 }
 
 function ThreadsPanel({ threadId, ids }: { threadId: string; ids: readonly string[] | null }) {
-  const rpc = useRpc<typeof rpcContract>();
   const [ref, visible] = useVisible<HTMLDivElement>();
-  const { query, refresh, retry } = useProjectQuery<ThreadsResult>(
-    `threads\0${threadId}\0${JSON.stringify(ids)}`,
-    () => rpc.call("project_threads", { threadId, ids: ids === null ? null : [...ids] }),
+  const { query, refresh, retry } = useProjectRead(
+    "project_threads",
+    { threadId, ids: ids === null ? null : [...ids] },
     {
       visible,
       live: (answer) =>

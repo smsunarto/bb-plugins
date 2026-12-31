@@ -37,12 +37,15 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 2));
 it("keeps the newer read when a reload has two copies of the plugin running", async () => {
   const kept = storage();
   const old = createSnapshots(kept);
+  const begun = gate();
   const slow = gate();
   // The old copy starts reading, the plugin reloads, and the new copy's refresh finishes first.
   const late = old.commits("key", "thread", false, async () => {
+    begun.open();
     await slow.opened;
     return commits("before");
   });
+  await begun.opened;
   await tick();
   const fresh = createSnapshots(kept);
   expect(await fresh.commits("key", "thread", true, async () => commits("after"))).toMatchObject({
@@ -60,11 +63,14 @@ it("keeps the newer read when a reload has two copies of the plugin running", as
 it("replaces an older copy's row that was written while this one read", async () => {
   const kept = storage();
   const old = createSnapshots(kept);
+  const begun = gate();
   const oldRead = gate();
   const early = old.commits("key", "thread", false, async () => {
+    begun.open();
     await oldRead.opened;
     return commits("before");
   });
+  await begun.opened;
   await tick();
   const newRead = gate();
   const refresh = createSnapshots(kept).commits("key", "thread", true, async () => {

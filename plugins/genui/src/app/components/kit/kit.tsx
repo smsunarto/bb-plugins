@@ -16,7 +16,6 @@ import {
   experimental_useEnvironment as useEnvironment,
   experimental_useThread as useThread,
 } from "@get-bb/plugin-sdk/app";
-import { notifyManager, QueryClient, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -33,7 +32,7 @@ import {
   isSettingUp,
   type WorkingThread,
 } from "../../../core/components/project/work-environment";
-import { CardDepthContext, useUiRuntime, type TextFile } from "../../block/runtime";
+import { CardDepthContext, useUiRuntime, type TextFile, type UiRuntime } from "../../block/runtime";
 import { formatNumber } from "../../block/values";
 import { IconButton } from "./iconButton";
 import { FOCUS_RING } from "../inputs/inputs";
@@ -49,7 +48,7 @@ import {
   SNAP_HEIGHT,
   /* workaround:genui/show-all-at-end end */
 } from "./motion";
-import { answerSignature, pollDelay, settingUpDelay } from "../project/project-logic";
+import { retryable } from "../project/project-logic";
 /* workaround:genui/show-all-at-end begin */
 import { flushSync } from "react-dom";
 /* workaround:genui/show-all-at-end end */
@@ -245,26 +244,7 @@ export function gridLines(step: number, span: number): string | undefined {
 }
 
 // ---------------------------------------------------------------------------
-// Project queries (TanStack Query), polling, freshness, and list chrome
-
-/** Shared TanStack Query cache so blocks BB remounts show their last answer immediately. */
-notifyManager.setScheduler(queueMicrotask);
-const projectQueryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: false,
-      refetchOnWindowFocus: false,
-    },
-  },
-});
-
-/** Poll history lives and expires with the answer. Diffs and other static
- * snapshots never need a second, serialized copy of their data. */
-interface ProjectSnapshot<T> {
-  readonly answer: T;
-  readonly signature: string | null;
-  readonly unchanged: number;
-}
+// Clocks, visibility, freshness, and list chrome
 
 /** Relative times only need a clock while they are on screen. */
 export function useNow(visible: boolean, intervalMs = 30_000): number {
@@ -279,8 +259,8 @@ export function useNow(visible: boolean, intervalMs = 30_000): number {
   return now;
 }
 
-/** Whether the element is on screen in a visible page: live components poll only then. */
-export function useVisible<T extends Element>(): [RefObject<T | null>, boolean] {
+/** Whether the element is on screen in a visible page, or within `margin` of it: live components poll only then. */
+export function useVisible<T extends Element>(margin = "0px"): [RefObject<T | null>, boolean] {
   const ref = useRef<T>(null);
   const [onScreen, setOnScreen] = useState(false);
   const [pageVisible, setPageVisible] = useState(() => document.visibilityState === "visible");
@@ -291,129 +271,17 @@ export function useVisible<T extends Element>(): [RefObject<T | null>, boolean] 
     const observer =
       element === null
         ? null
-        : new IntersectionObserver((entries) =>
-            setOnScreen(entries.some((entry) => entry.isIntersecting)),
+        : new IntersectionObserver(
+            (entries) => setOnScreen(entries.some((entry) => entry.isIntersecting)),
+            { rootMargin: margin },
           );
     if (element !== null) observer?.observe(element);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       observer?.disconnect();
     };
-  }, []);
+  }, [margin]);
   return [ref, onScreen && pageVisible];
-}
-
-export type Query<T> =
-  /** `settingUp`: BB is still creating the checkout to read, and is asked again until it is there. */
-  | { readonly status: "loading"; readonly settingUp: boolean }
-  | { readonly status: "ready"; readonly answer: T; readonly refreshing: boolean };
-
-function failed(cause: unknown): ProjectFailure {
-  return {
-    ok: false,
-    reason: "unavailable",
-    message: cause instanceof Error ? cause.message : String(cause),
-  };
-}
-
-/** Why a read gave nothing to show, when trying again may help; every other failure is BB's answer. */
-function retryable(answer: { readonly ok: boolean }): ProjectFailure | null {
-  if (answer.ok) return null;
-  const failure = answer as ProjectFailure;
-  return failure.reason === "unavailable" || failure.reason === "pending" ? failure : null;
-}
-
-/** Whether BB is still creating the checkout `answer` would come from. */
-function isPending(answer: { readonly ok: boolean }): boolean {
-  return retryable(answer)?.reason === "pending";
-}
-
-/** A dropped connection is tried again this often before it is shown as a failure. */
-const READ_RETRIES = 2;
-const READ_RETRY_MS = 1_000;
-
-/**
- * One read of BB state through the plugin's RPCs, backed by TanStack Query.
- * `read(refresh)` asks the backend; `refresh` replaces a kept snapshot, and
- * `retry` asks again after a failure. While `live(answer)` holds and the
- * component is `visible`, the read repeats with backoff (`pollDelay`). A
- * later read that fails keeps what is shown; a failure is shown only while
- * nothing is being read. Nothing repeats off screen.
- */
-export function useProjectQuery<T extends { readonly ok: boolean }>(
-  key: string,
-  read: (refresh: boolean) => Promise<T>,
-  { live, visible }: { live?: (answer: T) => boolean; visible: boolean },
-): { query: Query<T>; refresh: () => Promise<void>; retry: () => void } {
-  const [refreshing, setRefreshing] = useState(false);
-  const queryKey = ["genui-project", key];
-  function snapshot(next: T, previous?: ProjectSnapshot<T>): ProjectSnapshot<T> {
-    const answer = previous?.answer.ok && retryable(next) !== null ? previous.answer : next;
-    const signature = isPending(answer) || live?.(answer) ? answerSignature(next) : null;
-    const unchanged =
-      signature !== null && previous?.signature === signature ? previous.unchanged + 1 : 0;
-    return { answer, signature, unchanged };
-  }
-  const result = useQuery<ProjectSnapshot<T>>(
-    {
-      queryKey,
-      queryFn: async () => {
-        const next = await read(false);
-        return snapshot(next, projectQueryClient.getQueryData<ProjectSnapshot<T>>(queryKey));
-      },
-      retry: READ_RETRIES,
-      retryDelay: READ_RETRY_MS,
-      // BB may be on this machine, so the browser being offline says nothing about it.
-      networkMode: "always",
-      staleTime: 0,
-      // Keep a quick scroll back instant and release old patches as the user moves on.
-      gcTime: 5 * 60_000,
-      refetchInterval: (q) => {
-        const current = q.state.data;
-        if (!visible || !current || current.signature === null) return false;
-        const { answer, unchanged } = current;
-        // A read that failed meanwhile is shown with its Retry, which asks again.
-        if (isPending(answer)) return q.state.error === null && settingUpDelay(unchanged);
-        return pollDelay(unchanged);
-      },
-    },
-    projectQueryClient,
-  );
-
-  const refresh = async () => {
-    setRefreshing(true);
-    try {
-      let next: T;
-      try {
-        next = await read(true);
-      } catch (cause) {
-        next = failed(cause) as unknown as T;
-      }
-      const shown = projectQueryClient.getQueryData<ProjectSnapshot<T>>(queryKey)?.answer;
-      if (!next.ok && shown?.ok) {
-        toast.error((next as unknown as ProjectFailure).message);
-        return;
-      }
-      // A scroll-back read may still be waiting on the old snapshot.
-      await projectQueryClient.cancelQueries({ queryKey, exact: true });
-      projectQueryClient.setQueryData(queryKey, snapshot(next));
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
-  // An answer stays through a later read's error, unless it only said to ask again.
-  const answer =
-    result.error !== null && (result.data === undefined || isPending(result.data.answer))
-      ? (failed(result.error) as unknown as T)
-      : result.data?.answer;
-  const failure = answer === undefined ? null : retryable(answer);
-  const settingUp = answer !== undefined && isPending(answer);
-  const query: Query<T> =
-    answer === undefined || settingUp || (failure !== null && result.isFetching)
-      ? { status: "loading", settingUp }
-      : { status: "ready", answer, refreshing };
-  return { query, refresh, retry: () => void result.refetch() };
 }
 
 const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -877,16 +745,18 @@ function readCandidates(path: string, root: string | null): string[] {
 
 /** Files already read, per surface (its readText), so a remounted row shows its code at once. */
 const READ = new WeakMap<object, Map<string, TextFile>>();
-const READER_IDS = new WeakMap<object, number>();
-let nextReaderId = 1;
-
-function readerId(reader: object): number {
-  let id = READER_IDS.get(reader);
-  if (id === undefined) {
-    id = nextReaderId++;
-    READER_IDS.set(reader, id);
+/** The first of a report path's candidates that can be read. */
+async function readReportFile(
+  readText: NonNullable<UiRuntime["readText"]>,
+  path: string,
+  root: string | null,
+): Promise<TextFile> {
+  let file: TextFile = { ok: false, error: "file not found" };
+  for (const candidate of readCandidates(path, root)) {
+    file = await readText(candidate);
+    if (file.ok) break;
   }
-  return id;
+  return file;
 }
 
 /** The text of a file a report names: null while it loads. */
@@ -896,28 +766,27 @@ export function useFileText(path: string | null): TextFile | null {
   const { root } = paths;
   const key = path === null ? null : `${root ?? ""}\n${path}`;
   const cached = key === null || readText === null ? undefined : READ.get(readText)?.get(key);
-  const { data } = useQuery<TextFile>(
-    {
-      queryKey: ["genui-file-text", readText === null ? 0 : readerId(readText), key],
-      enabled: path !== null && !waitsForRoot(path, paths),
-      initialData: cached,
-      staleTime: Number.POSITIVE_INFINITY,
-      queryFn: async () => {
-        if (readText === null) return { ok: false, error: "files can't be read here" };
-        let file: TextFile = { ok: false, error: "file not found" };
-        for (const candidate of readCandidates(path!, root)) {
-          file = await readText(candidate);
-          if (file.ok) break;
-        }
+  const [read, setRead] = useState<{ readonly key: string; readonly file: TextFile } | null>(null);
+  const wanted = cached === undefined && path !== null && !waitsForRoot(path, paths);
+  useEffect(() => {
+    if (!wanted || readText === null) return;
+    let live = true;
+    void readReportFile(readText, path!, root).then((file) => {
+      if (file.ok) {
         let cache = READ.get(readText);
         if (cache === undefined) READ.set(readText, (cache = new Map()));
-        if (file.ok) cache.set(key!, file);
-        return file;
-      },
-    },
-    projectQueryClient,
-  );
-  return path === null ? null : (data ?? cached ?? null);
+        cache.set(key!, file);
+      }
+      if (live) setRead({ key: key!, file });
+    });
+    return () => {
+      live = false;
+    };
+  }, [wanted, readText, path, root, key]);
+  if (path === null) return null;
+  if (cached !== undefined) return cached;
+  if (wanted && readText === null) return { ok: false, error: "files can't be read here" };
+  return read?.key === key ? read.file : null;
 }
 
 /** Lines shown above and below what an excerpt marks. */

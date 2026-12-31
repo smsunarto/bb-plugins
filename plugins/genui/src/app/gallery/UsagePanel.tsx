@@ -1,27 +1,19 @@
 // The gallery's Usage page (/plugins/genui/gallery/usage, and /usage/<Group>
 // for one group): how often agents used each component in this bb's threads.
 // The server counts new replies when the page opens; the numbers it has show
-// meanwhile, and the page asks again until that count is done.
-import { QueryClient, useQuery } from "@tanstack/react-query";
+// meanwhile, and it has the page read them again as the count goes on.
 import { useState } from "react";
-import { useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@bb-plugins/ui/empty";
 import type { ComponentGroup, ComponentName } from "../../core/catalog";
 import type { ComponentUsage, UsageReport, UsageStats } from "../../core/reply/usage";
-import type { rpcContract } from "../../contract/rpc";
+import { useLastGood, useRead, useWrite } from "../reads";
 import { COLUMNS, count, STATUS_ROW, UsageSkeleton, WIDE } from "./UsageSkeleton";
 
-/** How often the page asks while a count runs. */
-const POLL_MS = 1_000;
 const TOUCH = "max-md:min-h-11 pointer-coarse:min-h-11";
 
-/** Keeps the last numbers, shown at once when the page opens again. */
-const cache = new QueryClient();
-const queryKey = ["genui-usage"];
-
-/** The server answered that it has no numbers, and why. */
-class CountError extends Error {}
+/** The server's word that it has no numbers, and why; one with numbers says what is missing from them. */
+const hasNumbers = ({ report, error }: UsageStats) => report !== null || error === null;
 
 function useUsage(): {
   stats: UsageStats | undefined;
@@ -31,50 +23,26 @@ function useUsage(): {
   asking: boolean;
   refresh: () => void;
 } {
-  const rpc = useRpc<typeof rpcContract>();
-  const connected = useRealtimeConnectionState() === "connected";
-  const ask = async (refresh: boolean): Promise<UsageStats> => {
-    const answer = await rpc.call("usage_stats", { refresh });
-    // As an error it leaves the numbers of an earlier answer in place.
-    if (answer.report === null && answer.error !== null) throw new CountError(answer.error);
-    return answer;
-  };
-  const options = {
-    queryKey,
-    queryFn: () => ask(false),
-    retry: false,
-    // bb may be on this machine, so the browser being offline says nothing about it.
-    networkMode: "always",
-    gcTime: Infinity,
-  } as const;
-  const { data, error, isFetching } = useQuery(
-    {
-      ...options,
-      // The first request doesn't wait for the live connection; asking again does, and starts anew with it.
-      enabled: ({ state }) => connected || (state.data === undefined && state.status !== "error"),
-      refetchOnWindowFocus: false,
-      // Pauses while the page is hidden.
-      refetchInterval: ({ state }) =>
-        state.status !== "error" && state.data?.scan != null ? POLL_MS : false,
-    },
-    cache,
-  );
+  const { data, error, isFetching, refetch } = useRead("usage_stats", {});
+  const recount = useWrite("usage_stats");
   const [asking, setAsking] = useState(false);
+  const shown = useLastGood("usage", data, hasNumbers);
   const refresh = async () => {
     setAsking(true);
-    // A request already under way didn't ask for a new count.
-    await cache.cancelQueries({ queryKey });
-    await cache.fetchQuery({ ...options, queryFn: () => ask(true) }).catch(() => {});
+    await recount({ refresh: true }).catch(() => undefined);
+    // Shows how far the new count is, or that bb doesn't answer.
+    await refetch();
     setAsking(false);
   };
-  const failed = error !== null && !isFetching;
+  const failure =
+    error !== null
+      ? "The bb server didn't answer."
+      : data !== undefined && !hasNumbers(data)
+        ? data.error
+        : null;
   return {
-    stats: data,
-    failure: !failed
-      ? null
-      : error instanceof CountError
-        ? error.message
-        : "The bb server didn't answer.",
+    stats: shown !== undefined && hasNumbers(shown) ? shown : undefined,
+    failure: isFetching || asking ? null : failure,
     asking,
     refresh: () => void refresh(),
   };

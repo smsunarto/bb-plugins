@@ -123,12 +123,16 @@ function block(
     message: { id, threadId: thread, turnId: "turn", projectId: "proj" },
     Original: () => <pre>{text}</pre>,
   });
+  const handlers = { ...(options.rpc as Record<string, (input: never) => unknown>) };
   const slot: ReturnType<typeof renderSlot> = renderSlot(
     { component: SlotFence as never },
     props(status, code) as never,
     {
       pluginId: "genui",
       ...options,
+      rpc: Object.fromEntries(
+        Object.keys(handlers).map((name) => [name, (input: never) => handlers[name]!(input)]),
+      ),
       sdk: { subscribe: () => () => {}, threads: { conversationOutline: () => outline } },
     } as never,
   );
@@ -139,6 +143,12 @@ function block(
     readOutline: (later: boolean) => act(async () => read(later)),
     rerender: (now: string, text: string) =>
       slot.lifecycle.rerender(<Fence {...(props(now, text) as object)} />),
+    /** Scrolled out of bb's timeline, and back, when `rpc` answers its reads. */
+    leave: () => slot.lifecycle.rerender(<></>),
+    back(rpc: typeof handlers = {}) {
+      Object.assign(handlers, rpc);
+      slot.lifecycle.rerender(<Fence {...(props(status, code) as object)} />);
+    },
   };
 }
 const Fence = SlotFence as unknown as (props: object) => ReactNode;
@@ -369,18 +379,16 @@ describe("Changes, Commits, Threads and Plugins", () => {
   }, 15_000);
 
   it("reads again without showing the old failure when the reply is scrolled back to", async () => {
-    const options = {
-      thread: "thr_back",
+    const { container, findByText, leave, back } = block("Commits()", {
       rpc: {
         project_commits: () => ({ ok: false, reason: "unavailable", message: "m1 is offline" }),
       },
-    };
-    const first = block("Commits()", options);
-    await first.findByText("m1 is offline");
-    first.lifecycle.unmount();
-    const again = block("Commits()", { ...options, rpc: { project_commits: held } });
-    expect(again.container.textContent).not.toContain("offline");
-    expect(waits(again.container, "Loading commits")).not.toBeNull();
+    });
+    await findByText("m1 is offline");
+    leave();
+    back({ project_commits: held });
+    expect(container.textContent).not.toContain("offline");
+    expect(waits(container, "Loading commits")).not.toBeNull();
   });
 
   /** Moves fake time on, with what it sets off. */
@@ -405,41 +413,42 @@ describe("Changes, Commits, Threads and Plugins", () => {
 
   it("keeps a warm Changes remount but releases a long-inactive snapshot", async () => {
     vi.useFakeTimers();
-    const thread = "thr_cache_window";
-    const mount = () => block("Changes()", { thread, rpc: { project_changes: () => VIEW } });
-    const first = mount();
+    const { container, leave, back } = block("Changes()", { rpc: { project_changes: () => VIEW } });
     await pass(100);
-    expect(first.container.textContent).toContain("a.ts");
-    first.lifecycle.unmount();
+    expect(container.textContent).toContain("a.ts");
+    leave();
     await pass(30_000);
-    const warm = mount();
-    expect(warm.container.textContent).toContain("a.ts");
+    back();
+    expect(container.textContent).toContain("a.ts");
     await pass(100);
-    warm.lifecycle.unmount();
+    leave();
     await pass(600_000);
-    const cold = mount();
-    expect(waits(cold.container, "Loading changes")).not.toBeNull();
+    back();
+    expect(waits(container, "Loading changes")).not.toBeNull();
     await pass(100);
-    expect(cold.container.textContent).toContain("a.ts");
+    expect(container.textContent).toContain("a.ts");
   });
 
   it("a pending remount read cannot replace the result of Refresh", async () => {
-    const thread = "thr_refresh_order";
-    const first = block("Changes()", { thread, rpc: { project_changes: () => VIEW } });
-    await first.findByText("a.ts");
-    first.lifecycle.unmount();
+    const { container, findByText, getByRole, leave, back } = block("Changes()", {
+      rpc: { project_changes: () => VIEW },
+    });
+    await findByText("a.ts");
+    leave();
     let finish!: (result: typeof VIEW) => void;
-    const old = new Promise<typeof VIEW>((resolve) => (finish = resolve));
-    const project_changes = vi.fn(({ refresh }: { refresh: boolean }) =>
-      refresh ? { ...VIEW, files: [{ ...VIEW.files[0], path: "src/new.ts" }] } : old,
-    );
-    const again = block("Changes()", { thread, rpc: { project_changes } });
+    let kept: unknown = new Promise<typeof VIEW>((resolve) => (finish = resolve));
+    // As the server does: a refresh replaces what later reads are answered from.
+    const project_changes = vi.fn(({ refresh }: { refresh: boolean }) => {
+      if (refresh) kept = { ...VIEW, files: [{ ...VIEW.files[0], path: "src/new.ts" }] };
+      return kept;
+    });
+    back({ project_changes });
     await waitFor(() => expect(project_changes).toHaveBeenCalledTimes(1));
-    fireEvent.click(again.getByRole("button", { name: "Refresh" }));
-    await again.findByText("new.ts");
+    fireEvent.click(getByRole("button", { name: "Refresh" }));
+    await findByText("new.ts");
     await act(async () => finish(VIEW));
-    expect(again.container.textContent).toContain("new.ts");
-    expect(again.container.textContent).not.toContain("a.ts");
+    expect(container.textContent).toContain("new.ts");
+    expect(container.textContent).not.toContain("a.ts");
   });
 
   it("says so when a read fails while the checkout is set up, and asks no more until Retry", async () => {
@@ -484,30 +493,37 @@ describe("Changes, Commits, Threads and Plugins", () => {
 
   it("shows an answer that asking again won't change at once, with no Retry", async () => {
     const project_changes = () => ({ ok: false, reason: "no-environment", message: "No checkout" });
-    const first = block("Changes()", { thread: "thr_none", rpc: { project_changes } });
-    await first.findByText("No checkout");
-    first.lifecycle.unmount();
-    const again = block("Changes()", { thread: "thr_none", rpc: { project_changes: held } });
-    expect(again.container.textContent).toContain("No checkout");
-    expect(waits(again.container, "Loading changes")).toBeNull();
-    expect(again.queryByRole("button", { name: /Retry/ })).toBeNull();
+    const { container, findByText, queryByRole, leave, back } = block("Changes()", {
+      rpc: { project_changes },
+    });
+    await findByText("No checkout");
+    leave();
+    back({ project_changes: held });
+    expect(container.textContent).toContain("No checkout");
+    expect(waits(container, "Loading changes")).toBeNull();
+    expect(queryByRole("button", { name: /Retry/ })).toBeNull();
   });
 
-  it("keeps the files it shows when a later read fails", async () => {
-    const options = { thread: "thr_keep", rpc: { project_changes: () => VIEW as unknown } };
-    const first = block("Changes()", options);
-    await first.findByText("a.ts");
-    first.lifecycle.unmount();
+  it("keeps the files it shows when a later read fails, also when it is scrolled back to", async () => {
+    const { container, findByText, leave, back } = block("Changes()", {
+      rpc: { project_changes: () => VIEW },
+    });
+    await findByText("a.ts");
+    leave();
     const project_changes = vi.fn(() => ({
       ok: false,
       reason: "unavailable",
       message: "m1 is offline",
     }));
-    const again = block("Changes()", { ...options, rpc: { project_changes } });
-    await waitFor(() => expect(project_changes).toHaveBeenCalled());
-    await act(async () => {});
-    expect(again.container.textContent).toContain("a.ts");
-    expect(again.container.textContent).not.toContain("offline");
+    for (const _ of ["the read that fails", "the next visit"]) {
+      const asked = project_changes.mock.calls.length;
+      back({ project_changes });
+      await waitFor(() => expect(project_changes.mock.calls.length).toBeGreaterThan(asked));
+      await act(async () => {});
+      expect(container.textContent).toContain("a.ts");
+      expect(container.textContent).not.toContain("offline");
+      leave();
+    }
   });
 });
 
@@ -680,7 +696,11 @@ describe("Environments", () => {
     };
   };
   const READING = "Reading the pull request";
-  const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+  /** Moves fake time on. React renders as each part ends: the list, its rows, then what they read. */
+  const pass = async (ms: number) => {
+    for (const part of [1, 1, 1, ms - 3])
+      await act(async () => void (await vi.advanceTimersByTimeAsync(part)));
+  };
 
   it.each([
     ["isn't read yet", { state: "pending" }],
@@ -954,15 +974,14 @@ describe("Environments", () => {
       ...detail(null),
       checkout: { ok: false, reason: "unavailable", message: "m1 is offline", path: null },
     });
-    const first = card({ project_environment: offline }, { thread: "thr_env_back" });
-    await first.findByText("m1 is offline");
-    first.lifecycle.unmount();
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    const { container, findByText, leave, back } = card({ project_environment: offline });
+    await findByText("m1 is offline");
+    leave();
     const project_environment = vi.fn(held);
-    const again = card({ project_environment }, { thread: "thr_env_back" });
+    back({ project_environment });
     await waitFor(() => expect(project_environment).toHaveBeenCalled());
-    expect(again.container.textContent).not.toContain("offline");
-    expect(waits(again.container, "Reading git status")).not.toBeNull();
+    expect(container.textContent).not.toContain("offline");
+    expect(waits(container, "Reading git status")).not.toBeNull();
   });
 
   it("says a git status failed, and reads it again on Retry", async () => {
@@ -974,7 +993,7 @@ describe("Environments", () => {
     await findByText("m1 is offline");
     broken = false;
     fireEvent.click(getByRole("button", { name: "Retry" }));
-    expect(container.textContent).not.toContain("offline");
+    await waitFor(() => expect(container.textContent).not.toContain("offline"));
     await findByText("clean");
   });
 });

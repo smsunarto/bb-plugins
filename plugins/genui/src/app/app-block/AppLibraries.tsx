@@ -1,13 +1,15 @@
 import { useEffect, type ReactNode } from "react";
-import { QueryClient, useQueries } from "@tanstack/react-query";
-import { useRpc, useRealtimeConnectionState } from "@get-bb/plugin-sdk/app";
+import { useRealtimeConnectionState } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import type { AppLibrary } from "../../core/app-block/appLibraries";
-import type { rpcContract } from "../../contract/rpc";
+import { useFixedRead } from "../reads";
 
-// One query per pinned library, shared across frames and virtualized remounts.
-const cache = new QueryClient();
+/** A library's pinned script, read once for every app that uses it. */
+function useLibrary(name: AppLibrary, names: readonly AppLibrary[]) {
+  const connected = useRealtimeConnectionState() === "connected";
+  return useFixedRead("app_library", { name }, { enabled: connected && names.includes(name) });
+}
 
 export function AppLibraries({
   names,
@@ -21,25 +23,17 @@ export function AppLibraries({
   onError: () => void;
   children: (scripts: readonly string[]) => ReactNode;
 }) {
-  const rpc = useRpc<typeof rpcContract>();
-  const connected = useRealtimeConnectionState() === "connected";
-  const results = useQueries(
-    {
-      queries: names.map((name) => ({
-        queryKey: ["genui-library", name],
-        queryFn: () => rpc.call("app_library", { name }),
-        enabled: connected,
-        staleTime: Infinity,
-        retry: false,
-      })),
-    },
-    cache,
-  );
-  const failed = results.find((result) => result.isError);
-  const hasError = failed !== undefined;
+  const libraries: Readonly<Record<AppLibrary, ReturnType<typeof useLibrary>>> = {
+    chart: useLibrary("chart", names),
+    konva: useLibrary("konva", names),
+    three: useLibrary("three", names),
+  };
+  const results = names.map((name) => libraries[name]);
+  const broken = results.filter(({ data, error }) => data === undefined && error !== null);
+  const failed = broken.length > 0;
   useEffect(() => {
-    if (hasError) onError();
-  }, [hasError, onError]);
+    if (failed) onError();
+  }, [failed, onError]);
   if (failed) {
     return (
       <div className="flex min-w-0 items-center gap-2 py-2">
@@ -51,7 +45,7 @@ export function AppLibraries({
           size="sm"
           className="max-md:min-h-11 pointer-coarse:min-h-11"
           onClick={() => {
-            for (const result of results) if (result.isError) void result.refetch();
+            for (const { refetch } of broken) void refetch();
           }}
         >
           Retry

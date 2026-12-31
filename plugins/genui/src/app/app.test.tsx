@@ -81,22 +81,12 @@ it("a stored UI holds the height it had, and is there at once the next time", as
     rpc: { get_ui },
   });
   expect(read.container.textContent).toContain("18.2k");
-  await act(async () => read.lifecycle.unmount());
-  slots.splice(slots.indexOf(read), 1);
-  const again = renderSlot(
-    app.messageDirectives[0]! as never,
-    props("storedui02") as never,
-    {
-      pluginId: "genui",
-      rpc: { get_ui },
-      sdk: {
-        subscribe: () => () => {},
-        threads: { conversationOutline: () => new Promise(() => {}) },
-      },
-    } as never,
-  );
-  slots.push(again);
-  expect(again.container.textContent).toContain("18.2k");
+  // Scrolled out of bb's timeline, and back.
+  const Directive = app.messageDirectives[0]!.component as unknown as FunctionComponent<object>;
+  read.lifecycle.rerender(<></>);
+  expect(read.container.textContent).toBe("");
+  read.lifecycle.rerender(<Directive {...props("storedui02")} />);
+  expect(read.container.textContent).toContain("18.2k");
   expect(get_ui).toHaveBeenCalledTimes(1);
 });
 
@@ -128,7 +118,6 @@ it("a copy of a stored UI shows it when the first copy reads it as the second ap
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
   slot.container.querySelector("button")!.click();
   await waitFor(() => expect(slot.container.textContent!.match(/18\.2k/g)).toHaveLength(2));
-  expect(get_ui).toHaveBeenCalledTimes(1);
 });
 
 it("the gallery claims nothing before its examples are listed", async () => {
@@ -187,18 +176,12 @@ it("copies of a ::ui line share one read, and a line without a UI is asked for o
   const Directive = app.messageDirectives[0]!.component as unknown as FunctionComponent<object>;
   const get_ui = vi.fn(async () => null);
   const props = { attributes: { id: "storedui06" }, source: "", message, openWorkspaceFile: null };
-  const mount = async () => {
-    const slot = await unanswered(
-      { component: () => [1, 2, 3].map((key) => <Directive key={key} {...props} />) },
-      {},
-      { rpc: { get_ui } },
-    );
-    expect(slot.container.textContent!.match(/no longer available/g)).toHaveLength(3);
-    return slot;
-  };
-  const first = await mount();
-  await act(async () => first.lifecycle.unmount());
-  slots.splice(slots.indexOf(first), 1);
-  await mount();
+  const Copies = () => [1, 2, 3].map((key) => <Directive key={key} {...props} />);
+  const slot = await unanswered({ component: Copies }, {}, { rpc: { get_ui } });
+  const missing = () => slot.container.textContent!.match(/no longer available/g);
+  expect(missing()).toHaveLength(3);
+  slot.lifecycle.rerender(<></>);
+  await act(async () => slot.lifecycle.rerender(<Copies />));
+  expect(missing()).toHaveLength(3);
   expect(get_ui).toHaveBeenCalledTimes(1);
 });

@@ -1,12 +1,10 @@
-import { useEffect, useRef, type ReactNode } from "react";
-import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
-import { useRealtimeConnectionState, useRpc, useSettings } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useRealtimeConnectionState, useSettings } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import type { ModelState } from "../../core/reply/modelState";
-import type { rpcContract } from "../../contract/rpc";
+import { useRead, useWrite } from "../reads";
 
-const cache = new QueryClient();
 let revision = 0;
 let client: string | undefined;
 
@@ -42,38 +40,31 @@ function Row({ children }: { children: ReactNode }) {
 }
 
 function useSelectionSync({ values, threadId, block, edited }: SelectionProps) {
-  const rpc = useRpc<typeof rpcContract>();
   const connected = useRealtimeConnectionState() === "connected";
-  const queryKey = ["genui-selections", threadId];
-  const selections = useQuery(
-    {
-      queryKey,
-      queryFn: () => rpc.call("read_selections", { threadId }),
-      enabled: connected,
-      retry: false,
-      gcTime: 0,
-    },
-    cache,
-  );
-
-  const { mutate, isPending, isError, variables } = useMutation(
-    {
-      retry: false,
-      mutationFn: async (next: ModelState) => {
-        client ??= crypto.getRandomValues(new Uint32Array(4)).join("-");
-        const accepted = await rpc.call("share_selection", {
-          threadId,
-          block,
-          client,
-          revision: ++revision,
-          values: next,
-        });
-        if (!accepted) throw new Error("Selection superseded or sharing disabled");
-      },
+  const selections = useRead("read_selections", { threadId }, connected);
+  const { refetch } = selections;
+  const send = useWrite("share_selection");
+  /** An update on its way, and the values the last one failed to share. */
+  const [{ isPending, unshared }, setUpdate] = useState<{
+    readonly isPending: boolean;
+    readonly unshared: ModelState | null;
+  }>({ isPending: false, unshared: null });
+  const latest = useRef(0);
+  const share = useCallback(
+    async (next: ModelState) => {
+      client ??= crypto.getRandomValues(new Uint32Array(4)).join("-");
+      const own = ++revision;
+      latest.current = own;
+      setUpdate({ isPending: true, unshared: null });
+      // Not taken: a newer one came first, or sharing was turned off.
+      const taken = await send({ threadId, block, client, revision: own, values: next }).catch(
+        () => false,
+      );
       // Show what ui_state can actually read, including clears and evictions.
-      onSuccess: () => cache.invalidateQueries({ queryKey }),
+      if (taken) await refetch();
+      if (latest.current === own) setUpdate({ isPending: false, unshared: taken ? null : next });
     },
-    cache,
+    [send, refetch, threadId, block],
   );
 
   // Mounting, restoring local state and edits to unrelated controls must not
@@ -86,24 +77,25 @@ function useSelectionSync({ values, threadId, block, edited }: SelectionProps) {
     if (previous.current === key || !connected) return;
     scheduled.current = window.setTimeout(() => {
       previous.current = key;
-      mutate(values);
+      void share(values);
     }, 120);
     return () => window.clearTimeout(scheduled.current);
-  }, [values, edited, connected, key, mutate]);
+  }, [values, edited, connected, key, share]);
 
   const shared = selections.data?.find((entry) => entry.block === block);
-  const refetching = selections.isError && selections.isFetching;
-  const retry = isError || (selections.isError && !refetching);
+  const unread = selections.error !== null;
+  const refetching = unread && selections.isFetching;
+  const retry = unshared !== null || (unread && !refetching);
   // Connecting, or the first list is on its way: nothing is known of what is shared.
   const loading = selections.data === undefined && !retry;
   const act = () => {
-    if (isError && variables) mutate(variables);
-    else if (selections.isError) void selections.refetch();
+    if (unshared !== null) void share(unshared);
+    else if (unread) void selections.refetch();
     else {
       // Clear wins even during the debounce window of a newer edit.
       window.clearTimeout(scheduled.current);
       previous.current = key;
-      mutate({});
+      void share({});
     }
   };
   return { shared, retry, act, connected, isPending, refetching, loading };

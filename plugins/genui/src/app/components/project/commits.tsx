@@ -2,17 +2,14 @@
 // from BB (project_commits) and kept per reply block like Changes. Each
 // commit opens its own changes, read live (a commit never changes).
 import { useId, useState } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
 import {
   parseCommitLimit,
   relativeTime,
   type CommitInfo,
-  type CommitsResult,
   type CommitsView,
 } from "../../../core/components/project/project";
-import type { rpcContract } from "../../../contract/rpc";
 import { useUiRuntime } from "../../block/runtime";
 import { formatNumber, type Props } from "../../block/values";
 import { CommitChanges } from "./changes";
@@ -30,9 +27,9 @@ import {
   QuietLine,
   ShowAll,
   useNow,
-  useProjectQuery,
   useVisible,
 } from "../kit/kit";
+import { useProjectRead } from "./useProjectRead";
 
 /** Commits listed before "Show all" when no limit is given. */
 const COLLAPSED_COMMITS = 10;
@@ -62,12 +59,11 @@ function CommitsPanel({
   blockKey: string | null;
   limit: number | null;
 }) {
-  const rpc = useRpc<typeof rpcContract>();
   const [ref, visible] = useVisible<HTMLDivElement>();
-  const { query, refresh, retry } = useProjectQuery<CommitsResult>(
-    `commits\0${threadId}\0${blockKey ?? ""}`,
-    (refresh) => rpc.call("project_commits", { threadId, blockKey, refresh }),
-    { visible },
+  const { query, refresh, retry } = useProjectRead(
+    "project_commits",
+    { threadId, blockKey, refresh: false },
+    { visible, replace: blockKey === null ? undefined : { threadId, blockKey, refresh: true } },
   );
   const answer = query.status === "ready" ? query.answer : null;
   const view = answer?.ok ? answer : null;

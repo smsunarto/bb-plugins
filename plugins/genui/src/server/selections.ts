@@ -2,8 +2,9 @@
 // Held in memory only, and only while the shareSelections setting is on.
 import { Context, Effect, Layer } from "effect";
 import type { SelectionInput, SelectionSnapshot } from "../contract/selections";
+import { selectionsTag } from "../contract/tags";
 import type { ModelState } from "../core/reply/modelState";
-import type { CallFailed } from "./bb";
+import { Bb, type CallFailed } from "./bb";
 import { Settings } from "./settings";
 
 type Snapshot = { values: ModelState; updatedAt: number; revisions: Map<string, number> };
@@ -79,8 +80,12 @@ export class SharedSelections extends Context.Service<
 >()("genui/server/SharedSelections") {
   static readonly layer = Layer.effect(
     SharedSelections,
-    Effect.map(Settings, (settings) => {
+    Effect.gen(function* () {
+      const settings = yield* Settings;
+      const { rpc } = yield* Bb;
       const held = new Selections();
+      /** The thread's open blocks say what is shared. */
+      const changed = (threadId: string) => rpc.experimental_invalidate([selectionsTag(threadId)]);
       settings.onShareSelections((on) => {
         if (!on) held.clear();
       });
@@ -91,8 +96,15 @@ export class SharedSelections extends Context.Service<
             selections: enabled ? held.read(threadId) : [],
           })),
         update: (input) =>
-          Effect.map(settings.shareSelections, (enabled) => enabled && held.update(input)),
-        clear: (threadId) => held.clear(threadId),
+          Effect.map(settings.shareSelections, (enabled) => {
+            const taken = enabled && held.update(input);
+            if (taken) changed(input.threadId);
+            return taken;
+          }),
+        clear: (threadId) => {
+          held.clear(threadId);
+          changed(threadId);
+        },
       });
     }),
   );

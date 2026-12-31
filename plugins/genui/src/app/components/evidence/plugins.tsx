@@ -8,7 +8,7 @@
 // Needs no thread. It reads once when it mounts and polls, with backoff, only
 // while visible and a plugin is starting.
 import { useMemo } from "react";
-import { experimental_PluginIcon as PluginIcon, useRpc } from "@get-bb/plugin-sdk/app";
+import { experimental_PluginIcon as PluginIcon } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
 import {
@@ -19,8 +19,6 @@ import {
   type PluginClaim,
   type PluginRow,
 } from "../../../core/components/evidence/plugins";
-import type { PluginsResult } from "../../../core/components/project/project";
-import type { rpcContract } from "../../../contract/rpc";
 import { formatNumber, TONE_TEXT, type Props } from "../../block/values";
 import { ErrorLine } from "../content/display";
 import { RISE, useEntrance } from "../kit/motion";
@@ -31,10 +29,10 @@ import {
   LoadingRows,
   Panel,
   useNow,
-  useProjectQuery,
   useVisible,
 } from "../kit/kit";
 import { LiveDot } from "../project/threads";
+import { useProjectRead } from "../project/useProjectRead";
 import { Badge } from "@bb-plugins/ui/badge";
 
 export function Plugins({ props }: { props: Props }) {
@@ -44,12 +42,11 @@ export function Plugins({ props }: { props: Props }) {
 }
 
 function PluginsPanel({ claims }: { claims: readonly PluginClaim[] }) {
-  const rpc = useRpc<typeof rpcContract>();
   const [ref, visible] = useVisible<HTMLDivElement>();
   const ids = useMemo(() => claims.map((claim) => claim.id), [claims]);
-  const { query, refresh, retry } = useProjectQuery<PluginsResult>(
-    `plugins\0${ids.join("\0")}`,
-    () => rpc.call("project_plugins", { ids }),
+  const { query, refresh, retry } = useProjectRead(
+    "project_plugins",
+    { ids },
     { visible, live: (answer) => answer.ok && answer.plugins.some(pluginSettling) },
   );
   const answer = query.status === "ready" ? query.answer : null;

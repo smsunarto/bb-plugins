@@ -3,15 +3,17 @@ import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { USAGE_TAG } from "../../contract/tags";
 import { NO_USAGE, reportOf, type UsageStats } from "../../core/reply/usage";
 
 type Panel = typeof import("./UsagePanel");
 let UsagePanel: Panel["UsagePanel"];
-// The page keeps its last answer; each test starts without one.
+// The page keeps its last numbers; each test starts without any.
 beforeEach(async () => {
   vi.resetModules();
   ({ UsagePanel } = await import("./UsagePanel"));
 });
+
 beforeAll(() => {
   vi.stubGlobal(
     "IntersectionObserver",
@@ -50,9 +52,23 @@ async function mount(
   const slot = await renderSlot(
     { component: UsagePanel } as never,
     { group, onOpen } as never,
-    { rpc: { usage_stats } } as never,
+    { pluginId: "genui", rpc: { usage_stats } } as never,
   );
-  return { container: slot.container as HTMLElement, onOpen, behavior: slot.behavior };
+  return {
+    container: slot.container as HTMLElement,
+    onOpen,
+    behavior: slot.behavior,
+    /** The server says the count went on. */
+    counted: () => slot.behavior.experimental_invalidateRpc([USAGE_TAG]),
+    /** The connection is back: bb has every read asked again. */
+    async reconnect() {
+      await act(() => slot.behavior.setRealtimeConnectionState("connected"));
+      await slot.behavior.experimental_invalidateRpc(null);
+    },
+    /** Leaves the page, and opens it again. */
+    leave: () => slot.lifecycle.rerender(<></>),
+    open: () => slot.lifecycle.rerender(<UsagePanel group={null} onOpen={onOpen} />),
+  };
 }
 const button = (container: HTMLElement, name: string) =>
   [...container.querySelectorAll("button")].find((one) => one.textContent === name)!;
@@ -70,15 +86,14 @@ it("claims nothing before the first answer", async () => {
 
 it("shimmers through the first count, saying how far it is, then shows the numbers", async () => {
   const answers = [done({ report: null, scan: { done: 412, total: 988 } }), done()];
-  const { container } = await mount(async () => answers.shift());
+  const { container, counted } = await mount(async () => answers.shift());
   await waitFor(() =>
     expect(container.textContent).toContain("Counting replies: 412 of 988 threads"),
   );
   expect(container.querySelector(".animate-pulse")).not.toBeNull();
   expect(rows(container)).toEqual([]);
-  await waitFor(() => expect(rows(container)[0]).toBe("Card: 4 blocks, 5 calls, 1 thread"), {
-    timeout: 3_000,
-  });
+  await counted();
+  await waitFor(() => expect(rows(container)[0]).toBe("Card: 4 blocks, 5 calls, 1 thread"));
   expect(container.querySelector(".animate-pulse")).toBeNull();
 });
 
@@ -159,17 +174,23 @@ it("doesn't open on the error of an earlier visit", async () => {
 it.each([
   ["a request that fails", () => Promise.reject(new Error("offline"))],
   ["an answer without numbers", async () => done({ report: null, error: "bb is restarting" })],
-])("keeps the numbers through %s, also when it is closed and opened", async (_, later) => {
+])("keeps the numbers through %s", async (_, later) => {
   const answers = [async () => done()];
-  const usage_stats = () => (answers.shift() ?? later)();
-  const { container } = await mount(usage_stats);
+  const { container } = await mount(() => (answers.shift() ?? later)());
   await waitFor(() => expect(container.textContent).toContain("Count again"));
   fireEvent.click(button(container, "Count again"));
   await waitFor(() => expect(container.textContent).toContain("Couldn't count new replies."));
   expect(rows(container)[0]).toBe("Card: 4 blocks, 5 calls, 1 thread");
-  cleanup();
-  const again = await mount(usage_stats);
-  expect(rows(again.container)[0]).toBe("Card: 4 blocks, 5 calls, 1 thread");
+});
+
+it("shows its last numbers at once when it is opened again", async () => {
+  const answers = [async () => done()];
+  const page = await mount(() => (answers.shift() ?? (() => new Promise(() => {})))());
+  await waitFor(() => expect(rows(page.container)).not.toEqual([]));
+  page.leave();
+  expect(page.container.textContent).toBe("");
+  page.open();
+  expect(rows(page.container)[0]).toBe("Card: 4 blocks, 5 calls, 1 thread");
 });
 
 it("doesn't call an empty count complete when counting new replies failed", async () => {
@@ -203,10 +224,10 @@ it.each([
 it("keeps its button through a request nobody asked for", async () => {
   const usage_stats = vi.fn(() => new Promise(() => {}));
   usage_stats.mockResolvedValueOnce(done());
-  const { container, behavior } = await mount(usage_stats);
+  const { container, behavior, reconnect } = await mount(usage_stats);
   await waitFor(() => expect(container.textContent).toContain("Count again"));
   await act(() => behavior.setRealtimeConnectionState("reconnecting"));
-  await act(() => behavior.setRealtimeConnectionState("connected"));
+  void reconnect();
   await waitFor(() => expect(usage_stats).toHaveBeenCalledTimes(2));
   expect(button(container, "Count again")).toBeDefined();
 });
@@ -215,31 +236,18 @@ it("asks again on reconnect when its first request failed while disconnected", a
   let fail!: (error: Error) => void;
   const usage_stats = vi.fn(async (): Promise<unknown> => done());
   usage_stats.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
-  const { container, behavior } = await mount(usage_stats);
+  const { container, behavior, reconnect } = await mount(usage_stats);
   await act(() => behavior.setRealtimeConnectionState("reconnecting"));
   fail(new Error("offline"));
   await waitFor(() => expect(container.textContent).toContain("The bb server didn't answer."));
   expect(usage_stats).toHaveBeenCalledTimes(1);
-  await act(() => behavior.setRealtimeConnectionState("connected"));
+  await reconnect();
   await waitFor(() => expect(rows(container)).toHaveLength(report.components.length));
-  expect(usage_stats).toHaveBeenCalledTimes(2);
-});
-
-it("asks no more while bb is out of reach, and again once it is back", async () => {
-  const usage_stats = vi.fn(async (_input: unknown) => done({ scan: { done: 1, total: 2 } }));
-  const { container, behavior } = await mount(usage_stats);
-  await waitFor(() => expect(container.textContent).toContain("Counting new replies…"));
-  await act(() => behavior.setRealtimeConnectionState("reconnecting"));
-  const asked = usage_stats.mock.calls.length;
-  await new Promise((resolve) => setTimeout(resolve, 1_300));
-  expect(usage_stats).toHaveBeenCalledTimes(asked);
-  await act(() => behavior.setRealtimeConnectionState("connected"));
-  await waitFor(() => expect(usage_stats.mock.calls.length).toBeGreaterThan(asked));
 });
 
 it("gives its status line one height, loading or loaded, and an ellipsis", async () => {
   const answers = [done({ report: null, scan: { done: 412, total: 988 } }), done()];
-  const { container } = await mount(async () => answers.shift());
+  const { container, counted } = await mount(async () => answers.shift());
   const line = (text: string) =>
     [...container.querySelectorAll<HTMLElement>("[title]")].find((node) => node.title === text)!;
   await waitFor(() => expect(line("Counting replies: 412 of 988 threads")).toBeDefined());
@@ -248,7 +256,8 @@ it("gives its status line one height, loading or loaded, and an ellipsis", async
   // `text-overflow` does nothing on a flex container.
   expect(loading.classList).toContain("truncate");
   expect(loading.classList).not.toContain("flex");
-  await waitFor(() => expect(line("Counted in 2 threads.")).toBeDefined(), { timeout: 3_000 });
+  await counted();
+  await waitFor(() => expect(line("Counted in 2 threads.")).toBeDefined());
   expect(line("Counted in 2 threads.").parentElement!.className).toBe(row);
   // As high as the button that comes and goes in it.
   for (const size of button(container, "Count again").className.match(/\S+:min-h-11/g)!)
@@ -268,5 +277,5 @@ it("counts again on request", async () => {
   const { container } = await mount(usage_stats);
   await waitFor(() => expect(container.textContent).toContain("Count again"));
   fireEvent.click(button(container, "Count again"));
-  await waitFor(() => expect(usage_stats).toHaveBeenLastCalledWith({ refresh: true }));
+  await waitFor(() => expect(usage_stats).toHaveBeenCalledWith({ refresh: true }));
 });

@@ -6,6 +6,7 @@ import {
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import { keptTag } from "../contract/tags";
 import plugin from "./server";
 
 it("serves the same pinned player with and without Brotli and revalidates each variant", async () => {
@@ -509,4 +510,59 @@ it("stops the count it started, and the read under it, when the plugin unloads",
   expect(reading?.aborted).toBe(false);
   await harness.lifecycle.dispose();
   expect(reading?.aborted).toBe(true);
+});
+
+it("has a block's other copies read what Refresh replaced", async () => {
+  let reachable = true;
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "genui",
+    sdk: {
+      threads: {
+        get: async () => ({
+          id: "thr_abcdefghij",
+          environmentId: "env_abcdefghij",
+          deletedAt: null,
+        }),
+      },
+      environments: {
+        get: async () => ({
+          id: "env_abcdefghij",
+          status: "ready",
+          isGitRepo: true,
+          mergeBaseBranch: null,
+          defaultBranch: "main",
+        }),
+      },
+      plugins: {
+        callRpc: async () => {
+          if (!reachable) throw new Error("m1 is offline");
+          return {
+            ok: true,
+            value: {
+              state: "read",
+              head: { kind: "branch", name: "feat", sha: "f".repeat(40) },
+              defaultBranch: "main",
+              base: "main",
+              uncommitted: { files: 0, additions: 0, deletions: 0 },
+              mergeBase: { ahead: 0, behind: 0, commits: [] },
+            },
+          };
+        },
+      },
+    } as never,
+  });
+  onTestFinished(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const told = harness.inspection.experimental_rpcInvalidations;
+  const read = (refresh: boolean, blockKey: string | null = "b1") =>
+    harness.behavior.callRpc("project_commits", { threadId: "thr_abcdefghij", blockKey, refresh });
+  expect(await read(false)).toMatchObject({ ok: true });
+  // The gallery keeps nothing.
+  await read(true, null);
+  expect(told).toEqual([]);
+  expect(await read(true)).toMatchObject({ ok: true });
+  expect(told).toEqual([[keptTag("thr_abcdefghij", "b1")]]);
+  reachable = false;
+  expect(await read(true)).toMatchObject({ ok: false });
+  expect(told).toHaveLength(1);
 });

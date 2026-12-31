@@ -4,6 +4,7 @@
 // and counts, never what a block said.
 import { Clock, Context, Effect, Layer, Stream } from "effect";
 import type Sqlite from "better-sqlite3";
+import { USAGE_TAG } from "../../contract/tags";
 import { RUNNING } from "../../core/components/project/project";
 import {
   addUsage,
@@ -30,6 +31,8 @@ const READS = 2;
 const BATCH = 50;
 /** Opening the page again this soon shows the numbers it has. */
 const FRESH_MS = 15_000;
+/** How often open Usage pages hear how far a count is. */
+const PROGRESS_MS = 1_000;
 /** The count under way, as shared work: one at a time. */
 const COUNT = "usage-count";
 
@@ -84,7 +87,7 @@ export class UsageCounts extends Context.Service<
   static readonly layer = Layer.effect(
     UsageCounts,
     Effect.gen(function* () {
-      const { sdk, storage } = yield* Bb;
+      const { sdk, storage, rpc } = yield* Bb;
       const { use } = yield* Database;
       const { share, settled } = yield* SharedWork;
       const uis = yield* StoredUis;
@@ -192,7 +195,14 @@ export class UsageCounts extends Context.Service<
         );
         let done = 0;
         let failed = 0;
-        scan = { done, total: changed.length };
+        let toldAt = 0;
+        const progress = Effect.map(Clock.currentTimeMillis, (now) => {
+          scan = { done, total: changed.length };
+          if (now - toldAt < PROGRESS_MS) return;
+          toldAt = now;
+          rpc.experimental_invalidate([USAGE_TAG]);
+        });
+        yield* progress;
         for (let at = 0; at < changed.length; at += BATCH) {
           const read = new Map<string, Row>();
           yield* Effect.forEach(
@@ -208,9 +218,9 @@ export class UsageCounts extends Context.Service<
                   );
                 }),
                 Effect.ensuring(
-                  Effect.sync(() => {
+                  Effect.suspend(() => {
                     done += 1;
-                    scan = { done, total: changed.length };
+                    return progress;
                   }),
                 ),
               ),
@@ -250,6 +260,7 @@ export class UsageCounts extends Context.Service<
                   report = null;
                   finishedAt = now;
                   scan = null;
+                  rpc.experimental_invalidate([USAGE_TAG]);
                   // Taken now: whoever waits for this count may only run after the next one began.
                   return stats;
                 }),

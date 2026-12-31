@@ -3,7 +3,7 @@
 // showed is kept per block, so an old reply keeps meaning what it meant; a
 // commit's changes never change and are read live.
 import { useId, useState, type ReactNode } from "react";
-import { experimental_Diff as HostDiff, useRpc } from "@get-bb/plugin-sdk/app";
+import { experimental_Diff as HostDiff } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
@@ -17,14 +17,12 @@ import {
   splitPath,
   type ChangedFile,
   type ChangeKind,
-  type ChangesResult,
   type ChangesScope,
   type ChangesTarget,
   type ChangesView,
   type FilePatch,
   type PatchesResult,
 } from "../../../core/components/project/project";
-import type { rpcContract } from "../../../contract/rpc";
 import { useUiRuntime } from "../../block/runtime";
 import { formatNumber, TONE_BADGE, type Props, type Tone } from "../../block/values";
 import { ErrorLine } from "../content/display";
@@ -43,9 +41,9 @@ import {
   ShowAll,
   ShowAllPlaceholder,
   useNow,
-  useProjectQuery,
   useVisible,
 } from "../kit/kit";
+import { useProjectRead } from "./useProjectRead";
 import { Badge } from "@bb-plugins/ui/badge";
 import { IconButton } from "../kit/iconButton";
 
@@ -101,21 +99,19 @@ function useChanges(
   target: ChangesTarget,
   paths: readonly string[] | null,
 ) {
-  const rpc = useRpc<typeof rpcContract>();
   const [ref, visible] = useVisible<HTMLDivElement>();
   // A commit cannot change: nothing to keep, nothing to refresh.
   const keep = target.kind === "commit" ? null : blockKey;
-  const read = useProjectQuery<ChangesResult>(
-    `changes\0${threadId}\0${keep ?? ""}\0${JSON.stringify(target)}\0${JSON.stringify(paths)}`,
-    (refresh) =>
-      rpc.call("project_changes", {
-        threadId,
-        target: wireTarget(target),
-        paths: paths === null ? null : [...paths],
-        blockKey: keep,
-        refresh,
-      }),
-    { visible },
+  const request = {
+    threadId,
+    target: wireTarget(target),
+    paths: paths === null ? null : [...paths],
+    blockKey: keep,
+  };
+  const read = useProjectRead(
+    "project_changes",
+    { ...request, refresh: false },
+    { visible, replace: keep === null ? undefined : { ...request, refresh: true } },
   );
   return { ref, visible, ...read };
 }
@@ -651,11 +647,10 @@ function LivePatch({
   target: ChangesTarget;
   path: string;
 }) {
-  const rpc = useRpc<typeof rpcContract>();
   const [ref, visible] = useVisible<HTMLDivElement>();
-  const { query, retry } = useProjectQuery<PatchesResult>(
-    `patch\0${threadId}\0${JSON.stringify(target)}\0${path}`,
-    () => rpc.call("project_patches", { threadId, target: wireTarget(target), paths: [path] }),
+  const { query, retry } = useProjectRead(
+    "project_patches",
+    { threadId, target: wireTarget(target), paths: [path] },
     { visible },
   );
   return (

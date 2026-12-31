@@ -1,5 +1,13 @@
-// Pure pieces of the Project components (projectKit.tsx and friends): the
-// polling schedule and the +/− proportion blocks.
+// Pure pieces of the Project components: which failures another read may get
+// past, the polling schedule, and the +/− proportion blocks.
+import type { ProjectFailure } from "../../../core/components/project/project";
+
+/** Why a read gave nothing to show, when trying again may help; every other failure is BB's answer. */
+export function retryable(answer: { readonly ok: boolean }): ProjectFailure | null {
+  if (answer.ok) return null;
+  const failure = answer as ProjectFailure;
+  return failure.reason === "unavailable" || failure.reason === "pending" ? failure : null;
+}
 
 /** First wait before a live component asks BB again. */
 export const POLL_START_MS = 4_000;
