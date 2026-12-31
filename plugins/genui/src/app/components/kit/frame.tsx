@@ -7,8 +7,6 @@ import { CardDepthContext } from "../../block/runtime";
 import { FADE, RISE, useEntrance, type Entrance } from "./motion";
 import { tint } from "./colors";
 
-/* workaround:genui/show-all-at-end end */
-
 /** The frame enters at once; only its rows are staggered (as layout.tsx's Card). */
 const FRAME_RISE: Entrance = { ...RISE, stagger: false };
 
