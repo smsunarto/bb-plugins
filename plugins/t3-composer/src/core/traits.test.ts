@@ -1,5 +1,6 @@
+import type { CatalogModel, CatalogProvider } from "./catalog";
 import { describe, expect, it } from "vite-plus/test";
-import type { CatalogModel, CatalogProvider } from "../app/model-picker/catalog";
+
 import { buildTraits } from "./traits";
 
 const provider = (supportsServiceTier: boolean) =>

@@ -1,5 +1,6 @@
+import { refusedSettingMessage } from "../../core/selection";
 import { describe, expect, it } from "vite-plus/test";
-import { applySelection, refusedSettingMessage } from "./apply-selection";
+import { applySelection } from "./apply-selection";
 
 describe("refusedSettingMessage", () => {
   it("reports a value BB reconciled away", () => {

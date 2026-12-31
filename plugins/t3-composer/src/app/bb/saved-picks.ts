@@ -1,8 +1,9 @@
+import { refusedSettingMessage, withoutUnset } from "../../core/selection";
 import { createContext, useContext, useEffect, useEffectEvent } from "react";
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { pickerParentId } from "../model-picker/catalog";
 import { pickByHand } from "../new-thread/pick-by-hand";
-import { applySelection, refusedSettingMessage } from "../composer/apply-selection";
+import { applySelection } from "../composer/apply-selection";
 
 // The popup shares the picks bb's own New thread page saves, so either one opens on the last
 // pick made in the other. The SDK keeps an embedded composer's picks local and has no API for
@@ -153,10 +154,6 @@ export async function applyAndSave(
   if (!stands(applied)) return { applied, error };
   if (!error) savePicks(before ?? {}, applied, requested);
   return { applied: await follow(composer, popup, applied), error };
-}
-
-export function withoutUnset<T extends object>(values: T): T {
-  return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined)) as T;
 }
 
 /**

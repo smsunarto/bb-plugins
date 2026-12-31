@@ -1,4 +1,10 @@
 import {
+  findCatalogModel,
+  type CatalogProvider,
+  type ProviderCatalog,
+  type CatalogModel,
+} from "../../core/catalog";
+import {
   createContext,
   useContext,
   useEffect,
@@ -15,15 +21,7 @@ import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applyPick, savePicks, useFollowSavedPicks, type PopupPicks } from "../bb/saved-picks";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
-import {
-  listedModelName,
-  findCatalogModel,
-  useModelCatalog,
-  type CatalogProvider,
-  type ProviderCatalog,
-  type CatalogModel,
-  type ModelCatalog,
-} from "./catalog";
+import { listedModelName, useModelCatalog, type ModelCatalog } from "./catalog";
 import { modelLabel } from "../../core/model-label";
 import { ModelPicker } from "./ModelPicker";
 import { TraitsPicker } from "./TraitsPicker";

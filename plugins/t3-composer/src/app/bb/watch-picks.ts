@@ -1,8 +1,9 @@
+import type { Picked } from "../../core/selection";
 import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { placementOf } from "../../core/placement";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { adopt } from "../new-thread/hand-picks";
-import type { HandPicks, Picked } from "../new-thread/pick-by-hand";
+import type { HandPicks } from "../new-thread/pick-by-hand";
 
 /**
  * The value a change of the selection picked, when a click or key made it. One pick can move

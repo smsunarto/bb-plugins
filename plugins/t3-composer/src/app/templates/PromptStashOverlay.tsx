@@ -1,5 +1,6 @@
+import { migrateTemplates } from "./migrate";
 import { useTemplateChange } from "./useTemplateChange";
-import { migrateTemplates } from "../../core/templates";
+
 import { useEffect, useState } from "react";
 import {
   experimental_showErrorToast as showErrorToast,

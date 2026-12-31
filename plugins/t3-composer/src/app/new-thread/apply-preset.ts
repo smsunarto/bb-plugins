@@ -1,9 +1,11 @@
+import type { Picked } from "../../core/selection";
+import { refusedSettingMessage } from "../../core/selection";
 import type {
   ComposerSelection,
   PluginBrowserBbSdk,
   PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
-import { applySelection, refusedSettingMessage } from "../composer/apply-selection";
+import { applySelection } from "../composer/apply-selection";
 import {
   environmentChoices,
   environmentForHost,
@@ -15,7 +17,7 @@ import type { Places } from "../machine-picker/machine-data";
 import { listedModelName } from "../model-picker/catalog";
 import { modelLabel } from "../../core/model-label";
 import { permissionModeOption } from "../../core/permission-modes";
-import type { HandPicks, Picked } from "./pick-by-hand";
+import type { HandPicks } from "./pick-by-hand";
 import { destinationError, presetSelection, type Preset } from "../../core/presets";
 import { applyAndSave, type PopupPicks } from "../bb/saved-picks";
 

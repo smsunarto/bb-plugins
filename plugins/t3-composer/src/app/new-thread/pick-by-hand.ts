@@ -1,19 +1,9 @@
-import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
+import type { Picked } from "../../core/selection";
 import type { applySelection } from "../composer/apply-selection";
 
 // The startup bundle's side of `hand-picks.ts`, which loads with the presets.
 
 type Outcome = Awaited<ReturnType<typeof applySelection>>;
-
-/** The values picked by hand. The project is left out: choosing one is what a preset is for. */
-export interface Picked extends Omit<ComposerSelection, "projectId"> {
-  /** The machine, by host id. */
-  machine?: string;
-  /** The environment provider picked on that machine. */
-  workspace?: string;
-  /** Only an environment on no machine of its own to name: a reused one, or a new machine's. */
-  environment?: ComposerSelection["environment"];
-}
 
 /**
  * What the user picked by hand in one draft, which a preset never changes. This is the one

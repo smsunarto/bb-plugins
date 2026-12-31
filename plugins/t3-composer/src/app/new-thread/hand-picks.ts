@@ -1,7 +1,9 @@
+import { withoutUnset } from "../../core/selection";
+import type { Picked } from "../../core/selection";
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { placementOf } from "../../core/placement";
-import { withoutUnset } from "../bb/saved-picks";
-import { hands, type HandPicks, type Picked } from "./pick-by-hand";
+
+import { hands, type HandPicks } from "./pick-by-hand";
 
 /** Has the picks made in this composer recorded in `hand`. */
 export function recordPicks(composer: PluginComposerApi, hand: HandPicks) {

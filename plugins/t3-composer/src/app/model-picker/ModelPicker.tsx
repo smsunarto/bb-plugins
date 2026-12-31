@@ -1,6 +1,7 @@
 // Adapted from T3 Code's ProviderModelPicker.tsx, ModelPickerContent.tsx,
 // ModelPickerSidebar.tsx and ModelListRow.tsx. On a phone the picker opens as a bottom sheet,
 // like the effort panel, without the search box, whose keyboard would cover the list.
+import { findCatalogModel, type CatalogModel, type CatalogProvider } from "../../core/catalog";
 import {
   memo,
   useCallback,
@@ -26,13 +27,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover"
 import { MobileTrigger, ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { cn } from "@bb-plugins/ui/utils";
-import {
-  findCatalogModel,
-  listedModelName,
-  type CatalogModel,
-  type CatalogProvider,
-  type ModelCatalog,
-} from "./catalog";
+import { listedModelName, type ModelCatalog } from "./catalog";
 import { modelLabel } from "../../core/model-label";
 import { TooltipHint } from "../composer/LongPressHint";
 import { starKey } from "../../contract/starred-models";

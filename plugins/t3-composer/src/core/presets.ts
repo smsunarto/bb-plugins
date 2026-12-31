@@ -1,7 +1,9 @@
+import type { Picked } from "./selection";
+import { refusedSettingMessage } from "./selection";
 import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
-import { refusedSettingMessage } from "../app/composer/apply-selection";
+
 import { placementOf, placementSelection } from "./placement";
-import type { Picked } from "../app/new-thread/pick-by-hand";
+
 import { z } from "zod";
 
 export const presetSetting = "newThreadPresets";

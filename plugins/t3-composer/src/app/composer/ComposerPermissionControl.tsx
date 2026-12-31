@@ -1,3 +1,4 @@
+import type { PermissionInfo } from "../../core/catalog";
 import { memo, useCallback, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useSdk, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
@@ -18,7 +19,6 @@ import {
   notePermissionRefused,
   usePermissionInfo,
   useCatalogRouting,
-  type PermissionInfo,
 } from "../model-picker/catalog";
 import { markComposerHost } from "../bb/composer-host";
 import { usePickerComposer } from "./composer-handle";

@@ -1,3 +1,4 @@
+import type { CatalogProvider } from "../../core/catalog";
 import { pickByHand } from "../new-thread/pick-by-hand";
 import { applyPick, PopupPicksContext, type PopupPicks } from "../bb/saved-picks";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
@@ -20,7 +21,7 @@ import {
   type PlaceLists,
 } from "../machine-picker/machine-data";
 import { pickableHosts } from "../../core/placement";
-import { listedModelName, useListedProviders, type CatalogProvider } from "../model-picker/catalog";
+import { listedModelName, useListedProviders } from "../model-picker/catalog";
 import { isSideChatComposer } from "../composer/side-chat-composer";
 import type { StarredModel } from "../../contract/starred-models";
 import { useStarredModels } from "../model-picker/useStarredModels";

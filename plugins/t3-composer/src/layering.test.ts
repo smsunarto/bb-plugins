@@ -1,0 +1,123 @@
+/**
+ * The layers depend one way: core ← contract ← {server, app}. The server is the only one on
+ * Effect. A file importing against that direction fails here, before it couples two tiers.
+ */
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
+import { expect, test } from "vite-plus/test";
+
+const SRC = resolve(import.meta.dirname);
+
+const ALLOWED = {
+  core: ["core"],
+  contract: ["core", "contract"],
+  server: ["core", "contract", "server"],
+  app: ["core", "contract", "app"],
+} as const;
+type Layer = keyof typeof ALLOWED;
+
+/**
+ * App files that `workarounds.json` and `scripts/prompt-banner-contract.test.ts` name by path, so
+ * they stay where those look for them.
+ */
+const PINNED_APP_FILES = [
+  "branch-picker-style.ts",
+  "captain-projects/project-picker-hide.ts",
+  "hidden-prompt-stack-cards.css",
+  "prompt-stack-banner-style.ts",
+  "thread-permission-picks.ts",
+];
+
+/** Packages without React, the DOM or an SDK behind them. */
+const PURE_PACKAGES = new Set(["zod", "diff", "mdast-util-from-markdown"]);
+
+/** The app files that read or drive what bb keeps private. The rest of the app goes through them. */
+const PRIVATE_BB = /bb\.promptbox\./u;
+
+const slashed = (path: string) => path.replaceAll("\\", "/");
+const files = readdirSync(SRC, { recursive: true, encoding: "utf8" }).map(slashed);
+// A test may stand in for the tier on the other side of a contract.
+const sources = files.filter((path) => /\.tsx?$/.test(path) && !/\.(test|d)\.tsx?$/.test(path));
+
+function layerOf(path: string): Layer | null {
+  if (PINNED_APP_FILES.some((pinned) => pinned === path || pinned === `${path}.ts`)) return "app";
+  const [first = ""] = path.split("/");
+  return first in ALLOWED ? (first as Layer) : null;
+}
+
+interface Import {
+  from: string;
+  typeOnly: boolean;
+}
+
+/** Every module a file names, in static, side-effect and dynamic imports and in re-exports. */
+function importsOf(path: string): Import[] {
+  const source = readFileSync(resolve(SRC, path), "utf8");
+  const named = [...source.matchAll(/^(?:import|export)\s([^;"']*?)\bfrom\s+"([^"]+)"/gmu)].map(
+    ([, clause = "", from = ""]) => {
+      const names = /^\{([^}]*)\}\s*$/u.exec(clause)?.[1]?.split(",") ?? [];
+      const inlineTypes = names.map((name) => name.trim()).filter(Boolean);
+      return {
+        from,
+        typeOnly:
+          clause.startsWith("type ") ||
+          (inlineTypes.length > 0 && inlineTypes.every((name) => name.startsWith("type "))),
+      };
+    },
+  );
+  const bare = [...source.matchAll(/^import\s+"([^"]+)"|\bimport\(\s*"([^"]+)"\s*\)/gmu)].map(
+    ([, effect, dynamic]) => ({ from: effect ?? dynamic ?? "", typeOnly: false }),
+  );
+  return [...named, ...bare];
+}
+
+test("every file belongs to a layer", () => {
+  expect(sources.filter((path) => layerOf(path) === null)).toEqual([]);
+  expect(PINNED_APP_FILES.filter((path) => !files.includes(path))).toEqual([]);
+});
+
+test("imports between layers only point toward core", () => {
+  const violations = sources.flatMap((path) => {
+    const layer = layerOf(path);
+    if (!layer) return [];
+    return importsOf(path).flatMap(({ from }) => {
+      if (!from.startsWith(".")) return [];
+      const target = layerOf(slashed(relative(SRC, resolve(SRC, dirname(path), from))));
+      const allowed: readonly Layer[] = ALLOWED[layer];
+      return target && !allowed.includes(target) ? [`${path} imports ${target} (${from})`] : [];
+    });
+  });
+  expect(violations).toEqual([]);
+});
+
+test("core and contract run anywhere: no React, DOM kit or runtime-specific SDK entry", () => {
+  const violations = sources.flatMap((path) => {
+    const layer = layerOf(path);
+    if (layer !== "core" && layer !== "contract") return [];
+    return importsOf(path).flatMap(({ from, typeOnly }) => {
+      if (from.startsWith(".") || typeOnly || PURE_PACKAGES.has(from)) return [];
+      if (layer === "contract" && from === "@get-bb/plugin-sdk") return [];
+      return [`${path} imports ${from}`];
+    });
+  });
+  expect(violations).toEqual([]);
+});
+
+test("Effect runs on the server only", () => {
+  const violations = sources.flatMap((path) =>
+    layerOf(path) === "server"
+      ? []
+      : importsOf(path)
+          .filter(({ from }) => /^(effect|@effect|@bb-plugins\/effect-bridge)(\/|$)/u.test(from))
+          .map(({ from }) => `${path} imports ${from}`),
+  );
+  expect(violations).toEqual([]);
+});
+
+test("only the adapters in app/bb touch bb's private storage", () => {
+  const violations = sources.filter(
+    (path) =>
+      !path.startsWith("app/bb/") && PRIVATE_BB.test(readFileSync(resolve(SRC, path), "utf8")),
+  );
+  expect(violations).toEqual([]);
+});

@@ -1,8 +1,6 @@
 import { diffArrays } from "diff";
 import type { ComposerAttachment, ComposerMention } from "@get-bb/plugin-sdk/app";
 
-export const PROMPT_STASH_STORAGE_KEY = "t3-composer:prompt-stash:v1";
-
 export const ATTACHMENT_EXPIRY_MS = 24 * 60 * 60 * 1000;
 
 export interface PromptStashContext {
@@ -122,19 +120,6 @@ export function hasExpiredAttachments(entry: PromptStashEntry, now = Date.now())
 
 export function templateTitle(text: string, attachments: readonly ComposerAttachment[] = []) {
   return (text.trim() || attachments[0]?.name || "Untitled template").split(/[\r\n]/u)[0]!.trim();
-}
-
-// Leave the browser copy intact until the entire batch has been acknowledged.
-export async function migrateTemplates(add: (entries: PromptStashEntry[]) => Promise<unknown>) {
-  const raw = localStorage.getItem(PROMPT_STASH_STORAGE_KEY);
-  if (!raw) return;
-  const items: unknown = JSON.parse(raw);
-  if (!Array.isArray(items)) throw new Error("Invalid saved drafts");
-  const entries = items.map(normalizeEntry);
-  if (entries.some((e) => !e)) throw new Error("Invalid saved draft");
-  await add(entries.filter((e) => e !== null));
-  if (localStorage.getItem(PROMPT_STASH_STORAGE_KEY) === raw)
-    localStorage.removeItem(PROMPT_STASH_STORAGE_KEY);
 }
 
 function literal(value: string) {

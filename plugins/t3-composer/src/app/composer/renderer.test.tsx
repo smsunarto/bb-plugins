@@ -29,6 +29,7 @@ import {
 import { resetStarredModelsForTest } from "../model-picker/useStarredModels";
 import { resetMachineDataForTest } from "../machine-picker/machine-data";
 import * as modelSearch from "../../core/model-search";
+import { visibleProviderChoices } from "../../core/catalog";
 import * as catalogStore from "../model-picker/catalog";
 import { PHONE_MEDIA, TABLET_MEDIA, stubMatchMedia } from "../../../test-setup";
 import { drawerHeader, drawerRows, openDrawer, touchHold, touchTap } from "../../../test/touch";
@@ -3337,15 +3338,12 @@ describe("providers the model picker offers", () => {
     const first = { id: "first", pickerParentId: "direct" };
     const second = { id: "second", pickerParentId: "direct" };
     const other = { id: "other" };
-    expect(catalogStore.visibleProviderChoices([first, other, second], "second")).toEqual([
-      other,
-      second,
-    ]);
-    expect(catalogStore.visibleProviderChoices([first, direct, other, second], "second")).toEqual([
+    expect(visibleProviderChoices([first, other, second], "second")).toEqual([other, second]);
+    expect(visibleProviderChoices([first, direct, other, second], "second")).toEqual([
       second,
       other,
     ]);
-    expect(catalogStore.visibleProviderChoices([first, direct, other, second], "other")).toEqual([
+    expect(visibleProviderChoices([first, direct, other, second], "other")).toEqual([
       direct,
       other,
     ]);

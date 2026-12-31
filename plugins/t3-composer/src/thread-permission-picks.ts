@@ -1,7 +1,8 @@
+import type { PermissionInfo } from "./core/catalog";
 import { useEffect, useRef } from "react";
 import { useSdk, type PluginBrowserBbSdk, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { applySelection } from "./app/composer/apply-selection";
-import type { PermissionInfo } from "./app/model-picker/catalog";
+
 import { resolvePermissionMode, type PermissionMode } from "./core/permission-modes";
 
 /**

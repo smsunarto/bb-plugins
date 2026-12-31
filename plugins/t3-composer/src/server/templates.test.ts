@@ -1,14 +1,10 @@
 // @vitest-environment jsdom
+import { migrateTemplates, PROMPT_STASH_STORAGE_KEY } from "../app/templates/migrate";
 import Database from "better-sqlite3";
 import { expect, it } from "vite-plus/test";
-import { templateLibrary } from "../server/templates";
+import { templateLibrary } from "./templates";
 import { changeSchema, imports } from "../contract/templates";
-import {
-  migrateTemplates,
-  normalizeEntry,
-  PROMPT_STASH_STORAGE_KEY,
-  hasExpiredAttachments,
-} from "./templates";
+import { hasExpiredAttachments, normalizeEntry } from "../core/templates";
 
 it("refuses invalid UTF-16 mention ranges and reads old drafts without bad offsets", () => {
   const db = new Database(":memory:");

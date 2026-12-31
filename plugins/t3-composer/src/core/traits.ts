@@ -1,5 +1,5 @@
+import type { CatalogModel, CatalogProvider } from "./catalog";
 import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
-import type { CatalogModel, CatalogProvider } from "../app/model-picker/catalog";
 
 export interface TraitOption {
   id: string;

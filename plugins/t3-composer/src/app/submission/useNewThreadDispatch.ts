@@ -1,3 +1,4 @@
+import type { Picked } from "../../core/selection";
 import { useCallback, useContext, useMemo, useRef, useState, type RefObject } from "react";
 import {
   experimental_useRpcMutation as useRpcMutation,
@@ -7,7 +8,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { newThreadContract } from "../../contract/new-thread";
 import { PopupComposer } from "../new-thread/overlay";
-import { takePicks, type Picked } from "../new-thread/pick-by-hand";
+import { takePicks } from "../new-thread/pick-by-hand";
 import type { PopupDraft } from "../new-thread/popup-draft";
 import { getFanoutTargets } from "../fanout/store";
 import type { FanoutModelTarget } from "../../core/fanout";

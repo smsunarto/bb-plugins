@@ -1,6 +1,7 @@
+import { findCatalogModel } from "../../core/catalog";
 import { useCallback, useMemo } from "react";
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import { findCatalogModel, listedModelName, type ModelCatalog } from "../model-picker/catalog";
+import { listedModelName, type ModelCatalog } from "../model-picker/catalog";
 import { modelLabel } from "../../core/model-label";
 import { isSideChatComposer } from "../composer/side-chat-composer";
 import {

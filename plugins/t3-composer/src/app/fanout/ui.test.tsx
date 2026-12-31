@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { CatalogModel, CatalogProvider } from "../../core/catalog";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
@@ -8,7 +9,7 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import type { CatalogModel, CatalogProvider, ModelCatalog } from "../model-picker/catalog";
+import type { ModelCatalog } from "../model-picker/catalog";
 import { ModelPicker } from "../model-picker/ModelPicker";
 import { clearAllDispatchToasts } from "../toasts/toast-store";
 import { reportBatchResultToast, summarizeBatchResult } from "./report-batch";

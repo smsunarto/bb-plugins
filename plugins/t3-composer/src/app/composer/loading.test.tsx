@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // What stands in for the composer's late parts until they arrive.
+import { PROMPT_STASH_STORAGE_KEY } from "../templates/migrate";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import type { ComposerAttachment, ExperimentalThreadState } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -13,7 +14,7 @@ import { ComposerHandleProvider } from "./composer-handle";
 import { emitIncomingPromptLink } from "../prompt-links/events";
 import { parsePromptLinkUrl } from "../../core/prompt-link-url";
 import { OPEN_PROMPT_STASH_EVENT } from "../templates/events";
-import { PROMPT_STASH_STORAGE_KEY } from "../../core/templates";
+
 import { SecretPasteTraySlot } from "../secrets/SecretPasteTraySlot";
 import type { SecretPasteController } from "../secrets/useSecretPaste";
 
