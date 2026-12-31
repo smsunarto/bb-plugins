@@ -45,11 +45,12 @@
         "plugin": "./assets/icon.svg"
       }
     },
-    "server": "./server.ts",
-    "host": "./host.ts",
-    "app": "./app.tsx"
+    "server": "./src/server/server.ts",
+    "host": "./src/host/host.ts",
+    "app": "./src/app/app.tsx"
   },
   "dependencies": {
+    "@bb-plugins/effect-bridge": "workspace:*",
     "@bb-plugins/instructions": "workspace:*",
     "@bb-plugins/video-player": "workspace:*",
     "@radix-ui/react-checkbox": "catalog:",
@@ -64,6 +65,7 @@
     "@radix-ui/react-toggle-group": "catalog:",
     "@tanstack/react-query": "catalog:",
     "chart.js": "4.6.3",
+    "effect": "catalog:",
     "esbuild": "0.28.2",
     "konva": "catalog:",
     "playwright-core": "catalog:",
@@ -100,19 +102,9 @@
   "files": [
     "dist/",
     "assets/",
-    "components/",
-    "core/",
     "gallery/",
-    "hooks/",
-    "lib/",
-    "preview/",
-    "project/",
-    "ui/",
-    "web/",
     "instructions/",
-    "*.ts",
-    "*.tsx",
-    "*.css",
+    "src/",
     "README.md",
     "PLUGIN_OVERVIEW.md",
     "LICENSE"
