@@ -106,17 +106,20 @@ export class SettleOwner {
     void this.check(thread);
   }
 
-  /** Un-settles a thread bb has archived. */
-  unsettle(thread: PluginSidebarThread): void {
-    if (this.isBusy(thread.id)) return;
+  /** Un-settles a thread bb has archived. Answers whether it came back. */
+  async unsettle(thread: PluginSidebarThread): Promise<boolean> {
+    if (this.isBusy(thread.id)) return false;
     this.sendRestore(thread.id);
-    void this.restore(thread.id, thread.displayTitle, [thread.id]);
+    return this.restore(thread.id, thread.displayTitle, [thread.id]);
   }
 
-  /** Un-settles a family from Archived: the thread and those archived with it. */
-  async unarchiveFamily(thread: PluginSidebarThread): Promise<void> {
+  /**
+   * Un-settles a family from Archived: the thread and those archived with it.
+   * Answers whether the thread came back.
+   */
+  async unarchiveFamily(thread: PluginSidebarThread): Promise<boolean> {
     const { id, displayTitle: title } = thread;
-    if (this.isBusy(id)) return;
+    if (this.isBusy(id)) return false;
     this.sendRestore(id);
     let others: readonly string[];
     try {
@@ -124,10 +127,10 @@ export class SettleOwner {
     } catch (error) {
       this.remove(id);
       this.notices.notRestored(title, { thread: true, others: 0 }, error);
-      return;
+      return false;
     }
     // `restore` goes last to first: a subthread comes back under its parent.
-    await this.restore(id, title, [id, ...others].reverse());
+    return this.restore(id, title, [id, ...others].reverse());
   }
 
   /** Undo of this window's archive: restores every thread it archived. */
@@ -228,13 +231,14 @@ export class SettleOwner {
   /**
    * Unarchives `threadIds` in bb's own Undo order, children before their
    * parent, trying each even after one fails. Each failure is checked
-   * against bb, and one message names what stayed archived.
+   * against bb, and one message names what stayed archived. Answers whether
+   * `threadId` itself came back.
    */
   private async restore(
     threadId: string,
     title: string,
     threadIds: readonly string[],
-  ): Promise<void> {
+  ): Promise<boolean> {
     const failed: string[] = [];
     let firstError: unknown;
     for (const id of [...threadIds].reverse()) {
@@ -247,7 +251,7 @@ export class SettleOwner {
     }
     if (failed.length === 0) {
       this.answer(threadId, "active");
-      return;
+      return true;
     }
     const states = await Promise.all(failed.map((id) => this.bb.isArchived(id)));
     // Unreadable counts as still archived: the message must not claim more.
@@ -264,6 +268,7 @@ export class SettleOwner {
         firstError,
       );
     }
+    return !stayed.includes(threadId);
   }
 
   /** A failed or lost answer: draw what bb reports now, and say so when it is unchanged. */

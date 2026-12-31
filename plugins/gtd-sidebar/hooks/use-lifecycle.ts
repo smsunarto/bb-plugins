@@ -14,13 +14,13 @@ import {
   resolveShelf,
   type LifecyclePrediction,
   type ThreadActivitySignals,
-  type ThreadLifecycleRow,
   type ThreadShelf,
 } from "../lib/lifecycle";
 import { gtdSidebarRpcContract } from "../lib/rpc-contract";
 import { SNOOZE_TOAST_MS, SnoozeUndos } from "../lib/snooze-undos";
 import { focusRowWhenBack } from "../lib/row-focus";
-import { rosterFamilyIds } from "../lib/thread-family";
+import { threadCount } from "../lib/selection-actions";
+import { rosterFamilies, rosterFamilyIds } from "../lib/thread-family";
 import { useCommittedEvent } from "./use-committed-event";
 import { useOrderedWrites } from "./use-ordered-writes";
 import { useListRead, type ListRead } from "./use-list-gate";
@@ -56,8 +56,19 @@ export interface LifecycleApi {
   snoozedAtFor(thread: PluginSidebarThread): number | null;
   /** Parks the family on the click; a failed write puts it back. */
   snooze(threadId: string, snoozedUntil: number): void;
+  /**
+   * Snoozes several families under one toast and one Undo. Says nothing of
+   * those it could not park: it answers with them and the first reason, save
+   * for a thread snoozed again in the meantime.
+   */
+  snoozeSeveral(
+    threadIds: readonly string[],
+    snoozedUntil: number,
+  ): Promise<{ failed: readonly string[]; error?: unknown }>;
   /** Wakes the family on the click; a failed write parks it again. */
   unsnooze(threadId: string): void;
+  /** `unsnooze` without its message: rejects when the write fails or is refused. */
+  tryUnsnooze(threadId: string): Promise<void>;
 }
 
 /**
@@ -125,12 +136,16 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
   // bb keeps an unchanged read's rows, so a refresh that changes nothing
   // leaves the map, and the sidebar's partition, alone.
   const drawn = useMemo(() => {
-    const rows = writes.unsettled.reduce<readonly ThreadLifecycleRow[]>(
-      (current, { action, prediction }) =>
-        action.kind === "undo" ? current : predictLifecycleRows(current, prediction),
-      base ?? [],
-    );
-    return new Map(rows.map((row) => [row.threadId, row]));
+    const rows = new Map((base ?? []).map((row) => [row.threadId, row]));
+    for (const { action, prediction } of writes.unsettled) {
+      if (action.kind === "undo") continue;
+      // One map for them all: several hundred snoozes can wait their turn.
+      for (const threadId of prediction.threadIds) {
+        if (prediction.snooze === null) rows.delete(threadId);
+        else rows.set(threadId, { threadId, ...prediction.snooze });
+      }
+    }
+    return rows;
   }, [base, writes.unsettled]);
 
   // Arm one timer for the soonest wake instead of polling: the shelf empties
@@ -156,9 +171,12 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
     return () => clearTimeout(timer);
   }, [now, drawn]);
 
+  const attentionAt = useMemo(
+    () => new Map(threads.map((thread) => [thread.id, thread.latestAttentionAt])),
+    [threads],
+  );
   const write = useCommittedEvent(
     (threadIds: readonly string[], threadId: string, action: LifecycleAction) => {
-      const family = new Set(threadIds);
       const prediction: LifecyclePrediction = {
         threadIds,
         // Never earlier than the family's latest attention: bb stamps that on
@@ -167,12 +185,7 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
           action.kind === "snooze"
             ? {
                 snoozedUntil: action.snoozedUntil,
-                snoozedAt: Math.max(
-                  Date.now(),
-                  ...threads
-                    .filter((thread) => family.has(thread.id))
-                    .map((thread) => thread.latestAttentionAt),
-                ),
+                snoozedAt: Math.max(Date.now(), ...threadIds.map((id) => attentionAt.get(id) ?? 0)),
               }
             : null,
       };
@@ -180,21 +193,23 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
     },
   );
 
-  const wake = useCommittedEvent(
-    (threadId: string, action: Exclude<LifecycleAction, { kind: "snooze" }>) => {
-      write(rosterFamilyIds(threads, threadId), threadId, action).catch((error: unknown) => {
-        toast.error(error instanceof Error ? error.message : "Couldn’t wake the thread.");
-      });
-    },
+  const tryWake = useCommittedEvent(
+    (threadId: string, action: Exclude<LifecycleAction, { kind: "snooze" }>) =>
+      write(rosterFamilyIds(threads, threadId), threadId, action),
   );
+  const wake = useCommittedEvent((...[threadId, action]: Parameters<typeof tryWake>) => {
+    tryWake(threadId, action).catch((error: unknown) => {
+      toast.error(error instanceof Error ? error.message : "Couldn’t wake the thread.");
+    });
+  });
 
-  // A snooze fires on pointerdown and folds the row into a closed shelf, so
-  // the toast is what tells the user where it went. One id per thread: a
-  // second snooze replaces the toast instead of stacking another, and a
-  // failed write replaces it with the error.
-  const snooze = useCommittedEvent((threadId: string, snoozedUntil: number) => {
-    const family = rosterFamilyIds(threads, threadId);
-    const toastId = `snooze-${threadId}`;
+  /** Parks one thread's `family` under the toast `toastId`, which offers its Undo. */
+  const park = (
+    threadId: string,
+    family: readonly string[],
+    snoozedUntil: number,
+    toastId: string,
+  ) => {
     // Why the write parked nothing, or null once it parked the family.
     const failure = write(family, threadId, { kind: "snooze", snoozedUntil }).then(
       (answer) => (answer?.ok ? null : (answer?.reason ?? "Couldn’t snooze the thread.")),
@@ -205,6 +220,27 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
       family,
       failure.then((reason) => reason === null),
       () => toast.dismiss(toastId),
+    );
+    /** Takes the Undo; false when it is no longer on offer. */
+    const takeBack = () => {
+      const canWake = undo.undo();
+      if (canWake !== null) wake(threadId, { kind: "undo", canWake });
+      return canWake !== null;
+    };
+    return { failure, undo, takeBack };
+  };
+
+  // A snooze fires on pointerdown and folds the row into a closed shelf, so
+  // the toast is what tells the user where it went. One id per thread: a
+  // second snooze replaces the toast instead of stacking another, and a
+  // failed write replaces it with the error.
+  const snooze = useCommittedEvent((threadId: string, snoozedUntil: number) => {
+    const toastId = `snooze-${threadId}`;
+    const { failure, undo, takeBack } = park(
+      threadId,
+      rosterFamilyIds(threads, threadId),
+      snoozedUntil,
+      toastId,
     );
     // A refusal (a thread that stays open) writes nothing: the refreshed read
     // drops the prediction, and the reason takes the place of "Snoozed
@@ -223,15 +259,50 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
       action: {
         label: "Undo",
         onClick: () => {
-          const canWake = undo.undo();
-          if (canWake === null) return;
-          wake(threadId, { kind: "undo", canWake });
           // Sonner drops the toast that held focus; land on the row instead.
-          focusRowWhenBack(document, threadId);
+          if (takeBack()) focusRowWhenBack(document, threadId);
         },
       },
     });
   });
+
+  const snoozeSeveral = useCommittedEvent(
+    async (threadIds: readonly string[], snoozedUntil: number) => {
+      const toastId = `snooze-${threadIds.join("-")}`;
+      const familyOf = rosterFamilies(threads);
+      const parked = threadIds.map((threadId) =>
+        park(threadId, familyOf(threadId), snoozedUntil, toastId),
+      );
+      let undone = false;
+      const show = (count: number) =>
+        toast(`Snoozed ${threadCount(count)}`, {
+          id: toastId,
+          // A second line: with the count, one line would cut the time off.
+          description: `Until ${formatWakeTime(snoozedUntil, new Date())}`,
+          duration: SNOOZE_TOAST_MS,
+          action: {
+            label: "Undo",
+            onClick: () => {
+              undone = true;
+              // Each thread's own Undo decides, so one snoozed again since stays parked.
+              const back = threadIds.filter((_, index) => parked[index]!.takeBack());
+              if (back.length > 0) focusRowWhenBack(document, back[0]!);
+            },
+          },
+        });
+      show(threadIds.length);
+      const reasons = await Promise.all(parked.map(({ failure }) => failure));
+      const failures = threadIds.filter((_, index) => reasons[index] !== null);
+      // A thread snoozed again since then answers for itself, and the toast may be its now.
+      const failed = threadIds.filter(
+        (_, index) => reasons[index] !== null && parked[index]!.undo.fail(),
+      );
+      if (failed.length === 0) return { failed };
+      if (failures.length === threadIds.length) toast.dismiss(toastId);
+      else if (!undone) show(threadIds.length - failures.length);
+      return { failed, error: new Error(reasons[threadIds.indexOf(failed[0]!)]!) };
+    },
+  );
 
   return useMemo<LifecycleApi>(
     () => ({
@@ -241,8 +312,13 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
       wakeAtFor: (thread) => drawn.get(thread.id)?.snoozedUntil ?? null,
       snoozedAtFor: (thread) => drawn.get(thread.id)?.snoozedAt ?? null,
       unsnooze: (threadId) => wake(threadId, { kind: "wake" }),
+      tryUnsnooze: async (threadId) => {
+        const answer = await tryWake(threadId, { kind: "wake" });
+        if (answer?.ok === false) throw new Error(answer.reason ?? "Couldn’t wake the thread.");
+      },
       snooze,
+      snoozeSeveral,
     }),
-    [drawn, now, read, snooze, wake],
+    [drawn, now, read, snooze, snoozeSeveral, tryWake, wake],
   );
 }

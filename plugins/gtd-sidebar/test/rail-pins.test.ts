@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "vite-plus/test";
-import type { ExperimentalSidebarNavigationItem } from "@get-bb/plugin-sdk/app";
+import { createElement, useReducer, type ComponentType } from "react";
+import { flushSync } from "react-dom";
+import type {
+  ExperimentalSidebarNavigationItem,
+  ExperimentalSidebarNavigationProps,
+} from "@get-bb/plugin-sdk/app";
 import { installReactDom, makeNavItem as item, setWindowMatchMedia } from "./helpers.ts";
 
 installReactDom();
@@ -47,17 +52,19 @@ function mount({
   compact = false,
   list = items(),
   gate = async () => {},
+  component = LinearRail,
 }: {
   setting?: string;
   compact?: boolean;
   list?: ExperimentalSidebarNavigationItem[];
   /** Runs before the nth write (from 1) lands. Throw to fail it. */
   gate?: (write: number) => Promise<void>;
+  component?: ComponentType<ExperimentalSidebarNavigationProps>;
 } = {}) {
   setWindowMatchMedia((query) => compact && query === COMPACT_VIEWPORT_QUERY);
   const server = { value: setting, writes: 0, display: undefined as boolean | undefined };
   const slot = renderSlot(
-    { component: LinearRail },
+    { component },
     { isCompactViewport: compact, placement: "rail", experimental_Original: () => null },
     {
       settings: { railVisibility: setting },
@@ -65,7 +72,7 @@ function mount({
       sdk: {
         subscribe: () => () => {},
         plugins: {
-          list: (async () => ({ plugins: [] })) as never,
+          list: async () => ({ plugins: [] }),
           getSettings: (async () => ({ values: { railVisibility: server.value } })) as never,
           updateSettings: (async ({
             values,
@@ -168,6 +175,34 @@ describe("rail pins", () => {
       });
     });
   }
+
+  it("never shows the error beside a pin that is still on", async () => {
+    // Another update of the window can make React draw between any two steps of a failed save.
+    let redraw = () => {};
+    const seen: (string | null)[] = [];
+    const t = mount({
+      component: (props) => {
+        const [, count] = useReducer((n: number) => n + 1, 0);
+        redraw = () => flushSync(count);
+        return createElement(LinearRail, props);
+      },
+      gate: async () => {
+        void (async () => {
+          for (let step = 0; step < 20; step++) {
+            await Promise.resolve();
+            redraw();
+            if (t.slot.queryByText(/Could not save/)) seen.push(checked(t.pin("Docs")));
+          }
+        })();
+        throw new Error("offline");
+      },
+    });
+    t.open();
+    fireEvent.click(t.pin("Docs"));
+    await t.slot.findByText(/Could not save/);
+    assert.ok(seen.length > 0);
+    assert.deepEqual([...new Set(seen)], ["false"]);
+  });
 
   it("loses no pin pressed while an earlier one is saving", async () => {
     let release!: () => void;

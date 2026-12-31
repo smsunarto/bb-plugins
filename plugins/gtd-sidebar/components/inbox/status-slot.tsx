@@ -132,6 +132,7 @@ function AgeLabel({ at, isCompactViewport }: { at: number; isCompactViewport: bo
       className={cn(
         "tabular-nums text-2xs",
         isCompactViewport ? "text-readback-foreground" : "text-muted-foreground",
+        "gtd-on-tint",
       )}
     >
       {relativeTimeLabel(at, now)}

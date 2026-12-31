@@ -1,7 +1,8 @@
 import type { RefObject } from "react";
-import { ContextMenu, ContextMenuTrigger } from "@bb-plugins/ui/context-menu";
-import { MenuSurface } from "./menu-surface";
-import { ThreadContextMenuItems } from "./thread-menu-actions";
+import { ContextMenu, ContextMenuLabel, ContextMenuTrigger } from "@bb-plugins/ui/context-menu";
+import type { SelectionMenu } from "../../hooks/use-selection-menu";
+import { MenuSeparator, MenuSurface } from "./menu-surface";
+import { ContextMenuRows, ThreadContextMenuItems } from "./thread-menu-actions";
 import { useThreadRename } from "./inline-rename";
 import type { RowMenuTarget } from "./row-menu";
 
@@ -16,11 +17,17 @@ import type { RowMenuTarget } from "./row-menu";
  */
 export function RowContextMenu({
   target,
+  selectionMenu,
+  onClearSelection,
   triggerRef,
   onOpenChange,
 }: {
   /** The row the menu is for; null before the first right-click. */
   target: RowMenuTarget | null;
+  /** The menu for all selected rows, in place of one row's. */
+  selectionMenu: SelectionMenu | null;
+  /** Escape closes the selection's menu and clears the selection, as bb's does. */
+  onClearSelection: () => void;
   triggerRef: RefObject<HTMLSpanElement | null>;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -29,7 +36,23 @@ export function RowContextMenu({
       <ContextMenuTrigger asChild>
         <span ref={triggerRef} hidden />
       </ContextMenuTrigger>
-      {target === null ? null : <RowContextMenuSurface target={target} />}
+      {selectionMenu !== null ? (
+        <MenuSurface
+          aria-label={`Actions for ${selectionMenu.heading}`}
+          onEscapeKeyDown={onClearSelection}
+        >
+          <ContextMenuLabel className="font-normal text-muted-foreground">
+            <span className="block truncate">{selectionMenu.heading}</span>
+            {selectionMenu.detail === undefined ? null : (
+              <span className="block truncate text-2xs">{selectionMenu.detail}</span>
+            )}
+          </ContextMenuLabel>
+          <MenuSeparator />
+          <ContextMenuRows groups={selectionMenu.groups} />
+        </MenuSurface>
+      ) : target !== null ? (
+        <RowContextMenuSurface target={target} />
+      ) : null}
     </ContextMenu>
   );
 }

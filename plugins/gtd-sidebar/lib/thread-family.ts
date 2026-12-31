@@ -25,20 +25,24 @@ export async function threadFamilyIds(
   return ids;
 }
 
+interface RosterThread {
+  id: string;
+  parentThreadId: string | null;
+  originKind: string | null;
+  isArchived: boolean;
+}
+
 /**
  * The same family read from a roster already in hand — the sidebar's own
  * threads — so a snooze can move it before the backend has walked bb's. The
  * backend's answer still decides which rows were written.
  */
-export function rosterFamilyIds(
-  threads: readonly {
-    id: string;
-    parentThreadId: string | null;
-    originKind: string | null;
-    isArchived: boolean;
-  }[],
-  rootId: string,
-): string[] {
+export function rosterFamilyIds(threads: readonly RosterThread[], rootId: string): string[] {
+  return rosterFamilies(threads)(rootId);
+}
+
+/** `rosterFamilyIds` for many roots: the roster is walked once, here. */
+export function rosterFamilies(threads: readonly RosterThread[]): (rootId: string) => string[] {
   const children = new Map<string, string[]>();
   for (const thread of threads) {
     if (thread.parentThreadId === null || thread.originKind === "fork" || thread.isArchived) {
@@ -48,14 +52,10 @@ export function rosterFamilyIds(
     if (siblings) siblings.push(thread.id);
     else children.set(thread.parentThreadId, [thread.id]);
   }
-  const ids = [rootId];
-  const seen = new Set(ids);
-  for (let index = 0; index < ids.length; index++) {
-    for (const childId of children.get(ids[index]!) ?? []) {
-      if (seen.has(childId)) continue;
-      seen.add(childId);
-      ids.push(childId);
-    }
-  }
-  return ids;
+  return (rootId) => {
+    // A Set visits entries added while it is iterated, so this walks the family.
+    const ids = new Set([rootId]);
+    for (const id of ids) for (const childId of children.get(id) ?? []) ids.add(childId);
+    return [...ids];
+  };
 }

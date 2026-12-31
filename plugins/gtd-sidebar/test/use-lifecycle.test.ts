@@ -12,7 +12,7 @@ const { act, cleanup, configure, fireEvent, screen, within } =
   await import("@testing-library/react");
 const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 installTestPluginRuntime();
-const { createElement, Fragment } = await import("react");
+const { createElement, Fragment, useState } = await import("react");
 const { Toaster } = await import("sonner");
 const { useLifecycle } = await import("../hooks/use-lifecycle.ts");
 const { SNOOZE_TOAST_MS, UNDO_WINDOW_MS } = await import("../lib/snooze-undos.ts");
@@ -644,6 +644,85 @@ describe("useLifecycle snooze toast", () => {
         .map(({ method }) => method),
       ["snooze", "snooze", "unsnooze"],
     );
+  });
+});
+
+/** Two buttons over one hook: both threads at once, and the first alone. */
+function SeveralProbe({ until }: { until: number }) {
+  const lifecycle = useLifecycle([thread("t"), thread("u")]);
+  const [failed, setFailed] = useState("");
+  const several = async (ids: string[]) => {
+    const answer = await lifecycle.snoozeSeveral(ids, until);
+    setFailed((current) => `${current}[${answer.failed.join(",")}]`);
+  };
+  return createElement(
+    Fragment,
+    null,
+    createElement("button", { onClick: () => several(["t", "u"]) }, "Both"),
+    createElement("button", { onClick: () => several(["t"]) }, "First of several"),
+    createElement("button", { onClick: () => lifecycle.snooze("t", until) }, "First"),
+    createElement("output", null, failed),
+    createElement(Toaster),
+  );
+}
+
+describe("snoozing several", () => {
+  /** The first batch's writes wait, then are refused; every later one parks. */
+  function mountSeveral(until: number, refused: number) {
+    const pending = deferred();
+    let calls = 0;
+    const slot = renderSlot(
+      { component: SeveralProbe },
+      { until },
+      {
+        rpc: {
+          listLifecycle: () => ({ rows: [] }),
+          snooze: async ({ threadId }: { threadId: string }) => {
+            if (++calls <= refused) {
+              await pending.promise;
+              return { ok: false, reason: "Refused", rows: [] };
+            }
+            return {
+              ok: true,
+              rows: [{ threadId, snoozedUntil: until, snoozedAt: Date.now() }],
+            };
+          },
+          unsnooze: () => ({ ok: true, rows: [] }),
+        } as never,
+      },
+    );
+    const click = async (name: string) => {
+      fireEvent.click(slot.getByRole("button", { name }));
+      await settle();
+    };
+    return { slot, click, finish: () => pending.resolve() };
+  }
+
+  for (const [older, newer, refused, title] of [
+    ["Both", "Both", 2, "Snoozed 2 threads"],
+    ["First of several", "First", 1, "Snoozed until tomorrow, 9:00 AM"],
+  ] as const) {
+    it(`leaves the toast of a newer snooze alone (${older}, then ${newer})`, async () => {
+      const { slot, click, finish } = mountSeveral(snoozeUntilTomorrow(new Date()), refused);
+      await flush();
+      await click(older);
+      await click(newer);
+      finish();
+      for (let turn = 0; turn < 4; turn += 1) await settle();
+      assert.deepEqual(toastTitles(), [title]);
+      assert.ok(screen.queryByRole("button", { name: "Undo" }), "it keeps its Undo");
+      assert.match(slot.container.querySelector("output")!.textContent!, /^\[\]/);
+    });
+  }
+
+  it("answers with the threads it could not park, and says how many it did", async () => {
+    const { slot, click, finish } = mountSeveral(snoozeUntilTomorrow(new Date()), 1);
+    await flush();
+    await click("Both");
+    finish();
+    for (let turn = 0; turn < 4; turn += 1) await settle();
+    assert.equal(slot.container.querySelector("output")!.textContent, "[t]");
+    assert.deepEqual(toastTitles(), ["Snoozed 1 thread"]);
   });
 });
 

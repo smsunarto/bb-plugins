@@ -4,6 +4,7 @@ import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import {
   archiveAsksFirst,
   archiveCascade,
+  archiveCascades,
   bbSaysPlain,
   drawSettles,
   isPlainThread,
@@ -45,6 +46,19 @@ describe("archiveCascade", () => {
       thread("grandchild", { parentThreadId: "old" }),
     ];
     assert.deepEqual(archiveCascade(threads, "root"), ["grandchild"]);
+  });
+
+  it("reads the list once for many roots", () => {
+    const threads = [
+      thread("one"),
+      thread("two"),
+      thread("under-one", { parentThreadId: "one" }),
+      thread("under-two", { parentThreadId: "two", lifecycleOwnerThreadId: "two" }),
+    ];
+    const cascadeOf = archiveCascades(threads);
+    threads.length = 0;
+    assert.deepEqual(cascadeOf("one"), ["under-one"]);
+    assert.deepEqual(cascadeOf("two"), ["under-two"]);
   });
 });
 

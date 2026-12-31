@@ -109,6 +109,7 @@ const SlimRowBody = memo(function SlimRowBody({
     "text-muted-foreground",
     isUnread && "font-medium text-sidebar-foreground",
     isActive && "text-foreground",
+    "gtd-on-tint",
   );
   const status = shortcut ? (
     <ShortcutPill shortcut={shortcut} />
@@ -228,6 +229,7 @@ function SlimRowStatus({
           "gtd-slim-status-slot",
           STATUS_SLOT_CLASS,
           "pointer-events-none relative tabular-nums text-2xs text-muted-foreground",
+          "gtd-on-tint",
         )}
       >
         <span

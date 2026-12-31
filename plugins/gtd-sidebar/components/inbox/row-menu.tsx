@@ -10,6 +10,9 @@ import {
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
+import type { SelectionMenu } from "../../hooks/use-selection-menu";
+import { ThreadSelectionContext, useSelectedIds } from "../../hooks/use-thread-selection";
+import type { ThreadSelection } from "../../lib/thread-selection";
 import { useIosLongPress, type LongPress } from "../../hooks/use-ios-long-press";
 import { openRowContextMenu, RowContextMenu } from "./row-context-menu";
 import { captureSheetOrigin, ThreadActionSheet, type SheetOrigin } from "./thread-action-menu";
@@ -73,17 +76,24 @@ function rowOf(element: Element): HTMLElement | null {
  */
 export function RowMenuArea({
   resolveTarget,
+  selection,
+  resolveSelection,
   isCompactViewport,
   children,
   ...container
 }: {
   /** The row's thread and plan as the list has them now, or null once it is gone. */
   resolveTarget: (threadId: string) => RowMenuTarget | null;
+  /** The list's selection, whose rows share one menu; null on a phone. */
+  selection: ThreadSelection | null;
+  /** The menu for the selected threads still listed, or null when none is. */
+  resolveSelection: (threadIds: ReadonlySet<string>) => SelectionMenu | null;
   isCompactViewport: boolean;
 } & ComponentPropsWithRef<"div">) {
   const [store] = useState(() => createStore<RowMenuStore>(() => ({ openId: null })));
   const [menu, setMenu] = useState<
     | { kind: "context"; threadId: string }
+    | { kind: "selection" }
     | { kind: "sheet"; threadId: string; origin: SheetOrigin; open: boolean }
     | null
   >(null);
@@ -91,11 +101,23 @@ export function RowMenuArea({
   // Remounts the desktop menu, which Radix gives no other way to close.
   const [contextMenuKey, setContextMenuKey] = useState(0);
 
-  const target = menu === null ? null : resolveTarget(menu.threadId);
+  const target = menu === null || menu.kind === "selection" ? null : resolveTarget(menu.threadId);
+  // The menu follows the selection: a thread that leaves it leaves the menu,
+  // which closes with the last.
+  const selectedIds = useSelectedIds(selection, menu?.kind === "selection");
+  const selectionMenu = selectedIds === null ? null : resolveSelection(selectedIds);
   const sheet = menu?.kind === "sheet" ? menu : null;
   const sheetOpen = sheet?.open === true && target !== null && isCompactViewport;
 
+  const openSelectionMenu = (x: number, y: number) => {
+    setMenu({ kind: "selection" });
+    openRowContextMenu(triggerRef.current, x, y);
+  };
   const openContextMenu = (threadId: string, x: number, y: number) => {
+    // One of several selected rows opens the menu for them all; a row outside
+    // the selection ends it and opens its own.
+    if (selection?.ids.has(threadId) === false) selection.clear();
+    if (selection !== null && selection.ids.size > 1) return openSelectionMenu(x, y);
     setMenu({ kind: "context", threadId });
     store.setState({ openId: threadId });
     openRowContextMenu(triggerRef.current, x, y);
@@ -108,7 +130,10 @@ export function RowMenuArea({
   // A menu whose thread left the list, or a sheet on a viewport that stopped
   // being compact, has nothing left to act on. Dropped while rendering, so no
   // frame draws it; remounting is the one way to close Radix's context menu.
-  if (menu !== null && (target === null || (sheet !== null && !isCompactViewport))) {
+  if (
+    menu !== null &&
+    ((target === null && selectionMenu === null) || (sheet !== null && !isCompactViewport))
+  ) {
     setMenu(null);
     setContextMenuKey((key) => key + 1);
   }
@@ -134,6 +159,20 @@ export function RowMenuArea({
     },
   );
 
+  // Ahead of a header's own menu: a selected one stands for its threads, which
+  // may all be folded away under it.
+  const onContextMenuCapture = (event: MouseEvent<HTMLDivElement>) => {
+    const header = (event.target as Element).closest(".gtd-project-group-header");
+    if (header === null || selection === null) return;
+    if (!header.hasAttribute("data-gtd-selected") || selection.ids.size < 2) {
+      selection.clear();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    openSelectionMenu(event.clientX, event.clientY);
+  };
+
   const onContextMenu = (event: MouseEvent<HTMLDivElement>) => {
     container.onContextMenu?.(event);
     // A project header's own menu has taken it.
@@ -148,15 +187,26 @@ export function RowMenuArea({
 
   return (
     <RowMenuContext.Provider value={store}>
-      <div {...container} {...longPress} onContextMenu={onContextMenu}>
-        {children}
+      <div
+        {...container}
+        {...longPress}
+        onContextMenuCapture={onContextMenuCapture}
+        onContextMenu={onContextMenu}
+      >
+        <ThreadSelectionContext value={selection}>{children}</ThreadSelectionContext>
       </div>
       <RowContextMenu
         key={contextMenuKey}
         target={menu?.kind === "context" ? target : null}
+        selectionMenu={selectionMenu}
+        onClearSelection={() => selection?.clear()}
         triggerRef={triggerRef}
         onOpenChange={(open) => {
-          if (!open) store.setState({ openId: null });
+          if (open) return;
+          store.setState({ openId: null });
+          // Dropped, or every later draw of the list would work it out again.
+          // A row's own menu stays: Rename still needs it to hand focus back.
+          setMenu((current) => (current?.kind === "selection" ? null : current));
         }}
       />
       {sheet !== null && target !== null ? (

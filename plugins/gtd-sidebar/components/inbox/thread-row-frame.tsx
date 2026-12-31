@@ -20,6 +20,11 @@ import { Icon } from "../hugeicon";
 import { cn } from "@bb-plugins/ui/utils";
 import { blockedLine } from "../../lib/blocked-line";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
+import {
+  SELECTED_TINT,
+  ThreadSelectionContext,
+  useIsThreadSelected,
+} from "../../hooks/use-thread-selection";
 import { hasUnreadReply } from "../../lib/inbox-tree";
 import { compactShelfInset, depthStep } from "../../lib/inbox-window";
 import { useThreadRename, type ThreadRename } from "./inline-rename";
@@ -332,8 +337,12 @@ export function ThreadRowFrame({
   containerProps,
   children,
 }: ThreadRowFrameProps) {
-  const { title, rename, shortcut, unreadId, describedBy, blockedReason, blockedId } = rowState;
+  const { title, rename, shortcut, unreadId, statusId, describedBy, blockedReason, blockedId } =
+    rowState;
   const columns = useContext(FamilyColumns);
+  const selection = useContext(ThreadSelectionContext);
+  const isSelected = useIsThreadSelected(thread.id);
+  const selectedId = `${statusId}-selected`;
   if (columns === "waiting") {
     return <RowShimmer columns="shelf" className="w-2/3" isCompactViewport={isCompactViewport} />;
   }
@@ -342,10 +351,17 @@ export function ThreadRowFrame({
       ref={containerRef}
       {...containerProps}
       {...{ [ROW_MENU_ATTRIBUTE]: thread.id }}
+      data-gtd-selected={isSelected ? "" : undefined}
       data-sidebar-rename-row=""
       data-gtd-columns={columns}
       data-action-count={actionCount}
-      className={className}
+      // A Shift-click would select text. Not under the rename editor, which
+      // needs it.
+      className={cn(
+        className,
+        SELECTED_TINT,
+        selection !== null && !rename.isEditing && "select-none",
+      )}
       style={threadRowStyle(depth, isCompactViewport)}
     >
       <ThreadHierarchy
@@ -368,7 +384,7 @@ export function ThreadRowFrame({
         data-sidebar-rename-anchor=""
         href="#"
         aria-label={title}
-        aria-describedby={describedBy}
+        aria-describedby={isSelected ? `${selectedId} ${describedBy}` : describedBy}
         aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
         aria-current={isActive ? "page" : undefined}
         onKeyDown={(event) => {
@@ -386,7 +402,7 @@ export function ThreadRowFrame({
         onClick={(event) => {
           if (event.button !== 0) return;
           event.preventDefault();
-          if (rename.isEditing) return;
+          if (rename.isEditing || selection?.click([thread.id], event)) return;
           command({
             kind: "open",
             threadId: thread.id,
@@ -395,6 +411,11 @@ export function ThreadRowFrame({
         }}
         className={cn("absolute inset-0 cursor-pointer", anchorClassName ?? "rounded-xl")}
       />
+      {isSelected ? (
+        <span id={selectedId} className="sr-only">
+          Selected
+        </span>
+      ) : null}
       {isUnread ? (
         <span id={unreadId} className="sr-only">
           {hasUnreadReply(thread) ? "Unread response" : "Unread response in subthreads"}

@@ -11,8 +11,10 @@ import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { cn } from "@bb-plugins/ui/utils";
 import { haptic } from "@bb-plugins/ui/lib/native-shell";
 import { Icon } from "../hugeicon";
+import { openMenuFromKeyboard } from "./menu-surface";
 import { FadingText } from "./thread-details";
 import { SlidingDisclosure } from "./sliding-disclosure";
+import { SELECTED_TINT, useHeaderSelection } from "../../hooks/use-thread-selection";
 import { useIosLongPress } from "../../hooks/use-ios-long-press";
 import type { HeaderMeasureProps } from "../../hooks/use-inbox-window";
 import {
@@ -34,6 +36,8 @@ export interface ThreadGroupActions {
 export interface ThreadGroupSectionProps extends HeaderMeasureProps {
   meta: CustomGroupMeta;
   families: number;
+  /** Its threads, which a Shift-click on the header selects. */
+  threadIds: readonly string[];
   expanded: boolean;
   allPinned: boolean;
   canSnoozeAny: boolean;
@@ -53,6 +57,7 @@ export interface ThreadGroupSectionProps extends HeaderMeasureProps {
 export function ThreadGroupSection({
   meta,
   families,
+  threadIds,
   expanded,
   allPinned,
   canSnoozeAny,
@@ -67,6 +72,7 @@ export function ThreadGroupSection({
   const { group, urgency } = meta;
   const iconName = normalizeGroupIcon(group.icon);
   const panelId = useId();
+  const headerSelection = useHeaderSelection(threadIds);
   const isCoarsePointer = usePointerCoarse();
   const useTouchSheet = isCompactViewport && isCoarsePointer;
   const [menuOpen, setMenuOpen] = useState(false);
@@ -96,9 +102,11 @@ export function ThreadGroupSection({
         ref={measureRef}
         data-index={measureIndex}
         data-gtd-custom-group-header={group.id}
+        {...headerSelection.attributes}
         className={cn(
           "gtd-project-group-header gtd-custom-group-header group/pg",
-          isCompactViewport && "gtd-project-group-header-touch",
+          SELECTED_TINT,
+          isCompactViewport ? "gtd-project-group-header-touch" : "select-none",
         )}
         onContextMenu={(event) => {
           if (useTouchSheet) return;
@@ -110,15 +118,9 @@ export function ThreadGroupSection({
       >
         <button
           type="button"
-          onClick={onToggle}
+          onClick={headerSelection.onClick(onToggle)}
           onKeyDown={(event) => {
-            if (
-              !useTouchSheet &&
-              (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
-            ) {
-              event.preventDefault();
-              setMenuOpen(true);
-            }
+            if (!useTouchSheet) openMenuFromKeyboard(event);
           }}
           aria-expanded={expanded}
           aria-controls={panelId}
@@ -159,7 +161,7 @@ export function ThreadGroupSection({
               ) : null}
               <span
                 data-gtd-group-count={families}
-                className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
+                className="gtd-on-tint shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
               >
                 {families}
               </span>
@@ -167,7 +169,13 @@ export function ThreadGroupSection({
           ) : null}
         </button>
 
-        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+        <DropdownMenu
+          open={menuOpen}
+          onOpenChange={(open) => {
+            if (open) headerSelection.clear();
+            setMenuOpen(open);
+          }}
+        >
           <DropdownMenuTrigger asChild>
             <button
               type="button"

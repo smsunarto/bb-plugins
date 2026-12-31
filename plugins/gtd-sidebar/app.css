@@ -624,6 +624,13 @@
   font-weight: 400;
   color: var(--muted-foreground);
 }
+/* The tint of a selected row or header takes its text to full strength, as
+   hover does: the title with its scope chip, the time, a header's name and count. */
+[data-gtd-selected] .gtd-on-tint,
+[data-gtd-selected] .gtd-project-group-name,
+[data-gtd-selected] [data-slot="scope-chip"] {
+  color: var(--sidebar-accent-foreground);
+}
 .gtd-project-group-new {
   position: absolute;
   top: 50%;
