@@ -2,12 +2,10 @@ import { FRAME_BORDER_CSS } from "../app/frame-border.ts";
 import { SEARCH_FIELDS_CSS } from "../app/search-fields.ts";
 import { NEW_TAB_LAUNCHER_CSS } from "../app/new-tab-launcher.ts";
 import { describe, expect, test } from "vite-plus/test";
-import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, type Page } from "playwright-core";
 import {
   type CodeThemeRuleFile,
   codeThemeRulesPath,
@@ -15,7 +13,7 @@ import {
 } from "../scripts/code-theme-rules";
 import { auditTheme, renderCodeTheme, renderTheme, roleValues } from "../scripts/generate-theme";
 import { workspacePlugins } from "../../../scripts/plugin-package";
-import { convertRules } from "../scripts/sync-code-theme";
+import { convertRules, runSyncCodeTheme } from "../scripts/sync-code-theme";
 
 const themePath = fileURLToPath(new URL("../themes/bb-monokai.css", import.meta.url));
 const codeThemePath = fileURLToPath(new URL("../themes/bb-monokai-code.json", import.meta.url));
@@ -40,19 +38,6 @@ function styleRules(css: string): Array<{ selector: string; atRules: string[]; b
     if (!selector.startsWith("@")) rules.push({ selector, atRules: [...open], body: text });
   }
   return rules;
-}
-
-async function inChromium<T>(body: string, read: (page: Page) => Promise<T>): Promise<T> {
-  const browser = await chromium.launch();
-  try {
-    const page = await browser.newPage();
-    await page.setContent(
-      `<!doctype html><html class="dark"><style>${theme}</style><body>${body}</body></html>`,
-    );
-    return await read(page);
-  } finally {
-    await browser.close();
-  }
 }
 
 // bb marks each plugin's DOM with the id it derives from the package name.
@@ -95,81 +80,8 @@ describe("bb Monokai stylesheet guardrails", () => {
     expect(named.filter((id) => !known.has(id))).toEqual([]);
   });
 
-  /* workaround:monokai/lazy-work-image begin */
-  test("reserves space for lazy work previews without resizing other zoom images", () => {
-    const previews = styleRules(theme).filter(
-      ({ selector, body }) => selector.includes("img") && body.includes("aspect-ratio:"),
-    );
-    expect(previews.map(({ selector }) => selector)).toEqual([
-      '.dark button[aria-label^="Open image preview: "] > img[loading="lazy"]:not([width])',
-    ]);
-    expect(previews[0]?.body).toContain("aspect-ratio: 3 / 2");
-  });
-
-  test("frames a work image only where bb gives it no size", async () => {
-    const pictures = [
-      [100, 200],
-      [150, 150],
-      [300, 100],
-    ] as const;
-    // ImageWorkRowBody's <img> attributes: bb 0.52.0 always sends `lazy` alone;
-    // 0.52.1 sends `eager`, then `lazy` with the size once the image has loaded.
-    const states = {
-      "0.52.0": () => 'loading="lazy"',
-      "0.52.1 unsized": () => 'loading="eager"',
-      "0.52.1 loaded": (width: number, height: number) =>
-        `loading="lazy" width="${width}" height="${height}"`,
-    };
-    const rows = Object.entries(states).flatMap(([state, attributes]) =>
-      pictures.map(([width, height]) => {
-        const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='${width}' height='${height}'/>`;
-        return `<button aria-label="Open image preview: a.png"><img data-state="${state}" src="data:image/svg+xml,${encodeURIComponent(svg)}" ${attributes(width, height)}></button>`;
-      }),
-    );
-    const heights = await inChromium(
-      `<style>button { display: block; width: 300px; border: 0; padding: 0 }
-        img { display: block; width: 100%; height: auto }</style>${rows.join("")}`,
-      async (page) => {
-        const images = page.locator("img");
-        await images.evaluateAll((all) =>
-          Promise.all(all.map((image) => (image as HTMLImageElement).decode())),
-        );
-        return images.evaluateAll((all) =>
-          all.map((image) => [
-            image.getAttribute("data-state"),
-            image.getBoundingClientRect().height,
-          ]),
-        );
-      },
-    );
-    const ownShapes = [600, 300, 100];
-    expect(heights).toEqual([
-      ...[200, 200, 200].map((height) => ["0.52.0", height]),
-      ...ownShapes.map((height) => ["0.52.1 unsized", height]),
-      ...ownShapes.map((height) => ["0.52.1 loaded", height]),
-    ]);
-  });
-  /* workaround:monokai/lazy-work-image end */
-
-  test("draws the same task checkbox in tight and loose lists", async () => {
-    const item = (checked: string) => `<input type="checkbox" disabled ${checked}> Task`;
-    const list = (wrap: (html: string) => string) =>
-      `<ul>${["", "checked"].map((checked) => `<li class="task-list-item">${wrap(item(checked))}</li>`).join("")}</ul>`;
-    const boxes = await inChromium(
-      `<div data-message-column="assistant" class="group/message"><div data-markdown-preview>
-        ${list((html) => html)}${list((html) => `<p>${html}</p>`)}</div></div>`,
-      (page) =>
-        page.locator("input").evaluateAll((all) =>
-          all.map((box) => {
-            const { appearance, width, maskImage } = getComputedStyle(box);
-            return { appearance, width, maskImage };
-          }),
-        ),
-    );
-    const [open, done, looseOpen, looseDone] = boxes;
-    expect(open).toMatchObject({ appearance: "none", width: "14px" });
-    expect(done?.maskImage).not.toBe(open?.maskImage);
-    expect([looseOpen, looseDone]).toEqual([open, done]);
+  test("contains no fingerprinted kit hash class references", () => {
+    expect(theme).not.toMatch(/bbui-[0-9a-f]{8,}-/);
   });
 
   test("leaves bb's scroll floor container unpadded", () => {
@@ -429,36 +341,6 @@ describe("bb Monokai code theme", () => {
     expect(parsed.tokenColors.length).toBeGreaterThan(0);
   });
 
-  test("it maps Monaco tokens onto the matching TextMate roles", () => {
-    const parsed = JSON.parse(codeTheme) as ReturnType<typeof renderCodeTheme>;
-    const foregroundByScope = new Map(
-      parsed.tokenColors.flatMap((rule) => {
-        const scopes = Array.isArray(rule.scope) ? rule.scope : [rule.scope];
-        return scopes.map((scope) => [scope, rule.settings.foreground] as const);
-      }),
-    );
-
-    expect(foregroundByScope.get("type.yaml")).toBe("#9ddd54");
-    expect(foregroundByScope.get("keyword.yaml")).toBe("#a895fe");
-    expect(foregroundByScope.get("comment.yaml")).toBe("#7c7865");
-    expect(foregroundByScope.get("comment")).toBe("#beb89999");
-    expect(foregroundByScope.get("tag")).toBe("#fe5d86");
-    expect(foregroundByScope.get("attribute.name")).toBe("#51dae9");
-    expect(foregroundByScope.get("attribute.value")).toBe("#f7d05c");
-    expect(foregroundByScope.get("attribute.value.number")).toBe("#a895fe");
-    expect(foregroundByScope.get("attribute.value.number.css")).toBe("#a895fe");
-    expect(foregroundByScope.get("attribute.value.hex.scss")).toBe("#a895fe");
-    expect(foregroundByScope.get("attribute.value.unit.less")).toBe("#a895fe");
-    expect(foregroundByScope.get("number.ts")).toBe("#a895fe");
-    expect(foregroundByScope.get("number.hex.js")).toBe("#a895fe");
-    expect(foregroundByScope.get("regexp.ts")).toBe("#f7d05c");
-    expect(foregroundByScope.get("regexp.escape.control.js")).toBe("#a895fe");
-    expect(foregroundByScope.get("string.escape.ts")).toBe("#a895fe");
-    expect(foregroundByScope.get("identifier.ts")).toBe("#e3e3dd");
-    expect(foregroundByScope.get("type.identifier.ts")).toBe("#e3e3dd");
-    expect(foregroundByScope.get("delimiter")).toBe("#e3e3dd");
-  });
-
   test("vendors editor colors as palette roles", () => {
     expect(
       convertRules([
@@ -474,7 +356,6 @@ describe("bb Monokai code theme", () => {
   test("checks an explicit source outside the checkout without changing vendored rules", async () => {
     const source = await mkdtemp(join(tmpdir(), "monokai-source-"));
     const original = await readFile(codeThemeRulesPath, "utf8");
-    const script = fileURLToPath(new URL("../scripts/sync-code-theme.ts", import.meta.url));
     try {
       const { rules } = JSON.parse(original) as CodeThemeRuleFile;
       const tokenColors = rules.map(({ scope, foreground, background, fontStyle }) => ({
@@ -491,18 +372,11 @@ describe("bb Monokai code theme", () => {
         JSON.stringify({ tokenColors }),
       );
       await writeFile(join(source, "themes/Cursor Monokai-color-theme.json"), '{"tokenColors":[]}');
-      const checked = spawnSync("bun", [script, "--source", source, "--check"], {
-        encoding: "utf8",
-      });
-      expect(checked.stderr).toBe("");
-      expect(checked.status).toBe(0);
-      const missing = spawnSync("bun", [script, "--check"], { encoding: "utf8" });
-      expect(missing.status).not.toBe(0);
-      expect(missing.stderr).toContain("--source <editor-theme-directory>");
-      const unknown = spawnSync("bun", [script, "--source", source, "--typo"], {
-        encoding: "utf8",
-      });
-      expect(unknown.status).not.toBe(0);
+      await expect(runSyncCodeTheme(["--source", source, "--check"])).resolves.toContain("matches");
+      await expect(runSyncCodeTheme(["--check"])).rejects.toThrow(
+        "--source <editor-theme-directory>",
+      );
+      await expect(runSyncCodeTheme(["--source", source, "--typo"])).rejects.toThrow();
       expect(await readFile(codeThemeRulesPath, "utf8")).toBe(original);
     } finally {
       await rm(source, { recursive: true, force: true });

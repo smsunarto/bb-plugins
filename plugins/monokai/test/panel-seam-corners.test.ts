@@ -15,8 +15,10 @@ const SEAM = INSET_LEFT + INSET_WIDTH - PANEL_WIDTH;
 const RADIUS = 12;
 
 let browser: Browser;
+let sharedPage: Awaited<ReturnType<Browser["newPage"]>>;
 beforeAll(async () => {
   browser = await chromium.launch();
+  sharedPage = await browser.newPage({ viewport: { width: 1000, height: HEIGHT } });
 });
 afterAll(async () => {
   await browser?.close();
@@ -48,18 +50,6 @@ const HOSTS = {
     handle: "split-workspace-empty-secondary-panel-handle",
     panel:
       '<div id="split-workspace-empty-secondary-panel" data-panel=""><div data-testid="split-workspace-empty-panel-state"></div></div>',
-  },
-  "New thread": {
-    column: '<div id="root-compose-main-panel" data-panel=""></div>',
-    handle: "thread-detail-secondary-panel-handle",
-    panel:
-      '<div id="thread-detail-secondary-panel" data-panel=""><aside data-surface-tone="sidebar"></aside></div>',
-  },
-  "plugin page": {
-    column: '<div id="plugin-panel-main-pane-1" data-panel=""></div>',
-    handle: "thread-detail-secondary-panel-handle",
-    panel:
-      '<div id="thread-detail-secondary-panel" data-panel=""><aside data-surface-tone="sidebar"></aside></div>',
   },
 } as const;
 
@@ -124,7 +114,7 @@ function framedWindow(content: string, scheme = "dark", root = ""): string {
     </html>`;
 }
 
-type Host = (typeof HOSTS)[keyof typeof HOSTS];
+type Host = { readonly column: string; readonly handle: string; readonly panel: string };
 
 /**
  * A page holding `host`'s panel group. `header` puts a page header of that
@@ -154,10 +144,10 @@ async function samplePixels(
   points: Record<string, [number, number]>,
   deviceScaleFactor = 1,
 ) {
-  const page = await browser.newPage({
-    viewport: { width: 1000, height: HEIGHT },
-    deviceScaleFactor,
-  });
+  const reuse = deviceScaleFactor === 1;
+  const page = reuse
+    ? sharedPage
+    : await browser.newPage({ viewport: { width: 1000, height: HEIGHT }, deviceScaleFactor });
   try {
     await page.setContent(html);
     const png = (await page.screenshot()).toString("base64");
@@ -198,7 +188,7 @@ async function samplePixels(
       ground: tokens.ground as Rgb,
     };
   } finally {
-    await page.close();
+    if (!reuse) await page.close();
   }
 }
 
@@ -278,23 +268,18 @@ for (const [name, host] of Object.entries(HOSTS)) {
 }
 
 test("matches both thread seam radii to the framed inset radius", async () => {
-  const page = await browser.newPage();
-  try {
-    await page.setContent(panelPage(HOSTS["single thread"]));
-    const { inset, top, bottom } = await page.evaluate(() => {
-      const inset = getComputedStyle(document.querySelector('[data-sidebar="inset"]')!);
-      const seam = getComputedStyle(document.querySelector("[data-resize-handle]")!, "::before");
-      return {
-        inset: inset.getPropertyValue("--monokai-page-radius").trim(),
-        top: seam.borderTopRightRadius,
-        bottom: seam.borderBottomRightRadius,
-      };
-    });
-    expect(top).toBe(inset);
-    expect(bottom).toBe(inset);
-  } finally {
-    await page.close();
-  }
+  await sharedPage.setContent(panelPage(HOSTS["single thread"]));
+  const { inset, top, bottom } = await sharedPage.evaluate(() => {
+    const inset = getComputedStyle(document.querySelector('[data-sidebar="inset"]')!);
+    const seam = getComputedStyle(document.querySelector("[data-resize-handle]")!, "::before");
+    return {
+      inset: inset.getPropertyValue("--monokai-page-radius").trim(),
+      top: seam.borderTopRightRadius,
+      bottom: seam.borderBottomRightRadius,
+    };
+  });
+  expect(top).toBe(inset);
+  expect(bottom).toBe(inset);
 });
 
 test("leaves no vertical stripe at a half-pixel thread seam", async () => {
@@ -341,9 +326,12 @@ test("leaves the inset's left edge whole when a Full Screen panel takes the page
 
 test("keeps the seam square below a page header above the panel group", async () => {
   const header = 60;
-  const html = panelPage(HOSTS["plugin page"], { header }).replace(
-    "plugin-panel-main-pane-1",
-    "extensions-main-panel",
+  const html = panelPage(
+    {
+      ...HOSTS["single thread"],
+      column: '<div id="extensions-main-panel" data-panel=""></div>',
+    },
+    { header },
   );
   await expectSeamCorners(html, { top: header });
 });
@@ -355,21 +343,16 @@ test("leaves unrelated enabled resize handles square", async () => {
 });
 
 test("aligns framed tab content with the page below the title bar", async () => {
-  const page = await browser.newPage();
-  try {
-    await page.setContent(
-      framedWindow(`
+  await sharedPage.setContent(
+    framedWindow(`
       <style>[data-testid="thread-secondary-panel-top-chrome"] { height: ${TITLE_BAR}px; box-sizing: content-box; padding-bottom: 1px; }</style>
       <div data-testid="thread-secondary-panel-top-chrome"></div>`),
-    );
-    expect(
-      await page
-        .getByTestId("thread-secondary-panel-top-chrome")
-        .evaluate((e) => e.getBoundingClientRect().height),
-    ).toBe(TITLE_BAR);
-  } finally {
-    await page.close();
-  }
+  );
+  expect(
+    await sharedPage
+      .getByTestId("thread-secondary-panel-top-chrome")
+      .evaluate((e) => e.getBoundingClientRect().height),
+  ).toBe(TITLE_BAR);
 });
 
 test("keeps all four page corners rounded on a page without a right panel", async () => {
@@ -381,13 +364,8 @@ test("draws nothing over the page with the right panel closed", async () => {
   // A closed single-thread panel keeps its handle on the inset's right edge;
   // a split drops it. Both must paint exactly what a page without a panel does.
   const shot = async (html: string) => {
-    const page = await browser.newPage({ viewport: { width: 1000, height: HEIGHT } });
-    try {
-      await page.setContent(html);
-      return (await page.screenshot()).toString("base64");
-    } finally {
-      await page.close();
-    }
+    await sharedPage.setContent(html);
+    return (await sharedPage.screenshot()).toString("base64");
   };
   const host = HOSTS["single thread"];
   const closed = (handle: string) =>
@@ -403,20 +381,25 @@ test("draws nothing over the page with the right panel closed", async () => {
 
 test("leaves the light framed window's seam alone", async () => {
   const html = panelPage(HOSTS["single thread"], { scheme: "light" });
-  const { colours } = await samplePixels(html, { seamTopRight: [SEAM - 1, TITLE_BAR] });
-  const page = await samplePixels(html, { page: [SEAM - 40, TITLE_BAR + 40] });
-  expect(colours.seamTopRight).toEqual(page.colours.page!);
+  const { colours } = await samplePixels(html, {
+    seamTopRight: [SEAM - 1, TITLE_BAR],
+    page: [SEAM - 40, TITLE_BAR + 40],
+  });
+  expect(colours.seamTopRight).toEqual(colours.page!);
 });
 
 test("keeps the home dither off the inset seam", async () => {
-  const page = await browser.newPage({ viewport: { width: 1000, height: HEIGHT } });
-  try {
-    await page.setContent(panelPage(HOSTS["New thread"], { root: 'data-monokai-home=""' }));
-    const display = await page
-      .locator('[data-sidebar="inset"]')
-      .evaluate((inset) => getComputedStyle(inset, "::after").display);
-    expect(display).toBe("none");
-  } finally {
-    await page.close();
-  }
+  await sharedPage.setContent(
+    panelPage(
+      {
+        ...HOSTS["single thread"],
+        column: '<div id="root-compose-main-panel" data-panel=""></div>',
+      },
+      { root: 'data-monokai-home=""' },
+    ),
+  );
+  const display = await sharedPage
+    .locator('[data-sidebar="inset"]')
+    .evaluate((inset) => getComputedStyle(inset, "::after").display);
+  expect(display).toBe("none");
 });

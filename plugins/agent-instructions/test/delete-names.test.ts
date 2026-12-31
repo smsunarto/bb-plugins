@@ -14,13 +14,23 @@ const ORIGIN = "http://names.test/";
 const NAME = "n".repeat(120);
 let browser: Browser;
 let script: string;
+let tailwind: Awaited<ReturnType<typeof compile>>;
 
 beforeAll(async () => {
-  script = await browserScript(join(import.meta.dirname, "delete-names.page.tsx"), {
-    format: "es",
-    define: { "process.env.NODE_ENV": '"development"' },
+  const file = createRequire(import.meta.url).resolve("tailwindcss/index.css");
+  const loadStylesheet = async () => ({
+    path: file,
+    base: import.meta.dirname,
+    content: readFileSync(file, "utf8"),
   });
-  browser = await chromium.launch();
+  [script, tailwind, browser] = await Promise.all([
+    browserScript(join(import.meta.dirname, "delete-names.page.tsx"), {
+      format: "es",
+      define: { "process.env.NODE_ENV": '"development"' },
+    }),
+    compile('@import "tailwindcss";', { loadStylesheet }),
+    chromium.launch(),
+  ]);
 });
 afterAll(() => browser?.close());
 
@@ -29,16 +39,9 @@ async function style(page: Page): Promise<void> {
   const classes = await page.evaluate(() =>
     Array.from(document.querySelectorAll("[class]"), (element) => element.getAttribute("class")),
   );
-  const file = createRequire(import.meta.url).resolve("tailwindcss/index.css");
-  const loadStylesheet = async () => ({
-    path: file,
-    base: import.meta.dirname,
-    content: readFileSync(file, "utf8"),
-  });
-  const compiled = await compile('@import "tailwindcss";', { loadStylesheet });
   // Applied after the dialog opened, so it must not slide to its place.
   await page.addStyleTag({
-    content: `${compiled.build(classes.join(" ").split(/\s+/u))} * { transition: none !important }`,
+    content: `${tailwind.build(classes.join(" ").split(/\s+/u))} * { transition: none !important }`,
   });
 }
 
@@ -110,12 +113,22 @@ for (const [what, subPath, ask] of [
     // The title and the answers stay on one line each.
     for (const line of await dialog.locator("h2:not(.sr-only), button").all())
       expect((await line.boundingBox())!.height).toBeLessThanOrEqual(48);
+    if (subPath === "deleted") {
+      const [cancel, remove] = await Promise.all(
+        ["Cancel", "Delete"].map((answer) =>
+          dialog.getByRole("button", { name: answer, exact: true }).boundingBox(),
+        ),
+      );
+      expect(remove!.y).toBe(cancel!.y);
+      expect(remove!.x).toBeGreaterThan(cancel!.x);
+      expect(remove!.x + remove!.width).toBeLessThanOrEqual(390);
+    }
     await page.close();
   });
 
-test.each(["release-checks", NAME])("Cancel and Delete stay side by side for %s", async (name) => {
+test("Cancel and Delete stay side by side for a short name", async () => {
   const page = await openPage("deleted");
-  await page.getByRole("button", { name: `Delete ${name} for good` }).click();
+  await page.getByRole("button", { name: "Delete release-checks for good" }).click();
   const dialog = page.locator('[role="dialog"]:not([inert])');
   await dialog.waitFor();
   await style(page);

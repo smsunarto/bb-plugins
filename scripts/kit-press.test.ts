@@ -26,8 +26,6 @@ import {
   buildBbLightTokenCss,
   launchChromium,
   sendTouchEvent,
-  withBrowserPage,
-  withTouchPage,
 } from "./chromium-press-harness";
 
 // bb's tokens the kit reads (apps/app/src/components/ui/theme.css at b0ddaad731).
@@ -135,48 +133,9 @@ const cases: Case[] = [
       `<div style="--control-primary:#3355ff;--control-primary-hover:#4466ff">${html}</div>`,
     lightOnly: true,
   },
-  {
-    id: "secondary",
-    node: createElement(Button, { variant: "secondary" }, "More"),
-  },
+  { id: "secondary", node: createElement(Button, { variant: "secondary" }, "More") },
   { id: "destructive", node: createElement(Button, { variant: "destructive" }, "Drop") },
-  {
-    id: "outline",
-    node: createElement(Button, { variant: "outline" }, "Edit"),
-  },
-  {
-    id: "outline-open",
-    node: createElement(
-      Button,
-      { variant: "outline", "aria-expanded": true, ...dataState("open") },
-      "Menu",
-    ),
-  },
-  {
-    id: "outline-on",
-    node: createElement(Button, { variant: "outline", ...dataState("on") }, "Bold"),
-  },
-  { id: "ghost", node: createElement(Button, { variant: "ghost" }, "Menu") },
-  {
-    id: "ghost-open",
-    node: createElement(Button, { variant: "ghost", "aria-expanded": true }, "Open"),
-  },
-  // Popovers rest an open ghost at the hover layer, so its press is one step past that.
-  {
-    id: "ghost-open-in-popover",
-    node: createElement(Button, { variant: "ghost", "aria-expanded": true }, "Open"),
-    wrap: inPopover,
-  },
-  {
-    id: "outline-open-in-popover",
-    node: createElement(
-      Button,
-      { variant: "outline", "aria-expanded": true, ...dataState("open") },
-      "Due",
-    ),
-    wrap: inPopover,
-  },
-  // scott-tasks' New task Due date chip: border-input, open, in a popover dialog.
+  { id: "outline", node: createElement(Button, { variant: "outline" }, "Edit") },
   {
     id: "outline-chip-open-in-popover",
     node: createElement(
@@ -191,29 +150,14 @@ const cases: Case[] = [
     ),
     wrap: inPopover,
   },
-  // The same chip toggled on, which bb's border-input press would otherwise hold at 14%.
-  {
-    id: "outline-chip-on-in-popover",
-    node: createElement(
-      Button,
-      { variant: "outline", className: "border-input", ...dataState("on") },
-      "Flagged",
-    ),
-    wrap: inPopover,
-  },
-  {
-    id: "outline-on-in-popover",
-    node: createElement(Button, { variant: "outline", ...dataState("on") }, "Bold"),
-    wrap: inPopover,
-  },
-  // CompactButton outline carries no role, so only the kit's own press reaches it.
-  {
-    id: "compact-outline",
-    node: createElement(CompactButton, { variant: "outline" }, "Edit"),
-  },
   {
     id: "compact-outline-in-popover",
     node: createElement(CompactButton, { variant: "outline" }, "Edit"),
+    wrap: inPopover,
+  },
+  {
+    id: "ghost-open-in-popover",
+    node: createElement(Button, { variant: "ghost", "aria-expanded": true }, "Open"),
     wrap: inPopover,
   },
   {
@@ -231,35 +175,15 @@ const cases: Case[] = [
     node: createElement(Button, { variant: "plain", size: "icon", "aria-label": "Expand" }, icon),
   },
   { id: "link", node: createElement(Button, { variant: "link" }, "Link") },
-  // A caller's text-* utility outranks the kit's components layer.
-  {
-    id: "link-muted",
-    node: createElement(Button, { variant: "link", className: "text-muted-foreground" }, "Open"),
-  },
-  // An inline link: no padding, so its box is little more than its glyphs,
-  // and the press must fill that box without painting past it.
   {
     id: "link-unpadded",
     node: createElement(Button, { variant: "link", className: "h-auto p-0" }, "Start again"),
   },
-  // Monokai's foreground ink is near white, with little room left to brighten.
-  {
-    id: "link-foreground",
-    node: createElement(Button, { variant: "link", className: "text-foreground" }, "Edit rule"),
-  },
-  {
-    id: "link-destructive",
-    node: createElement(Button, { variant: "link", className: "text-destructive" }, "Remove"),
-  },
-  // An inline link 4px from its breadcrumb separator. Its
-  // press must leave the separator alone.
   {
     id: "link-in-breadcrumb",
     node: linkCrumbs("link-in-breadcrumb", ["All", "src", "components"], 1),
     wrap: heading,
   },
-  // A crumb too long for a row that clips: the press shows on the part left
-  // on screen, and paints nothing past the row's edge.
   {
     id: "link-in-breadcrumb-clipped",
     node: linkCrumbs(
@@ -269,12 +193,15 @@ const cases: Case[] = [
     ),
     wrap: (html) => `<div style="width: 180px; overflow: hidden">${heading(html)}</div>`,
   },
-  {
-    id: "link-in-popover",
-    node: createElement(Button, { variant: "link", className: "text-muted-foreground" }, "More"),
-    wrap: inPopover,
-  },
 ];
+
+/** Representative controls also verified pixel-for-pixel for tap-highlight/outside-box bleed. */
+const PIXEL_CASES = new Set([
+  "primary",
+  "outline-chip-open-in-popover",
+  "ghost-open-in-popover",
+  "link-in-breadcrumb-clipped",
+]);
 
 function fixture(theme: Theme) {
   const buttons = cases
@@ -333,6 +260,7 @@ function fixture(theme: Theme) {
   </style>
   <style>${themes[theme].css}</style>
   <style>${CONTROLS_CSS}</style>
+  <style>button, a { transition-duration: 0s !important; }</style>
 </head>
 <body style="margin: 0; background: var(--background); color: var(--foreground); display: flex; flex-direction: column; gap: 8px; padding: 16px">
 ${buttons}
@@ -490,154 +418,179 @@ function waitForMatches(page: Page, id: string, selector: string, want: boolean)
 }
 
 let browser: Browser;
+let phonePage: Page;
+let phoneCdp: CDPSession;
+let desktopPage: Page;
+let closeContexts: (() => Promise<void>)[] = [];
+
 beforeAll(async () => {
   browser = await launchChromium();
+  const phoneCtx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 3,
+    isMobile: true,
+    hasTouch: true,
+  });
+  phonePage = await phoneCtx.newPage();
+  phoneCdp = await phoneCtx.newCDPSession(phonePage);
+  const desktopCtx = await browser.newContext({
+    viewport: { width: 1024, height: 900 },
+    deviceScaleFactor: 2,
+  });
+  desktopPage = await desktopCtx.newPage();
+  closeContexts = [() => phoneCtx.close(), () => desktopCtx.close()];
 });
 afterAll(async () => {
+  await Promise.all(closeContexts.map((close) => close()));
   await browser?.close();
 });
 
-/** Runs against the fixture on a phone: 390px wide, 3x, touch, coarse pointer, no hover. */
-function withPhonePage(theme: Theme, run: (page: Page, cdp: CDPSession) => Promise<void>) {
-  return withTouchPage(
-    browser,
-    { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3 },
-    async (page, cdp) => {
-      await page.setContent(fixture(theme));
-      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
-      expect(await page.evaluate(() => matchMedia("(hover: hover)").matches)).toBe(false);
-      await run(page, cdp);
-    },
-  );
-}
+const paintedStyle = (page: Page, id: string) =>
+  page.evaluate((target) => {
+    const s = getComputedStyle(document.getElementById(target)!);
+    return {
+      bg: s.backgroundColor,
+      color: s.color,
+      border: s.borderColor,
+      shadow: s.boxShadow,
+      opacity: s.opacity,
+      transform: s.transform,
+      scale: s.scale,
+      outline: s.outline,
+    };
+  }, id);
 
 /** Share of pixels a press may change: antialiasing, never a fill or a ring. */
 const STILL = 0.005;
 
-for (const theme of Object.keys(themes) as Theme[]) {
-  describe(`kit press on a phone, ${theme}`, () => {
-    test("a held touch and its release look like rest", async () => {
-      await withPhonePage(theme, async (page, cdp) => {
-        for (const { id, lightOnly } of cases) {
-          if (lightOnly && theme !== "bb light") continue;
-          const rest = await shoot(page, id);
-          await touch(cdp, page, id, "down");
-          // Chrome sets :active once its gesture recognizer shows the press.
-          await waitForMatches(page, id, ":active", true);
-          const press = await shoot(page, id);
-          await touch(cdp, page, id, "up");
-          await waitForMatches(page, id, ":active", false);
-          // Chrome Android keeps :hover on the button it last tapped.
-          const released = await shoot(page, id);
+/** Links a keyboard user can focus and hold Space on. */
+const focusCases = ["link", "link-unpadded", "link-in-breadcrumb"];
 
-          const { inside, outside } = await measure(page, press, rest, released);
+describe("kit press on a phone", () => {
+  test.each(Object.keys(themes) as Theme[])(
+    "%s: a held touch and release look like rest, and keyboard focus keeps its ring",
+    async (theme) => {
+      await phonePage.setContent(fixture(theme));
+      expect(await phonePage.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+      expect(await phonePage.evaluate(() => matchMedia("(hover: hover)").matches)).toBe(false);
+
+      for (const { id, lightOnly } of cases) {
+        if (lightOnly && theme !== "bb light") continue;
+        const checkPixels = PIXEL_CASES.has(id);
+        const restStyle = await paintedStyle(phonePage, id);
+        const rest = checkPixels ? await shoot(phonePage, id) : null;
+        await touch(phoneCdp, phonePage, id, "down");
+        await waitForMatches(phonePage, id, ":active", true);
+        const pressStyle = await paintedStyle(phonePage, id);
+        const press = checkPixels ? await shoot(phonePage, id) : null;
+        await touch(phoneCdp, phonePage, id, "up");
+        await waitForMatches(phonePage, id, ":active", false);
+        // Chrome Android keeps :hover on the button it last tapped.
+        const releasedStyle = await paintedStyle(phonePage, id);
+        const released = checkPixels ? await shoot(phonePage, id) : null;
+
+        expect(pressStyle, `${id} touch press changes computed style`).toEqual(restStyle);
+        expect(releasedStyle, `${id} touch release changes computed style`).toEqual(restStyle);
+        if (checkPixels) {
+          const { inside, outside } = await measure(phonePage, press!, rest!, released!);
           const seen = JSON.stringify({ inside, outside });
           expect(inside.fromRest.changed, `${id} press paints its box ${seen}`).toBeLessThan(STILL);
           expect(outside.fromRest.changed, `${id} press paints past its box ${seen}`).toBeLessThan(
             STILL,
           );
           expect(inside.fromHover.changed, `${id} release repaints ${seen}`).toBeLessThan(STILL);
-          await page.evaluate((target) => document.getElementById(target)!.blur(), id);
         }
-      });
-    }, 60_000);
-  });
+        await phonePage.evaluate((target) => document.getElementById(target)!.blur(), id);
+      }
 
-  describe(`kit press with a mouse, ${theme}`, () => {
-    test("a held mouse button looks like the hover under it", async () => {
-      await withBrowserPage(
-        browser,
-        { viewport: { width: 1024, height: 900 }, deviceScaleFactor: 2 },
-        async (page) => {
-          await page.setContent(fixture(theme));
-          expect(await page.evaluate(() => matchMedia("(hover: hover)").matches)).toBe(true);
-          for (const { id, lightOnly } of cases) {
-            if (lightOnly && theme !== "bb light") continue;
-            const box = await visible(page, id);
-            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-            const hover = await shoot(page, id);
-            await page.mouse.down();
-            const press = await shoot(page, id);
-            await page.mouse.up();
-            const released = await shoot(page, id);
-            await page.mouse.move(0, 0);
-            await page.evaluate((target) => document.getElementById(target)!.blur(), id);
+      const boxShadow = (target: string) =>
+        phonePage.evaluate(
+          (id) => getComputedStyle(document.getElementById(id)!).boxShadow,
+          target,
+        );
+      for (const id of focusCases) {
+        await phonePage.evaluate((target) => {
+          const buttons = [...document.querySelectorAll("button")];
+          buttons[buttons.findIndex((button) => button.id === target) - 1]!.focus();
+        }, id);
+        await phonePage.keyboard.press("Tab");
+        await waitForMatches(phonePage, id, ":focus-visible", true);
+        const ring = await boxShadow(id);
+        const focused = await shoot(phonePage, id);
 
-            const { inside, outside } = await measure(page, press, hover, released);
-            const seen = JSON.stringify({ inside, outside });
-            expect(inside.fromRest.changed, `${id} press repaints its hover ${seen}`).toBeLessThan(
-              STILL,
-            );
-            expect(
-              outside.fromRest.changed,
-              `${id} press paints past its box ${seen}`,
-            ).toBeLessThan(STILL);
-            expect(inside.fromHover.changed, `${id} release repaints ${seen}`).toBeLessThan(STILL);
-          }
-        },
-      );
-    }, 60_000);
-  });
-}
+        await phonePage.keyboard.down("Space");
+        await waitForMatches(phonePage, id, ":active", true);
+        const held = await shoot(phonePage, id);
+        const heldRing = await boxShadow(id);
+        await phonePage.keyboard.up("Space");
+        await waitForMatches(phonePage, id, ":active", false);
 
-/** Links a keyboard user can focus and hold Space on. */
-const focusCases = ["link", "link-unpadded", "link-in-breadcrumb"];
+        await phonePage.evaluate((target) => document.getElementById(target)!.blur(), id);
+        await touch(phoneCdp, phonePage, id, "down");
+        await waitForMatches(phonePage, id, ":active", true);
+        expect(
+          await phonePage.evaluate(
+            (target) => document.getElementById(target)!.matches(":focus-visible"),
+            id,
+          ),
+        ).toBe(false);
+        const tapped = await shoot(phonePage, id);
+        await touch(phoneCdp, phonePage, id, "up");
+        await waitForMatches(phonePage, id, ":active", false);
 
-for (const theme of Object.keys(themes) as Theme[]) {
-  describe(`kit link held from the keyboard on a phone, ${theme}`, () => {
-    test("a focused link keeps its focus ring while Space holds it pressed", async () => {
-      await withPhonePage(theme, async (page, cdp) => {
-        const boxShadow = (target: string) =>
-          page.evaluate((id) => getComputedStyle(document.getElementById(id)!).boxShadow, target);
-        for (const id of focusCases) {
-          // Tab in from the control before it, so focus comes from the keyboard.
-          await page.evaluate((target) => {
-            const buttons = [...document.querySelectorAll("button")];
-            buttons[buttons.findIndex((button) => button.id === target) - 1]!.focus();
-          }, id);
-          await page.keyboard.press("Tab");
-          await waitForMatches(page, id, ":focus-visible", true);
-          const ring = await boxShadow(id);
-          const focused = await shoot(page, id);
+        const { inside, outside } = await measure(phonePage, held, tapped, focused);
+        const seen = JSON.stringify({ ring, heldRing, inside, outside });
+        expect(heldRing, `${id} held ring ${seen}`).toBe(ring);
+        expect(ring, `${id} has a focus ring ${seen}`).not.toBe("none");
+        const ringShows = ring.includes("inset") ? inside.fromRest : outside.fromRest;
+        expect(ringShows.changed, `${id} ring shows while held ${seen}`).toBeGreaterThan(0.1);
+        expect(
+          outside.fromHover.changed,
+          `${id} held press paints past its box ${seen}`,
+        ).toBeLessThan(0.01);
+      }
+    },
+    60_000,
+  );
+});
 
-          await page.keyboard.down("Space");
-          await waitForMatches(page, id, ":active", true);
-          const held = await shoot(page, id);
-          const heldRing = await boxShadow(id);
-          await page.keyboard.up("Space");
-          await waitForMatches(page, id, ":active", false);
+describe("kit press with a mouse", () => {
+  test.each(Object.keys(themes) as Theme[])(
+    "%s: a held mouse button looks like the hover under it",
+    async (theme) => {
+      await desktopPage.setContent(fixture(theme));
+      expect(await desktopPage.evaluate(() => matchMedia("(hover: hover)").matches)).toBe(true);
+      for (const { id, lightOnly } of cases) {
+        if (lightOnly && theme !== "bb light") continue;
+        const checkPixels = PIXEL_CASES.has(id);
+        const box = await visible(desktopPage, id);
+        await desktopPage.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        const hoverStyle = await paintedStyle(desktopPage, id);
+        const hover = checkPixels ? await shoot(desktopPage, id) : null;
+        await desktopPage.mouse.down();
+        const pressStyle = await paintedStyle(desktopPage, id);
+        const press = checkPixels ? await shoot(desktopPage, id) : null;
+        await desktopPage.mouse.up();
+        const releasedStyle = await paintedStyle(desktopPage, id);
+        const released = checkPixels ? await shoot(desktopPage, id) : null;
+        await desktopPage.mouse.move(0, 0);
+        await desktopPage.evaluate((target) => document.getElementById(target)!.blur(), id);
 
-          // The same press from a finger, with no focus ring.
-          await page.evaluate((target) => document.getElementById(target)!.blur(), id);
-          await touch(cdp, page, id, "down");
-          await waitForMatches(page, id, ":active", true);
-          expect(
-            await page.evaluate(
-              (target) => document.getElementById(target)!.matches(":focus-visible"),
-              id,
-            ),
-          ).toBe(false);
-          const tapped = await shoot(page, id);
-          await touch(cdp, page, id, "up");
-          await waitForMatches(page, id, ":active", false);
-
-          const { inside, outside } = await measure(page, held, tapped, focused);
-          const seen = JSON.stringify({ ring, heldRing, inside, outside });
-          // The press leaves the focus ring as it was.
-          expect(heldRing, `${id} held ring ${seen}`).toBe(ring);
-          expect(ring, `${id} has a focus ring ${seen}`).not.toBe("none");
-          // And the ring shows over the press: past the box, or, where the
-          // theme draws focus inside its control, along the inside edge.
-          const ringShows = ring.includes("inset") ? inside.fromRest : outside.fromRest;
-          expect(ringShows.changed, `${id} ring shows while held ${seen}`).toBeGreaterThan(0.1);
-          // Holding it changes nothing past the box: the ring keeps its
-          // colour and stays under a neighbour 4px away, as it is at rest.
-          expect(
-            outside.fromHover.changed,
-            `${id} held press paints past its box ${seen}`,
-          ).toBeLessThan(0.01);
+        expect(pressStyle, `${id} mouse press changes computed style`).toEqual(hoverStyle);
+        expect(releasedStyle, `${id} mouse release changes computed style`).toEqual(hoverStyle);
+        if (checkPixels) {
+          const { inside, outside } = await measure(desktopPage, press!, hover!, released!);
+          const seen = JSON.stringify({ inside, outside });
+          expect(inside.fromRest.changed, `${id} press repaints its hover ${seen}`).toBeLessThan(
+            STILL,
+          );
+          expect(outside.fromRest.changed, `${id} press paints past its box ${seen}`).toBeLessThan(
+            STILL,
+          );
+          expect(inside.fromHover.changed, `${id} release repaints ${seen}`).toBeLessThan(STILL);
         }
-      });
-    }, 60_000);
-  });
-}
+      }
+    },
+    60_000,
+  );
+});

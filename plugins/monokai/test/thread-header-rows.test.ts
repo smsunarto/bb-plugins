@@ -4,19 +4,16 @@ import { chromium, type Browser, type Page } from "playwright-core";
 
 const themeCss = await readFile(new URL("../themes/bb-monokai.css", import.meta.url), "utf8");
 
+// Headless Chromium hides scrollbars by default; this single launch draws classic ones when content overflows.
 let browser: Browser;
-// Headless Chromium hides scrollbars by default; this one draws classic ones a mouse can drag.
-let scrollbarBrowser: Browser;
 beforeAll(async () => {
-  browser = await chromium.launch();
-  scrollbarBrowser = await chromium.launch({
+  browser = await chromium.launch({
     ignoreDefaultArgs: ["--hide-scrollbars"],
     args: ["--disable-features=OverlayScrollbar"],
   });
 });
 afterAll(async () => {
   await browser?.close();
-  await scrollbarBrowser?.close();
 });
 
 // bb's compact thread pane: the header, then (once a plugin registers a header
@@ -51,16 +48,12 @@ const TOUCH = "(hover: none) and (pointer: coarse)";
 
 type Pointer = "touch" | "mouse";
 
-async function openPane(
-  pointer: Pointer,
-  { owner = browser, width = 390, css = "" } = {},
-): Promise<Page> {
-  const context = await owner.newContext({
+async function openPane(pointer: Pointer, { width = 390, css = "" } = {}): Promise<Page> {
+  const context = await browser.newContext({
     viewport: { width, height: 844 },
     ...(pointer === "touch" ? { hasTouch: true, isMobile: true } : {}),
   });
   const page = await context.newPage();
-  page.on("close", () => void context.close());
   await page.setContent(PANE);
   await page.addStyleTag({ content: themeCss + css });
   expect(await page.evaluate((query) => matchMedia(query).matches, TOUCH)).toBe(
@@ -135,7 +128,7 @@ test("on touch, a late header-row container of invisible rows moves nothing, wit
     expect(await setRows(page, INVISIBLE)).toEqual({ ...floating, rowsHeight: 0 });
     expect(await setRows(page, null)).toEqual(floating);
   } finally {
-    await page.close();
+    await page.context().close();
   }
 });
 
@@ -153,7 +146,7 @@ test("on touch, a visible row sits under the header, takes taps, and the stream 
       scrollPaddingTop: "64px",
     });
   } finally {
-    await page.close();
+    await page.context().close();
   }
 });
 
@@ -179,20 +172,22 @@ test("with a mouse, the thread stacks under the header and a late container stil
       transcriptTop: 80,
     });
   } finally {
-    await page.close();
+    await page.context().close();
   }
 });
 
 test("with a mouse, the scrollbar thumb at the top of a long thread stays draggable", async () => {
-  for (const rows of [null, VISIBLE]) {
-    const page = await openPane("mouse", {
-      owner: scrollbarBrowser,
-      width: 600,
-      css: ".thread-scrollbar { scrollbar-width: thin; } #transcript { height: 50000px; }",
-    });
-    try {
+  const page = await openPane("mouse", {
+    width: 600,
+    css: ".thread-scrollbar { scrollbar-width: thin; } #transcript { height: 50000px; }",
+  });
+  try {
+    const scroller = page.locator(".thread-scrollbar");
+    for (const rows of [null, VISIBLE]) {
+      await scroller.evaluate((element) => {
+        element.scrollTop = 0;
+      });
       await setRows(page, rows);
-      const scroller = page.locator(".thread-scrollbar");
       const box = (await scroller.boundingBox())!;
       // The thumb's top edge, at the scrollport's right edge with the thread scrolled to the top.
       const x = box.x + box.width - 4;
@@ -205,8 +200,8 @@ test("with a mouse, the scrollbar thumb at the top of a long thread stays dragga
       await page.mouse.move(x, y + 90, { steps: 12 });
       await page.mouse.up();
       expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(1000);
-    } finally {
-      await page.close();
     }
+  } finally {
+    await page.context().close();
   }
 });

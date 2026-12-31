@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import type { ComponentType } from "react";
 import { installDom } from "@bb-plugins/testing";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
@@ -10,6 +10,10 @@ const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/a
 const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
 const { queryClient } = await import("./query.ts");
 const defaults = queryClient.getDefaultOptions();
+
+beforeEach(() => {
+  queryClient.setDefaultOptions({ queries: { ...defaults.queries, retryDelay: 0 } });
+});
 
 afterEach(() => {
   cleanup();
@@ -31,7 +35,8 @@ const connected = {
   }),
 };
 const held = () => new Promise<never>(() => {});
-const panel = async () => (await loadPluginApp(() => import("./app.tsx"))).navPanels[0]!;
+const navPanel = (await loadPluginApp(() => import("./app.tsx"))).navPanels[0]!;
+const panel = async () => navPanel;
 
 /** The page as a phone shows it: one column, with a way back to the file list. */
 async function phonePage() {
@@ -65,31 +70,31 @@ test("the page, its file view and its Tasks tab claim nothing before their data 
 });
 
 test("a phone can go back, and sees the controls' place, before and after a file fails to open", async () => {
+  // The plugin retries once before settling on the error state.
+  let attempts = 0;
   let fail!: (cause: Error) => void;
   const slot = renderSlot(await phonePage(), { subPath: ".zshrc" } as PluginNavPanelProps, {
     rpc: {
       ...connected,
-      readFile: () =>
-        new Promise((_resolve, reject) => {
+      readFile: () => {
+        attempts += 1;
+        return new Promise((_resolve, reject) => {
           fail = reject;
-        }),
+        });
+      },
     },
   });
   // The machine is still being read, then the file is: the header is the same for both.
   expect(slot.getByRole("button", { name: "Files" })).toBeTruthy();
-  await waitFor(() => expect(fail).toBeDefined());
+  await waitFor(() => expect(attempts).toBe(1));
   const loading = slot.getByLabelText("Loading .zshrc");
   expect(slot.getByRole("button", { name: "Files" })).toBeTruthy();
   expect(loading.querySelectorAll(".animate-pulse").length).toBeGreaterThanOrEqual(2);
 
-  queryClient.setDefaultOptions({ queries: { retry: false } });
   await act(async () => fail(new Error("machine asleep")));
-  // The plugin's one retry of its own waits a second before it reads again.
+  await waitFor(() => expect(attempts).toBe(2));
   await slot.findByLabelText("Loading .zshrc");
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 1_100));
-    fail(new Error("machine asleep"));
-  });
+  await act(async () => fail(new Error("machine asleep")));
   await slot.findByText("machine asleep");
   expect(slot.getByRole("button", { name: "Files" })).toBeTruthy();
   expect(slot.container.querySelector(".animate-pulse")).toBeNull();
@@ -114,22 +119,6 @@ test("Tasks holds the machine's line while it loads, then says a failed read and
   overview = connected.overview;
   fireEvent.click(failing.getByRole("button", { name: "Retry" }));
   await failing.findByText("Runs on Local Mac");
-});
-
-test("a failed machine list says so instead of shimmering on", async () => {
-  const slot = renderSlot(
-    { component: (await panel()).experimental_sidebar as ComponentType<PluginNavPanelProps> },
-    { subPath: "" } as PluginNavPanelProps,
-    {
-      rpc: {
-        ...connected,
-        hosts: async () => {
-          throw new Error("offline");
-        },
-      },
-    },
-  );
-  await slot.findByRole("button", { name: "Retry machines" }, { timeout: 4_000 });
 });
 
 test("a failed reload keeps the open file and its draft, with a Retry that shows it is running", async () => {

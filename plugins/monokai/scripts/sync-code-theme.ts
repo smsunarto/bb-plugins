@@ -70,9 +70,13 @@ export function convertRules(source: readonly SourceRule[]): CodeThemeRuleFile["
   });
 }
 
-async function main(): Promise<void> {
+export async function runSyncCodeTheme(
+  argv: string[],
+  parseJsonc: (source: string) => unknown = (source) =>
+    typeof Bun !== "undefined" ? Bun.JSONC.parse(source) : JSON.parse(source),
+): Promise<string> {
   const { values } = parseArgs({
-    args: process.argv.slice(2),
+    args: argv,
     options: { source: { type: "string" }, check: { type: "boolean", default: false } },
     allowPositionals: false,
   });
@@ -89,8 +93,8 @@ async function main(): Promise<void> {
   ]);
   // The editor theme is JSONC. Comments carry the per-rule rationale the
   // contract asks for, and trailing commas come with them.
-  const layer = Bun.JSONC.parse(layerSource) as { tokenColors: SourceRule[] };
-  const main = Bun.JSONC.parse(mainSource) as { tokenColors: SourceRule[] };
+  const layer = parseJsonc(layerSource) as { tokenColors: SourceRule[] };
+  const main = parseJsonc(mainSource) as { tokenColors: SourceRule[] };
 
   // VS Code merges an included theme first and lets the including file win, so
   // the flattened order has to be layer-then-main for the last rule to hold.
@@ -104,13 +108,12 @@ async function main(): Promise<void> {
         "code-theme-rules.json differs from the selected source. Run bun run sync:code-theme --source <editor-theme-directory>.",
       );
     }
-    console.log(`code-theme-rules.json matches ${themeRoot}.`);
-    return;
+    return `code-theme-rules.json matches ${themeRoot}.`;
   }
   await writeFile(codeThemeRulesPath, `${JSON.stringify(vendored, null, 2)}\n`);
-  console.log(`Vendored ${rules.length} rule(s) from ${themeRoot}.`);
+  return `Vendored ${rules.length} rule(s) from ${themeRoot}.`;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  await main();
+  console.log(await runSyncCodeTheme(process.argv.slice(2)));
 }

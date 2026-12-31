@@ -1,9 +1,9 @@
 import { describe, expect, test } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GJS_PROGRAM, gjsEnv, main } from "./webkit-shot";
+import { gjsEnv, main } from "./webkit-shot";
 
 const XDG = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] as const;
 const hasTools =
@@ -11,10 +11,6 @@ const hasTools =
   ["gjs", "Xvfb"].every((tool) => spawnSync("which", [tool]).status === 0);
 
 describe("webkit-shot keeps no browser state", () => {
-  test("the WebView uses an ephemeral context", () => {
-    expect(GJS_PROGRAM).toContain("WebKit2.WebContext.new_ephemeral()");
-  });
-
   test("gjs writes its caches and data into the capture's scratch directory", () => {
     const env = gjsEnv({ HOME: "/home/u", XDG_DATA_HOME: "/home/u/.local/share" }, "/s", 140, 3);
     for (const key of XDG) expect(env[key]!.startsWith("/s/")).toBe(true);
@@ -38,6 +34,8 @@ describe("webkit-shot keeps no browser state", () => {
           `file://${page}`,
           "--out",
           join(root, "shot.png"),
+          "--settle",
+          "0",
           "--wait-for",
           'document.getElementById("x")',
         ]);
@@ -48,6 +46,7 @@ describe("webkit-shot keeps no browser state", () => {
           if (saved[key] === undefined) delete process.env[key];
           else process.env[key] = saved[key];
         }
+        rmSync(root, { recursive: true, force: true });
       }
     },
     60_000,

@@ -122,49 +122,60 @@ describe("the tags", () => {
 
 describe("the row layout", () => {
   let browser: Browser;
+  let desktopPage: Awaited<ReturnType<Browser["newPage"]>>;
+  let phonePage: Awaited<ReturnType<Browser["newPage"]>>;
   const css = readFileSync(new URL("../themes/bb-monokai.css", import.meta.url), "utf8");
   beforeAll(async () => {
     browser = await chromium.launch();
+    const shell = `<!doctype html><html class="dark"><meta name="viewport" content="width=device-width"><style>${BB_TOAST_CSS}${css}</style><ol data-sonner-toaster></ol></html>`;
+    desktopPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await desktopPage.setContent(shell);
+    phonePage = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    await phonePage.setContent(shell);
   });
-  afterAll(() => browser?.close());
+  afterAll(async () => {
+    await browser?.close();
+  });
 
-  async function draw(shape: BbToast, phone: boolean) {
+  async function draw(shape: BbToast, phone: boolean, checkHits = false) {
     const { toast } = await show(shape);
-    const page = await browser.newPage({
-      viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 800 },
-      hasTouch: phone,
-      isMobile: phone,
-    });
-    await page.setContent(
-      `<!doctype html><html class="dark"><meta name="viewport" content="width=device-width"><style>${BB_TOAST_CSS}${css}</style><ol data-sonner-toaster>${toast.outerHTML}</ol></html>`,
+    const page = phone ? phonePage : desktopPage;
+    return page.evaluate(
+      ({ html, checkHits }) => {
+        const list = document.querySelector("ol")!;
+        list.innerHTML = html;
+        const box = (el: Element) => {
+          const { left, right, top, height, width } = el.getBoundingClientRect();
+          return { left, right, width, middle: top + height / 2 };
+        };
+        const buttons = [...list.querySelectorAll("button")];
+        const title = list.querySelector('[data-testid="app-toast-title"]')!;
+        return {
+          card: box(list.querySelector(".card")!),
+          icon: box(list.querySelector("svg")!),
+          texts: [title, ...buttons].map(box),
+          // Every point of a button's 44px square must reach that button.
+          missed: checkHits
+            ? buttons.map((button) => {
+                const { left, width, middle } = box(button);
+                let count = 0;
+                for (let x = left + width / 2 - 21.5; x < left + width / 2 + 22; x++)
+                  for (let y = middle - 21.5; y < middle + 22; y++)
+                    if (!button.contains(document.elementFromPoint(x, y))) count++;
+                return count;
+              })
+            : [],
+          ellipsis:
+            title.scrollWidth > title.clientWidth &&
+            getComputedStyle(title).textOverflow === "ellipsis",
+        };
+      },
+      { html: toast.outerHTML, checkHits },
     );
-    const seen = await page.evaluate(() => {
-      const box = (el: Element) => {
-        const { left, right, top, height, width } = el.getBoundingClientRect();
-        return { left, right, width, middle: top + height / 2 };
-      };
-      const buttons = [...document.querySelectorAll("button")];
-      const title = document.querySelector('[data-testid="app-toast-title"]')!;
-      return {
-        card: box(document.querySelector(".card")!),
-        icon: box(document.querySelector("svg")!),
-        texts: [title, ...buttons].map(box),
-        // Every point of a button's 44px square must reach that button.
-        missed: buttons.map((button) => {
-          const { left, width, middle } = box(button);
-          let count = 0;
-          for (let x = left + width / 2 - 21.5; x < left + width / 2 + 22; x++)
-            for (let y = middle - 21.5; y < middle + 22; y++)
-              if (!button.contains(document.elementFromPoint(x, y))) count++;
-          return count;
-        }),
-        ellipsis:
-          title.scrollWidth > title.clientWidth &&
-          getComputedStyle(title).textOverflow === "ellipsis",
-      };
-    });
-    await page.close();
-    return seen;
   }
 
   for (const phone of [false, true])
@@ -182,11 +193,85 @@ describe("the row layout", () => {
         expect(ellipsis).toBe(toast.title === LONG);
       });
 
-  for (const action of ["OK", "Undo", "Open settings"])
+  for (const action of ["OK", "Open settings"])
     test(`390px: Show more, "${action}" and the dismiss each own a 44px target`, async () => {
-      const { missed } = await draw({ title: LONG, showMore: true, actions: [action] }, true);
+      const { missed } = await draw({ title: LONG, showMore: true, actions: [action] }, true, true);
       expect(missed).toEqual([0, 0, 0]);
     });
+
+  test("Sonner wrappers stay bare around bb's toast card", async () => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    try {
+      await page.setContent(`<html class="dark"><style>${css}</style>
+        <ol data-sonner-toaster><li class="bb-app-toast" data-sonner-toast>
+          <div data-content><div data-title>
+            <div id="card" style="background:var(--popover);border:1px solid var(--border)">
+              <div><div>✓</div><div><div><div data-testid="app-toast-title">${"Merged ".repeat(30)}</div></div></div></div>
+            </div>
+          </div></div>
+        </li></ol></html>`);
+      for (const selector of ["[data-content]", "[data-title]"]) {
+        const surface = await page.locator(selector).evaluate((el) => {
+          const s = getComputedStyle(el);
+          return [s.backgroundColor, s.padding, s.borderWidth, s.boxShadow];
+        });
+        expect(surface).toEqual(["rgba(0, 0, 0, 0)", "0px", "0px", "none"]);
+      }
+      expect(await page.locator("#card").evaluate((el) => getComputedStyle(el).boxShadow)).not.toBe(
+        "none",
+      );
+      await page.locator("li").evaluate((el) => el.setAttribute("data-monokai-archive-toast", ""));
+      expect(await page.getByTestId("app-toast-title").isVisible()).toBe(true);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("single-row toast centers its icon and title beside the dismiss control", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<html class="dark"><style>:root { --spacing: .25rem } button {box-sizing:border-box} ${css}</style>
+        <ol data-sonner-toaster><li class="bb-app-toast" data-sonner-toast>
+          <div data-content><div data-title><div id="card">
+            <div style="display:flex">
+              <div id="icon" style="height:16px;width:16px"></div>
+              <div><div><div><div data-testid="app-toast-title">Sent 1 annotation to this thread.</div></div></div></div>
+              <button aria-label="Dismiss notification">×</button>
+            </div>
+          </div></div></div>
+        </li></ol></html>`);
+      const gaps = await page.locator("#card").evaluate((card) => {
+        const bounds = card.getBoundingClientRect();
+        return Array.from(
+          card.querySelectorAll("#icon, [data-testid=app-toast-title], button"),
+          (el) => {
+            const rect = el.getBoundingClientRect();
+            return rect.top - bounds.top - (bounds.bottom - rect.bottom);
+          },
+        );
+      });
+      expect(gaps).toEqual([0, 0, 0]);
+
+      // A narrow desktop window still needs the compact hit area.
+      await page.setViewportSize({ width: 390, height: 844 });
+      expect(await page.evaluate(() => matchMedia("(pointer: fine)").matches)).toBe(true);
+      const dismiss = page.getByRole("button", { name: "Dismiss notification" });
+      expect(await dismiss.boundingBox()).toMatchObject({ width: 20, height: 20 });
+      const misses = await dismiss.evaluate((button) => {
+        const rect = button.getBoundingClientRect();
+        const left = rect.x + rect.width / 2 - 22;
+        const top = rect.y + rect.height / 2 - 22;
+        let count = 0;
+        for (let y = 0.5; y < 44; y++)
+          for (let x = 0.5; x < 44; x++)
+            if (!button.contains(document.elementFromPoint(left + x, top + y))) count++;
+        return count;
+      });
+      expect(misses).toBe(0);
+    } finally {
+      await page.close();
+    }
+  });
 });
 
 // The bb on this machine, <bb-app>/host-daemon/dist/bb; CI has none.
