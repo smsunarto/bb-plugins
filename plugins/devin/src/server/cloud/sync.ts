@@ -97,6 +97,7 @@ export class CloudSync {
       opts.who,
       (projectId) => opts.host.externalSessions.project({ name: "Devin Cloud", projectId }),
       opts.host.externalSessions.compatibility,
+      opts.filter,
     );
     this.archives = new Archives({
       store: opts.store,

@@ -88,6 +88,21 @@ test("a teammate handoff is retained locally, then restored and deleted on loss 
   expect(f.service.writes).toEqual([]);
   expect(f.service.count("session/cancel")).toBe(0);
 });
+
+test("a settings refresh cannot silently expand a session-limited connection", async () => {
+  const f = await compatFixture();
+  const job = f.service.add("allowed");
+  f.service.add("private");
+  await f.harness.behavior.setSettings({ cloudSessionIds: job.id });
+  await f.restart();
+  expect(f.rows.size).toBe(1);
+  await f.harness.behavior.setSettings({ cloudSessionIds: "" });
+  expect(await f.restart()).toMatchObject({ online: false });
+  expect(f.rows.size).toBe(1);
+  await f.harness.behavior.setSettings({ cloudSessionIds: job.id });
+  expect(await f.restart()).toMatchObject({ online: true });
+  expect(f.rows.size).toBe(1);
+});
 test("Settle, either form of Undo, remote archive and reactivation do not echo or cancel a run", async () => {
   const f = await compatFixture();
   const job = f.service.add("job", { state: "working" });

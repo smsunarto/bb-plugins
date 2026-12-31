@@ -38,7 +38,8 @@ The server discovers sessions you started, sessions assigned to you and
 runs of automations you own. It needs session view and management permissions
 and permission to view automations. The optional **Limit sync to sessions**
 setting takes comma-separated `devin-` IDs on a fresh test connection.
-It also disables new Cloud jobs.
+It disables new Cloud jobs. Changing or clearing this list pauses sync until
+you restore the original selection.
 
 ## Work with a session
 
