@@ -1,11 +1,8 @@
-import { readdir, readFile, stat, unlink } from "node:fs/promises";
-import { join } from "node:path";
 import { editableText } from "../../core/edit-rules.ts";
 import { parseFrontmatter, SKILL_NAME_PATTERN } from "../../core/skill-rules.ts";
 import { treeSha } from "../../core/tree-sha.ts";
 import type { Rule } from "../../core/rules.ts";
 import type { SyncManifest } from "../../core/sync-paths.ts";
-import { writeJsonAtomic } from "../../files/json.ts";
 import { readSyncFile, type WalkStatCache } from "../../files/sync-tree.ts";
 import {
   compareOrdered,
@@ -46,20 +43,20 @@ export type LoadedSkill = {
   files: LoadedSkillFile[];
 };
 
-export type LoadedRuleEntry = {
+type LoadedRuleEntry = {
   id: string;
   order: number | undefined;
   rule: Rule;
 };
 
-export type SkillFileMeta = {
+type SkillFileMeta = {
   sha256: string;
   executable: boolean;
   size: number;
   text: boolean;
 };
 
-export type SkillHeader = {
+type SkillHeader = {
   description: string;
   valid: boolean;
   error?: string;
@@ -72,38 +69,8 @@ export type SkillFileBuffer = {
   bytes: Buffer;
 };
 
-export type TrashKind = "doc" | "skill" | "rule";
-
-export type TrashMeta = {
-  kind: TrashKind;
-  key: string;
-  name: string;
-  at: number;
-  /** Why bb deleted it, when nobody asked for it. */
-  reason?: string;
-  fileName: string;
-};
-
-export type TrashPayload =
-  | {
-      kind: "doc" | "rule";
-      key: string;
-      name: string;
-      at: number;
-      reason?: string;
-      rawBase64: string;
-    }
-  | {
-      kind: "skill";
-      key: string;
-      name: string;
-      at: number;
-      enabled: boolean;
-      files: { path: string; executable: boolean; base64: string }[];
-    };
-
 /** Digest-keyed cache so unchanged files skip disk reads and re-parsing across reloads. */
-export class ShaCache<T> {
+class ShaCache<T> {
   private readonly entries = new Map<string, { digest: string; value: T }>();
 
   get(key: string, digest: string): { hit: true; value: T } | { hit: false } {
@@ -124,7 +91,7 @@ export class ShaCache<T> {
 }
 
 /** A rule file nothing can follow, and why. */
-export interface UnreadableRule {
+interface UnreadableRule {
   path: string;
   error: string;
 }
@@ -145,113 +112,6 @@ export function createSourceLoadCaches(): SourceLoadCaches {
     skillFileMetaCache: new ShaCache(),
     skillHeaderCache: new ShaCache(),
   };
-}
-
-const isTrashKind = (kind: unknown): kind is TrashKind =>
-  kind === "doc" || kind === "skill" || kind === "rule";
-
-export function trashFileName(kind: TrashKind, key: string): string {
-  return `${kind}--${encodeURIComponent(key)}.json`;
-}
-
-/** Manages server-side trash metadata (with mtime caching) and payload persistence. */
-export class TrashStore {
-  private readonly trashDir: string;
-  private readonly tmpDir: string;
-  private dirMtimeMs: number | null = null;
-  private dirty = true;
-
-  constructor(trashDir: string, tmpDir: string) {
-    this.trashDir = trashDir;
-    this.tmpDir = tmpDir;
-  }
-
-  async readMeta(cached: TrashMeta[]): Promise<TrashMeta[]> {
-    let dirStat;
-    try {
-      dirStat = await stat(this.trashDir);
-    } catch {
-      this.dirMtimeMs = null;
-      this.dirty = false;
-      return [];
-    }
-    if (!this.dirty && this.dirMtimeMs === dirStat.mtimeMs) {
-      return cached;
-    }
-    let entries: string[];
-    try {
-      entries = await readdir(this.trashDir);
-    } catch {
-      this.dirMtimeMs = null;
-      this.dirty = false;
-      return [];
-    }
-    const items: TrashMeta[] = [];
-    for (const entry of entries) {
-      if (!entry.endsWith(".json")) continue;
-      const meta = await this.readEntryMeta(entry);
-      if (meta) items.push(meta);
-    }
-    items.sort((a, b) => b.at - a.at);
-    this.dirMtimeMs = dirStat.mtimeMs;
-    this.dirty = false;
-    return items;
-  }
-
-  private async readEntryMeta(entry: string): Promise<TrashMeta | null> {
-    try {
-      const parsed = JSON.parse(
-        await readFile(join(this.trashDir, entry), "utf8"),
-      ) as Partial<TrashPayload>;
-      if (
-        parsed &&
-        isTrashKind(parsed.kind) &&
-        typeof parsed.key === "string" &&
-        typeof parsed.name === "string" &&
-        typeof parsed.at === "number"
-      ) {
-        return {
-          kind: parsed.kind,
-          key: parsed.key,
-          name: parsed.name,
-          at: parsed.at,
-          ...("reason" in parsed && typeof parsed.reason === "string"
-            ? { reason: parsed.reason }
-            : {}),
-          fileName: entry,
-        };
-      }
-    } catch {
-      // Ignore corrupt trash entry.
-    }
-    return null;
-  }
-
-  async readPayload(entry: TrashMeta): Promise<TrashPayload | null> {
-    try {
-      const parsed = JSON.parse(
-        await readFile(join(this.trashDir, entry.fileName), "utf8"),
-      ) as TrashPayload;
-      if (parsed && isTrashKind(parsed.kind) && parsed.key) return parsed;
-    } catch {
-      // Corrupt or removed trash file.
-    }
-    return null;
-  }
-
-  async write(payload: TrashPayload): Promise<void> {
-    await writeJsonAtomic(
-      join(this.trashDir, trashFileName(payload.kind, payload.key)),
-      this.tmpDir,
-      payload,
-    );
-    this.dirty = true;
-  }
-
-  async remove(kind: TrashKind, key: string): Promise<void> {
-    await unlink(join(this.trashDir, trashFileName(kind, key))).catch(() => undefined);
-    this.dirty = true;
-  }
 }
 
 export async function readSkillFileBuffers(
@@ -275,14 +135,14 @@ export async function readSkillFileBuffers(
   return out;
 }
 
-export type PartitionedPaths = {
+type PartitionedPaths = {
   docPaths: string[];
   rulePaths: string[];
   skillPaths: string[];
   conflicts: string[];
 };
 
-export function partitionManifestPaths(manifest: SyncManifest): PartitionedPaths {
+function partitionManifestPaths(manifest: SyncManifest): PartitionedPaths {
   const docPaths: string[] = [];
   const rulePaths: string[] = [];
   const skillPaths: string[] = [];
@@ -300,7 +160,7 @@ export function partitionManifestPaths(manifest: SyncManifest): PartitionedPaths
   return { docPaths, rulePaths, skillPaths, conflicts };
 }
 
-export async function loadDocs(
+async function loadDocs(
   sourceDir: string,
   docPaths: readonly string[],
   manifest: SyncManifest,
@@ -339,7 +199,7 @@ export async function loadDocs(
   return nextDocs;
 }
 
-export async function loadRules(
+async function loadRules(
   sourceDir: string,
   rulePaths: readonly string[],
   manifest: SyncManifest,
@@ -492,7 +352,7 @@ async function collectSkillFiles(
   return { skillFilesByName, disabledSkills };
 }
 
-export async function loadSkills(
+async function loadSkills(
   sourceDir: string,
   skillPaths: readonly string[],
   manifest: SyncManifest,
@@ -531,49 +391,57 @@ export async function loadSkills(
   return nextSkills;
 }
 
-export function hasTrashChanged(prev: readonly TrashMeta[], next: readonly TrashMeta[]): boolean {
-  if (next.length !== prev.length) return true;
-  return next.some(
-    (t, i) => t.kind !== prev[i]?.kind || t.key !== prev[i]?.key || t.at !== prev[i]?.at,
-  );
+/** What the source folder holds, as last read. */
+export type LoadedSource = {
+  docs: LoadedDoc[];
+  skills: LoadedSkill[];
+  rules: Rule[];
+  /** Rule files that parsed. Only these are ever deleted for a rule that is gone. */
+  validRuleIds: ReadonlySet<string>;
+  /** Sync conflict copies waiting for someone to resolve them. */
+  conflicts: string[];
+  unreadable: UnreadableRule[];
+};
+
+/** Reads the files `manifest` lists, skipping those `caches` already parsed at the same hash. */
+export async function loadSource(
+  sourceDir: string,
+  manifest: SyncManifest,
+  caches: SourceLoadCaches,
+  log: SourceLogger,
+): Promise<LoadedSource> {
+  const listed = (path: string) => Object.hasOwn(manifest, path);
+  caches.docCache.prune(listed);
+  caches.ruleCache.prune(listed);
+  caches.skillFileMetaCache.prune(listed);
+  const { docPaths, rulePaths, skillPaths, conflicts } = partitionManifestPaths(manifest);
+  return {
+    docs: await loadDocs(sourceDir, docPaths, manifest, caches.docCache, log),
+    ...(await loadRules(sourceDir, rulePaths, manifest, caches.ruleCache, log)),
+    skills: await loadSkills(
+      sourceDir,
+      skillPaths,
+      manifest,
+      caches.skillFileMetaCache,
+      caches.skillHeaderCache,
+      log,
+    ),
+    conflicts,
+  };
 }
 
-export function hasCatalogChanged(
-  prev: {
-    docs: readonly LoadedDoc[];
-    skills: readonly LoadedSkill[];
-    conflicts: readonly string[];
-    unreadable: readonly UnreadableRule[];
-  },
-  next: {
-    docs: readonly LoadedDoc[];
-    skills: readonly LoadedSkill[];
-    conflicts: readonly string[];
-    unreadable: readonly UnreadableRule[];
-  },
-  trashChanged: boolean,
-): boolean {
-  if (trashChanged) return true;
-  if (JSON.stringify(next.conflicts) !== JSON.stringify(prev.conflicts)) return true;
-  if (JSON.stringify(next.unreadable) !== JSON.stringify(prev.unreadable)) return true;
-  if (next.docs.length !== prev.docs.length) return true;
-  if (
-    next.docs.some(
-      (d, i) =>
-        d.id !== prev.docs[i]?.id ||
-        d.name !== prev.docs[i]?.name ||
-        d.enabled !== prev.docs[i]?.enabled ||
-        d.sha256 !== prev.docs[i]?.sha256,
-    )
-  ) {
-    return true;
-  }
-  if (next.skills.length !== prev.skills.length) return true;
-  return next.skills.some(
-    (s, i) =>
-      s.name !== prev.skills[i]?.name ||
-      s.enabled !== prev.skills[i]?.enabled ||
-      s.treeSha !== prev.skills[i]?.treeSha ||
-      s.description !== prev.skills[i]?.description,
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Whether the listing's docs, skills, conflicts and unreadable rules are the same. */
+export function sameCatalog(a: LoadedSource, b: LoadedSource): boolean {
+  const docs = ({ docs }: LoadedSource) =>
+    docs.map(({ id, name, enabled, sha256 }) => [id, name, enabled, sha256]);
+  const skills = ({ skills }: LoadedSource) =>
+    skills.map(({ name, enabled, treeSha, description }) => [name, enabled, treeSha, description]);
+  return (
+    sameJson(a.conflicts, b.conflicts) &&
+    sameJson(a.unreadable, b.unreadable) &&
+    sameJson(docs(a), docs(b)) &&
+    sameJson(skills(a), skills(b))
   );
 }

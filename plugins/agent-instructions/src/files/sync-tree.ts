@@ -29,7 +29,7 @@ import {
   isIgnoredEntryName,
   isSafeSyncPath,
 } from "../core/sync-paths.ts";
-import { DEFAULT_SYNC_IO_CONCURRENCY, runWithConcurrency } from "./batches.ts";
+import { inBatches } from "./batches.ts";
 import { errorCode, isMissing, isMissingOrNotDir, isSymlinkLoop } from "./errno.ts";
 
 export type WalkStatCacheEntry = {
@@ -148,7 +148,6 @@ type WalkState = {
   statCache: WalkStatCache | undefined;
   seenCacheKeys: Set<string> | null;
   signal: AbortSignal | undefined;
-  concurrency: number;
   count: number;
   totalBytes: number;
   truncated: boolean;
@@ -254,12 +253,9 @@ function partitionWalkEntries(
   return { subDirs, fileEntries };
 }
 
-function recordProbedOutcomes(
-  state: WalkState,
-  probed: readonly (FileProbe | undefined)[],
-): boolean {
+function recordProbedOutcomes(state: WalkState, probed: readonly FileProbe[]): boolean {
   for (const outcome of probed) {
-    if (!outcome || outcome.kind === "skip") continue;
+    if (outcome.kind === "skip") continue;
     if (outcome.kind === "symlink") {
       state.symlinks.push(outcome.rel);
       continue;
@@ -304,22 +300,11 @@ async function walkSyncDirectory(
   entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
   const { subDirs, fileEntries } = partitionWalkEntries(absDir, relPrefix, entries, state.symlinks);
-  const chunkSize = state.concurrency * 4;
-  for (let offset = 0; offset < fileEntries.length; offset += chunkSize) {
-    throwIfAborted(state.signal);
-    if (state.truncated) return;
-    const chunk = fileEntries.slice(offset, offset + chunkSize);
-    const probed = Array.from<FileProbe | undefined>({ length: chunk.length });
-    await runWithConcurrency(
-      chunk,
-      state.concurrency,
-      async (item, idx) => {
-        probed[idx] = await probeSyncFile(item.abs, item.rel, state.statCache, state.signal);
-      },
-      state.signal,
-    );
-    if (!recordProbedOutcomes(state, probed)) return;
-  }
+  await inBatches(
+    fileEntries,
+    (file) => probeSyncFile(file.abs, file.rel, state.statCache, state.signal),
+    { signal: state.signal, each: (probed) => recordProbedOutcomes(state, probed) },
+  );
 
   for (const subDir of subDirs) {
     throwIfAborted(state.signal);
@@ -358,15 +343,14 @@ function pruneWalkStatCache(
 /**
  * Walks `root` across the synced folders without following symlinks.
  * Supports an optional per-path stat cache to avoid re-hashing unchanged files,
- * bounded-parallel stat/hash I/O, abort cancellation, and enforces file count
+ * batched stat/hash I/O, abort cancellation, and enforces file count
  * (`MAX_SYNC_FILES`) and total byte (`MAX_SYNC_TOTAL_BYTES`) budgets.
  */
 export async function walkSyncTree(
   root: string,
-  options: { statCache?: WalkStatCache; signal?: AbortSignal; concurrency?: number } = {},
+  options: { statCache?: WalkStatCache; signal?: AbortSignal } = {},
 ): Promise<WalkResult> {
   const { statCache, signal } = options;
-  const concurrency = Math.max(1, options.concurrency ?? DEFAULT_SYNC_IO_CONCURRENCY);
   throwIfAborted(signal);
 
   const state: WalkState = {
@@ -376,7 +360,6 @@ export async function walkSyncTree(
     statCache,
     seenCacheKeys: statCache ? new Set<string>() : null,
     signal,
-    concurrency,
     count: 0,
     totalBytes: 0,
     truncated: false,

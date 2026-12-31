@@ -42,7 +42,7 @@ import { treeSha } from "../../core/tree-sha.ts";
 /** What publishing reads from the catalog. */
 export type PublishSource = {
   /** Non-null when publishing must be refused (for example, when the source guard blocks boot). */
-  publishBlocked?(): string | null;
+  blocked?(): string | null;
   publishable(): { name: string; treeSha: string }[];
   /** Reads a skill's files; stops reading, by throwing, once `signal` aborts. */
   skillFiles(
@@ -59,7 +59,7 @@ type Outcome = "linked" | "relinked" | "unlinked" | "unchanged" | "conflict" | "
 type SourceFile = Awaited<ReturnType<PublishSource["skillFiles"]>>[number];
 
 const TRASH = "trash";
-/** The plugin's own folder under bb's data dir; it also keys the publish chain. */
+/** The plugin's own folder under bb's data dir. Runs take their turns by it. */
 export const pluginFolder = (dataDir: string, pluginId: string) =>
   join(dataDir, "plugins", pluginId);
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
@@ -302,9 +302,9 @@ function globalText(docs: ReturnType<PublishSource["docs"]>): string | null {
 /**
  * Makes bb's user tier match the catalog. Safe to run again at any time, but
  * not alongside another run on the same data dir: every run clears the shared
- * staging folder first. `openPublisher` queues runs one after another for that
- * reason; only a run its instance gave up on at the stop deadline can still
- * overlap the next one, until its next checkpoint.
+ * staging folder first. `Publisher` takes a turn for each run for that reason;
+ * only a run its instance let go on unload can still overlap the next one,
+ * until its next checkpoint.
  *
  * When `signal` aborts, the run throws PublishStopped before its next link,
  * AGENTS.md, or cleanup step, so a disposed instance writes nothing more.
@@ -316,7 +316,7 @@ export async function publish(
   signal?: AbortSignal,
 ): Promise<PublishReport> {
   checkpoint(signal);
-  const blocked = source.publishBlocked?.();
+  const blocked = source.blocked?.();
   if (blocked) throw new Error(`Publishing blocked: ${blocked}`);
   const own = pluginFolder(dataDir, pluginId);
   const skillsDir = join(dataDir, "skills");

@@ -4,7 +4,8 @@ import type {
   ExperimentalHostWatchSubscription,
 } from "@get-bb/plugin-sdk/host";
 import { join } from "node:path";
-import { publishDevin, resolveDevinDir } from "../files/devin-links.ts";
+import { resolveDevinDir } from "../files/devin-links.ts";
+import { publishDevin } from "./devin.ts";
 import type { MirrorOps, syncHostSignals } from "../contract/mirror.ts";
 import { throwIfAborted } from "../core/abort.ts";
 import {
@@ -13,7 +14,7 @@ import {
   sameManifest,
   type SyncManifest,
 } from "../core/sync-paths.ts";
-import { DEFAULT_SYNC_IO_CONCURRENCY, runWithConcurrency } from "../files/batches.ts";
+import { inBatches } from "../files/batches.ts";
 import {
   deleteSyncFileAndPrune,
   ensureSourceFolders,
@@ -265,9 +266,8 @@ export function createSyncHostHandlers(options: { devinDir?: string | null } = {
       const conflicts: string[] = [];
       try {
         // Execute deletes BEFORE writes so file<->directory replacements never hit ENOTDIR/EISDIR.
-        await runWithConcurrency(
+        await inBatches(
           input.deletes,
-          DEFAULT_SYNC_IO_CONCURRENCY,
           async (op) => {
             throwIfAborted(context.signal);
             const current = await readSyncFile(mirrorDir, op.path);
@@ -289,12 +289,11 @@ export function createSyncHostHandlers(options: { devinDir?: string | null } = {
             delete state.lastKnownManifest[op.path];
             state.statCache.delete(op.path);
           },
-          context.signal,
+          { signal: context.signal },
         );
 
-        await runWithConcurrency(
+        await inBatches(
           input.writes,
-          DEFAULT_SYNC_IO_CONCURRENCY,
           async (op) => {
             throwIfAborted(context.signal);
             const current = await readSyncFile(mirrorDir, op.path);
@@ -322,7 +321,7 @@ export function createSyncHostHandlers(options: { devinDir?: string | null } = {
             };
             state.statCache.delete(op.path);
           },
-          context.signal,
+          { signal: context.signal },
         );
 
         if (input.includeManifest === false) {

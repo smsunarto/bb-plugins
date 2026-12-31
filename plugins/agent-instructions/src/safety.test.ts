@@ -11,7 +11,8 @@ import {
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
-import { publishesSettled } from "./server/publish/publisher.ts";
+import { turnsEnded } from "./server/publish/turns.ts";
+import { pluginFolder } from "./server/publish/user-tier.ts";
 import hostEntry from "./host.ts";
 import plugin from "./server/server.ts";
 import { isReadOnlyRefusal } from "./core/block.ts";
@@ -257,7 +258,7 @@ test("#8: partial source/ beside data.db without migration.json blocks without t
 
   let current = await bootAgain(dataDir);
   await new Promise((r) => setTimeout(r, 150));
-  await publishesSettled(dataDir, "agent-instructions");
+  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
 
   // Must NOT silently unlink alpha or overwrite AGENTS.md, and must not write migration.json.
   expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
@@ -345,7 +346,7 @@ test("R2 #3: unreadable legacy data.db with missing source/ blocks publishing an
 
   let current = await bootAgain(dataDir);
   await new Promise((r) => setTimeout(r, 150));
-  await publishesSettled(dataDir, "agent-instructions");
+  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
 
   expect(existsSync(sourceDir)).toBe(false);
   expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
@@ -599,7 +600,7 @@ async function bootSeededCatalog(prefix: string) {
   await writeText(join(pluginDir, "data.db"), "legacy-db-placeholder-never-opened");
 
   const instance = await bootAgain(dataDir);
-  await publishesSettled(dataDir, "agent-instructions");
+  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
   expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toContain("Doc 1 body.");
   expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
   return { dataDir, pluginDir, sourceDir, instance };
@@ -632,7 +633,7 @@ async function blockOfInstance(instance: Awaited<ReturnType<typeof bootAgain>>) 
 async function reboot(dataDir: string, instance: Awaited<ReturnType<typeof bootAgain>>) {
   await instance.harness.lifecycle.dispose();
   const next = await bootAgain(dataDir);
-  await publishesSettled(dataDir, "agent-instructions");
+  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
   return next;
 }
 
@@ -652,7 +653,7 @@ test("R3 #5: an unvouched source/ beside a marker-less backup never publishes ov
   await writeText(join(sourceDir, "instructions/a.md"), "Stray edit.\n");
 
   const next = await bootAgain(dataDir);
-  await publishesSettled(dataDir, "agent-instructions");
+  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
   await new Promise((r) => setTimeout(r, 200));
   // The user tier still holds the backup's catalog, and both copies survive.
   expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
@@ -988,7 +989,7 @@ for (const [state, { sourcePresent, seed }] of Object.entries(unmigratedDbStates
     await symlink("plugins/agent-instructions/agents-md/existing.md", join(dataDir, "AGENTS.md"));
 
     let current = await bootAgain(dataDir);
-    await publishesSettled(dataDir, "agent-instructions");
+    await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
     const rpc = current.harness.behavior;
 
     const rules = (await rpc.callRpc("rules", null)) as {
@@ -1058,7 +1059,7 @@ test("guard: fresh install with no files starts empty and works", async () => {
   const pluginDir = join(dataDir, "plugins/agent-instructions");
   const sourceDir = join(pluginDir, "source");
   const instance = await bootAgain(dataDir);
-  await publishesSettled(dataDir, "agent-instructions");
+  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
 
   expect(await blockOfInstance(instance)).toEqual({ blocked: undefined, readOnly: undefined });
   expect(existsSync(sourceDir)).toBe(true);
@@ -1112,7 +1113,7 @@ test("guard: missing source/ with migration.json and data.db blocks without touc
   });
 
   await new Promise((r) => setTimeout(r, 150));
-  await publishesSettled(dataDir, "agent-instructions");
+  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
 
   // Guard blocks without creating source/ or unlinking published user-tier catalog.
   expect(existsSync(sourceDir)).toBe(false);
@@ -1160,7 +1161,7 @@ test("guard: missing source/ with migration.json and data.db blocks without touc
   // Following step 1 (put source/ back and reload) lifts the block and resumes normal operation.
   await fsPromises.rename(backupCopy, sourceDir);
   const recovered = await bootAgain(dataDir);
-  await publishesSettled(dataDir, "agent-instructions");
+  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
   expect(await blockOfInstance(recovered)).toEqual({ blocked: undefined, readOnly: undefined });
   await expectCatalogPublished(dataDir);
   expect((await recovered.harness.behavior.runCli(["add", "after restore"])).exitCode).toBe(0);

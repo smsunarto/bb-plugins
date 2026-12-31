@@ -1,13 +1,17 @@
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { DocumentFile, StoredDocument } from "../contract/documents.ts";
-import { describePlugin, readAgentFile } from "./agent-text.ts";
-import { installedPlugins } from "./prompts.ts";
-import { whyUnread } from "../core/rules.ts";
-import type { SourceStore } from "./source/store.ts";
-import type { Preview, PreviewInput, PreviewSection } from "../contract/preview.ts";
+import { Context, Effect, Layer } from "effect";
+import type { DocumentSource, StoredDocument } from "../contract/documents.ts";
+import type {
+  Preview as PreviewResult,
+  PreviewInput,
+  PreviewSection,
+} from "../contract/preview.ts";
 import { splitHeadings } from "../core/headings.ts";
-
-type Read = (file: DocumentFile) => Promise<StoredDocument>;
+import { whyUnread } from "../core/rules.ts";
+import { describePlugin, readAgentFile, type InstalledPlugin } from "./agent-text.ts";
+import { Documents } from "./documents.ts";
+import { attempt, messageOf } from "./plugin-api.ts";
+import { Prompts } from "./prompts.ts";
+import { SourceStore } from "./source/store.ts";
 
 /** A line that only imports AGENTS.md, which Claude Code replaces with that file. */
 export const IMPORTS_AGENTS = /^\s*@(?:\.\/)?AGENTS\.md\s*$/m;
@@ -23,51 +27,66 @@ const fileItems = (id: string, markdown: string, subPath: string) =>
     when: null,
   }));
 
-export function previewHandlers(bb: BbPluginApi, store: SourceStore, read: Read) {
-  async function toolNotes(): Promise<PreviewSection> {
-    const items = (await installedPlugins(bb))
-      .filter((plugin) => plugin.status === "running")
-      .flatMap((plugin) => {
-        const described = describePlugin(plugin);
-        return (described?.files ?? [])
-          .filter(({ kind }) => kind === "tool-instructions")
-          .map((file) => ({
-            id: `${plugin.id}/${file.path}`,
-            name: file.tool ?? file.path,
-            text: readAgentFile(plugin, file.path).content.trim(),
-            subPath: `plugins/${plugin.id}/file/${file.path}`,
-            when: null,
-          }));
-      })
-      .filter(({ text }) => text !== "");
-    return {
-      id: "tools",
-      title: "Tool notes",
-      raw: joined(items),
-      items,
-      note: "bb's built-in plugins add notes of their own that can't be shown here.",
-    };
-  }
+function toolNotes(installed: readonly InstalledPlugin[]): PreviewSection {
+  const items = installed
+    .filter((plugin) => plugin.status === "running")
+    .flatMap((plugin) => {
+      const described = describePlugin(plugin);
+      return (described?.files ?? [])
+        .filter(({ kind }) => kind === "tool-instructions")
+        .map((file) => ({
+          id: `${plugin.id}/${file.path}`,
+          name: file.tool ?? file.path,
+          text: readAgentFile(plugin, file.path).content.trim(),
+          subPath: `plugins/${plugin.id}/file/${file.path}`,
+          when: null,
+        }));
+    })
+    .filter(({ text }) => text !== "");
+  return {
+    id: "tools",
+    title: "Tool notes",
+    raw: joined(items),
+    items,
+    note: "bb's built-in plugins add notes of their own that can't be shown here.",
+  };
+}
+
+function fileSection(
+  source: DocumentSource,
+  [path, content]: readonly [string, string],
+): PreviewSection {
+  const items = fileItems(path, content, `projects/${source.projectId}/${source.sourceId}/${path}`);
+  return { id: path, title: path, raw: content.trim(), items, note: null };
+}
+
+/** Shows a part that could not be read in its own place, so the rest still shows. */
+const orNote =
+  (id: string, title: string) =>
+  <E, R>(sections: Effect.Effect<PreviewSection[], E, R>) =>
+    sections.pipe(
+      Effect.catch((error) =>
+        Effect.succeed([{ id, title, raw: "", items: [], note: messageOf(error) }]),
+      ),
+    );
+
+const make = Effect.gen(function* () {
+  const store = yield* SourceStore;
+  const { source } = store;
+  const { readDocument } = yield* Documents;
+  const prompts = yield* Prompts;
 
   /** The files this agent reads in the checkout: bb adds `.bb/AGENTS.md`, the agent the rest. */
-  async function projectFiles(
-    provider: string,
-    source: NonNullable<PreviewInput["source"]>,
-  ): Promise<PreviewSection[]> {
-    const open = (path: string) => read({ ...source, path });
-    const section = (path: string, content: string): PreviewSection => {
-      const items = fileItems(
-        path,
-        content,
-        `projects/${source.projectId}/${source.sourceId}/${path}`,
-      );
-      return { id: path, title: path, raw: content.trim(), items, note: null };
-    };
-    const [bbFile, agents, claude] = await Promise.all([
-      open(".bb/AGENTS.md"),
-      open("AGENTS.md"),
-      provider === "claude-code" ? open("CLAUDE.md") : null,
-    ]);
+  const projectFiles = Effect.fnUntraced(function* (provider: string, checkout: DocumentSource) {
+    const open = (path: string) => readDocument({ ...checkout, path });
+    const [bbFile, agents, claude] = yield* Effect.all(
+      [
+        open(".bb/AGENTS.md"),
+        open("AGENTS.md"),
+        provider === "claude-code" ? open("CLAUDE.md") : Effect.succeed(null),
+      ],
+      { concurrency: "unbounded" },
+    );
     const files: [string, StoredDocument][] = [[".bb/AGENTS.md", bbFile]];
     // Claude Code reads CLAUDE.md, and AGENTS.md only when there is no CLAUDE.md or it imports it.
     if (claude === null || claude.sha256 === null) files.push(["AGENTS.md", agents]);
@@ -80,18 +99,23 @@ export function previewHandlers(bb: BbPluginApi, store: SourceStore, read: Read)
     }
     return files
       .filter(([, file]) => file.sha256 !== null && file.content.trim() !== "")
-      .map(([path, file]) => section(path, file.content));
-  }
+      .map(([path, file]) => fileSection(checkout, [path, file.content]));
+  });
 
   return {
-    async preview({ provider, hostId, model, source }: PreviewInput): Promise<Preview> {
-      await store.reloadFromDisk("disk");
+    preview: Effect.fnUntraced(function* ({
+      provider,
+      hostId,
+      model,
+      source: checkout,
+    }: PreviewInput) {
+      yield* store.refresh;
       const session = {
         host: { id: hostId },
         provider: { id: provider, model },
-        project: { id: source?.projectId ?? "" },
+        project: { id: checkout?.projectId ?? "" },
       };
-      const reasons = store
+      const reasons = source
         .rulesState()
         .rules.map((rule) => ({ rule, why: whyUnread(rule, session) }));
       const rules = reasons
@@ -103,22 +127,19 @@ export function previewHandlers(bb: BbPluginApi, store: SourceStore, read: Read)
           subPath: `rules/${rule.id}`,
           when: rule.when,
         }));
-      const docs = store.docs();
-      const failed = (id: string, title: string) => (error: unknown) => [
-        {
-          id,
-          title,
-          raw: "",
-          items: [],
-          note: error instanceof Error ? error.message : String(error),
-        },
-      ];
-      const [tools, project] = await Promise.all([
-        toolNotes().then((section) => [section], failed("tools", "Tool notes")),
-        source === null
-          ? []
-          : projectFiles(provider, source).catch(failed("project", "Project files")),
-      ]);
+      const docs = source.docs();
+      const [tools, project] = yield* Effect.all(
+        [
+          prompts.installed.pipe(
+            Effect.flatMap((installed) => attempt(async () => [toolNotes(installed)])),
+            orNote("tools", "Tool notes"),
+          ),
+          checkout === null
+            ? Effect.succeed([])
+            : projectFiles(provider, checkout).pipe(orNote("project", "Project files")),
+        ],
+        { concurrency: "unbounded" },
+      );
       const global = docs
         .filter((doc) => doc.enabled && doc.body.trim() !== "")
         .map((doc) => ({
@@ -159,7 +180,14 @@ export function previewHandlers(bb: BbPluginApi, store: SourceStore, read: Read)
               when: null,
             })),
         ],
-      };
-    },
+      } satisfies PreviewResult;
+    }),
   };
+});
+
+/** Everything an agent on a machine, model and checkout would read, in order. */
+export class Preview extends Context.Service<Preview, Effect.Success<typeof make>>()(
+  "agent-instructions/server/Preview",
+) {
+  static readonly layer = Layer.effect(Preview, make);
 }

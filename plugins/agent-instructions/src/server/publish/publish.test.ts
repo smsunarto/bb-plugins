@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -15,12 +15,15 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { Layer } from "effect";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { within } from "../test/within.ts";
 import { treeSha } from "../../core/tree-sha.ts";
-import { openPublisher, publishesSettled } from "./publisher.ts";
-import { publish, PublishStopped, type PublishSource } from "./user-tier.ts";
+import { openService } from "../test/service.ts";
+import * as publisherModule from "./publisher.ts";
+import { turnsEnded } from "./turns.ts";
+import { pluginFolder, publish, PublishStopped, type PublishSource } from "./user-tier.ts";
 
 const PLUGIN = "agent-instructions";
 const cleanup: string[] = [];
@@ -296,24 +299,40 @@ function held(source: PublishSource) {
 }
 
 const warnings: string[] = [];
-const pluginApi = (dir: string) =>
-  ({
-    server: { experimental_dataDir: dir },
-    pluginId: PLUGIN,
-    log: { warn: (message: string) => warnings.push(message) },
-  }) as never;
 
-describe("openPublisher", () => {
+/** One plugin instance's publisher on `dir`, on a runtime of its own as in bb. */
+function openPublisher(
+  dir: string,
+  source: PublishSource,
+  { graceMs = 1_000, module = publisherModule } = {},
+) {
+  const bb = { server: { experimental_dataDir: dir }, pluginId: PLUGIN } as never;
+  return openService(
+    module.Publisher,
+    Layer.effect(module.Publisher, module.makePublisher(bb, source, { graceMs })),
+    { warn: (message) => void warnings.push(message) },
+  );
+}
+
+/** The module and all it imports, loaded again, as bb does for a reload's new instance. */
+async function freshCopy(): Promise<typeof publisherModule> {
+  vi.resetModules();
+  const copy = await import("./publisher.ts");
+  expect(copy.makePublisher).not.toBe(publisherModule.makePublisher);
+  return copy;
+}
+
+describe("Publisher", () => {
   test("stop ends a running publish before it links anything and refuses new runs", async () => {
     const dir = await dataDir();
     const { source, reached, release } = held(v1());
-    const publisher = openPublisher(pluginApi(dir), source);
+    const publisher = await openPublisher(dir, source);
 
     // Outcomes are taken at once: stop rejects a queued run synchronously.
     const running = publisher.run().catch((error: unknown) => error);
     const queued = publisher.run().catch((error: unknown) => error);
     await reached;
-    const stopped = publisher.stop(1_000);
+    const stopped = publisher.stop();
     release();
 
     expect(await running).toBeInstanceOf(PublishStopped);
@@ -338,33 +357,31 @@ describe("openPublisher", () => {
         return new Promise<never>(() => {});
       },
     };
-    const publisher = openPublisher(pluginApi(dir), stuck);
+    const publisher = await openPublisher(dir, stuck, { graceMs: 50 });
     const running = publisher.run().catch((error: unknown) => error);
     await reached.opened;
 
-    expect(await within(publisher.stop(50).then(() => "stopped"))).toBe("stopped");
+    expect(await within(publisher.stop().then(() => "stopped"))).toBe("stopped");
     expect(await within(running)).toBeInstanceOf(PublishStopped);
     expect(warnings).toHaveLength(1);
 
-    const copy = (await import(`./publisher.ts?${"copy-hang"}`)) as typeof import("./publisher.ts");
-    const fresh = copy.openPublisher(pluginApi(dir), catalog({}, ["Global C"]));
+    const module = await freshCopy();
+    const fresh = await openPublisher(dir, catalog({}, ["Global C"]), { module });
     expect(await within(fresh.run().then((report) => report.agentsMd))).toBe("linked");
   });
 
   test("stop rejects this instance's queued runs at once and waits for no other instance", async () => {
     const dir = await dataDir();
-    const copy = (await import(
-      `./publisher.ts?${"copy-queue"}`
-    )) as typeof import("./publisher.ts");
+    const module = await freshCopy();
     const other = held(v1());
-    const newer = copy.openPublisher(pluginApi(dir), other.source);
-    const older = openPublisher(pluginApi(dir), v1());
+    const newer = await openPublisher(dir, other.source, { module });
+    const older = await openPublisher(dir, v1());
 
     const newerRun = newer.run();
     await other.reached;
     // Queued behind the other instance's run, which is held.
     const queued = older.run().catch((error: unknown) => error);
-    expect(await within(older.stop(1_000).then(() => "stopped"))).toBe("stopped");
+    expect(await within(older.stop().then(() => "stopped"))).toBe("stopped");
     expect(await within(queued)).toBeInstanceOf(PublishStopped);
 
     other.release();
@@ -373,9 +390,7 @@ describe("openPublisher", () => {
 
   test("publishers on one data dir, even from separate module copies, never overlap", async () => {
     const dir = await dataDir();
-    // bb imports a fresh copy of the module for a reload's new instance.
-    const copy = (await import(`./publisher.ts?${"copy"}`)) as typeof import("./publisher.ts");
-    expect(copy.openPublisher).not.toBe(openPublisher);
+    const module = await freshCopy();
 
     const first = held(v1());
     const order: string[] = [];
@@ -387,8 +402,8 @@ describe("openPublisher", () => {
         return next.publishable();
       },
     };
-    const older = openPublisher(pluginApi(dir), first.source);
-    const newer = copy.openPublisher(pluginApi(dir), second);
+    const older = await openPublisher(dir, first.source);
+    const newer = await openPublisher(dir, second, { module });
 
     const firstRun = older.run().then((report) => {
       order.push("first finished");
@@ -413,9 +428,7 @@ describe("openPublisher", () => {
 describe("publish chain across instances", () => {
   test("stopping one instance never lets the other's next run overlap its running one", async () => {
     const dir = await dataDir();
-    const copy = (await import(
-      `./publisher.ts?${"copy-overlap"}`
-    )) as typeof import("./publisher.ts");
+    const module = await freshCopy();
     // The new instance's catalog: beta on at first, then the user disables it.
     let betaOn = true;
     let doc = "DOC_V1";
@@ -441,17 +454,17 @@ describe("publish chain across instances", () => {
       },
     };
     const track = <T>(run: Promise<T>) => run.finally(() => running--);
-    const older = openPublisher(pluginApi(dir), catalog({}));
-    const current = copy.openPublisher(pluginApi(dir), newer);
+    const older = await openPublisher(dir, catalog({}));
+    const current = await openPublisher(dir, newer, { module });
 
     const boot = track(current.run());
     await reached.opened;
     // A late run on the old instance, queued behind the boot publish, then its dispose.
     const late = older.run().catch((error: unknown) => error);
-    expect(await within(older.stop(1_000).then(() => "stopped"))).toBe("stopped");
+    expect(await within(older.stop().then(() => "stopped"))).toBe("stopped");
     expect(await late).toBeInstanceOf(PublishStopped);
     let settled = false;
-    void publishesSettled(dir, PLUGIN).then(() => (settled = true));
+    void turnsEnded(pluginFolder(dir, PLUGIN)).then(() => (settled = true));
 
     betaOn = false;
     doc = "DOC_V2";

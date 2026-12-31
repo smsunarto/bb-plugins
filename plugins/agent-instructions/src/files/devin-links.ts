@@ -367,7 +367,11 @@ async function reconcileSkills(args: {
   return outcome;
 }
 
-async function runDevinPublish(input: DevinPublishInput): Promise<DevinPublishReport> {
+/**
+ * Makes one host's Devin config directory match the catalog. Runs on the same
+ * directory share its staging folder, so callers run them one at a time.
+ */
+export async function linkDevin(input: DevinPublishInput): Promise<DevinPublishReport> {
   throwIfAborted(input.signal);
   if (input.devinDir === null) return { status: "skipped", reason: "disabled", devinDir: null };
   const devinDir = resolve(input.devinDir);
@@ -436,32 +440,4 @@ async function runDevinPublish(input: DevinPublishInput): Promise<DevinPublishRe
     conflicts,
     removedTexts,
   };
-}
-
-// One publish chain per Devin config directory, so concurrent publishes on the
-// same host never race their symlinks, text copies, or the shared staging folder.
-const publishChains = new Map<string, Promise<unknown>>();
-
-/** Makes one host's Devin config directory match the catalog, serialized per directory. */
-export function publishDevin(input: DevinPublishInput): Promise<DevinPublishReport> {
-  const key = input.devinDir === null ? "<disabled>" : resolve(input.devinDir);
-  const tail = (publishChains.get(key) ?? Promise.resolve()).then(() => runDevinPublish(input));
-  publishChains.set(
-    key,
-    tail.then(
-      () => undefined,
-      () => undefined,
-    ),
-  );
-  const chain = publishChains.get(key)!;
-  void chain.then(() => {
-    if (publishChains.get(key) === chain) publishChains.delete(key);
-    return undefined;
-  });
-  return tail;
-}
-
-/** Test seam: resolves once every publish queued so far on `devinDir` has settled. */
-export async function devinPublishesSettled(devinDir: string): Promise<void> {
-  await publishChains.get(resolve(devinDir));
 }

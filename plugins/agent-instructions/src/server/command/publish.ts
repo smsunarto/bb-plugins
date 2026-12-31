@@ -1,10 +1,14 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
+import { Effect } from "effect";
 import {
   type PublishReport,
   type PublishFindings,
   publishFindings,
 } from "../../core/publish-findings.ts";
-import type { AgentInstructionsContext } from "../context.ts";
+import { DevinPublisher } from "../publish/devin.ts";
+import { Publisher } from "../publish/publisher.ts";
+import type { Run } from "../services.ts";
+import { SourceStore } from "../source/store.ts";
 
 const AGENTS_MD: Record<PublishReport["agentsMd"], string> = {
   linked: "published",
@@ -15,31 +19,29 @@ const AGENTS_MD: Record<PublishReport["agentsMd"], string> = {
   conflict: "not published: AGENTS.md is a file this plugin did not make",
 };
 
-export function publishLines(report: PublishReport, findings: PublishFindings): string[] {
-  return [
-    `Published skills: ${report.linked.length} added, ${report.relinked.length} updated, ${report.unlinked.length} removed, ${report.unchanged} unchanged`,
-    `Global instructions: ${AGENTS_MD[report.agentsMd]}`,
-    ...findings.problems.map((p) => `Problem: ${p}`),
-    ...findings.warnings.map((w) => `Warning: ${w}`),
-  ];
-}
+const publishLines = (report: PublishReport, findings: PublishFindings): string[] => [
+  `Published skills: ${report.linked.length} added, ${report.relinked.length} updated, ${report.unlinked.length} removed, ${report.unchanged} unchanged`,
+  `Global instructions: ${AGENTS_MD[report.agentsMd]}`,
+  ...findings.problems.map((p) => `Problem: ${p}`),
+  ...findings.warnings.map((w) => `Warning: ${w}`),
+];
 
-export function publishCommand(ctx: AgentInstructionsContext) {
-  return cliCommand({
+export const publishCommand = (run: Run) =>
+  cliCommand({
     summary: "Publish the source folder's skills and global instructions to bb's user tier",
     options: { json: { type: "boolean", description: "Print the result as JSON" } },
-    async run({ options }) {
-      await ctx.store.reloadFromDisk("disk");
-      const report = await ctx.publisher.run();
-      // Devin publishing must never keep bb's own tier from publishing.
-      await ctx.publishDevin().catch((error: unknown) => {
-        ctx.bb.log.warn(`devin sync: publishing failed: ${(error as Error).message}`);
-      });
-      const findings = publishFindings(report, ctx.store.rulesState().rules);
-      const stdout = options.json
-        ? JSON.stringify({ ...report, ...findings }, null, 2)
-        : publishLines(report, findings).join("\n");
-      return { exitCode: findings.problems.length > 0 ? 1 : 0, stdout: `${stdout}\n` };
-    },
+    run: ({ options }) =>
+      run(
+        Effect.gen(function* () {
+          const store = yield* SourceStore;
+          yield* store.reload;
+          const report = yield* (yield* Publisher).run;
+          yield* (yield* DevinPublisher).run;
+          const findings = publishFindings(report, store.source.rulesState().rules);
+          const stdout = options.json
+            ? JSON.stringify({ ...report, ...findings }, null, 2)
+            : publishLines(report, findings).join("\n");
+          return { exitCode: findings.problems.length > 0 ? 1 : 0, stdout: `${stdout}\n` };
+        }),
+      ),
   });
-}

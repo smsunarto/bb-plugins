@@ -1,10 +1,12 @@
-import { experimental_PluginRpcRefusal as Refusal, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { instructionFiles } from "@bb-plugins/instructions";
+import { Context, Effect, Fiber, FiberMap, Layer, Option } from "effect";
 import { z } from "zod";
-import type { DocumentFile, DocumentSource, StoredDocument } from "../contract/documents.ts";
-import { IMPORTS_AGENTS } from "./preview.ts";
-import { isNotFound } from "../core/not-found.ts";
+import type { DocumentSource } from "../contract/documents.ts";
 import type { MergeState } from "../contract/projects.ts";
+import { isNotFound } from "../core/not-found.ts";
+import { Documents } from "./documents.ts";
+import { attempt, conflict, PluginApi } from "./plugin-api.ts";
+import { IMPORTS_AGENTS } from "./preview.ts";
 
 const files = instructionFiles(import.meta.url);
 
@@ -17,73 +19,94 @@ const lineSet = (markdown: string) =>
   );
 
 /** How many lines of CLAUDE.md the agents that read AGENTS.md never see. */
-export function onlyInClaude(claude: string, agents: string): number {
+function onlyInClaude(claude: string, agents: string): number {
   const shared = lineSet(agents);
   return [...lineSet(claude.replace(IMPORTS_AGENTS, ""))].filter((line) => !shared.has(line))
     .length;
 }
 
-export function projectHandlers(
-  bb: BbPluginApi,
-  read: (file: DocumentFile) => Promise<StoredDocument>,
-) {
-  const starting = new Map<string, Promise<{ threadId: string }>>();
-  const key = ({ hostId, rootPath }: DocumentSource) => `merge:${hostId}:${rootPath}`;
+/** Where the thread that merges this checkout is remembered. */
+const mergeKey = ({ hostId, rootPath }: DocumentSource) => `merge:${hostId}:${rootPath}`;
+
+const make = Effect.gen(function* () {
+  const bb = yield* PluginApi;
+  const { readDocument } = yield* Documents;
 
   /** The merge thread this checkout last started, or null once it is archived or deleted. */
-  async function mergeThread(source: DocumentSource): Promise<MergeState["thread"]> {
-    const id = z.string().safeParse(await bb.storage.kv.get(key(source))).data;
+  const mergeThread = Effect.fnUntraced(function* (source: DocumentSource) {
+    const key = mergeKey(source);
+    const id = z.string().safeParse(yield* attempt(() => bb.storage.kv.get(key))).data;
     if (id === undefined) return null;
-    try {
-      const thread = await bb.sdk.threads.get({ threadId: id });
-      if (thread.archivedAt === null)
-        return {
-          id,
-          state: ["active", "starting"].includes(thread.status) ? "running" : "stopped",
-        };
-    } catch (error) {
-      if (!isNotFound(error)) throw error;
-    }
-    await bb.storage.kv.delete(key(source));
+    const thread = yield* attempt(() => bb.sdk.threads.get({ threadId: id })).pipe(
+      Effect.catchIf(
+        ({ cause }) => isNotFound(cause),
+        () => Effect.succeed(null),
+      ),
+    );
+    if (thread !== null && thread.archivedAt === null)
+      return {
+        id,
+        state: ["active", "starting"].includes(thread.status)
+          ? ("running" as const)
+          : ("stopped" as const),
+      };
+    yield* attempt(() => bb.storage.kv.delete(key));
     return null;
-  }
+  });
 
-  async function mergeState(source: DocumentSource): Promise<MergeState> {
-    const [claude, agents, thread] = await Promise.all([
-      read({ ...source, path: "CLAUDE.md" }),
-      read({ ...source, path: "AGENTS.md" }),
-      mergeThread(source),
-    ]);
+  const mergeState = Effect.fnUntraced(function* (source: DocumentSource) {
+    const [claude, agents, thread] = yield* Effect.all(
+      [
+        readDocument({ ...source, path: "CLAUDE.md" }),
+        readDocument({ ...source, path: "AGENTS.md" }),
+        mergeThread(source),
+      ],
+      { concurrency: "unbounded" },
+    );
     const lines = claude.sha256 === null ? 0 : onlyInClaude(claude.content, agents.content);
-    return { lines, thread };
-  }
+    return { lines, thread } satisfies MergeState;
+  });
+
+  const merge = Effect.fnUntraced(function* (source: DocumentSource) {
+    const { lines, thread } = yield* mergeState(source);
+    if (thread?.state === "running") return { threadId: thread.id };
+    if (lines === 0) return yield* conflict("CLAUDE.md has nothing left to merge.");
+    const { id } = yield* attempt(() =>
+      bb.sdk.threads.spawn({
+        projectId: source.projectId,
+        environment: {
+          type: "host",
+          hostId: source.hostId,
+          workspace: { type: "unmanaged", path: source.rootPath },
+        },
+        title: "Merge CLAUDE.md into AGENTS.md",
+        pluginMetadata: { kind: "merge-claude-md" },
+        prompt: files.read("merge-claude-md", { path: `\`${source.rootPath}\`` }),
+      }),
+    );
+    yield* attempt(() => bb.storage.kv.set(mergeKey(source), id));
+    return { threadId: id };
+  });
+
+  type Merge = ReturnType<typeof merge>;
+  const merges = yield* FiberMap.make<string, Effect.Success<Merge>, Effect.Error<Merge>>();
+  const start = yield* FiberMap.runtime(merges)();
 
   return {
     mergeState,
-    startMerge(source: DocumentSource): Promise<{ threadId: string }> {
-      const running = starting.get(key(source));
-      if (running !== undefined) return running;
-      const run = (async () => {
-        const { lines, thread } = await mergeState(source);
-        if (thread?.state === "running") return { threadId: thread.id };
-        if (lines === 0)
-          throw new Refusal({ code: "conflict", message: "CLAUDE.md has nothing left to merge." });
-        const { id } = await bb.sdk.threads.spawn({
-          projectId: source.projectId,
-          environment: {
-            type: "host",
-            hostId: source.hostId,
-            workspace: { type: "unmanaged", path: source.rootPath },
-          },
-          title: "Merge CLAUDE.md into AGENTS.md",
-          pluginMetadata: { kind: "merge-claude-md" },
-          prompt: files.read("merge-claude-md", { path: `\`${source.rootPath}\`` }),
-        });
-        await bb.storage.kv.set(key(source), id);
-        return { threadId: id };
-      })().finally(() => starting.delete(key(source)));
-      starting.set(key(source), run);
-      return run;
-    },
+    /** Starts the thread that merges this checkout, or names the one already on it. */
+    startMerge: (source: DocumentSource): Merge =>
+      Effect.suspend(() => {
+        const key = mergeKey(source);
+        const running = FiberMap.getUnsafe(merges, key);
+        return Fiber.join(Option.getOrElse(running, () => start(key, merge(source))));
+      }),
   };
+});
+
+/** What a project's checkout still needs, and the thread that does it. */
+export class Projects extends Context.Service<Projects, Effect.Success<typeof make>>()(
+  "agent-instructions/server/Projects",
+) {
+  static readonly layer = Layer.effect(Projects, make);
 }

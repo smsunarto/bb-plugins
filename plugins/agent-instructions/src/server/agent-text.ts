@@ -35,7 +35,7 @@ const TOOL_FILE = new RegExp(
   `^${INSTRUCTIONS_DIR}/${TOOLS_DIR}/([^/]+?)(${TOOL_INSTRUCTIONS_SUFFIX.replace(".", "\\.")})?\\.md$`,
 );
 
-export function classify(path: string): { kind: FileKind; tool: string | null } | null {
+function classify(path: string): { kind: FileKind; tool: string | null } | null {
   if (!path.endsWith(".md"))
     return path.startsWith(`${SKILLS_DIR}/`) && textFilePattern.test(path)
       ? { kind: "reference", tool: null }

@@ -1,5 +1,5 @@
 // Dispose and reload with a publish held part way through. The hold sits in
-// `store.skillFiles`, which only publishing calls, so a store's load and sync
+// `folder.skillFiles`, which only publishing calls, so a folder's load and sync
 // run normally while its publish waits.
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
@@ -8,14 +8,15 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { publishesSettled } from "./publish/publisher.ts";
+import { turnsEnded } from "./publish/turns.ts";
+import { pluginFolder } from "./publish/user-tier.ts";
 import { within } from "./test/within.ts";
-import * as storeModule from "./source/store.ts";
+import * as folderModule from "./source/folder.ts";
 
-type Store = ReturnType<typeof storeModule.openSourceStore>;
+type Folder = ReturnType<typeof folderModule.openSourceFolder>;
 
-/** Every store opened, in order, with how often its publish started. */
-const opened: { store: Store; publishes: number }[] = [];
+/** Every source folder opened, in order, with how often its publish started. */
+const opened: { folder: Folder; publishes: number }[] = [];
 /** When set, the next `skillFiles` call waits until its signal aborts or `release` runs. */
 let hold: {
   reached: () => void;
@@ -23,26 +24,34 @@ let hold: {
   signal?: AbortSignal;
 } | null = null;
 
-/** When true, `idle` never settles, as with a load or disk write that hangs. */
-let stuckIdle = false;
+/** When set, reading the folder waits for it, as on a disk that hangs. */
+let stuck: Promise<void> | null = null;
 
-const realOpen = storeModule.openSourceStore;
-// A pass-through unless a test arms `hold`; bun may share module mocks across files.
-vi.doMock("./source/store.ts", () => ({
-  ...storeModule,
-  openSourceStore(...args: Parameters<typeof realOpen>) {
-    const store = realOpen(...args);
-    const entry = { store, publishes: 0 };
+const realOpen = folderModule.openSourceFolder;
+// A pass-through unless a test arms `hold` or `stuck`.
+vi.doMock("./source/folder.ts", () => ({
+  ...folderModule,
+  openSourceFolder(...args: Parameters<typeof realOpen>) {
+    const folder = realOpen(...args);
+    const entry = { folder, publishes: 0 };
     opened.push(entry);
-    const publishable = store.publishable.bind(store);
-    const skillFiles = store.skillFiles.bind(store);
-    const idle = store.idle.bind(store);
-    store.idle = () => (stuckIdle ? new Promise<void>(() => {}) : idle());
-    store.publishable = () => {
+    const publishable = folder.publishable.bind(folder);
+    const skillFiles = folder.skillFiles.bind(folder);
+    const boot = folder.boot.bind(folder);
+    const reload = folder.reload.bind(folder);
+    folder.boot = async () => {
+      await stuck;
+      return boot();
+    };
+    folder.reload = async () => {
+      await stuck;
+      return reload();
+    };
+    folder.publishable = () => {
       entry.publishes++;
       return publishable();
     };
-    store.skillFiles = async (name, signal) => {
+    folder.skillFiles = async (name, signal) => {
       const armed = hold;
       if (armed && !armed.signal) {
         armed.signal = signal ?? new AbortController().signal;
@@ -54,7 +63,7 @@ vi.doMock("./source/store.ts", () => ({
       }
       return skillFiles(name, signal);
     };
-    return store;
+    return folder;
   },
 }));
 const { createPlugin } = await import("./server.ts");
@@ -74,7 +83,7 @@ function armHold() {
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
   hold = null;
-  stuckIdle = false;
+  stuck = null;
   opened.length = 0;
   for (const fn of cleanup.splice(0).reverse()) await fn();
 });
@@ -126,7 +135,7 @@ test("dispose aborts the running publish at once, and it writes nothing after", 
   expect(existsSync(join(dataDir, "AGENTS.md"))).toBe(false);
 
   const atDispose = await listing(dataDir);
-  await publishesSettled(dataDir, "agent-instructions");
+  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
   expect(await listing(dataDir)).toEqual(atDispose);
 });
 
@@ -144,7 +153,7 @@ test("reload stops the old instance's publish, so it never relinks a disabled sk
 
   // Only the new instance's boot publish can still be queued; no fresh publish
   // is started here, since one would hide a rollback.
-  await publishesSettled(dataDir, "agent-instructions");
+  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
   expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
   expect(existsSync(join(dataDir, "skills/beta"))).toBe(false);
   expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toBe("NEW_DOC\n");
@@ -167,17 +176,40 @@ test("a second instance's publish waits for the first instance's run, while both
   expect(newer.publishes).toBe(0);
 
   held.release();
-  await publishesSettled(dataDir, "agent-instructions");
+  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
   expect(newer.publishes).toBe(1);
 });
 
-test("dispose stops waiting for a store that never goes idle at the dispose deadline", async () => {
-  const { bb, harness } = await catalog("dispose-idle-");
+test("dispose stops waiting for a disk read that hangs at the dispose deadline", async () => {
+  const { bb, harness } = await catalog("dispose-stuck-");
   await createPlugin({ disposeDeadlineMs: 50 })(bb);
-  await publishesSettled(bb.server.experimental_dataDir, "agent-instructions");
-  // As when bb discards a candidate whose `store.load()` still holds the store.
-  stuckIdle = true;
+  await turnsEnded(pluginFolder(bb.server.experimental_dataDir, "agent-instructions"));
+  const release = Promise.withResolvers<void>();
+  cleanup.push(async () => release.resolve());
+  stuck = release.promise;
+  const listing = harness.behavior.runCli(["list"]).catch(() => "refused");
 
   const disposed = harness.lifecycle.dispose().then(() => "disposed");
   expect(await within(disposed)).toBe("disposed");
+  release.resolve();
+  await within(Promise.resolve(listing));
+});
+
+test("an instance bb drops while its source folder still loads ends quietly and writes nothing", async () => {
+  const { dataDir, bb, harness } = await catalog("dispose-loading-");
+  const release = Promise.withResolvers<void>();
+  cleanup.push(async () => release.resolve());
+  stuck = release.promise;
+  const loading = createPlugin({ disposeDeadlineMs: 50 })(bb).then(() => "loaded");
+  await vi.waitFor(() => expect(opened).toHaveLength(1));
+
+  const disposed = harness.lifecycle.dispose().then(() => "disposed");
+  expect(await within(disposed)).toBe("disposed");
+  release.resolve();
+  expect(await within(loading)).toBe("loaded");
+
+  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
+  expect(opened[0]!.publishes).toBe(0);
+  expect(existsSync(join(dataDir, "skills"))).toBe(false);
+  expect(existsSync(join(dataDir, "AGENTS.md"))).toBe(false);
 });

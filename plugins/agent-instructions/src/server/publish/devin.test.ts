@@ -19,7 +19,8 @@ import type { Rule } from "../../core/rules.ts";
 import { createHostEntry } from "../../host.ts";
 import { createPlugin } from "../server.ts";
 import { composeDevinAgentsMd } from "../../core/devin-text.ts";
-import { devinPublishesSettled, publishDevin, resolveDevinDir } from "../../files/devin-links.ts";
+import { linkDevin, resolveDevinDir } from "../../files/devin-links.ts";
+import { turnsEnded } from "./turns.ts";
 
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -68,7 +69,7 @@ async function writeSkill(sourceSkillsDir: string, name: string, body = "") {
 
 function publishInput(
   dirs: { sourceSkillsDir: string; ownDir: string; devinDir: string },
-  overrides: Partial<Parameters<typeof publishDevin>[0]> = {},
+  overrides: Partial<Parameters<typeof linkDevin>[0]> = {},
 ) {
   return {
     sourceSkillsDir: dirs.sourceSkillsDir,
@@ -164,18 +165,18 @@ test("composeDevinAgentsMd returns null when nothing applies", () => {
   expect(composeDevinAgentsMd([{ body: "", enabled: true }], [], "host_x")).toBeNull();
 });
 
-// --- publishDevin ---
+// --- linkDevin ---
 
 test("skips when devinDir is null or missing, without creating it", async () => {
   const dirs = await makePublishDirs();
-  expect(await publishDevin(publishInput(dirs, { devinDir: null }))).toEqual({
+  expect(await linkDevin(publishInput(dirs, { devinDir: null }))).toEqual({
     status: "skipped",
     reason: "disabled",
     devinDir: null,
   });
 
   const missing = join(dirs.root, "no-such-devin");
-  const report = await publishDevin(publishInput(dirs, { devinDir: missing }));
+  const report = await linkDevin(publishInput(dirs, { devinDir: missing }));
   expect(report).toEqual({ status: "skipped", reason: "no-devin-dir", devinDir: resolve(missing) });
   await expect(lstat(missing)).rejects.toMatchObject({ code: "ENOENT" });
 });
@@ -189,7 +190,7 @@ test("links AGENTS.md to a read-only content copy and links enabled skills, pres
   // gamma does not exist on disk at all.
   await mkdir(join(dirs.devinDir, "skills", "gitbutler"), { recursive: true });
 
-  const report = await publishDevin(
+  const report = await linkDevin(
     publishInput(dirs, { agentsMd: "Hello Devin.\n", skills: ["alpha", "beta", "gamma"] }),
   );
   expect(report.status).toBe("synced");
@@ -228,7 +229,7 @@ test("adopts an identical regular AGENTS.md but a hand-edited one is a conflict 
 
   // Seamless adoption: the exact target text already sits there as a regular file.
   await writeText(join(dirs.devinDir, "AGENTS.md"), "Same text.\n");
-  const adopt = await publishDevin(publishInput(dirs, { agentsMd: "Same text.\n" }));
+  const adopt = await linkDevin(publishInput(dirs, { agentsMd: "Same text.\n" }));
   expect(adopt.status).toBe("synced");
   if (adopt.status !== "synced") return;
   expect(adopt.agentsMd).toBe("linked");
@@ -240,7 +241,7 @@ test("adopts an identical regular AGENTS.md but a hand-edited one is a conflict 
   await writeText(join(dirs2.devinDir, "AGENTS.md"), "Hand edited, do not touch.\n");
   await writeText(join(dirs2.devinDir, "skills", "alpha", "SKILL.md"), "user's own skill");
   await writeSkill(dirs2.sourceSkillsDir, "alpha");
-  const conflict = await publishDevin(
+  const conflict = await linkDevin(
     publishInput(dirs2, { agentsMd: "Plugin text.\n", skills: ["alpha"] }),
   );
   expect(conflict.status).toBe("synced");
@@ -257,8 +258,8 @@ test("repeats are unchanged, updates relink and garbage-collect old texts", asyn
   const dirs = await makePublishDirs();
   await writeSkill(dirs.sourceSkillsDir, "alpha");
 
-  await publishDevin(publishInput(dirs, { agentsMd: "Version one.\n", skills: ["alpha"] }));
-  const second = await publishDevin(
+  await linkDevin(publishInput(dirs, { agentsMd: "Version one.\n", skills: ["alpha"] }));
+  const second = await linkDevin(
     publishInput(dirs, { agentsMd: "Version one.\n", skills: ["alpha"] }),
   );
   expect(second.status).toBe("synced");
@@ -267,7 +268,7 @@ test("repeats are unchanged, updates relink and garbage-collect old texts", asyn
   expect(second.unchanged).toBe(1);
   expect(second.linked).toEqual([]);
 
-  const third = await publishDevin(
+  const third = await linkDevin(
     publishInput(dirs, { agentsMd: "Version two.\n", skills: ["alpha"] }),
   );
   expect(third.status).toBe("synced");
@@ -283,8 +284,8 @@ test("unlinks skills that drop out and AGENTS.md when the text empties", async (
   await writeSkill(dirs.sourceSkillsDir, "alpha");
   await writeSkill(dirs.sourceSkillsDir, "beta");
 
-  await publishDevin(publishInput(dirs, { agentsMd: "Text.\n", skills: ["alpha", "beta"] }));
-  const shrunk = await publishDevin(publishInput(dirs, { agentsMd: "Text.\n", skills: ["beta"] }));
+  await linkDevin(publishInput(dirs, { agentsMd: "Text.\n", skills: ["alpha", "beta"] }));
+  const shrunk = await linkDevin(publishInput(dirs, { agentsMd: "Text.\n", skills: ["beta"] }));
   expect(shrunk.status).toBe("synced");
   if (shrunk.status !== "synced") return;
   expect(shrunk.unlinked).toEqual(["alpha"]);
@@ -292,7 +293,7 @@ test("unlinks skills that drop out and AGENTS.md when the text empties", async (
     code: "ENOENT",
   });
 
-  const emptied = await publishDevin(publishInput(dirs, { agentsMd: null, skills: [] }));
+  const emptied = await linkDevin(publishInput(dirs, { agentsMd: null, skills: [] }));
   expect(emptied.status).toBe("synced");
   if (emptied.status !== "synced") return;
   expect(emptied.agentsMd).toBe("unlinked");
@@ -305,7 +306,7 @@ test("unlinks skills that drop out and AGENTS.md when the text empties", async (
 test("agentsMd null with a foreign or absent AGENTS.md is a no-op", async () => {
   const dirs = await makePublishDirs();
   await writeText(join(dirs.devinDir, "AGENTS.md"), "User file.\n");
-  const report = await publishDevin(publishInput(dirs, { agentsMd: null }));
+  const report = await linkDevin(publishInput(dirs, { agentsMd: null }));
   expect(report.status).toBe("synced");
   if (report.status !== "synced") return;
   expect(report.agentsMd).toBe("none");
@@ -320,7 +321,7 @@ test("sweeps leftover staging files from an interrupted run", async () => {
   await writeText(leftoverDir, "half written");
   await symlink(join(dirs.sourceSkillsDir), leftoverSkill);
 
-  const report = await publishDevin(publishInput(dirs));
+  const report = await linkDevin(publishInput(dirs));
   expect(report.status).toBe("synced");
   await expect(lstat(leftoverDir)).rejects.toMatchObject({ code: "ENOENT" });
   await expect(lstat(leftoverSkill)).rejects.toMatchObject({ code: "ENOENT" });
@@ -426,9 +427,7 @@ test("end to end: sync populates every host's Devin dir with host-specific instr
 
   const synced = await env.harness.behavior.runCli(["sync"]);
   expect(synced.exitCode).toBe(0);
-  await devinPublishesSettled(env.serverDevinDir);
-  await devinPublishesSettled(env.macDevinDir);
-  await devinPublishesSettled(env.otherDevinDir);
+  await turnsEnded(env.serverDevinDir);
 
   // The server host gets global + everywhere + its own rule, never mac's or codex's.
   const serverText = await readDevinAgentsMd(env.serverDevinDir);
@@ -461,9 +460,7 @@ test("end to end: sync populates every host's Devin dir with host-specific instr
   await writeText(join(env.macMirrorDir, "instructions/shared.md"), "Edited on Mac.\n");
   await env.harness.behavior.runCli(["sync"]);
   await env.harness.behavior.runCli(["sync"]);
-  await devinPublishesSettled(env.serverDevinDir);
-  await devinPublishesSettled(env.macDevinDir);
-  await devinPublishesSettled(env.otherDevinDir);
+  await turnsEnded(env.serverDevinDir);
 
   expect(await readDevinAgentsMd(env.serverDevinDir)).toContain("Edited on Mac.");
   expect(await readDevinAgentsMd(env.macDevinDir)).toContain("Edited on Mac.");
@@ -473,9 +470,7 @@ test("end to end: sync populates every host's Devin dir with host-specific instr
   await writeText(join(env.serverSourceDir, "skills/alpha/.disabled"), "");
   await env.harness.behavior.runCli(["sync"]);
   await env.harness.behavior.runCli(["sync"]);
-  await devinPublishesSettled(env.serverDevinDir);
-  await devinPublishesSettled(env.macDevinDir);
-  await devinPublishesSettled(env.otherDevinDir);
+  await turnsEnded(env.serverDevinDir);
 
   for (const dir of [env.serverDevinDir, env.macDevinDir, env.otherDevinDir]) {
     await expect(lstat(join(dir, "skills", "alpha"))).rejects.toMatchObject({ code: "ENOENT" });
