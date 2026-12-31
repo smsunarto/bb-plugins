@@ -24,9 +24,8 @@ import {
 import { storedImage, withImageAddresses } from "../src/core/item-images.ts";
 import type { Step } from "../src/core/steps.ts";
 import { clearSessionNotes, stopFormPoll } from "../src/app/banner-actions.tsx";
-import { phoneChose, phoneExpanded } from "../src/app/banner-list.tsx";
+import { captainUi } from "../src/app/captain-ui.ts";
 import { resetDraftCache } from "../src/app/other-drafts.ts";
-import { shipStore } from "../src/app/ship-check.ts";
 
 // jsdom lacks scrollIntoView and pointer capture (used by Radix Select); guard for Node-env contract tests.
 if (typeof Element !== "undefined") {
@@ -307,9 +306,7 @@ export function cleanupBannerTest(): void {
   window.localStorage.clear();
   clearSessionNotes();
   resetDraftCache();
-  phoneExpanded.clear();
-  phoneChose.clear();
-  shipStore.clear();
+  captainUi.clear();
 }
 
 // jsdom lays nothing out: what was measured last is in front. A real browser keeps its own.

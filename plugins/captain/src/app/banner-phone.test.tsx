@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import type { NoteItem, QueueItem } from "../core/queue.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
-import { phoneChose, phoneExpanded } from "./banner-list.tsx";
+import { captainUi } from "./captain-ui.ts";
 import * as A from "../../test/app-fixtures.ts";
 
 const U = A.ui;
@@ -77,7 +77,7 @@ const under = (...ns: number[]) => ns.map((n) => `Under way ${n}`);
 const goTo = ({ slot }: View, threadId: string) =>
   slot.setComposerScope({ kind: "thread", threadId, projectId: "proj_home", environmentId: null });
 /** bb opened again: the page's memory is gone, and what the browser stores is not. */
-const reload = () => (cleanup(), phoneExpanded.clear(), phoneChose.clear());
+const reload = () => (cleanup(), captainUi.clear());
 
 describe("by itself", () => {
   test.each<[string, Partial<Server>, string, string[]]>([

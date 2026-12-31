@@ -3,7 +3,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState }
 import type { AskItem } from "../core/queue.ts";
 import type { ShipHold } from "../core/ship.ts";
 import { usePageVisible } from "./banner-actions.tsx";
-import { createKeyedStore } from "./collapsed-storage.ts";
+import { captainUi } from "./captain-ui.ts";
 import { SurfaceLive } from "./elapsed.tsx";
 import { SETTLE_MS } from "./loading.tsx";
 import { useCaptainMutation } from "./rpc-hooks.ts";
@@ -33,9 +33,6 @@ export type ShipState = {
   failed?: string;
 };
 
-/** What came of Ship on each question of a Captain, by ask id, for the banner and the Overview. */
-export const shipStore = createKeyedStore<ReadonlyMap<string, ShipState>>(new Map());
-
 /** Sends Ship: `ready` when all are known to pass, else with what the user had read against it. */
 export type SendShip = (askIds: string[], ready: boolean, seen?: string) => void;
 
@@ -49,11 +46,12 @@ export function useOneClickShip(
   const { mutate } = useCaptainMutation("shipReady");
   const [said, say] = useState("");
   const send = async (...[askIds, ready, seen]: Parameters<SendShip>) => {
-    const set = (next: (askId: string, cur?: ShipState) => ShipState) =>
-      shipStore.update(
-        captainId,
-        (cur) => new Map([...cur, ...askIds.map((id) => [id, next(id, cur.get(id))] as const)]),
-      );
+    const set = (next: (askId: string, cur?: ShipState) => ShipState) => {
+      const cur = captainUi.get(captainId).ships;
+      captainUi.set(captainId, {
+        ships: new Map([...cur, ...askIds.map((id) => [id, next(id, cur.get(id))] as const)]),
+      });
+    };
     set((_, cur) => ({ ...cur, step: ready ? "shipping" : "checking" }));
     say("Checking…");
     warn(null);

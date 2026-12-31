@@ -3336,16 +3336,11 @@ test("the Overview’s ship question keeps its lines on a phone as its review lo
   const never = () => new Promise<never>(() => {});
   const measured: { strip: number; shimmer: number | null }[] = [];
   for (const state of ["loading", "failed", "again"] as const) {
-    let reads = 0;
+    let answers = state !== "loading";
     const slot = renderOverview(
       { asks: [ship, decision] },
       {
-        shipReview: () => {
-          reads += 1;
-          return state === "loading" || reads > 1
-            ? never()
-            : Promise.reject(new Error("gh is not signed in"));
-        },
+        shipReview: () => (answers ? Promise.reject(new Error("gh is not signed in")) : never()),
       },
     );
     const body = await capture(slot, async (s) => {
@@ -3355,6 +3350,7 @@ test("the Overview’s ship question keeps its lines on a phone as its review lo
       if (state === "loading") return;
       await U.findBtn(s, "Retry checks");
       if (state === "failed") return;
+      answers = false;
       U.clickBtn(s, "Retry checks");
       await U.findBtn(s, "Checking…");
     });

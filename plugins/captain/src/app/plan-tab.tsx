@@ -22,6 +22,7 @@ import {
   useDismiss,
 } from "./banner-dismiss.tsx";
 import { PROSE, SMALL_BOX } from "./banner-tokens.ts";
+import { useCaptainUi } from "./captain-ui.ts";
 import { bannerTitle, isPlanAsk, keepFocusIn, sendingText, useNow } from "./item-controls.tsx";
 import { ItemText, LoadingShimmer } from "./item-text.tsx";
 import { LoadingStatus, useSettled } from "./loading.tsx";
@@ -101,11 +102,11 @@ function Plan(props: { captainId: string; item: AskItem; listed: boolean; refetc
   const covers = useIsCompactViewport();
   const now = useNow([]);
   const state = useItemUi(item.key);
-  const { dismiss, isDismissed, refused } = useDismiss(captainId, [item], {
+  const { dismiss, refused } = useDismiss(captainId, {
     labelOf: bannerTitle,
     refetch,
   });
-  const dismissed = isDismissed(item.key);
+  const dismissed = useCaptainUi(captainId, "dismissed").has(item.key);
   const open = listed && !isSending(item) && !dismissed;
   const refusals = refused.filter(({ key }) => key === item.key);
   const answers = covers && open;

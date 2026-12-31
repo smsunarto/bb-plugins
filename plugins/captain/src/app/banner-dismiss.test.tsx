@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
+import type { ComponentType } from "react";
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import type { AskItem, NoteKind, QueueItem } from "../core/queue.ts";
 import * as A from "../../test/app-fixtures.ts";
@@ -502,15 +503,26 @@ describe("Immediate dismissal", () => {
 
   test("Overview hides an in-flight dismissal in both views", async () => {
     const gate = A.deferred<{ dismissedAt: number }>();
-    await render([decision]);
-    const tab = A.renderCaptainOverview(overview, {
-      rpc: A.buildBannerRpc({ asks: [decision], rpc: { dismiss: () => gate.promise } }),
-    });
-    await U.clickFound(tab, /Pick the cache backend/u);
-    expect(rows()).toEqual([decision.key]);
-    await U.clickFound(await U.findId(tab, "captain-overview"), "Dismiss");
+    // One page draws both, over one cache of what was read.
+    const Banner = banner.component as ComponentType;
+    const Overview = overview.component as unknown as ComponentType<Record<string, unknown>>;
+    const component = () => (
+      <>
+        <Banner />
+        <Overview threadId={CAPTAIN} environment={null} />
+      </>
+    );
+    const { slot: tab } = A.renderCaptainBanner(
+      { ...banner, component },
+      { asks: [decision], rpc: { dismiss: () => gate.promise } },
+    );
+    await waitFor(() => expect(rows()).toEqual([decision.key]));
+    const panel = await U.findId(tab, "captain-overview");
+    await U.clickFound(panel, /Pick the cache backend/u);
+    await U.clickFound(panel, "Dismiss");
     await U.expectRpc(tab, "dismiss", [A1]);
     expect(rows()).toEqual([]);
+    U.noText(panel, "Pick the cache backend");
     gate.resolve({ dismissedAt: NOW });
   });
 

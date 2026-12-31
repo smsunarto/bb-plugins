@@ -56,7 +56,7 @@ import {
   type ItemRead,
 } from "./banner-dismiss.tsx";
 import { useSeeNote } from "./banner-notes.tsx";
-import { createKeyedStore } from "./collapsed-storage.ts";
+import { captainUi, useCaptainUi } from "./captain-ui.ts";
 import { ASK_END, Fact, FOLDED_ROW, ROW_EDGE, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
 import { goesToStep, isStepsAsk } from "./banner-steps.tsx";
 import { BANNER_PRIMARY, FOCUS_OUTLINE, SMALL_BOX, TOUCH_ROW } from "./banner-tokens.ts";
@@ -78,7 +78,7 @@ import { plural } from "./rpc-hooks.ts";
 import { useDropSecondPress, useMeant } from "./loading.tsx";
 import { ANSWERS, useMovedButtons } from "./moved-buttons.ts";
 import { hasBlocker, isShipAsk, ShipLines } from "./ship-ask.tsx";
-import { shipStore, useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
+import { useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
 import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
 import { TASK_TONE_CLASS } from "./task-tone.ts";
@@ -103,20 +103,12 @@ export type BannerListProps = {
 const keyOf = ({ key }: QueueItem) => key;
 const NOTHING: ReadonlySet<string> = new Set();
 
-/**
- * What a phone's banner holds for each Captain as long as bb stays loaded, across a visit to
- * another thread: whether its lists show all their rows, and whether a row was opened or closed
- * since, without which one left open earlier stays closed. bb opened again starts with two rows.
- */
-export const phoneExpanded = createKeyedStore(false);
-export const phoneChose = createKeyedStore(false);
-
 /** Which row is open, kept across a remount of the pane. */
 type Chosen = [string | null, (key: string | null) => void];
 function useSelectedKey(captainId: string, phone: boolean): Chosen {
   const storageKey = `captain.banner.selected.${captainId}`;
   const [selected, setSelected] = useState(() => {
-    if (phone && !phoneChose.get(captainId)) return null;
+    if (phone && !captainUi.get(captainId).phoneChose) return null;
     try {
       return window.sessionStorage.getItem(storageKey);
     } catch {
@@ -126,7 +118,7 @@ function useSelectedKey(captainId: string, phone: boolean): Chosen {
   const select = useCallback(
     (key: string | null) => {
       setSelected(key);
-      phoneChose.set(captainId, true);
+      captainUi.set(captainId, { phoneChose: true });
       try {
         if (key === null) window.sessionStorage.removeItem(storageKey);
         else window.sessionStorage.setItem(storageKey, key);
@@ -220,10 +212,9 @@ const TAB_LABEL: Record<TabId, string> = {
 /** The queue as the banner's lists, with answers the server holds but the read does not show yet. */
 function useLists({ captainId, prepared, tasks, refetch }: BannerListProps) {
   const [recorded, setRecorded] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const dismissal = useDismiss(captainId, prepared.items, { labelOf: bannerTitle, refetch });
-  const { shown } = dismissal;
+  const dismissal = useDismiss(captainId, { labelOf: bannerTitle, refetch });
   const { needs, updates } = useMemo(() => {
-    const items = shown.map((item) =>
+    const items = prepared.items.map((item) =>
       item.kind === "ask" && item.answer === null && recorded.has(item.id)
         ? { ...item, answer: recorded.get(item.id)! }
         : item,
@@ -232,7 +223,7 @@ function useLists({ captainId, prepared, tasks, refetch }: BannerListProps) {
       needs: groupQueue(items.filter(needsUser)),
       updates: items.filter((item) => !needsUser(item)),
     };
-  }, [shown, recorded]);
+  }, [prepared.items, recorded]);
   const running = useMemo(() => {
     const asked = new Set(
       needs.flatMap((item) => (item.kind === "ask" && isShipAsk(item) ? [item.task] : [])),
@@ -316,7 +307,7 @@ function useFold(
   /** `openAt`: the place of the row that is open, or -1. */
   { phone, openAt, select }: { phone: boolean; openAt: number; select: Chosen[1] },
 ) {
-  const few = !phoneExpanded.use(captainId) && phone;
+  const few = !useCaptainUi(captainId, "phoneExpanded") && phone;
   const still = usePrefersReducedMotion();
   return {
     few,
@@ -326,7 +317,7 @@ function useFold(
     onFold: () =>
       slideRows(root?.querySelector<HTMLElement>("[data-captain-body]"), still, () => {
         if (!few && openAt >= FEW) select(null);
-        phoneExpanded.set(captainId, few);
+        captainUi.set(captainId, { phoneExpanded: few });
       }),
   };
 }
@@ -404,7 +395,7 @@ export function BannerList(props: BannerListProps) {
   // A closed row's own button can open a crew thread's form too.
   useFormPollOwner();
   const [notice, setNotice] = useBriefly<string | null>(null);
-  const ships = shipStore.use(captainId);
+  const ships = useCaptainUi(captainId, "ships");
   const { send, said } = useOneClickShip(captainId, setNotice, (id) => onAnswered(id, SHIP_ANSWER));
   const commands = useItemCommands(captainId, null, root, setNotice);
   const phone = useIsCompactViewport();

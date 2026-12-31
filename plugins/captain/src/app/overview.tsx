@@ -76,7 +76,6 @@ import {
 } from "./item-controls.tsx";
 import { FOCUS_OUTLINE, TAP } from "./banner-tokens.ts";
 import {
-  createKeyedStore,
   NO_INPUT,
   readStoredJson,
   useStoredThreadState,
@@ -84,6 +83,7 @@ import {
 } from "./collapsed-storage.ts";
 import { useCaptainQuery } from "./rpc-hooks.ts";
 import { useOneClickShip, type SendShip } from "./ship-check.ts";
+import { captainUi, useCaptainUi } from "./captain-ui.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item } from "@bb-plugins/ui/item";
 import { cn } from "@bb-plugins/ui/utils";
@@ -301,11 +301,11 @@ function useNeedsYou(threadId: string, input: { captainId: string }, visible: bo
     () => prepareQueue(asks.data, crew.data, notes.data, now),
     [asks.data, crew.data, notes.data, now],
   );
-  const dismissal = useDismiss(threadId, prepared.items, {
+  const dismissal = useDismiss(threadId, {
     labelOf: (item) => (item.kind === "note" || item.kind === "ask" ? item.text : item.title),
     refetch: (read) => void { asks, notes, crew }[read].refetch(),
   });
-  const grouped = prepared.group(dismissal.shown).filter(needsUser);
+  const grouped = prepared.group(prepared.items).filter(needsUser);
   const snoozed = useMemo(
     () => snoozedItems([...(asks.data?.items ?? []), ...(crew.data?.items ?? [])], now),
     [asks.data, crew.data, now],
@@ -771,13 +771,6 @@ function Section(p: {
 }
 
 /**
- * Which ask is open, per Captain. Kept outside the component: bb remounts a
- * panel tab when its layout changes, such as when its width crosses a
- * breakpoint, and an answer half-typed must not close under the user.
- */
-const openAskStore = createKeyedStore<string | null>(null);
-
-/**
  * The banner's answer controls on the Overview's 4px grid: an 8px inset around
  * a 16px line and an 8px gap. Draw the outline inside the button so it
  * keeps the same padding and height as the primary action.
@@ -803,7 +796,7 @@ function NeedsYouRows({
   const [expanded, setExpanded] = useState(false);
   const { shown, hidden, folds } = foldNeedsYou(items, {
     expanded,
-    keep: openAskStore.use(captainId),
+    keep: useCaptainUi(captainId, "openItem"),
   });
   // What an answer that shipped left to say: its row is gone, and may have been the last.
   const [warning, warn] = useState<string | null>(null);
@@ -872,7 +865,7 @@ function AskRow({
   onShip: SendShip;
 }) {
   const panel = useId();
-  const open = openAskStore.use(captainId) === item.key;
+  const open = useCaptainUi(captainId, "openItem") === item.key;
   const [error, setError] = useState<string | null>(null);
   const ship = item.kind === "ask" && isShipAsk(item) ? item : null;
   const title = ship ? shipAskTitle(ship.text, ship.task, ship.ship?.taskTitle) : itemTitle(item);
@@ -899,7 +892,7 @@ function AskRow({
           onClick={() => {
             // One that came while this was closed is still to be read.
             if (open) setError(null);
-            openAskStore.set(captainId, open ? null : item.key);
+            captainUi.set(captainId, { openItem: open ? null : item.key });
           }}
         >
           <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
@@ -1096,7 +1089,7 @@ function Answer({
   const dropEarly = useDropEarly(String(closed));
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   const closeLater = (until?: number) => {
-    openAskStore.set(captainId, null);
+    captainUi.set(captainId, { openItem: null });
     commands.later(until);
   };
   return (

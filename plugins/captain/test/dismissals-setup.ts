@@ -1,6 +1,4 @@
-// Refusal notices outlive the pane. Drop them between tests.
+// What this window remembers of a Captain outlives the pane. Forget it between tests.
 import { afterEach } from "vite-plus/test";
-import { resetDismissals } from "../src/app/banner-dismiss.tsx";
-afterEach(() => {
-  resetDismissals();
-});
+import { captainUi } from "../src/app/captain-ui.ts";
+afterEach(() => captainUi.clear());
