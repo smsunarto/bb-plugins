@@ -388,3 +388,16 @@ Archive waits for outstanding answer wakes and held task comments. After six fai
 If the task is permanently gone, its Captain or a terminal operator can run `bb captain maintenance drop-comment <ask-id>` after six failed attempts. This acknowledges only the failed comment. It preserves the answer and leaves any pending wake blocking archive until delivered.
 
 When an archived Captain's schedules need pausing, each failed pause retries separately after 1, 2, 4, 8, then 15 minutes. The delay stays at 15 minutes until recovery. Successful pauses leave the retry queue.
+
+## How the code is laid out
+
+`src/layering.test.ts` checks these rules.
+
+- `src/core`: rules with no I/O, such as roles, queue order, brief and ship rules. It imports only zod.
+- `src/contract`: the RPC contract the app and other plugins read.
+- `src/server`: everything that reads or writes. It runs on Effect; only `runtime.ts` binds Effect to the plugin SDK.
+- `src/app`: the banner and header row, which bb starts with, and the tabs, settings and Adopt dialog, which load after startup.
+
+**Reloads:** bb starts the next instance before it stops the previous one. State that must hold across both, such as the lock on a Captain's writes and the routine messages being sent, is plain data on `globalThis` (`src/server/locks.ts`, `src/server/routines/state.ts`).
+
+**Database:** a Captain has an id of its own (`cap_…`), apart from the thread it runs in, so `switch-model` changes one row of `captains`. Only `src/server/store` sees that id. To change the schema, append a step to `STEPS` in `src/server/store/schema.ts`; each runs once, in one transaction, and the statements in `migrations.ts` never change. An older build cannot read a database a newer one has upgraded.
