@@ -7,41 +7,45 @@
  * files, repo, or target branch from changing task state.
  */
 import { parseColumn } from "./store/sql.ts";
-import { parsePullRequestUrl } from "@bb-plugins/review-request/pull-request-url";
-import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { Effect } from "effect";
-import { z } from "zod";
+import {
+  briefRemoteSaysDirectShip,
+  isLocalReview,
+  outsideFences,
+  parseBriefRemoteLine,
+  parseBriefTargetBranch,
+  readRepoLines,
+  sameRepo,
+} from "../core/brief.ts";
 import {
   derivePrChangeKey,
   FULL_SHA_RE,
-  isSafeRepo,
   shipSummarySchema,
-  type ShipCheckItem,
   type ShipChecks,
-  type ShipCommit,
-  type ShipFile,
-  type ShipFileStatus,
   type ShipHeadMoved,
   type ShipLiveHeadState,
   type ShipPullRequest,
   type ShipReviewResult,
   type ShipSummary,
 } from "../core/ship.ts";
-import { readRemoteBaseMove, type BaseMove, type BaseMoveResult } from "./base-move.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { repoPolicy } from "./repos.ts";
 import { crewOnTask, readCrew, findCaptainRepo, type CrewThread } from "./crew.ts";
 import { errorMessage, httpStatus } from "../core/errors.ts";
 import { attempt, call, deadlineIn, orFail, readOnce, within, type Work } from "./effects.ts";
+import {
+  parseRepoFromPrUrl,
+  UNAVAILABLE_CHECKS,
+  type PullRequestTip,
+  type ShipDataProvider,
+  type ShipRepoInfo,
+} from "./forge.ts";
 import { Refusal, refusal, refuseWith, type Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { type ShipVerdict } from "../core/roles.ts";
 import type { Ask } from "./store.ts";
 import { tasksFor, type TasksTask, type TasksTaskPullRequests } from "./tasks-client.ts";
-
-const execFileAsync = promisify(execFile);
 
 /** Bounded deadline for live GitHub reads behind the banner. */
 const LIVE_DEADLINE_MS = 10_000;
@@ -51,32 +55,9 @@ const CAPTURE_DEADLINE_MS = 10_000;
 const REVIEW_TTL_MS = 15_000;
 /** Max cached review entries kept in memory. */
 const REVIEW_CACHE_MAX = 64;
-const GH_MAX_BUFFER = 16 * 1024 * 1024;
-
-/** Reject leading `-`, `..` path traversal, and empty segments. */
-const SAFE_REF_RE = /^(?!-)(?!.*(?:^|\/)\.\.(?:\/|$))(?!.*\/\/)[A-Za-z0-9._/-]{1,200}$/u;
-
 /** Shared policy for repo list and ship verdicts. */
 export const DIRECT_SHIP_OWNERS = new Set(["smsunarto"]);
 export const DIRECT_SHIP_REPOS = new Set(["argus-labs/game-studio"]);
-
-export type ShipRepoInfo = {
-  nameWithOwner: string;
-  isFork: boolean;
-  /** Parent `<owner>/<name>` when `isFork` is true, else null. */
-  parent: string | null;
-  defaultBranch: string | null;
-};
-
-export type CompareData = {
-  mergeBase: string | null;
-  commits: ShipCommit[];
-  commitsTruncated: boolean;
-  files: ShipFile[];
-  filesTruncated: boolean;
-  totalAdditions: number;
-  totalDeletions: number;
-};
 
 /** The repo a task ships to, and whether its project holds several. */
 export type ShipRepo = { repo: string; several: boolean };
@@ -120,153 +101,12 @@ export type ShipPrepared =
   | { ok: true; classified: ClassifiedShip; detail: string; summary: ShipSummary }
   | { ok: false; blockers: Blocker[] };
 
-export type ShipDataProvider = {
-  hasCommit?: (repo: string, head: string, signal: AbortSignal) => Promise<boolean>;
-  readRepoInfo(repo: string, signal: AbortSignal): Promise<ShipRepoInfo>;
-  readPullRequest(
-    repo: string,
-    prNumber: number,
-    signal: AbortSignal,
-  ): Promise<ShipPullRequest | null>;
-  findPullRequestForHead(
-    repo: string,
-    head: string,
-    signal: AbortSignal,
-  ): Promise<ShipPullRequest | null>;
-  readCompare(
-    repo: string,
-    baseRef: string,
-    head: string,
-    signal: AbortSignal,
-  ): Promise<CompareData>;
-  readChecks(repo: string, head: string, signal: AbortSignal): Promise<ShipChecks>;
-  readBranchHead(repo: string, branch: string, signal: AbortSignal): Promise<string | null>;
-  readBaseMove(repo: string, move: BaseMove, signal: AbortSignal): Promise<BaseMoveResult>;
-};
-
-// ── Pure validators & parsers (exported for direct unit testing) ───────
-
-export { isSafeRepo };
-
-export const isSafeRef = (ref: string): boolean => SAFE_REF_RE.test(ref) && !ref.endsWith("/");
-
-/** Parses an `https://github.com/<owner>/<repo>/pull/<number>` URL via `@bb-plugins/review-request`. */
-export function parseRepoFromPrUrl(url: string): { repo: string; number: number } | null {
-  const parsed = parsePullRequestUrl(url);
-  if (parsed === null) return null;
-  const repo = `${parsed.owner}/${parsed.repo}`;
-  return isSafeRepo(repo) ? { repo, number: parsed.number } : null;
-}
-
 /** Whether a GitHub repo is eligible for direct ship under server policy (never forks). */
 export function isDirectShipRepo(info: Pick<ShipRepoInfo, "nameWithOwner" | "isFork">): boolean {
   if (info.isFork !== false) return false;
   const lower = info.nameWithOwner.toLowerCase();
   const owner = lower.split("/")[0] ?? "";
   return DIRECT_SHIP_OWNERS.has(owner) || DIRECT_SHIP_REPOS.has(lower);
-}
-
-// Continuations use the marker's content column, relative to its parent.
-// Keep original lines for field matching: quoted text cannot set ship policy.
-type Container = number | "quote";
-function continuation(line: string, stack: Container[]) {
-  let depth = 0;
-  for (const container of stack) {
-    if (container === "quote") {
-      const quote = /^ {0,3}> ?/u.exec(line);
-      if (!quote) break;
-      line = line.slice(quote[0].length);
-    } else {
-      if (line.trim() && !line.startsWith(" ".repeat(container))) break;
-      line = line.slice(container);
-    }
-    depth++;
-  }
-  return { depth, line };
-}
-const thematicBreak = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})$/u;
-function openContainers(line: string, stack: Container[], inParagraph: boolean) {
-  const initialDepth = stack.length;
-  while (line) {
-    const quote = /^ {0,3}> ?/u.exec(line);
-    if (quote) {
-      stack.push("quote");
-      line = line.slice(quote[0].length);
-      continue;
-    }
-    if (thematicBreak.test(line)) break;
-    const marker = /^ {0,3}(?:[-+*]|(\d{1,9})[.)])( +|$)/u.exec(line);
-    if (!marker) break;
-    // CommonMark 5.2: only a nonempty item (ordered start 1) interrupts prose.
-    if (
-      inParagraph &&
-      stack.length === initialDepth &&
-      (marker[0].length === line.length || (marker[1] !== undefined && Number(marker[1]) !== 1))
-    )
-      break;
-    const spaces = marker[2]!.length;
-    const width = marker[0].length - spaces + (spaces >= 1 && spaces <= 4 ? spaces : 1);
-    stack.push(width);
-    line = line.slice(width);
-  }
-  return line;
-}
-function expandTabs(line: string) {
-  if (!line.includes("\t")) return line;
-  let extra = 0;
-  return line.replace(/\t/gu, (_, offset: number) => {
-    const width = 4 - ((offset + extra) % 4);
-    extra += width - 1;
-    return " ".repeat(width);
-  });
-}
-function outsideFences(text: string | null | undefined) {
-  let fence = "";
-  let inParagraph = false;
-  const stack: Container[] = [];
-  const lines: string[] = [];
-  for (const raw of text?.split(/\r\n?|\n/u) ?? []) {
-    const expanded = expandTabs(raw);
-    const { line, depth } = continuation(expanded, stack);
-    if (depth < stack.length) {
-      stack.length = depth;
-      inParagraph = false;
-      fence = "";
-    }
-    if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,}) *$/u.exec(line);
-      if (close?.[1]?.startsWith(fence)) fence = "";
-      continue;
-    }
-    const content = openContainers(line, stack, inParagraph);
-    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(content);
-    if (match && !(match[1]![0] === "`" && match[2]!.includes("`"))) fence = match[1]!;
-    else lines.push(raw);
-    inParagraph =
-      !fence &&
-      !!content.trim() &&
-      !thematicBreak.test(content) &&
-      !/^ {0,3}(?:#{1,6}(?: |$)|[=-]+ *$)/u.test(content);
-  }
-  return lines;
-}
-
-export const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
-/**
- * The repos that `Repo: <owner>/<repo>` lines outside fenced code name, each once, and the lines
- * that begin with `Repo:` but are not exactly that.
- */
-export function readRepoLines(markdown: string | null | undefined) {
-  const repos: string[] = [];
-  const unreadable: string[] = [];
-  for (const line of outsideFences(markdown)) {
-    if (!/^ {0,3}Repo:/iu.test(line)) continue;
-    const value = /^Repo: (\S+)$/u.exec(line.trim())?.[1];
-    if (!value || !isSafeRepo(value)) unreadable.push(line.trim());
-    else if (!repos.some((other) => sameRepo(other, value))) repos.push(value);
-  }
-  return { repos, unreadable };
 }
 
 /**
@@ -333,119 +173,6 @@ export const isProjectDeleted = ({ bb }: Pick<ShipDeps, "bb">, projectId: string
     ),
   );
 
-/** Extracts a standalone `<label>: <value>` line from a task brief, ignoring fenced code blocks. */
-function parseBriefFieldLine(description: string | null | undefined, label: string): string | null {
-  const prefixRe = new RegExp(`^${label}:\\s*(.+?)\\s*$`, "iu");
-  for (const rawLine of outsideFences(description)) {
-    const value = prefixRe.exec(rawLine.trim())?.[1]?.trim();
-    if (value) return value;
-  }
-  return null;
-}
-
-/** Extracts the `Remote:` line from a task brief. */
-export const parseBriefRemoteLine = (description: string | null | undefined): string | null =>
-  parseBriefFieldLine(description, "Remote");
-
-/** Whether a brief's `Remote:` line says `none`: its commits are reviewed in the local checkout. */
-export const isLocalReview = (task: Pick<TasksTask, "description">) =>
-  /^`?none`?(?:$|[.;:]|\s*\()/iu.test(parseBriefRemoteLine(task.description) ?? "");
-
-/**
- * Matches `direct ship` (or `direct-ship`, optionally backticked) followed by
- * end of line or a template delimiter (`:`, `;`, `.`, `(`), rejecting bare
- * trailing words such as `direct ship not allowed` or `? no`.
- */
-const DIRECT_SHIP_LINE_RE = /^`?direct[- ]ship`?(?:$|[.;:]|\s*\()/iu;
-const DIRECT_SHIP_TAIL_NEGATION_RE =
-  /\b(?:not\s+allowed|forbidden|disabled|disallowed|prohibited|do\s+not|don['’]t|never|open\s+a\s+pr)\b/iu;
-
-/**
- * Whether the brief's `Remote:` line authorizes direct ship (bare `direct ship`
- * or the captain-brief template `direct ship: push the branch; no PR`).
- * Rejects prose elsewhere, fenced blocks, and trailing negations.
- */
-export function briefRemoteSaysDirectShip(description: string | null | undefined): boolean {
-  const trimmed = parseBriefRemoteLine(description)?.trim();
-  return (
-    trimmed !== undefined &&
-    DIRECT_SHIP_LINE_RE.test(trimmed) &&
-    !DIRECT_SHIP_TAIL_NEGATION_RE.test(trimmed)
-  );
-}
-
-/** Extracts the branch token from a `Target branch: <name>` line in a task brief. */
-export function parseBriefTargetBranch(description: string | null | undefined): string | null {
-  const line = parseBriefFieldLine(description, "Target branch");
-  if (line === null) return null;
-  const firstToken = line
-    .split(/\s+/u, 1)[0]
-    ?.replace(/^`+|`+$/gu, "")
-    .replace(/[.,;:!?)]+$/u, "");
-  return firstToken && isSafeRef(firstToken) ? firstToken : null;
-}
-
-export type RawCheckRun = {
-  name: string;
-  status: string;
-  conclusion: string | null;
-  html_url?: string | null;
-};
-
-export type RawCommitStatus = {
-  context: string;
-  state: string;
-  target_url?: string | null;
-};
-
-const emptyChecks = (status: "unavailable" | "none"): ShipChecks => ({
-  status,
-  passed: 0,
-  pending: 0,
-  failed: 0,
-  total: 0,
-  items: [],
-});
-export const UNAVAILABLE_CHECKS: ShipChecks = emptyChecks("unavailable");
-export const EMPTY_CHECKS: ShipChecks = emptyChecks("none");
-
-export function summarizeChecks(
-  checkRuns: readonly RawCheckRun[],
-  commitStatuses: readonly RawCommitStatus[],
-): ShipChecks {
-  const https = (url: string | null | undefined) => (url?.startsWith("https://") ? url : null);
-  const items: ShipCheckItem[] = [
-    ...checkRuns.map(({ name, status, conclusion, html_url }): ShipCheckItem => ({
-      name,
-      state:
-        status !== "completed"
-          ? "pending"
-          : conclusion === "success"
-            ? "passed"
-            : conclusion === "neutral" || conclusion === "skipped"
-              ? "neutral"
-              : "failed",
-      url: https(html_url),
-    })),
-    ...commitStatuses.map(({ context, state, target_url }): ShipCheckItem => ({
-      name: context,
-      state: state === "success" ? "passed" : state === "pending" ? "pending" : "failed",
-      url: https(target_url),
-    })),
-  ];
-  if (items.length === 0) return EMPTY_CHECKS;
-  const count = (state: ShipCheckItem["state"]) => items.filter((i) => i.state === state).length;
-  const [passed, pending, failed] = [count("passed"), count("pending"), count("failed")];
-  return {
-    status: failed > 0 ? "failed" : pending > 0 ? "pending" : "passed",
-    passed,
-    pending,
-    failed,
-    total: items.length,
-    items,
-  };
-}
-
 /** Parse a stored `asks.ship_data` JSON string, returning null when absent, invalid, or for another head. */
 export function parseStoredShipSummary(
   raw: string | null,
@@ -455,263 +182,6 @@ export function parseStoredShipSummary(
   return parsed !== null && (expectedHead === null || parsed.head === expectedHead.toLowerCase())
     ? parsed
     : null;
-}
-
-// ── GitHub provider (strictly remote via `gh`, never local crew git) ───
-
-const optStr = z.string().nullable().optional();
-const nonNegInt = z.number().int().nonnegative();
-
-const ghRepoSchema = z.object({
-  nameWithOwner: z.string(),
-  isFork: z.boolean(),
-  parent: z
-    .object({ owner: z.object({ login: z.string() }), name: z.string() })
-    .nullable()
-    .optional(),
-  defaultBranchRef: z.object({ name: z.string() }).nullable().optional(),
-});
-
-const ghPrSchema = z.object({
-  number: z.number().int().positive(),
-  title: z.string(),
-  url: z.string().url(),
-  state: z.string(),
-  isDraft: z.boolean().optional(),
-  baseRefName: z.string(),
-  headRefOid: optStr,
-  headRefName: optStr,
-  headRepositoryOwner: z.object({ id: optStr, login: optStr }).nullable().optional(),
-});
-
-const ghCompareSchema = z.object({
-  merge_base_commit: z.object({ sha: z.string() }).optional(),
-  total_commits: nonNegInt.optional(),
-  commits: z
-    .array(z.object({ sha: z.string(), commit: z.object({ message: z.string() }) }))
-    .default([]),
-  files: z
-    .array(
-      z.object({
-        filename: z.string(),
-        previous_filename: z.string().optional(),
-        status: z.string(),
-        additions: nonNegInt.default(0),
-        deletions: nonNegInt.default(0),
-        patch: z.string().optional(),
-      }),
-    )
-    .default([]),
-});
-
-const ghCheckRunsSchema = z.object({
-  check_runs: z
-    .array(
-      z.object({
-        name: z.string(),
-        status: z.string(),
-        conclusion: z.string().nullable(),
-        html_url: optStr,
-      }),
-    )
-    .default([]),
-});
-
-const ghCommitStatusSchema = z.object({
-  statuses: z
-    .array(z.object({ context: z.string(), state: z.string(), target_url: optStr }))
-    .default([]),
-});
-
-const PR_JSON_FIELDS =
-  "number,title,url,state,isDraft,baseRefName,headRefOid,headRefName,headRepositoryOwner";
-
-function assertSafe(ok: boolean, label: string, value: string): void {
-  if (!ok) throw new Error(`invalid ${label} ${JSON.stringify(value)}`);
-}
-
-const assertRepo = (repo: string) => assertSafe(isSafeRepo(repo), "repository", repo);
-const assertSha = (sha: string) => assertSafe(FULL_SHA_RE.test(sha), "commit sha", sha);
-const assertRef = (ref: string) => assertSafe(isSafeRef(ref), "git ref", ref);
-
-function normalizeFileStatus(raw: string): ShipFileStatus {
-  const lower = raw.toLowerCase();
-  if (lower === "added" || lower === "renamed" || lower === "copied") return lower;
-  return lower === "removed" || lower === "deleted" ? "deleted" : "modified";
-}
-
-function toPullRequest(pr: z.infer<typeof ghPrSchema>): ShipPullRequest {
-  if (!pr.url.startsWith("https://")) {
-    throw new Error(`pull request #${pr.number} has non-HTTPS URL`);
-  }
-  const lower = pr.state.toLowerCase();
-  const state: ShipPullRequest["state"] =
-    lower === "merged" || lower === "closed" ? lower : pr.isDraft === true ? "draft" : "open";
-  const headBranch = pr.headRefName?.trim() || null;
-  const headOwner = pr.headRepositoryOwner?.login?.trim() || null;
-  return {
-    number: pr.number,
-    title: pr.title,
-    url: pr.url,
-    state,
-    baseBranch: pr.baseRefName,
-    headSha: pr.headRefOid?.trim().toLowerCase() || null,
-    ...(headBranch === null ? {} : { headBranch }),
-    ...(headOwner === null ? {} : { headOwner }),
-  };
-}
-
-async function runGh(args: readonly string[], signal: AbortSignal): Promise<string> {
-  const { stdout } = await execFileAsync("gh", [...args], {
-    maxBuffer: GH_MAX_BUFFER,
-    signal,
-    env: { ...process.env, GH_PROMPT_DISABLED: "1" },
-  });
-  return stdout;
-}
-
-const runGhJson = async <S extends z.ZodType>(
-  args: readonly string[],
-  schema: S,
-  signal: AbortSignal,
-): Promise<z.output<S>> => schema.parse(JSON.parse(await runGh(args, signal)));
-
-function parseCompareResponse(data: z.output<typeof ghCompareSchema>): CompareData {
-  const mergeBaseRaw = data.merge_base_commit?.sha.toLowerCase() ?? null;
-  const commits: ShipCommit[] = data.commits.map(({ sha, commit }) => ({
-    sha: sha.toLowerCase(),
-    subject: commit.message.split(/\r?\n/u, 1)[0] ?? "",
-  }));
-  let totalAdditions = 0;
-  let totalDeletions = 0;
-  const files: ShipFile[] = data.files.map((file) => {
-    totalAdditions += file.additions;
-    totalDeletions += file.deletions;
-    const status = normalizeFileStatus(file.status);
-    return {
-      path: file.filename,
-      previousPath: file.previous_filename ?? null,
-      status,
-      additions: file.additions,
-      deletions: file.deletions,
-      binary:
-        file.patch === undefined &&
-        file.additions === 0 &&
-        file.deletions === 0 &&
-        status !== "renamed",
-    };
-  });
-  return {
-    mergeBase: mergeBaseRaw && FULL_SHA_RE.test(mergeBaseRaw) ? mergeBaseRaw : null,
-    commits,
-    commitsTruncated: (data.total_commits ?? commits.length) > commits.length,
-    files,
-    filesTruncated: files.length >= 300,
-    totalAdditions,
-    totalDeletions,
-  };
-}
-
-/** Returns only an open PR whose `headRefOid` matches `head` exactly (never falls back to `list[0]`). */
-export function parseExactHeadPullRequest(raw: string, head: string): ShipPullRequest | null {
-  const list = z.array(ghPrSchema).parse(JSON.parse(raw));
-  const exact = list.find((pr) => pr.headRefOid?.toLowerCase() === head.toLowerCase());
-  return exact === undefined ? null : toPullRequest(exact);
-}
-
-export function createShipDataProvider(): ShipDataProvider {
-  const api = <S extends z.ZodType>(repo: string, path: string, schema: S, signal: AbortSignal) => {
-    assertRepo(repo);
-    return runGhJson(["api", `repos/${repo}/${path}`], schema, signal);
-  };
-  return {
-    async hasCommit(repo, head, signal) {
-      assertSha(head);
-      const { sha } = await api(repo, `commits/${head}`, z.object({ sha: z.string() }), signal);
-      return sha.toLowerCase() === head;
-    },
-    async readRepoInfo(repo, signal) {
-      assertRepo(repo);
-      const info = await runGhJson(
-        ["repo", "view", "--json", "nameWithOwner,isFork,parent,defaultBranchRef", "--", repo],
-        ghRepoSchema,
-        signal,
-      );
-      const parent = info.parent != null ? `${info.parent.owner.login}/${info.parent.name}` : null;
-      const defaultBranch = info.defaultBranchRef?.name ?? null;
-      return {
-        nameWithOwner: info.nameWithOwner,
-        isFork: info.isFork,
-        parent: parent !== null && isSafeRepo(parent) ? parent : null,
-        defaultBranch: defaultBranch !== null && isSafeRef(defaultBranch) ? defaultBranch : null,
-      };
-    },
-    async readPullRequest(repo, prNumber, signal) {
-      assertRepo(repo);
-      return toPullRequest(
-        await runGhJson(
-          ["pr", "view", "-R", repo, "--json", PR_JSON_FIELDS, "--", String(prNumber)],
-          ghPrSchema,
-          signal,
-        ),
-      );
-    },
-    async findPullRequestForHead(repo, head, signal) {
-      assertRepo(repo);
-      assertSha(head);
-      const raw = await runGh(
-        [
-          "pr",
-          "list",
-          "-R",
-          repo,
-          "--state",
-          "open",
-          "--search",
-          head,
-          "--limit",
-          "10",
-          "--json",
-          PR_JSON_FIELDS,
-        ],
-        signal,
-      );
-      return parseExactHeadPullRequest(raw, head);
-    },
-    async readCompare(repo, baseRef, head, signal) {
-      assertRef(baseRef);
-      assertSha(head);
-      const path = `compare/${encodeURIComponent(baseRef)}...${head}`;
-      return parseCompareResponse(await api(repo, path, ghCompareSchema, signal));
-    },
-    async readChecks(repo, head, signal) {
-      assertSha(head);
-      const [runs, statuses] = await Promise.all([
-        api(repo, `commits/${head}/check-runs?per_page=100`, ghCheckRunsSchema, signal),
-        api(repo, `commits/${head}/status`, ghCommitStatusSchema, signal),
-      ]);
-      return summarizeChecks(runs.check_runs, statuses.statuses);
-    },
-    async readBranchHead(repo, branch, signal) {
-      assertRepo(repo);
-      assertRef(branch);
-      try {
-        const refPath = `repos/${repo}/git/ref/heads/${encodeURIComponent(branch)}`;
-        const sha = (await runGh(["api", refPath, "--jq", ".object.sha"], signal))
-          .trim()
-          .toLowerCase();
-        return FULL_SHA_RE.test(sha) ? sha : null;
-      } catch (error) {
-        if (/\b404\b|Not Found/iu.test(errorMessage(error))) return null;
-        throw error;
-      }
-    },
-    async readBaseMove(repo, move, signal) {
-      assertRepo(repo);
-      for (const sha of Object.values(move)) assertSha(sha);
-      return readRemoteBaseMove(`https://github.com/${repo}.git`, move, signal);
-    },
-  };
 }
 
 // ── Crew & Drive helpers shared by classify / legacy backfill ──────────
@@ -746,7 +216,8 @@ export const readTaskCrewInfo = Effect.fnUntraced(function* (
 });
 
 type ClassifiedShip = Extract<ShipClassification, { ok: true }>;
-const isOpenPr = (pr: ShipPullRequest) => pr.state === "open" || pr.state === "draft";
+const isOpenPr = (pr: Pick<ShipPullRequest, "state">) =>
+  pr.state === "open" || pr.state === "draft";
 /** Reads of the forge for one operation, which all end by the same deadline. */
 const forgeReads = (provider: ShipDataProvider, ms: number) =>
   Effect.map(
@@ -770,7 +241,7 @@ export const verifySkippedTip = Effect.fnUntraced(function* (
           f.readBranchHead(target.repo, target.crewBranch, signal),
         ))?.toLowerCase() === head
       : isReviewedPr(
-          yield* forge((f, signal) => f.readPullRequest(target.repo, target.pr.number, signal)),
+          yield* forge((f, signal) => f.readPullRequestTip(target.repo, target.pr, signal)),
           target,
           head,
         );
@@ -783,16 +254,15 @@ export const verifySkippedTip = Effect.fnUntraced(function* (
 
 /** Whether the pull request is still open at the reviewed head, into the reviewed target. */
 const isReviewedPr = (
-  pr: ShipPullRequest | null,
+  tip: PullRequestTip | null,
   target: Extract<ClassifiedShip, { path: "pr" }>,
   head: string,
 ): boolean =>
-  pr !== null &&
-  isOpenPr(pr) &&
-  pr.number === target.pr.number &&
-  pr.headSha?.toLowerCase() === head &&
-  pr.baseBranch === target.targetBranch &&
-  parseRepoFromPrUrl(pr.url)?.repo.toLowerCase() === target.repo.toLowerCase();
+  tip !== null &&
+  isOpenPr(tip) &&
+  tip.headSha?.toLowerCase() === head &&
+  tip.baseBranch === target.targetBranch &&
+  parseRepoFromPrUrl(target.pr.url)?.repo.toLowerCase() === target.repo.toLowerCase();
 
 const unclassified = (why: string) => `cannot classify ship path: ${why}`;
 function refuseClassify(why: string, fix: string): never {
@@ -1391,19 +861,19 @@ const readLiveHead = Effect.fnUntraced(function* (
   snapshot: ShipSummary,
 ): Effect.fn.Return<LiveHeadRead> {
   const { repo, crewBranch } = snapshot;
-  const prNumber = snapshot.path === "direct" ? undefined : snapshot.pr?.number;
+  const known = snapshot.path === "direct" ? null : snapshot.pr;
   if (repo === null) return { status: "unknown" };
-  if (prNumber === undefined && (crewBranch === null || crewBranch === snapshot.targetBranch))
+  if (known === null && (crewBranch === null || crewBranch === snapshot.targetBranch))
     return { status: "unknown" };
   const pr =
-    prNumber === undefined
+    known === null
       ? null
-      : yield* forge((f, signal) => f.readPullRequest(repo, prNumber, signal)).pipe(
+      : yield* forge((f, signal) => f.readPullRequestTip(repo, known, signal)).pipe(
           Effect.orElseSucceed(() => null),
         );
   const prState = pr?.state;
   const raw =
-    prNumber === undefined
+    known === null
       ? yield* forge((f, signal) => f.readBranchHead(repo, crewBranch!, signal)).pipe(
           Effect.orElseSucceed(() => null),
         )
@@ -1414,7 +884,7 @@ const readLiveHead = Effect.fnUntraced(function* (
     ? { status: "matched", prState }
     : {
         status: "moved",
-        moved: { currentHead, source: prNumber === undefined ? "branch" : "pr" },
+        moved: { currentHead, source: known === null ? "branch" : "pr" },
         prState,
       };
 });

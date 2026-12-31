@@ -39,7 +39,8 @@ import type { Captain } from "./registry.ts";
 import { isShipVerdict, SHIP_READY_REVIEWS, type ShipVerdict } from "../core/roles.ts";
 import { actionFields, mergeAction, sameAction } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Answerer, type Ask, type AskKind } from "./store.ts";
-import { parseStoredShipSummary, sameRepo, type ShipRepo } from "./ship-data.ts";
+import { parseStoredShipSummary, type ShipRepo } from "./ship-data.ts";
+import { sameRepo } from "../core/brief.ts";
 import { tasksFor, type Evidence, type TasksTask } from "./tasks-client.ts";
 import { clip, displayWidth } from "../core/width.ts";
 

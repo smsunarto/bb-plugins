@@ -11,7 +11,7 @@ import {
 import { checks } from "../../test/review-round.ts";
 import { asksTag } from "../contract/rpc.ts";
 import { saveRound } from "./rounds.ts";
-import { readRepoLines, sameRepo } from "./ship-data.ts";
+import { readRepoLines, sameRepo } from "../core/brief.ts";
 
 /** Argus: one bb project whose main folder is the monorepo and which also holds the engine. */
 const ARGUS = "proj_argus";

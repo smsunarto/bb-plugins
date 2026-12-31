@@ -18,7 +18,8 @@ import { createRegistry } from "./registry.ts";
 import { createRoutines } from "./routines.ts";
 import { registerRpc } from "./rpc.ts";
 import { captainRuntime } from "./runtime.ts";
-import { createShipDataProvider, createShipService, type ShipDataProvider } from "./ship-data.ts";
+import { createShipDataProvider, type ShipDataProvider } from "./forge.ts";
+import { createShipService } from "./ship-data.ts";
 import { createTaskGuard } from "./spawn.ts";
 import { holdStopped } from "./stopped.ts";
 import { openNotes } from "./notes.ts";
@@ -127,7 +128,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     spawnDeadlineMs: options.spawnDeadlineMs,
     taskGuard: createTaskGuard(),
     routines,
-    ship: createShipService(options.shipData ?? createShipDataProvider()),
+    ship: createShipService(options.shipData ?? createShipDataProvider(bb)),
   };
   // BB queues assignment notices even for muted children. Hold ordinary dispatch
   // through delivery. Explicit Send-now of the verified continuation bypasses hooks.

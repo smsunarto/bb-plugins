@@ -17,7 +17,7 @@ import {
   type ShipPullRequest,
   type ShipReviewResult,
 } from "../core/ship.ts";
-import { parseExactHeadPullRequest, type ShipDataProvider } from "./ship-data.ts";
+import { parseExactHeadPullRequest, type ShipDataProvider } from "./forge.ts";
 import {
   extractCompletedTimelineTurns,
   matchesAskMessage,

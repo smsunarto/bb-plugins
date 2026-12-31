@@ -18,18 +18,19 @@ import { crewState } from "./status.ts";
 import {
   briefRemoteSaysDirectShip,
   isSafeRef,
-  readTaskCrewInfo,
-  type ShipRepoInfo,
   isLocalReview,
   parseBriefTargetBranch,
-  isProjectDeleted,
   readRepoLines,
-  resolveTaskRepo,
   sameRepo,
-  parseRepoFromPrUrl,
+} from "../core/brief.ts";
+import {
+  readTaskCrewInfo,
+  isProjectDeleted,
+  resolveTaskRepo,
   type ShipPrepared,
   type ShipClassification,
 } from "./ship-data.ts";
+import { type ShipRepoInfo, parseRepoFromPrUrl } from "./forge.ts";
 import type { Finding, Round } from "./store/rounds.ts";
 import type { TasksTask } from "./tasks-client.ts";
 
@@ -912,7 +913,7 @@ const verifyLiveTips = Effect.fnUntraced(function* (
       call((signal) => provider.readBranchHead(round.targetRepo, round.baseRef, signal)),
       call((signal) => provider.readBranchHead(round.repo, round.branch, signal)),
       target.path === "pr"
-        ? call((signal) => provider.readPullRequest(target.repo, target.pr.number, signal))
+        ? call((signal) => provider.readPullRequestTip(target.repo, target.pr, signal))
         : Effect.succeed(null),
     ],
     { concurrency: "unbounded" },
@@ -920,9 +921,13 @@ const verifyLiveTips = Effect.fnUntraced(function* (
   if (base?.toLowerCase() !== round.baseSha) return yield* attempt(() => refuseMovedBase(task.key));
   if (head?.toLowerCase() !== round.currentSha) return yield* stop("review head moved");
   if (target.path === "pr") {
-    if (!pr || pr.number !== target.pr.number || (pr.state !== "open" && pr.state !== "draft"))
+    if (!pr || (pr.state !== "open" && pr.state !== "draft"))
       return yield* stop("review PR closed or missing");
-    checkTarget(round, task, { ...target, pr, targetBranch: pr.baseBranch });
+    checkTarget(round, task, {
+      ...target,
+      pr: { ...target.pr, ...pr },
+      targetBranch: pr.baseBranch,
+    });
   }
 });
 

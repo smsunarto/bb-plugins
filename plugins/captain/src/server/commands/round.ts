@@ -10,7 +10,7 @@ import {
 import type { Round } from "../store/rounds.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { isSafeRef } from "../ship-data.ts";
+import { isSafeRef } from "../../core/brief.ts";
 import { advanceRound, saveRound } from "../rounds.ts";
 import { refuseWith, render } from "../output.ts";
 import { call } from "../effects.ts";

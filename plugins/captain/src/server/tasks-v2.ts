@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { httpStatus } from "../core/errors.ts";
+import { httpStatus, pluginGone } from "../core/errors.ts";
 import { TASKS_DEADLINE_MS, TASKS_PLUGIN_ID, TasksError } from "./tasks-client.ts";
 import {
   capabilities,
@@ -54,17 +54,6 @@ export const faultOf = (error: unknown): Fault | undefined =>
 function faulted(fault: Fault, failure: Failure): Failure {
   faults.set(failure.error, fault);
   return failure;
-}
-
-/**
- * bb refused the call itself: the plugin is not installed, or it is disabled or
- * failed to start. bb looks the plugin up before it runs anything, so nothing was written.
- */
-function pluginGone(cause: unknown): Fault | undefined {
-  const code =
-    typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined;
-  if (code === "plugin_not_found") return "missing";
-  return code === "plugin_not_running" ? "stopped" : undefined;
 }
 
 function isMissingRpc(result: Failure): boolean {

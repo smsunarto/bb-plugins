@@ -4,14 +4,12 @@ import { writeDrive, crewSpawns, newCaptain, png, runPass } from "../../test/tes
 import { bound, openTestAsk, refusal, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 import {
   nativeRounds,
-  parseBriefRemoteLine,
-  parseBriefTargetBranch,
-  readRepoLines,
   verifyNativeOwners,
   verifyNativePolicy,
   verifyReviewedHead,
   type ShipClassification,
 } from "./ship-data.ts";
+import { parseBriefRemoteLine, parseBriefTargetBranch, readRepoLines } from "../core/brief.ts";
 import type { Evidence } from "./tasks-client.ts";
 
 const create = "create --project BBP --title Native";

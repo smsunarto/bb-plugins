@@ -11,7 +11,7 @@ import { call, readOnce } from "../effects.ts";
 import { attachReviewer, checkTaskRepo, dispatchRound } from "../rounds.ts";
 import { repoPolicy } from "../repos.ts";
 import { shellWord } from "../asks.ts";
-import { isSafeRef, readRepoLines, sameRepo } from "../ship-data.ts";
+import { isSafeRef, readRepoLines, sameRepo } from "../../core/brief.ts";
 import { roleSources } from "../role-settings.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import type { Effect } from "effect";

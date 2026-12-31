@@ -4,7 +4,7 @@ vi.mock(import("./rounds.ts"), async (original) => ({
   verifyRound: (await import("../../test/verified-round.ts")).verifiedRound,
 }));
 import { describe, expect, test, vi } from "vite-plus/test";
-import type { ShipDataProvider } from "./ship-data.ts";
+import type { ShipDataProvider } from "./forge.ts";
 import type { ShipReviewResult } from "../core/ship.ts";
 import type { ShipReadyResult } from "./ship-ready.ts";
 import {

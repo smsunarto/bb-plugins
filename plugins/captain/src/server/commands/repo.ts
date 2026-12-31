@@ -1,4 +1,5 @@
-import { isSafeRepo, isDirectShipRepo } from "../ship-data.ts";
+import { isSafeRepo } from "../../core/ship.ts";
+import { isDirectShipRepo } from "../ship-data.ts";
 import { cliCommand, type PluginCliContext, type PluginCliResult } from "@get-bb/plugin-sdk";
 import { withCaptainLock } from "../locks.ts";
 import { removeFolder, syncCaptainFolders, type ProjectWithSources } from "../captain-project.ts";

@@ -29,13 +29,8 @@ import {
   VERDICT_FIELDS,
   type VerdictField,
 } from "../../core/roles.ts";
-import {
-  isLocalReview,
-  shipReason,
-  verifySkippedTip,
-  type ShipPrepared,
-  type ShipRepo,
-} from "../ship-data.ts";
+import { isLocalReview } from "../../core/brief.ts";
+import { shipReason, verifySkippedTip, type ShipPrepared, type ShipRepo } from "../ship-data.ts";
 import type { Ask } from "../store.ts";
 import { TasksError, tasksFor, type TasksTask } from "../tasks-client.ts";
 import { call } from "../effects.ts";

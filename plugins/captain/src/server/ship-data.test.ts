@@ -3,11 +3,10 @@ vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
   verifyRound: (await import("../../test/verified-round.ts")).verifiedRound,
 }));
-import { readFileSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { readFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vite-plus/test";
 import {
+  isSafeRepo,
   type ShipCheckItem,
   type ShipChecks,
   type ShipPullRequest,
@@ -15,22 +14,9 @@ import {
   shipOver,
   type ShipSummary,
 } from "../core/ship.ts";
-import {
-  briefRemoteSaysDirectShip,
-  DIRECT_SHIP_OWNERS,
-  DIRECT_SHIP_REPOS,
-  createShipDataProvider,
-  EMPTY_CHECKS,
-  isDirectShipRepo,
-  isSafeRef,
-  isSafeRepo,
-  parseBriefTargetBranch,
-  parseExactHeadPullRequest,
-  parseRepoFromPrUrl,
-  summarizeChecks,
-  type ShipDataProvider,
-  type ShipRepoInfo,
-} from "./ship-data.ts";
+import { briefRemoteSaysDirectShip, isSafeRef, parseBriefTargetBranch } from "../core/brief.ts";
+import { DIRECT_SHIP_OWNERS, DIRECT_SHIP_REPOS, isDirectShipRepo } from "./ship-data.ts";
+import { parseRepoFromPrUrl, type ShipDataProvider, type ShipRepoInfo } from "./forge.ts";
 import {
   attachPr as attachTaskPr,
   captainSession,
@@ -262,71 +248,6 @@ describe("ship-data pure parsers & validators", () => {
     for (const s of no) expect(briefRemoteSaysDirectShip(s), s).toBe(false);
     expect(parseBriefTargetBranch("Target branch: main. Review diffs against it.")).toBe("main");
     expect(parseBriefTargetBranch("Target branch: `release/v2`\n")).toBe("release/v2");
-  });
-
-  test("summarizes CI check runs and commit statuses and drops non-HTTPS URLs", () => {
-    expect(summarizeChecks([], [])).toEqual(EMPTY_CHECKS);
-    const run = (name: string, conclusion: string | null, html_url?: string) => ({
-      name,
-      status: conclusion === null ? "in_progress" : "completed",
-      conclusion,
-      ...(html_url !== undefined && { html_url }),
-    });
-    const passed = summarizeChecks(
-      [run("Lint", "success", "https://gh/1"), run("Test", "success", "http://insecure/2")],
-      [{ context: "React Doctor", state: "success", target_url: "https://gh/3" }],
-    );
-    expect(passed).toMatchObject({ status: "passed", passed: 3, pending: 0, failed: 0, total: 3 });
-    expect(passed.items[1]?.url).toBeNull();
-    for (const [c, want] of [
-      ["success", { status: "pending", passed: 1, pending: 1, failed: 0, total: 2 }],
-      ["failure", { status: "failed", passed: 0, pending: 1, failed: 1, total: 2 }],
-    ] as const)
-      expect(summarizeChecks([run("Lint", c), run("Test", null)], [])).toMatchObject(want);
-  });
-
-  test("parseExactHeadPullRequest matches only exact headRefOid and never falls back to list[0]", () => {
-    const head = "a".repeat(40);
-    const rawPr = (number: number, headRefOid: string, title: string) => ({
-      number,
-      title,
-      url: `https://github.com/${REPO}/pull/${number}`,
-      state: "OPEN",
-      isDraft: false,
-      baseRefName: "main",
-      headRefOid,
-    });
-    const other = rawPr(10, "b".repeat(40), "Unrelated PR");
-    expect(parseExactHeadPullRequest(JSON.stringify([other]), head)).toBeNull();
-    const list = JSON.stringify([other, rawPr(11, head.toUpperCase(), "Exact match")]);
-    expect(parseExactHeadPullRequest(list, head)?.number).toBe(11);
-  });
-
-  test("readRepoInfo validates gh JSON output and rejects missing or non-boolean isFork", async () => {
-    const binDir = mkdtempSync(join(tmpdir(), "captain-gh-test-"));
-    const origPath = process.env["PATH"] ?? "";
-    const provider = createShipDataProvider();
-    const readWith = (extra = "") => {
-      const gh = join(binDir, "gh");
-      const json = `{"nameWithOwner":"smsunarto/demo",${extra}"defaultBranchRef":{"name":"main"}}`;
-      writeFileSync(gh, `#!/bin/sh\nprintf '%s\\n' '${json}'\n`);
-      chmodSync(gh, 0o755);
-      return provider.readRepoInfo("smsunarto/demo", AbortSignal.timeout(5_000));
-    };
-    try {
-      process.env["PATH"] = `${binDir}${delimiter}${origPath}`;
-      for (const extra of ["", '"isFork":"false",'])
-        await expect(readWith(extra)).rejects.toThrow();
-      await expect(readWith('"isFork":false,')).resolves.toEqual({
-        nameWithOwner: "smsunarto/demo",
-        isFork: false,
-        parent: null,
-        defaultBranch: "main",
-      });
-    } finally {
-      process.env["PATH"] = origPath;
-      rmSync(binDir, { recursive: true, force: true });
-    }
   });
 });
 
