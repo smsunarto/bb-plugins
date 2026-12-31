@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { compile } from "tailwindcss";
 import {
   chromium,
+  firefox,
   type Browser,
   type BrowserContext,
   type CDPSession,
@@ -58,8 +59,9 @@ async function css(page: Page): Promise<string> {
 
 async function open(
   touch = false,
+  targetBrowser: Browser = browser,
 ): Promise<{ context: BrowserContext; page: Page; cdp: CDPSession | null }> {
-  const context = await browser.newContext(
+  const context = await targetBrowser.newContext(
     touch ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : {},
   );
   const page = await context.newPage();
@@ -257,4 +259,28 @@ describe("tab focus ring after touch in chromium", () => {
       }
     }, 30_000);
   }
+});
+
+describe("tab focus ring in firefox", () => {
+  test("click suppresses the ring and keyboard navigation restores it", async () => {
+    const ff = await firefox.launch();
+    try {
+      const { context, page } = await open(false, ff);
+      try {
+        await page.click("[data-radix-tab=Presets]");
+        await focusedOn(page, "Presets");
+        expect(await page.evaluate(() => document.activeElement!.matches(":focus-visible"))).toBe(
+          true,
+        );
+        await page.click(kit("Presets"));
+        expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: false });
+        await page.keyboard.press("ArrowRight");
+        expect(await focusedOn(page, "Folders")).toEqual({ tab: "Folders", ring: true });
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await ff.close();
+    }
+  }, 30_000);
 });

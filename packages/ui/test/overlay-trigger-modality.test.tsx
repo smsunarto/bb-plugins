@@ -32,7 +32,9 @@ const { DropdownMenu, DropdownMenuTrigger } = await import("../src/dropdown-menu
 await import("../src/select");
 await import("../src/popover");
 await import("../src/dialog");
-const importTimeListeners = modalityCalls(added);
+const importTimeListeners = (added.mock.calls as ListenerCall[]).filter(
+  ([type]) => type === "keydown" || type === "pointerdown",
+);
 const { cleanup, render } = await import("@testing-library/react");
 
 const SHARED = Symbol.for("bb.overlay-trigger.input-modality");
