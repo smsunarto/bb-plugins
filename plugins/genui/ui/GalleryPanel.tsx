@@ -2,7 +2,8 @@
 // with the example specs in the plugin's gallery/ folder (gallery/<Component>.ui
 // and gallery/<Component>-<variant>.ui), rendered exactly as in a chat reply,
 // so components can be checked without a thread. `/gallery/<Component>` shows
-// one component, `/gallery/<Component>-<variant>` one example. Picks and
+// one component, `/gallery/<Component>-<variant>` one example, and
+// `/gallery/usage` how often agents use each (UsagePanel.tsx). Picks and
 // Form answers only show what they would put in the user's message; there is
 // no thread composer to stage them in.
 //
@@ -11,21 +12,25 @@
 // is laid out at its final size on its first frame; the one listing call
 // brings the sources the route shows; the examples on screen render before the
 // first paint after it; the rest mount one per frame as they come near.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { experimental_lazy, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { compile } from "../core";
 import { COMPONENTS, type ComponentName } from "../core/catalog";
 import type { rpcContract } from "../server";
 import type { GalleryExample } from "./FrameFooter";
-import { GalleryHeader, groupAnchor, type GallerySelection } from "./GalleryHeader";
+import { GalleryHeader, groupAnchor, USAGE_PATH, type GallerySelection } from "./GalleryHeader";
 import { componentsIn, GALLERY_GROUPS } from "./gallery-search";
 import { GALLERY_BLOCK_PREFIX, GALLERY_FILES, GALLERY_IMAGES, queueMount, rememberEntryHeight, reservedEntryHeight, shippedSize } from "./galleryLayout";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
 import { useMotionScope } from "./components/motion";
 import { seedHeight } from "./reservedHeight";
+import { UsageSkeleton } from "./UsageSkeleton";
 import { GalleryDrawingHeight } from "./runtime";
+
+// Replies load this module too, and few of them lead to the Usage page.
+const UsagePanel = experimental_lazy(async () => ({ default: (await import("./UsagePanel")).UsagePanel }));
 
 const PANEL = "gallery";
 const GALLERY_ANSWERS: AnswerTarget = { kind: "gallery" };
@@ -79,21 +84,22 @@ function inScope(file: string, scope: string): boolean {
 }
 
 /** Whether a listing that read sources for `answered` has answered for `scope` too. */
-function covers(answered: string, scope: string): boolean {
+function covers(answered: string, scope: string | null): boolean {
   return answered === "" || answered === scope;
 }
 
 /**
  * The gallery's examples, and the sources of those `scope` shows (a component,
- * one example's base name, or "" for all). `version` changes as sources arrive;
- * `reload` lists them again.
+ * one example's base name, "" for all, or null for a route that shows none, which
+ * asks for nothing). `version` changes as sources arrive; `reload` lists them again.
  */
-function useGalleryListing(scope: string): { listing: Listing; version: number; reload: () => void } {
+function useGalleryListing(scope: string | null): { listing: Listing; version: number; reload: () => void } {
   const rpc = useRpc<typeof rpcContract>();
   const [listing, setListing] = useState<Listing>({ status: "loading" });
   const [generation, setGeneration] = useState(0);
   const [version, setVersion] = useState(0);
   useEffect(() => {
+    if (scope === null) return;
     let live = true;
     const land = ({ names, sources }: { names: string[]; sources: Record<string, string> }) => {
       if (!live) return;
@@ -149,14 +155,19 @@ function useContentWidth(element: RefObject<HTMLElement | null>): number | null 
 /** What `/gallery/<subPath>` shows: `<Component>` that component, `<file>` one example, nothing the index. */
 type Route = { selected: string | null; component: ComponentName | null; file: string | undefined; selection: GallerySelection };
 
-/** What the listing call reads sources for: the route's component or example, or "" for every example. */
-function scopeOf(subPath: string): string {
-  return subPath === "" ? "" : decodeURIComponent(subPath);
+/** What the listing call reads sources for: the route's component or example, "" for every example, or null for none. */
+function scopeOf(subPath: string): string | null {
+  const path = decodeURIComponent(subPath);
+  return path.split("/")[0] === USAGE_PATH ? null : path;
 }
 
 function routeOf(subPath: string, names: readonly string[]): Route {
   const selected = subPath === "" ? null : decodeURIComponent(subPath);
   if (selected === null) return { selected, component: null, file: undefined, selection: { kind: "index" } };
+  const [first, group] = selected.split("/");
+  if (first === USAGE_PATH) {
+    return { selected, component: null, file: undefined, selection: { kind: "usage", group: GALLERY_GROUPS.find((name) => name === group) ?? null } };
+  }
   if (isComponent(selected)) return { selected, component: selected, file: undefined, selection: { kind: "component", name: selected } };
   const file = names.find((name) => base(name) === selected);
   const component = file === undefined ? null : componentOf(file);
@@ -208,7 +219,11 @@ export function GalleryPanel({ subPath }: { subPath: string }) {
           onReload={reload}
         />
         <div ref={body} data-gallery-body="" className="mt-6 flex flex-col gap-10">
-          {failed !== null ? (
+          {route.selection.kind === "usage" ? (
+            <Suspense fallback={<UsageSkeleton scan={null} />}>
+              <UsagePanel group={route.selection.group} onOpen={go} />
+            </Suspense>
+          ) : failed !== null ? (
             <Notice>Couldn&apos;t list the examples: {failed}</Notice>
           ) : (
             <GalleryBody

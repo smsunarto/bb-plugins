@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { compile, evaluate, formatDiagnostics, initialState, type Program } from "./index";
+import { MAX_NESTING, TOO_DEEP } from "./lexer";
 import type { Action, Binding, UiNode, UiState } from "./types";
 
 const EXAMPLE = `$seats = 10
@@ -314,6 +315,25 @@ describe("object keys", () => {
 });
 
 describe("limits", () => {
+  it.each<[string, (levels: number) => string]>([
+    ["templates", (n) => `Text(${"`${".repeat(n)}1${"}`".repeat(n)})`],
+    ["unclosed templates", (n) => "`${".repeat(n)],
+    ["lists", (n) => "[".repeat(n) + "]".repeat(n)],
+    ["components", (n) => "Card(".repeat(n) + ")".repeat(n)],
+    ["prefix operators", (n) => `Text(${"!".repeat(n)}1)`],
+    ["operator chains", (n) => `Text(${"1+".repeat(n)}1)`],
+    ["property chains", (n) => `a = {}\nText(a${".b".repeat(n)})`],
+    ["choices", (n) => `Text(${"1?1:".repeat(n)}1)`],
+  ])("refuses %s nested too deep, however deep, instead of crashing", (_, nested) => {
+    // As deep as the longest spec allows, too.
+    const deepest = Math.floor(19_000 / (nested(101).length - nested(100).length));
+    for (const levels of [MAX_NESTING + 1, deepest]) {
+      const { program, diagnostics } = compile(nested(levels));
+      expect(program).toBeNull();
+      expect(diagnostics.map((one) => one.message)).toContain(TOO_DEEP);
+    }
+  });
+
   it("stops runaway evaluation with an Error node instead of hanging", () => {
     const list = `[${Array.from({ length: 900 }, (_, i) => i).join(",")}]`;
     const { roots, messages } = render(`xs = ${list}

@@ -11,9 +11,14 @@ was last compared with upstream `main` on 2026-12-29, at 0.4.0
   https images, compressed JSON lookups unpacked off the main thread, web cache
   statements compiled once with fewer writes, at most eight threads read at a
   time, snapshot patches read only while they fit, and `bb genui ask --reasoning`.
-- **Not ported:** the `render_ui` tool with its `::ui` directive and rewritten
-  instructions, and the Usage page with `bb genui stats`, which change how the
-  plugin is used. Compressed snapshots in SQLite, since their caps (200 rows,
+- **Ported from 0.4.0 (`f39bc20e6c`), written for this fork:** the `render_ui`
+  tool with its `::ui` line and shorter instructions, and the Usage page with
+  `bb genui stats`. Here `check_ui` and `ui` blocks stay, for places without the
+  tool. A stored UI lives as long as its thread instead of being evicted, only
+  its thread and that thread's forks can read it, and a thread may store 8 MiB.
+  Usage is counted from the replies themselves, so older threads count too, and
+  side chats with them.
+- **Not ported:** compressed snapshots in SQLite, since their caps (200 rows,
   8 MB, 30 days) would drop changes that old replies still show. The shorter
   timeouts, smaller caches and 50-file patch limit. Skipping a stored snapshot's
   re-read on remount, since this fork shows the cached one at once.
@@ -34,14 +39,14 @@ question and no criteria as a Radio question (only the Radio inside a Form),
 and `source:` where no caption shows it is dropped. The retired
 `PullRequest(refs)` still renders, outside every prompt and the gallery: its
 refs as links, with Source Control's state on the one that is the thread's own
-pull request. Each is a warning, and `check_ui` lists warnings on a passing
-block. Unknown names suggest at most three components instead of the whole
+pull request. Each is a warning, and `render_ui` and `check_ui` list warnings on a passing
+UI. Unknown names suggest at most three components instead of the whole
 list, and the failure card scrolls past a fixed height. A closed block that
 doesn't compile shows that card, never the part of it that compiles. A local
 `Number(x)` function reads the number a text input holds, and an `Input`
 bound to a state declared as a number keeps it a number while its text reads
-as one. The compact instructions point to `check_ui` even on providers that defer tools. When a person's thread goes idle on a reply whose `ui` block
-fails to compile, the server asks the agent once, agent-only, to resend it
+as one. The compact instructions point to `render_ui` even on providers that defer tools. When a person's thread goes idle on a reply whose `ui` block
+fails to compile, or whose `::ui` line names no stored UI, the server asks the agent once, agent-only, to resend it
 fixed (not in `bb genui ask` trials); the _Repair broken UI_ setting turns
 this off. Environments reads a worktree's pull request from Source Control's
 `statusForThread` rows for the environment's threads, and watches them while
@@ -80,10 +85,9 @@ Agents in new sessions receive the component index. Only the optional visual pre
 
 ## What an answer looks like
 
-The agent writes a short block in its reply:
+The agent sends a short spec with its `render_ui` tool:
 
-````
-```ui
+```
 $seats = 10
 $plan = "Pro"
 price = $plan == "Pro" ? 29 : 12
@@ -92,7 +96,8 @@ Card("Estimate", [Form([
   Metric("Total", "$" + fmt(price * $seats))
 ])])
 ```
-````
+
+The tool checks the spec and answers with errors to fix, or with a line such as `::ui{id="k3x9m2p7qa"}`. The agent puts that line in its reply, where the UI goes. Where the tool isn't offered, a ` ```ui ` block in the reply shows the same UI.
 
 BB shows a card with a plan switch, a seat slider and a live total. Moving the slider recomputes the total in the page, without another model call. Your first change puts `Plan: Pro` and `Seats: 12` in your message box; every later change keeps those lines up to date, and they reach the agent when you send.
 
@@ -153,7 +158,7 @@ BB shows a card with a plan switch, a seat slider and a live total. Moving the s
   </tr>
 </table>
 
-For anything the components can't express, such as a small game or a simulation, the agent writes an `app` block: a self-contained HTML page that runs in a sandboxed frame with no network access. Apps use BB's theme and an SVG kit for diagrams, keep their `localStorage` with the reply, follow the _Animations_ setting, can put an answer in your message from a click (`genui.answer`), and open full screen or download as an HTML file. Agents get the full contract from `ui_examples(["app"])`, and `check_ui` checks an app before the reply.
+For anything the components can't express, such as a small game or a simulation, the agent sends `render_ui` a self-contained HTML page, or writes it as an `app` block. It runs in a sandboxed frame with no network access. Apps use BB's theme and an SVG kit for diagrams, keep their `localStorage` with the reply, follow the _Animations_ setting, can put an answer in your message from a click (`genui.answer`), and open full screen or download as an HTML file. Agents get the full contract from `ui_examples(["app"])`, and `render_ui` checks an app before the reply.
 
 ## Install
 
@@ -177,6 +182,8 @@ bb genui ask "Plan a two-day trip to Lisbon" --reasoning low
 - **Visual preview.** On the BB server install the matching Chromium shell once with `bunx playwright-core install --only-shell chromium` from this checkout. The plugin needs its workspace dependencies and built app stylesheet. `preview_ui` renders ui and app blocks offline, by default at 768 and 390 CSS pixels, and returns screenshots, dimensions, layout hints and console output. It can also take a width from 240 to 1440 and a dark or light appearance. The screenshot stops at 1,600 px and 1.5 MB. Use the actual BB client to check live data, remote media, host controls and device behavior. Static `check_ui` stays available without Chromium.
 - **Web lookups**, on by default and controlled by the plugin's _Web lookups_ setting. They run on the BB server, never in the page: photo search on Wikimedia Commons (ImageSearch), the lead photo of a Wikipedia article a Map place names (en.wikipedia.org and Commons), place names to coordinates with Photon (Map), map tiles from OpenStreetMap, and https images a UI shows, fetched through a proxy that refuses private addresses. Each service sees your IP address and what is looked up (the search words, the article titles, the place names, the map area), never the rest of the thread. With the setting off, nothing is fetched and the components say so.
 - **Files.** Components read only the thread's workspace, its thread storage and `/tmp`. Screenshots returned from external tool/cache directories must first be copied into one of those locations. `check_ui` verifies local images in Image, Gallery, Compare, Hotspots and Entity with the same sandboxed image loader as the renderer, including missing-file and size failures. It also fetches the https images they show and reports each that does not load; with _Web lookups_ off it skips that. An `http://` image always fails, since only https images render.
+- **Stored UIs.** What `render_ui` stores stays in the plugin's database for as long as its thread exists, up to 8 MiB a thread. Only that thread can show it, and the threads forked from it after it was made.
+- **Usage counts.** The gallery's **Usage** page (the chart button) and `bb genui stats [--all] [--force] [--json]` show which components agents used, and how often. They're counted on your bb server from the replies in its threads. Only component names and counts are kept, and nothing is sent anywhere.
 - **Elsewhere.** `bb genui render` prints a thread's last reply with every UI turned into plain markdown, for the terminal or for tools that read BB's SDK.
 
 ## How it fits into BB

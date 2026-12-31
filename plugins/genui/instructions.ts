@@ -32,7 +32,7 @@ function componentLines(section: "index" | "syntax" | "code-work"): string {
 const actions = Object.entries(ACTIONS)
   .map(([name, spec]) => callSignature(name, spec))
   .join(" ");
-export const UI_INDEX = instructionText.read("tools/check_ui.instructions", {
+export const UI_INDEX = instructionText.read("tools/render_ui.instructions", {
   components: componentLines("index"),
   actions,
 });
@@ -77,7 +77,7 @@ export function assertInstructionLimit(name: string, text: string, maxChars: num
   }
 }
 
-assertInstructionLimit("tools/check_ui.instructions", UI_INDEX, TOOL_INSTRUCTIONS_MAX_CHARS);
+assertInstructionLimit("tools/render_ui.instructions", UI_INDEX, TOOL_INSTRUCTIONS_MAX_CHARS);
 for (const text of [AGENT_INSTRUCTIONS, AGENT_INSTRUCTIONS_WEB_OFF]) {
   assertInstructionLimit("inline-ui", text, PLUGIN_INSTRUCTIONS_MAX_CHARS);
 }

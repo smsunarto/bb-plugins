@@ -1,3 +1,3 @@
-Your last reply has ```ui blocks that don't render; the user sees an error card or a partial block in their place:
+Your last reply has UI that doesn't render; the user sees an error or a partial block in its place:
 {{blocks}}
-Reply with each corrected block, after check_ui reports no errors for it, and one line saying it replaces the broken one. Leave out the rest of your last reply.
+Send each corrected one with render_ui and reply with its `::ui` line, and one line saying it replaces the broken one. Without render_ui, write a ```ui block check_ui reports no errors for. Leave out the rest of your last reply.

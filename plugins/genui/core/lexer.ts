@@ -48,14 +48,30 @@ const ESCAPES: Record<string, string> = {
   n: "\n", t: "\t", r: "\r", "\\": "\\", '"': '"', "'": "'", "`": "`", $: "$",
 };
 
+/** Nesting beyond this is rejected, here and in the parser, so no later tree walk can overflow the stack. */
+export const MAX_NESTING = 100;
+export const TOO_DEEP = "expression is nested too deeply; split it into named values";
+
+class NestingError {
+  constructor(readonly pos: Pos) {}
+}
+
 export function tokenize(source: string, diagnostics: DiagnosticList): Token[] {
-  return new Lexer(source, diagnostics).run(false);
+  try {
+    return new Lexer(source, diagnostics).run(false);
+  } catch (error) {
+    if (!(error instanceof NestingError)) throw error;
+    diagnostics.report(error.pos, TOO_DEEP);
+    return [{ ...error.pos, t: "eof" }];
+  }
 }
 
 class Lexer {
   private i = 0;
   private line = 1;
   private column = 1;
+  /** Templates open around the current position. */
+  private templates = 0;
 
   constructor(
     private readonly src: string,
@@ -240,7 +256,9 @@ class Lexer {
         this.advance(2);
         quasis.push(text);
         text = "";
+        if (++this.templates > MAX_NESTING) throw new NestingError(pos);
         parts.push(this.run(true));
+        this.templates--;
       } else {
         text += c;
         this.advance();

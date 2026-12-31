@@ -1,6 +1,6 @@
 # GenUI
 
-Generative UI renders an assistant reply's ` ```ui ` blocks as live components and its ` ```app ` blocks as sandboxed HTML apps. It also adds a **Gen-UI Gallery** page with every component's examples, four settings, the `bb genui` CLI, and four agent tools for threads a person reads. Inputs recompute in the page. Picks and Form edits are staged into the thread's composer, not sent. `Load(path)` and `Snippet(path, …)` read files from the thread's workspace, its thread storage, or `/tmp`.
+Generative UI renders the `::ui{id="…"}` lines that its `render_ui` tool returns, and an assistant reply's ` ```ui ` blocks, as live components. HTML sent to the tool and ` ```app ` blocks run as sandboxed apps. It also adds a **Gen-UI Gallery** page with every component's examples and a **Usage** page, four settings, the `bb genui` CLI, and five agent tools for threads a person reads. Inputs recompute in the page. Picks and Form edits are staged into the thread's composer, not sent. `Load(path)` and `Snippet(path, …)` read files from the thread's workspace, its thread storage, or `/tmp`.
 
 ## Sub-features
 
@@ -20,14 +20,17 @@ Generative UI renders an assistant reply's ` ```ui ` blocks as live components a
 - `genui-form` stages the whole Form on its first edit (one line per field; an empty field reads `none (options: …)` in the Gallery preview) and keeps it current on later edits. After sending, the fields stay read-only.
 - `genui-load` shows a file's data through `Load("path")` and `Snippet(path, from, to)` for workspace-relative paths, `/tmp` paths and `$BB_THREAD_STORAGE/…`. Any other path fails with `Couldn't load <path>: only files in this thread's workspace, its thread storage or /tmp can be loaded…`.
 - `genui-app` runs a closed ` ```app ` block in an `App` iframe, with **Full screen**/**Close full screen** and **Download as HTML**. An unclosed app shows as source.
-- `genui-directive` renders the retired `::ui{id="…"}` directive. Only its failure notices can be reached, each one quiet line: `This UI isn't available.` for a malformed id, `This UI is no longer available.` for an unknown one, and `This UI couldn't be loaded.` with **Try again** for any other load failure.
+- `genui-directive` renders a `::ui{id="…"}` line from the UI its thread stored, the same as a block would, after a reload and in side chats and forks too. Its failure notices are one quiet line each: `This UI isn't available.` for a malformed id, `This UI is no longer available.` for an unknown one or another thread's, and `This UI couldn't be loaded.` with **Try again** for any other load failure.
 - `genui-setting-animations` turns all motion off with **Animations**. Blocks then carry `data-genui-motion="off"`.
 - `genui-setting-web` turns off the server-side web fetches with **Web lookups**: ImageSearch, Map geocoding and tiles, Wikipedia photos, and https images. Components then show `Web lookups are off`.
-- `genui-setting-repair` controls **Repair broken UI**. When on, a person's thread that goes idle on a reply with a broken ui block gets one agent-only repair prompt.
-- `genui-audience` gives `check_ui`, `ui_examples`, `preview_ui`, `ui_state` and the `# Inline UI` instructions only to threads a person reads: root threads, side chats, and `genui ask` trials. Worker threads with a parent get none.
+- `genui-setting-repair` controls **Repair broken UI**. When on, a person's thread that goes idle on a reply with a broken ui block or a `::ui` line for a UI it never stored gets one agent-only repair prompt.
+- `genui-usage` lists how often agents used each component at `/plugins/genui/gallery/usage`, opened with the chart button on the gallery index, and one group at `/usage/<Group>`. The first count shimmers and says how many threads it has read.
+- `genui-audience` gives `render_ui`, `check_ui`, `ui_examples`, `preview_ui`, `ui_state` and the `# Inline UI` instructions only to threads a person reads: root threads, side chats, and `genui ask` trials. Worker threads with a parent get none.
+- `genui-tool-render-ui` is the `render_ui` agent tool. It answers a passing UI with its `::ui` line, plus any warnings, and a failing one with its errors, storing nothing.
 - `genui-tool-check-ui` is the `check_ui` agent tool (`Checking UI` / `Checked UI`). It reports compile errors, unreadable files and the text version of a ui or app block.
 - `genui-tool-examples` is the `ui_examples` agent tool (`Reading UI examples`). It returns gallery examples and signatures for up to 6 components.
 - `genui-cli-render` is `bb genui render [thread]`. It prints the thread's last reply with its UI turned into markdown.
+- `genui-cli-stats` is `bb genui stats [--all] [--force] [--json]`. It prints the Usage page's numbers.
 - `genui-cli-ask` is `bb genui ask <prompt> [--model] [--provider] [--title]`. It opens a trial subthread and prints its id.
 - `genui-rpc-markdown` is the `render_markdown` RPC, the twin of `render`: any ui text against any thread, rendered as markdown.
 - `genui-code-work` is available through `ui_examples` with the `code-work` topic. A fake turn should get the compact index and a pointer to the topic. Verify the full signatures and report recipes are absent from the prompt.
@@ -41,8 +44,9 @@ Generative UI renders an assistant reply's ` ```ui ` blocks as live components a
 - **Gallery:** the sidebar's **Gen-UI Gallery** nav entry (under **More** in live's mirrored navigation, where it is not pinned), or `$URL/plugins/genui/gallery`. Component pages are `…/gallery/<Component>`, examples `…/gallery/<Component>-<variant>`. Project components take `?thread=<thread-id>`.
 - **Blocks in a thread:** open a thread at `$URL/projects/<project-id>/threads/<thread-id>` whose assistant reply contains a ` ```ui ` or ` ```app ` fence. Agents write these on their own once the plugin is on. A user message's fence stays a code block, because the renderer covers assistant messages only.
 - **Settings:** **Settings → Plugins → Generative UI** (`$URL/settings/plugins/genui`) has **Animations**, **Web lookups**, **Share selections with the agent** and **Repair broken UI**. The keys are `animations`, `webLookups`, `shareSelections` and `uiRepair`.
-- **CLI:** `bb genui render [thread]` and `bb genui ask <prompt>`, from an agent's shell in a BB thread.
-- **Agent tools:** `check_ui`, `ui_examples`, `preview_ui` and `ui_state`, offered to person-read threads.
+- **CLI:** `bb genui render [thread]`, `bb genui stats` and `bb genui ask <prompt>`, from an agent's shell in a BB thread.
+- **Usage:** the chart button on the gallery index, or `$URL/plugins/genui/gallery/usage`.
+- **Agent tools:** `render_ui`, `check_ui`, `ui_examples`, `preview_ui` and `ui_state`, offered to person-read threads.
 
 ## Driving it with agent-browser
 

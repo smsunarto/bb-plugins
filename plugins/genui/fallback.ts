@@ -30,6 +30,7 @@ import {
   type SearchedImage,
 } from "./core/markdown";
 import { projectRequestKey, type ProjectRequest, type ProjectResult } from "./core/project";
+import { replyBlocks, UI_ID, type FindUi, type StoredUi } from "./core/reply";
 import type { UiNode } from "./core/types";
 
 /** Fetches one file a spec reads: parsed for Load, raw text for Snippet. */
@@ -61,62 +62,27 @@ async function rootsMarkdown(roots: readonly UiNode[], find: ImageFinder | undef
   return toMarkdownWithProject(roots, images, new Map(answers), photos);
 }
 
-interface Fence {
-  /** Line indexes of the opening and closing fence lines. */
-  open: number;
-  close: number;
-  language: string;
-  body: string;
-}
-
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)/;
-
-/** Top-level fenced blocks, matching CommonMark's closing rule (same character, at least as long). */
-function findFences(lines: readonly string[]): Fence[] {
-  const fences: Fence[] = [];
-  for (let index = 0; index < lines.length; index++) {
-    const open = FENCE_OPEN.exec(lines[index] ?? "");
-    if (open === null) continue;
-    const marker = open[1] ?? "```";
-    const closing = new RegExp(`^ {0,3}${marker[0] === "`" ? "`" : "~"}{${marker.length},}\\s*$`);
-    let close = index + 1;
-    while (close < lines.length && !closing.test(lines[close] ?? "")) close++;
-    fences.push({
-      open: index,
-      close,
-      language: (open[2] ?? "").toLowerCase(),
-      body: lines.slice(index + 1, close).join("\n"),
-    });
-    index = close;
-  }
-  return fences;
-}
-
-/** A ```ui (or ~~~ui) fence opening anywhere in the text, as findFences reads one. */
-const UI_FENCE_OPEN = /^ {0,3}(?:`{3,}|~{3,})\s*ui(?![A-Za-z0-9_-])/im;
-
 /**
- * Whether the text may hold a ```ui block: one regex test, so a reply without
- * one skips hashing, storage reads and compiling. False means brokenUiBlocks
- * would find nothing.
+ * Local (bb-plugins): the reply's blocks that show an error or drop part of
+ * themselves, numbered from 1 in reply order (apps left out), each with why: a
+ * ```ui block's compile errors, or a `::ui` line the thread has no UI for.
+ * Warnings and unclosed fences don't count.
  */
-export function mayHaveUiBlock(text: string): boolean {
-  return UI_FENCE_OPEN.test(text);
-}
-
-/**
- * Local (bb-plugins): the reply's ```ui blocks that show an error card or
- * drop part of themselves, numbered from 1 in reply order, each with its
- * compile errors. Warnings and unclosed fences don't count.
- */
-export function brokenUiBlocks(text: string): { readonly block: number; readonly errors: string }[] {
-  const lines = text.split("\n");
+export async function brokenBlocks(text: string, hasUi: (id: string) => Promise<boolean>): Promise<{ readonly block: number; readonly errors: string }[]> {
   // An unclosed fence is a cut-off reply, not a broken block.
-  const blocks = findFences(lines).filter((fence) => fence.language === "ui" && fence.close < lines.length);
-  return blocks.flatMap((fence, index) => {
-    const errors = compile(fence.body).diagnostics.filter((diagnostic) => diagnostic.severity === "error");
-    return errors.length === 0 ? [] : [{ block: index + 1, errors: formatDiagnostics(errors) }];
-  });
+  const blocks = replyBlocks(text).filter((block) => block.kind === "directive" || (block.language === "ui" && block.closed));
+  const errors = await Promise.all(
+    blocks.map(async (block) => {
+      if (block.kind === "directive") {
+        // The id goes into a prompt, and a reply can quote anyone: only one of render_ui's form is repeated.
+        if (!UI_ID.test(block.id)) return "This ::ui line has no id, or one render_ui never returns.";
+        // What render_ui stored has passed its checks.
+        return (await hasUi(block.id)) ? "" : `This thread has no UI with the id "${block.id}".`;
+      }
+      return formatDiagnostics(compile(block.source).diagnostics.filter((diagnostic) => diagnostic.severity === "error"));
+    }),
+  );
+  return errors.flatMap((error, index) => (error === "" ? [] : [{ block: index + 1, errors: error }]));
 }
 
 function appPointer(html: string): string {
@@ -133,17 +99,28 @@ async function uiMarkdown(spec: string, load: Loader, find: ImageFinder | undefi
   return rootsMarkdown(roots, find, project);
 }
 
-/** The reply with every ```ui and ```app block replaced by readable markdown. */
-export async function renderReplyMarkdown(text: string, load: Loader, find?: ImageFinder, project?: ProjectReader): Promise<string> {
+/**
+ * The reply with every ```ui and ```app block and `::ui` line replaced by
+ * readable markdown. A line `findUi` finds nothing for says so.
+ */
+export async function renderReplyMarkdown(
+  text: string,
+  load: Loader,
+  find?: ImageFinder,
+  project?: ProjectReader,
+  findUi?: FindUi,
+): Promise<string> {
+  const blocks = replyBlocks(text);
+  if (blocks.length === 0) return text;
   const lines = text.split("\n");
-  const fences = findFences(lines).filter((fence) => fence.language === "ui" || fence.language === "app");
-  if (fences.length === 0) return text;
   const output: string[] = [];
   let next = 0;
-  for (const fence of fences) {
-    output.push(...lines.slice(next, fence.open));
-    output.push(fence.language === "app" ? appPointer(fence.body) : await uiMarkdown(fence.body, load, find, project));
-    next = fence.close + 1;
+  for (const block of blocks) {
+    output.push(...lines.slice(next, block.open));
+    const shown: StoredUi | null = block.kind === "fence" ? block : ((await findUi?.(block.id)) ?? null);
+    if (shown === null) output.push("_This UI is no longer available._");
+    else output.push(shown.language === "app" ? appPointer(shown.source) : await uiMarkdown(shown.source, load, find, project));
+    next = block.close + 1;
   }
   output.push(...lines.slice(next));
   return output.join("\n");
@@ -199,7 +176,7 @@ export async function checkSpec(
   loadImage?: MediaLoader,
   loadVideo?: MediaLoader,
   checkLinkedImage?: MediaLoader,
-): Promise<{ readonly ok: boolean; readonly report: string }> {
+): Promise<{ readonly ok: boolean; readonly report: string; readonly warnings?: string }> {
   const compiled = compile(spec);
   if (compiled.program === null) {
     return { ok: false, report: `The block does not compile:\n${formatDiagnostics(compiled.diagnostics)}` };
@@ -229,8 +206,8 @@ export async function checkSpec(
   const preview = `Text version of what the user will see:\n\n${await rootsMarkdown(roots, find, project)}`;
   // Local (bb-plugins): a passing block still names what compile corrected, so the agent learns the right form.
   const warnings = compiled.diagnostics.filter((d) => d.severity === "warning");
-  const corrected = warnings.length === 0 ? "" : ` It renders, with these warnings; write it that way next time:\n${formatDiagnostics(warnings)}\n\n`;
+  const corrected = warnings.length === 0 ? "" : `It renders, with these warnings; write it that way next time:\n${formatDiagnostics(warnings)}`;
   return problems.length === 0
-    ? { ok: true, report: `No errors.${tried}${corrected || " "}${preview}` }
+    ? { ok: true, report: `No errors.${tried} ${corrected && `${corrected}\n\n`}${preview}`, warnings: corrected }
     : { ok: false, report: `Fix before replying:\n${problems.join("\n")}\n\n${preview}` };
 }

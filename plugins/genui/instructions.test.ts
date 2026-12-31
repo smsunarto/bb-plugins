@@ -54,10 +54,13 @@ describe("agent instructions", () => {
 
   it("carry examples that compile and render without errors", () => {
     const examples = [
-      ...`${AGENT_INSTRUCTIONS}\n${referenceFor("recipes", true)}\n${referenceFor("code-work", true)}`.matchAll(
+      // The thread instructions fence their spec without a language: it goes to render_ui.
+      ...AGENT_INSTRUCTIONS.matchAll(/^```\n([\s\S]*?)\n```/gm),
+      ...`${referenceFor("recipes", true)}\n${referenceFor("code-work", true)}`.matchAll(
         /```ui\n([\s\S]*?)\n```/g,
       ),
     ].map((match) => match[1]);
+    expect(examples[0]).toContain('Card("Window"');
     expect(examples.length).toBeGreaterThan(3);
     for (const example of examples) {
       const compiled = compile(example);

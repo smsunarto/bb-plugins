@@ -1,6 +1,6 @@
 import type { BinaryOperator, Expr, NamedArg, Statement } from "./ast";
 import type { DiagnosticList, Pos } from "./diagnostics";
-import type { Token } from "./lexer";
+import { MAX_NESTING, TOO_DEEP, type Token } from "./lexer";
 
 const PRECEDENCE: Record<string, number> = {
   "??": 1,
@@ -13,9 +13,6 @@ const PRECEDENCE: Record<string, number> = {
 };
 
 const KEYWORDS: Record<string, true | false | null> = { true: true, false: false, null: null };
-
-/** AST depth beyond this is rejected so later tree walks cannot overflow the stack. */
-const MAX_NESTING = 100;
 
 class ParseError {
   constructor(
@@ -128,7 +125,7 @@ class Parser {
 
   /** Counts one level of AST nesting; callers restore `depth` when their subtree is done. */
   private nest(at: Token): void {
-    if (++this.depth > MAX_NESTING) throw new ParseError(at, "expression is nested too deeply; split it into named values");
+    if (++this.depth > MAX_NESTING) throw new ParseError(at, TOO_DEEP);
   }
 
   private expr(): Expr {

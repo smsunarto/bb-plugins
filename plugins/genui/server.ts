@@ -2,14 +2,17 @@ import { videoPlayerResponse } from "@bb-plugins/video-player";
 import { previewThreadVideo, createVideoChecker } from "./video-source";
 // Local fork: tool descriptions are loaded from instructions/tools/.
 import { instructionFiles } from "@bb-plugins/instructions";
-// bb-plugin-genui backend. Agents write ```ui and ```app blocks straight into
-// their replies, so a UI costs no extra model call. The backend:
+// bb-plugin-genui backend. Agents send UI with render_ui, which checks it and
+// returns the `::ui` line their reply carries, or write ```ui and ```app blocks
+// where no tool is at hand. The backend:
+// - stores what render_ui checked, per thread (project/stored-ui.ts),
 // - lists components for human-facing sessions and serves references on demand,
 // - loads the files specs reference with Load(path) and Snippet(path), and
 //   the images Image(path) shows,
 // - renders replies as plain markdown for clients that don't run the UI
 //   (`bb genui render`, the `render_markdown` RPC),
-// - serves UIs stored by the retired show_ui pilot tool,
+// - counts which components replies use (project/usage.ts) for the Usage page
+//   and `bb genui stats`,
 // - does the plugin's only web lookups (web/lookups.ts), behind the
 //   `webLookups` setting: photo search, geocoding, map tiles, https images,
 // - reads the reply's own thread's state from BB (project/source.ts) for
@@ -41,7 +44,10 @@ import { appLibrary } from "./browser-bundle";
 import { APP_LIBRARIES } from "./core/appLibraries";
 import { blockLanguage, blockParameters, registerPreview } from "./preview/tool";
 import { checkApp } from "./core/appLint";
-import { brokenUiBlocks, checkSpec, mayHaveUiBlock, renderReplyMarkdown } from "./fallback";
+import { mayHaveBlocks, UI_ID, uiDirective } from "./core/reply";
+import { asksUser, type UsageStats } from "./core/usage";
+import { createDatabase } from "./db";
+import { brokenBlocks, checkSpec, renderReplyMarkdown } from "./fallback";
 import type { Value } from "./core/types";
 import {
   MAX_PATH_FILTERS,
@@ -63,13 +69,14 @@ import { locatedSchema } from "./web/geocode";
 import { createWebLookups, MAX_TILE_ZOOM } from "./web/lookups";
 import { createProjectSource, projectReader } from "./project/source";
 import { createEnvironmentsSource } from "./project/environments";
+import { createStoredUis } from "./project/stored-ui";
+import { createUsage } from "./project/usage";
+import { usageText } from "./usage-text";
 import { createPluginsSource } from "./project/plugins";
 import { MAX_PLUGIN_CLAIMS } from "./core/plugins";
 import type { EnvironmentDetailResult } from "./core/environments";
 
 const instructionText = instructionFiles(import.meta.url);
-
-const UI_ID = /^[a-z0-9]{10}$/;
 
 /** Bound the person-thread repair allowlist. */
 const MAX_PERSON_THREADS = 10_000;
@@ -122,8 +129,6 @@ function replyKey(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-const storedUiSchema = z.object({ source: z.string() });
-
 // parseDataFile builds the value from JSON/CSV text and rejects anything
 // posing as an interpreter value, so it is plain data on the wire.
 /** LoadFailure (core/data.ts). */
@@ -172,8 +177,11 @@ export const rpcContract = defineRpcContract({
     output: z.string(),
   },
   get_ui: {
-    input: z.object({ id: z.string().regex(UI_ID) }),
-    output: z.object({ source: z.string() }),
+    // Null: this thread has no such UI, and won't: another read answers the same.
+    input: z.object({ threadId: z.string().min(1), id: z.string().regex(UI_ID) }),
+    output: z
+      .object({ source: z.string(), language: z.enum(["ui", "app"]), order: z.number() })
+      .nullable(),
   },
   load_data: {
     // `raw` (Snippet) returns the file's text unparsed.
@@ -298,6 +306,12 @@ export const rpcContract = defineRpcContract({
     input: z.object({ threadId: projectThread, environmentId: z.string().min(1).max(64) }),
     output: z.custom<EnvironmentDetailResult>(),
   },
+  // The Usage page. Each call also starts a count of what changed, so a page polls while one runs.
+  usage_stats: {
+    // `refresh` counts even when a count just finished.
+    input: z.object({ refresh: z.boolean().optional() }).nullish(),
+    output: z.custom<UsageStats>(),
+  },
   // Plugins: BB's state of the plugins a reply names. Not tied to a thread.
   project_plugins: {
     input: z.object({ ids: z.array(z.string().min(1).max(80)).min(1).max(MAX_PLUGIN_CLAIMS) }),
@@ -306,7 +320,8 @@ export const rpcContract = defineRpcContract({
 });
 
 export default async function plugin(bb: BbPluginApi) {
-  const web = createWebLookups(bb);
+  const database = createDatabase(bb);
+  const web = createWebLookups(bb, database);
   registerPreview(bb);
   bb.settings.define(MOTION_SETTINGS);
   const sharing = bb.settings.define({
@@ -322,7 +337,19 @@ export default async function plugin(bb: BbPluginApi) {
   sharing.onChange(({ shareSelections }) => {
     if (!shareSelections) selections.clear();
   });
-  bb.events.on("thread.deleted", ({ thread }) => selections.clear(thread.id));
+  const storedUis = createStoredUis(bb, database);
+  const usage = createUsage(bb, database, storedUis.read);
+  bb.events.on("thread.created", ({ thread }) => storedUis.inherit(thread));
+  bb.events.on("thread.deleted", async ({ thread }) => {
+    selections.clear(thread.id);
+    usage.forget(thread.id);
+    await storedUis.release(thread);
+  });
+  storedUis
+    .sweep()
+    .catch((error: unknown) =>
+      bb.log.warn(`could not catch up on threads made or deleted meanwhile: ${String(error)}`),
+    );
   bb.events.on("thread.archived", ({ thread }) => selections.clear(thread.id));
   bb.agents.registerTool({
     name: "ui_state",
@@ -350,32 +377,58 @@ export default async function plugin(bb: BbPluginApi) {
   const plugins = createPluginsSource(bb.sdk);
   const checkThreadVideo = createVideoChecker(bb);
 
+  /** What a block fails on, or its text version, as its thread would show it. */
+  const checkBlock = async (
+    threadId: string,
+    block: z.infer<typeof blockParameters>,
+  ): Promise<{ ok: boolean; report: string; warnings?: string }> =>
+    blockLanguage(block) === "app"
+      ? checkApp(block.spec)
+      : checkSpec(
+          block.spec,
+          (request) => loadThreadFile(bb, threadId, request.path, request),
+          findImage,
+          projectReader(project, environments, plugins, threadId),
+          (path) => loadThreadImage(bb, threadId, path),
+          (path) => checkThreadVideo(threadId, path),
+          async (url) => {
+            const checked = await web.checkImage(url);
+            // With web lookups off the block says so itself: not the agent's mistake.
+            return checked.ok || checked.off ? { ok: true } : checked;
+          },
+        );
+
   bb.agents.registerTool({
-    name: "check_ui",
-    description: instructionText.read("tools/check_ui"),
-    // Agents call it before every ui or app block, so Antigravity lists it
+    name: "render_ui",
+    description: instructionText.read("tools/render_ui"),
+    // Agents call it for every ui or app block, so Antigravity lists it
     // directly instead of behind bb's tool search.
     experimental_alwaysListed: true,
     instructions: UI_INDEX,
     parameters: blockParameters,
+    presentation: { label: { pending: "Rendering UI", completed: "Rendered UI" }, suppress: true },
+    async execute(block, { threadId }) {
+      const answer = (text: string, isError = false) => ({
+        content: [{ type: "text" as const, text }],
+        isError,
+      });
+      const checked = await checkBlock(threadId, block);
+      if (!checked.ok) return answer(checked.report, true);
+      const ui = { source: block.spec, language: blockLanguage(block) };
+      const id = await storedUis.save(threadId, ui);
+      if (id === null) return answer(instructionText.read("render-full"), true);
+      const line = uiDirective(id, asksUser(ui));
+      return answer(checked.warnings ? `${line}\n\n${checked.warnings}` : line);
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "check_ui",
+    description: instructionText.read("tools/check_ui"),
+    parameters: blockParameters,
     presentation: { label: { pending: "Checking UI", completed: "Checked UI" }, suppress: true },
-    async execute({ spec, language }, ctx) {
-      const { ok, report } =
-        blockLanguage({ language, spec }) === "app"
-          ? checkApp(spec)
-          : await checkSpec(
-              spec,
-              (request) => loadThreadFile(bb, ctx.threadId, request.path, request),
-              findImage,
-              projectReader(project, environments, plugins, ctx.threadId),
-              (path) => loadThreadImage(bb, ctx.threadId, path),
-              (path) => checkThreadVideo(ctx.threadId, path),
-              async (url) => {
-                const checked = await web.checkImage(url);
-                // With web lookups off the block says so itself: not the agent's mistake.
-                return checked.ok || checked.off ? { ok: true } : checked;
-              },
-            );
+    async execute(block, { threadId }) {
+      const { ok, report } = await checkBlock(threadId, block);
       return { content: [{ type: "text", text: report }], isError: !ok };
     },
   });
@@ -420,7 +473,7 @@ export default async function plugin(bb: BbPluginApi) {
       repairThreads.delete(repairThreads.values().next().value!);
     const instructions = web.isOn() ? AGENT_INSTRUCTIONS : AGENT_INSTRUCTIONS_WEB_OFF;
     return {
-      tools: ["check_ui", "ui_examples", "ui_state", "preview_ui"],
+      tools: ["render_ui", "check_ui", "ui_examples", "ui_state", "preview_ui"],
       skills: [],
       instructions,
     };
@@ -431,7 +484,7 @@ export default async function plugin(bb: BbPluginApi) {
   // answer and is never repaired; then `{answered}`, so the same idle
   // delivered again does nothing.
   //
-  // Most idles end on a reply without a ```ui block and no repair pending:
+  // Most idles end on a reply without a block and no repair pending:
   // those return before hashing or touching storage. `loaded` holds threads
   // whose stored state this process has read (it alone writes it), and
   // `pending` those of them holding `{asked}`. Bounded; oldest forgotten first.
@@ -453,7 +506,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (
       loaded.has(thread.id) &&
       !pending.has(thread.id) &&
-      (lastAssistantText === null || !mayHaveUiBlock(lastAssistantText))
+      (lastAssistantText === null || !mayHaveBlocks(lastAssistantText))
     )
       return;
     const stateKey = `repair:${thread.id}`;
@@ -467,11 +520,11 @@ export default async function plugin(bb: BbPluginApi) {
       markLoaded(thread.id, false);
       return;
     }
-    if (lastAssistantText === null || reply === null || !mayHaveUiBlock(lastAssistantText)) return;
+    if (lastAssistantText === null || reply === null || !mayHaveBlocks(lastAssistantText)) return;
     if (!(await repairSettings.get()).uiRepair) return;
-    const broken = brokenUiBlocks(lastAssistantText);
-    if (broken.length === 0) return;
     try {
+      const broken = await brokenBlocks(lastAssistantText, (id) => storedUis.has(thread.id, id));
+      if (broken.length === 0) return;
       const [latest] = await bb.sdk.threads.events.list({
         threadId: thread.id,
         order: "desc",
@@ -519,11 +572,7 @@ export default async function plugin(bb: BbPluginApi) {
     async share_selection(input) {
       return (await sharing.get()).shareSelections && selections.update(input);
     },
-    async get_ui({ id }) {
-      const parsed = storedUiSchema.safeParse(await bb.storage.kv.get(`ui:${id}`));
-      if (!parsed.success) throw new Error(`UI ${id} not found`);
-      return { source: parsed.data.source };
-    },
+    get_ui: ({ threadId, id }) => storedUis.read(threadId, id),
     load_data: ({ threadId, path, raw }) => loadThreadFile(bb, threadId, path, { raw }),
     load_image: ({ threadId, path }) => loadThreadImage(bb, threadId, path),
     load_video: ({ threadId, path }) => previewThreadVideo(bb, threadId, path),
@@ -533,6 +582,7 @@ export default async function plugin(bb: BbPluginApi) {
         (request) => loadThreadFile(bb, threadId, request.path, request),
         findImage,
         projectReader(project, environments, plugins, threadId),
+        (id) => storedUis.read(threadId, id),
       );
       return { markdown };
     },
@@ -574,12 +624,13 @@ export default async function plugin(bb: BbPluginApi) {
     project_environment: ({ threadId, environmentId }) =>
       environments.environment(threadId, environmentId),
     project_plugins: ({ ids }) => plugins.plugins(ids),
+    usage_stats: (input) => usage.read({ refresh: input?.refresh === true }),
   });
 
   bb.cli.register(
     defineCli({
       name: "genui",
-      summary: "Read replies that contain inline UI as plain markdown",
+      summary: "Read replies that contain inline UI as plain markdown, and count what they use",
       commands: {
         ask: cliCommand({
           summary:
@@ -653,8 +704,33 @@ export default async function plugin(bb: BbPluginApi) {
               (request) => loadThreadFile(bb, threadId, request.path, request),
               findImage,
               projectReader(project, environments, plugins, threadId),
+              (id) => storedUis.read(threadId, id),
             );
             return { exitCode: 0, stdout: `${markdown}\n` };
+          },
+        }),
+        stats: cliCommand({
+          summary: "Print how often agents used each UI component in this bb's threads",
+          description:
+            "Counts new replies first; the first run reads every thread. The Usage page in the Gen-UI Gallery shows the same numbers.",
+          options: {
+            all: { type: "boolean", description: "Include components no reply used" },
+            force: { type: "boolean", description: "Read every thread again" },
+            json: { type: "boolean", description: "Print the numbers as JSON, every component" },
+          },
+          async run({ options }) {
+            const { report, error } = await usage.count({ force: options.force === true });
+            if (report === null) {
+              throw new PluginCliError(error ?? "nothing was counted", { code: "count_failed" });
+            }
+            return {
+              // Threads it couldn't read are missing from the numbers.
+              exitCode: error === null ? 0 : 1,
+              ...(error === null ? {} : { stderr: `Incomplete: ${error}\n` }),
+              stdout: options.json
+                ? `${JSON.stringify(report, null, 2)}\n`
+                : usageText(report, options.all === true),
+            };
           },
         }),
       },

@@ -17,7 +17,7 @@ async function setup() {
   return harness;
 }
 
-it("advertises a compact index and offers the four tools only to human readers", async () => {
+it("advertises a compact index and offers the five tools only to human readers", async () => {
   const harness = await setup();
   const user = await harness.behavior.resolveAgentConfiguration(
     makePluginAgentConfigurationContext({ thread: { id: "thread", parentThreadId: null } }),
@@ -26,7 +26,7 @@ it("advertises a compact index and offers the four tools only to human readers",
     makePluginAgentConfigurationContext({ thread: { id: "worker", parentThreadId: "thread" } }),
   );
   const names = user.tools.map((tool) => tool.name).sort();
-  expect(names).toEqual(["check_ui", "preview_ui", "ui_examples", "ui_state"]);
+  expect(names).toEqual(["check_ui", "preview_ui", "render_ui", "ui_examples", "ui_state"]);
   expect(worker.tools).toEqual([]);
   expect(user.instructions).toContain("ui_state");
   expect(user.instructions).not.toContain("Gantt");

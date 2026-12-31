@@ -1,4 +1,4 @@
-## ```app: a self-contained HTML page
+## Apps: a self-contained HTML page
 Apps run offline. Inline CSS and JavaScript. Use SVG, canvas or data URLs for images. No remote URLs or CDN scripts.
 
 ## Local libraries
@@ -44,4 +44,4 @@ Make it work for the reader:
 - Motion: one requestAnimationFrame loop, never a second, and a Pause. When genui.reducedMotion is true nothing starts moving by itself and decoration (flashes, easing, parallax) is off: show the end state, or let the reader step or press Play.
 - Canvas: size it to its container (ResizeObserver) times devicePixelRatio, read colours with getComputedStyle(document.documentElement).getPropertyValue("--foreground"), and say in text what it shows.
 - SVG: a viewBox with width="100%", sentence-case labels, two or three tones that mean something, a <title>.
-- Classic scripts have no top-level await or import. Run check_ui with language "app", then preview_ui to inspect layout and runtime errors before replying.
+- Classic scripts have no top-level await or import. Use preview_ui to inspect layout and runtime errors, then render_ui to check and show the page.
