@@ -1,5 +1,5 @@
 // Codex's Daybreak, under the effort slider: a labelled switch that turns the agent option
-// on or off. BB's own picker holds the value; see bb-picker-driver.ts.
+// on or off. BB's own picker holds the value; see model-picker-driver.ts.
 import { useId } from "react";
 import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";

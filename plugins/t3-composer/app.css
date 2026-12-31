@@ -1558,7 +1558,7 @@
 }
 
 /* BB's model picker, mounted out of sight while the effort panel reaches Daybreak through
-   it (bb-picker-driver.ts). */
+   it (model-picker-driver.ts). */
 [data-t3-bb-picker-host] {
   position: fixed;
   left: 0;

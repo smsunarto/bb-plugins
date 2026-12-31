@@ -48,6 +48,7 @@ function layerOf(path: string): Layer | null {
 interface Import {
   from: string;
   typeOnly: boolean;
+  isDynamic: boolean;
 }
 
 /** Every module a file names, in static, side-effect and dynamic imports and in re-exports. */
@@ -59,6 +60,7 @@ function importsOf(path: string): Import[] {
       const inlineTypes = names.map((name) => name.trim()).filter(Boolean);
       return {
         from,
+        isDynamic: false,
         typeOnly:
           clause.startsWith("type ") ||
           (inlineTypes.length > 0 && inlineTypes.every((name) => name.startsWith("type "))),
@@ -66,7 +68,11 @@ function importsOf(path: string): Import[] {
     },
   );
   const bare = [...source.matchAll(/^import\s+"([^"]+)"|\bimport\(\s*"([^"]+)"\s*\)/gmu)].map(
-    ([, effect, dynamic]) => ({ from: effect ?? dynamic ?? "", typeOnly: false }),
+    ([, effect, dynamic]) => ({
+      from: effect ?? dynamic ?? "",
+      typeOnly: false,
+      isDynamic: dynamic !== undefined,
+    }),
   );
   return [...named, ...bare];
 }
@@ -145,4 +151,20 @@ test("the app speaks to itself directly, and to other plugins through plugin-eve
     /window\.dispatchEvent\(/u.test(readFileSync(resolve(SRC, path), "utf8")),
   );
   expect(senders).toEqual(["app/new-thread/plugin-events.ts"]);
+});
+
+test("a part loaded on demand is not also in the startup bundle", () => {
+  const withoutType = (path: string) => path.replace(/\.tsx?$/u, "");
+  const importsByModule = new Map(sources.map((path) => [withoutType(path), importsOf(path)]));
+  const imported = (module: string, isDynamic: boolean) =>
+    (importsByModule.get(module) ?? [])
+      .filter((use) => use.from.startsWith(".") && !use.typeOnly && use.isDynamic === isDynamic)
+      .map(({ from }) => slashed(relative(SRC, resolve(SRC, dirname(module), from))));
+
+  const startup = new Set(["app/app"]);
+  for (const module of startup) imported(module, false).forEach((next) => startup.add(next));
+  const deferred = [...importsByModule.keys()].flatMap((module) => imported(module, true));
+  expect(startup).toContain("app/composer/PromptBox");
+  expect(deferred).toContain("app/model-picker/ModelPickerContent");
+  expect(deferred.filter((module) => startup.has(module))).toEqual([]);
 });
