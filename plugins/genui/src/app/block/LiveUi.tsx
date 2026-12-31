@@ -89,7 +89,7 @@ function useBlockEntrance(stateKey: string, source: string, streaming: boolean) 
 
 /**
  * Where a block's answers go. In a thread they are staged into the thread's
- * composer (ui/answerSheet.ts), and `send` posts one at once only when the
+ * composer (app/reply/answerSheet.ts), and `send` posts one at once only when the
  * thread has no composer on screen. The gallery shows what it would stage.
  */
 export type AnswerTarget =
@@ -188,7 +188,7 @@ export function LiveUi({
   gallery?: GalleryExample;
   /** The reply is still writing this block: what mounts fades at the stream's pace (motion.ts). */
   streaming?: boolean;
-  /** The calls still being written (core/streaming.ts). */
+  /** The calls still being written (core/language/streaming.ts). */
   open?: ReadonlySet<string>;
 }) {
   // State is the program's initial values overlaid with what the user changed.
@@ -419,7 +419,7 @@ export function LiveUi({
 }
 
 /**
- * A block's questions on its thread's answer sheet (ui/answerSheet.ts),
+ * A block's questions on its thread's answer sheet (app/reply/answerSheet.ts),
  * for ```ui blocks and apps alike: a pick is staged into the composer's
  * draft, sent at once only when the thread has no composer on screen, and
  * shown as a preview in the gallery. `position` places a question within

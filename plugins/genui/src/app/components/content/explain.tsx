@@ -452,6 +452,7 @@ function ListItem({ row, leading, choice }: { row: ListRow; leading: Leading; ch
             disabled={running}
             aria-busy={running || undefined}
             aria-pressed={replies ? pressed : undefined}
+            data-genui-wash=""
             {...(replies ? keepTyping : undefined)}
             onClick={async () => {
               setRunning(true);
@@ -464,8 +465,7 @@ function ListItem({ row, leading, choice }: { row: ListRow; leading: Leading; ch
               }
             }}
             className={cn(
-              // Wider than the text column, so the hover wash has room around the text.
-              "group/row -mx-2 flex w-[calc(100%+1rem)] min-w-0 cursor-pointer items-center gap-3 rounded-md px-2 min-h-10 py-2 text-left transition-colors duration-150 hover:bg-state-hover disabled:cursor-default disabled:opacity-60",
+              "group/row flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-md min-h-10 py-2 text-left shadow-none transition-[background-color,box-shadow] duration-150 hover:bg-state-hover disabled:cursor-default disabled:opacity-60",
               pressed && "bg-state-hover",
               FOCUS_RING,
             )}

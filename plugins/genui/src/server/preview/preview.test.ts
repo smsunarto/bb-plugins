@@ -115,6 +115,29 @@ chromiumTest(
 );
 
 chromiumTest(
+  "photographs project data as it loads, and a list no wider than its reply",
+  async () => {
+    const harness = await setup(true);
+    const report = async (spec: string) => {
+      const result = await harness.behavior.callAgentTool("preview_ui", { spec, width: 390 });
+      if (typeof result === "string" || result.content[0]?.type !== "text")
+        throw new Error("Missing diagnostics");
+      return JSON.parse(result.content[0].text);
+    };
+    // A failed read is one line however many plugins were asked for; a loading one has a row each.
+    const plugins = (...ids: string[]) =>
+      report(`Plugins([${ids.map((id) => `{id: "${id}", action: "reloaded"}`).join(", ")}])`);
+    const one = await plugins("genui");
+    const three = await plugins("genui", "html", "monokai");
+    expect(three.capturedHeight).toBeGreaterThan(one.capturedHeight + 40);
+    expect(three.console).toEqual(["Live project data is unavailable in the offline preview."]);
+    const list = await report('List([{title: "One", action: Send("1")}, {title: "Two"}])');
+    expect(list.layout.join()).not.toContain("overflow");
+  },
+  35_000,
+);
+
+chromiumTest(
   "keeps a phone's checks where they are as more kinds of gap reach the heading",
   async () => {
     const harness = await setup(true);

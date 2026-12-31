@@ -1,5 +1,5 @@
 import { isModelState, type ModelState } from "../../core/reply/modelState";
-// What a ```app frame may tell the host (the bootstrap in ui/appDocument.ts
+// What a ```app frame may tell the host (the bootstrap in core/app-block/appDocument.ts
 // posts these), checked strictly: the frame runs the model's code, so any
 // message could be forged and only exact shapes count. Also where an app's
 // localStorage is saved in the host's own localStorage.

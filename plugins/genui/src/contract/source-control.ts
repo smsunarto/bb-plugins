@@ -3,12 +3,12 @@
 // row, keyed by thread id. Watching it from the app makes Source Control read
 // a thread it hasn't read lately. `refreshThread` reads a thread's checkout and
 // pull request now and resolves once its row is current; an older Source
-// Control may not have it. Rows are parsed leniently in core/sourceControl.ts,
+// Control may not have it. Rows are parsed leniently in core/components/project/sourceControl.ts,
 // so this mirror checks nothing and pulls no zod into the app bundle.
 import { defineRpcContract, type StandardSchemaV1 } from "@get-bb/plugin-sdk";
 import { threadTag } from "../core/components/project/sourceControl";
 
-/** Passes the value through; core/sourceControl.ts parses what it reads. */
+/** Passes the value through; core/components/project/sourceControl.ts parses what it reads. */
 function unchecked<T>(): StandardSchemaV1<T, T> {
   return {
     "~standard": { version: 1, vendor: "genui", validate: (value) => ({ value: value as T }) },

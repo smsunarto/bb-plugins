@@ -1,6 +1,6 @@
 // The Decisions components: a Plan the user approves in one tap, a weighted
 // Decision matrix and a three-point Estimate. The maths and the messages live
-// in core/decisions.ts (shared with the markdown fallback); this file draws
+// in core/components/manage/decisions.ts (shared with the markdown fallback); this file draws
 // them and keeps what the user changes (checks, weights, edited numbers)
 // with usePersistedState, so it survives BB remounting the row.
 import { useContext, useEffect, useId, useState, type ReactNode } from "react";

@@ -1,7 +1,7 @@
 // Tracking: Board (a read-only kanban of BB tasks, GitHub issues or pull
 // requests, or written cards), Roadmap (a Gantt with lanes, milestones,
 // dependencies and a today line) and Status (a project-health report). The
-// reading and date maths live in core/tracking.ts; this file only draws.
+// reading and date maths live in core/components/manage/tracking.ts; this file only draws.
 // Wide and narrow layouts switch on the frame's own width (container
 // queries), so a row opens at its final height without measuring first.
 import {

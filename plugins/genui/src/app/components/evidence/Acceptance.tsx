@@ -5,7 +5,7 @@
 // evidence: the note, how and by whom it was checked, the run and time, and
 // the evidence itself (a file at a line, a link, an image, what a tool
 // printed). What an owner only claimed is hatched, never green; what nobody
-// ran is "not tested". Reading and wording live in core/acceptance.ts.
+// ran is "not tested". Reading and wording live in core/components/evidence/acceptance.ts.
 // Wide and narrow layouts switch on the frame's own width (container
 // queries), so a row opens at its final height without measuring first.
 import { useContext, useId, useMemo, type KeyboardEvent, type ReactNode } from "react";

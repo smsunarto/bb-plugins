@@ -1,5 +1,5 @@
 import { MAX_STATE_CHARS } from "../reply/modelState";
-// The documents a ```app block runs in (ui/AppBlock.tsx): the app itself,
+// The documents a ```app block runs in (app/app-block/AppBlock.tsx): the app itself,
 // the preview drawn while its fence streams, and the standalone file the
 // user downloads. Each starts with our CSP, base styles, theme and a
 // bootstrap that runs before the model's HTML, so the model writes plain
@@ -274,7 +274,7 @@ Object.defineProperty(window,"genui",{value:Object.freeze(genui),enumerable:true
 
 /**
  * The preview's runtime: it never runs the model's scripts. The host posts
- * the static markup written so far (core/partialHtml.ts) and the body is
+ * the static markup written so far (core/app-block/partialHtml.ts) and the body is
  * morphed into it in place, so what is already drawn keeps its nodes (and
  * its images, its entrance animations) as the rest streams in. Markup is
  * parsed in a <template>, where nothing loads or runs, and copied without

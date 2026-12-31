@@ -5,7 +5,7 @@
 // the block. Blocks are separate React roots (one per fence), so the sheet
 // is a module-level store per thread that each block subscribes to. The
 // pure rules (order, writing the block, following it through the user's
-// edits) are in core/answers.ts.
+// edits) are in core/reply/answers.ts.
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import {

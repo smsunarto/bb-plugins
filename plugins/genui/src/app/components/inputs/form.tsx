@@ -32,7 +32,7 @@ const TYPING_PAUSE_MS = 300;
 /**
  * Fields stacked like a Stack, and one question: the user's first edit of
  * any field stages the whole Form in their message (a `Label: answer` line
- * per field, core/form.ts), and every later edit keeps it in step. There is
+ * per field, core/components/inputs/form.ts), and every later edit keeps it in step. There is
  * no submit: the user sends with the composer. Once sent, or once the thread
  * moved on, the fields stay visible read-only ("Sent" when it was sent).
  * Without a thread composer the Form keeps a Send button that posts it.

@@ -2,7 +2,7 @@
 // them (a list with one status each, or a matrix of conditions per
 // criterion), a gate or owner result through `Load`, or a flat CSV, into one
 // report, and says what is proven, by whom, and what is still open. Pure: the
-// UI (ui/components/Acceptance.tsx) and the markdown fallback both read it.
+// UI (app/components/evidence/Acceptance.tsx) and the markdown fallback both read it.
 //
 // Honesty rules: an unknown or missing result is "not tested", never passed;
 // what an owner reported is "claimed", never passed; "done" is a claim.

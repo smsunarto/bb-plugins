@@ -42,7 +42,8 @@ const BASE = `
  --font-mono: ui-monospace,monospace;
 }
 *, *::before, *::after { box-sizing: border-box; border: 0 solid var(--border); }
-body, p, h1, h2, h3, button, input, select { margin: 0; padding: 0; }
+body, p, h1, h2, h3, ol, ul, button, input, select { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
 body { font: 14px/1.5 var(--font-sans); color: var(--foreground); background: var(--background); display: flow-root; }
 button, input, select { font: inherit; color: inherit; background: transparent; }
 svg, img, iframe { display: block; }

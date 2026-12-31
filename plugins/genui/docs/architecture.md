@@ -1,6 +1,6 @@
 # How the plugin works
 
-The internals behind [the README](../README.md): how agents learn the language, how blocks are mounted and kept stable, what each component reads, and where the code lives.
+The internals behind [the README](../README.md): how agents learn the language, how blocks are mounted and kept stable, what each component reads, and where the code lives. File names are relative to `src/`.
 
 ## From instructions to a rendered block
 
@@ -19,7 +19,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
 2. The agent sends the UI to `render_ui`, then puts the `::ui{id="…"}` line
    it answers with into its reply. The tool checks the UI as `check_ui` does
    and stores it only when it passes, so the reader never sees a failure.
-   - `project/stored-ui.ts` keeps the UI by thread and id. `get_ui` finds it
+   - `server/replies/stored-uis.ts` keeps the UI by thread and id. `get_ui` finds it
      for its own thread. A fork or side chat gets every UI its source could
      read when it was made (`thread.created`; a sweep at start catches up on
      those made meanwhile), so it can also show one its copied replies stop
@@ -35,13 +35,13 @@ The internals behind [the README](../README.md): how agents learn the language, 
    - Apps (```app, or HTML sent to `render_ui`) hold a self-contained HTML document, for things the
      components can't express. The reference line says what the page can
      rely on; `ui_examples(["app"])` returns the whole contract (`APP_GUIDE`
-     in `examples.ts`) and the example pages in `gallery/app/`, which
-     `core/appLint.test.ts` keeps lint-clean.
+     in `server/examples.ts`) and the example pages in `gallery/app/`, which
+     `server/appLint.test.ts` keeps lint-clean.
    - `check_ui` compiles a block with its files loaded and
      returns the errors (wrong Snippet ranges, unreadable files, images
      that don't load) and the
      text version of what the user will see. It also tries the block's
-     inputs the way a reader would (`core/probe.ts`, at most 24 per
+     inputs the way a reader would (`core/language/probe.ts`, at most 24 per
      block, each from the initial state): sliders and steppers at both
      ends, toggles flipped, every option picked, lists emptied and
      filled, text cleared, Set buttons pressed. An error one of them adds
@@ -49,7 +49,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
      breaks on the first drag is fixed before the reader sees it.
      `gallery.test.ts` runs the same probes over every example. For an app
      (`language: "app"`, or a spec starting with `<`) it runs
-     `core/appLint.ts` instead, server only since it uses `node:vm`:
+     `server/appLint.ts` instead, server only since it uses `node:vm`:
      classic scripts are compiled without running, so syntax errors and
      top-level await are reported at the app's own lines; network use is
      an error; dialogs, links that can't open, indexedDB, `genui` calls
@@ -58,9 +58,10 @@ The internals behind [the README](../README.md): how agents learn the language, 
    - `preview_ui` launches sandboxed Chromium on the BB server on demand.
      Each width gets a fresh offline context with service workers and
      downloads blocked. The browser never visits the user's BB session.
-     `preview/page.tsx` mounts the actual LiveUi renderer via the SDK's
-     isolated slot harness, using the built stylesheet and preloaded files
-     from the requesting thread. Project views, network resources, video
+     `app/preview-page.tsx` loads the chunks the block needs, then mounts
+     the actual LiveUi renderer via the SDK's isolated slot harness, using the built stylesheet and preloaded files
+     from the requesting thread. Project views are photographed as they look
+     while loading, and network resources, video
      playback and BB-hosted primitives can differ from the live client.
      HTML apps use the same `buildSrcdoc` and opaque sandbox as the thread.
      The preview returns measured sizes, bounded console and layout hints
@@ -68,7 +69,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
      calls at once. Each browser closes on completion, cancellation or error.
 3. Rendering:
    - With BB's merged `experimental_codeFenceRenderer` slot (#5387), BB
-     hands each fence to `ui/SlotFence.tsx` with `code`, `language`,
+     hands each fence to `app/reply/SlotFence.tsx` with `code`, `language`,
      `status: "streaming" | "closed" | "unclosed"`, a per-language index
      and its message identity. Closed means the delimiter arrived; unclosed
      means the reply ended without it. UI finalizes diagnostics for either
@@ -90,11 +91,11 @@ The internals behind [the README](../README.md): how agents learn the language, 
      placeholders, so it moves once, when it draws. BB's code viewer shows a
      fixed skeleton while it highlights and then draws code at a height set
      by its line count alone (no wrapping), so a Code or Snippet body holds
-     the height that many lines took on this device (`ui/codeHeight.ts`,
+     the height that many lines took on this device (`app/block/codeHeight.ts`,
      learned from code the viewer drew, in `localStorage`) until the
      pulsing placeholders are gone. A block opened on a fresh
      page (the app started, the plugin reloaded) holds the height it last
-     settled at, at that width (`ui/reservedHeight.ts`, also in
+     settled at, at that width (`app/block/reservedHeight.ts`, also in
      `localStorage`), until the files and images it reads arrive and its
      pictures decode, however long a remote BB takes (a picture the browser
      can't decode isn't kept for the page, so the next mount reads it
@@ -105,7 +106,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
      size its picture last decoded at (kept in `localStorage`; not for SVGs,
      which lay themselves out) before the picture arrives, and a reply seen
      answered folds its choices on the first frame instead of when BB's
-     outline is read again (`ui/useSuperseded.ts`); until the outline says,
+     outline is read again (`app/reply/useSuperseded.ts`); until the outline says,
      the block remembers no height. Height glides (`useSmoothHeight`) only
      follow the user's own input; anything else snaps. `scripts/scroll-jitter.mjs`
      measures it. Mounts carry `data-genui-fence` and
@@ -127,7 +128,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    streams only fades, never moves, for three times the average gap between
    appends (120–400 ms, after Zeron's `veil`); the rise and stagger are for
    blocks that open complete and for what the user's input reveals
-   (`ui/components/motion.ts`). Entrances, height glides and smooth scrolls hold
+   (`app/components/kit/motion.ts`). Entrances, height glides and smooth scrolls hold
    still when the system asks for reduced motion or the `animations` setting is
    off (`reducedMotion()`). With the setting off, each block, placeholder and portal also
    carries `data-genui-motion="off"`, under which `app.css` stops every CSS
@@ -137,7 +138,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    page's first blocks have mounted. ```app blocks run only after the
    closing delimiter. Until then a preview frame
    (`sandbox="allow-scripts"`) draws the markup written so far:
-   `core/partialHtml.ts` drops an unfinished tag or entity and every
+   `core/app-block/partialHtml.ts` drops an unfinished tag or entity and every
    `<script>` and keeps complete `<style>` blocks, the host posts the result
    at most every 300 ms, and the frame's own bootstrap morphs its body in
    place (drawn nodes keep their identity), stripping inline handlers,
@@ -153,7 +154,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    persists per block in `localStorage`. Inputs outside a Form stay local
    unless the block explicitly shares a filter (see Selection context).
    Picks never start a turn. The thread's composer is the answer sheet
-   (`ui/answerSheet.ts`, pure rules in `core/answers.ts`). A question is a
+   (`app/reply/answerSheet.ts`, pure rules in `core/reply/answers.ts`). A question is a
    run of choice Buttons (no action: the label is the answer; `Send(text)`:
    that text), a Form, a Plan's Approve, a Decision's option, a FollowUps
    prompt, the replying rows of a List, or a Findings
@@ -161,7 +162,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    pick stages its answer, picking it again withdraws it, a sibling
    switches; a Set beside a Send runs at once. A Form's first field edit
    stages the whole Form as one `Label: answer` line per field
-   (`core/form.ts`; a multi-select lists what was picked and what was not,
+   (`core/components/inputs/form.ts`; a multi-select lists what was picked and what was not,
    `CSV, JSON (not: XLSX)`), typed fields after a 300 ms pause; there is no
    submit button, and `submit:` in old replies is accepted and ignored
    (catalog `legacy` params never reach a signature). Every block of a
@@ -201,7 +202,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    (or one without `replace`) sends a pick at once, and its Forms keep a
    Send button.
    A control whose action leaves the block says so
-   (`ui/components/action-logic.ts`): a glyph at its end (`Sent` for an
+   (`app/components/inputs/action-logic.ts`): a glyph at its end (`Sent` for an
    answer, `ExternalLink` for a link, `Copy` for a copy) and, on hover or
    keyboard focus, BB's tooltip (`@bb-plugins/ui/tooltip`) saying what pressing does now (`SendEffect`): an answer reads
    "Add to your message", "Take it out of your message" once picked, and
@@ -238,11 +239,11 @@ The internals behind [the README](../README.md): how agents learn the language, 
    reads as one): a choice folds into one "sent" line, a Form turns
    read-only with "Sent". Once the thread has a user message after the
    reply (typed, or sent from anywhere), its open choices go away.
-   `ui/useSuperseded.ts` reads that from BB's conversation outline and
+   `app/reply/useSuperseded.ts` reads that from BB's conversation outline and
    re-reads it only on thread events that can add a user message, so it
    holds for blocks BB has scrolled out of its timeline. A user row whose
    sequence is below one already listed doesn't count: BB's outline can put
-   an old rejected steer at its end (`ui/supersession.ts`). Copy and link
+   an old rejected steer at its end (`app/reply/supersession.ts`). Copy and link
    buttons stay.
 7. A state declared with the wrong but losslessly convertible type
    (`$picked = ""` for a Checklist, `$n = "12"` for a Slider) is read as the
@@ -264,11 +265,11 @@ The internals behind [the README](../README.md): how agents learn the language, 
    workspace-relative, `$BB_THREAD_STORAGE/…`, or absolute. Components that
    show code at a location their data names (a stack frame, a finding, an
    uncovered line) read the file through `runtime.readText`. The backend
-   (`data-source.ts`) only reads inside the thread's workspace, its thread
+   (`server/files/thread-files.ts`) only reads inside the thread's workspace, its thread
    storage and `/tmp` on the environment's host, where agents and their tools
    save screenshots and reports. BB refuses a symlinked root and macOS's
    `/tmp` is one, so `/tmp` paths are read through `/private/tmp` first.
-9. Web lookups (`web/`), the plugin's only network access, run on the BB
+9. Web lookups (`server/web/`), the plugin's only network access, run on the BB
    server, never in the browser, behind the `webLookups` setting (on by
    default):
    - ImageSearch and Gallery `{query}` items: the search words go to
@@ -282,7 +283,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
      summary. Its lead image counts only when the original is on
      upload.wikimedia.org, the scaled copy (upload. or thumb.wikimedia.org)
      is the same Commons file, and Commons' extmetadata names an Artist and
-     a CC or public-domain licence (`findWikiPhoto` in `web/commons.ts`, RPC
+     a CC or public-domain licence (`findWikiPhoto` in `server/web/commons.ts`, RPC
      `web_photo`, cached as `wiki:<title>`: 30 days for a photo, 1 for none).
    - Any https image (Image, Gallery, Entity, Hotspots) is fetched from the
      host in its link, through a proxy that refuses loopback, private,
@@ -295,7 +296,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    link upload.wikimedia.org directly. Off: nothing is fetched, the
    components say so, and the instructions tell the agent.
 10. An app's page gets, before the model's HTML, the bootstrap in
-    `ui/appDocument.ts` (ES5 text that runs in the frame) and BB's base
+    `core/app-block/appDocument.ts` (ES5 text that runs in the frame) and BB's base
     styles with the SVG kit: `t`/`ts`/`th` text, `box`, `arr`, `leader`,
     `tone-*` tints mixed from BB's tokens, and a `#genui-arrow` marker
     (WebKit has no `context-stroke`, so its arrowheads are drawn in the
@@ -325,7 +326,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
       block's question `"app"` through the hook ```ui blocks use
       (`useBlockAnswerTarget` in `LiveUi.tsx`), with the same "In your
       message" and sent lines.
-    `ui/appBridge.ts` checks everything a frame posts against exact shapes
+    `app/app-block/appBridge.ts` checks everything a frame posts against exact shapes
     (`height`, `error`, `storage`, `blocked`, `answer`, `openLink` with an
     https URL, `escape`); the host sends `theme`, `motion` and, to the
     preview, `preview`. Full screen makes the app's always-displayed
@@ -333,9 +334,9 @@ The internals behind [the README](../README.md): how agents learn the language, 
     ancestor without moving the iframe, so the app keeps its document, and
     an Escape the app doesn't handle is forwarded to close it. With BB's
     threads side by side or stacked, the dialog is placed over the app's own
-    pane (`ui/paneBounds.ts`, from BB's `data-split-pane-id` markup) and the
+    pane (`app/block/paneBounds.ts`, from BB's `data-split-pane-id` markup) and the
     backdrop dims the rest; with one pane it fills the window. The block keeps
-    its height in the chat meanwhile (`ui/heldPlace.ts`, as for
+    its height in the chat meanwhile (`app/block/heldPlace.ts`, as for
     `VideoReview`) and ignores the heights the app posts, so closing puts
     the chat back where it was; the host then asks for one (`measure`). *Download as
     HTML* saves the same document built standalone: theme and current
@@ -361,8 +362,8 @@ history remain there.
 
 ## Offline app libraries
 
-`core/appLibraries.ts` parses a single leading `<!-- genui: chart, konva, three -->`
-declaration. Only the requested packages are bundled. `browser-bundle.ts`
+`core/app-block/appLibraries.ts` parses a single leading `<!-- genui: chart, konva, three -->`
+declaration. Only the requested packages are bundled. `server/browser-bundle.ts`
 builds pinned, fixed entry points locally, appends their licenses and shares
 the resulting promises across requests. No app code enters esbuild. BB
 delivers each library through `app_library` and the client caches the result.
@@ -372,10 +373,44 @@ to the sandbox policy.
 
 ## Components
 
-`core/catalog.ts` is the single source of truth: the validator checks specs
-against it, `ui/render.tsx` maps every entry to a renderer (a missing one
-fails to typecheck), `core/markdown.ts` gives each a plain-markdown form, and
-the instructions list it.
+Components come in groups: `layout`, `content`, `data`, `inputs`, `widgets`,
+`media`, `project`, `dev`, `manage`, `evidence` and `agent`. A group has three
+files in `core/components/<group>/` and its renderers in
+`app/components/<group>/`:
+
+- `catalog.ts`: each component's description and parameters. `core/catalog.ts`
+  joins the groups and is the single source of truth: the validator checks
+  specs against it and the instructions list it.
+- `markdown.ts`: each component's plain-markdown form, joined by
+  `core/markdown.ts`.
+- `rules.ts`: what the language does for one component only, joined by
+  `core/rules.ts`. A rule can rewrite a call (`recast`), name a common slip
+  (`slip`), refuse a call (`refuses`), or say what an input adds to the checks
+  and probes (`adds`, `probes`). `core/language/` names no component.
+
+A component missing from the markdown forms or the renderers fails to
+typecheck. To add one, declare it in its group's `catalog.ts` and
+`markdown.ts`, write its renderer, give that renderer a chunk (below) and add
+`gallery/<Name>.ui`.
+
+### Chunks
+
+The page that registers the slots loads no renderer. A block loads the code of
+the components it names:
+
+- `reply` holds the language, the layout group, text, tables, buttons and the
+  other components most blocks use (`app/block/render.tsx`).
+- Every other component is in the chunk `CHUNK_OF` in `app/chunks.ts` gives it,
+  such as `charts`, `media` or `project`. A component in neither place, or in a
+  chunk that doesn't export its renderer, fails to typecheck.
+- `useSourceChunks` asks for the chunks as soon as the source names their
+  components and keeps the block's placeholder until they are here. A component
+  that joins while the reply streams waits in its own place (`FromChunk`),
+  which also offers a retry when its chunk can't be fetched.
+- `layering.test.ts` fails when `reply` or the slot registration imports a
+  component from another chunk.
+
+### Reference
 
 - Layout: Card, Row, Stack, Grid, Tabs, Details, Divider, Carousel.
   Details folds its content, except around only evidence (catalog
@@ -397,7 +432,7 @@ the instructions list it.
   are long), Radio, Select, Checklist, ListEditor, Input, TextArea, DateInput,
   Rating, OptionCards, Swatches, EditableTable, FollowUps, Button (primary,
   secondary or red destructive; an optional BB icon in front, resolved
-  against `ui/icons.ts`, and its action's glyph at its end), Form
+  against `app/block/icons.ts`, and its action's glyph at its end), Form
 - Widgets: Timer, Quiz, Flashcards, Walkthrough
 - Project: Changes, Commits and Threads read the reply's thread's own state
   from BB (its checkout's diff, its branch's commits, its subthreads), so the
@@ -430,7 +465,7 @@ the instructions list it.
   the user tunes), Estimate (three-point, P50/P80/P90), and Environments,
   which reads the project's checkouts and worktrees from BB: branch,
   threads, uncommitted changes, ahead/behind and, from Source Control's
-  `statusForThread` rows for its threads (core/sourceControl.ts), the pull
+  `statusForThread` rows for its threads (core/components/project/sourceControl.ts), the pull
   request.
 - Evidence, drawn from the user's own BB history (claims without proof,
   visual parity disputes, wrong installed builds, speech errors):
@@ -452,8 +487,8 @@ the instructions list it.
     still installed) is marked. BB reports no load time, so a matching row
     says the plugin runs, not that the reload happened. It needs no thread
     and polls only while a plugin is starting.
-- Agent, what an agent reports about its own work (`core/agent-work.ts`,
-  `ui/components/agentWork.tsx`), from uistacks' AI-agent patterns and our
+- Agent, what an agent reports about its own work (`core/components/agent/agent-work.ts`,
+  `app/components/agent/agentWork.tsx`), from uistacks' AI-agent patterns and our
   thread traces, laid out like Linear's lists (36px rows, 44px on phones;
   13px titles; 12px muted meta; 14px status icons; hover fill in at once,
   out over 150ms; no press fill):
@@ -490,21 +525,21 @@ Table, Chart and Metric take `source:`, a catalog param flagged `unlisted`:
 accepted, but left out of the signatures, since the reference states it once.
 Without it, the evaluator adds `loadedFrom`: the plain-string `Load` paths a
 static walk of the call's arguments reaches through named values, `$state`
-initializers and named functions (`loadsReached` in `core/data.ts`, cached
+initializers and named functions (`loadsReached` in `core/language/data.ts`, cached
 per program). `RenderNode` draws either as a caption
-(`ui/components/source.tsx`), never inside a table cell, and a stat strip
+(`app/components/layout/source.tsx`), never inside a table cell, and a stat strip
 whose Metrics share one names it once; markdown puts `Source: …` under a
 Table or Chart and after a Metric. Histogram and box statistics (type 7
 quartiles, whiskers at 1.5 IQR, automatic bins at the finer of the
 Freedman–Diaconis and Sturges widths rounded to 1, 2 or 5 × 10ⁿ) live in
-`core/distribution.ts`, shared by the renderer and the markdown form.
-`core/map.ts` reads Map's places for the component and its markdown alike:
+`core/components/data/distribution.ts`, shared by the renderer and the markdown form.
+`core/components/media/map.ts` reads Map's places for the component and its markdown alike:
 a place without `day` stays on the previous one's day, which sets the
 numbering, the list, each day's route and the tour, whose pace is
 `tourStep` in `mapMath.ts` (six seconds over the stops, 300–1500 ms each).
 
 What the user changes inside a component without a `$state` (weights,
-unchecked steps, filters) is kept per block with `ui/usePersistedState.ts`,
+unchecked steps, filters) is kept per block with `app/block/usePersistedState.ts`,
 so it survives BB remounting the row as the user scrolls. `ui_examples`
 also says, for each tool-backed component, the commands that save the file
 it reads.
@@ -512,7 +547,7 @@ it reads.
 Every picture a component shows (Image, ImageSearch, Gallery, Entity,
 Hotspots, OptionCards, Compare, Map photos, Video posters and Acceptance
 evidence) opens in bb's own image lightbox, as chat attachments do
-(`useViewer` in `ui/components/viewer.tsx`): a press on the picture, and
+(`useViewer` in `app/components/media/viewer.tsx`): a press on the picture, and
 nothing on top of it. Two places keep a button because a press there already
 does something else: Compare's wipe, overlay and difference views (in the zoom
 controls) and a Video's poster (under the player). The lightbox steps through
@@ -532,7 +567,7 @@ Compare.
 
 Annotate has one owner, kitchen-sink's image annotator: it puts its button and
 `A` shortcut on bb's lightbox and on any view announced with
-`announceViewer` (`ui/annotate.ts`), in the same place. The annotator draws on
+`announceViewer` (`app/block/annotate.ts`), in the same place. The annotator draws on
 pixels, so a diagram is handed over as a PNG of the whole drawing
 (`diagramPicture.ts`), with Mermaid's HTML labels redrawn as SVG text, because
 WebKit won't read back a canvas that HTML was drawn on.
@@ -545,7 +580,7 @@ pinch, and slide a panel over the thread, so the next drag never reaches the
 drawing. An inline diagram draws its zoom again whenever BB replaces the
 drawn block, so the zoom survives BB re-rendering the row.
 
-Diagrams look like Excalidraw (`ui/components/sketch.ts`): Mermaid's
+Diagrams look like Excalidraw (`app/components/data/sketch.ts`): Mermaid's
 hand-drawn look in Excalifont on Excalidraw's palette, with decisions,
 data stores, start/end points and events coloured by shape. Under BB's dark
 theme the palette is Excalidraw's dark one, computed from its
@@ -599,7 +634,7 @@ doesn't render cleanly.
   BB, `Frame` takes a `markdown` callback from `LiveUi`, and *Copy as
   markdown* (the reply's footer and the gallery's) copies
   `toMarkdownWithImages` of the current roots with the photos the page has
-  already found (`foundImages`, `foundWikiPhotos` in `ui/webLookups.ts`);
+  already found (`foundImages`, `foundWikiPhotos` in `app/block/webLookups.ts`);
   Project components copy their placeholder line.
 - **Notifications and outlines:** BB's push previews skip fenced blocks. The
   instructions make the reply open with a plain answer sentence, so that
@@ -610,8 +645,8 @@ which recorded no thread.
 
 ## Usage
 
-`project/usage.ts` counts components in the replies of visible threads and side
-chats. For each thread it remembers
+`server/replies/usage.ts` counts components in the replies of visible threads and
+side chats. For each thread it remembers
 the last reply it counted and that thread's totals, so opening the page reads
 only new replies. When that reply is gone, because a message was edited, it
 counts the thread again. Threads it couldn't read make the numbers incomplete,
@@ -620,44 +655,58 @@ one that changed while it was read is read again by the next count, since bb's
 timeline doesn't mark a reply still being written. One count runs at a time;
 the last numbers stay until it is done. A fork's copied replies count for the
 original only. It stores component names and
-counts, no text. The Usage page (`ui/UsagePanel.tsx`), the `usage_stats` RPC and
+counts, no text. The Usage page (`app/gallery/UsagePanel.tsx`), the `usage_stats` RPC and
 `bb genui stats` share one report.
 
 ## Layout
 
-- `core/`: the spec language. It has a lexer, a parser, a validator against
-  `core/catalog.ts`, a tree-walking interpreter with no `eval` (with step,
-  node and list limits), and `compileStreaming`. It is pure TypeScript.
-  `partialHtml.ts` reads an app's streamed markup for the preview,
-  `appLint.ts` checks app pages for `render_ui` and `check_ui` (server only),
-  `reply.ts` finds the blocks and `::ui` lines in a reply, `usage.ts` counts
-  their components,
-  `distribution.ts` holds the histogram and box statistics, `map.ts` reads
-  Map's places and `source.ts` the data captions.
-- `ui/`:
-  - `Fence.tsx`: the shared renderer.
-  - `SlotFence.tsx`: the native renderer slot, including terminal status policy.
-  - `AppBlock.tsx`: the sandboxed apps (preview, frame, toolbar);
-    `appDocument.ts` their documents and bootstrap; `appBridge.ts` what a
-    frame may post, and app storage in the host.
-  - `components/`: one renderer per catalog component. Styling uses host
-    token classes only.
-  - `GalleryPanel.tsx`: the gallery page; `GalleryHeader.tsx` its title,
-    search and component directory, with the search itself in
-    `gallery-search.ts`; `UsagePanel.tsx` the Usage page, loaded when it is
-    opened, and `UsageSkeleton.tsx` its shape until then.
-  - `UiDirective.tsx`: the `::ui` line, drawn by `Fence.tsx`.
-- Backend:
-  - `server.ts`: scopes the instructions and registers the tools, the RPCs
-    and the `bb genui` CLI.
-  - `data-source.ts`: the confined file loader, also for the gallery and the
-    diagram font in `assets/fonts/`.
-  - `db.ts`: the one SQLite database and its ordered migrations;
-    `project/stored-ui.ts` and `project/usage.ts` own their tables in it.
-  - `project/threads.ts`: whole lists of bb's threads, and a thread's replies.
+Imports go one way: `core` ← `contract` ← `host`, `server` and `app`.
+`layering.test.ts` fails on any other import, and on Effect outside `server/`.
+
+- `core/`: what a UI means, as pure TypeScript.
+  - `language/`: the lexer, parser, validator, a tree-walking interpreter with
+    no `eval` (with step, node and list limits) and `compileStreaming`.
+  - `components/<group>/`: the catalog, markdown and rules above, and the
+    models the components draw from, such as `data/distribution.ts` (histogram
+    and box statistics) and `media/map.ts` (Map's places).
+  - `reply/`: finds the blocks and `::ui` lines in a reply, the questions and
+    answers, and counts components.
+  - `app-block/`: an app's document, bootstrap, libraries and streamed markup.
+- `contract/`: what crosses between processes. `rpc.ts` holds every call with
+  its input and answer schemas, `tags.ts` what makes a cached read out of date,
+  and `source-control.ts` the calls to the Source Control plugin.
+- `host/`: checks on the thread's machine that a video file may be played.
+- `server/`: Effect services, bound to bb by `makePluginRuntime`.
+  - `server.ts` scopes the instructions and binds the tools (`tools.ts`), the
+    RPCs (`rpc.ts`), the `bb genui` CLI (`cli.ts`) and bb's events to the
+    services that `services.ts` wires. Unloading the plugin interrupts what
+    still runs and closes any preview browser.
+  - `database.ts` and `migrations.ts`: the one SQLite database and its ordered
+    migrations. `replies/stored-uis.ts`, `replies/usage.ts` and `web/cache.ts`
+    own their tables in it.
+  - `files/`: the confined file loader, also for the gallery and the diagram
+    font in `assets/fonts/`, and the video leases.
+  - `project/`: what Project components read. `checkout.ts` asks the Source
+    Control plugin for checkouts and pull requests; `snapshots.ts` keeps what
+    Changes and Commits first showed in a reply.
+  - `replies/`: a thread's replies, stored UIs, checks, markdown and usage.
+  - `preview/`: `preview_ui`'s browser.
   - `web/`: web lookups (address-checked fetches, Commons search, Wikipedia
     lead photos, Photon, OSM tiles, the cache).
-  - `fallback.ts`: renders replies as markdown; `examples.ts`: `ui_examples`.
+- `app/`:
+  - `app.tsx`: registers the slots. `chunks.ts` loads everything else.
+  - `reads.ts`: the reads that components share. Reads go through bb's own
+    query cache and refresh when the server names their tag.
+  - `reply/`: `Fence.tsx`, the shared renderer; `SlotFence.tsx`, the native
+    renderer slot, including terminal status policy; `UiDirective.tsx`, the
+    `::ui` line; `answerSheet.ts`, picks and answers.
+  - `block/`: `LiveUi.tsx` runs a block and `render.tsx` draws its nodes.
+  - `app-block/`: the sandboxed apps (preview, frame, toolbar);
+    `appBridge.ts` is what a frame may post, and app storage in the host.
+  - `components/<group>/`: the renderers. `components/kit/` holds the frames,
+    links and rows they share. Styling uses host token classes only; computed
+    colors go through `kit/colors.ts`.
+  - `gallery/`: the gallery and Usage pages.
 
 ## Develop
 

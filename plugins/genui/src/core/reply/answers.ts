@@ -1,7 +1,7 @@
 // The answer sheet's pure rules: in what order a thread's staged answers
 // read, and how their text (the "answers block") is kept in the user's
 // composer draft without ever touching what the user wrote around it. The
-// store and the composer calls are in ui/answerSheet.ts.
+// store and the composer calls are in app/reply/answerSheet.ts.
 
 /** One staged answer and where its question sits in the conversation. */
 export interface StagedEntry {

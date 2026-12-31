@@ -1,4 +1,4 @@
-// Map places as written, read once for the component (ui/components/Map.tsx)
+// Map places as written, read once for the component (app/components/media/Map.tsx)
 // and its markdown form: name, note, coordinates, the day a stop belongs to
 // and the Wikipedia article whose lead photo its card shows. Pure: no React,
 // no DOM.

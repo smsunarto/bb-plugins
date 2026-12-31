@@ -28,7 +28,7 @@ The upstream Apache-2.0 license and bundled font license are preserved.
 Local changes: workspace package metadata and dependency management, local
 build/test commands, and agent text stored in `instructions/` for Agent Instructions → Plugins.
 This fork adds visual previews, shared selection context, an on-demand reference and locally bundled app libraries.
-The validator (`core/validate.ts`) carries the input coercions from upstream's
+The validator (`src/core/language/validate.ts`) carries the input coercions from upstream's
 open pull requests #23, #24, #27 and #28, at `b1aa2eb`, plus local ones marked
 `Local (bb-plugins)`: `name:` in an input's config object names its state, a
 scalar literal is an input's starting value, `TextInput` and wrong-case names
@@ -202,8 +202,8 @@ bun run typecheck && bun run test
 bb plugin build && bb plugin install .   # then, after changes: bb plugin reload genui
 ```
 
-- `core/` is the spec language (lexer, parser, validator, an interpreter with no `eval`) and `core/catalog.ts` the list of components.
-- `ui/components/` holds one renderer per component; `gallery/` the examples the gallery page and the `ui_examples` tool show.
+- `src/core/` is the spec language (lexer, parser, validator, an interpreter with no `eval`) and what each component means, by group in `src/core/components/`.
+- `src/app/components/` holds their renderers; `src/server/` the Effect services behind the tools, RPCs and CLI; `gallery/` the examples the gallery page and the `ui_examples` tool show.
 - `bun scripts/gallery-shot.mjs Map --mobile` screenshots one example; `bun scripts/readme-media.mjs` rebuilds the carousel above from a running BB.
 
 ## License

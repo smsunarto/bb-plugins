@@ -2,7 +2,7 @@
 // and histogram and box for raw observations. Same pixel-space drawing,
 // palette, readout and entrance motion as Chart.tsx; every value is reachable
 // by pointer, tap and arrow keys, and a summary carries it to screen readers.
-// Geometry lives in chartMath.ts, the statistics in core/distribution.ts.
+// Geometry lives in chartMath.ts, the statistics in core/components/data/distribution.ts.
 import { useId, useState } from "react";
 import { cn } from "@bb-plugins/ui/utils";
 import { formatNumber } from "../../block/values";

@@ -38,7 +38,7 @@ export interface ThreadActions {
 
 /**
  * Send and file-open for any thread on screen, and the thread composers
- * handed to their answer sheets (ui/answerSheet.ts). Stable across renders,
+ * handed to their answer sheets (app/reply/answerSheet.ts). Stable across renders,
  * though the composer list changes on every keystroke.
  */
 /**
@@ -80,7 +80,7 @@ export function useThreadActions(): ThreadActions {
       const location = line === undefined ? null : ({ kind: "line", line, column: null } as const);
       const open = (target: ExperimentalLiveFileTarget) =>
         navigate.experimental_openFilePreview({ target, location });
-      // An absolute path is placed by the thread's roots (core/file-target.ts),
+      // An absolute path is placed by the thread's roots (core/reply/file-target.ts),
       // the same ones thread-files.ts reads Image(path) and Load(path) from; a
       // `$BB_THREAD_STORAGE/` path needs neither the thread nor its roots.
       const absolute = path.startsWith("/");

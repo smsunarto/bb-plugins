@@ -1,5 +1,5 @@
 // What a Form answers: a `Label: answer` line per field, which the answer
-// sheet (ui/answerSheet.ts) puts in the user's message as they fill it in.
+// sheet (app/reply/answerSheet.ts) puts in the user's message as they fill it in.
 import { componentSpec } from "../../catalog";
 import { fieldErrors } from "../../language/checks";
 import { isBinding } from "../../kit/fields";

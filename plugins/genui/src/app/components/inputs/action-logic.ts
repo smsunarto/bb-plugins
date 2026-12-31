@@ -25,7 +25,7 @@ const HINT_TEXT_MAX = 200;
 
 /**
  * What pressing does with a control's Send actions (its answer), on the
- * thread's answer sheet (ui/answerSheet.ts): "stage" puts it in the user's
+ * thread's answer sheet (app/reply/answerSheet.ts): "stage" puts it in the user's
  * message, "send" posts it at once (no composer for the thread on screen),
  * "withdraw" takes the picked answer back out, and "none" skips it (the
  * question is closed, or the control holds no answer).

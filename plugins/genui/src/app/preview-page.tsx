@@ -38,6 +38,9 @@ export const mount: PreviewPage["mount"] = async (data) => {
   await Promise.all(chunksOf(components).map((name) => loadChunk(name)));
   const images = new Map(data.images);
   const unavailable = () => ({ ok: false, error: "Unavailable in offline preview" });
+  // Project data is never read here, so its blocks are photographed as they
+  // look while it loads; the server's report says why (preview/browser.ts).
+  const loading = () => new Promise<never>(() => undefined);
   renderSlot({ component: Preview }, data, {
     pluginId: "genui",
     settings: { animations: false },
@@ -55,6 +58,13 @@ export const mount: PreviewPage["mount"] = async (data) => {
       web_photo: unavailable,
       web_geocode: unavailable,
       web_tile: unavailable,
+      project_changes: loading,
+      project_patches: loading,
+      project_commits: loading,
+      project_threads: loading,
+      project_environments: loading,
+      project_environment: loading,
+      project_plugins: loading,
     },
   });
 };

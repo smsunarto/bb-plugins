@@ -1,7 +1,7 @@
 // The pure logic of the Decisions components (Plan, Decision, Estimate): reading
 // their props, the message an approved Plan sends, a Decision's weighted
 // ranking and an Estimate's three-point (PERT) totals. Shared by the renderers
-// in ui/components/decisions.tsx and the markdown fallback in core/markdown.ts.
+// in app/components/manage/decisions.tsx and the markdown fallback beside this file (markdown.ts).
 
 import { isPlainObject, scalarText, type Fields } from "../../kit/fields";
 import type { Value } from "../../language/types";

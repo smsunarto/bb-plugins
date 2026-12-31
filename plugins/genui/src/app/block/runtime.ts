@@ -114,7 +114,7 @@ export function useUiRuntime(): UiRuntime {
 /**
  * The block's questions (reply choices, Forms, a Plan's approval) and their
  * answers. A pick is staged into the answers block of the user's draft, and
- * goes to the agent when they send it (ui/answerSheet.ts).
+ * goes to the agent when they send it (app/reply/answerSheet.ts).
  */
 export interface Answers {
   /** Staged answers of this block, by question id. */
@@ -188,7 +188,7 @@ export function questionClosed(
  */
 export const CardDepthContext = createContext(0);
 
-/** The calls of a streaming block whose arguments are still arriving, as the node keys they make (core/streaming.ts). */
+/** The calls of a streaming block whose arguments are still arriving, as the node keys they make (core/language/streaming.ts). */
 export const OpenCallsContext = createContext<ReadonlySet<string>>(new Set());
 
 /** Whether `node`'s own call is one of them. */

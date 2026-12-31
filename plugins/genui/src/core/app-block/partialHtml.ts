@@ -1,5 +1,5 @@
 // What a ```app document that is still streaming can show: the static markup
-// written so far, for the preview frame (ui/AppBlock.tsx) to draw while the
+// written so far, for the preview frame (app/app-block/AppBlock.tsx) to draw while the
 // reply writes the rest. Nothing here runs: scripts are dropped, and the
 // preview only ever sees markup and complete stylesheets.
 

@@ -24,7 +24,7 @@ export interface CatalogCall {
 export interface Rewriting {
   readonly declared: Declarations;
   readonly diagnostics: DiagnosticList;
-  /** The Cards Decision questions became (components/inputs/questions.ts). */
+  /** The Cards Decision questions became (core/components/manage/questions.ts). */
   readonly questions: Set<Expr>;
 }
 
