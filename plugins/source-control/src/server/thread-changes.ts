@@ -32,6 +32,7 @@ import {
   threadTag,
   type ChangeKey,
 } from "../core/ids.ts";
+import { resolvePushes } from "./pr-ownership.ts";
 import type { ThreadStatus } from "../core/status.ts";
 import { createActions } from "./actions.ts";
 import { createPathChanges, type PathChanges } from "./path-changes.ts";
@@ -39,7 +40,13 @@ import { createCheckoutWork } from "./checkout-work.ts";
 import { createForgePublisher, createForgeReads, type ForgeReads } from "./forge-read.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import { HOST_DEADLINE_MS, WORKSPACE_DEADLINE_MS, type HostCalls } from "./host-calls.ts";
-import { createLocalReads, workingCheckout, type LocalReads, type Relisted } from "./local-read.ts";
+import {
+  createLocalReads,
+  threadCheckout,
+  workingCheckout,
+  type LocalReads,
+  type Relisted,
+} from "./local-read.ts";
 import { branchOf, createOwnWork, NOTHING_OWN, shownOf } from "./own-work.ts";
 import { checkoutId, createPlacements, type ThreadMove } from "./placement.ts";
 import { createRemembered } from "./remembered.ts";
@@ -508,11 +515,12 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   const checkoutRead = relay<[hostId: string, path: string, relisted?: Relisted]>(deps.disposed);
   const threadsMoved = relay<[move: ThreadMove]>(deps.disposed);
   const placements = createPlacements({ bb, store, now, threadsMoved: threadsMoved.call });
+  const ownWork = createOwnWork({ bb, store, share });
   const local = createLocalReads({
     store,
     host: deps.host,
     placements,
-    ownWork: createOwnWork({ bb, store, share }),
+    ownWork,
     share,
     announce,
     checkoutRead: checkoutRead.call,
@@ -752,6 +760,26 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       // Its cards say so, though it worked in no checkout to leave: leaving one found them.
       if (where.state !== "checkout") checkoutWork.threadMoved(threadId);
     },
+    // Branch selection only needs Git on this checkout's host, never a forge or other machines.
+    worktreeSource: Effect.fnUntraced(function* (threadId: string) {
+      const { where } = yield* placeThread(threadId);
+      if (where.state !== "checkout")
+        return yield* Effect.fail(new Error("This thread has no checkout."));
+      yield* local.readCheckout(where.placement, { retry: true });
+      const current = threadCheckout(store, threadId);
+      if (!current.ok) return yield* Effect.fail(new Error(current.problem.detail));
+      const { hostId, path } = current.placement;
+      const { read, problem } = store.local(hostId, path);
+      if (!read || problem || hostId !== where.placement.hostId || path !== where.placement.path)
+        return yield* Effect.fail(
+          new Error("Cannot verify the current checkout. Retry when it is available."),
+        );
+      return read.value;
+    }),
+    readPublications: Effect.fnUntraced(function* (threadId: string) {
+      yield* ownWork.catchUp(threadId, true);
+      yield* resolvePushes(store, threadId, (key) => review.prLinkDetail(key, threadId));
+    }),
     branchChange: branchChange.bind(null, store),
     review,
     connected: placements.connected,

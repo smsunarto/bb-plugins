@@ -18,7 +18,7 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import { createShipGroup, createShipThread } from "./ship-group.ts";
 import { parseCheckoutWorkKey } from "../core/checkout-work.ts";
-import { parsePrReference, prLookup } from "../core/watch.ts";
+import { parsePrReference, prKey, prLookup } from "../core/watch.ts";
 import { groupDirective, MAX_GROUP, shareDirective, type GroupEntry } from "../core/directive.ts";
 import { execGh } from "../forge/exec-gh.ts";
 import type { Exec } from "../forge/github.ts";
@@ -39,6 +39,7 @@ import { HOST_DEADLINE_MS, type HostCalls } from "./host-calls.ts";
 import { SharedWork } from "./shared.ts";
 import { openStore, type Store } from "./store.ts";
 import { createThreadChanges } from "./thread-changes.ts";
+import { worktreeBaseTool, WORKTREE_BASE } from "./worktree-base.ts";
 import { worktreeHostSetting } from "./worktree-host.ts";
 import { createMoved, type Moved } from "./moved.ts";
 import { createCheckoutReads, type CheckoutReads } from "./checkout-reads.ts";
@@ -585,10 +586,13 @@ function listen(
 
 const shareTargetSchema = z.union([
   z.object({ branch: z.string().min(1) }).strict(),
-  z.object({ pullRequest: z.string().min(1) }).strict(),
+  z.object({ pullRequest: z.string().min(1), takeOver: z.boolean().optional() }).strict(),
 ]);
 const shareChangeInput = z
-  .object({ targets: z.array(shareTargetSchema).min(1).max(MAX_GROUP).optional() })
+  .object({
+    targets: z.array(shareTargetSchema).min(1).max(MAX_GROUP).optional(),
+    owned: z.boolean().optional(),
+  })
   .strict();
 
 /** One share target as a Change at the head shared, or why it is not one. */
@@ -627,9 +631,16 @@ function shareChangeTool(runtime: Runtime, changes: Changes, moved: Moved) {
       // Called mid-turn, so the store may predate the thread's latest commit: read it now.
       if (!changes.keyOf(threadId)) changes.reprobe();
       await runtime.run(changes.settleNow(threadId));
-      if (input.targets) {
+      const { ownership } = moved;
+      if (input.owned && input.targets) throw new Error("Choose owned or targets.");
+      if (input.owned || input.targets) {
+        await ownership.refresh(threadId);
+        const targets: z.infer<typeof shareTargetSchema>[] =
+          input.targets ?? ownership.list(threadId).map((ref) => ({ pullRequest: prKey(ref) }));
+        if (!targets.length) throw new Error("No pull requests recorded for this thread.");
+        if (targets.length > MAX_GROUP) throw new Error("Share at most 25 targets at a time.");
         const found = await Promise.all(
-          input.targets.map((target) => shareTarget(threadId, target, changes, moved)),
+          targets.map((target) => shareTarget(threadId, target, changes, moved)),
         );
         const problems = found.filter((entry) => typeof entry === "string");
         if (problems.length > 0)
@@ -639,6 +650,17 @@ function shareChangeTool(runtime: Runtime, changes: Changes, moved: Moved) {
           throw new Error(
             "Two targets are the same Change. Name each branch or pull request once.",
           );
+        const deliveries = entries.flatMap(({ key }, index) => {
+          const target = targets[index]!;
+          if ("branch" in target) return ownership.branch(key);
+          const ref = parsePrReference(target.pullRequest)!;
+          return [{ ref, key, takeOver: target.takeOver === true }];
+        });
+        ownership.check(threadId, deliveries);
+        ownership.remember(
+          threadId,
+          deliveries.map(({ ref }) => ref),
+        );
         // One target is the single card: a grouped card holds at least two.
         const [only] = entries;
         return entries.length === 1 && only
@@ -650,7 +672,17 @@ function shareChangeTool(runtime: Runtime, changes: Changes, moved: Moved) {
         throw new Error(
           "This thread has no branch of its own in its checkout yet. For work committed elsewhere, pass `targets` with its pull request; for uncommitted work here, write `::source-control` on its own line instead.",
         );
+      // The no-input form already resolved this thread's own checkout.
       const detail = changes.review.detail([key])[key];
+      const attached = ownership.branch(key);
+      if (attached.length) {
+        await ownership.refresh(threadId);
+        ownership.check(threadId, attached);
+        ownership.remember(
+          threadId,
+          attached.map(({ ref }) => ref),
+        );
+      }
       const head = detail?.state === "change" ? detail.head : null;
       return shareDirective(key, head);
     },
@@ -658,7 +690,7 @@ function shareChangeTool(runtime: Runtime, changes: Changes, moved: Moved) {
 }
 
 /**
- * Guide runs get the guide tool. Every thread can share its Change and answer
+ * Only authors may share work. Every thread can answer
  * review comments: a batch can reach a running thread, whose session keeps the
  * tools it started with.
  */
@@ -671,6 +703,9 @@ function registerAgents(
 ) {
   bb.agents.registerTool(writeGuideTool(guides));
   bb.agents.registerTool(shareChangeTool(runtime, changes, moved));
+  bb.agents.registerTool(
+    worktreeBaseTool((threadId) => runtime.run(changes.worktreeSource(threadId))),
+  );
   bb.agents.registerTool(replyTool(changes.review.batches));
   moved.register();
   bb.agents.configure((session) => {
@@ -678,7 +713,7 @@ function registerAgents(
     return {
       tools: [
         ...(writeGuideEnabled(session) ? [WRITE_GUIDE] : []),
-        SHARE_CHANGE,
+        ...(authors.own ? [SHARE_CHANGE, WORKTREE_BASE] : []),
         REPLY,
         ...authors.tools,
       ],
@@ -762,7 +797,13 @@ function registerShipAndSupport(
     moved,
     createPublish({ bb, store, track }),
     {
-      group: createShipGroup({ bb, detail: changes.review.detail, store, track }),
+      group: createShipGroup({
+        bb,
+        detail: changes.review.detail,
+        store,
+        track,
+        ownership: moved.ownership,
+      }),
       thread: createShipThread({
         bb,
         read: changes.read,
@@ -860,6 +901,7 @@ export function createSourceControl(deps: SourceControlDeps) {
       bb,
       store,
       read: sites.backgroundRead,
+      readPublications: (threadId) => runtime.run(changes.readPublications(threadId)),
       threadForgeHost: placements.threadForgeHost,
       run: (effect, signal) => runtime.run(effect, signal),
       invalidate,

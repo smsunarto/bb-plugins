@@ -283,7 +283,7 @@ type World = {
   /** Messages each thread received, in order. */
   messages?: Record<string, string[]>;
   /** Each thread's completed items, oldest first, as bb's event log serves them. */
-  events?: Record<string, { seq: number; createdAt: number; data: unknown }[]>;
+  events?: Record<string, { seq: number; createdAt: number; type?: string; data: unknown }[]>;
   /**
    * How the next sends go: "lost" records the message then throws, as a
    * server that died before bb answered; "hang" records it and never answers;
@@ -3532,6 +3532,7 @@ describe("review items and drafts", () => {
       (await configuration(pluginMetadata)).tools.map((tool) => tool.name);
     expect(await tools({})).toEqual([
       "source_control_share_change",
+      "source_control_worktree_base",
       "source_control_reply",
       "source_control_watch_pr",
       "source_control_share_landed",
@@ -3541,7 +3542,6 @@ describe("review items and drafts", () => {
     expect(given).not.toMatch(/thread archive|archive --self/);
     expect(await tools({ kind: "guide", changeKey: KEY })).toEqual([
       "source_control_write_guide",
-      "source_control_share_change",
       "source_control_reply",
     ]);
   });
@@ -7035,7 +7035,6 @@ describe("guided diff", () => {
       ).tools.map((tool) => tool.name);
     expect(await tools({ kind: "guide", changeKey: keyOf(1) })).toEqual([
       "source_control_write_guide",
-      "source_control_share_change",
       "source_control_reply",
     ]);
     expect(await tools({ kind: "review", changeKey: keyOf(1) })).not.toContain(
@@ -7044,6 +7043,7 @@ describe("guided diff", () => {
     // An author thread, once code-review is gone, also watches and lands its pull requests.
     expect(await tools({})).toEqual([
       "source_control_share_change",
+      "source_control_worktree_base",
       "source_control_reply",
       "source_control_watch_pr",
       "source_control_share_landed",
@@ -8341,6 +8341,11 @@ test("Ship all refuses a branch no listed checkout has, and ships a pull request
       url: "https://github.com/smsunarto/bb-plugins/pull/501",
     },
   ];
+  world.events = {
+    "thread-a": [
+      publication(1, "gh pr create", "https://github.com/smsunarto/bb-plugins/pull/501"),
+    ],
+  };
   const { harness } = await start(world);
   await refresh(harness, "thread-a");
   const pr = "gh:smsunarto/bb-plugins:smsunarto:scott/elsewhere";
@@ -8384,6 +8389,11 @@ test("Ship all ships a pull request no listed checkout has untracked, writing no
       url: "https://github.com/smsunarto/bb-plugins/pull/501",
     },
   ];
+  world.events = {
+    "thread-a": [
+      publication(1, "gh pr create", "https://github.com/smsunarto/bb-plugins/pull/501"),
+    ],
+  };
   const { harness, hostCalls } = await start(world);
   await refresh(harness, "thread-a");
   await detailOf(harness, elsewhereKey, { prNumber: 501 });
@@ -8897,4 +8907,167 @@ test("a thread remembered on its repository's default branch before BBP-198 show
   expect(await statusOf(harness, "thread-c")).toEqual({ state: "none" });
   await refresh(harness, "thread-c");
   expect(world.ghCalls.length).toBe(reads);
+});
+
+test("a worktree follows the remote default, the unpublished local parent, or the user's exact ref", async () => {
+  const world = twoHosts();
+  const workspace = world.hosts["host-a"]!.workspace;
+  workspace.target!.ref = "origin/trunk";
+  const { harness } = await start(world);
+  const choose = (work: string, base?: string) =>
+    harness.behavior.callAgentTool(
+      "source_control_worktree_base",
+      { work, base },
+      { threadId: "thread-a" },
+    );
+  expect(await choose("independent")).toBe('{"kind":"default","ref":"origin/trunk"}');
+  expect(await choose("dependent")).toBe('{"kind":"named","name":"refs/heads/scott/route-gh"}');
+  expect(await choose("dependent", "origin/release")).toBe(
+    '{"kind":"named","name":"origin/release"}',
+  );
+  workspace.target = null;
+  expect(await choose("independent")).toBe('{"kind":"default","ref":null}');
+});
+
+function publication(seq: number, command: string, aggregatedOutput: string) {
+  return {
+    seq,
+    createdAt: seq,
+    type: "item/completed",
+    data: {
+      item: { type: "commandExecution", status: "completed", command, aggregatedOutput },
+    },
+  };
+}
+
+test("a stack keeps the PRs created and pushed, excludes review and only accepts explicit takeover", async () => {
+  const world = twoHosts();
+  const url = (number: number) => "https://github.com/smsunarto/bb-plugins/pull/" + number;
+  world.pullRequests["scott/route-gh"] = [PR];
+  world.pullRequests["scott/second"] = [
+    { ...PR, number: 483, url: url(483), headRefOid: "beef011" },
+  ];
+  world.pullRequests["review"] = [{ ...PR, number: 484, url: url(484) }];
+  world.events = {
+    "thread-a": [
+      publication(1, "gh pr create", PR.url),
+      publication(
+        2,
+        "git push origin scott/second",
+        "To github.com:smsunarto/bb-plugins.git\n   aaaaaaa..beef011  scott/second -> scott/second",
+      ),
+      publication(3, "gh pr review 484 --comment", url(484)),
+    ],
+  };
+  const { harness, hostCalls } = await start(world);
+  const threadId = "thread-a";
+  const share = (input: object) =>
+    harness.behavior.callAgentTool("source_control_share_change", input, { threadId });
+  const first = { pullRequest: PR.url };
+  const second = { pullRequest: url(483) };
+  const reviewed = { pullRequest: url(484) };
+  await expect(share({ targets: [reviewed] })).rejects.toThrow(/no write/);
+  const recovered = await share({ owned: true });
+  const card = await share({ targets: [first, second] });
+  expect(recovered).toEqual(card);
+  expect(decodeURIComponent(String(card))).toContain(
+    '[["gh:smsunarto/bb-plugins:smsunarto:scott/route-gh",null],["gh:smsunarto/bb-plugins:smsunarto:scott/second",null]]',
+  );
+  expect(await share({ owned: true })).toEqual(card);
+  const reviewKey = "gh:smsunarto/bb-plugins:smsunarto:review";
+  await detailOf(harness, reviewKey, { prNumber: 484 });
+  expect(
+    await harness.behavior.callRpc("shipGroup", {
+      threadId,
+      changes: [{ key: reviewKey, revision: null }],
+    }),
+  ).toMatchObject({ ok: false, message: expect.stringContaining("no write") });
+  expect(tracked(hostCalls("vcsAction"))).toEqual([]);
+  await expect(
+    harness.behavior.callAgentTool(
+      "source_control_share_landed",
+      { pullRequests: [url(484)] },
+      { threadId },
+    ),
+  ).rejects.toThrow(/no write/);
+  await share({ targets: [{ ...reviewed, takeOver: true }] });
+  expect(decodeURIComponent(String(await share({ owned: true })))).toContain(":review");
+});
+
+test("a push does not claim a later PR on the same branch or a namesake in another repository", async () => {
+  const world = twoHosts();
+  const other = branch({ name: "scott/other" });
+  world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
+    checkedOut: other.name,
+    stacks: [{ key: other.name, branches: [other] }],
+  });
+  world.pullRequests["scott/route-gh"] = [PR];
+  world.events = {
+    "thread-a": [
+      publication(
+        1,
+        "git push origin HEAD",
+        "To github.com:smsunarto/bb-plugins.git\n   1111111..2222222  HEAD -> scott/route-gh",
+      ),
+      publication(
+        2,
+        "git push origin HEAD",
+        "To github.com:smsunarto/other.git\n   1111111..c0ffee  HEAD -> scott/route-gh",
+      ),
+    ],
+  };
+  const { harness } = await start(world);
+  await expect(
+    harness.behavior.callAgentTool(
+      "source_control_share_change",
+      {
+        targets: [{ pullRequest: PR.url }],
+      },
+      { threadId: "thread-a" },
+    ),
+  ).rejects.toThrow(/no write/);
+});
+
+test("the parent recovers a Create PR child's result even after switching branches", async () => {
+  const world = twoHosts();
+  const { harness } = await start(world);
+  const threadId = "thread-a";
+  await refresh(harness, threadId);
+  expect(
+    await harness.behavior.callRpc("createPullRequest", {
+      threadId,
+      branch: branch().name,
+      head: branch().head,
+    }),
+  ).toMatchObject({ ok: true });
+  const other = branch({ name: "scott/other" });
+  world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
+    checkedOut: other.name,
+    stacks: [{ key: other.name, branches: [other] }],
+  });
+  world.pullRequests["scott/route-gh"] = [PR];
+  const result = await harness.behavior.callAgentTool(
+    "source_control_share_change",
+    { owned: true },
+    { threadId },
+  );
+  expect(decodeURIComponent(String(result))).toContain(":scott/route-gh");
+});
+
+test("author handoff accepts a PR opened on the web and keeps it after the checkout moves", async () => {
+  const world = twoHosts();
+  world.pullRequests["scott/route-gh"] = [PR];
+  const { harness } = await start(world);
+  const share = (input: object) =>
+    harness.behavior.callAgentTool("source_control_share_change", input, { threadId: "thread-a" });
+  expect(decodeURIComponent(String(await share({})))).toContain(":scott/route-gh");
+  expect(
+    decodeURIComponent(String(await share({ targets: [{ branch: branch().name }] }))),
+  ).toContain(":scott/route-gh");
+  const other = branch({ name: "scott/other" });
+  world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
+    checkedOut: other.name,
+    stacks: [{ key: other.name, branches: [other] }],
+  });
+  expect(decodeURIComponent(String(await share({ owned: true })))).toContain(":scott/route-gh");
 });
