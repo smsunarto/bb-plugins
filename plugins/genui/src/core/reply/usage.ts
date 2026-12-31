@@ -1,7 +1,7 @@
 // Counts which components a reply's blocks use, by name only: no text, value
 // or path from a block leaves this module.
 import type { Expr, Statement } from "../language/ast";
-import { COMPONENTS, TAUGHT_COMPONENTS, type ComponentName } from "../catalog";
+import { COMPONENTS, componentSpec, TAUGHT_COMPONENTS, type ComponentName } from "../catalog";
 import type { ComponentGroup } from "../components/spec";
 import { compile } from "../language/index";
 import type { ReplyBlock, StoredUi } from "./reply";
@@ -193,12 +193,9 @@ export function asksUser({ source, language }: StoredUi): boolean {
   if (language === "app") return /\bgenui\.answer\b/.test(source);
   return (
     WAITS_IN_DATA.test(source) ||
-    calledNames(compile(source).statements).some(
-      (name) =>
-        name === "Plan" ||
-        name === "Decision" ||
-        name === "Send" ||
-        (Object.hasOwn(COMPONENTS, name) && COMPONENTS[name as ComponentName].group === "Inputs"),
-    )
+    calledNames(compile(source).statements).some((name) => {
+      const spec = componentSpec(name);
+      return name === "Send" || spec?.asks === true || spec?.group === "Inputs";
+    })
   );
 }

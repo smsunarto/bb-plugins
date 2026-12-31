@@ -1,5 +1,5 @@
 // Readers for evaluated props. The evaluator normalizes catalog params by
-// kind (core/evaluate.ts `param`) and `PropsOf` (core/types.ts) carries that
+// kind (core/language/evaluate.ts `param`) and `PropsOf` (core/language/types.ts) carries that
 // to the components typed by it; these readers are for content inside `any`
 // and `list` params, whose shapes the catalog does not describe, and for the
 // components still reading the untyped `Props` bag.

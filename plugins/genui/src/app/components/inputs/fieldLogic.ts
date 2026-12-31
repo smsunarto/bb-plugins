@@ -1,5 +1,6 @@
 // Pure rules behind the input fields in fields.tsx: stepping without float
 // drift, option and list shapes, dates and ratings. No React, no DOM.
+import { RATING_MAX_DEFAULT } from "../../../core/components/inputs/rules";
 import type { Scalar, Value } from "../../../core/language/types";
 import { finiteNumber, isObject, isScalar, list, optionalText } from "../../block/values";
 
@@ -137,7 +138,6 @@ export function isoDate(value: Value | undefined): string | null {
     : null;
 }
 
-export const RATING_MAX_DEFAULT = 5;
 const RATING_MAX_LIMIT = 10;
 
 /** Star count: a whole number from 1 to 10, default 5. */

@@ -24,6 +24,7 @@ export const MANAGE = {
   Plan: {
     group: "Manage",
     keyed: true,
+    asks: true,
     params: [
       { name: "steps", kind: "list" },
       { name: "submit", kind: "string", optional: true, legacy: true },
@@ -33,6 +34,7 @@ export const MANAGE = {
   Decision: {
     group: "Manage",
     keyed: true,
+    asks: true,
     params: [
       { name: "options", kind: "list" },
       { name: "criteria", kind: "list" },

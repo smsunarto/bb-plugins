@@ -94,6 +94,38 @@ export type Expr =
 export type CallExpr = Extract<Expr, { type: "call" }>;
 export type ArrowExpr = Extract<Expr, { type: "arrow" }>;
 
+/** The expressions directly inside `expr`, in source order. */
+export function childrenOf(expr: Expr): readonly Expr[] {
+  switch (expr.type) {
+    case "literal":
+    case "state":
+    case "ident":
+      return [];
+    case "template":
+      return expr.parts;
+    case "list":
+      return expr.items;
+    case "object":
+      return expr.entries.map((entry) => entry.value);
+    case "unary":
+      return [expr.operand];
+    case "binary":
+      return [expr.left, expr.right];
+    case "conditional":
+      return [expr.test, expr.then, expr.else];
+    case "member":
+      return [expr.object];
+    case "index":
+      return [expr.object, expr.index];
+    case "arrow":
+      return [expr.body];
+    case "call":
+      return [...expr.args, ...expr.named.map((arg) => arg.value)];
+    case "method":
+      return [expr.object, ...expr.args, ...expr.named.map((arg) => arg.value)];
+  }
+}
+
 export interface Decl {
   readonly name: string;
   readonly value: Expr;
@@ -128,7 +160,7 @@ export interface Program {
   /**
    * Local (bb-plugins): the `Card(null, [Form([Radio])])` calls Decision
    * questions became. A Form holding one, at any depth, takes its Radio as
-   * its own field, so the answer is sent once (evaluate.ts).
+   * its own field, so the answer is sent once (components/manage/questions.ts).
    */
   readonly questions?: ReadonlySet<Expr>;
 }

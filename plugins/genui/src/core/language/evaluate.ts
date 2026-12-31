@@ -1,50 +1,47 @@
-import { readVideoReview } from "../components/media/video-review";
-import type { ArrowExpr, CallExpr, Expr, Program, WatchRule } from "./ast";
+// Evaluates a program against its state into the nodes to draw. Nothing thrown
+// here leaves it: a failure becomes an Error node, or a Loading one.
+import { finite, isPlainObject, type PlainObject } from "../kit/fields";
+import type { ArrowExpr, CallExpr, Expr, Program } from "./ast";
 import { CONSTANTS, FORBIDDEN_PROPERTIES, LIMITS } from "./builtins";
 import type { ComponentName } from "../catalog";
+import { Questions } from "../components/manage/questions";
 import type { ComponentSpec, ParamSpec } from "../components/spec";
+import { rulesOf } from "../rules";
 import { validateCheckListRuntime } from "./checks";
+import { dataKey, loadsReached, type LoadedData } from "./data";
 import { DiagnosticList, type Pos } from "./diagnostics";
-import {
-  dataKey,
-  languageOf,
-  loadsReached,
-  snippetLines,
-  snippetRangeError,
-  type LoadedData,
-  type SnippetShown,
-} from "./data";
-import { finite, isPlainObject, type PlainObject } from "../kit/fields";
+import { EvalFailure, LimitError, LoadPending, RuntimeError } from "./failures";
+import { Arguments, asNumber, asText, callFunction, callMethod } from "./functions";
+import { coerceState, EXPECTED, stateMismatch } from "./kinds";
 import { isSourced } from "./source";
+import { ACTION_SPECS, argument, ARROW_ONLY, COMPONENT_SPECS, LAMBDA_METHODS } from "./specs";
 import type {
   Action,
   Binding,
   ComponentNode,
   Diagnostic,
   FunctionValue,
-  PropsOf,
   UiNode,
   UiState,
   Value,
 } from "./types";
 import {
-  ACTION_SPECS,
-  ARROW_ONLY,
-  COMPONENT_SPECS,
-  coerceState,
-  DESCRIPTIONS,
-  EXPECTED,
-  LAMBDA_METHODS,
-  stateMismatch,
-  type Kind,
-} from "./validate";
+  checkLength,
+  checkString,
+  compare,
+  describe,
+  isAction,
+  isList,
+  isNode,
+  kindOf,
+  toText,
+  truthy,
+} from "./values";
 
-/** Longest string any operation may produce; repeated doubling would otherwise exhaust memory. */
-const MAX_STRING_LENGTH = 100_000;
 /** Deepest expression nesting during evaluation (named values included), so the stack cannot overflow. */
 const MAX_EVAL_DEPTH = 1_000;
 /** Data for callers that load no files: every `Load` reports it is still loading, every `Snippet` shows its loading state. */
-const NO_DATA: ReadonlyMap<string, LoadedData> = new Map();
+export const NO_DATA: ReadonlyMap<string, LoadedData> = new Map();
 /**
  * Per program, the files each sourced call's arguments Load, found once by
  * following its names to their definitions: evaluation runs on every input
@@ -52,177 +49,20 @@ const NO_DATA: ReadonlyMap<string, LoadedData> = new Map();
  */
 const LOADED_FROM = new WeakMap<Program, Map<CallExpr, readonly string[]>>();
 
-abstract class EvalFailure extends Error {
-  constructor(
-    readonly pos: Pos,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-/** A problem local to one component: it becomes an Error node, siblings still render. */
-class RuntimeError extends EvalFailure {}
-
-/** A resource limit: evaluation stops. */
-class LimitError extends EvalFailure {}
-
-/**
- * A `Load` whose file is still being read. It travels like a RuntimeError, so
- * whatever used the value waits too, but the component becomes a Loading
- * placeholder instead of an Error, and it is no diagnostic.
- */
-class LoadPending extends RuntimeError {
-  constructor(
-    pos: Pos,
-    readonly path: string,
-  ) {
-    super(pos, `Loading ${path}…`);
-  }
-}
-
-function kindOf(value: Value): Kind {
-  if (value === null) return "null";
-  if (typeof value === "boolean") return "boolean";
-  if (typeof value === "number") return "number";
-  if (typeof value === "string") return "string";
-  if (Array.isArray(value)) return "list";
-  // Object literals cannot carry these `kind` values (see the "object" case), so they mark interpreter output.
-  if (
-    "kind" in value &&
-    (value.kind === "node" ||
-      value.kind === "action" ||
-      value.kind === "binding" ||
-      value.kind === "function")
-  ) {
-    return value.kind;
-  }
-  return "object";
-}
-
-function describe(value: Value): string {
-  return DESCRIPTIONS[kindOf(value)];
-}
-
-function isList(value: Value): value is readonly Value[] {
-  return Array.isArray(value);
-}
-
-function isNode(value: Value): value is UiNode {
-  return kindOf(value) === "node";
-}
-
-function isAction(value: Value): value is Action {
-  return kindOf(value) === "action";
-}
-
-function truthy(value: Value): boolean {
-  return value !== null && value !== false && value !== 0 && value !== "";
-}
-
-function checkString(text: string, pos: Pos): string {
-  if (text.length > MAX_STRING_LENGTH) {
-    throw new RuntimeError(pos, `text longer than ${MAX_STRING_LENGTH} characters`);
-  }
-  return text;
-}
-
-function checkLength<T extends readonly Value[]>(list: T, pos: Pos): T {
-  if (list.length > LIMITS.listLength) {
-    throw new RuntimeError(
-      pos,
-      `lists are limited to ${LIMITS.listLength} items (got ${list.length})`,
-    );
-  }
-  return list;
-}
-
-/**
- * Local (bb-plugins): `Number(x)`. A number stays itself, a boolean is 1 or
- * 0, and text that spells a number (spaces and thousands commas allowed) is
- * that number; anything else, empty text included, is null.
- */
-export function toNumber(value: Value): number | null {
-  if (typeof value === "number") return finite(value);
-  if (typeof value === "boolean") return value ? 1 : 0;
-  if (typeof value !== "string") return null;
-  const text = value.trim().replace(/(\d),(?=\d{3}\b)/g, "$1");
-  if (!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i.test(text)) return null;
-  return finite(Number(text));
-}
-
-/** Text for `+`, templates and `join`: null is empty, other scalars use String(). */
-function toText(value: Value, pos: Pos): string {
-  if (value === null) return "";
-  if (typeof value === "object") {
-    throw new RuntimeError(
-      pos,
-      `cannot turn ${describe(value)} into text${isList(value) ? '; use .join(", ")' : ""}`,
-    );
-  }
-  return String(value);
-}
-
-function compare(op: string, left: number | string, right: number | string): boolean {
-  switch (op) {
-    case "<":
-      return left < right;
-    case "<=":
-      return left <= right;
-    case ">":
-      return left > right;
-    default:
-      return left >= right;
-  }
-}
-
-const BITS = new DataView(new ArrayBuffer(8));
-
-/**
- * `random(i)`: a 0–1 hash of the number's bits (murmur3's finalizer over both
- * halves), so a scene's scattered stars are the same on every render and
- * device, unlike Math.random.
- */
-function random(i: number): number {
-  BITS.setFloat64(0, i === 0 ? 0 : i); // -0 hashes as 0
-  let h = BITS.getUint32(0) ^ Math.imul(BITS.getUint32(4) ^ 0x9e3779b9, 0x85ebca6b);
-  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
-  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
-  h ^= h >>> 16;
-  return (h >>> 0) / 4_294_967_296;
-}
-
-/** Rounds half away from zero, exact for decimal inputs like 1.005. */
-function roundTo(value: number, digits: number): number {
-  const magnitude = Math.abs(value);
-  let rounded = Number(`${Math.round(Number(`${magnitude}e${digits}`))}e${-digits}`);
-  if (!Number.isFinite(rounded)) rounded = Math.round(magnitude * 10 ** digits) / 10 ** digits;
-  return value < 0 ? -rounded : rounded;
-}
-
-/** `1234.5` → "1,234.5"; fixed `digits`, or up to 2 with trailing zeros trimmed. */
-function fmt(value: number, digits: number | undefined): string {
-  let fixed = roundTo(value, digits ?? 2).toFixed(digits ?? 2);
-  if (digits === undefined) fixed = fixed.replace(/\.0+$|(\.\d*?)0+$/, "$1");
-  const [whole, fraction] = fixed.split(".");
-  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  return fraction === undefined ? grouped : `${grouped}.${fraction}`;
-}
-
-/** The expression passed for `params[index]`, positionally or by name. */
-function argument(call: CallExpr, params: readonly ParamSpec[], index: number): Expr | undefined {
-  return index < call.args.length
-    ? call.args[index]
-    : call.named.find((arg) => arg.name === params[index].name)?.value;
-}
-
 interface Scope {
   readonly name: string;
   readonly value: Value;
   readonly parent: Scope | null;
 }
 
-class Interpreter {
+/** Why a component's `checks` can't run; null when they can, or it has none. */
+function checksProblem(type: ComponentName, { checks }: Record<string, Value>): string | null {
+  const problem = checks !== undefined && isList(checks) ? validateCheckListRuntime(checks) : null;
+  return problem === null ? null : `${type} checks: ${problem}`;
+}
+
+/** Evaluates one program against one state. Watch rules (watch.ts) and `evaluate` below each make their own. */
+export class Interpreter {
   readonly diagnostics = new DiagnosticList();
   private steps = 0;
   /** LIMITS.steps for the evaluation; LIMITS.functionSteps while a FunctionValue runs. */
@@ -236,13 +76,19 @@ class Interpreter {
     { readonly value: Value } | { readonly error: RuntimeError }
   >();
 
+  /** Null when the program has no question written as a Decision, as most have none. */
+  private readonly questions: Questions | null;
+
   constructor(
     private readonly program: Program,
     private readonly state: UiState,
     private readonly data: ReadonlyMap<string, LoadedData>,
     /** States whose file is still being read: absent from `state` (initialState), with the wait to raise when one is read. */
     private waiting?: ReadonlyMap<string, LoadPending>,
-  ) {}
+  ) {
+    const { questions } = program;
+    this.questions = questions?.size ? new Questions(questions) : null;
+  }
 
   /** Local (bb-plugins): states whose initial value is a number, read once per evaluation. */
   private numberStates: ReadonlySet<string> | undefined;
@@ -397,7 +243,7 @@ class Interpreter {
       }
       case "unary": {
         const operand = this.expr(expr.operand, scope);
-        return expr.op === "!" ? !truthy(operand) : finite(-this.number(operand, expr.pos, "`-`"));
+        return expr.op === "!" ? !truthy(operand) : finite(-asNumber(operand, expr.pos, "`-`"));
       }
       case "binary":
         return this.binary(expr, scope);
@@ -449,25 +295,6 @@ class Interpreter {
     }
   }
 
-  private number(value: Value, pos: Pos, label: string): number {
-    if (typeof value !== "number")
-      throw new RuntimeError(pos, `${label} needs a number, got ${describe(value)}`);
-    return value;
-  }
-
-  private text(value: Value, pos: Pos, label: string): string {
-    if (typeof value !== "string")
-      throw new RuntimeError(pos, `${label} needs text, got ${describe(value)}`);
-    return value;
-  }
-
-  private digits(value: Value, pos: Pos, label: string): number {
-    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 20) {
-      throw new RuntimeError(pos, `${label} digits must be a whole number from 0 to 20`);
-    }
-    return value;
-  }
-
   private binary(expr: Extract<Expr, { type: "binary" }>, scope: Scope | null): Value {
     const op = expr.op;
     const left = this.expr(expr.left, scope);
@@ -502,8 +329,8 @@ class Interpreter {
           `\`${op}\` compares two numbers or two texts, got ${describe(left)} and ${describe(right)}`,
         );
     }
-    const a = this.number(left, expr.left.pos, `\`${op}\``);
-    const b = this.number(right, expr.right.pos, `\`${op}\``);
+    const a = asNumber(left, expr.left.pos, `\`${op}\``);
+    const b = asNumber(right, expr.right.pos, `\`${op}\``);
     switch (op) {
       case "-":
         return finite(a - b);
@@ -538,12 +365,12 @@ class Interpreter {
   private index(object: Value, index: Value, pos: Pos): Value {
     if (object === null) return null;
     if (isList(object) || typeof object === "string") {
-      const at = this.number(index, pos, "an index");
+      const at = asNumber(index, pos, "an index");
       return Number.isInteger(at) && at >= 0 && at < object.length ? object[at] : null;
     }
     if (isPlainObject(object)) {
       const record: PlainObject = object;
-      const key = this.text(index, pos, "an object key");
+      const key = asText(index, pos, "an object key");
       if ((FORBIDDEN_PROPERTIES as readonly string[]).includes(key)) {
         throw new RuntimeError(pos, `\`${key}\` is not accessible`);
       }
@@ -552,87 +379,11 @@ class Interpreter {
     throw new RuntimeError(pos, `cannot index ${describe(object)}`);
   }
 
-  /** Local (bb-plugins): nodes made from a Decision question's Card (validate.ts), by identity. */
-  private readonly questionCards = new WeakSet<UiNode>();
-  /** Local (bb-plugins): nodes whose props reach a question's Card outside a Form; only these are walked. */
-  private readonly holdsQuestion = new WeakSet<UiNode>();
-  /** Local (bb-plugins): each walked node as a Form holds it, so a node shared many times is walked once. */
-  private readonly lifted = new WeakMap<UiNode, readonly UiNode[]>();
-
-  /** Local (bb-plugins): each list or object's reachesQuestion answer, so shared data is walked once. */
-  private readonly reaches = new WeakMap<object, boolean>();
-  /** Local (bb-plugins): each list or object a Form lifted, so shared data stays shared. */
-  private readonly liftedValues = new WeakMap<object, Value>();
-
-  /** Local (bb-plugins): whether `value` holds a question's Card, or a node that does, without looking inside nodes. */
-  private reachesQuestion(value: Value): boolean {
-    if (isNode(value)) return this.questionCards.has(value) || this.holdsQuestion.has(value);
-    if (!Array.isArray(value) && !isPlainObject(value)) return false;
-    const known = this.reaches.get(value);
-    if (known !== undefined) return known;
-    const found = (Array.isArray(value) ? value : Object.values(value)).some((item) =>
-      this.reachesQuestion(item),
-    );
-    this.reaches.set(value, found);
-    return found;
-  }
-
-  /**
-   * Local (bb-plugins): `node` as a Form holds it. A Decision question's Card
-   * becomes its own Form's fields (the Radio), so the Form asks the question
-   * once and sends the answer once; a node that reaches one is copied with
-   * it lifted; everything else is returned as is. Each node is walked once.
-   */
-  private liftNode(node: UiNode): readonly UiNode[] {
-    if (this.questionCards.has(node)) {
-      const form = (node.props as { children?: readonly UiNode[] }).children?.[0];
-      return form?.type === "Form"
-        ? ((form.props as { children?: readonly UiNode[] }).children ?? [])
-        : [node];
-    }
-    if (!this.holdsQuestion.has(node)) return [node];
-    const known = this.lifted.get(node);
-    if (known !== undefined) return known;
-    const props: Record<string, Value> = {};
-    for (const [name, value] of Object.entries(node.props as Record<string, Value>))
-      props[name] = this.liftValue(value);
-    const result = [{ ...node, props } as UiNode];
-    this.lifted.set(node, result);
-    return result;
-  }
-
-  /** Local (bb-plugins): a prop value with the questions it reaches lifted; arrays keep their nesting, data its values. */
-  private liftValue(value: Value): Value {
-    if (!this.reachesQuestion(value)) return value;
-    if (isNode(value)) return this.liftNode(value)[0] ?? value;
-    if (!Array.isArray(value) && !isPlainObject(value)) return value;
-    const known = this.liftedValues.get(value);
-    if (known !== undefined) return known;
-    const lifted: Value = Array.isArray(value)
-      ? value.flatMap((item): Value[] =>
-          isNode(item) ? [...this.liftNode(item)] : [this.liftValue(item)],
-        )
-      : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, this.liftValue(item)]));
-    this.liftedValues.set(value, lifted);
-    return lifted;
-  }
-
   /** Every node is made through here, so the count against LIMITS.nodes is complete. */
   private made<N extends UiNode>(node: N, pos: Pos): N {
     if (++this.nodes > LIMITS.nodes)
       throw new LimitError(pos, `the UI has more than ${LIMITS.nodes} components`);
     return node;
-  }
-
-  private validateProps(type: ComponentName, props: Record<string, Value>, pos: Pos) {
-    if (type === "VideoReview") {
-      const review = readVideoReview(props.scenes, props.mode);
-      if (!review.ok) throw new RuntimeError(pos, review.error);
-    }
-    if (props.checks !== undefined && isList(props.checks)) {
-      const problem = validateCheckListRuntime(props.checks);
-      if (problem !== null) throw new RuntimeError(pos, `${type} checks: ${problem}`);
-    }
   }
 
   private component(call: CallExpr, spec: ComponentSpec, scope: Scope | null): UiNode | null {
@@ -653,25 +404,20 @@ class Interpreter {
         const value = this.param(param, arg, scope, `${call.name} ${param.name}`, key);
         if (value !== undefined) props[param.name] = value;
       });
-      this.validateProps(type, props, call.pos);
+      const rules = rulesOf(type);
+      const problem = rules?.refuses?.(props) ?? checksProblem(type, props);
+      if (problem !== null) throw new RuntimeError(call.pos, problem);
       if (isSourced(type) && props.source === undefined) {
         const from = this.loadedFrom(call, spec);
         if (from.length > 0) props.loadedFrom = from;
       }
-      if (type === "Snippet") Object.assign(props, this.snippet(props));
+      Object.assign(props, rules?.adds?.(props, this.data));
+      if (type === "Form" && this.questions !== null)
+        props.children = this.questions.asFields(props.children);
       // `param` normalized every argument to `spec`, the catalog entry for `type`, and the lines above added what
       // AddedProps lists, so `props` is PropsOf<type>: the one place the pairing of `type` and `props` is asserted.
-      // Local (bb-plugins): a Form takes the Radio of a Decision question it holds as its own field.
-      const asks = (this.program.questions?.size ?? 0) > 0;
-      if (asks && type === "Form") props.children = this.liftValue(props.children ?? []);
       const node = this.made({ kind: "node", type, key, props } as ComponentNode, call.pos);
-      if (asks && this.program.questions?.has(call)) this.questionCards.add(node);
-      else if (
-        asks &&
-        type !== "Form" &&
-        Object.values(props).some((value) => this.reachesQuestion(value))
-      )
-        this.holdsQuestion.add(node);
+      this.questions?.made(call, node);
       return node;
     } catch (error) {
       if (!(error instanceof RuntimeError)) throw error;
@@ -702,34 +448,6 @@ class Interpreter {
       calls.set(call, from);
     }
     return from;
-  }
-
-  /**
-   * What a Snippet carries beyond its params (AddedProps): `shown` (data.ts
-   * SnippetShown), its lines from the raw file, a loading state while the
-   * file is read, or a file or range problem, never an Error node; and the
-   * `language` of its path.
-   */
-  private snippet(
-    props: Readonly<Record<string, Value>>,
-  ): Pick<PropsOf<"Snippet">, "shown" | "language"> {
-    // `path` is a required string param and the others optional numbers, so these are the evaluated values.
-    const path = typeof props.path === "string" ? props.path : "";
-    const from = typeof props.from === "number" ? props.from : null;
-    const to = typeof props.to === "number" ? props.to : null;
-    const loaded = this.data.get(dataKey({ path, raw: true }));
-    const rangeError = snippetRangeError(from, to);
-    const shown: SnippetShown =
-      rangeError !== null
-        ? { status: "error", error: rangeError }
-        : loaded === undefined
-          ? { status: "loading" }
-          : !loaded.ok
-            ? { status: "error", error: loaded.error }
-            : typeof loaded.value !== "string"
-              ? { status: "error", error: "not a text file" }
-              : snippetLines(loaded.value, from, to);
-    return { shown, language: languageOf(path) };
   }
 
   /** Evaluates and normalizes one argument; `undefined` means an optional param passed as null. */
@@ -881,109 +599,30 @@ class Interpreter {
     throw new RuntimeError(call.pos, `unknown action \`${call.name}\``);
   }
 
-  /** Numbers in a list; nulls are skipped. */
-  private numbers(value: Value, pos: Pos, label: string): number[] {
-    if (!isList(value))
-      throw new RuntimeError(pos, `${label} needs a list of numbers, got ${describe(value)}`);
-    const out: number[] = [];
-    for (const item of value) if (item !== null) out.push(this.number(item, pos, label));
-    return out;
+  private callFunction(call: CallExpr, scope: Scope | null): Value {
+    const args = this.arguments(call, `${call.name}()`, scope);
+    return call.name === "Load"
+      ? this.load(args.text(0), call.pos)
+      : callFunction(call.name, args, call.pos);
   }
 
-  private callFunction(call: CallExpr, scope: Scope | null): Value {
-    const args = call.args.map((arg) => this.expr(arg, scope));
-    const name = call.name;
-    const numberAt = (index: number) => this.number(args[index], call.args[index].pos, `${name}()`);
-    const digitsAt = (index: number) =>
-      index < args.length ? this.digits(args[index], call.args[index].pos, `${name}()`) : undefined;
-    switch (name) {
-      case "round":
-        return finite(roundTo(numberAt(0), digitsAt(1) ?? 0));
-      case "fmt":
-        return fmt(numberAt(0), digitsAt(1));
-      case "abs":
-        return Math.abs(numberAt(0));
-      case "floor":
-        return Math.floor(numberAt(0));
-      case "ceil":
-        return Math.ceil(numberAt(0));
-      case "sqrt":
-        return finite(Math.sqrt(numberAt(0)));
-      case "pow":
-        return finite(numberAt(0) ** numberAt(1));
-      case "sin":
-      case "cos":
-      case "tan":
-      case "asin":
-      case "acos":
-      case "atan":
-        return finite(Math[name](numberAt(0)));
-      case "atan2":
-        return finite(Math.atan2(numberAt(0), numberAt(1)));
-      case "clamp":
-        return Math.min(numberAt(2), Math.max(numberAt(1), numberAt(0)));
-      case "lerp":
-        return finite(numberAt(0) + (numberAt(1) - numberAt(0)) * numberAt(2));
-      case "range": {
-        const start = numberAt(0);
-        const step = args.length > 2 ? numberAt(2) : 1;
-        if (step === 0) throw new RuntimeError(call.args[2].pos, "range() step cannot be 0");
-        const count = Math.max(0, Math.ceil((numberAt(1) - start) / step));
-        if (count > LIMITS.listLength) {
-          throw new RuntimeError(
-            call.pos,
-            `range() would make ${count} items; lists are limited to ${LIMITS.listLength}`,
-          );
-        }
-        // start + i * step, not repeated addition, so the 100th item carries no accumulated error.
-        return Array.from({ length: count }, (_, index) => start + index * step);
-      }
-      case "random":
-        return random(numberAt(0));
-      case "sum":
-        return finite(
-          this.numbers(args[0], call.args[0].pos, "sum()").reduce((total, n) => total + n, 0),
-        );
-      case "min":
-      case "max": {
-        const values =
-          args.length === 1 && isList(args[0])
-            ? this.numbers(args[0], call.args[0].pos, `${name}()`)
-            : args.map((_, index) => numberAt(index));
-        if (values.length === 0) return null;
-        return name === "min" ? Math.min(...values) : Math.max(...values);
-      }
-      case "keys":
-      case "values":
-      case "entries": {
-        const object = args[0];
-        if (!isPlainObject(object))
-          throw new RuntimeError(
-            call.args[0].pos,
-            `${name}() needs an object, got ${describe(object)}`,
-          );
-        const pairs = Object.entries(object);
-        return checkLength(
-          name === "keys"
-            ? pairs.map(([key]) => key)
-            : name === "values"
-              ? pairs.map(([, value]) => value)
-              : pairs,
-          call.pos,
-        );
-      }
-      // Local (bb-plugins): a number from what a text input holds.
-      case "Number":
-        return toNumber(args[0]);
-      case "Load": {
-        const path = this.text(args[0], call.args[0].pos, "Load()");
-        const loaded = this.data.get(dataKey({ path, raw: false }));
-        if (loaded === undefined) throw new LoadPending(call.pos, path);
-        if (!loaded.ok) throw new RuntimeError(call.pos, `Couldn't load ${path}: ${loaded.error}`);
-        return loaded.value;
-      }
-    }
-    throw new RuntimeError(call.pos, `\`${name}\` is not a function`);
+  private arguments(
+    call: Extract<Expr, { type: "call" | "method" }>,
+    label: string,
+    scope: Scope | null,
+  ): Arguments {
+    return new Arguments(
+      call.args.map((arg) => this.expr(arg, scope)),
+      call.args,
+      label,
+    );
+  }
+
+  private load(path: string, pos: Pos): Value {
+    const loaded = this.data.get(dataKey({ path, raw: false }));
+    if (loaded === undefined) throw new LoadPending(pos, path);
+    if (!loaded.ok) throw new RuntimeError(pos, `Couldn't load ${path}: ${loaded.error}`);
+    return loaded.value;
   }
 
   /**
@@ -1010,48 +649,12 @@ class Interpreter {
     const receiver = this.expr(call.object, scope);
     if (isList(receiver) && LAMBDA_METHODS.has(call.name))
       return this.lambdaMethod(receiver, call, scope);
-    const args = call.args.map((arg) => this.expr(arg, scope));
-    const label = `.${call.name}()`;
-    const textAt = (index: number) => this.text(args[index], call.args[index].pos, label);
-    const bounds = () => args.map((arg, index) => this.number(arg, call.args[index].pos, label));
-    if (isList(receiver)) {
-      switch (call.name) {
-        case "join":
-          return checkString(
-            receiver.map((item) => toText(item, call.pos)).join(args.length > 0 ? textAt(0) : ","),
-            call.pos,
-          );
-        case "slice":
-          return receiver.slice(...bounds());
-        case "includes":
-          return receiver.includes(args[0]);
-        case "indexOf":
-          return receiver.indexOf(args[0]);
-      }
-    } else if (typeof receiver === "string") {
-      switch (call.name) {
-        case "includes":
-          return receiver.includes(textAt(0));
-        case "startsWith":
-          return receiver.startsWith(textAt(0));
-        case "endsWith":
-          return receiver.endsWith(textAt(0));
-        case "slice":
-          return receiver.slice(...bounds());
-        case "split":
-          return checkLength(receiver.split(textAt(0)), call.pos);
-        case "trim":
-          return receiver.trim();
-        case "toUpperCase":
-          return receiver.toUpperCase();
-        case "toLowerCase":
-          return receiver.toLowerCase();
-      }
-    } else if (typeof receiver === "number" && call.name === "toFixed") {
-      const digits = args.length > 0 ? this.digits(args[0], call.args[0].pos, label) : 0;
-      return roundTo(receiver, digits).toFixed(digits);
-    }
-    throw new RuntimeError(call.pos, `\`${label}\` is not available on ${describe(receiver)}`);
+    return callMethod(
+      receiver,
+      call.name,
+      this.arguments(call, `.${call.name}()`, scope),
+      call.pos,
+    );
   }
 
   private lambdaMethod(
@@ -1119,134 +722,6 @@ function readStates(program: Program, data: ReadonlyMap<string, LoadedData>) {
     }
   }
   return { values, waiting };
-}
-
-/** Cycle guard for small graphs. Every newly reached rule also gets a pass. */
-export const MAX_WATCH_PASSES = 8;
-
-const watchIndices = new WeakMap<readonly WatchRule[], Map<string, number[]>>();
-
-function watchIndex(watches: readonly WatchRule[]) {
-  const saved = watchIndices.get(watches);
-  if (saved) return saved;
-  const byTarget = new Map<string, number[]>();
-  watches.forEach((watch, index) => {
-    for (const target of watch.targets) {
-      const indices = byTarget.get(target);
-      if (indices) indices.push(index);
-      else byTarget.set(target, [index]);
-    }
-  });
-  watchIndices.set(watches, byTarget);
-  return byTarget;
-}
-
-function watchActions(watch: WatchRule, interpreter: Interpreter, diagnostics: DiagnosticList) {
-  let actions: Action[] = [];
-  try {
-    actions = interpreter.actions(
-      interpreter.expr(watch.action, null),
-      watch.action.pos,
-      "Watch action",
-    );
-  } catch (error) {
-    interpreter.recover(error, 0, "");
-  }
-  for (const d of interpreter.diagnostics.items) {
-    diagnostics.report({ line: d.line, column: d.column }, d.message, d.severity);
-  }
-  return actions;
-}
-
-function valueEquals(a: Value | undefined, b: Value | undefined): boolean {
-  if (a === b) return true;
-  if (a === undefined || b === undefined || a === null || b === null) return false;
-  if (typeof a !== "object" || typeof b !== "object") return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    return a.every((item, index) => valueEquals(item, b[index]));
-  }
-  const ka = Object.keys(a);
-  const kb = Object.keys(b);
-  if (ka.length !== kb.length) return false;
-  const oa = a as PlainObject;
-  const ob = b as PlainObject;
-  return ka.every((key) => Object.hasOwn(ob, key) && valueEquals(oa[key], ob[key]));
-}
-
-/**
- * Runs top-level `Watch($state, Set(...))` rules triggered by differences
- * between `previous` and `next`. Evaluates watcher actions against the latest
- * state. In an acyclic graph a path can visit each rule at most once.
- */
-export function applyWatchers(
-  program: Program,
-  previous: UiState,
-  next: UiState,
-  data = NO_DATA,
-): {
-  readonly state: UiState;
-  readonly changed: readonly string[];
-  readonly diagnostics: readonly Diagnostic[];
-} {
-  const watches = program.watches ?? [];
-  if (watches.length === 0) return { state: next, changed: [], diagnostics: [] };
-  const pending = new Set<string>();
-  const allKeys = new Set([...Object.keys(previous), ...Object.keys(next)]);
-  for (const key of allKeys) {
-    if (!valueEquals(previous[key], next[key])) pending.add(key);
-  }
-  if (pending.size === 0) return { state: next, changed: [], diagnostics: [] };
-
-  const current: Record<string, Value> = { ...next };
-  const cascaded = new Set<string>();
-  const diagnostics = new DiagnosticList();
-  let active = pending;
-  let passes = 0;
-  const reached = new Set<number>();
-  const byTarget = watchIndex(watches);
-
-  while (active.size > 0) {
-    const triggered = new Set<number>();
-    for (const key of active) {
-      for (const index of byTarget.get(key) ?? []) {
-        triggered.add(index);
-        reached.add(index);
-      }
-    }
-    // A multi-target rule still runs just once, in source order.
-    const ordered = [...triggered].sort((a, b) => a - b);
-    if (!ordered.length) break;
-    if (++passes > Math.max(MAX_WATCH_PASSES, reached.size)) {
-      diagnostics.report(
-        watches[ordered[0]].pos,
-        `Watch rules did not settle after ${passes - 1} passes. Check for a Watch cycle.`,
-      );
-      break;
-    }
-    const nextActive = new Set<string>();
-    for (const index of ordered) {
-      const watch = watches[index];
-      const interpreter = new Interpreter(program, current, data);
-      for (const action of watchActions(watch, interpreter, diagnostics)) {
-        if (action.type !== "set") {
-          diagnostics.report(watch.pos, "`Watch` can only run `Set($state, value)` updates");
-          continue;
-        }
-        if (
-          Object.hasOwn(current, action.name) &&
-          !valueEquals(current[action.name], action.value)
-        ) {
-          current[action.name] = action.value;
-          cascaded.add(action.name);
-          nextActive.add(action.name);
-        }
-      }
-    }
-    active = nextActive;
-  }
-
-  return { state: current, changed: [...cascaded], diagnostics: diagnostics.items };
 }
 
 /** Renders the program's roots against `state`, with `data` holding the files `Load` and `Snippet` read (keyed by `dataKey`). Failures become Error nodes plus diagnostics. */

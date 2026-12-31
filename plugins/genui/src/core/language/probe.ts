@@ -6,16 +6,17 @@
 // render_ui and check_ui report those so the agent fixes them before replying.
 import type { Program } from "./ast";
 import { componentSpec } from "../catalog";
+import { show } from "../components/inputs/rules";
+import type { ProbeEntry } from "../components/rules";
+import { rulesOf } from "../rules";
 import type { LoadedData } from "./data";
-import { applyWatchers, evaluate } from "./evaluate";
-import { finite, isBinding, isObject, listOf as list } from "../kit/fields";
+import { evaluate } from "./evaluate";
+import { isBinding, isObject, listOf as list } from "../kit/fields";
 import { walkNodes, type Diagnostic, type UiNode, type UiState, type Value } from "./types";
+import { applyWatchers } from "./watch";
 
 /** Interactions tried per block, as in Zeron's visual preflight. */
 export const MAX_PROBES = 24;
-
-/** Rating's star count when the spec gives none (ui/components/fieldLogic.ts). */
-const RATING_MAX_DEFAULT = 5;
 
 export interface Probe {
   /** State name without the `$`. */
@@ -87,75 +88,27 @@ export function interactions(roots: readonly UiNode[], state: UiState): Probe[] 
   return probes;
 }
 
-type ProbeEntry = [string, Value, string];
-type MakeProbe = (value: Value, describe?: string) => ProbeEntry;
-type ProbeHandler = (
-  props: Readonly<Record<string, Value>>,
-  current: Value,
-  $: string,
-  to: MakeProbe,
-) => ProbeEntry[];
-
-const pickOptions: ProbeHandler = (props, _current, $, to) =>
-  list(props.options).map((option) =>
-    to(optionValue(option), `picking ${show(optionValue(option))} for ${$}`),
-  );
-
-const emptyList: ProbeHandler = (_props, _current, $, to) => [to([], `removing every row of ${$}`)];
-
-const PROBE_HANDLERS: Readonly<Partial<Record<UiNode["type"], ProbeHandler>>> = {
-  Slider: (props, _current, _$, to) => {
-    const min = finite(props.min) ?? 0;
-    return [to(min), to(Math.max(min, finite(props.max) ?? 100))];
-  },
-  Stepper: (props, _current, _$, to) =>
-    [finite(props.min), finite(props.max)]
-      .filter((end): end is number => end !== null)
-      .map((end) => to(end)),
-  Rating: (props, _current, _$, to) => [
-    to(0),
-    to(Math.max(1, Math.round(finite(props.max) ?? RATING_MAX_DEFAULT))),
-  ],
-  Toggle: (_props, current, _$, to) => [to(current !== true)],
-  Choice: pickOptions,
-  Radio: pickOptions,
-  Select: pickOptions,
-  OptionCards: (props, current, $, to) => {
-    const values = list(props.options).map(optionValue);
-    if (Array.isArray(current))
-      return [to([], `clearing ${$}`), to(values, `picking every option for ${$}`)];
-    return values.map((value) => to(value, `picking ${show(value)} for ${$}`));
-  },
-  Swatches: (props, _current, $, to) =>
-    list(props.colors).map((color) =>
-      to(optionValue(color), `picking ${show(optionValue(color))} for ${$}`),
-    ),
-  Checklist: (props, _current, $, to) => [
-    to([], `clearing ${$}`),
-    to(list(props.options).map(optionValue), `checking every option for ${$}`),
-  ],
-  ListEditor: emptyList,
-  EditableTable: emptyList,
-};
-
-function nodeProbes(node: UiNode): ProbeEntry[] {
+function nodeProbes(node: UiNode): readonly ProbeEntry[] {
   const props: Readonly<Record<string, Value>> = node.props;
   if (node.type === "Button") return setActions(props.action);
   const binding = isBinding(props.value) ? props.value : null;
   if (binding === null) return [];
   const $ = `$${binding.name}`;
-  const to: MakeProbe = (value, describe = `setting ${$} to ${show(value)}`) => [
-    binding.name,
-    value,
-    describe,
-  ];
-  const handler = PROBE_HANDLERS[node.type];
-  if (handler !== undefined) return handler(props, binding.value, $, to);
-  return componentSpec(node.type)?.formField === "typed" ? [to("", `clearing ${$}`)] : [];
+  const probes = rulesOf(node.type)?.probes;
+  if (probes !== undefined)
+    return probes({
+      props,
+      current: binding.value,
+      $,
+      to: (value, describe = `setting ${$} to ${show(value)}`) => [binding.name, value, describe],
+    });
+  return componentSpec(node.type)?.formField === "typed"
+    ? [[binding.name, "", `clearing ${$}`]]
+    : [];
 }
 
-function setActions(action: Value | undefined): [string, Value, string][] {
-  return list(action).flatMap((item): [string, Value, string][] =>
+function setActions(action: Value | undefined): ProbeEntry[] {
+  return list(action).flatMap((item): ProbeEntry[] =>
     isObject(item) && item.kind === "action" && item.type === "set" && typeof item.name === "string"
       ? [
           [
@@ -168,13 +121,6 @@ function setActions(action: Value | undefined): [string, Value, string][] {
   );
 }
 
-/** An option is its own value, or an object's `value`. */
-function optionValue(option: Value): Value {
-  return isObject(option) && "value" in option
-    ? ((option.value as Value | undefined) ?? null)
-    : option;
-}
-
 /**
  * Local (bb-plugins): an interaction named by the field it changes, never the
  * value it sets, for diagnostics that quote it (the Agent components' check).
@@ -184,11 +130,6 @@ function probeLabel(probe: { readonly name: string; readonly describe: string })
   return probe.describe.startsWith("pressing")
     ? `pressing a button that sets $${name}`
     : `changing $${name}`;
-}
-
-function show(value: Value): string {
-  const text = JSON.stringify(value) ?? "null";
-  return text.length > 40 ? `${text.slice(0, 37)}...` : text;
 }
 
 function diagnosticKey(d: Diagnostic): string {

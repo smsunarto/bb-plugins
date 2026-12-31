@@ -1,7 +1,7 @@
 // Declarative input validation (`checks:`): pure built-in validators and
 // expression checks evaluated identically by the core evaluator, Form answer
 // staging, interaction prober, and React input components.
-import { toNumber } from "./evaluate";
+import { toNumber } from "./values";
 import { fieldsOf, isBinding, parseUrl, type PlainObject } from "../kit/fields";
 import type { UiNode, Value } from "./types";
 
@@ -140,7 +140,7 @@ function formatBound(value: Value): string {
 }
 
 // ---------------------------------------------------------------------------
-// Shared structural validation (used by core/validate.ts and runtime checks)
+// Shared structural validation (used by language/arguments.ts and runtime checks)
 
 export interface CheckRuleView {
   readonly shorthand?: string;

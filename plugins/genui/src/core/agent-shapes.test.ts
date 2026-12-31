@@ -8,7 +8,7 @@ import {
   initialState,
 } from "./language/index";
 import { toMarkdown } from "./markdown";
-import { toNumber } from "./language/evaluate";
+import { toNumber } from "./language/values";
 import type { UiNode } from "./language/types";
 
 // Blocks agents sent in a week of BB threads (BBP-22 audit) that failed to

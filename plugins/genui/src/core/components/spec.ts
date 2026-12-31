@@ -49,6 +49,11 @@ export interface ParamSpec {
   /** For `binding`: the state's required type, checked at compile and evaluation time. */
   readonly holds?: StateKind;
   /**
+   * A file the host reads before the UI runs, so it has to be a plain string;
+   * the call that shows how, for the error that says so.
+   */
+  readonly file?: string;
+  /**
    * Accepted so replies written before it was retired still render, and
    * ignored: left out of every signature, so no prompt teaches it.
    */
@@ -90,6 +95,8 @@ export interface CatalogComponentSpec extends ComponentSpec {
   readonly retired?: true;
   /** Strings inside this call are reader prose, so an unterminated string can show while streaming. */
   readonly proseStreaming?: true;
+  /** Waits for the reader's answer, as every input does. */
+  readonly asks?: true;
   /** Collects an answer inside a Form; `"typed"` waits for a typing pause before staging. */
   readonly formField?: true | "typed";
   /** Needs its node key via `NodeKeyContext` (e.g. a lone Button or interactive prompt). */

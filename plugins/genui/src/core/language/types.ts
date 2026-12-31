@@ -3,7 +3,7 @@
 
 import type { COMPONENTS, ComponentName } from "../catalog";
 import type { ParamSpec } from "../components/spec";
-import type { SnippetShown } from "./data";
+import type { SnippetShown } from "../components/data/snippet";
 import type { SourcedName } from "./source";
 
 /** A compile-time or evaluation-time problem, positioned in the UI source. */
@@ -107,7 +107,7 @@ export type Action =
   | { readonly kind: "action"; readonly type: "openUrl"; readonly url: string }
   | { readonly kind: "action"; readonly type: "copy"; readonly text: string };
 
-/** The value the evaluator (core/evaluate.ts `param`) makes of one catalog param, by its kind. */
+/** The value the evaluator (core/language/evaluate.ts `param`) makes of one catalog param, by its kind. */
 type ParamValue<P extends ParamSpec> = P["kind"] extends "binding"
   ? Binding
   : P["kind"] extends "number"
@@ -131,8 +131,8 @@ type ParamValue<P extends ParamSpec> = P["kind"] extends "binding"
 type ParamSpecOf<N extends ComponentName> = (typeof COMPONENTS)[N]["params"][number];
 
 /**
- * What the evaluator adds beyond a component's catalog params (core/evaluate.ts
- * `component`): a Snippet's `shown` lines and the `language` of its path; for
+ * What the evaluator adds beyond a component's catalog params (ComponentRules
+ * `adds`): a Snippet's `shown` lines and the `language` of its path; for
  * a Table, Chart or Metric without `source` whose data came from Load,
  * `loadedFrom`, the paths in the order its arguments reach them.
  */

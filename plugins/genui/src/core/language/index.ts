@@ -9,14 +9,7 @@ import type { Diagnostic } from "./types";
 import { validate } from "./validate";
 
 export type { Program } from "./ast";
-export {
-  collectLoads,
-  dataKey,
-  MAX_SNIPPET_LINES,
-  parseDataFile,
-  type DataRequest,
-  type LoadedData,
-} from "./data";
+export { collectLoads, dataKey, parseDataFile, type DataRequest, type LoadedData } from "./data";
 export {
   CHECK_TYPES,
   evaluateChecks,
@@ -25,9 +18,10 @@ export {
   SHORTHAND_CHECKS,
   type CheckType,
 } from "./checks";
-export { applyWatchers, evaluate, initialState, MAX_WATCH_PASSES } from "./evaluate";
+export { evaluate, initialState } from "./evaluate";
 export { formFields, formMessage } from "../components/inputs/form";
 export { MAX_PROBES, probeInteractions, type ProbeReport } from "./probe";
+export { applyWatchers, MAX_WATCH_PASSES } from "./watch";
 export { compileStreaming } from "./streaming";
 
 /**

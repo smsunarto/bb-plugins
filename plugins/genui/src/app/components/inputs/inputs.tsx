@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import type { Action, PropsOf, Value } from "../../../core/language/types";
-import { toNumber } from "../../../core/language/evaluate";
+import { toNumber } from "../../../core/language/values";
 import { Button as BaseButton } from "@bb-plugins/ui/button";
 import { Checkbox } from "@bb-plugins/ui/checkbox";
 import { Icon } from "@bb-plugins/ui/icon";

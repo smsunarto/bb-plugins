@@ -1,10 +1,8 @@
-// Data by reference: `Load("path")` reads a file the host fetched before
-// evaluation, so agents bind tool results instead of retyping their values;
-// `Snippet("path", from, to)` shows lines of a file the same way.
-import type { Expr, Program } from "./ast";
+import { JUnitError, readJUnit } from "../components/project/junit";
+import { childrenOf, type Expr, type Program } from "./ast";
+import { argument, COMPONENT_SPECS } from "./specs";
 import { LIMITS } from "./builtins";
 import type { Pos } from "./diagnostics";
-import { JUnitError, readJUnit } from "../components/project/junit";
 import type { Value } from "./types";
 
 export type LoadedData = { readonly ok: true; readonly value: Value } | LoadFailure;
@@ -27,9 +25,6 @@ export function dataKey(request: DataRequest): string {
   return `${request.raw ? "raw" : "load"}:${request.path}`;
 }
 
-/** Lines a Snippet shows at most; longer ranges are cut at `from + MAX_SNIPPET_LINES - 1`. */
-export const MAX_SNIPPET_LINES = 400;
-
 /** The path of a `Load` argument when it is a plain string (no `${}`), else null. */
 export function loadPath(arg: Expr | undefined): string | null {
   if (arg?.type === "literal" && typeof arg.value === "string") return arg.value;
@@ -37,67 +32,21 @@ export function loadPath(arg: Expr | undefined): string | null {
   return null;
 }
 
-/** Files the spec reads: Load paths (parsed) and Snippet paths (raw), in source order, deduplicated. */
+/** Files the spec reads: `Load` paths (parsed) and components' own files (raw), in source order, deduplicated. */
 export function collectLoads(program: Program): DataRequest[] {
   const found: { readonly request: DataRequest; readonly pos: Pos }[] = [];
+  const add = (arg: Expr | undefined, raw: boolean, pos: Pos) => {
+    const path = loadPath(arg);
+    if (path) found.push({ request: { path, raw }, pos });
+  };
   const visit = (expr: Expr): void => {
-    switch (expr.type) {
-      case "literal":
-      case "state":
-      case "ident":
-        return;
-      case "template":
-        expr.parts.forEach(visit);
-        return;
-      case "list":
-        expr.items.forEach(visit);
-        return;
-      case "object":
-        for (const entry of expr.entries) visit(entry.value);
-        return;
-      case "unary":
-        visit(expr.operand);
-        return;
-      case "binary":
-        visit(expr.left);
-        visit(expr.right);
-        return;
-      case "conditional":
-        visit(expr.test);
-        visit(expr.then);
-        visit(expr.else);
-        return;
-      case "member":
-        visit(expr.object);
-        return;
-      case "index":
-        visit(expr.object);
-        visit(expr.index);
-        return;
-      case "arrow":
-        visit(expr.body);
-        return;
-      case "method":
-        visit(expr.object);
-        expr.args.forEach(visit);
-        for (const arg of expr.named) visit(arg.value);
-        return;
-      case "call": {
-        if (expr.name === "Load") {
-          const path = loadPath(expr.args[0]);
-          if (path) found.push({ request: { path, raw: false }, pos: expr.pos });
-        } else if (expr.name === "Snippet") {
-          // The path is the first argument, or named `path:`.
-          const path = loadPath(
-            expr.args[0] ?? expr.named.find((arg) => arg.name === "path")?.value,
-          );
-          if (path) found.push({ request: { path, raw: true }, pos: expr.pos });
-        }
-        expr.args.forEach(visit);
-        for (const arg of expr.named) visit(arg.value);
-        return;
-      }
+    if (expr.type === "call") {
+      if (expr.name === "Load") add(expr.args[0], false, expr.pos);
+      COMPONENT_SPECS.get(expr.name)?.params.forEach((param, index, params) => {
+        if (param.file !== undefined) add(argument(expr, params, index), true, expr.pos);
+      });
     }
+    childrenOf(expr).forEach(visit);
   };
   for (const decl of program.states) visit(decl.value);
   for (const decl of program.named.values()) visit(decl.value);
@@ -128,215 +77,26 @@ export function loadsReached(program: Program, exprs: readonly Expr[]): string[]
     else visit(decl, new Set());
   };
   const visit = (expr: Expr, bound: ReadonlySet<string>): void => {
-    switch (expr.type) {
-      case "literal":
-        return;
-      case "state":
-        follow(`$${expr.name}`, program.states.find((decl) => decl.name === expr.name)?.value);
-        return;
-      case "ident":
-        if (!bound.has(expr.name)) follow(expr.name, program.named.get(expr.name)?.value);
-        return;
-      case "template":
-        for (const part of expr.parts) visit(part, bound);
-        return;
-      case "list":
-        for (const item of expr.items) visit(item, bound);
-        return;
-      case "object":
-        for (const entry of expr.entries) visit(entry.value, bound);
-        return;
-      case "unary":
-        visit(expr.operand, bound);
-        return;
-      case "binary":
-        visit(expr.left, bound);
-        visit(expr.right, bound);
-        return;
-      case "conditional":
-        visit(expr.test, bound);
-        visit(expr.then, bound);
-        visit(expr.else, bound);
-        return;
-      case "member":
-        visit(expr.object, bound);
-        return;
-      case "index":
-        visit(expr.object, bound);
-        visit(expr.index, bound);
-        return;
-      case "arrow":
-        visit(expr.body, new Set([...bound, ...expr.params]));
-        return;
-      case "method":
-        visit(expr.object, bound);
-        for (const arg of expr.args) visit(arg, bound);
-        for (const arg of expr.named) visit(arg.value, bound);
-        return;
-      case "call": {
-        if (expr.name === "Load") {
-          const path = loadPath(expr.args[0]);
-          if (path) paths.add(path);
-          return;
-        }
-        const own = bound.has(expr.name) ? undefined : program.named.get(expr.name)?.value;
-        if (own?.type === "arrow") follow(expr.name, own);
-        for (const arg of expr.args) visit(arg, bound);
-        for (const arg of expr.named) visit(arg.value, bound);
-        return;
-      }
+    if (expr.type === "state") {
+      follow(`$${expr.name}`, program.states.find((decl) => decl.name === expr.name)?.value);
+    } else if (expr.type === "ident") {
+      if (!bound.has(expr.name)) follow(expr.name, program.named.get(expr.name)?.value);
+    } else if (expr.type === "arrow") {
+      visit(expr.body, new Set([...bound, ...expr.params]));
+    } else if (expr.type === "call" && expr.name === "Load") {
+      const path = loadPath(expr.args[0]);
+      if (path) paths.add(path);
+    } else {
+      const own =
+        expr.type === "call" && !bound.has(expr.name)
+          ? program.named.get(expr.name)?.value
+          : undefined;
+      if (expr.type === "call" && own?.type === "arrow") follow(expr.name, own);
+      for (const child of childrenOf(expr)) visit(child, bound);
     }
   };
   for (const expr of exprs) visit(expr, new Set());
   return [...paths];
-}
-
-/** What a Snippet shows: its lines, a placeholder while its file is read, or a user-facing reason it cannot show them. */
-export type SnippetShown =
-  | { readonly status: "ready"; readonly code: string }
-  | { readonly status: "loading" }
-  | { readonly status: "error"; readonly error: string };
-
-/** Why `from`/`to` cannot address lines, or null; checked before the file arrives. */
-export function snippetRangeError(from: number | null, to: number | null): string | null {
-  for (const [name, line] of [
-    ["from", from],
-    ["to", to],
-  ] as const) {
-    if (line !== null && (!Number.isInteger(line) || line < 1))
-      return `\`${name}\` must be a line number (1 or more), got ${line}`;
-  }
-  if (from !== null && to !== null && from > to)
-    return `\`from\` (${from}) is after \`to\` (${to})`;
-  return null;
-}
-
-/**
- * Lines `from`..`to` of `text` (1-based, inclusive). `from` defaults to 1 and
- * `to` to the last line; `to` is clamped to the file, and at most
- * MAX_SNIPPET_LINES lines are returned.
- */
-export function snippetLines(
-  text: string,
-  from: number | null,
-  to: number | null,
-): Exclude<SnippetShown, { status: "loading" }> {
-  const rangeError = snippetRangeError(from, to);
-  if (rangeError !== null) return { status: "error", error: rangeError };
-  if (text.length === 0) return { status: "error", error: "the file is empty" };
-  const start = from ?? 1;
-  const end = Math.min(to ?? Infinity, start + MAX_SNIPPET_LINES - 1);
-  // Evaluated again on every edit. Scan only to the end of the range and
-  // allocate lines only inside it. A final newline ends the last line.
-  const lines: string[] = [];
-  let line = 0;
-  for (let offset = 0; offset < text.length && line < end;) {
-    line++;
-    const lf = text.indexOf("\n", offset);
-    if (line >= start) {
-      const stop = lf < 0 ? text.length : text[lf - 1] === "\r" ? lf - 1 : lf;
-      lines.push(text.slice(offset, stop));
-    }
-    if (lf < 0) break;
-    offset = lf + 1;
-  }
-  if (line < start)
-    return {
-      status: "error",
-      error: `the file has ${line} line${line === 1 ? "" : "s"}; \`from\` is ${start}`,
-    };
-  return { status: "ready", code: lines.join("\n") };
-}
-
-const LANGUAGES: Readonly<Record<string, string>> = {
-  ts: "typescript",
-  mts: "typescript",
-  cts: "typescript",
-  tsx: "tsx",
-  js: "javascript",
-  mjs: "javascript",
-  cjs: "javascript",
-  jsx: "jsx",
-  py: "python",
-  rb: "ruby",
-  rs: "rust",
-  go: "go",
-  java: "java",
-  kt: "kotlin",
-  kts: "kotlin",
-  swift: "swift",
-  m: "objective-c",
-  c: "c",
-  h: "c",
-  cc: "cpp",
-  cpp: "cpp",
-  cxx: "cpp",
-  hpp: "cpp",
-  cs: "csharp",
-  php: "php",
-  scala: "scala",
-  dart: "dart",
-  lua: "lua",
-  ex: "elixir",
-  exs: "elixir",
-  erl: "erlang",
-  hs: "haskell",
-  clj: "clojure",
-  zig: "zig",
-  r: "r",
-  jl: "julia",
-  pl: "perl",
-  sh: "bash",
-  bash: "bash",
-  zsh: "bash",
-  fish: "fish",
-  ps1: "powershell",
-  json: "json",
-  jsonc: "jsonc",
-  jsonl: "json",
-  yaml: "yaml",
-  yml: "yaml",
-  toml: "toml",
-  ini: "ini",
-  xml: "xml",
-  html: "html",
-  htm: "html",
-  css: "css",
-  scss: "scss",
-  less: "less",
-  vue: "vue",
-  svelte: "svelte",
-  astro: "astro",
-  md: "markdown",
-  mdx: "mdx",
-  sql: "sql",
-  graphql: "graphql",
-  gql: "graphql",
-  proto: "protobuf",
-  tf: "hcl",
-  hcl: "hcl",
-  nix: "nix",
-  diff: "diff",
-  patch: "diff",
-  csv: "csv",
-  txt: "text",
-};
-
-const FILE_NAMES: Readonly<Record<string, string>> = {
-  dockerfile: "dockerfile",
-  makefile: "makefile",
-  gemfile: "ruby",
-  rakefile: "ruby",
-};
-
-/** The language of a file, by extension or well-known name; null if unknown. */
-export function languageOf(path: string): string | null {
-  const name = path.split(/[/\\]/).pop()?.toLowerCase() ?? "";
-  if (Object.hasOwn(FILE_NAMES, name)) return FILE_NAMES[name];
-  const extension = /\.([^.]+)$/.exec(name)?.[1];
-  return extension !== undefined && Object.hasOwn(LANGUAGES, extension)
-    ? LANGUAGES[extension]
-    : null;
 }
 
 /**

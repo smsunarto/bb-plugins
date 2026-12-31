@@ -7,11 +7,11 @@ import {
   evaluate,
   formatDiagnostics,
   initialState,
-  MAX_SNIPPET_LINES,
   parseDataFile,
   type LoadedData,
   type Program,
 } from "./index";
+import { MAX_SNIPPET_LINES } from "../components/data/snippet";
 import type { UiNode, Value } from "./types";
 
 function program(source: string): Program {

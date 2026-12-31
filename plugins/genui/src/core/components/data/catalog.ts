@@ -80,7 +80,7 @@ export const DATA = {
   Snippet: {
     group: "Data",
     params: [
-      { name: "path", kind: "string" },
+      { name: "path", kind: "string", file: 'Snippet("src/app.ts", 10, 40)' },
       { name: "from", kind: "number", optional: true },
       { name: "to", kind: "number", optional: true },
     ],
