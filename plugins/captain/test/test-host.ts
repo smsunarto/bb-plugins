@@ -3,6 +3,7 @@
  * directory on disk, and in-memory stand-ins for the Tasks and push RPCs that
  * record what they were sent. Not imported by the server.
  */
+import { run } from "./run.ts";
 import type { BbPluginApi, MessageDispatchHookDecision } from "@get-bb/plugin-sdk";
 import {
   createFakePluginHost,
@@ -1671,10 +1672,12 @@ export function gateAutomations(host: CaptainHost, methods?: readonly string[]) 
 export function wireRoutineRun(host: CaptainHost) {
   const envKey: typeof ROUTINE_ENV = "BB_CAPTAIN_ROUTINE_ID";
   host.automations.onRun = async (row, runId) => {
-    await host.server.routines.fire(row.execution.env?.[envKey] as string, {
-      automationId: row.id,
-      runId,
-    });
+    await run(
+      host.server.routines.fire(row.execution.env?.[envKey] as string, {
+        automationId: row.id,
+        runId,
+      }),
+    );
   };
 }
 export const fireRoutine = (
@@ -1682,7 +1685,7 @@ export const fireRoutine = (
   routineId: string,
   automationId: string,
   runId: string | null = null,
-) => host.server.routines.fire(routineId, { automationId, runId });
+) => run(host.server.routines.fire(routineId, { automationId, runId }));
 export function attachPr(
   host: CaptainHost,
   taskId: string,
@@ -1709,8 +1712,10 @@ export function addComment(
   host.tasks.comments.push(row);
   return row;
 }
+/** One pass of the background check. */
+export const runPass = (host: CaptainHost) => run(host.server.check.pass);
 export async function runPasses(host: CaptainHost, n = 1) {
-  for (let i = 0; i < n; i++) await host.server.check.pass();
+  for (let i = 0; i < n; i++) await runPass(host);
 }
 
 export function makeShipSummary(

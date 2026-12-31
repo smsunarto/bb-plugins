@@ -349,7 +349,7 @@ async function spawnSession(options?: Parameters<typeof captainSession>[0]) {
     attached: (tid: string, id: string) =>
       host.tasks.taskThreads.some((r) => r.taskId === tid && r.threadId === id),
     hasThread: (id: string) => host.tasks.taskThreads.some((r) => r.threadId === id),
-    pass: (signal?: AbortSignal) => host.server.check.pass(signal),
+    pass: (signal?: AbortSignal) => run(host.server.check.pass, signal),
     dispatchRole,
     dispatchOk,
     dispatchWithoutAttach,

@@ -114,9 +114,7 @@ export function taskListCommand(deps: CommandDeps) {
     run: ({ options }, ctx) =>
       runCaptainCommand(deps, "captain task list", ctx, options, async ({ captain }) => {
         const statuses = parseStatuses(options.status);
-        const read = await deps.run(
-          tasksOrRefuse(call(() => ownedTasks(deps, captain.threadId, statuses))),
-        );
+        const read = await deps.run(tasksOrRefuse(ownedTasks(deps, captain.threadId, statuses)));
         const tasks = read.tasks
           .map((t) => ({
             key: t.key,
@@ -283,15 +281,17 @@ export function taskStatusCommand(deps: CommandDeps) {
           const reason = options.reason?.trim() || null;
           if (reason !== null) {
             const label = status === "done" ? "Done" : "Canceled";
-            const warning = await captainComment(deps, captain, task.id, `${label}: ${reason}`, {
-              kind: status as Settable,
-              reason,
-            });
+            const warning = await deps.run(
+              captainComment(deps, captain, task.id, `${label}: ${reason}`, {
+                kind: status as Settable,
+                reason,
+              }),
+            );
             if (warning !== null) notes.push(warning);
           }
           await recordOutcome(deps, captain.threadId, "task status", deps.now(), task.id);
           // A closed task has nothing left to ship.
-          notes.push(...(await supersedeShipAsksOnClose(deps, captain, task, status)));
+          notes.push(...(await deps.run(supersedeShipAsksOnClose(deps, captain, task, status))));
           deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
           return render(
             [

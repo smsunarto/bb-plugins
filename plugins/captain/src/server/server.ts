@@ -2,6 +2,7 @@ import { registerEvidence } from "./evidence-store.ts";
 import { registerItemImages } from "./item-images.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { instructionFiles } from "@bb-plugins/instructions";
+import { Effect } from "effect";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createAutomationsClient } from "./automations-client.ts";
@@ -10,7 +11,9 @@ import { captainCli } from "./cli.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { configure } from "./configure.ts";
 import { createDrive } from "./drive.ts";
+import { call, supervised } from "./effects.ts";
 import { createIssues } from "./issues.ts";
+import { leased } from "./locks.ts";
 import { createRegistry } from "./registry.ts";
 import { createRoutines } from "./routines.ts";
 import { registerRpc } from "./rpc.ts";
@@ -76,16 +79,10 @@ function buildTasks(
   return { tasks, native, client };
 }
 
-function warnOn(promise: Promise<unknown>, label: string, warn: (message: string) => void) {
-  return promise.then(
-    () => undefined,
-    (error: unknown) => warn(`${label}: ${(error as Error).message}`),
-  );
-}
-
 /** Wires the plugin; holds no logic of its own. Returns the parts tests drive. */
 export async function start(bb: BbPluginApi, options: StartOptions = {}) {
-  const { entry, run, fork } = await captainRuntime(bb);
+  const runtime = await captainRuntime(bb);
+  const { entry, service, run, fork } = runtime;
   const store = openStore(bb);
   registerEvidence(bb, store);
   registerItemImages(bb, store);
@@ -98,7 +95,6 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   const { tasks, native, client } = buildTasks(bb, store, registry, now, warn, options);
   const issues = createIssues({ bb, store, tasks, now });
   const routines = createRoutines({
-    run,
     fork,
     driveDir: registry.driveDir,
     issues,
@@ -158,20 +154,23 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     }
   });
   bb.cli.register(captainCli(deps));
-  registerRpc(deps, options.crewPollMs, options.driveScanMs, options.tasksPollMs);
+  registerRpc(deps, runtime, options);
   issues.register(bb);
-  check.register(bb);
-  routines.register(bb);
+  check.register(bb, service);
+  routines.register(bb, service);
 
   // `configure` is synchronous, so the Drive root is read once here and cached.
-  const ready = warnOn(ensureStorageRoot(deps), "thread-storage root not read yet", warn);
+  const ready = run(
+    call(() => ensureStorageRoot(deps)).pipe(
+      supervised((error) => warn(`thread-storage root not read yet: ${error.message}`)),
+    ),
+  );
   // Retry unseeded defaults and refresh unedited defaults whose prompt changed.
-  const defaultsReady = warnOn(
-    store.maintenance().enabled
-      ? Promise.resolve()
-      : store.guarded("freeze", () => routines.backfillDefaults()),
-    "default routines not synced yet",
-    warn,
+  const defaultsReady = run(
+    (store.maintenance().enabled
+      ? Effect.void
+      : leased(() => store.admit("freeze"))(routines.backfillDefaults())
+    ).pipe(supervised((error) => warn(`default routines not synced yet: ${error.message}`))),
   );
   return {
     store,

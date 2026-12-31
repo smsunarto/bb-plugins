@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 import { Effect } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import {
@@ -102,13 +103,13 @@ test("rebase crew work runs for a live checkout alone", async () => {
 test("test runs and edited sweeps always run", async () => {
   const { host, named, fire } = await sweepHost();
   wireRoutineRun(host);
-  await host.server.routines.act(named(STUCK), "run");
+  await run(host.server.routines.act(named(STUCK), "run"));
   await vi.waitFor(() =>
     expect(host.server.store.routineRuns(named(STUCK).id)).toMatchObject([
       { status: "sent", trigger: "test" },
     ]),
   );
-  await host.server.routines.update(named(REBASE), { instruction: "Report every checkout." });
+  await run(host.server.routines.update(named(REBASE), { instruction: "Report every checkout." }));
   expect(await fire(REBASE)).toMatchObject({ state: "sent" });
 });
 

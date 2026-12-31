@@ -79,6 +79,18 @@ export function maintenanceTables(db: Database) {
     if (archiving.has(id)) refuseWith("Captain is archiving", "wait for archive to finish");
   }
   let active = 0;
+  /**
+   * Let work in under its policy, or refuse it, and count it until the returned
+   * function runs. Taken before anything yields: a successful freeze never races
+   * a write it let in.
+   */
+  const admit = (policy: Policy): (() => void) => {
+    if (policy === "allow") return () => {};
+    if (policy === "freeze" && maintenance().enabled)
+      refuseWith(maintenanceMessage, "retry after maintenance ends");
+    active++;
+    return () => void active--;
+  };
   return {
     maintenance,
     ...decisionStore(db, maintenance),
@@ -154,16 +166,13 @@ export function maintenanceTables(db: Database) {
         reason,
       ]);
     },
-    // Take the lease before yielding. A successful freeze never races an admitted write.
+    admit,
     async guarded<T>(policy: Policy, work: () => T | Promise<T>): Promise<T> {
-      if (policy === "allow") return work();
-      if (policy === "freeze" && maintenance().enabled)
-        refuseWith(maintenanceMessage, "retry after maintenance ends");
-      active++;
+      const done = admit(policy);
       try {
         return await work();
       } finally {
-        active--;
+        done();
       }
     },
   };

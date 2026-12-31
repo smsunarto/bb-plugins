@@ -207,6 +207,21 @@ export function switchTables(db: Database) {
     moveRow<Move & { message: string }>("model_deliveries", id);
   const moving = new Set<string>();
   const activity = new Map<string, number>();
+  /**
+   * Count an operation that can write or wake until the returned function runs.
+   * Taken before anything yields, so a move sees every one it must wait for.
+   */
+  const beginActivity = (id: string): (() => void) => {
+    requireAvailable(id);
+    if (!get("SELECT 1 FROM captains WHERE thread_id=?", [id]))
+      refuseWith("Captain changed; retry", "resolve the current Captain");
+    activity.set(id, (activity.get(id) ?? 0) + 1);
+    return () => {
+      const count = (activity.get(id) ?? 1) - 1;
+      if (count) activity.set(id, count);
+      else activity.delete(id);
+    };
+  };
   const maintenanceBlockers = (id: string, now: number) => {
     const counts = get<{ write_intents: number; crew_reports: number }>(
       `SELECT
@@ -255,18 +270,13 @@ export function switchTables(db: Database) {
     },
     isMoving,
     requireAvailable,
-    // Take a shared lease synchronously before any operation that can write or wake.
+    beginActivity,
     async withActivity<T>(id: string, work: () => Promise<T>): Promise<T> {
-      requireAvailable(id);
-      if (!get("SELECT 1 FROM captains WHERE thread_id=?", [id]))
-        refuseWith("Captain changed; retry", "resolve the current Captain");
-      activity.set(id, (activity.get(id) ?? 0) + 1);
+      const done = beginActivity(id);
       try {
         return await work();
       } finally {
-        const count = (activity.get(id) ?? 1) - 1;
-        if (count) activity.set(id, count);
-        else activity.delete(id);
+        done();
       }
     },
     async withMaintenance<T>(id: string, now: number, work: () => Promise<T>): Promise<T> {

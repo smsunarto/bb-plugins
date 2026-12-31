@@ -131,11 +131,13 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
             const baseline = options.baseline?.toString();
             if (baseline !== undefined && !isSafeRef(baseline))
               refuseWith("invalid review baseline", "pass --baseline <ref>");
-            r = await advanceRound(deps, captain, t, r, {
-              reason,
-              baseline,
-              afterAsk: options["after-ask"]?.toString(),
-            });
+            r = await deps.run(
+              advanceRound(deps, captain, t, r, {
+                reason,
+                baseline,
+                afterAsk: options["after-ask"]?.toString(),
+              }),
+            );
           } else if (action === "update") {
             if (options.head?.toLowerCase() !== r.currentSha)
               refuseWith("review head mismatch", "pass --head " + r.currentSha);

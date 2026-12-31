@@ -23,7 +23,8 @@ import {
 } from "../../test/test-host.ts";
 import { DEFAULT_LINK_LABEL, parseLink } from "./links.ts";
 import { openNotes } from "./notes.ts";
-import { ownPendingShape } from "./rpc.ts";
+import { run } from "../../test/run.ts";
+import { ownPendingShape } from "./rpc/watches.ts";
 import { ensureUnnumberedTables } from "./store/migrations.ts";
 
 type Run = Awaited<ReturnType<CaptainHost["runCli"]>>;
@@ -723,14 +724,13 @@ describe("the crew watch's view of the Captain", () => {
     }) as never;
 
   test("is empty while the Captain is idle, so its turns raise no crew event", async () => {
-    const signal = new AbortController().signal;
     for (const [status, pending, shape] of [
       ["idle", [], ""],
       ["error", [], ""],
       ["active", [], ""],
       ["active", ["i1", "i2"], "i1+i2"],
     ] as const)
-      expect(await ownPendingShape(bbWith(status, [...pending]), "thr_c", signal)).toBe(shape);
+      expect(await run(ownPendingShape(bbWith(status, [...pending]), "thr_c"))).toBe(shape);
   });
 });
 

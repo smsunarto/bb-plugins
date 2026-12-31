@@ -22,6 +22,7 @@ import {
   writeDrive,
   type CaptainHost,
   type FakeOptions,
+  runPass,
 } from "../../test/test-host.ts";
 
 const [FILE_A, FILE_B] = [fakeUuid(701), fakeUuid(702)];
@@ -67,7 +68,7 @@ async function reportHost(options: FakeOptions = {}) {
   host.setNow(10_000);
   const crew = await dispatch("BBP-1");
   host.sent.length = 0;
-  const passAt = (at: number) => (host.setNow(at), host.server.check.pass());
+  const passAt = (at: number) => (host.setNow(at), runPass(host));
   const report = (body = "Final: done", extra: string[] = [], key = "BBP-1", thread = crew) =>
     run(["report", key, "--body", body, ...extra], thread);
   const okJson = async <T = { results: Record<string, unknown>[]; [k: string]: unknown }>(
@@ -238,7 +239,7 @@ describe("bb captain report", () => {
     expect(s.wakes()).toHaveLength(1);
     expect(s.reports()[0]?.delivery).toEqual({ state: "delivered" });
     expect(s.store.owesReports()).toBe(false);
-    expect((await s.host.server.check.pass()).busy).toBe(false);
+    expect((await runPass(s.host)).busy).toBe(false);
 
     const a = await reportHost();
     a.host.updateThread(a.captainId, { archivedAt: 30_000 });
@@ -479,7 +480,7 @@ describe("bb captain report: delivery & files", () => {
         expect((await statusRow())?.state).toBe("undeliverable");
       } else {
         host.updateThread(captainId, { archivedAt: null });
-        await host.server.check.pass();
+        await runPass(host);
       }
       expect(reportPushes()).toHaveLength(1);
     },
@@ -584,7 +585,7 @@ async function heldShipAnswer() {
   });
   const { host, captainId, as, run } = s;
   const ask = openShipAsk(host, captainId);
-  const pass = () => host.server.check.pass();
+  const pass = () => runPass(host);
   const resolve = (answer?: string) =>
     run(["ask", "resolve", ask.id, ...(answer ? ["--answer", answer] : [])]);
   await ok(as(["maintenance", "on"]));

@@ -8,6 +8,7 @@ import { actingFor } from "../caller.ts";
 import { foldersArea } from "../captain-project.ts";
 import { listChildren, rawCrewMetadata } from "../crew.ts";
 import { errorMessage } from "../../core/errors.ts";
+import type { RoutineView } from "../../core/routines.ts";
 import { withCaptainLock } from "../locks.ts";
 import { drivePreview } from "../routines.ts";
 import { Refusal, refuse, refuseWith, render } from "../output.ts";
@@ -253,7 +254,7 @@ async function moveToShared(
     if (!target.home || (given && modelLabel(given) !== modelLabel(target)))
       refuseWith("Finish the pending switch first", finishCommand(source, pending.settings));
     // Not bound yet: its routines may still be on.
-    if (pending.message === null) ({ blockers } = await routines.dueForMove(source));
+    if (pending.message === null) ({ blockers } = await deps.run(routines.dueForMove(source)));
   } else {
     const old = await sourceThread(deps, source, name);
     const planned = await planHome(deps, source, old.projectId);
@@ -324,7 +325,7 @@ async function transfer(
   const inspect = async (thread: SourceThread) => {
     const [crew, schedules, rows] = await Promise.all([
       listAllChildren(deps, source),
-      deps.routines.list(pending?.message ? pending.successor : source),
+      deps.run(deps.routines.list(pending?.message ? pending.successor : source)),
       threads.queuedMessages.list({ threadId: source }),
     ]);
     // Ordinary held messages on retries are forwarded by drainQueue.
@@ -358,7 +359,7 @@ async function transfer(
     if (!message) {
       await requireIdle(deps, source);
       message = await prepareSuccessor(deps, source, threadId, name, target);
-      await deps.routines.switchSchedules(source, source, false);
+      await deps.run(deps.routines.switchSchedules(source, source, false));
       await copyDrive(from, to);
       // The old project keeps its folders, and the shared one gets none.
       if (!home) await moveFolder(bb, old.projectId, from, to);
@@ -385,12 +386,12 @@ async function transfer(
     // Queue inspection and archive are separate SDK calls. Pick up any row
     // admitted between them, including on a retry after an archive timeout.
     await drainQueue(deps, source, source, threadId, { archived: true });
-    await deps.routines.switchSchedules(source, threadId, true);
-    if (home) await deps.routines.retireSchedules(threadId, old.projectId);
+    await deps.run(deps.routines.switchSchedules(source, threadId, true));
+    if (home) await deps.run(deps.routines.retireSchedules(threadId, old.projectId));
     store.finishMove(source, "commit");
     const missed = home ? missedRuns(deps, home) : [];
     report.warnings.push(...missed);
-    if (home) await deps.routines.drainCleanup();
+    if (home) await deps.run(deps.routines.drainCleanup());
     if (store.pendingDelivery(source))
       await release(deps, source, threadId, message, name, target).catch((error: unknown) => {
         // The rerun only delivers, so this is the last chance to name them.
@@ -403,12 +404,12 @@ async function transfer(
 
 /** Copy the routines' automations to the successor's project; returns what makes that the Captain's home. */
 async function copyRoutines(
-  { bb, store, routines }: CommandDeps,
+  { bb, run, store, routines }: CommandDeps,
   source: string,
   threadId: string,
 ) {
   const { projectId } = await bb.sdk.threads.get({ threadId });
-  const copies = await routines.copySchedules(source, projectId);
+  const copies = await run(routines.copySchedules(source, projectId));
   return () => store.rehome(threadId, projectId, false, copies);
 }
 
@@ -488,7 +489,7 @@ function routineWarnings(
   deps: CommandDeps,
   source: string,
   from: string,
-  schedules: Awaited<ReturnType<CommandDeps["routines"]["list"]>>,
+  schedules: readonly RoutineView[],
   blockers: Refusal["blockers"],
 ) {
   const { store } = deps;
@@ -523,7 +524,7 @@ function preview(
   successor: string | undefined,
   from: string,
   crew: Children,
-  schedules: Awaited<ReturnType<CommandDeps["routines"]["list"]>>,
+  schedules: readonly RoutineView[],
 ) {
   const { store } = deps;
   const source = old.id;
@@ -572,7 +573,7 @@ function scheduleRestores(
   store: CommandDeps["store"],
   source: string,
   bound: boolean,
-  schedules: Awaited<ReturnType<CommandDeps["routines"]["list"]>>,
+  schedules: readonly RoutineView[],
   now: number,
   copied: boolean,
 ) {
@@ -602,7 +603,7 @@ async function spawnSuccessor(
 ) {
   const source = old.id;
   await requireIdle(deps, source, "source", true);
-  const enabled = await deps.routines.preflightSchedules(source);
+  const enabled = await deps.run(deps.routines.preflightSchedules(source));
   const place = home
     ? await sharedPlace(deps)
     : { projectId: old.projectId, environment: { type: "reuse", environmentId } as const };
@@ -825,7 +826,8 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
       await Promise.all([listAllChildren(deps, source), listAllChildren(deps, successor)])
     ).flat();
     await moveCrew(deps, crew, successor, source);
-    const before = home && (await deps.routines.schedulesBefore(successor, old.projectId));
+    const before =
+      home && (await deps.run(deps.routines.schedulesBefore(successor, old.projectId)));
     store.bindMove(successor, source, null, from, () => {
       if (!before) return;
       store.rehome(source, old.projectId, home.ownProject, before.automations);
@@ -860,8 +862,8 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
   const warnings: string[] = home
     ? [...missedRuns(deps, home), ...store.abortWarnings(source)]
     : [];
-  if (home) await deps.routines.dropCopies(source, next.projectId);
-  await deps.routines.switchSchedules(source, source, true, home ? undefined : warnings);
+  if (home) await deps.run(deps.routines.dropCopies(source, next.projectId));
+  await deps.run(deps.routines.switchSchedules(source, source, true, home ? undefined : warnings));
   store.finishMove(source, "abort");
   recheckDispatch(bb);
   invalidateSwitchUi(deps, source, successor);

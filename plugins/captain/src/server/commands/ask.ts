@@ -157,7 +157,7 @@ export function askCommand(deps: CommandDeps) {
         // Everything is checked before an image is stored, and again as the ask is.
         checkAsk(deps, captain, draft);
         if (!(images instanceof Refusal)) await images.store();
-        const { item, notes, changed } = await openAsk(deps, captain, draft);
+        const { item, notes, changed } = await deps.run(openAsk(deps, captain, draft));
         if (changed)
           await recordOutcome(
             deps,
@@ -257,12 +257,14 @@ export function askResolveCommand(deps: CommandDeps) {
       json: JSON_OPTION,
     },
     run: async ({ positionals, options }, ctx) => {
-      const { ask, state, notes } = await resolveAsk(
-        deps,
-        positionals.id,
-        options.answer ?? null,
-        ctx.threadId ?? null,
-        options.feedback ?? null,
+      const { ask, state, notes } = await deps.run(
+        resolveAsk(
+          deps,
+          positionals.id,
+          options.answer ?? null,
+          ctx.threadId ?? null,
+          options.feedback ?? null,
+        ),
       );
       return render([askItem(ask, state)], options.json, notes);
     },

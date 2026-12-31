@@ -1,6 +1,6 @@
 import { run } from "../../test/run.ts";
 import { expect, test, vi } from "vite-plus/test";
-import { writeDrive, crewSpawns, newCaptain, png } from "../../test/test-host.ts";
+import { writeDrive, crewSpawns, newCaptain, png, runPass } from "../../test/test-host.ts";
 import { bound, openTestAsk, refusal, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 import {
   nativeRounds,
@@ -499,7 +499,7 @@ test("stalled journal reads let another Captain check its crew and send a due wa
   expect(store.pendingIntents()[1]?.captain_id).toBe(other);
   const before = host.sdkCalls("threads.list").length;
   const blocked = v2.defer("v2GetComment");
-  const pass = host.server.check.pass();
+  const pass = runPass(host);
   try {
     await vi.waitFor(
       () => {
@@ -528,7 +528,7 @@ test("a recovery deadline leaves stalled intents pending for the next pass", asy
   const blocked = v2.defer("v2GetComment");
   vi.useFakeTimers();
   try {
-    const pass = host.server.check.pass();
+    const pass = runPass(host);
     await vi.advanceTimersByTimeAsync(10_001);
     expect((await pass).busy).toBe(true);
     expect(store.pendingIntents()).toHaveLength(3);

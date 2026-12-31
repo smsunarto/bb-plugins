@@ -1,7 +1,9 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { Effect } from "effect";
 import { z } from "zod";
 import type { Routine, Schedule } from "../core/routines.ts";
 import { isNotFound } from "./audience.ts";
+import { call, within, type Work } from "./effects.ts";
 
 /** bb's built-in Automations plugin: it holds each routine's schedule and run history. */
 export const AUTOMATIONS_PLUGIN_ID = "automations";
@@ -75,14 +77,16 @@ export type AutomationTarget = { projectId: string; automationId: string };
 
 /** The Automations RPCs a routine needs; tests replace the plugin behind `callRpc`. */
 export function createAutomationsClient(bb: Pick<BbPluginApi, "sdk">) {
-  const call = <T>(method: string, input: unknown, outputSchema: z.ZodType<T>) =>
-    bb.sdk.plugins.callRpc({
-      pluginId: AUTOMATIONS_PLUGIN_ID,
-      method,
-      input: input as never,
-      outputSchema,
-      signal: AbortSignal.timeout(DEADLINE_MS),
-    });
+  const ask = <T>(method: string, input: unknown, outputSchema: z.ZodType<T>): Work<T> =>
+    call((signal) =>
+      bb.sdk.plugins.callRpc({
+        pluginId: AUTOMATIONS_PLUGIN_ID,
+        method,
+        input: input as never,
+        outputSchema,
+        signal,
+      }),
+    ).pipe(within(DEADLINE_MS));
   const name = (captainName: string, routine: Pick<Routine, "name">) =>
     `Captain ${captainName} · ${routine.name}`.slice(0, NAME_MAX);
   return {
@@ -92,7 +96,7 @@ export function createAutomationsClient(bb: Pick<BbPluginApi, "sdk">) {
       routine: Pick<Routine, "id" | "name" | "schedule">,
       enabled: boolean,
     ) =>
-      call(
+      ask(
         "automations_create",
         {
           projectId,
@@ -117,7 +121,7 @@ export function createAutomationsClient(bb: Pick<BbPluginApi, "sdk">) {
       captainName: string,
       changes: { name?: string; schedule?: Schedule },
     ) =>
-      call(
+      ask(
         "automations_update",
         {
           ...target,
@@ -133,42 +137,40 @@ export function createAutomationsClient(bb: Pick<BbPluginApi, "sdk">) {
      * automation running exactly `ROUTINE_SCRIPT` with only the routine's id
      * in its env. Cleanup deletes nothing else.
      */
-    async ownership(target: AutomationTarget, routineId: string) {
-      const detail = await call("automations_get", target, detailSchema);
-      const env = detail.execution?.env ?? {};
-      const owned =
-        detail.execution?.mode === "script" &&
-        detail.execution.script?.trim() === ROUTINE_SCRIPT.trim() &&
-        Object.keys(env).length === 1 &&
-        env[ROUTINE_ENV] === routineId;
-      return { owned, name: detail.name, enabled: detail.enabled };
-    },
-    get: (target: AutomationTarget) => call("automations_get", target, statusSchema),
-    pause: (target: AutomationTarget) => call("automations_pause", target, statusSchema),
-    resume: (target: AutomationTarget) => call("automations_resume", target, statusSchema),
+    ownership: (target: AutomationTarget, routineId: string) =>
+      Effect.map(ask("automations_get", target, detailSchema), (detail) => {
+        const env = detail.execution?.env ?? {};
+        const owned =
+          detail.execution?.mode === "script" &&
+          detail.execution.script?.trim() === ROUTINE_SCRIPT.trim() &&
+          Object.keys(env).length === 1 &&
+          env[ROUTINE_ENV] === routineId;
+        return { owned, name: detail.name, enabled: detail.enabled };
+      }),
+    get: (target: AutomationTarget) => ask("automations_get", target, statusSchema),
+    pause: (target: AutomationTarget) => ask("automations_pause", target, statusSchema),
+    resume: (target: AutomationTarget) => ask("automations_resume", target, statusSchema),
     run: (target: AutomationTarget) =>
-      call("automations_run", target, z.looseObject({ run: runSchema })),
+      ask("automations_run", target, z.looseObject({ run: runSchema })),
     delete: (target: AutomationTarget) =>
-      call("automations_delete", target, z.looseObject({ ok: z.literal(true) })),
+      ask("automations_delete", target, z.looseObject({ ok: z.literal(true) })),
     /** Every automation in a project, whoever made it. */
     listNames: (projectId: string) =>
-      call(
+      ask(
         "automations_list",
         { projectId },
         z.array(z.looseObject({ id: z.string(), name: z.string().default("") })),
       ),
     /** Captain's automations in a project: script rows that name a routine. */
-    async listRoutineAutomations(
-      projectId: string,
-    ): Promise<{ automationId: string; routineId: string }[]> {
-      const rows = await call("automations_list", { projectId }, z.array(listRowSchema));
-      return rows.flatMap((row) => {
-        const routineId = row.execution?.env?.[ROUTINE_ENV];
-        return row.problem === undefined && routineId !== undefined
-          ? [{ automationId: row.id, routineId }]
-          : [];
-      });
-    },
+    listRoutineAutomations: (projectId: string) =>
+      Effect.map(ask("automations_list", { projectId }, z.array(listRowSchema)), (rows) =>
+        rows.flatMap((row) => {
+          const routineId = row.execution?.env?.[ROUTINE_ENV];
+          return row.problem === undefined && routineId !== undefined
+            ? [{ automationId: row.id, routineId }]
+            : [];
+        }),
+      ),
   };
 }
 export type AutomationsClient = ReturnType<typeof createAutomationsClient>;

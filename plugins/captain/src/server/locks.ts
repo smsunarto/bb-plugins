@@ -7,7 +7,7 @@
  * once everyone in line for it has left.
  */
 import { Cause, Effect, Exit } from "effect";
-import { InFlight } from "./effects.ts";
+import { attempt, InFlight } from "./effects.ts";
 
 /** The end of the line for each key that is held. */
 export type Lines = Map<string, Promise<unknown>>;
@@ -53,29 +53,58 @@ export function keyedLock(lines: Lines = new Map()): KeyedLock {
     };
   };
   return (key, work) =>
-    Effect.acquireUseRelease(
-      Effect.sync(() => ({ ...join(key), underWay: new Set<Promise<unknown>>() })),
-      ({ previous, underWay }) =>
+    whileUnderWay(
+      Effect.sync(() => join(key)),
+      ({ previous }) =>
         Effect.gen(function* () {
           if (previous !== undefined) yield* Effect.promise(() => previous);
-          const outer = yield* InFlight;
-          return yield* work(previous !== undefined).pipe(
-            Effect.provideService(InFlight, {
-              add: (settled) => {
-                underWay.add(settled);
-                void settled.then(() => underWay.delete(settled));
-                outer?.add(settled);
-              },
-            }),
-          );
+          return yield* work(previous !== undefined);
         }),
-      ({ leave, leaveAfter, underWay }, exit) =>
-        Effect.sync(() => {
-          if (Exit.isSuccess(exit) || !Cause.hasInterrupts(exit.cause)) return leave();
-          leaveAfter(settledWithin(underWay, ABANDONED_CALL_MS));
-        }),
+      ({ leave, leaveAfter }, abandoned) => (abandoned ? leaveAfter(abandoned) : leave()),
     );
 }
+
+/**
+ * Hold a lease, such as "a write is under way", from before `work` starts until
+ * it has ended, and like a key for as long as an interrupted call may still land.
+ * `take` returns what gives the lease back; it may refuse by throwing.
+ */
+export const leased =
+  (take: () => () => void) =>
+  <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<A, E | Error, R> =>
+    whileUnderWay(
+      attempt(take),
+      () => work,
+      (giveBack, abandoned) => (abandoned ? void abandoned.then(giveBack) : giveBack()),
+    );
+
+/**
+ * Use what `take` gives, and know at the end which calls are still under way:
+ * `free` gets their end when the work was interrupted, and nothing otherwise.
+ */
+const whileUnderWay = <T, A, E, R, E2>(
+  take: Effect.Effect<T, E2>,
+  use: (taken: T) => Effect.Effect<A, E, R>,
+  free: (taken: T, abandoned: Promise<unknown> | null) => void,
+): Effect.Effect<A, E | E2, R> =>
+  Effect.acquireUseRelease(
+    Effect.map(take, (taken) => ({ taken, underWay: new Set<Promise<unknown>>() })),
+    ({ taken, underWay }) =>
+      Effect.flatMap(InFlight, (outer) =>
+        Effect.provideService(use(taken), InFlight, {
+          add: (settled) => {
+            underWay.add(settled);
+            void settled.then(() => underWay.delete(settled));
+            outer?.add(settled);
+          },
+        }),
+      ),
+    ({ taken, underWay }, exit) =>
+      Effect.sync(() => {
+        const interrupted = Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause);
+        free(taken, interrupted ? settledWithin(underWay, ABANDONED_CALL_MS) : null);
+      }),
+  );
 
 function settledWithin(calls: ReadonlySet<Promise<unknown>>, ms: number): Promise<unknown> {
   if (calls.size === 0) return Promise.resolve();

@@ -1,3 +1,6 @@
+import { Effect } from "effect";
+import { run } from "../../test/run.ts";
+import { call, type Work } from "./effects.ts";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -876,19 +879,21 @@ describe("Drive bounds", () => {
 });
 
 describe("Drive scan", () => {
-  const scanned = (scan: () => Promise<string>) => {
+  const scanned = (scan: Work<string>) => {
     let changes = 0;
     // A scan's baseline, kept as the registry keeps it.
     let base: string | undefined;
     const abort = new AbortController();
-    const done = watchDrive({
-      baseline: () => base,
-      setBaseline: (sig) => void (base = sig ?? undefined),
-      scan,
-      signal: abort.signal,
-      onChange: () => void (changes += 1),
-      scanMs: SCAN_MS,
-    });
+    const done = run(
+      watchDrive({
+        baseline: () => base,
+        setBaseline: (sig) => void (base = sig ?? undefined),
+        scan,
+        onChange: () => void (changes += 1),
+        scanMs: SCAN_MS,
+      }),
+      abort.signal,
+    ).catch((error: unknown) => expect(error).toBe(abort.signal.reason));
     onTestFinished(async () => (abort.abort(), await done));
     return {
       changes: () => changes,
@@ -898,7 +903,7 @@ describe("Drive scan", () => {
       expectScan: async (n: number) => (await settle(SCAN_MS + 30), expect(changes).toBe(n)),
     };
   };
-  const scanDir = (dir: string) => scanned(async () => listDrive(dir).signature);
+  const scanDir = (dir: string) => scanned(Effect.sync(() => listDrive(dir).signature));
 
   test("file edit, replaced folder, and deep edit in 280th folder are each picked up within one scan", async () => {
     const dir = tempDir("captain-scan-");
@@ -944,7 +949,9 @@ describe("Drive scan", () => {
   test("a scan that finishes after the watch ends publishes nothing", async () => {
     const nextScan = deferred<string>();
     let scans = 0;
-    const scan = scanned(() => (++scans === 1 ? Promise.resolve("before") : nextScan.promise));
+    const scan = scanned(
+      call(() => (++scans === 1 ? Promise.resolve("before") : nextScan.promise)),
+    );
     // Abort while a scan that will find a change is in flight.
     await vi.waitFor(() => expect(scans).toBe(2));
     scan.abort.abort();

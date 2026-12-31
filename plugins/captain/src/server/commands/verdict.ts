@@ -182,13 +182,15 @@ async function applyVerdict(
   if (args.reason !== null) {
     const reason = withoutImages(args.reason);
     const body = `Verdict: ${field} ${value}${head === null ? "" : ` at ${head}`}. ${reason}`;
-    const note = await captainComment(deps, captain, task.id, body, {
-      kind: "verdict",
-      field,
-      value,
-      head,
-      reason,
-    });
+    const note = await deps.run(
+      captainComment(deps, captain, task.id, body, {
+        kind: "verdict",
+        field,
+        value,
+        head,
+        reason,
+      }),
+    );
     if (note !== null) notes.push(note);
   }
   const items: Item[] = [
@@ -201,25 +203,29 @@ async function applyVerdict(
     },
   ];
   if (field === "review")
-    notes.push(...(await supersedeShipAsks(deps, captain, task, { value, head, target })));
+    notes.push(
+      ...(await deps.run(supersedeShipAsks(deps, captain, task, { value, head, target }))),
+    );
   if (shipPlan !== null && head !== null && isShipVerdict(value)) {
     const { existing, prepared } = shipPlan;
     const rawText = `Ship ${task.key}: ${task.title.replace(/\s+/gu, " ").trim()}`;
-    const opened = await openAsk(deps, captain, {
-      kind: "ship",
-      task,
-      head,
-      verdict: value,
-      shipPath: prepared?.classified.path ?? existing?.shipPath ?? null,
-      shipData: prepared === null ? null : JSON.stringify(prepared.summary),
-      target,
-      text:
-        rawText.length <= ASK_TEXT_MAX
-          ? rawText
-          : `${rawText.slice(0, ASK_TEXT_MAX - 1).trimEnd()}…`,
-      detail: prepared?.detail ?? existing?.detail ?? `Review ${value} at ${head}.`,
-      options: [],
-    });
+    const opened = await deps.run(
+      openAsk(deps, captain, {
+        kind: "ship",
+        task,
+        head,
+        verdict: value,
+        shipPath: prepared?.classified.path ?? existing?.shipPath ?? null,
+        shipData: prepared === null ? null : JSON.stringify(prepared.summary),
+        target,
+        text:
+          rawText.length <= ASK_TEXT_MAX
+            ? rawText
+            : `${rawText.slice(0, ASK_TEXT_MAX - 1).trimEnd()}…`,
+        detail: prepared?.detail ?? existing?.detail ?? `Review ${value} at ${head}.`,
+        options: [],
+      }),
+    );
     items.push(opened.item);
     notes.push(...opened.notes);
     if (existing !== null && reason !== null && reason !== shipReason(existing.detail))
@@ -295,7 +301,9 @@ export function verdictCommand(deps: CommandDeps) {
             call(async () => {
               const record =
                 field === "review" && value !== "skipped"
-                  ? await verifyRound(deps, captain, task, head, value === "passed", options.report)
+                  ? await deps.run(
+                      verifyRound(deps, captain, task, head, value === "passed", options.report),
+                    )
                   : null;
 
               // Classify and capture the snapshot BEFORE mutating Tasks, so an
@@ -319,7 +327,7 @@ export function verdictCommand(deps: CommandDeps) {
               if (field === "review" && !record && !target)
                 if (deps.store.openAsksOnTask(task.id).some(stays))
                   target = await deps.run(deps.ship.verifyTarget(deps, captain, task, head!));
-              await record?.commit(shipPlan);
+              if (record) await deps.run(record.commit(shipPlan));
               const { items, notes } = await applyVerdict(deps, captain, task, {
                 field,
                 value,

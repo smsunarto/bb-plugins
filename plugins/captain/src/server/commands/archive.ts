@@ -74,7 +74,7 @@ async function archive(deps: CommandDeps, captain: Captain, json: boolean, pendi
       const { home } = moveTarget(pending.settings);
       // Drop only Captain-owned copies in the project the record won't keep.
       const other = id === pending.source ? thread?.projectId : home?.projectId;
-      if (home && other) await deps.routines.dropCopies(id, other);
+      if (home && other) await deps.run(deps.routines.dropCopies(id, other));
       if (thread?.archivedAt === null)
         await discardContinuation(deps, pending.source, thread.id, captain.name, home);
       if (thread && id !== thread.id)

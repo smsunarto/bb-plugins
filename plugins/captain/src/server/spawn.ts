@@ -46,7 +46,6 @@ export type TaskGuard = ReturnType<typeof createTaskGuard>;
 
 type SpawnDeps = Pick<
   CommandDeps,
-  | "run"
   | "bb"
   | "store"
   | "registry"
@@ -786,19 +785,17 @@ export const spawnCrew = Effect.fnUntraced(function* (
     const environment = yield* Effect.fromResult(target);
     const round =
       start.role === "review"
-        ? yield* call(() =>
-            dispatchRound(
-              deps,
-              captain,
-              context.task,
-              start.baseBranch ?? "",
-              start.baseline ?? null,
-              reviewFixtures(context.attachments, start.neutralAttachmentIds).map((a) => a.id),
-              environment.type === "host" ? (environment.hostId ?? null) : null,
-              start.restarts,
-              bbProjectId,
-              { again: start.again, afterAsk: start.afterAsk },
-            ),
+        ? yield* dispatchRound(
+            deps,
+            captain,
+            context.task,
+            start.baseBranch ?? "",
+            start.baseline ?? null,
+            reviewFixtures(context.attachments, start.neutralAttachmentIds).map((a) => a.id),
+            environment.type === "host" ? (environment.hostId ?? null) : null,
+            start.restarts,
+            bbProjectId,
+            { again: start.again, afterAsk: start.afterAsk },
           )
         : null;
     const crew = {

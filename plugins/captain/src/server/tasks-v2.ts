@@ -1,7 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { httpStatus } from "../core/errors.ts";
-import { sleep } from "./deadline.ts";
 import { TASKS_DEADLINE_MS, TASKS_PLUGIN_ID, TasksError } from "./tasks-client.ts";
 import {
   capabilities,
@@ -215,8 +214,7 @@ async function send(
     const delay = retryAfterMs + 50 + Math.floor(Math.random() * 100);
     // Reserve at least half the shared deadline for the second read.
     if (Date.now() - start + delay > deadlineMs / 2) return result;
-    await sleep(delay, signal);
-    signal.throwIfAborted();
+    await Promise.race([aborted, new Promise((resolve) => setTimeout(resolve, delay))]);
     return await attempt();
   } catch (cause) {
     const gone = pluginGone(cause);

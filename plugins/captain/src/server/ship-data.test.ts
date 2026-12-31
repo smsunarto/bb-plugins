@@ -1,7 +1,7 @@
 // These downstream tests start after Review verification. rounds.test.ts exercises the CLI gate.
 vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
-  verifyRound: async () => ({ classified: undefined, commit: async () => {} }),
+  verifyRound: (await import("../../test/verified-round.ts")).verifiedRound,
 }));
 import { readFileSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

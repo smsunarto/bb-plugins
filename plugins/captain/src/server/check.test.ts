@@ -15,6 +15,7 @@ import {
   sentTo,
   sleep,
   type CaptainHost,
+  runPass,
 } from "../../test/test-host.ts";
 
 const MINUTE = 60_000;
@@ -41,7 +42,7 @@ async function checkHost() {
   const passAt = async (at: number) => {
     host.setNow(1_000 + at);
     const before = sentTo(host, captainId).length;
-    const res = await host.server.check.pass();
+    const res = await runPass(host);
     return { ...res, woke: sentTo(host, captainId).slice(before) };
   };
   return Object.assign(s, {

@@ -19,6 +19,7 @@ import {
   experimental_normalizeHostPath as normalizeHostPath,
   experimental_resolveHostPath as resolveHostPath,
 } from "@get-bb/plugin-sdk";
+import { Effect } from "effect";
 import { asksTag, crewTag } from "../contract/rpc.ts";
 import type { BlockedItem, HealthItem } from "../core/queue.ts";
 import {
@@ -33,7 +34,7 @@ import { askOrRefuse } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { listCrewMetadata, secretRequestOf } from "./crew.ts";
 import { isNotFound } from "./audience.ts";
-import { mapLimit, withDeadline } from "./deadline.ts";
+import { call, deadlineIn, within, type Deadline } from "./effects.ts";
 import { refuseWith } from "./output.ts";
 import type { QueueDeps } from "./queue.ts";
 import { bindProgress, settleProgress } from "./steps.ts";
@@ -61,12 +62,13 @@ function statusOf(record: Interaction): SecretStepStatus {
   return record.status === "resolved" && kind === "plugin_submitted" ? "sent" : "cancelled";
 }
 
-export async function secretStepStates(
+/** What each bound request is now. Reads past `inTime` say `checking`. */
+export const secretStepStates = Effect.fnUntraced(function* (
   deps: Pick<QueueDeps, "store" | "bb">,
   captainId: string,
   items: readonly (BlockedItem | HealthItem)[],
-  signal: AbortSignal,
-): Promise<SecretStepState[]> {
+  inTime: Deadline,
+): Effect.fn.Return<SecretStepState[]> {
   const bound = deps.store.openSecretStepAsks(captainId).flatMap((ask) =>
     (ask.steps ?? []).flatMap((step, index) => {
       const binding = stepBinding(ask.stepProgress, index);
@@ -90,25 +92,30 @@ export async function secretStepStates(
     { threadId, interaction }: { threadId: string; interaction: string },
     status: SecretStepStatus,
   ): SecretStepState => ({ askId, step, threadId, interaction, status });
-  const states = await mapLimit(
+  const readStatus = (binding: StepBinding): Effect.Effect<SecretStepStatus> =>
+    call((signal) =>
+      deps.bb.sdk.threads.interactions.get({
+        threadId: binding.threadId,
+        interactionId: binding.interaction,
+        signal,
+      }),
+    ).pipe(
+      within(SECRET_STEP_READ_MS),
+      inTime,
+      Effect.match({
+        onSuccess: (record) => statusOf(record as Interaction),
+        onFailure: (error) => (isNotFound(error) ? "cancelled" : "checking"),
+      }),
+    );
+  return yield* Effect.forEach(
     bound,
-    STATUS_READS,
-    async ({ ask, index, binding }): Promise<SecretStepState> => {
+    Effect.fnUntraced(function* ({ ask, index, binding }): Effect.fn.Return<SecretStepState> {
       const row = listed.get(binding.interaction);
       if (row && row.threadId === binding.threadId) {
         row.claim = { askId: ask.id, step: index };
         return toState(ask.id, index, binding, "pending");
       }
-      const status = await withDeadline(
-        (sig) =>
-          deps.bb.sdk.threads.interactions.get({
-            threadId: binding.threadId,
-            interactionId: binding.interaction,
-            signal: sig,
-          }) as Promise<Interaction>,
-        SECRET_STEP_READ_MS,
-        signal,
-      ).then(statusOf, (error) => (isNotFound(error) ? "cancelled" : "checking"));
+      const status = yield* readStatus(binding);
       if (status === "sent" || status === "cancelled") {
         const saved = deps.store.updateStepProgress(ask.id, (cur) =>
           cur.steps && cur.stepProgress
@@ -121,13 +128,10 @@ export async function secretStepStates(
         }
       }
       return toState(ask.id, index, binding, status);
-    },
-    signal,
+    }),
+    { concurrency: STATUS_READS },
   );
-  return bound.map(
-    ({ ask, index, binding }, at) => states[at] ?? toState(ask.id, index, binding, "checking"),
-  );
-}
+});
 
 /** Where a thread's files are: its checkout's path and its host's name, or null when bb does not say. */
 async function checkoutOf(deps: Pick<CommandDeps, "bb">, threadId: string) {
@@ -187,7 +191,7 @@ export type BindInput = {
  * takes. Returns its id and whether bb shows it submitted.
  */
 async function findRequest(
-  deps: Pick<CommandDeps, "bb">,
+  deps: Pick<CommandDeps, "bb" | "run">,
   threadId: string,
   interaction: string | undefined,
   fits: (pending: unknown) => string | null,
@@ -224,7 +228,9 @@ async function findRequest(
   }
   const why = pending.map((each) => `${each.id}: ${fits(each)}`).join("; ");
   // One the user already submitted in bb's own form binds by id: name it, since bb secret request prints none.
-  const submitted = (await submittedRequests(deps, threadId)).filter((each) => fits(each) === null);
+  const submitted = (await deps.run(submittedRequests(deps, threadId))).filter(
+    (each) => fits(each) === null,
+  );
   if (submitted.length > 0) {
     refuseWith(
       `${threadId} has no pending secret request that fits, but the user already submitted ${submitted.map((each) => each.id).join(", ")}`,
@@ -243,36 +249,44 @@ async function findRequest(
  * carry a trimmed payload, so the events give the ids of the newest few
  * submitted ones and `get` reads each in full. A failed read finds none.
  */
-async function submittedRequests(
+const submittedRequests = Effect.fnUntraced(function* (
   deps: Pick<CommandDeps, "bb">,
   threadId: string,
-): Promise<Interaction[]> {
-  const signal = AbortSignal.timeout(SECRET_STEP_READ_MS);
-  const events = await deps.bb.sdk.threads.events
-    .list({
+): Effect.fn.Return<Interaction[]> {
+  const inTime = yield* deadlineIn(SECRET_STEP_READ_MS);
+  const events = yield* call((signal) =>
+    deps.bb.sdk.threads.events.list({
       threadId,
       types: ["system/interaction/lifecycle"],
       order: "desc",
       limit: "50",
       signal,
-    })
-    .catch(() => []);
+    }),
+  ).pipe(
+    inTime,
+    Effect.orElseSucceed(() => []),
+  );
   const ids = new Set<string>();
   for (const event of events) {
     const record = (event.data as { interaction?: Interaction } | null)?.interaction;
     if (record !== undefined && statusOf(record) === "sent") ids.add(record.id);
   }
-  const records = await mapLimit([...ids].slice(0, SUBMITTED_READ_MAX), 4, (interactionId) =>
-    deps.bb.sdk.threads.interactions
-      .get({ threadId, interactionId, signal })
-      .then((record) => record as unknown as Interaction)
-      .catch(() => null),
+  const records = yield* Effect.forEach(
+    [...ids].slice(0, SUBMITTED_READ_MAX),
+    (interactionId) =>
+      call((signal) =>
+        deps.bb.sdk.threads.interactions.get({ threadId, interactionId, signal }),
+      ).pipe(
+        inTime,
+        Effect.map((record) => [record as unknown as Interaction]),
+        Effect.orElseSucceed((): Interaction[] => []),
+      ),
+    { concurrency: 4 },
   );
-  return records.filter(
-    (record): record is Interaction =>
-      record !== null && statusOf(record) === "sent" && secretRequestOf(record) !== null,
-  );
-}
+  return records
+    .flat()
+    .filter((record) => statusOf(record) === "sent" && secretRequestOf(record) !== null);
+});
 
 /** How many of a thread's newest submitted requests a refused bind reads to name. */
 const SUBMITTED_READ_MAX = 5;

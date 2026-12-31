@@ -4,7 +4,7 @@
  * is. Failures keep the original error object, since callers read its status,
  * code or class to decide what it means.
  */
-import { Cause, Context, Effect, Fiber, Schema } from "effect";
+import { Cause, Clock, Context, Effect, Exit, Fiber, Schema } from "effect";
 
 /** What the server's effects are: an answer, or an error whose class or status says what went wrong. */
 export type Work<A, E = Error> = Effect.Effect<A, E>;
@@ -52,6 +52,20 @@ export const within =
       orElse: () => Effect.fail(new NoAnswer({ message })),
     });
 
+/** Holds each step given to it to what is left of one shared deadline. */
+export type Deadline = <A, E, R>(self: Effect.Effect<A, E, R>) => Effect.Effect<A, E | NoAnswer, R>;
+
+/** One deadline, `ms` from now, for several steps: each gets what the ones before it left. */
+export const deadlineIn = (ms: number): Effect.Effect<Deadline> =>
+  Effect.map(
+    Clock.currentTimeMillis,
+    (start): Deadline =>
+      (self) =>
+        Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          within(Math.max(0, start + ms - now), `no answer in ${ms / 1000}s`)(self),
+        ),
+  );
+
 /**
  * Supervise one piece of background work: a failure or a defect goes to
  * `report` and the work around it goes on. Interruption still passes through,
@@ -89,6 +103,26 @@ export const toItsEnd = <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A
       inFlight?.add(new Promise((resolve) => fiber.addObserver(resolve)));
       return yield* restore(Fiber.join(fiber));
     }),
+  );
+
+/**
+ * Claim something that may happen once, such as a notice, then do the work it is
+ * claimed for. Work that fails or is cut off gives the claim back, for the next
+ * try. Null, and no work, when `claim` finds it taken.
+ */
+export const claiming = <C, A, E, R>(
+  claim: () => C | null,
+  work: (claimed: C) => Effect.Effect<A, E, R>,
+  giveBack: (claimed: C) => void,
+): Effect.Effect<A | null, E, R> =>
+  Effect.acquireUseRelease(
+    Effect.sync(claim),
+    (claimed): Effect.Effect<A | null, E, R> =>
+      claimed === null ? Effect.succeed(null) : work(claimed),
+    (claimed, exit) =>
+      Effect.sync(() => {
+        if (claimed !== null && Exit.isFailure(exit)) giveBack(claimed);
+      }),
   );
 
 /** A read that runs when it is first asked for, and answers everyone after that with the same result. */

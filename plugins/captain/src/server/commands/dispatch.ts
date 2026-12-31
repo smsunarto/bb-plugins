@@ -200,7 +200,7 @@ export function dispatchCommand(deps: CommandDeps) {
           ]);
         const adopted = await deps.run(
           deps.taskGuard(`adopt:${flags.thread}`, () =>
-            call(() => adoptThread(deps, captain, targets, options.role, flags.thread!, flags)),
+            adoptThread(deps, captain, targets, options.role, flags.thread!, flags),
           ),
         );
         return render([adopted.item], options.json, adopted.notes);
@@ -617,16 +617,18 @@ async function reconcileExistingUnit(
 ): Promise<LinkResult> {
   const { captain } = plan;
   if (unit.role === "review" && !deps.store.reviewRound(captain.threadId, unit.task.id)) {
-    const round = await dispatchRound(
-      deps,
-      captain,
-      unit.task,
-      unit.baseBranch ?? "",
-      flags.baseline ?? null,
-      [],
-      existing.thread.environmentHostId ?? null,
-      undefined,
-      existing.thread.projectId,
+    const round = await deps.run(
+      dispatchRound(
+        deps,
+        captain,
+        unit.task,
+        unit.baseBranch ?? "",
+        flags.baseline ?? null,
+        [],
+        existing.thread.environmentHostId ?? null,
+        undefined,
+        existing.thread.projectId,
+      ),
     );
     attachReviewer(deps, round, existing.thread.id);
   }

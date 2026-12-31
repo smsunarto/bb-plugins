@@ -317,7 +317,7 @@ async function reviewMessage(
   if (round.reviewerThreadId !== member.thread.id)
     throw new Refusal([{ reason: "superseded reviewer", fix: "use " + round.reviewerThreadId }]);
   const task = await requireTask(deps, captain, row.task.key, round.taskId);
-  const next = await advanceRound(deps, captain, task, round, undefined, final, reads);
+  const next = await deps.run(advanceRound(deps, captain, task, round, undefined, final, reads));
   return { text: roundSeed(deps, next), next: next === round ? null : next };
 }
 /** Share a fresh read only among sends that reach the guard together. */

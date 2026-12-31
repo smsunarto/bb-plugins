@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
@@ -12,6 +13,7 @@ import {
   parseCliJson,
   queuedRow,
   sentTexts,
+  runPass,
 } from "../../test/test-host.ts";
 
 const SHARED = "proj_captains";
@@ -270,7 +272,7 @@ describe.each(Object.entries(PHASES))("a move that fails at %s", (_, call) => {
     expect(s.store().modelMove(s.id)).not.toBeNull();
     // Nothing finishes or undoes it by itself, also not after a reload.
     await s.host.reload();
-    await s.host.server.routines.maintain();
+    await run(s.host.server.routines.maintain());
     expect(s.store().modelMove(s.id)).not.toBeNull();
     return s;
   };
@@ -373,7 +375,7 @@ test("archive refuses a Captain in the middle of a move, by name too", async () 
 
 test.each(["before", "after"])("archive recovers a deleted source %s the switch", async (when) => {
   const { host, id, move, store, crew, owner, routines, own } = await ownSession();
-  await host.server.routines.maintain();
+  await run(host.server.routines.maintain());
   host.sdkGate.after = (path) => {
     if (when === "before" && path === "automations_create") throw new Error("answer lost");
   };
@@ -385,7 +387,7 @@ test.each(["before", "after"])("archive recovers a deleted source %s the switch"
   expect(current).toBe(when === "before" ? id : successor);
   host.threads.delete(id);
   await host.emitThread("thread.deleted", { id });
-  await host.server.routines.maintain();
+  await run(host.server.routines.maintain());
   const queued = host.queued.get(successor)!;
   if (when === "after") queued[0]!.content[0]!.text = "edited continuation";
   const userMessage = queuedRow("qm_user", "keep me", { kind: "time" });
@@ -418,7 +420,7 @@ test.each(["before", "after"])("archive recovers a deleted source %s the switch"
     routines.map(() => (when === "before" ? own : SHARED)),
   );
   if (when === "before") {
-    await host.server.routines.maintain();
+    await run(host.server.routines.maintain());
     expect(store().routinesOf(id)).toEqual([]);
     for (const row of remaining) expect(host.automations.rows.has(row.id)).toBe(false);
   }
@@ -656,9 +658,11 @@ describe("a routine that comes due during the move", () => {
     const { host, id, store } = s;
     const { threadId, name, homeProjectId } = store().captain(id)!;
     const once = (label: string, at: number) =>
-      host.server.routines.create(
-        { threadId, name, homeProjectId },
-        { name: label, instruction: "Check", schedule: { at } },
+      run(
+        host.server.routines.create(
+          { threadId, name, homeProjectId },
+          { name: label, instruction: "Check", schedule: { at } },
+        ),
       );
     const spent = await once("Spent", host.now() + 1);
     const soon = await once("Soon", host.now() + LATER);
@@ -689,7 +693,7 @@ describe("a routine that comes due during the move", () => {
     );
     expect(left).toHaveLength(s.routines.length + 1);
     expect(wakes(s, soon.id)).toEqual([]);
-    const view = await host.server.routines.view(store().routine(soon.id)!);
+    const view = await run(host.server.routines.view(store().routine(soon.id)!));
     expect(view).toMatchObject({ done: false, automation: { enabled: false } });
   });
 });
@@ -716,7 +720,7 @@ test("a Captain whose thread is gone breaks no listing and no check, and has not
   expect(await s.rpc("captains")).toMatchObject({ ids: expect.arrayContaining([id]) });
   expectCliOk(await host.runCli(["status", "--captain", id]));
   expectCliOk(await host.runCli(["routine", "list", "--captain", id]));
-  expect((await host.server.check.pass()).skipped).toEqual([]);
+  expect((await runPass(host)).skipped).toEqual([]);
   expectCliOk(await host.runCli(["archive", "--captain", id]));
   expect(host.server.registry.get(id)).toBeNull();
 });

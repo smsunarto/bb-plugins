@@ -1,7 +1,7 @@
 // These tests start after Review verification. rounds.test.ts exercises the CLI gate.
 vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
-  verifyRound: async () => ({ classified: undefined, commit: async () => {} }),
+  verifyRound: (await import("../../test/verified-round.ts")).verifiedRound,
 }));
 import { describe, expect, test, vi } from "vite-plus/test";
 import type { ShipDataProvider } from "./ship-data.ts";

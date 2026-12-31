@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import {
   answerLine,
   answerProblem,
@@ -21,8 +22,8 @@ import {
   type ShipPath,
 } from "../core/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { steer } from "./crew.ts";
-import { withDeadline } from "./deadline.ts";
+import { isTasksError, steer } from "./crew.ts";
+import { call, orFail, toItsEnd, within, type Work } from "./effects.ts";
 import { PENDING_QUEUE_STATES } from "./routines.ts";
 import { moveProgress, stepsAnswer, stepsReport, type StepMove } from "./steps.ts";
 import {
@@ -32,14 +33,14 @@ import {
   type Step,
   type StepProgress,
 } from "../core/steps.ts";
-import { Refusal, type Blocker, type Item, refuseWith } from "./output.ts";
+import { Refusal, type Blocker, type Item, refusal, refuseWith } from "./output.ts";
 import { sendPush } from "./push.ts";
 import type { Captain } from "./registry.ts";
 import { isShipVerdict, SHIP_READY_REVIEWS, type ShipVerdict } from "../core/roles.ts";
 import { actionFields, mergeAction, sameAction } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Answerer, type Ask, type AskKind } from "./store.ts";
 import { parseStoredShipSummary, sameRepo, type ShipRepo } from "./ship-data.ts";
-import { tasksFor, TasksError, type Evidence, type TasksTask } from "./tasks-client.ts";
+import { tasksFor, type Evidence, type TasksTask } from "./tasks-client.ts";
 import { clip, displayWidth } from "../core/width.ts";
 
 /**
@@ -346,14 +347,14 @@ export function shipBlockers(taskKey: string, review: string | null, local = fal
   );
 }
 
-async function supersedeOne(
+const supersedeOne = Effect.fnUntraced(function* (
   deps: CommandDeps,
   captain: Captain,
   taskId: string,
   ask: Ask,
   recorded: string,
   notes: string[],
-): Promise<boolean> {
+) {
   const own = ask.captainId === captain.threadId;
   if (!deps.store.answerAsk(ask.id, SUPERSEDED_ANSWER, "captain", deps.now(), { delivered: own })) {
     return false;
@@ -364,7 +365,7 @@ async function supersedeOne(
     ? null
     : (deps.registry.get(ask.captainId) ?? deps.store.captain(ask.captainId));
   const whose = owner === null ? "" : `, the ${owner.name} Captain's ship ask,`;
-  const warning = await captainComment(
+  const warning = yield* captainComment(
     deps,
     captain,
     taskId,
@@ -374,36 +375,37 @@ async function supersedeOne(
   if (warning !== null) notes.push(`warning: ${warning}`);
   const answered = own ? null : deps.store.ask(ask.id);
   if (answered?.answer != null && answered.answerDeliveredAt === null) {
-    const failed = await deliverAnswer(deps, { ...answered, answer: answered.answer });
+    const failed = yield* deliverAnswer(deps, { ...answered, answer: answered.answer });
     if (failed !== null)
       notes.push(`warning: ${ask.id}: ${failed}; the background check retries it`);
   }
   return true;
-}
+});
 
-async function supersedeMatchingShipAsks(
+const supersedeMatchingShipAsks = Effect.fnUntraced(function* (
   deps: CommandDeps,
   captain: Captain,
   task: TasksTask,
   recorded: string,
   keep?: (ask: Ask) => boolean,
-): Promise<string[]> {
+) {
   const notes: string[] = [];
   const owners = new Set<string>();
   for (const ask of deps.store.openAsksOnTask(task.id)) {
     if (ask.kind !== "ship" || keep?.(ask) === true) continue;
-    if (await supersedeOne(deps, captain, task.id, ask, recorded, notes)) owners.add(ask.captainId);
+    if (yield* supersedeOne(deps, captain, task.id, ask, recorded, notes))
+      owners.add(ask.captainId);
   }
   if (owners.size > 0) deps.bb.rpc.experimental_invalidate([...owners].map(asksTag));
   return notes;
-}
+});
 
 export function supersedeShipAsks(
   deps: CommandDeps,
   captain: Captain,
   task: TasksTask,
   verdict: { value: string; head: string | null; target: ShipRepo | null },
-): Promise<string[]> {
+): Work<string[]> {
   const head = verdict.head?.toLowerCase() ?? null;
   const keepVerdict = isShipVerdict(verdict.value) && head !== null ? verdict.value : null;
   const { target } = verdict;
@@ -432,7 +434,7 @@ export const supersedeShipAsksOnClose = (
   captain: Captain,
   task: TasksTask,
   status: string,
-): Promise<string[]> => supersedeMatchingShipAsks(deps, captain, task, `status ${status}`);
+) => supersedeMatchingShipAsks(deps, captain, task, `status ${status}`);
 
 /** Option checks that run only when an ask opens (stored asks keep older labels). */
 function newAskOptionBlockers(
@@ -586,16 +588,16 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
  * retried on a rerun until it is sent.
  * Throws a Refusal with the blockers to opening or rerunning the ask.
  */
-export async function openAsk(
+export const openAsk = Effect.fnUntraced(function* (
   deps: CommandDeps,
   captain: Captain,
   draft: AskDraft,
-): Promise<{ item: Item; notes: string[]; changed: boolean }> {
+) {
   const { ask, replaced, task, isNew } = recordAskAndComment(deps, captain, draft);
   if (isNew) deps.bb.rpc.experimental_invalidate(openedTags(ask, replaced));
   const notes: string[] = [];
   if (task !== null && (isNew || deps.store.hasAskIntent("asked", ask.id))) {
-    const warning = await captainComment(deps, captain, task.id, askedComment(ask, replaced), {
+    const warning = yield* captainComment(deps, captain, task.id, askedComment(ask, replaced), {
       kind: "asked",
       askId: ask.id,
     });
@@ -606,7 +608,7 @@ export async function openAsk(
   const isClosed = ({ answer }: Ask) => ask.answer === null && answer !== null;
   const told = latest();
   const failed =
-    isClosed(told) || isPutOff(told, deps.now()) ? null : await pushAsk(deps, captain, ask);
+    isClosed(told) || isPutOff(told, deps.now()) ? null : yield* pushAsk(deps, captain, ask);
   if (failed !== null) notes.push(`warning: ${failed}`);
   const now = latest();
   const item = askItem(now, isClosed(now) ? askState(now) : isNew ? "open" : "exists");
@@ -614,20 +616,22 @@ export async function openAsk(
   if (!isClosed(now))
     notes.push(...(isNew ? newAskNotes(deps, now, replaced) : keptNotes(ask, draft)));
   return { item, notes, changed: isNew };
-}
+});
 
 /** Send the ask's one push, unless it was sent. Returns why it was not, or null. */
-async function pushAsk(deps: CommandDeps, captain: Captain, ask: Ask): Promise<string | null> {
+const pushAsk = Effect.fnUntraced(function* (deps: CommandDeps, captain: Captain, ask: Ask) {
   const pushKey = NOTICE.askPush(ask.id);
   if (deps.store.noticeSentAt(pushKey) !== null) return null;
-  const warning = await sendPush(deps.bb, {
-    title: ask.text,
-    body: `${captain.name} Captain${ask.taskKey === null ? "" : ` · ${ask.taskKey}`} · ${ask.kind}`,
-    threadId: captain.threadId,
-  });
+  const warning = yield* call(() =>
+    sendPush(deps.bb, {
+      title: ask.text,
+      body: `${captain.name} Captain${ask.taskKey === null ? "" : ` · ${ask.taskKey}`} · ${ask.kind}`,
+      threadId: captain.threadId,
+    }),
+  );
   if (warning === null) deps.store.markNoticeSent(pushKey, deps.now());
   return warning;
-}
+});
 
 /**
  * The reads a new ask refreshes. One that replaces another refreshes the crew read only when
@@ -792,27 +796,26 @@ export function askItem(ask: Ask, state: string): Item {
  * A task comment that reads as the Captain's: an agent comment from its thread.
  * The write journal keys it by its evidence, so a rerun posts no duplicate.
  */
-export async function captainComment(
+export const captainComment = Effect.fnUntraced(function* (
   deps: Pick<CommandDeps, "tasks">,
   captain: Captain,
   taskId: string,
   body: string,
   evidence: Evidence,
-): Promise<string | null> {
-  try {
-    await tasksFor(deps.tasks, captain.threadId).createComment({
+) {
+  return yield* call(() =>
+    tasksFor(deps.tasks, captain.threadId).createComment({
       taskId,
       body,
       evidence,
       author: `${captain.name} Captain`,
       threadId: captain.threadId,
-    });
-    return null;
-  } catch (error) {
-    if (!(error instanceof TasksError)) throw error;
-    return `comment not posted: ${error.message}`;
-  }
-}
+    }),
+  ).pipe(
+    Effect.as(null),
+    Effect.catchIf(isTasksError, (error) => Effect.succeed(`comment not posted: ${error.message}`)),
+  );
+});
 
 /** Sends of an answer before it becomes a health row; the same cap Tasks gives wake lines. */
 export const ANSWER_MAX_ATTEMPTS = 6;
@@ -830,22 +833,28 @@ const sending = new WeakMap<object, Set<string>>();
 /** A send into the Captain has no sender thread, so bb includes its exact
  * input in the Captain's prompt history. Read the queue first to cover a
  * message that drains while we check. A partial history cannot prove absence. */
-function alreadySent(bb: CommandDeps["bb"], ask: Ask, text: string): Promise<boolean> {
-  return withDeadline(async (signal) => {
+function alreadySent(bb: CommandDeps["bb"], ask: Ask, text: string): Work<boolean> {
+  return Effect.gen(function* () {
     const threadId = ask.captainId;
     const matches = (input: readonly { type: string; text?: string }[]) =>
       input.length === 1 && input[0]?.type === "text" && input[0].text === text;
-    const queued = await bb.sdk.threads.queuedMessages.list({ threadId, signal });
+    const queued = yield* call((signal) =>
+      bb.sdk.threads.queuedMessages.list({ threadId, signal }),
+    );
     if (queued.some((row) => PENDING_QUEUE_STATES.has(row.state) && matches(row.content)))
       return true;
     const limit = 50;
-    const history = await bb.sdk.threads.promptHistory({ threadId, limit: String(limit), signal });
+    const history = yield* call((signal) =>
+      bb.sdk.threads.promptHistory({ threadId, limit: String(limit), signal }),
+    );
     if (history.some((row) => matches(row.input))) return true;
     if (history.length === limit && !history.some((row) => row.createdAt < (ask.answeredAt ?? 0))) {
-      throw new Error("The available prompt history does not cover the previous delivery");
+      return yield* Effect.fail(
+        new Error("The available prompt history does not cover the previous delivery"),
+      );
     }
     return false;
-  }, 10_000);
+  }).pipe(within(10_000));
 }
 
 /**
@@ -857,10 +866,10 @@ function alreadySent(bb: CommandDeps["bb"], ask: Ask, text: string): Promise<boo
  * retries a failed send with backoff until `ANSWER_MAX_ATTEMPTS`; a rerun of
  * `ask resolve` tries again past the cap.
  */
-export async function deliverAnswer(
-  deps: Pick<CommandDeps, "bb" | "run" | "store" | "files" | "now" | "wakeCheck">,
+export const deliverAnswer = Effect.fnUntraced(function* (
+  deps: Pick<CommandDeps, "bb" | "store" | "files" | "now" | "wakeCheck">,
   ask: Ask & { answer: string },
-): Promise<string | null> {
+) {
   if (deps.store.maintenance().enabled)
     return "Captain maintenance is on. Answer saved for delivery after maintenance";
   if (deps.store.isMoving(ask.captainId)) return "Captain is moving; retry";
@@ -879,7 +888,7 @@ export async function deliverAnswer(
   const changed = () => deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
   const base = ask.taskKey === null ? ask.text : `${ask.taskKey} ${ask.text}`;
   const subject = ask.head === null ? base : `${base} @${ask.head}`;
-  try {
+  const send = Effect.gen(function* () {
     // A dismissal is "not now", never an answer; a plan ask's Request changes
     // carries its feedback below the answer line.
     const message =
@@ -893,21 +902,26 @@ export async function deliverAnswer(
               subject,
               feedback: ask.feedback,
             });
-    if (ask.deliveryAttempts === 0 || !(await alreadySent(deps.bb, ask, message))) {
-      await deps.run(steer(deps.bb, ask.captainId, message, null));
+    if (ask.deliveryAttempts === 0 || !(yield* alreadySent(deps.bb, ask, message))) {
+      yield* steer(deps.bb, ask.captainId, message, null);
     }
     deps.store.markAnswerDelivered(ask.id, deps.now());
     changed();
     return null;
-  } catch (error) {
-    changed();
-    // The background check owns the retry; wake it in case it is idle.
-    deps.wakeCheck();
-    return `answer not delivered to the Captain: ${(error as Error).message}`;
-  } finally {
-    inFlight.delete(ask.id);
-  }
-}
+  }).pipe(
+    orFail,
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        changed();
+        // The background check owns the retry; wake it in case it is idle.
+        deps.wakeCheck();
+        return `answer not delivered to the Captain: ${error.message}`;
+      }),
+    ),
+    Effect.ensuring(Effect.sync(() => inFlight.delete(ask.id))),
+  );
+  return yield* toItsEnd(send);
+});
 
 /** The Captain's one-line wake for an answer; `more` points a preview at the whole answer. */
 export function answerWake(
@@ -1071,18 +1085,19 @@ function answerBody(ask: Ask, answer: string, feedback: string | null) {
   const answered = full ? `Answered: ${text} (${ask.id})` : `Answered (${ask.id}):\n\n${answer}`;
   return feedback === null ? answered : `${answered}\n\n${feedback}`;
 }
-export async function postAnsweredComment(
+export const postAnsweredComment = Effect.fnUntraced(function* (
   deps: Pick<CommandDeps, "tasks" | "store">,
   captain: Captain,
   ask: Ask,
   answer: string,
   feedback: string | null,
-): Promise<string | null> {
+) {
   if (ask.taskKey === null) return null;
   const tasks = tasksFor(deps.tasks, captain.threadId);
-  const task = await (
-    ask.issueId ? tasks.getTask(ask.issueId) : tasks.getTaskByKey(ask.taskKey)
-  ).catch(() => null);
+  const { issueId, taskKey } = ask;
+  const task = yield* call(() =>
+    issueId ? tasks.getTask(issueId) : tasks.getTaskByKey(taskKey),
+  ).pipe(Effect.orElseSucceed(() => null));
   if (task === null) return `comment not posted: task ${ask.taskKey} not read`;
   const body = answerBody(ask, answer, feedback);
   if (!deps.store.hasAskIntent("answered", ask.id)) {
@@ -1091,8 +1106,8 @@ export async function postAnsweredComment(
     if (!deps.store.holdsComment(ask.id)) return null;
     tasks.reserveAskComment("answered", task, ask.id, body, captain.name + " Captain");
   }
-  return captainComment(deps, captain, task.id, body, { kind: "answered", askId: ask.id });
-}
+  return yield* captainComment(deps, captain, task.id, body, { kind: "answered", askId: ask.id });
+});
 
 /**
  * Answer an ask: record the answer and who gave it once, post it on the task,
@@ -1106,7 +1121,7 @@ export async function postAnsweredComment(
  * answer and sent with it; a rerun sends the stored feedback and ignores a new
  * one. Throws a `Refusal`.
  */
-export async function resolveAsk(
+export const resolveAsk = Effect.fnUntraced(function* (
   deps: CommandDeps,
   address: string,
   rawAnswer: string | null,
@@ -1114,7 +1129,7 @@ export async function resolveAsk(
   rawFeedback: string | null = null,
   /** `finish`: the answer is a steps ask's Finish line, the one way an open steps ask is answered. */
   options: { finish?: boolean } = {},
-): Promise<Resolved> {
+) {
   // The user's shell has no thread, so the ask itself names its Captain.
   const ask = askOrRefuse(deps.store, address);
   deps.store.requireNotArchiving(ask.captainId);
@@ -1128,7 +1143,7 @@ export async function resolveAsk(
     ...resolveBlockers(ask, captain, answer),
     ...feedbackBlockers(ask, answer, rawFeedback),
   ];
-  if (blockers.length > 0 || captain === null) throw new Refusal(blockers);
+  if (blockers.length > 0 || captain === null) return yield* Effect.fail(new Refusal(blockers));
 
   const notes: string[] = [];
   if (
@@ -1139,7 +1154,7 @@ export async function resolveAsk(
     deps.ship.evict(ask.id);
     deps.bb.rpc.experimental_invalidate(askTags(ask.captainId, ask));
     if (!deps.store.maintenance().enabled) {
-      const warning = await postAnsweredComment(deps, captain, ask, answer, feedback);
+      const warning = yield* postAnsweredComment(deps, captain, ask, answer, feedback);
       if (warning !== null) notes.push(`warning: ${warning}`);
     }
   } else if (feedback !== null && feedback !== ask.feedback) {
@@ -1148,17 +1163,17 @@ export async function resolveAsk(
     );
   }
   const answered = requireAnswered(deps.store, ask.id);
-  if (ask.answer !== null) await retryAnswerComment(deps, captain, ask, notes);
+  if (ask.answer !== null) yield* retryAnswerComment(deps, captain, ask, notes);
   let state: Resolved["state"] = "answered";
   if (answered.answerDeliveredAt === null) {
-    const warning = await deliverAnswer(deps, answered);
+    const warning = yield* deliverAnswer(deps, answered);
     if (warning !== null) {
       state = "undelivered";
       notes.push(`warning: ${warning}; rerun this command to retry`);
     }
   }
   return { ask: deps.store.ask(ask.id) ?? answered, state, notes };
-}
+});
 
 /**
  * Why an open steps ask takes no typed answer: the user walks its steps and
@@ -1217,13 +1232,15 @@ export function moveSteps(
  * `stepsAnswer` builds from the stored outcomes, through `resolveAsk`, so the
  * task comment and the Captain's line are an ordinary answer's.
  */
-export async function finishSteps(deps: CommandDeps, address: string): Promise<Resolved> {
+export const finishSteps = Effect.fnUntraced(function* (deps: CommandDeps, address: string) {
   const ask = openStepsAsk(deps, address);
   const progress = ask.stepProgress ?? startProgress(ask.steps);
   const open = ask.steps.findIndex((_, index) => progress.outcomes[index] == null);
-  if (open !== -1) refuseWith(`step ${open + 1} is not done yet`, "finish it first");
-  return resolveAsk(deps, ask.id, stepsAnswer(ask.steps, progress), null, null, { finish: true });
-}
+  if (open !== -1) return yield* refusal(`step ${open + 1} is not done yet`, "finish it first");
+  return yield* resolveAsk(deps, ask.id, stepsAnswer(ask.steps, progress), null, null, {
+    finish: true,
+  });
+});
 
 /**
  * The user dismisses an ask directly from Needs you.
@@ -1232,27 +1249,29 @@ export async function finishSteps(deps: CommandDeps, address: string): Promise<R
  * does not undo the Dismiss: it stays undelivered and the background check
  * retries it as it does any answer. Returns the send's warning, or null.
  */
-export async function dismissAsk(
-  deps: Pick<CommandDeps, "run" | "store" | "bb" | "ship" | "files" | "now" | "wakeCheck">,
+export const dismissAsk = Effect.fnUntraced(function* (
+  deps: Pick<CommandDeps, "store" | "bb" | "ship" | "files" | "now" | "wakeCheck">,
   address: string,
-): Promise<{ ask: Ask; warning: string | null }> {
+) {
   const ask = askOrRefuse(deps.store, address);
   deps.store.requireNotArchiving(ask.captainId);
   refuseReplaced(ask);
   if (ask.answer !== null || !deps.store.dismissAsk(ask.id, deps.now())) {
     const after = deps.store.ask(ask.id) ?? ask;
-    throw new Refusal([
-      after.dismissedAt === null
-        ? alreadyAnsweredBlocker({ ...after, answer: after.answer ?? "" })
-        : { reason: `${ask.id} is already dismissed`, fix: "nothing to do" },
-    ]);
+    return yield* Effect.fail(
+      new Refusal([
+        after.dismissedAt === null
+          ? alreadyAnsweredBlocker({ ...after, answer: after.answer ?? "" })
+          : { reason: `${ask.id} is already dismissed`, fix: "nothing to do" },
+      ]),
+    );
   }
   deps.ship.evict(ask.id);
   deps.bb.rpc.experimental_invalidate(askTags(ask.captainId, ask));
   const dismissed = requireAnswered(deps.store, ask.id);
-  const warning = await deliverAnswer(deps, dismissed);
+  const warning = yield* deliverAnswer(deps, dismissed);
   return { ask: deps.store.ask(ask.id) ?? dismissed, warning };
-}
+});
 
 function answerScope(deps: CommandDeps, captain: Captain, issueId: string, askId: string) {
   const known = deps.store.answerScopes(captain.threadId, issueId, askId);
@@ -1300,17 +1319,22 @@ function recordAnswer(
   });
 }
 
-async function retryAnswerComment(deps: CommandDeps, captain: Captain, ask: Ask, notes: string[]) {
+const retryAnswerComment = Effect.fnUntraced(function* (
+  deps: CommandDeps,
+  captain: Captain,
+  ask: Ask,
+  notes: string[],
+) {
   if (ask.answer === null) return;
   if (
     (deps.store.hasAskIntent("answered", ask.id) || deps.store.holdsComment(ask.id)) &&
     !deps.store.maintenance().enabled
   ) {
-    const warning = await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback);
+    const warning = yield* postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback);
     if (warning !== null) notes.push(`warning: ${warning}`);
     else deps.store.finishComment(ask.id);
   } else if (deps.store.retryComment(ask.id)) {
     deps.wakeCheck();
     notes.push("Task comment queued for retry");
   }
-}
+});

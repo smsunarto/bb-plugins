@@ -169,7 +169,9 @@ async function resumeSchedules(d: CommandDeps) {
   for (const r of d.store.recovery.missedSchedules()) {
     const kind = `routine:${r.id}:${r.missedRunId}`;
     await deliver(d, r.captainId, kind, wakeToken(r.id), async () => {
-      const result = await d.routines.fire(r.id, { automationId: r.automationId, runId: null });
+      const result = await d.run(
+        d.routines.fire(r.id, { automationId: r.automationId, runId: null }),
+      );
       if (result.state === "skipped") {
         // The sweep ran and found nothing to wake its Captain for, which settles the missed run.
         if (result.run.reason === NO_CREW_WORK) return;

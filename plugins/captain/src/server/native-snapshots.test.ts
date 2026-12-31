@@ -4,7 +4,7 @@ import { TasksError } from "./tasks-client.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
-import { crewSpawns, pendingInteraction, seedIssueThread } from "../../test/test-host.ts";
+import { crewSpawns, pendingInteraction, seedIssueThread, runPass } from "../../test/test-host.ts";
 import {
   otherScope,
   refusal,
@@ -852,15 +852,15 @@ test("repeated background check passes reuse watchBinding instead of tearing dow
   v2.hang("v2WatchChanges");
   v2.calls = [];
 
-  await host.server.check.pass();
+  await runPass(host);
   const teamsAfterFirst = v2.callsOf("v2ListTeams").length;
   const mapsAfterFirst = v2.callsOf("v2GetStateMap").length;
   expect(teamsAfterFirst).toBeLessThanOrEqual(1);
   expect(mapsAfterFirst).toBeLessThanOrEqual(1);
 
   // Subsequent passes reuse the active watch with zero new validation or team scans.
-  await host.server.check.pass();
-  await host.server.check.pass();
+  await runPass(host);
+  await runPass(host);
   expect(v2.callsOf("v2ListTeams")).toHaveLength(teamsAfterFirst);
   expect(v2.callsOf("v2GetStateMap")).toHaveLength(mapsAfterFirst);
   expect(v2.callsOf("v2ListTasks")).toHaveLength(1);

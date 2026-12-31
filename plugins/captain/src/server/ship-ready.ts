@@ -9,7 +9,7 @@ import { isShipApproval, SHIP_ANSWER, shipHold, type ShipHold } from "../core/sh
 import { resolveAsk } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { errorMessage } from "../core/errors.ts";
-import { call, orFail } from "./effects.ts";
+import { orFail } from "./effects.ts";
 import type { Captain } from "./registry.ts";
 
 export type ShipReadyResult = Omit<ShipHold, "reason"> & {
@@ -73,7 +73,7 @@ export const shipReady = Effect.fnUntraced(function* (
     }
     const hold = shipHold(review, isBlocked(ask.taskKey));
     if (hold !== null && (hold.over || hold.reason !== read)) return stopped(hold, review.readAt);
-    return yield* call(() => resolveAsk(deps, askId, SHIP_ANSWER, null)).pipe(
+    return yield* resolveAsk(deps, askId, SHIP_ANSWER, null).pipe(
       Effect.map(({ state, notes }): ShipReadyResult => {
         const reason = state === "undelivered" ? notes.join("; ") : null;
         return { askId, state, reason, at: deps.now() };

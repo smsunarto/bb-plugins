@@ -228,11 +228,13 @@ async function finalizeCaptain(deps: CommandDeps, captain: Captain, isNew: boole
     await markPersonFacing(bb, captain.threadId),
     ...(isNew ? [await releaseFirstTurn(deps, captain.threadId)] : []),
   ].filter((w): w is string => w !== null);
-  const seeded = await deps.routines.seedDefaults({
-    threadId: captain.threadId,
-    name: captain.name,
-    homeProjectId: captain.homeProjectId,
-  });
+  const seeded = await deps.run(
+    deps.routines.seedDefaults({
+      threadId: captain.threadId,
+      name: captain.name,
+      homeProjectId: captain.homeProjectId,
+    }),
+  );
   return [...stepWarnings, ...seeded.warnings];
 }
 

@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 import { makeMessageDispatchHookContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,6 +15,7 @@ import {
   queuedRow,
   writeDrive,
   type CaptainHost,
+  runPass,
 } from "../../test/test-host.ts";
 import {
   beforeBinding,
@@ -46,7 +48,7 @@ async function withCrew() {
 /** One background pass; what it sent, by thread. */
 async function passed(host: CaptainHost) {
   const before = host.sent.length;
-  await host.server.check.pass();
+  await runPass(host);
   return host.sent.slice(before).map(({ threadId, text }) => ({ threadId, text }));
 }
 
@@ -517,9 +519,11 @@ test("preview skips an expired paused one-shot", async () => {
   const { host, id, move, store } = await switchSession();
   const owner = store.captain(id)!;
   const at = host.now() + 3600000;
-  const routine = await host.server.routines.create(
-    { threadId: id, name: owner.name, homeProjectId: owner.homeProjectId },
-    { name: "Once", instruction: "Check", schedule: { at } },
+  const routine = await run(
+    host.server.routines.create(
+      { threadId: id, name: owner.name, homeProjectId: owner.homeProjectId },
+      { name: "Once", instruction: "Check", schedule: { at } },
+    ),
   );
   host.sdkFailing.add("projects.get");
   await move();
@@ -732,7 +736,7 @@ test("preview active and paused literals, preserve custom prose and resolve agai
   expect(host.sent.at(-1)?.text).not.toContain(from);
   for (const [key, instruction] of Object.entries(texts))
     expect(store.routine(key)).toMatchObject({ captainId: next, instruction });
-  expect((await host.server.routines.view(store.routine("r52")!)).drivePreview).toBe(
+  expect((await run(host.server.routines.view(store.routine("r52")!))).drivePreview).toBe(
     "Read drive:briefs/foo.md",
   );
 });

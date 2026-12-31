@@ -10,7 +10,7 @@ import { parsePullRequestUrl } from "@bb-plugins/review-request/pull-request-url
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { Clock, Effect } from "effect";
+import { Effect } from "effect";
 import { z } from "zod";
 import {
   derivePrChangeKey,
@@ -33,7 +33,7 @@ import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { repoPolicy } from "./repos.ts";
 import { crewOnTask, readCrew, findCaptainRepo, type CrewThread } from "./crew.ts";
 import { errorMessage, httpStatus } from "../core/errors.ts";
-import { attempt, call, orFail, readOnce, within, type Work } from "./effects.ts";
+import { attempt, call, deadlineIn, orFail, readOnce, within, type Work } from "./effects.ts";
 import { Refusal, refusal, refuseWith, type Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { type ShipVerdict } from "../core/roles.ts";
@@ -749,14 +749,12 @@ type ClassifiedShip = Extract<ShipClassification, { ok: true }>;
 const isOpenPr = (pr: ShipPullRequest) => pr.state === "open" || pr.state === "draft";
 /** Reads of the forge for one operation, which all end by the same deadline. */
 const forgeReads = (provider: ShipDataProvider, ms: number) =>
-  Effect.map(Clock.currentTimeMillis, (start) => {
-    return <A>(read: (forge: ShipDataProvider, signal: AbortSignal) => Promise<A>): Work<A> =>
-      Effect.flatMap(Clock.currentTimeMillis, (now) =>
-        call((signal) => read(provider, signal)).pipe(
-          within(Math.max(0, start + ms - now), `no answer in ${ms / 1000}s`),
-        ),
-      );
-  });
+  Effect.map(
+    deadlineIn(ms),
+    (deadline) =>
+      <A>(read: (forge: ShipDataProvider, signal: AbortSignal) => Promise<A>): Work<A> =>
+        deadline(call((signal) => read(provider, signal))),
+  );
 type ForgeRead = Effect.Success<ReturnType<typeof forgeReads>>;
 
 /** A skipped review has no round callback to recheck the target after capture. */

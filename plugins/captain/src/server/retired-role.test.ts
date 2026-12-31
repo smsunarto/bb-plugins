@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { captainSession, pendingInteraction } from "../../test/test-host.ts";
+import { captainSession, pendingInteraction, runPass } from "../../test/test-host.ts";
 
 /**
  * Data written before the Plan role was removed: a crew row, a fallback, a
@@ -36,8 +36,8 @@ async function retiredHost() {
     return thread;
   };
   const expectTwoCleanPasses = async () => {
-    const { pass } = session.host.server.check;
-    expect([(await pass()).skipped, (await pass()).skipped]).toEqual([[], []]);
+    const passes = [await runPass(session.host), await runPass(session.host)];
+    expect(passes.map(({ skipped }) => skipped)).toEqual([[], []]);
   };
   return { ...session, db, planThread, expectTwoCleanPasses };
 }

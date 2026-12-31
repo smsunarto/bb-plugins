@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 import { describe, expect, test, vi } from "vite-plus/test";
 import { PluginContextStaleError } from "@get-bb/plugin-sdk/testing";
 import {
@@ -586,7 +587,7 @@ const SWEEP = {
 };
 const firstAuto = (host: CaptainHost) => [...host.automations.rows.values()][0];
 const createDirect = (host: CaptainHost, captainId: string, patch: Partial<typeof SWEEP> = {}) =>
-  host.server.routines.create(host.server.store.captain(captainId)!, { ...SWEEP, ...patch });
+  run(host.server.routines.create(host.server.store.captain(captainId)!, { ...SWEEP, ...patch }));
 
 type SaveRes = {
   ok: boolean;

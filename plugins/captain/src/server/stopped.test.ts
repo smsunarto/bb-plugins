@@ -14,6 +14,7 @@ import {
   sentTexts,
   sentTo,
   wireRoutineRun,
+  runPass,
 } from "../../test/test-host.ts";
 
 const TASK = "BBP-1";
@@ -29,7 +30,7 @@ async function setup() {
   const crewId = await s.dispatch(TASK);
   const pass = async (after = 0) => {
     host.setNow(host.now() + after);
-    await host.server.check.pass();
+    await runPass(host);
   };
   return {
     ...s,
