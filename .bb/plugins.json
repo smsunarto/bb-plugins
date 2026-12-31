@@ -48,6 +48,10 @@
       "source": "./plugins/usage-bar"
     },
     {
+      "name": "machines",
+      "source": "./plugins/machines"
+    },
+    {
       "name": "vimium",
       "source": "./plugins/vimium"
     },

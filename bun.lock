@@ -514,6 +514,27 @@
         "vite-plus": "catalog:",
       },
     },
+    "plugins/machines": {
+      "name": "@smsunarto/bb-plugin-machines",
+      "version": "0.1.0",
+      "dependencies": {
+        "@bb-plugins/effect-bridge": "workspace:*",
+        "effect": "catalog:",
+        "zod": "catalog:",
+      },
+      "devDependencies": {
+        "@bb-plugins/testing": "workspace:*",
+        "@bb-plugins/ui": "workspace:*",
+        "@get-bb/plugin-sdk": "catalog:",
+        "@testing-library/react": "catalog:",
+        "@types/node": "catalog:",
+        "@types/react": "catalog:",
+        "jsdom": "catalog:",
+        "react": "catalog:",
+        "react-dom": "catalog:",
+        "vite-plus": "catalog:",
+      },
+    },
     "plugins/monokai": {
       "name": "@smsunarto/bb-plugin-monokai",
       "version": "0.5.0",
@@ -1380,6 +1401,8 @@
     "@smsunarto/bb-plugin-kitchen-sink": ["@smsunarto/bb-plugin-kitchen-sink@workspace:plugins/kitchen-sink"],
 
     "@smsunarto/bb-plugin-linear-agent": ["@smsunarto/bb-plugin-linear-agent@workspace:plugins/linear-agent"],
+
+    "@smsunarto/bb-plugin-machines": ["@smsunarto/bb-plugin-machines@workspace:plugins/machines"],
 
     "@smsunarto/bb-plugin-monokai": ["@smsunarto/bb-plugin-monokai@workspace:plugins/monokai"],
 

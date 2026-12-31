@@ -19,6 +19,7 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   "gtd-sidebar": 535,
   "kitchen-sink": { initial: 400, total: 590 },
   "linear-agent": 230,
+  machines: 40,
   monokai: 70,
   nanocode: 6,
   "scott-advisor": 230,
