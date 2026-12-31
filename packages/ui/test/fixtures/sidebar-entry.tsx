@@ -9,6 +9,7 @@ import {
   SidebarList,
   SidebarLoading,
   SidebarNote,
+  SidebarRow,
   SidebarRows,
   SidebarSection,
 } from "../../src/sidebar-list";
@@ -105,4 +106,32 @@ function Fixture() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<Fixture />);
+/** Rows without `SidebarItem` or `SidebarBranch` around them, as a list that measures its own has. */
+function Alone() {
+  const fold = { open: false, onToggle: () => {}, panel: "none" };
+  return (
+    <SidebarList aria-label="Alone">
+      {[0, 1].map((level) => (
+        <SidebarRows key={level} level={level}>
+          <li>
+            <SidebarRow icon={icon} label={`Icon ${level}`} target={page(`icon-${level}`)} />
+          </li>
+          <li>
+            <SidebarRow label={`Bare ${level}`} target={page(`bare-${level}`)} fold={fold} />
+          </li>
+          <li>
+            <SidebarRow
+              icon={icon}
+              label={`Both ${level}`}
+              target={page(`both-${level}`)}
+              fold={fold}
+            />
+          </li>
+        </SidebarRows>
+      ))}
+    </SidebarList>
+  );
+}
+
+const root = document.getElementById("root")!;
+createRoot(root).render(root.dataset["alone"] === undefined ? <Fixture /> : <Alone />);

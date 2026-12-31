@@ -2,7 +2,7 @@
  * imports this file. Sizes are the --sb-* variables sidebar-sizes.ts sets on
  * the list; every color is a bb theme token. */
 @layer components {
-  .bbui-69aef79c66ed-list {
+  .bbui-5f373b85ff81-list {
     /* A page that holds the list lends it its own ground. */
     --sb-ground: var(--sidebar);
     --sb-hover: var(--monokai-sidebar-row-hover, var(--sidebar-accent));
@@ -26,13 +26,13 @@
     background: var(--sb-ground);
     color: var(--sidebar-foreground);
   }
-  .bbui-69aef79c66ed-list[data-compact] {
+  .bbui-5f373b85ff81-list[data-compact] {
     --sb-glyph: 16px;
     --sb-radius: calc(var(--radius) + 4px);
     /* bb's phone type scale: 14px, one step under the desktop token's size there. */
     --sb-text: var(--text-xs);
   }
-  .bbui-69aef79c66ed-list[data-within="page"] {
+  .bbui-5f373b85ff81-list[data-within="page"] {
     --sb-ground: var(--background);
     --sb-offset: 0px;
     flex: none;
@@ -40,7 +40,7 @@
 
   /* The list scrolls with no native bar, so a classic one takes no width from
    * the rows. The thumb is drawn over the edge instead. */
-  .bbui-69aef79c66ed-scroll {
+  .bbui-5f373b85ff81-scroll {
     position: relative;
     min-height: 0;
     flex: 1;
@@ -48,13 +48,13 @@
     padding: 0 8px 8px max(0px, var(--sb-offset));
     scrollbar-width: none;
   }
-  .bbui-69aef79c66ed-scroll::-webkit-scrollbar {
+  .bbui-5f373b85ff81-scroll::-webkit-scrollbar {
     display: none;
   }
-  .bbui-69aef79c66ed-list[data-compact] .bbui-69aef79c66ed-scroll {
+  .bbui-5f373b85ff81-list[data-compact] .bbui-5f373b85ff81-scroll {
     padding-block-end: calc(24px + var(--sidebar-list-bottom-inset, 0px));
   }
-  .bbui-69aef79c66ed-scrollbar {
+  .bbui-5f373b85ff81-scrollbar {
     overflow: clip;
     position: absolute;
     top: 0;
@@ -65,63 +65,78 @@
     width: 3px;
     pointer-events: none;
   }
-  .bbui-69aef79c66ed-scrollbar-thumb {
+  .bbui-5f373b85ff81-scrollbar-thumb {
     width: 100%;
     border-radius: 9999px;
     background: var(--state-active);
     opacity: 0;
     transition: opacity 150ms ease;
   }
-  .bbui-69aef79c66ed-scrollbar[data-overflow="true"][data-scrolling="true"]
-    > .bbui-69aef79c66ed-scrollbar-thumb {
+  .bbui-5f373b85ff81-scrollbar[data-overflow="true"][data-scrolling="true"]
+    > .bbui-5f373b85ff81-scrollbar-thumb {
     opacity: 1;
   }
   @media (hover: hover) {
-    .bbui-69aef79c66ed-list:hover
-      > .bbui-69aef79c66ed-scrollbar[data-overflow="true"]
-      > .bbui-69aef79c66ed-scrollbar-thumb {
+    .bbui-5f373b85ff81-list:hover
+      > .bbui-5f373b85ff81-scrollbar[data-overflow="true"]
+      > .bbui-5f373b85ff81-scrollbar-thumb {
       opacity: 1;
     }
   }
 
-  .bbui-69aef79c66ed-rows {
+  .bbui-5f373b85ff81-rows {
     display: flex;
     flex-direction: column;
   }
   /* Rows that open the list start where a section's header would. */
-  .bbui-69aef79c66ed-content > .bbui-69aef79c66ed-rows:first-child {
+  .bbui-5f373b85ff81-content > .bbui-5f373b85ff81-rows:first-child {
     padding-block-start: calc(var(--sb-header-pad) - var(--sb-gap));
   }
-  .bbui-69aef79c66ed-item {
+  .bbui-5f373b85ff81-item,
+  .bbui-5f373b85ff81-row {
+    /* The columns icons center in, from the row's edge: this level's own, and its
+     * parent's. The first stands under the section labels. The others stand 4px
+     * nearer their titles, which leaves room for an arrow before them. */
+    --sb-own: calc(
+      var(--sb-x) + var(--sb-level, 0) * var(--sb-step) + min(4px, var(--sb-level, 0) * 4px)
+    );
+    --sb-outer: max(
+      var(--sb-x),
+      calc(
+        var(--sb-x) + (var(--sb-level, 0) - 1) * var(--sb-step) +
+          min(4px, (var(--sb-level, 0) - 1) * 4px)
+      )
+    );
+  }
+  .bbui-5f373b85ff81-item {
     position: relative;
     margin-top: var(--sb-gap);
   }
   /* From the second nested level, a line down the parent's side to the last
    * row under it. It takes no room on a phone. */
-  .bbui-69aef79c66ed-list:not([data-compact])
-    .bbui-69aef79c66ed-rows[data-guides]
-    > .bbui-69aef79c66ed-item::before {
+  .bbui-5f373b85ff81-list:not([data-compact])
+    .bbui-5f373b85ff81-rows[data-guides]
+    > .bbui-5f373b85ff81-item::before {
     content: "";
     position: absolute;
     top: calc(-1 * var(--sb-gap));
     bottom: 0;
-    left: calc(var(--sb-x) + (var(--sb-level) - 1) * var(--sb-step));
+    left: var(--sb-outer);
     z-index: 1;
     width: 1px;
     background: color-mix(in srgb, var(--sidebar-foreground) 9%, transparent);
     pointer-events: none;
   }
-  .bbui-69aef79c66ed-list:not([data-compact])
-    .bbui-69aef79c66ed-rows[data-guides]
-    > .bbui-69aef79c66ed-item:last-child::before {
+  .bbui-5f373b85ff81-list:not([data-compact])
+    .bbui-5f373b85ff81-rows[data-guides]
+    > .bbui-5f373b85ff81-item:last-child::before {
     bottom: auto;
     height: calc(var(--sb-gap) + var(--sb-row) / 2);
   }
 
-  /* A row's columns, by its level. The chevron stands in the column its parent's
-   * icon has, and the icon one step on, 4px nearer the title to clear it. At the
-   * first level there is one column for either. */
-  .bbui-69aef79c66ed-row {
+  /* An icon stands in the row's own column and the chevron in the parent's. With
+   * no icon, the chevron takes the row's own column. */
+  .bbui-5f373b85ff81-row {
     --sb-title: calc(var(--sb-x) + var(--sb-column) + var(--sb-level, 0) * var(--sb-step));
     position: relative;
     display: flex;
@@ -134,59 +149,57 @@
     font-size: var(--sb-text);
     line-height: 20px;
   }
-  .bbui-69aef79c66ed-row[data-selected] {
+  .bbui-5f373b85ff81-row[data-selected] {
     background: var(--surface-selected);
     color: var(--sidebar-accent-foreground);
   }
   @media (hover: hover) {
-    .bbui-69aef79c66ed-row:hover {
+    .bbui-5f373b85ff81-row:hover {
       color: var(--sidebar-accent-foreground);
     }
-    .bbui-69aef79c66ed-row:not([data-selected]):hover {
+    .bbui-5f373b85ff81-row:not([data-selected]):hover {
       background: var(--sb-hover);
     }
   }
-  .bbui-69aef79c66ed-row[data-quiet] {
+  .bbui-5f373b85ff81-row[data-quiet] {
     color: var(--muted-foreground);
   }
-  .bbui-69aef79c66ed-row:has(> .bbui-69aef79c66ed-target[aria-disabled="true"]) {
+  .bbui-5f373b85ff81-row:has(> .bbui-5f373b85ff81-target[aria-disabled="true"]) {
     background: none;
     color: var(--muted-foreground);
   }
 
   /* What a click or a key lands on: a row's link or button, over the whole row. */
-  .bbui-69aef79c66ed-target {
+  .bbui-5f373b85ff81-target {
     position: absolute;
     inset: 0;
     cursor: pointer;
     border-radius: inherit;
   }
-  .bbui-69aef79c66ed-target[aria-disabled="true"] {
+  .bbui-5f373b85ff81-target[aria-disabled="true"] {
     cursor: default;
   }
-  .bbui-69aef79c66ed-target,
-  .bbui-69aef79c66ed-toggle,
-  .bbui-69aef79c66ed-header-button {
+  .bbui-5f373b85ff81-target,
+  .bbui-5f373b85ff81-toggle,
+  .bbui-5f373b85ff81-header-button {
     outline: none;
     -webkit-tap-highlight-color: transparent;
   }
   /* Linear's focus mark: one thin ring inside the edge. */
-  .bbui-69aef79c66ed-target:focus-visible,
-  .bbui-69aef79c66ed-toggle:focus-visible,
-  .bbui-69aef79c66ed-header-button:focus-visible {
+  .bbui-5f373b85ff81-target:focus-visible,
+  .bbui-5f373b85ff81-toggle:focus-visible,
+  .bbui-5f373b85ff81-header-button:focus-visible {
     outline: 1px solid var(--ring);
     outline-offset: -1px;
   }
   /* A row reached by key clears the pinned header and the fade at the end. */
-  .bbui-69aef79c66ed-target {
+  .bbui-5f373b85ff81-target {
     scroll-margin-block: calc(var(--sb-header-pad) + var(--sb-row) + var(--sb-gap)) 44px;
   }
 
-  .bbui-69aef79c66ed-icon {
+  .bbui-5f373b85ff81-icon {
     position: absolute;
-    left: calc(
-      var(--sb-x) - 8px + var(--sb-level, 0) * var(--sb-step) + min(4px, var(--sb-level, 0) * 4px)
-    );
+    left: calc(var(--sb-own) - 8px);
     display: flex;
     width: 16px;
     align-items: center;
@@ -194,27 +207,27 @@
     color: var(--muted-foreground);
     pointer-events: none;
   }
-  .bbui-69aef79c66ed-icon svg {
+  .bbui-5f373b85ff81-icon svg {
     width: var(--sb-glyph);
     height: var(--sb-glyph);
   }
   /* bb draws a plugin's own icon in a 24px box, sized by a utility that only a
    * maximum gets past. */
-  .bbui-69aef79c66ed-icon [data-icon-root],
-  .bbui-69aef79c66ed-action [data-icon-root] {
+  .bbui-5f373b85ff81-icon [data-icon-root],
+  .bbui-5f373b85ff81-action [data-icon-root] {
     max-width: var(--sb-glyph);
     max-height: var(--sb-glyph);
   }
-  .bbui-69aef79c66ed-row[data-selected] > .bbui-69aef79c66ed-icon {
+  .bbui-5f373b85ff81-row[data-selected] > .bbui-5f373b85ff81-icon {
     color: inherit;
   }
-  .bbui-69aef79c66ed-label {
+  .bbui-5f373b85ff81-label {
     position: relative;
     min-width: 0;
     flex: 1;
     pointer-events: none;
   }
-  .bbui-69aef79c66ed-end {
+  .bbui-5f373b85ff81-end {
     position: relative;
     z-index: 1;
     display: flex;
@@ -222,20 +235,20 @@
     align-items: center;
     pointer-events: none;
   }
-  .bbui-69aef79c66ed-fading-text {
+  .bbui-5f373b85ff81-fading-text {
     display: block;
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: clip;
   }
-  .bbui-69aef79c66ed-fading-text[data-overflowing="true"] {
+  .bbui-5f373b85ff81-fading-text[data-overflowing="true"] {
     mask-image: linear-gradient(to right, black calc(100% - 20px), transparent);
   }
 
-  .bbui-69aef79c66ed-toggle {
+  .bbui-5f373b85ff81-toggle {
     /* The glyph's center, from the row's edge. */
-    --sb-chevron: calc(var(--sb-x) + max(0px, (var(--sb-level, 0) - 1) * var(--sb-step)));
+    --sb-chevron: var(--sb-outer);
     --sb-toggle: 24px;
     position: absolute;
     top: 0;
@@ -251,46 +264,47 @@
     /* A row that only folds takes the click itself, under its arrow. */
     pointer-events: none;
   }
-  /* With no icon to clear, the chevron stands in the icon's column instead. */
-  .bbui-69aef79c66ed-row[data-bare] > .bbui-69aef79c66ed-toggle {
-    --sb-chevron: calc(var(--sb-x) + var(--sb-level, 0) * var(--sb-step));
+  .bbui-5f373b85ff81-row[data-bare] > .bbui-5f373b85ff81-toggle {
+    --sb-chevron: var(--sb-own);
   }
-  button.bbui-69aef79c66ed-toggle {
+  button.bbui-5f373b85ff81-toggle {
     cursor: pointer;
     pointer-events: auto;
   }
-  .bbui-69aef79c66ed-toggle svg {
+  .bbui-5f373b85ff81-toggle svg {
     width: var(--sb-glyph);
     height: var(--sb-glyph);
   }
-  /* 44px to press, inside the row, with the glyph where it was. */
-  .bbui-69aef79c66ed-list[data-touch] .bbui-69aef79c66ed-toggle {
+  /* 44px to press, with the glyph where it was: inside the row, and no more than
+   * 4px into a title unless the row's edge leaves no other room. */
+  .bbui-5f373b85ff81-list[data-touch] .bbui-5f373b85ff81-toggle {
     --sb-toggle: 44px;
-    left: max(0px, calc(var(--sb-chevron) - var(--sb-toggle) / 2));
+    --sb-start: max(0px, min(var(--sb-chevron) - 22px, var(--sb-title) - 40px));
+    left: var(--sb-start);
     justify-content: flex-start;
-    padding-left: calc(min(var(--sb-chevron), var(--sb-toggle) / 2) - var(--sb-glyph) / 2);
+    padding-left: calc(var(--sb-chevron) - var(--sb-start) - var(--sb-glyph) / 2);
   }
-  .bbui-69aef79c66ed-row:focus-within > .bbui-69aef79c66ed-toggle,
-  .bbui-69aef79c66ed-row[data-selected] > .bbui-69aef79c66ed-toggle {
+  .bbui-5f373b85ff81-row:focus-within > .bbui-5f373b85ff81-toggle,
+  .bbui-5f373b85ff81-row[data-selected] > .bbui-5f373b85ff81-toggle {
     color: var(--sidebar-accent-foreground);
   }
   @media (hover: hover) {
-    .bbui-69aef79c66ed-row:hover > .bbui-69aef79c66ed-toggle {
+    .bbui-5f373b85ff81-row:hover > .bbui-5f373b85ff81-toggle {
       color: var(--sidebar-accent-foreground);
     }
   }
   /* Linear's disclosure turn: 150ms ease, starting with the fold. */
-  .bbui-69aef79c66ed-chevron {
+  .bbui-5f373b85ff81-chevron {
     display: flex;
     transition: rotate 150ms ease;
   }
-  .bbui-69aef79c66ed-chevron[data-closed] {
+  .bbui-5f373b85ff81-chevron[data-closed] {
     rotate: -90deg;
   }
 
   /* A section header pins to the top of the list while its rows scroll, on the
    * list's ground so they slide under it. */
-  .bbui-69aef79c66ed-header {
+  .bbui-5f373b85ff81-header {
     --sb-header: calc(var(--sb-header-pad) + var(--sb-row));
     position: sticky;
     top: 0;
@@ -302,7 +316,7 @@
     background: var(--sb-ground);
     color: var(--muted-foreground);
   }
-  .bbui-69aef79c66ed-header-title {
+  .bbui-5f373b85ff81-header-title {
     display: flex;
     min-width: 0;
     height: 100%;
@@ -311,14 +325,14 @@
   }
   /* The label starts 8px before the first icon's center. The whole header takes
    * the click. */
-  .bbui-69aef79c66ed-header-label {
+  .bbui-5f373b85ff81-header-label {
     min-width: 0;
     padding-inline: calc(var(--sb-x) - 8px) 8px;
     font-size: var(--text-xs);
     line-height: var(--text-xs--line-height);
     font-weight: 500;
   }
-  .bbui-69aef79c66ed-header-button {
+  .bbui-5f373b85ff81-header-button {
     display: flex;
     min-width: 0;
     height: 100%;
@@ -328,16 +342,16 @@
     border-radius: var(--sb-radius);
     text-align: start;
   }
-  .bbui-69aef79c66ed-header-button[aria-expanded="false"] > .bbui-69aef79c66ed-header-label {
+  .bbui-5f373b85ff81-header-button[aria-expanded="false"] > .bbui-5f373b85ff81-header-label {
     font-weight: 400;
   }
   @media (hover: hover) {
-    .bbui-69aef79c66ed-header-button:hover {
+    .bbui-5f373b85ff81-header-button:hover {
       background: var(--sb-hover);
       color: var(--sidebar-accent-foreground);
     }
   }
-  .bbui-69aef79c66ed-header-actions {
+  .bbui-5f373b85ff81-header-actions {
     display: flex;
     flex: none;
     align-items: center;
@@ -346,7 +360,7 @@
   }
 
   /* A small icon control on a header or a row. */
-  .bbui-69aef79c66ed-action {
+  .bbui-5f373b85ff81-action {
     position: relative;
     display: flex;
     width: 24px;
@@ -361,31 +375,31 @@
     pointer-events: auto;
     -webkit-tap-highlight-color: transparent;
   }
-  .bbui-69aef79c66ed-list[data-touch] .bbui-69aef79c66ed-action {
+  .bbui-5f373b85ff81-list[data-touch] .bbui-5f373b85ff81-action {
     width: 44px;
     height: 44px;
   }
   @media (hover: hover) {
-    .bbui-69aef79c66ed-list:not([data-touch])
-      .bbui-69aef79c66ed-row:not(:hover, :focus-within)
-      .bbui-69aef79c66ed-reveal {
+    .bbui-5f373b85ff81-list:not([data-touch])
+      .bbui-5f373b85ff81-row:not(:hover, :focus-within)
+      .bbui-5f373b85ff81-reveal {
       opacity: 0;
     }
   }
-  .bbui-69aef79c66ed-action svg {
+  .bbui-5f373b85ff81-action svg {
     width: var(--sb-glyph);
     height: var(--sb-glyph);
   }
-  .bbui-69aef79c66ed-action[aria-current="page"] {
+  .bbui-5f373b85ff81-action[aria-current="page"] {
     background: var(--surface-selected);
     color: var(--sidebar-accent-foreground);
   }
-  .bbui-69aef79c66ed-action:focus-visible {
+  .bbui-5f373b85ff81-action:focus-visible {
     outline: 1px solid var(--ring);
     outline-offset: -1px;
   }
   @media (hover: hover) {
-    .bbui-69aef79c66ed-action:hover {
+    .bbui-5f373b85ff81-action:hover {
       color: var(--sidebar-accent-foreground);
     }
   }
@@ -398,7 +412,7 @@
    * (SidebarSection's onFocus). Desktop only: a phone keeps the plain sticky
    * push. The section clips its own block overflow, so the veil below never
    * lengthens the list past its last section. */
-  .bbui-69aef79c66ed-list:not([data-compact]) .bbui-69aef79c66ed-section {
+  .bbui-5f373b85ff81-list:not([data-compact]) .bbui-5f373b85ff81-section {
     overflow-y: clip;
     view-timeline: --sb-section block;
   }
@@ -407,7 +421,7 @@
    * in over the first 24px that scroll under the header, so at rest the row
    * below it keeps its fill. A solid fill under an alpha mask lands within one
    * 8-bit level of the ground, where a color gradient landed two darker. */
-  .bbui-69aef79c66ed-list:not([data-compact]) .bbui-69aef79c66ed-header::after {
+  .bbui-5f373b85ff81-list:not([data-compact]) .bbui-5f373b85ff81-header::after {
     position: absolute;
     top: 100%;
     right: 0;
@@ -420,31 +434,31 @@
     pointer-events: none;
   }
   @supports (animation-timeline: view()) {
-    .bbui-69aef79c66ed-list:not([data-compact])
-      .bbui-69aef79c66ed-header
-      > .bbui-69aef79c66ed-header-title,
-    .bbui-69aef79c66ed-list:not([data-compact])
-      .bbui-69aef79c66ed-header
-      > .bbui-69aef79c66ed-header-actions {
-      animation: bbui-69aef79c66ed-header-leave linear both;
+    .bbui-5f373b85ff81-list:not([data-compact])
+      .bbui-5f373b85ff81-header
+      > .bbui-5f373b85ff81-header-title,
+    .bbui-5f373b85ff81-list:not([data-compact])
+      .bbui-5f373b85ff81-header
+      > .bbui-5f373b85ff81-header-actions {
+      animation: bbui-5f373b85ff81-header-leave linear both;
       animation-timeline: --sb-section;
       animation-range: cover calc(100% - var(--sb-header)) cover
         calc(100% - var(--sb-header) + 14px);
     }
-    .bbui-69aef79c66ed-list:not([data-compact]) .bbui-69aef79c66ed-header::after {
-      animation: bbui-69aef79c66ed-header-veil linear both;
+    .bbui-5f373b85ff81-list:not([data-compact]) .bbui-5f373b85ff81-header::after {
+      animation: bbui-5f373b85ff81-header-veil linear both;
       animation-timeline: --sb-section;
       animation-range: exit-crossing 0% exit-crossing 24px;
     }
   }
 
   /* A minimum, which the button's own height utility does not override. */
-  .bbui-69aef79c66ed-list[data-touch] .bbui-69aef79c66ed-retry {
+  .bbui-5f373b85ff81-list[data-touch] .bbui-5f373b85ff81-retry {
     min-height: 44px;
   }
 
   /* A line of text in a row's place. */
-  .bbui-69aef79c66ed-note {
+  .bbui-5f373b85ff81-note {
     display: flex;
     min-width: 0;
     height: var(--sb-row);
@@ -455,18 +469,18 @@
     line-height: var(--text-xs--line-height);
     color: var(--muted-foreground);
   }
-  .bbui-69aef79c66ed-note + .bbui-69aef79c66ed-note {
+  .bbui-5f373b85ff81-note + .bbui-5f373b85ff81-note {
     margin-top: var(--sb-gap);
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .bbui-69aef79c66ed-chevron,
-    .bbui-69aef79c66ed-scrollbar-thumb {
+    .bbui-5f373b85ff81-chevron,
+    .bbui-5f373b85ff81-scrollbar-thumb {
       transition: none;
     }
   }
 }
-@keyframes bbui-69aef79c66ed-header-leave {
+@keyframes bbui-5f373b85ff81-header-leave {
   99% {
     pointer-events: auto;
   }
@@ -475,7 +489,7 @@
     pointer-events: none;
   }
 }
-@keyframes bbui-69aef79c66ed-header-veil {
+@keyframes bbui-5f373b85ff81-header-veil {
   from {
     opacity: 0;
   }

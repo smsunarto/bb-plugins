@@ -141,13 +141,20 @@
   answer is checked against bb, and the row shows what bb reports. "Thread
   archived" offers Undo only when this window's request archived the
   thread, and Undo restores every thread bb archived with it.
-- With threads grouped by project, Captains now start at the same x as the
-  threads in Next Action and Waiting, one step further in than before. So do
-  the Shelved group, loading rows, and rows of those two sections that sit
-  outside a project.
-- A thread with threads under it, a Captain included, now has its arrow right
-  before its title, or before the machine's globe where there is one. An empty
-  space the size of a globe used to sit between them.
+- Captains, which have no icon, now start level with the folders' names, and
+  their arrows stand under the folders. The Shelved Captains start one step
+  further in.
+- While the list loads, its placeholder rows stand where the list last opened,
+  on Captains or on threads, so they don't shift sideways when it arrives.
+- With threads grouped by project, rows of Next Action and Waiting that sit
+  outside a project, and loading rows, start at the same x as the threads
+  inside one.
+- A thread with threads under it now has its arrow in the globes' column, or
+  under the folders where the row has a globe. It used to stand between the two
+  columns, or behind an empty space the size of a globe. The line down its
+  subthreads starts in the globes' column too.
+- With threads grouped by project, the globe of a row that starts at the
+  folders' names, such as one in Settled, now stands right under the folders.
 - Threads started from T3 Composer's New thread popup are now named by their
   agent too, as those from bb's New thread page are. Threads that plugins start
   for themselves still keep their titles.

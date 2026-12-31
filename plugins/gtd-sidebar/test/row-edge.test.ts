@@ -11,7 +11,7 @@ const strip = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "");
 const appCss = strip(readFileSync(new URL("../app.css", import.meta.url), "utf8"));
 const controller = new AbortController();
 mountPhoneDrawerStyle(document, controller.signal);
-const railCss = strip(document.querySelector("[data-gtd-phone-drawer-style]")!.textContent!);
+const railCss = strip(document.querySelector("[data-gtd-phone-drawer-style]")!.textContent);
 controller.abort();
 
 /** The first value `css` gives `property` in a rule for exactly `selector`. */
@@ -42,12 +42,12 @@ function resolve(value: string, vars: Record<string, string>): string {
   return `${value.slice(0, start)}(${resolve(found, vars)})${resolve(value.slice(end), vars)}`;
 }
 
-/** Pixels a length made of px, calc(), max() and var() comes to. */
+/** Pixels a length made of px, calc(), max(), min() and var() comes to. */
 function px(value: string, vars: Record<string, string>): number {
   const math = resolve(value, vars)
     .replace(/calc|px/g, "")
-    .replace(/max\(/g, "Math.max(");
-  assert.match(math, /^(?:Math\.max|[\d\s.,()+*/-])+$/);
+    .replace(/(max|min)\(/g, "Math.$1(");
+  assert.match(math, /^(?:Math\.m(?:ax|in)|[\d\s.,()+*/-])+$/);
   return new Function(`return (${math})`)() as number;
 }
 
@@ -68,24 +68,24 @@ function columns({ gutter, frame, inset }: { gutter: number; frame: number; inse
     "--gtd-shelf-inset": `${inset}px`,
     "--gtd-row-gap": `${grid}px`,
     "--gtd-depth-step": `${depthStep}px`,
-    "--gtd-column-shift": declared(appCss, LIST, "--gtd-column-shift"),
   };
   const list = appCss.slice(appCss.indexOf(`${LIST} {`)).split("}")[0]!;
   for (const [, name, value] of list.matchAll(/(--gtd-[\w-]+):([^;]+);/g)) vars[name!] = value!;
+  // A root under the folders, where a row's chevron starts furthest left: it sets no
+  // inset and no depth, so app.css's own fallbacks are its columns.
+  vars["--gtd-in"] = declared(appCss, "button.gtd-disclosure", "--gtd-in");
+  vars["--gtd-nudge"] = declared(appCss, ".gtd-disclosure", "--gtd-nudge");
   const at = (selector: string, property: string) => px(declared(appCss, selector, property), vars);
   const row = at(`${LIST} [data-gtd-thread-scroll]`, "margin-left");
-  const button = row + at("button.gtd-disclosure", "left");
-  const guides = declared(appCss, ".gtd-tree-guides", "inset").replace(/^0 0 0\s+/, "");
+  const chevron = row + at(".gtd-disclosure", "left");
   const title = declared(appCss, ".gtd-thread-row", "padding").replace(/^0 \S+ 0\s+/, "");
   return {
     row,
-    // A family beside the folders has no inset, so its chevron's button starts furthest left.
-    button,
+    button: chevron - at(".gtd-disclosure", "width") / 2,
     label: row + at(".gtd-shelf-header", "padding-left"),
     title: row + px(title, vars),
-    folder: row + at(".gtd-disclosure", "left"),
-    chevron: button + 6,
-    guides: row + px(guides, vars),
+    chevron,
+    guides: row + at(".gtd-tree-line", "left"),
   };
 }
 

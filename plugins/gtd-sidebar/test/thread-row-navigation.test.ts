@@ -4685,8 +4685,8 @@ import {
       });
       await waitFor(() => assert.equal(countOf(view.slot, "thr_c1"), "3"));
       const captainsRegion = view.slot.getByRole("region", { name: "Captains" });
-      // Captains take the column of a thread under a project. Only crew take a depth step.
-      assert.ok(captainsRegion.querySelector('[data-gtd-columns="project"] button.gtd-disclosure'));
+      // Captains start at the folders' names. Only crew take a depth step.
+      assert.ok(captainsRegion.querySelector('[data-gtd-columns="shelf"] button.gtd-disclosure'));
       assert.deepEqual(
         [...captainsRegion.querySelectorAll("[data-sidebar-thread-id]")].map((el) =>
           el.getAttribute("data-sidebar-thread-id"),
@@ -4765,7 +4765,7 @@ import {
       const flat = view.slot.getByRole("region", { name: "Captains" });
       assert.ok(flat.querySelector('[data-sidebar-thread-id="thr_c1"]'));
       assert.equal(flat.querySelector(".gtd-project-group-rows"), null);
-      assert.ok(flat.querySelector('[data-gtd-columns="flat"] button.gtd-disclosure'));
+      assert.ok(flat.querySelector('[data-gtd-columns="shelf"] button.gtd-disclosure'));
     });
 
     it.each([false, true])(
@@ -4794,7 +4794,7 @@ import {
         const captain = row(view.slot, "hidden-root").parentElement!;
         const crew = row(view.slot, "ordinary").parentElement!;
         assert.ok(group.contains(captain) && group.contains(crew));
-        assert.ok(captain.matches("[data-gtd-shelved]"));
+        assert.ok(captain.matches('[data-gtd-columns="project"], [data-gtd-columns="flat"]'));
         assert.ok(captain.querySelector("button.gtd-disclosure"));
         const local = row(view.slot, "local-crew").parentElement!;
         assert.ok(group.contains(local));

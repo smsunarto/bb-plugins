@@ -357,8 +357,9 @@
   align-items: center;
   justify-content: center;
   pointer-events: none;
-  margin-left: calc(-4px - var(--gtd-icon-center));
-  margin-right: calc(var(--gtd-icon-center) - 16px);
+  /* In the row's own icon column, as an arrow's --gtd-nudge puts it. */
+  margin-left: calc(min(4px, var(--gtd-in)) - 8px - var(--gtd-icon-center));
+  margin-right: calc(var(--gtd-icon-center) - 12px - min(4px, var(--gtd-in)));
 }
 .gtd-host-lead svg {
   width: 12px;
@@ -386,8 +387,6 @@
    project or a Captain, and run out to the edge by a hairline no shelf has. */
 [data-gtd-shelved-group] .gtd-project-group-toggle {
   gap: 6px;
-  /* On the Captains' own column; the ones it holds start one step in. */
-  padding-left: calc(var(--gtd-title-inset) + var(--gtd-family-inset, 0px));
   font-size: 12px;
   font-weight: 400;
 }
@@ -691,14 +690,17 @@
   height: 16px;
 }
 .gtd-disclosure {
+  /* 0px in the folders' column. Further in, an icon stands 4px nearer its title,
+     which leaves room for an arrow before it. */
+  --gtd-nudge: min(4px, var(--gtd-in, 0px));
   position: absolute;
   z-index: 2;
+  /* The center of the glyph, which is the box's own. */
   left: calc(
-    var(--gtd-icon-center, 20px) - 12px - var(--gtd-edge-trim, 0px) + var(--gtd-depth, 0) *
-      var(--gtd-depth-step, 16px)
+    var(--gtd-icon-center, 20px) + var(--gtd-in, 0px) + var(--gtd-nudge) - var(--gtd-edge-trim, 0px)
   );
   top: 50%;
-  transform: translateY(-50%);
+  transform: translate(-50%, -50%);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -713,50 +715,39 @@
 /* Indent the contents, keeping the row and its link over the entire
    disclosure column. A lifted row carries its columns with it. */
 [data-gtd-columns="project"] {
-  --gtd-family-inset: calc(var(--gtd-depth-step, 16px) + var(--gtd-shelved-step, 0px));
+  --gtd-family-inset: var(--gtd-depth-step, 16px);
 }
+/* Room for a globe beside the folders' column. */
 [data-gtd-columns="flat"],
 [data-gtd-columns="shared"] {
-  --gtd-family-inset: calc(var(--gtd-column-shift) + var(--gtd-shelved-step, 0px));
-  /* These columns hold less room before the globe. */
-  --gtd-globe-arrow: 0px;
+  --gtd-family-inset: 10px;
 }
-[data-gtd-shelved] {
-  --gtd-shelved-step: var(--gtd-depth-step, 16px);
+/* A row's own icon column, by how far its title starts past the folder names. A
+   row's globe stands there, or its arrow if it has none. A guide line runs down
+   its parent's. */
+.gtd-host-lead,
+button.gtd-disclosure,
+.gtd-tree-line {
+  --gtd-in: calc(var(--gtd-family-inset, 0px) + var(--gtd-depth, 0) * var(--gtd-depth-step, 16px));
 }
-/* Shared families keep the grouped guide column. */
-[data-gtd-columns="shared"] {
-  --gtd-guide-offset: 0px;
-}
-/* One rule for every parent: its arrow sits right before its title. The button
-   starts 6px before the arrow and ends 6px after it, so the focus ring is even. */
-button.gtd-disclosure {
-  left: calc(
-    var(--gtd-family-inset, 0px) + var(--gtd-depth, 0) * var(--gtd-depth-step, 16px) +
-      var(--gtd-arrow, var(--gtd-column-shift)) - 6px - var(--gtd-edge-trim, 0px)
+/* A machine's globe takes that column, and the arrow stands one column out: under
+   the folders, or in a parent row's. */
+[data-gtd-columns]:has(.gtd-host-lead) > button.gtd-disclosure {
+  --gtd-in: max(
+    0px,
+    var(--gtd-family-inset, 0px) + (var(--gtd-depth, 0) - 1) * var(--gtd-depth-step, 16px)
   );
 }
-/* A machine's globe takes that place, and the arrow sits before the globe. */
-[data-gtd-columns]:has(.gtd-host-lead) > button.gtd-disclosure {
-  --gtd-arrow: var(--gtd-globe-arrow, -6px);
-}
-/* A phone's arrow is 16px wide and starts 2px further in. */
 .gtd-disclosure.gtd-disclosure-touch {
   width: 28px;
-  margin-left: 2px;
   height: 100%;
 }
-/* The rest of its 44px target, from the row's edge at the least. */
+/* The rest of its 44px target: from the row's edge under the folders, and else
+   up to 4px into the title. */
 .gtd-disclosure-touch::after {
   content: "";
   position: absolute;
-  inset: 0 -10px 0 -6px;
-}
-/* The folder center is 10px beyond the two-slot chevron center at both
-   densities. */
-[data-gtd-sidebar-thread-list],
-.gtd-sheet-lift {
-  --gtd-column-shift: 10px;
+  inset: 0 calc(var(--gtd-nudge) - 10px) 0 calc(-6px - var(--gtd-nudge));
 }
 /* A coarse pointer keeps 44px targets at every width (BBP-310), so a wide
    touch screen in the desktop layout grows its rows, project headers and
@@ -772,16 +763,13 @@ button.gtd-disclosure {
   .gtd-disclosure.gtd-project-group-icon {
     height: 44px;
   }
-  /* Extend to 44px, ending 4px into the title. The list clips at the row's
-     edge, so a root beside the folders gets 36px: more would cover its title. */
+  /* Extend to 44px, ending 4px into the title. The list clips at the row's edge,
+     so under the folders it starts there, over the first 12px of a title that
+     has no globe before it. */
   .gtd-disclosure:not(.gtd-project-group-icon, .gtd-disclosure-touch)::before {
     content: "";
     position: absolute;
-    inset: 0 -8px 0 -12px;
-  }
-  /* A globe leaves room on the right, and its arrow starts nearer the edge. */
-  [data-gtd-columns]:has(.gtd-host-lead) > .gtd-disclosure::before {
-    inset: 0 -16px 0 -4px;
+    inset: 0 calc(3 * var(--gtd-nudge) - 16px) 0 calc(-4px - 3 * var(--gtd-nudge));
   }
   .gtd-project-group-new {
     width: 44px;
@@ -848,13 +836,14 @@ button.gtd-disclosure {
 }
 .gtd-tree-guides {
   position: absolute;
-  inset: 0 0 0
-    calc(var(--gtd-guide-offset, var(--gtd-family-inset, 0px)) - var(--gtd-edge-trim, 0px));
-
+  inset: 0;
   pointer-events: none;
 }
 .gtd-tree-line {
   position: absolute;
+  left: calc(
+    var(--gtd-icon-center) + var(--gtd-in) + min(4px, var(--gtd-in)) - var(--gtd-edge-trim, 0px)
+  );
   /* Reach up through the gap above the row to the row before it. */
   top: calc(-1 * var(--gtd-row-gap, 4px));
   bottom: 0;

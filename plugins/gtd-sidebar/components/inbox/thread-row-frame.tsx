@@ -158,10 +158,11 @@ export function familyPanelId(threadId: string): string {
 
 /**
  * Where a row's title starts; app.css gives each its inset, and places the
- * chevron before the title or, on a row that has one, before the machine.
+ * chevron in the machine's column or, on a row that has one, a column before it.
  * `flat` and `project` are the thread column with projects ungrouped and
- * grouped. A row beside the folders on another shelf starts at theirs: `shelf`,
- * or `shared` when a family needs room for both a chevron and a machine.
+ * grouped. A Captain, and a row beside the folders on a parked shelf, starts at
+ * the folders' names: `shelf`, or `shared` when a family needs room for both a
+ * chevron and a machine.
  */
 export type RowColumns = "flat" | "project" | "shelf" | "shared";
 
@@ -172,7 +173,7 @@ export function threadColumns(grouped: boolean): RowColumns {
 /** `waiting` is a family whose columns hang on a machine not known yet. */
 export const FamilyColumns = createContext<RowColumns | "waiting">("flat");
 
-/** True inside the Shelved group, whose Captains the user hid: one step further in. */
+/** True inside the Shelved group, whose Captains the user hid. */
 export const ShelvedRows = createContext(false);
 
 export function ThreadHierarchy({
@@ -196,20 +197,22 @@ export function ThreadHierarchy({
   mobile: boolean;
   toggleThread: (threadId: string) => void;
 }) {
-  const guideOffsets: number[] = [];
+  /** A guide line runs in the column of a parent at its depth. */
+  const under = (parentDepth: number) => ({ "--gtd-depth": parentDepth }) as CSSProperties;
+  const passing: number[] = [];
   for (let level = 0; level < guides.length; level++) {
-    if (guides[level] === "1") guideOffsets.push(depthStep + level * depthStep);
+    if (guides[level] === "1") passing.push(level);
   }
   return (
     <>
       {!mobile && depth > 0 ? (
         <span aria-hidden className="gtd-tree-guides">
-          {guideOffsets.map((left) => (
-            <span key={left} className="gtd-tree-line" style={{ left }} />
+          {passing.map((level) => (
+            <span key={level} className="gtd-tree-line" style={under(level)} />
           ))}
           <span
             className={cn("gtd-tree-line", lastChild && "gtd-tree-line-last")}
-            style={{ left: depth * depthStep }}
+            style={under(depth - 1)}
           />
         </span>
       ) : null}
@@ -331,7 +334,6 @@ export function ThreadRowFrame({
 }: ThreadRowFrameProps) {
   const { title, rename, shortcut, unreadId, describedBy, blockedReason, blockedId } = rowState;
   const columns = useContext(FamilyColumns);
-  const isShelved = useContext(ShelvedRows);
   if (columns === "waiting") {
     return <RowShimmer columns="shelf" className="w-2/3" isCompactViewport={isCompactViewport} />;
   }
@@ -342,7 +344,6 @@ export function ThreadRowFrame({
       {...{ [ROW_MENU_ATTRIBUTE]: thread.id }}
       data-sidebar-rename-row=""
       data-gtd-columns={columns}
-      data-gtd-shelved={isShelved ? "" : undefined}
       data-action-count={actionCount}
       className={className}
       style={threadRowStyle(depth, isCompactViewport)}

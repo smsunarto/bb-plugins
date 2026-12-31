@@ -24,7 +24,7 @@ import { cn } from "@bb-plugins/ui/utils";
 import { haptic } from "@bb-plugins/ui/lib/native-shell";
 import { useIosLongPress } from "../../hooks/use-ios-long-press";
 import { FadingText } from "./thread-details";
-import { ShelvedRows, threadColumns } from "./thread-row-frame";
+import { ShelvedRows } from "./thread-row-frame";
 import { MenuSurface, openMenuFromKeyboard } from "./menu-surface";
 import { ProjectMenuItems } from "./project-menu-items";
 import { useNestProjectHeader } from "../../hooks/use-nest-drag";
@@ -174,7 +174,6 @@ export function ProjectGroup({
  * you item, since one that does stays in the main list.
  */
 export function ShelvedGroup({
-  grouped,
   families,
   expanded,
   onToggle,
@@ -189,7 +188,6 @@ export function ShelvedGroup({
       <div
         ref={measureRef}
         data-index={measureIndex}
-        data-gtd-columns={threadColumns(grouped)}
         className={cn(
           "gtd-project-group-header",
           isCompactViewport && "gtd-project-group-header-touch",
@@ -222,8 +220,6 @@ export function ShelvedGroup({
 }
 
 export interface ShelvedGroupProps extends HeaderMeasureProps {
-  /** Whether the list groups by project; the divider starts where the thread titles do. */
-  grouped: boolean;
   families: number;
   expanded: boolean;
   onToggle: () => void;
