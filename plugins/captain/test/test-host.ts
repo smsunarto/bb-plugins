@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, expect } from "vite-plus/test";
 import type { ShipSummary } from "../src/core/ship.ts";
 import type { ROUTINE_ENV } from "../src/server/automations-client.ts";
-import { EMPTY_CHECKS, type ShipDataProvider } from "../src/server/forge.ts";
+import { EMPTY_CHECKS, tipOf, type ShipDataProvider } from "../src/server/forge.ts";
 import { start, type StartOptions } from "../src/server/server.ts";
 import type { Store } from "../src/server/store.ts";
 import type { Role } from "../src/core/roles.ts";
@@ -154,8 +154,8 @@ export const makeShipProvider = (ov: Partial<ShipDataProvider> = {}): ShipDataPr
     defaultBranch: "main",
   }),
   readPullRequest: asyncNull,
-  readPullRequestTip(repo, pr, signal) {
-    return this.readPullRequest(repo, pr.number, signal);
+  async readPullRequestTip(repo, { number }, signal) {
+    return tipOf(repo, number, await this.readPullRequest(repo, number, signal));
   },
   findPullRequestForHead: asyncNull,
   readCompare: async (_r, _b, head) => makeCompare(head),

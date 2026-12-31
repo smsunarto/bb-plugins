@@ -120,8 +120,12 @@ describe("where a known pull request stands", () => {
     baseRefName: "main",
     headRefOid: HEAD,
   });
-  const readTip = (answer: (call: RpcCall) => unknown, known: Partial<typeof pr> = pr) =>
-    withGh(ghJson, async (gh) => {
+  const readTip = (
+    answer: (call: RpcCall) => unknown,
+    known: Partial<typeof pr> = pr,
+    json = ghJson,
+  ) =>
+    withGh(json, async (gh) => {
       const { forge, calls } = forgeWith(answer);
       const tip = await forge
         .readPullRequestTip(REPO, { number: 7, ...known }, soon())
@@ -163,6 +167,16 @@ describe("where a known pull request stands", () => {
     expect(tip).toMatchObject({ state: "draft", headSha: HEAD });
     expect(calls).toEqual([]);
     expect(gh).toHaveLength(1);
+  });
+
+  test.each([
+    ["number", { number: 8, url: `https://github.com/${REPO}/pull/8` }],
+    ["repository", { url: "https://github.com/smsunarto/other/pull/7" }],
+    ["address, which is no pull request's", { url: "https://example.com/7" }],
+  ])("gh's answer for another %s is none, at the same head and base", async (_, other) => {
+    const json = JSON.stringify({ ...(JSON.parse(ghJson) as object), ...other });
+    const { tip, gh } = await readTip(noRpc, {}, json);
+    expect([tip, gh.length]).toEqual([null, 1]);
   });
 
   // A second answer from `gh` would hide that Source Control and GitHub disagree or are down.

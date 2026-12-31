@@ -55,7 +55,7 @@ export type ShipDataProvider = {
     prNumber: number,
     signal: AbortSignal,
   ): Promise<ShipPullRequest | null>;
-  /** Reads less than `readPullRequest`, for a pull request read before. */
+  /** Reads less than `readPullRequest`, for a pull request read before. Null when it is not there. */
   readPullRequestTip(
     repo: string,
     pr: Pick<ShipPullRequest, "number" | "headBranch" | "headOwner">,
@@ -83,6 +83,17 @@ export function parseRepoFromPrUrl(url: string): { repo: string; number: number 
   if (parsed === null) return null;
   const repo = `${parsed.owner}/${parsed.repo}`;
   return isSafeRepo(repo) ? { repo, number: parsed.number } : null;
+}
+
+/** The tip of a pull request as read, or null when it is not `number` of `repo`, which was asked for. */
+export function tipOf(
+  repo: string,
+  number: number,
+  pr: ShipPullRequest | null,
+): PullRequestTip | null {
+  if (pr?.number !== number) return null;
+  if (parseRepoFromPrUrl(pr.url)?.repo.toLowerCase() !== repo.toLowerCase()) return null;
+  return { state: pr.state, headSha: pr.headSha, baseBranch: pr.baseBranch };
 }
 
 export type RawCheckRun = {
@@ -394,7 +405,7 @@ export function createShipDataProvider(bb: Pick<BbPluginApi, "sdk">): ShipDataPr
     async readPullRequestTip(repo, pr, signal) {
       const key = derivePrChangeKey({ repo, pr });
       const tip = key === null ? null : await tipFromSourceControl(bb, key, pr.number, signal);
-      return tip ?? this.readPullRequest(repo, pr.number, signal);
+      return tip ?? tipOf(repo, pr.number, await this.readPullRequest(repo, pr.number, signal));
     },
     async findPullRequestForHead(repo, head, signal) {
       assertRepo(repo);

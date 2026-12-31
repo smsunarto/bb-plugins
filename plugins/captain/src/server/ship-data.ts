@@ -261,8 +261,7 @@ const isReviewedPr = (
   tip !== null &&
   isOpenPr(tip) &&
   tip.headSha?.toLowerCase() === head &&
-  tip.baseBranch === target.targetBranch &&
-  parseRepoFromPrUrl(target.pr.url)?.repo.toLowerCase() === target.repo.toLowerCase();
+  tip.baseBranch === target.targetBranch;
 
 const unclassified = (why: string) => `cannot classify ship path: ${why}`;
 function refuseClassify(why: string, fix: string): never {
