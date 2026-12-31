@@ -157,7 +157,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   issues.register(bb);
   check.register(bb);
   routines.register(bb);
-  registerDailyPurge(deps);
+  const purges = registerDailyPurge(deps);
 
   // `configure` is synchronous, so the Drive root is read once here and cached.
   const ready = warnOn(ensureStorageRoot(deps), "thread-storage root not read yet", warn);
@@ -177,6 +177,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     files,
     check,
     routines,
+    purges,
     issues,
     ship: deps.ship,
     ready,

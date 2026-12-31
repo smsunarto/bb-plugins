@@ -238,6 +238,39 @@ export type TasksClient = {
 export const tasksFor = (tasks: TasksClient, captainId: string, bbProjectId?: string) =>
   tasks.forCaptain(captainId, bbProjectId);
 
+/** Every task of a query, page by page. Rejects when any page fails, so a partial list never looks complete. */
+export async function readTaskPages(
+  client: Pick<TasksClient, "listOpenTasks">,
+  query: Omit<TasksPageQuery, "limit" | "cursor">,
+): Promise<TasksTask[]> {
+  const tasks: TasksTask[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await client.listOpenTasks({
+      ...query,
+      limit: TASK_IDS_MAX,
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+    tasks.push(...page.tasks);
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor !== undefined);
+  return tasks;
+}
+
+/** The given tasks that are in `statuses`, in batches of `TASK_IDS_MAX`. No ids, no call. */
+export async function readTasksById(
+  client: Pick<TasksClient, "listOpenTasks">,
+  ids: readonly string[],
+  statuses: readonly string[],
+): Promise<TasksTask[]> {
+  const tasks: TasksTask[] = [];
+  for (let start = 0; start < ids.length; start += TASK_IDS_MAX) {
+    const taskIds = ids.slice(start, start + TASK_IDS_MAX);
+    tasks.push(...(await readTaskPages(client, { taskIds, statuses })));
+  }
+  return tasks;
+}
+
 export async function delegateTask(
   tasks: TasksClient,
   task: Pick<TasksTask, "id" | "key">,

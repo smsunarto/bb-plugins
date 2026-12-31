@@ -64,10 +64,11 @@ A Drive has one folder for working files, `tmp/`. The Captain puts briefs, findi
 - **Outside the two folders nothing is ever deleted**, however old. Links are never followed: a link goes as a link, also when `tmp/` or `crew/` is one, and what it leads to stays.
 - **It deletes nothing** while the open tasks cannot be read, during maintenance, or while the Captain is moved or archived. The daily run tries again after an hour. A run that was cut off is finished by the next one.
 - **The first daily purge** of a Drive comes 3 days after this version of Captain first sees it.
+- **A file or folder moved out while a purge runs** is left alone: each one is looked at again right before it is deleted. Only a file being deleted at that very moment can still go.
 
-**If a Drive had a `tmp/` before this version,** it is treated the same. Move out what you want to keep within those 3 days, or put it in a folder named after an open task. Files in the older `briefs/`, `findings/` and `archive/` stay and can be read as before; the daily Drive sweep asks the Captain to delete there what nothing needs.
+**If a Drive had a `tmp/` before this version,** it is treated the same. Move out what you want to keep within those 3 days, or put it in a folder named after an open task. Files in the older `briefs/`, `findings/` and `archive/` stay and can be read as before; the daily Drive sweep asks the Captain to delete there what nothing needs. It keeps a backup unless the Captain made it and what it backs up is safe, and reports a kept backup or anything over 100 MB once.
 
-`bb captain drive purge` shows what would go now, by folder, and changes nothing. With `--delete` it deletes it at once. It also lists each top-level folder outside `tmp/` and `crew/`, and under `.` the loose files, with files, size and newest change. Only the Captain thread itself can run it, on its own Drive. A list longer than 20 folders ends in one row for the rest; `--json` has every folder outside the two.
+`bb captain drive purge` shows what would go now, by folder, and changes nothing. With `--delete` it deletes it at once. It also lists each top-level folder outside `tmp/` and `crew/`, and under `.` the loose files, with files, size and newest change. Only the Captain thread itself can run it, on its own Drive; from a crew thread, another thread or a terminal it is refused. A list longer than 20 folders ends in one row for the rest; `--json` has every folder outside the two.
 
 ## Crew the user stopped
 

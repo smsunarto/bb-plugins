@@ -138,7 +138,7 @@ test("auto notifications do not wake the old Captain during reparenting", async 
         wakes.push(previous);
         host.queued.set(previous, [queuedRow("qm_removed", "Child removed", { kind: "time" })]);
       }
-      return current;
+      return current as never;
     },
   );
   await moveOk();
@@ -301,7 +301,7 @@ test("continuation starts after commit ahead of assignment notices and genuine m
       for (const who of ["system", "user"] as const)
         expect(await dispatch(next, who)).toMatchObject({ action: "wait" });
       host.queued.get(next)!.push(...arrivals);
-      return host.threads.get(patch.threadId);
+      return host.threads.get(patch.threadId) as never;
     },
   );
   let first = "";
@@ -318,7 +318,7 @@ test("continuation starts after commit ahead of assignment notices and genuine m
         threadId,
         rows.filter((row) => row.id !== queuedMessageId),
       );
-      return { delivery: "sent" };
+      return { delivery: "sent" } as never;
     },
   );
   await moveOk();
@@ -656,7 +656,7 @@ test("preflight lists every live and archived blocker without writing, then rech
   const changes = () => db.prepare("SELECT total_changes() AS n").get();
   const before = changes();
   const dry = await move(id, "--dry-run", "--json");
-  const blockers = JSON.parse(dry.stdout).results[0].blockers;
+  const blockers = JSON.parse(dry.stdout!).results[0].blockers;
   expect(blockers).toHaveLength(8);
   const live = await move();
   for (let i = 0; i < 6; i++) {
@@ -718,7 +718,7 @@ test("preview active and paused literals, preserve custom prose and resolve agai
       expect(output).toContain(expected);
   }
   expect(host.threads.size).toBe(1);
-  const refusal = JSON.parse((await move(id, "--json")).stdout);
+  const refusal = JSON.parse((await move(id, "--json")).stdout!);
   expect(refusal.warnings).toEqual([expect.stringContaining("r54 (paused)")]);
   expect(refusal.blockers).toHaveLength(1);
   auto(store.routine("r52")!).enabled = false;
@@ -751,7 +751,7 @@ test.each(["active", "paused", "enabled during copy"])(
       host.projectRead.wait = async () => {
         automation.enabled = true;
       };
-    const dry = JSON.parse((await move(id, "--dry-run", "--json")).stdout).results[0];
+    const dry = JSON.parse((await move(id, "--dry-run", "--json")).stdout!).results[0];
     expect(dry.blockers).toHaveLength(mode === "active" ? 1 : 0);
     expect(JSON.stringify(dry)).toContain("drive:.");
     const result = await move();

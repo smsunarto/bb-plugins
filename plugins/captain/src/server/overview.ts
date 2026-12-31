@@ -23,7 +23,7 @@ import { crewState } from "./status.ts";
 import {
   ACTIVE_STATUSES,
   OPEN_STATUSES,
-  TASK_IDS_MAX,
+  readTasksById,
   type TaskFieldValue,
   type TasksTask,
   tasksFor,
@@ -255,23 +255,7 @@ export async function ownedTasks(
   statuses: readonly string[],
 ): Promise<OwnedTasks> {
   const ids = [...deps.store.ownedTaskIds(captainId)];
-  const client = tasksFor(deps.tasks, captainId);
-  const tasks: TasksTask[] = [];
-  for (let start = 0; start < ids.length; start += TASK_IDS_MAX) {
-    const taskIds = ids.slice(start, start + TASK_IDS_MAX);
-    let cursor: string | undefined;
-    do {
-      const page = await client.listOpenTasks({
-        taskIds,
-        statuses,
-        limit: TASK_IDS_MAX,
-        ...(cursor ? { cursor } : {}),
-      });
-      tasks.push(...page.tasks);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
-  }
-  return { tasks };
+  return { tasks: await readTasksById(tasksFor(deps.tasks, captainId), ids, statuses) };
 }
 
 type OpenTasksRead = {

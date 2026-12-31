@@ -212,7 +212,7 @@ function largest<T extends Tally & { path: string }>(
     sum.files += files;
     sum.bytes += bytes;
   }
-  const more = `${rest.length} more folders`;
+  const more = `${rest.length} more ${rest.length === 1 ? "folder" : "folders"}`;
   return [
     ...sorted.slice(0, limit).map(item),
     { id: more, ok: true, state, detail: tallyText(sum), data: sum },
@@ -263,7 +263,7 @@ function purgeItems({ folders, total, kept, failed }: Purged, state: string): It
       ok: false,
       state: "failed",
       detail: reason,
-      data: { reason },
+      data: { path, reason },
     })),
     ...(failed.length > PURGE_ROWS
       ? [{ id: `${failed.length - PURGE_ROWS} more`, ok: false, state: "failed" }]
@@ -284,28 +284,27 @@ export function drivePurgeCommand(deps: CommandDeps) {
     },
     run(input, ctx) {
       const { json, delete: remove } = input.options;
-      if (ctx.threadId === undefined)
-        refuseWith("only a Captain purges its Drive", "run it in the Captain thread");
-      return runCaptainCommand(
-        deps,
-        "captain drive purge",
-        ctx,
-        { action: "purge the Drive" },
-        async ({ captain }) => {
-          const { purged, driveDir, check } = await purgeDrive(deps, captain.threadId, {
-            remove,
-            signal: ctx.signal,
-          });
-          const outside = await listOutside(driveDir, check);
-          return render(
-            [
-              ...purgeItems(purged, remove ? "deleted" : "would delete"),
-              ...largest(outside, "outside", outsideItem, json ? Infinity : PURGE_ROWS),
-            ],
-            json,
-          );
-        },
-      );
+      if (ctx.threadId !== undefined) deps.store.requireAvailable(ctx.threadId);
+      // Said here, since other commands offer the terminal with `--captain` as a way out.
+      if (deps.registry.get(ctx.threadId ?? null) === null)
+        refuseWith(
+          "only a Captain itself purges its Drive, in its own thread",
+          "ask the Captain to run it; the daily purge needs no one",
+        );
+      return runCaptainCommand(deps, "captain drive purge", ctx, {}, async ({ captain }) => {
+        const { purged, driveDir, check } = await purgeDrive(deps, captain.threadId, {
+          remove,
+          signal: ctx.signal,
+        });
+        const outside = await listOutside(driveDir, check);
+        return render(
+          [
+            ...purgeItems(purged, remove ? "deleted" : "would delete"),
+            ...largest(outside, "outside", outsideItem, json ? Infinity : PURGE_ROWS),
+          ],
+          json,
+        );
+      });
     },
   });
 }

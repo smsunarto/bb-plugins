@@ -1,5 +1,14 @@
-import { constants, existsSync, lstatSync, rmdirSync, unlinkSync, type Stats } from "node:fs";
-import { lstat, open, readdir, readlink, realpath, stat, type FileHandle } from "node:fs/promises";
+import {
+  constants,
+  existsSync,
+  lstatSync,
+  readlinkSync,
+  realpathSync,
+  rmdirSync,
+  unlinkSync,
+  type Stats,
+} from "node:fs";
+import { lstat, open, readdir, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { driveTag } from "../contract/rpc.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
@@ -7,7 +16,7 @@ import { tasksOrRefuse } from "./crew.ts";
 import { createKeyedLock, errorMessage, sleep } from "./deadline.ts";
 import { CREW_DRIVE_DIR, DRIVE_FILES, TMP_DRIVE_DIR } from "./drive.ts";
 import { refuseWith } from "./output.ts";
-import { OPEN_STATUSES, TASK_IDS_MAX, tasksFor, type TasksTask } from "./tasks-client.ts";
+import { OPEN_STATUSES, readTaskPages, readTasksById, tasksFor } from "./tasks-client.ts";
 
 /**
  * Empties the Drive's two folders for working files, `tmp/` and `crew/`, by one
@@ -18,7 +27,8 @@ import { OPEN_STATUSES, TASK_IDS_MAX, tasksFor, type TasksTask } from "./tasks-c
  * Each entry is judged and removed in one step, so a run that is cut off leaves
  * nothing to undo and the next one goes on from there. This runs inside the bb server,
  * so the walk is async, a few calls at a time. Only the last look at an entry and its
- * removal are one synchronous step, so no `drive write` can come between them.
+ * removal are one synchronous step: nothing in this server comes between them, such as
+ * a `drive write` or an archive, and another process has only a moment to.
  */
 
 const HOUR_MS = 60 * 60_000;
@@ -50,21 +60,28 @@ const add = (to: Tally, { size }: Stats) => {
  */
 const changedAt = (entry: Stats) => Math.max(entry.mtimeMs, entry.ctimeMs);
 
+/** An empty folder's age: when it was made, or when it last changed where the disk does not say. */
+const madeAt = (entry: Stats) => (entry.birthtimeMs > 0 ? entry.birthtimeMs : changedAt(entry));
+const sameEntry = (a: Pick<Stats, "dev" | "ino">, b: Pick<Stats, "dev" | "ino">) =>
+  a.dev === b.dev && a.ino === b.ino;
+
 /**
  * An open folder. `at` addresses it through its descriptor, so what is read or
  * removed below `at` is in this very folder even if its path now leads elsewhere.
- * Without /proc (macOS) `at` is the path. `verify`, called right before each removal,
- * throws once the folder is no longer at `location`, as when the Captain moves it out
- * of `tmp/` to keep it. By path that leaves a narrow race, not none.
+ * Without /proc (macOS) `at` is the path. `verify` throws once the folder is no longer
+ * at `location`, as when the Captain moves it out of `tmp/` to keep it.
  */
 type Folder = {
   handle: FileHandle;
   at: string;
   location: string;
   dev: number;
-  verify: () => Promise<void>;
+  verify: () => void;
 };
 const DESCRIPTORS = existsSync("/proc/self/fd") ? "/proc/self/fd" : null;
+
+class FolderMoved extends Error {}
+const gone = () => Object.assign(new Error("the folder is gone"), { code: "ENOENT" });
 
 /** Opens a folder of `parent`, or the Drive at a path, never through a link. The caller closes it. */
 async function openFolder(
@@ -78,23 +95,49 @@ async function openFolder(
     constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
   );
   try {
-    const { dev, ino } = await handle.stat();
+    const opened = await handle.stat();
     const at = descriptors === null ? path : join(descriptors, String(handle.fd));
-    const where = () => (descriptors === null ? realpath(path) : readlink(at));
-    const location = parent === null ? await where() : join(parent.location, name);
-    const verify = async () => {
-      if ((await where()) === location) {
-        if (descriptors !== null) return;
-        const now = await stat(path);
-        if (now.dev === dev && now.ino === ino) return;
-      }
-      throw new Error("the folder was moved");
+    const where = () => (descriptors === null ? realpathSync.native(path) : readlinkSync(at));
+    const location = parent === null ? where() : join(parent.location, name);
+    const verify = () => {
+      const now = where();
+      if (now === `${location} (deleted)`) throw gone();
+      if (now !== location || (descriptors === null && !sameEntry(lstatSync(path), opened)))
+        throw new FolderMoved("the folder was moved");
     };
-    return { handle, at, location, dev, verify };
+    return { handle, at, location, dev: opened.dev, verify };
   } catch (error) {
     await handle.close();
     throw error;
   }
+}
+
+/** Runs `work` in the folder `name` of `parent`; null when that folder is gone, also while it runs. */
+async function inFolder<T>(
+  parent: Folder,
+  name: string,
+  descriptors: string | null,
+  work: (folder: Folder) => Promise<T>,
+): Promise<T | null> {
+  let folder;
+  try {
+    folder = await openFolder(name, parent, descriptors);
+    folder.verify();
+    return await work(folder);
+  } catch (error) {
+    if (isGone(error)) return null;
+    throw error;
+  } finally {
+    await folder?.handle.close();
+  }
+}
+
+/** The names in a folder, from the folder itself also when it is swapped for another meanwhile. */
+async function namesIn(folder: Folder): Promise<string[]> {
+  folder.verify();
+  const names = await readdir(folder.at);
+  folder.verify();
+  return names;
 }
 
 /**
@@ -115,7 +158,7 @@ async function each<T>(items: readonly T[], work: (item: T) => Promise<void>): P
       }
     }
   };
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker));
   if (failures.length > 0) throw failures[0];
 }
 
@@ -134,7 +177,7 @@ type PurgeOptions = {
   now: number;
   /** Whether a file or folder name holds the key of an open task. */
   holdsOpenKey: (name: string) => boolean;
-  /** Throws once the run must stop. Called before each entry. */
+  /** Throws once the run must stop. Called before each entry and right before each removal. */
   check: () => void;
   /** Null addresses folders by path, as on macOS; tests pass it. */
   descriptors?: string | null;
@@ -154,15 +197,23 @@ export async function purgeFolders(driveDir: string, options: PurgeOptions): Pro
     void result.failed.push({ path, reason: reasonOf(error) });
 
   /**
-   * Whether the entry is gone after `run`, which removes it or returns false to leave it.
-   * Without `remove`, whether it would be. Throws if its folder moved.
+   * Removes an old file, link or empty folder. True when it is gone, or would be without
+   * `remove`. Synchronous from the last look to the removal. Throws if its folder moved.
    */
-  const removed = async (folder: Folder, path: string, run: () => boolean) => {
+  const removeEntry = (folder: Folder, at: string, entry: Stats, path: string): boolean => {
     if (!remove) return true;
-    await folder.verify();
+    check();
+    const isFolder = entry.isDirectory();
     try {
-      return run();
+      const latest = lstatSync(at);
+      // Replaced or written since it was judged.
+      if (!sameEntry(latest, entry) || !isOld((isFolder ? madeAt : changedAt)(latest)))
+        return false;
+      folder.verify();
+      (isFolder ? rmdirSync : unlinkSync)(at);
+      return true;
     } catch (error) {
+      if (error instanceof FolderMoved) throw error;
       const { code } = error as NodeJS.ErrnoException;
       // Someone wrote into the folder since it was read: it is in use again.
       if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") fail(path, error);
@@ -171,21 +222,8 @@ export async function purgeFolders(driveDir: string, options: PurgeOptions): Pro
   };
 
   /** Removes one old file or link, and counts it under `group`. True when nothing is left of it. */
-  const purgeFile = async (
-    folder: Folder,
-    at: string,
-    entry: Stats,
-    path: string,
-    group: string,
-  ) => {
-    const gone = await removed(folder, path, () => {
-      const latest = lstatSync(at);
-      // Replaced or written since it was judged.
-      if (latest.ino !== entry.ino || !isOld(changedAt(latest))) return false;
-      unlinkSync(at);
-      return true;
-    });
-    if (!gone) return false;
+  const purgeFile = (folder: Folder, at: string, entry: Stats, path: string, group: string) => {
+    if (!removeEntry(folder, at, entry, path)) return false;
     const counted = result.folders.get(group) ?? { path: group, ...tally() };
     result.folders.set(group, counted);
     add(counted, entry);
@@ -195,11 +233,11 @@ export async function purgeFolders(driveDir: string, options: PurgeOptions): Pro
 
   /** Purges what is in a folder; true when that leaves it empty. `held` is under an open task's key. */
   async function purgeFolder(folder: Folder, path: string, group: string | null, held: boolean) {
-    await folder.verify();
-    const names = await readdir(folder.at);
+    // Another disk mounted here is left alone.
+    if (folder.dev !== drive.dev) return false;
     let left = 0;
     const below: { name: string; entry: Stats; held: boolean }[] = [];
-    await each(names, async (name) => {
+    await each(await namesIn(folder), async (name) => {
       check();
       const at = join(folder.at, name);
       const entryPath = `${path}/${name}`;
@@ -217,66 +255,54 @@ export async function purgeFolders(driveDir: string, options: PurgeOptions): Pro
         left += 1;
         return add(holds ? result.kept.openTask : result.kept.recent, entry);
       }
-      if (!(await purgeFile(folder, at, entry, entryPath, group ?? path))) left += 1;
+      if (!purgeFile(folder, at, entry, entryPath, group ?? path)) left += 1;
     });
     // One at a time, so the open descriptors are only those of the way down.
     for (const { name, entry, held: holds } of below) {
       check();
-      await folder.verify();
+      folder.verify();
       const entryPath = `${path}/${name}`;
-      const at = join(folder.at, name);
-      const emptied = await enter(folder, name, entryPath, (child) =>
-        purgeFolder(child, entryPath, group ?? entryPath, holds),
-      );
+      const emptied = await enter(folder, name, entryPath, group ?? entryPath, holds);
       // One made lately is about to be used. No old file can be in it, so none is left behind.
-      const goes = emptied === true && !holds && isOld(entry.birthtimeMs);
-      const rmdir = () => {
-        rmdirSync(at);
-        return true;
-      };
-      if (goes && (await removed(folder, entryPath, rmdir))) result.total.emptyFolders += 1;
+      const goes = emptied && !holds && isOld(madeAt(entry));
+      if (goes && removeEntry(folder, join(folder.at, name), entry, entryPath))
+        result.total.emptyFolders += 1;
       else left += 1;
     }
     return left === 0;
   }
 
-  /** Runs `work` in the folder `name` of `parent`. Null when it cannot be read or is on another disk. */
-  async function enter<T>(
+  /** `purgeFolder` on the folder `name` of `parent`; one that cannot be read is named in `failed`. */
+  async function enter(
     parent: Folder,
     name: string,
     path: string,
-    work: (folder: Folder) => Promise<T>,
-  ): Promise<T | null> {
-    let folder;
+    group: string | null,
+    held: boolean,
+  ): Promise<boolean> {
     try {
-      folder = await openFolder(name, parent, descriptors);
-    } catch (error) {
-      if (!isGone(error)) fail(path, error);
-      return null;
-    }
-    try {
-      await folder.verify();
-      return folder.dev === parent.dev ? await work(folder) : null;
+      const purge = (folder: Folder) => purgeFolder(folder, path, group, held);
+      return (await inFolder(parent, name, descriptors, purge)) ?? false;
     } catch (error) {
       check();
       fail(path, error);
-      return null;
-    } finally {
-      await folder.handle.close();
+      return false;
     }
   }
 
   const drive = await openFolder(driveDir, null, descriptors);
   try {
-    for (const root of PURGED_DIRS) {
+    // By the names as the folder lists them: a disk that ignores case also answers to `tmp` for `Tmp`.
+    const top = new Set(await namesIn(drive));
+    for (const root of PURGED_DIRS.filter((name) => top.has(name))) {
       check();
       const at = join(drive.at, root);
       const entry = await entryAt(at);
       if (entry?.isSymbolicLink()) {
-        if (isOld(changedAt(entry))) await purgeFile(drive, at, entry, root, root);
+        if (isOld(changedAt(entry))) purgeFile(drive, at, entry, root, root);
         else add(result.kept.recent, entry);
       } else if (entry?.isDirectory()) {
-        await enter(drive, root, root, (folder) => purgeFolder(folder, root, null, false));
+        await enter(drive, root, root, null, false);
       }
     }
   } finally {
@@ -292,45 +318,48 @@ export type Outside = Tally & { path: string; newest: number | null; partial: bo
  * `.` the loose files other than the Captain's own three. Only counts, and never
  * through a link.
  */
-export async function listOutside(driveDir: string, check: () => void): Promise<Outside[]> {
-  const count = async (folder: Folder, into: Outside, deep: boolean, skip: readonly string[]) => {
+export async function listOutside(
+  driveDir: string,
+  check: () => void,
+  descriptors: string | null = DESCRIPTORS,
+): Promise<Outside[]> {
+  /** Adds a folder's own files to `into`, and returns the folders in it. */
+  const count = async (folder: Folder, into: Outside, skip: readonly string[]) => {
     const below: string[] = [];
-    await each(await readdir(folder.at), async (name) => {
+    const own = { ...tally(), newest: into.newest };
+    await each(await namesIn(folder), async (name) => {
       check();
       if (skip.includes(name)) return;
       const entry = await entryAt(join(folder.at, name));
       if (entry === null) return;
       if (entry.isDirectory()) return void below.push(name);
-      add(into, entry);
-      into.newest = Math.max(into.newest ?? 0, changedAt(entry));
+      add(own, entry);
+      own.newest = Math.max(own.newest ?? 0, changedAt(entry));
     });
-    if (deep) for (const name of below) await enter(folder, name, into);
+    // Swapped while it was read: what was counted may lie elsewhere.
+    folder.verify();
+    into.files += own.files;
+    into.bytes += own.bytes;
+    into.newest = own.newest;
     return below;
   };
-  const enter = async (parent: Folder, name: string, into: Outside) => {
-    let folder;
+  const enter = async (parent: Folder, name: string, into: Outside): Promise<void> => {
     try {
-      folder = await openFolder(name, parent, DESCRIPTORS);
-    } catch {
-      into.partial = true;
-      return;
-    }
-    try {
-      if (folder.dev === parent.dev) await count(folder, into, true, []);
-      else into.partial = true;
+      await inFolder(parent, name, descriptors, async (folder) => {
+        if (folder.dev !== drive.dev) return void (into.partial = true);
+        for (const child of await count(folder, into, [])) await enter(folder, child, into);
+      });
     } catch {
       check();
       into.partial = true;
-    } finally {
-      await folder.handle.close();
     }
   };
   const row = (path: string): Outside => ({ path, ...tally(), newest: null, partial: false });
 
-  const drive = await openFolder(driveDir, null, DESCRIPTORS);
+  const drive = await openFolder(driveDir, null, descriptors);
   try {
     const loose = row(".");
-    const folders = await count(drive, loose, false, [...PURGED_DIRS, ...DRIVE_FILES]);
+    const folders = await count(drive, loose, [...PURGED_DIRS, ...DRIVE_FILES]);
     const rows: Outside[] = [];
     for (const name of folders) {
       const into = row(name);
@@ -367,34 +396,18 @@ export function openKeyTest(keys: Iterable<string>): (name: string) => boolean {
 /**
  * The keys whose files stay: every open task of the Captain's teams, and every task it
  * owns that Linear does not say is done or canceled, such as one in a team it no longer
- * reads. Rejects when a read fails or is incomplete, so a partial list never deletes.
+ * reads. An owned task also counts by the key it was recorded with, for files from before
+ * it was renamed. Rejects when a read fails or is incomplete, so a partial list never deletes.
  */
 async function openTaskKeys(deps: CommandDeps, captainId: string): Promise<Set<string>> {
   const client = tasksFor(deps.tasks, captainId);
-  const read = async (query: { taskIds?: string[]; statuses: readonly string[] }) => {
-    const tasks: TasksTask[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await client.listOpenTasks({
-        ...query,
-        limit: TASK_IDS_MAX,
-        ...(cursor === undefined ? {} : { cursor }),
-      });
-      tasks.push(...page.tasks);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
-    return tasks;
-  };
-  const keys = new Set((await read({ statuses: OPEN_STATUSES })).map((task) => task.key));
-  const owned = deps.store.ownedTaskKeys(captainId);
-  const ids = [...owned.keys()];
-  for (let start = 0; start < ids.length; start += TASK_IDS_MAX) {
-    const taskIds = ids.slice(start, start + TASK_IDS_MAX);
-    const closed = await read({ taskIds, statuses: ["done", "canceled"] });
-    for (const { id } of closed) owned.delete(id);
-  }
-  for (const key of owned.values()) keys.add(key);
-  return keys;
+  const open = await readTaskPages(client, { statuses: OPEN_STATUSES });
+  const recorded = deps.store.ownedTaskKeys(captainId);
+  const known = new Set(open.map(({ id }) => id));
+  const unknown = [...recorded.keys()].filter((id) => !known.has(id));
+  for (const { id } of await readTasksById(client, unknown, ["done", "canceled"]))
+    recorded.delete(id);
+  return new Set([...open.map(({ key }) => key), ...recorded.values()]);
 }
 
 const oneAtATime = createKeyedLock();
@@ -440,12 +453,16 @@ const LOOK_EVERY_MS = 15 * 60_000;
  * Purges every Drive that is due, one after the other. A Drive's first purge is due
  * `PURGE_AFTER_MS` after it is first seen here, so an update never empties a `tmp/`
  * that was there before it at once. A purge that could not run is tried again in an hour.
+ * No purge is ever due later than that first one, so a later time is from a clock that was
+ * ahead, and starts anew.
  */
-export async function purgeDueDrives(deps: CommandDeps, signal?: AbortSignal): Promise<void> {
+async function purgeDueDrives(deps: CommandDeps, signal?: AbortSignal): Promise<void> {
   const { store, bb } = deps;
   const captains = store.liveCaptains().map(({ threadId }) => threadId);
-  for (const id of captains)
-    if (store.purgeDueAt(id) === null) store.setPurgeDue(id, deps.now() + PURGE_AFTER_MS);
+  for (const id of captains) {
+    const latest = deps.now() + PURGE_AFTER_MS;
+    if ((store.purgeDueAt(id) ?? Infinity) > latest) store.setPurgeDue(id, latest);
+  }
   for (const id of captains) {
     if (signal?.aborted) return;
     if (deps.now() < (store.purgeDueAt(id) ?? Infinity)) continue;
@@ -471,15 +488,18 @@ export async function purgeDueDrives(deps: CommandDeps, signal?: AbortSignal): P
   }
 }
 
-export function registerDailyPurge(deps: CommandDeps): void {
+/** Starts the daily purge. `pass` is one look for Drives that are due. */
+export function registerDailyPurge(deps: CommandDeps) {
+  const pass = (signal?: AbortSignal) => purgeDueDrives(deps, signal);
   deps.bb.background.service("drive-purge", {
     async start(signal) {
       while (!signal.aborted) {
-        await purgeDueDrives(deps, signal).catch((error: unknown) => {
+        await pass(signal).catch((error: unknown) => {
           if (!signal.aborted) deps.bb.log.warn(`drive purge failed: ${errorMessage(error)}`);
         });
         await sleep(LOOK_EVERY_MS, signal);
       }
     },
   });
+  return { pass };
 }
