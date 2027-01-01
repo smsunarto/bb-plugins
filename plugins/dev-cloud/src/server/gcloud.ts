@@ -36,9 +36,10 @@ const Described = Schema.fromJsonString(
   }),
 );
 
-/** What gcloud says after `ERROR:`, without the name of the command. */
+/** What gcloud says after `ERROR:`, without the name of the command and the heading of its list. */
 function errorOf(stderr: string): string | null {
-  const [, text] = /^ERROR: (?:\([\w.-]+\) )?([\s\S]+)/m.exec(stderr) ?? [];
+  const [, text] =
+    /^ERROR: (?:\([\w.-]+\) )?(?:Could not fetch resource:\s+- )?([\s\S]+)/m.exec(stderr) ?? [];
   const line = text?.replace(/\s+/g, " ").trim();
   return line ? line.slice(0, MAX_MESSAGE) : null;
 }

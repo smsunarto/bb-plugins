@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { FooterIcon } from "../src/app/footer-icon.tsx";
 import { Panel } from "../src/app/panel.tsx";
-import { queryClient } from "../src/app/query.ts";
+import { queryClient } from "../src/app/query.tsx";
 import type { View } from "../src/shared/contract.ts";
 
 const panel = { component: Panel };
@@ -22,6 +22,7 @@ afterEach(() => {
   cleanup();
   queryClient.clear();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 const settle = () =>
   act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
@@ -71,6 +72,17 @@ describe("the footer panel", () => {
     const sleepsAt = new Date(2027, 0, 1, 15, 40).getTime();
     await show(() => ({ ok: true, result: view({ state: "awake", sleepsAt }) }));
     expect(screen.getByText(/^Awake · sleeps at .*40/)).toBeTruthy();
+  });
+
+  test("asks again when the window comes back into view", async () => {
+    let state: View["state"] = "asleep";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await show(() => ({ ok: true, result: view({ state }) }));
+    state = "awake";
+    vi.setSystemTime(Date.now() + 10_000);
+    act(() => void window.dispatchEvent(new Event("visibilitychange")));
+    await settle();
+    expect(screen.getByText("Awake")).toBeTruthy();
   });
 
   test("turns to waking at the press, for the icon too, and then does as bb says", async () => {

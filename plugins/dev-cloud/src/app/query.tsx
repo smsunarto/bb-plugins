@@ -1,8 +1,14 @@
-import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useMutation, useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import type { DevCloudContract, View } from "../shared/contract.ts";
 
 /** One copy of the state, for the footer icon and its panel. */
 export const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1 } } });
+/** Around each of the two: it also asks again when the window comes back into view. */
+export const Queries = ({ children }: { children: ReactNode }) => (
+  <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+);
+
 const STATE = ["state"];
 /** On its way, or not connected for what is mostly a moment: the next step is seconds off. */
 const MOVING_MS = 3_000;
@@ -30,30 +36,24 @@ async function call(method: keyof DevCloudContract, signal?: AbortSignal): Promi
 
 /** Asks only while something that shows it is on screen, in a visible window. */
 export const useDevCloud = () =>
-  useQuery(
-    {
-      queryKey: STATE,
-      queryFn: ({ signal }) => call("state", signal),
-      staleTime: MOVING_MS,
-      refetchInterval: ({ state: { data, error } }) =>
-        error ? AWAY_MS : RESTING.has(data?.state) ? RESTING_MS : MOVING_MS,
-    },
-    queryClient,
-  );
+  useQuery({
+    queryKey: STATE,
+    queryFn: ({ signal }) => call("state", signal),
+    staleTime: MOVING_MS,
+    refetchInterval: ({ state: { data, error } }) =>
+      error ? AWAY_MS : RESTING.has(data?.state) ? RESTING_MS : MOVING_MS,
+  });
 
 /** Presses a button. What it leads to shows at once, until bb says what came of it. */
 export const useAction = (method: "check" | "wake") =>
-  useMutation(
-    {
-      mutationFn: () => call(method),
-      onMutate: async () => {
-        // An answer from before the press would undo what shows.
-        await queryClient.cancelQueries({ queryKey: STATE });
-        const state = method === "wake" ? "waking" : "checking";
-        queryClient.setQueryData<View>(STATE, (view) => view && { ...view, state, problem: null });
-      },
-      onSuccess: (view) => void queryClient.setQueryData(STATE, view),
-      onError: () => queryClient.invalidateQueries({ queryKey: STATE }),
+  useMutation({
+    mutationFn: () => call(method),
+    onMutate: async () => {
+      // An answer from before the press would undo what shows.
+      await queryClient.cancelQueries({ queryKey: STATE });
+      const state = method === "wake" ? "waking" : "checking";
+      queryClient.setQueryData<View>(STATE, (view) => view && { ...view, state, problem: null });
     },
-    queryClient,
-  );
+    onSuccess: (view) => void queryClient.setQueryData(STATE, view),
+    onError: () => queryClient.invalidateQueries({ queryKey: STATE }),
+  });

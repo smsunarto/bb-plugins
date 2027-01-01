@@ -203,7 +203,7 @@ export class DevCloud extends Context.Service<
           return {
             state,
             use,
-            sleepsAt: isLate ? Math.max(due, retrySleepAt) : due,
+            sleepsAt: isLate && failed ? Math.max(due, retrySleepAt) : due,
             problem: stillMatters
               ? failed
               : checkFailed !== null && state !== "awake"

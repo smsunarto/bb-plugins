@@ -291,6 +291,16 @@ describe("the sleep timer", () => {
     expect(world.asked.stop).toBe(1);
   });
 
+  test("keeps to its time while it has the last look before a stop", async () => {
+    const world = makeWorld();
+    const { call } = await run(world);
+    await pass(59);
+    world.describe = () => Effect.never;
+    await pass(1);
+    expect(world.asked.describe).toBe(2);
+    expect(await call("state")).toMatchObject({ state: "awake", sleepsAt: NOW + 60 * MINUTE });
+  });
+
   test("says that a stop failed, and tries again five minutes later", async () => {
     const world = makeWorld();
     const { stop: works } = world;

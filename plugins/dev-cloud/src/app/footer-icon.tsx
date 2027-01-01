@@ -1,15 +1,11 @@
 import { cn } from "@bb-plugins/ui/utils";
-import { useDevCloud } from "./query.ts";
+import { Queries, useDevCloud } from "./query.tsx";
 
 export const FOOTER_ICON = "dev-cloud/state";
 
 const CLOUD = "M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z";
 
-/**
- * A full cloud is on and costs money, an empty one with a Z sleeps, and one that
- * pulses is on its way. An exclamation mark asks for a look at the panel.
- */
-export function FooterIcon({ className }: { className?: string }) {
+function Cloud({ className }: { className?: string }) {
   const { data, isError } = useDevCloud();
   const state = isError ? "unknown" : (data?.state ?? "checking");
   const isMoving = state === "checking" || state === "waking" || state === "sleeping";
@@ -45,3 +41,13 @@ export function FooterIcon({ className }: { className?: string }) {
     </span>
   );
 }
+
+/**
+ * A full cloud is on and costs money, an empty one with a Z sleeps, and one that
+ * pulses is on its way. An exclamation mark asks for a look at the panel.
+ */
+export const FooterIcon = (props: { className?: string }) => (
+  <Queries>
+    <Cloud {...props} />
+  </Queries>
+);

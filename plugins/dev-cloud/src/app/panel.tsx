@@ -4,7 +4,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import type { ReactNode } from "react";
 import type { View } from "../shared/contract.ts";
-import { useAction, useDevCloud } from "./query.ts";
+import { Queries, useAction, useDevCloud } from "./query.tsx";
 
 const USE = {
   threads: "a thread is running",
@@ -44,7 +44,10 @@ function Row(props: { words: string | null; problem?: string | null; children?: 
           <ItemTitle className="text-foreground">Dev Cloud</ItemTitle>
           <output className="block min-w-0">
             {props.words === null ? (
-              <Skeleton aria-label="Checking" className="my-0.5 h-3 w-24" />
+              // One line of the description's text, so nothing moves when the words arrive.
+              <div className="flex h-[1lh] items-center text-xs leading-normal">
+                <Skeleton aria-label="Checking" className="h-3 w-24" />
+              </div>
             ) : (
               <ItemDescription title={props.words}>{props.words}</ItemDescription>
             )}
@@ -53,7 +56,10 @@ function Row(props: { words: string | null; problem?: string | null; children?: 
         <ItemActions className="shrink-0">{props.children}</ItemActions>
       </Item>
       {props.problem ? (
-        <p role="alert" className="m-0 px-2 pb-1 text-xs wrap-anywhere text-destructive">
+        <p
+          role="alert"
+          className="m-0 border-x border-transparent px-2 pb-1 text-xs wrap-anywhere text-destructive"
+        >
           {props.problem}
         </p>
       ) : null}
@@ -67,8 +73,7 @@ const Retry = ({ onClick }: { onClick: () => void }) => (
   </Button>
 );
 
-/** Above the footer: what the machine does, and the button that wakes it. */
-export function Panel() {
+function State() {
   const { data: view, error, isFetching, refetch } = useDevCloud();
   const wake = useAction("wake");
   const check = useAction("check");
@@ -76,7 +81,7 @@ export function Panel() {
   // While bb is away, what it said before may no longer be so.
   if (error && !isFetching)
     return (
-      <Row words="State unknown" problem={`Couldn’t ask bb: ${error.message}`}>
+      <Row words="State unknown" problem={`${FAILED.check}: ${error.message}`}>
         <Retry onClick={() => void refetch()} />
       </Row>
     );
@@ -101,3 +106,10 @@ export function Panel() {
     </Row>
   );
 }
+
+/** Above the footer: what the machine does, and the button that wakes it. */
+export const Panel = () => (
+  <Queries>
+    <State />
+  </Queries>
+);

@@ -54,9 +54,7 @@ test("says why in one line when something is wrong", async () => {
      echo " - The zone does not have enough resources." >&2
      exit 1`,
   );
-  expect(await ask("start")).toBe(
-    "Could not fetch resource: - The zone does not have enough resources.",
-  );
+  expect(await ask("start")).toBe("The zone does not have enough resources.");
   // A start that isn't known could be a minute ago.
   for (const answer of [
     "nonsense",
