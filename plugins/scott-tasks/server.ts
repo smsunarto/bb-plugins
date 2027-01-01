@@ -69,6 +69,8 @@ export default async function plugin(bb: BbPluginApi) {
   registerDelegation(bb, store);
   registerParentNotifyRedelivery(bb, store.tasks, local);
   registerLifecycle(bb, store, local);
+  // The skill teaches the local commands, which the Linear backend refuses.
+  bb.agents.configure(() => ({ tools: [], skills: local.enabled ? ["tasks"] : [] }));
 
   bb.rpc.register(tasksRpcContract, {
     ping(): { ok: true; version: string } {

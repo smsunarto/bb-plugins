@@ -1,4 +1,8 @@
-import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import {
+  createFakePluginHost,
+  makePluginAgentConfigurationContext,
+  makeThreadResponse,
+} from "@get-bb/plugin-sdk/testing";
 import { expect, test, onTestFinished, vi } from "vite-plus/test";
 import { selectTasksClient } from "../captain/src/server/tasks-v2";
 import { contract } from "./shared/v2-contract";
@@ -8,7 +12,10 @@ import plugin from "./server";
 import { appUrl, fixtures, type Key } from "./test/fixtures";
 
 async function setup() {
-  const { bb, harness } = createFakePluginHost({ pluginId: "scott-tasks" });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "scott-tasks",
+    agentSkillIds: ["tasks"],
+  });
   onTestFinished(() => harness.lifecycle.dispose());
   await plugin(bb);
   const call = (method: string, input: unknown) =>
@@ -29,6 +36,17 @@ test("version is plugin-only and reads the current backend", async () => {
   });
   await harness.behavior.setSettings({ backend: "local" });
   expect(await call("version", {})).toEqual(versions[0].output);
+});
+
+test("threads get the tasks skill only on the local backend, which has its commands", async () => {
+  const { harness } = await setup();
+  const skills = async () =>
+    (await harness.resolveAgentConfiguration(makePluginAgentConfigurationContext())).skills;
+  expect(await skills()).toEqual(["tasks"]);
+  await harness.behavior.setSettings({ backend: "linear" });
+  expect(await skills()).toEqual([]);
+  await harness.behavior.setSettings({ backend: "local" });
+  expect(await skills()).toEqual(["tasks"]);
 });
 
 test("Captain refuses a v2 write after negotiating with the real major-1 handler", async () => {
