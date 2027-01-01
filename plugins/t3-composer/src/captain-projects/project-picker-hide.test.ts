@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
-import { publishHiddenProjectIds, resetHiddenProjects } from "./hidden-projects";
 import { mountProjectPickerHide } from "./project-picker-hide";
+import { resetWindow } from "../../test/reset-window";
+import { shared } from "../app/window";
 
 // Markup as bb 0.50.1 renders ProjectSelector (see project-picker-hide.ts), trimmed to the
 // attributes the script reads.
@@ -54,7 +55,7 @@ const rowIn = (root: Element, id: string) => root.querySelector(`[cmdk-item][dat
 
 beforeEach(() => {
   localStorage.clear();
-  resetHiddenProjects();
+  resetWindow();
 });
 afterEach(() => {
   document.body.innerHTML = "";
@@ -63,7 +64,7 @@ afterEach(() => {
 
 describe("mountProjectPickerHide", () => {
   it("hides and disables the hidden row in the new-thread popover, and only that row", async () => {
-    publishHiddenProjectIds([CAPTAINS]);
+    shared.hiddenProjects.publish([CAPTAINS]);
     const dispose = mountProjectPickerHide(document, new AbortController().signal);
     const popover = openPopover(trigger("new-thread"), "radix-1", ["proj_a", CAPTAINS]);
     await flush();
@@ -78,7 +79,7 @@ describe("mountProjectPickerHide", () => {
   });
 
   it("leaves another ProjectSelector, such as Archived threads, listing Captains", async () => {
-    publishHiddenProjectIds([CAPTAINS]);
+    shared.hiddenProjects.publish([CAPTAINS]);
     const dispose = mountProjectPickerHide(document, new AbortController().signal);
     trigger("new-thread");
     const archived = openPopover(trigger("archived"), "radix-2", ["proj_a", CAPTAINS]);
@@ -89,7 +90,7 @@ describe("mountProjectPickerHide", () => {
   });
 
   it("follows the phone drawer from its empty first open through later opens", async () => {
-    publishHiddenProjectIds([CAPTAINS]);
+    shared.hiddenProjects.publish([CAPTAINS]);
     const dispose = mountProjectPickerHide(document, new AbortController().signal);
     const button = trigger("new-thread");
     const drawer = openDrawer(button);
@@ -103,7 +104,7 @@ describe("mountProjectPickerHide", () => {
   });
 
   it("matches a drawer mounted before the script when it next opens from the new-thread button", async () => {
-    publishHiddenProjectIds([CAPTAINS]);
+    shared.hiddenProjects.publish([CAPTAINS]);
     const button = trigger("new-thread");
     const drawer = document.createElement("div");
     drawer.setAttribute("data-persistent-drawer-content", "");
@@ -121,7 +122,7 @@ describe("mountProjectPickerHide", () => {
   });
 
   it("does not claim a drawer another ProjectSelector opens", async () => {
-    publishHiddenProjectIds([CAPTAINS]);
+    shared.hiddenProjects.publish([CAPTAINS]);
     const dispose = mountProjectPickerHide(document, new AbortController().signal);
     trigger("new-thread");
     const drawer = openDrawer(trigger("archived"));
@@ -132,7 +133,7 @@ describe("mountProjectPickerHide", () => {
   });
 
   it("moves a highlight stranded on a re-mounted hidden row to the first enabled row", async () => {
-    publishHiddenProjectIds([CAPTAINS]);
+    shared.hiddenProjects.publish([CAPTAINS]);
     const dispose = mountProjectPickerHide(document, new AbortController().signal);
     const popover = openPopover(trigger("new-thread"), "radix-1", ["proj_a"]);
     await flush();
@@ -152,7 +153,7 @@ describe("mountProjectPickerHide", () => {
   });
 
   it("stops Enter on a hidden highlighted row and lets it through otherwise", async () => {
-    publishHiddenProjectIds([CAPTAINS]);
+    shared.hiddenProjects.publish([CAPTAINS]);
     const dispose = mountProjectPickerHide(document, new AbortController().signal);
     const popover = openPopover(trigger("new-thread"), "radix-1", [CAPTAINS, "proj_a"]);
     await flush();
@@ -177,11 +178,11 @@ describe("mountProjectPickerHide", () => {
   });
 
   it("re-enables a row once its project is no longer hidden", async () => {
-    publishHiddenProjectIds([CAPTAINS]);
+    shared.hiddenProjects.publish([CAPTAINS]);
     const dispose = mountProjectPickerHide(document, new AbortController().signal);
     const popover = openPopover(trigger("new-thread"), "radix-1", [CAPTAINS]);
     await flush();
-    publishHiddenProjectIds([]);
+    shared.hiddenProjects.publish([]);
     expect(hiddenByStyle(rowIn(popover, CAPTAINS))).toBe(false);
     expect(rowIn(popover, CAPTAINS).getAttribute("aria-disabled")).toBe("false");
     dispose();

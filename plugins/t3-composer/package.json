@@ -18,8 +18,8 @@
         "dark": "./assets/logo-dark.svg"
       }
     },
-    "server": "./server.ts",
-    "app": "./app.tsx",
+    "server": "./src/server/server.ts",
+    "app": "./src/app/app.tsx",
     "skills": []
   },
   "keywords": [
@@ -32,6 +32,7 @@
     "test": "vp test run"
   },
   "dependencies": {
+    "@bb-plugins/effect-bridge": "workspace:*",
     "@bb-plugins/instructions": "workspace:*",
     "@radix-ui/react-dropdown-menu": "catalog:",
     "@radix-ui/react-popover": "catalog:",
@@ -49,6 +50,7 @@
     "class-variance-authority": "catalog:",
     "clsx": "catalog:",
     "diff": "catalog:",
+    "effect": "catalog:",
     "mdast-util-from-markdown": "2.0.3",
     "nanoid": "^5.1.6",
     "tailwind-merge": "catalog:",
@@ -73,11 +75,11 @@
   "author": "Scott Sunarto",
   "files": [
     "dist/",
-    "app.tsx",
     "app.css",
-    "server.ts",
     "src/",
-    "components/",
+    "!src/**/*.test.ts",
+    "!src/**/*.test.tsx",
+    "assets/",
     "instructions/",
     "README.md",
     "LICENSE",

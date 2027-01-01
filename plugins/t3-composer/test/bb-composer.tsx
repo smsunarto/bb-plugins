@@ -8,8 +8,8 @@ import {
   type ReactNode,
 } from "react";
 import type { ComposerSelection, NewThreadComposerProps } from "@get-bb/plugin-sdk/app";
-import type { noteEdit as NoteEdit } from "../src/composer-settings/useSettingKeywords";
-import type { EnvironmentProvider, Host, Project } from "../src/machine-picker/machine-options";
+import type { TypedText } from "../src/core/typed-text";
+import type { EnvironmentProvider, Host, Project } from "../src/core/placement";
 
 /**
  * A stand-in for bb 0.52's new-thread composer that loses picks the way bb does
@@ -104,7 +104,7 @@ export function worldSdk(world: World) {
 
 /** The plugin's editor, as far as it reports what the user typed. A test connects it. */
 export const editor = {
-  noteEdit(..._edit: Parameters<typeof NoteEdit>) {},
+  noteEdit(..._edit: Parameters<TypedText["note"]>) {},
 };
 
 const STEPS = [

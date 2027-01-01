@@ -15,11 +15,11 @@ import {
 import { forgetAllPermissionModes, keptPermissionMode } from "./thread-permission-picks";
 
 vi.mock(
-  "./composer-handle",
+  "./app/composer/composer-handle",
   async () => (await import("../test/permission-test-composer")).composerHandleMock,
 );
 vi.mock(
-  "./model-picker/catalog",
+  "./app/model-picker/catalog",
   async () => (await import("../test/permission-test-composer")).catalogMock,
 );
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
@@ -31,7 +31,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
   };
 });
 
-setControl((await import("./ComposerPermissionControl")).ComposerPermissionControl);
+setControl((await import("./app/composer/ComposerPermissionControl")).ComposerPermissionControl);
 
 const REFUSED = "BB kept the current permission mode.";
 

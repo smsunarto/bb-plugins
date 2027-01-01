@@ -1485,6 +1485,10 @@
   display: none;
 }
 
+[data-t3-context-chip] {
+  border-radius: 10px;
+}
+
 /* Like ChatGPT, a tile's remove button appears on hover or focus; touch screens always show it. */
 [data-t3-attachments] [data-t3-attachment-remove] {
   opacity: 0;
@@ -1519,27 +1523,14 @@
   background: transparent;
 }
 
-[data-t3-model-picker-popover] [data-t3-model-picker-rail] .bg-primary {
-  background: var(--foreground);
-}
-
 [data-t3-model-picker-popover] [data-t3-model-search] {
   font-size: 13px;
-}
-
-[data-t3-model-picker-popover] .border-b,
-[data-t3-model-picker-popover] .border-t {
-  border-color: var(--border);
 }
 
 [data-t3-model-picker-popover] [role="option"] {
   min-height: 28px;
   padding: 4px 8px;
   border-radius: calc(var(--radius) - 4px); /* bb's rounded-sm */
-  font-size: 13px;
-}
-
-[data-t3-model-picker-popover] [role="option"] :is(.text-sm) {
   font-size: 13px;
 }
 
@@ -1567,7 +1558,7 @@
 }
 
 /* BB's model picker, mounted out of sight while the effort panel reaches Daybreak through
-   it (bb-picker-driver.ts). */
+   it (model-picker-driver.ts). */
 [data-t3-bb-picker-host] {
   position: fixed;
   left: 0;
