@@ -115,12 +115,15 @@ describe("isOwnWork", () => {
   });
 
   it("leaves out families that started by themselves, decided by their root", () => {
+    assert.equal(shows([from("canvas", "game-studio")]), false);
+    assert.equal(shows([from("helper"), from("canvas", "game-studio")]), false);
     assert.equal(shows([from("review", "slopcop")]), false);
     assert.equal(shows([from("run", "automations")]), false);
     assert.equal(shows([from("shelved")]), false);
     assert.equal(shows([from("follow-up"), from("review", "slopcop")]), false);
     assert.equal(shows([from("helper"), from("shelved")]), false);
     // Nested under the user's work, they are part of it.
+    assert.equal(shows([from("canvas", "game-studio"), from("mine")]), true);
     assert.equal(shows([from("review", "slopcop"), from("mine")]), true);
     assert.equal(shows([from("shelved"), from("mine")]), true);
     // With its parent deleted, the review is a root.

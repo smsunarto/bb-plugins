@@ -12,6 +12,7 @@ import { replyKeepReason } from "./last-reply.ts";
 import { ownsOpenPullRequest, watchesPullRequest, within } from "./open-pull-requests.ts";
 import { stayOpenReason } from "./long-lived.ts";
 import { pickNextActionThreadId } from "./inbox.ts";
+import { unattendedShelf } from "./inbox-tree.ts";
 import type { AutoSettleBehavior } from "./rpc-contract.ts";
 import { resolveShelf, type ThreadLifecycleRow } from "./lifecycle.ts";
 import { queuedTurns, readWorkers, waitingWork } from "./waiting-work.ts";
@@ -26,7 +27,6 @@ const BUSY_RUNTIME_STATUSES = new Set([
   "provisioning",
   "waiting-for-host",
 ]);
-const SLOPCOP_PLUGIN_ID = "slopcop";
 
 /** Interval between background auto-settle sweeps. */
 export const AUTO_SETTLE_SWEEP_INTERVAL_MS = 5 * 60_000;
@@ -250,8 +250,8 @@ export function selectNextActionThread(
   const byId = new Map(threads.map((thread) => [thread.id, thread]));
   const isBlocked = (thread: SweepThread) =>
     context.blockedIds.has(thread.id) && thread.hasPendingInteraction !== true;
-  /** The sidebar draws a whole family under Blocked when its top thread is. */
-  const inBlockedFamily = (thread: SweepThread) => {
+  /** Blocked and unattended shelves apply to the whole family unless a thread asks for input. */
+  const outsideNextAction = (thread: SweepThread) => {
     const seen = new Set<string>();
     let top = thread;
     while (top.originKind !== "fork" && top.parentThreadId !== null && !seen.has(top.id)) {
@@ -260,7 +260,7 @@ export function selectNextActionThread(
       if (parent === undefined) break;
       top = parent;
     }
-    return isBlocked(top);
+    return isBlocked(top) || unattendedShelf(top, context.automationIds) !== null;
   };
   const nextActionThreads = threads.filter((thread) => {
     if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
@@ -281,15 +281,7 @@ export function selectNextActionThread(
       ) === "snoozed"
     )
       return false;
-    // SlopCop and Automation roots stay off Next Action unless awaiting user input.
-    if (
-      !needsUser &&
-      thread.parentThreadId === null &&
-      (context.automationIds.has(thread.id) || thread.originPluginId === SLOPCOP_PLUGIN_ID)
-    ) {
-      return false;
-    }
-    if (!needsUser && (isWorking || isBlocked(thread) || inBlockedFamily(thread))) return false;
+    if (!needsUser && (isWorking || isBlocked(thread) || outsideNextAction(thread))) return false;
     return true;
   });
 
