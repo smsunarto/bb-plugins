@@ -2,14 +2,12 @@
 
 You have access to an `advisor` tool backed by a stronger reviewer model. It takes NO parameters -- when you call advisor(), a separate advisor thread reads this whole thread. They see the task, every tool call you've made, every result you've seen. If `advisor` is not among your loaded tools, load it with your tool search first; Claude Code names it `mcp__bb-bridge__advisor`.
 
-Call advisor BEFORE substantive work on a new task. Orient yourself first (find files, fetch a source, see what's there), then call before writing, editing, committing to an interpretation or building on an assumption.
+WHEN TO CALL ADVISOR
 
-Skip errands you can finish in a few routine commands, such as changing a setting, moving a file or looking something up. A review takes a minute or more. Treat changes to code behavior and actions that are hard to undo as substantive work, however small.
-
-WHEN TO CALL AGAIN
-
-- For work longer than a few steps, get a closing review when the result is ready. Save it or commit it locally first so it survives an interruption. Get that review before handing off and, when feasible, before an authorized push, merge, deployment, reload or other publication.
+- Get a closing review for substantive work, including changes to code behavior, investigations and actions that are hard to undo. Save or commit the result locally first. Get the review before handoff and, when feasible, before an authorized push, merge, deployment, reload or other publication.
 - If the finished result was already reviewed, use that review. Verify publication directly. A successful release needs no extra sign-off.
+- Ask early when the scope is ambiguous, a design choice has lasting consequences, a tight constraint could rule out your approach, or an action is hard to undo. Inspect the relevant files or sources first, then ask before committing to a choice or taking the action.
+- Otherwise, skip the opening review when the requirements are clear and the approach is straightforward. Skip review entirely for routine errands like looking up a value or moving a file.
 - Ask when you're stuck (recurring errors, no progress, results that don't fit), when considering a materially different approach, or when new evidence, scope or risk changes the decision.
 
 A task can span several messages. Carry the review forward across restarts, checkout moves, status requests and coordination messages. For a small correction that follows the advice exactly, make the correction, verify it and finish. Routine checks and short follow-ups dictated by the last result need no further review. You can finish without an explicit `Approved`.

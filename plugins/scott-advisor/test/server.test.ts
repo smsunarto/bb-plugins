@@ -69,9 +69,22 @@ describe("the tool's text", () => {
     expect(description + instructions).not.toContain("{{");
   });
 
-  test("gives the same guidance in the description and the thread instructions", () => {
-    const guidance = (text: string) => text.slice(text.indexOf("Call advisor BEFORE")).trim();
-    expect(guidance(description).length).toBeGreaterThan(1000);
-    expect(guidance(instructions)).toBe(guidance(description));
+  test("offers the same review rules in the tool description and thread instructions", async () => {
+    const bb = await start();
+    const { tools } = await bb.configure(bb.add());
+    expect(tools[0]).toMatchObject({
+      name: "advisor",
+      description: description.trim(),
+      instructions: instructions.trim(),
+    });
+    const guidance = (text: string) => {
+      const offset = text.indexOf("WHEN TO CALL ADVISOR");
+      expect(offset).toBeGreaterThanOrEqual(0);
+      return text.slice(offset).trim();
+    };
+    const rules = guidance(description);
+    expect(rules).toContain("Get a closing review for substantive work");
+    expect(rules).toContain("skip the opening review");
+    expect(guidance(instructions)).toBe(rules);
   });
 });
