@@ -31,14 +31,6 @@ const BB_COLORS = [
 
 let tailwindCompiler: ReturnType<typeof compileTailwind> | undefined;
 
-/** The CSS of every class these pages' markup uses. */
-export const compileCss = (html: string): Promise<string> =>
-  compileClasses(
-    [...html.matchAll(/class="([^"]+)"/gu)].flatMap(([, c]) =>
-      c!.replaceAll("&amp;", "&").replaceAll("&gt;", ">").split(/\s+/u),
-    ),
-  );
-
 /** The CSS of these classes. Words that are no class are passed over. */
 export async function compileClasses(words: Iterable<string>): Promise<string> {
   tailwindCompiler ??= compileTailwind(

@@ -79,7 +79,6 @@
     "@radix-ui/react-dialog": "catalog:",
     "@radix-ui/react-select": "catalog:",
     "@radix-ui/react-tooltip": "catalog:",
-    "@smsunarto/bb-plugin-monokai": "workspace:*",
     "@testing-library/react": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",

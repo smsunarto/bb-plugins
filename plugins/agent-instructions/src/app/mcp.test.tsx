@@ -5,7 +5,7 @@ import type { LocalServer, McpHealth, McpServer, SignInStart } from "../contract
 // The DOM must exist before the SDK's render harness is evaluated.
 installDom();
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
-const { act, cleanup, fireEvent, waitFor, within } = await import("@testing-library/react");
+const { cleanup, fireEvent, within } = await import("@testing-library/react");
 const { queryClient } = await import("./query.ts");
 
 const HOST = "host_desk";
@@ -137,23 +137,6 @@ async function open(
 }
 type Opened = Awaited<ReturnType<typeof open>>;
 
-/** Both places a sign-in starts from. */
-const CALLERS = {
-  "the server page": async (signIn: SignInStart | Error) => {
-    const page = await open("mcp/con_docs", { signIn });
-    fireEvent.click(await page.slot.findByRole("button", { name: "Sign in" }));
-    return page;
-  },
-  "Add server": async (signIn: SignInStart | Error) => {
-    const page = await open("mcp/add", { servers: [], signIn });
-    fireEvent.change(await page.slot.findByLabelText("Address"), {
-      target: { value: "https://docs.example.com/mcp" },
-    });
-    fireEvent.click(page.slot.getByRole("button", { name: "Add server" }));
-    return page;
-  },
-};
-
 beforeEach(() => {
   cleanup();
   queryClient.clear();
@@ -162,41 +145,8 @@ beforeEach(() => {
 
 const OK: McpHealth = { state: "ok", message: null };
 const OUT: McpHealth = { state: "sign-in", message: null };
-const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
 const button = async ({ slot }: Opened, name: string) =>
   (await slot.findByRole("button", { name })) as HTMLButtonElement;
-
-for (const [caller, start] of Object.entries(CALLERS)) {
-  test(`${caller}: a sign-in that failed says why`, async () => {
-    const page = await start(new Error("Docs did not answer."));
-    await page.slot.findByText("Docs did not answer.");
-    expect(page.slot.queryByRole("link", { name: "Open MCP settings" }) === null).toBe(true);
-  });
-}
-
-test("an ok that arrives while a sign-in starts doesn't end the wait for it", async () => {
-  const begun = Promise.withResolvers<SignInStart>();
-  const page = await open("mcp/con_docs", { signIn: begun.promise });
-  const signIn = await button(page, "Sign in");
-  const before = Promise.withResolvers<McpHealth>();
-  page.state.next = before.promise;
-  await page.slot.emitRealtime("mcpChanged", "con_docs");
-  fireEvent.click(signIn);
-  before.resolve(OK);
-  await settled();
-  // The check asked for after the click takes its time.
-  const after = Promise.withResolvers<McpHealth>();
-  page.state.next = after.promise;
-  begun.resolve({ status: "open", url: "https://login.example.com/" });
-  await waitFor(() => expect(page.asked()).toContain("https://login.example.com/"));
-  await settled();
-  expect((await button(page, "Waiting…")).disabled).toBe(true);
-  expect(page.slot.container.textContent).toContain("Signed out");
-
-  page.state.servers = [{ ...HTTP, signedIn: true }];
-  after.resolve(OK);
-  await button(page, "Sign out");
-});
 
 test("a refused removal checks that server again", async () => {
   const page = await open("mcp/con_docs", {

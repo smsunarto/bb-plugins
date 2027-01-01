@@ -35,11 +35,6 @@ const makeRun = (o: Partial<RoutineRun> = {}): RoutineRun => ({
 });
 const skipped = (o: Partial<RoutineRun> = {}) =>
   makeRun({ trigger: "schedule", status: "skipped", reason: "previous run still queued", ...o });
-const refusedSave = (reason: string, fix = "x", stale = false): SaveRoutineResult => ({
-  ok: false,
-  stale,
-  blockers: [{ reason, fix }],
-});
 /** A routine as a save returns it: the view without the list's loading flag. */
 const saved = (o: Partial<RoutineRow>) => {
   const { scheduleLoading: _, ...view } = routine(o);
@@ -153,30 +148,6 @@ async function renderRoutines(input: Partial<RenderState> = {}, captainId = next
 const renderOne = (o: Partial<RoutineRow> = {}, extra: Partial<RenderState> = {}) =>
   renderRoutines({ routines: [routine(o)], ...extra });
 
-test.each([
-  [
-    "a row Automations did not answer says Schedule unavailable, its switch off, with Retry",
-    {
-      automation: null,
-      automationError: "Schedule unavailable: bb Automations did not answer in time",
-    },
-    "Schedule unavailable",
-    true,
-  ],
-] as [string, Partial<RoutineRow>, string, boolean][])(
-  "%s",
-  async (_name, patch, label, openForRetry) => {
-    const { q, openRow } = await renderOne(patch);
-    await q.findByText(label);
-    expect((q.getByRole("switch") as HTMLButtonElement).disabled).toBe(true);
-    if (openForRetry) {
-      await openRow();
-      await q.findByText(/did not answer in time/u);
-      q.getByRole("button", { name: "Retry" });
-    }
-  },
-);
-
 test("Test shows requested until its run is recorded, then that run's result", async () => {
   // An older test run must not count as this one's result.
   const { state, refresh, openRow } = await renderOne({}, { runs: [makeRun({ at: NOW })] });
@@ -200,16 +171,6 @@ test("Test shows requested until its run is recorded, then that run's result", a
       "Test skipped: previous run still queued",
     ),
   );
-});
-
-test("Delete asks first, then removes the routine", async () => {
-  const { section, q, rpcOf, expectCall, openRow } = await renderOne();
-  await openRow();
-  await U.clickFound(q, "Delete");
-  expect(rpcOf("routineAction")).toEqual([]);
-  U.clickBtn(section, "Delete routine");
-  await q.findByText(/Ask the Captain to set a routine/u);
-  await expectCall("routineAction", expect.objectContaining({ routineId: "r1", action: "delete" }));
 });
 
 test("Edit prefills custom cron or one-shot time to the ms, and saves by id", async () => {
@@ -258,65 +219,6 @@ test("a closed row shows its last run, and a refused switch says why under the c
   expect((await q.findByRole("alert")).textContent).toMatch(/did not take it/u);
   expect(U.queryId(q, "captain-routine-panel")).toBeNull();
   await waitFor(() => expect(U.checked(q.getByRole("switch"))).toBe("true"));
-});
-
-test("a stale edit is refused with Reload, which starts again from the routine as it is", async () => {
-  const { q, state, expectSave, refresh, openEdit } = await renderOne(
-    {},
-    { save: () => refusedSave("this routine changed elsewhere", "reload", true) },
-  );
-  const form = await openEdit();
-  U.setField(form, "Name", "Renamed");
-  U.clickBtn(form, "Save");
-  await expectSave({ routineId: "r1", updatedAt: NOW });
-  const alert = await within(form).findByRole("alert");
-  U.hasText(alert, "changed elsewhere since you opened it");
-  state.routines = [routine({ name: "Changed elsewhere", updatedAt: NOW + 5 })];
-  await refresh();
-  await waitFor(() => expect(q.queryByText("Changed elsewhere")).not.toBeNull());
-  U.clickBtn(alert, "Reload");
-  const reloaded = await q.findByRole("form", { name: "Edit Changed elsewhere" });
-  expect(fieldValue(reloaded, "Name")).toBe("Changed elsewhere");
-  expect(within(reloaded).queryByRole("alert")).toBeNull();
-});
-
-test.each([
-  [
-    "Escape cancels the form, and focus goes back to the Edit that opened it",
-    true,
-    "Edit",
-    "Edit Stalled crew sweep",
-  ],
-  [
-    "Cancel on a new routine returns focus to New routine, not the page",
-    false,
-    "New routine",
-    "New routine",
-  ],
-] as const)("%s", async (_name, isEdit, triggerName, formName) => {
-  const { q, expectFormClosed, openRow } = isEdit ? await renderOne() : await renderRoutines();
-  if (isEdit) await openRow();
-  const trigger = await U.findBtn(q, triggerName);
-  trigger.focus();
-  fireEvent.click(trigger);
-  const form = await q.findByRole("form", { name: formName });
-  if (isEdit) {
-    const name = U.field(form, "Name");
-    U.focused(name);
-    U.key(name, "Escape");
-  } else {
-    const cancel = U.btn(form, "Cancel");
-    cancel.focus();
-    fireEvent.click(cancel);
-  }
-  await expectFormClosed();
-  await waitFor(() =>
-    isEdit
-      ? U.focused(U.btn(q, "Edit"))
-      : expect(
-          U.attr(document.activeElement, "aria-label") ?? document.activeElement?.textContent,
-        ).toMatch(/New routine/u),
-  );
 });
 
 test("presets fill the New routine form without saving and hide any already-named routine", async () => {

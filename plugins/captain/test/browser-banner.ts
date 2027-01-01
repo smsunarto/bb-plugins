@@ -1,5 +1,5 @@
 /**
- * The real banner, live in a page: `double-tap.test.ts` bundles this file and taps on what it draws.
+ * The real banner, live in a page: `moved-buttons.test.ts` bundles this file and presses what it draws.
  * It takes the reads of a fake server and keeps the calls the banner makes.
  */
 import { createElement } from "react";

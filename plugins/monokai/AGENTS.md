@@ -47,14 +47,14 @@
 - `app/plugin-page-marker.ts` sets `data-monokai-plugin-page` on bb's `[data-app-content-shell]` while it holds a `[data-testid="plugin-panel-body"]`. bb marks no route on the page, and a plugin page's wrappers clip it above the shell's home-indicator padding.
 - On a phone the theme moves the shell's bottom padding onto the page body and publishes it as `--plugin-page-bottom-inset`. A page opts in by pulling its root into that padding with a matching negative margin and padding its own scroll end; a page that does not still clears the indicator.
 - The script observes only at the theme's compact width, `(max-width: 767px)`, and starts or stops when the window crosses it with a page open.
-- Route sidebars (Settings, Plugins, Skills, a plugin's nav panel) reserve the home indicator once, with their column's own end padding, and publish `--sidebar-list-bottom-inset: 0px`. A plugin sidebar that scrolls its own list fills the column's content box, which already ends above the strip. `test/panel-chat.test.ts` checks the last row's position in Chromium.
+- Route sidebars (Settings, Plugins, Skills, a plugin's nav panel) reserve the home indicator once, with their column's own end padding, and publish `--sidebar-list-bottom-inset: 0px`. A plugin sidebar that scrolls its own list fills the column's content box, which already ends above the strip.
 - Private contracts: `[data-app-content-shell]`, `[data-testid="plugin-panel-body"]`, and bb's `--bb-content-bottom-inset` on the shell. `test/plugin-page-marker.test.ts` covers mount, navigation, and disposal; recheck in a browser at phone size after bb upgrades.
 
 ## Phone right panel chats
 
 - `app/plugin-page-marker.ts` also sets `data-monokai-panel-chat` on `[data-testid="secondary-panel-shelf"]` while its open tab is a chat: any `[data-thread-window]`, or a tab named in `PANEL_CHAT`. Add a new chat tab there when it can show without a conversation, or its panel changes color as the conversation loads. A conversation in a `<dialog>`, such as Source Control's Ask box over its Review tab, does not count, open or closed. Any other conversation does, so a tab that shows one beside other content needs an exclusion.
 - While marked, the theme draws the panel like the main chat: `--background` from the status bar to the bottom edge, the page's card fills above the composer, and the composer at the main chat's height. The panel keeps bb's bottom padding, which follows the keyboard (`--bb-safe-area-bottom`); every other tab runs under the home indicator and reads `--bb-panel-bottom-inset`, which does not.
-- `test/panel-chat.test.ts` compares both chats in Chromium with bb's layout and stacking copied into the fixture; recheck in a browser at phone size after bb upgrades.
+- Compare both chats in a browser at phone size after changing these rules, and after bb upgrades.
 
 ## Phone footer column
 

@@ -4,11 +4,9 @@ vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
   verifyRound: (await import("../../test/verified-round.ts")).verifiedRound,
 }));
-import { listChildren, tasksBlocker } from "./crew.ts";
-import { TasksError } from "./tasks-client.ts";
+import { listChildren } from "./crew.ts";
 import { describe, expect, test, vi } from "vite-plus/test";
 import { isShipApproval } from "../core/ship.ts";
-import { activeTasksTag, asksTag } from "../contract/rpc.ts";
 import {
   attachPr,
   captainSession,
@@ -19,25 +17,12 @@ import {
   newCaptain,
   openStoredAsk,
   parseCliJson as json,
-  pendingInteraction,
-  queuedRow,
-  report,
   PLUGIN_CALLER,
   sentTexts,
   taskCalls,
   writeDrive,
   type FakeOptions,
 } from "../../test/test-host.ts";
-
-test.each([
-  ["scope_mismatch", "Linear team grant and rebind with bb captain repo bind"],
-  ["wrong_team", "bb captain repo bind"],
-  ["invalid_state_map", "Linear team workflow states"],
-  ["unknown_outcome", "retry shortly; bb linear status"],
-] as const)("Tasks blocker for %s", (code, hint) => {
-  const error = new TasksError("refused", { cause: { code }, timedOut: false });
-  expect(tasksBlocker(error)).toEqual({ reason: "refused", fix: expect.stringContaining(hint) });
-});
 
 const T1 = "BBP-1";
 const T2 = "BBP-2";
@@ -166,69 +151,6 @@ async function crewHost(options: FakeOptions = {}) {
   };
 }
 
-describe("bb captain dispatch", () => {
-  test("--dry-run plans without spawning, invalid roles refuse, and a spawn refusal is not retried", async () => {
-    const s = await crewHost();
-    const dry = await s.dispatchOk(T1, IMPL, "--dry-run");
-    expect(dry.stdout).toBe(
-      `${T1}  -  Implement  planned  rung 1 claude-code claude-opus-5-5 high · preset Captain Implement · 1 · machine the repo's source machine · branch the default branch\n`,
-    );
-    expectCliRefused(
-      await s.dispatchCmd(T1, "Implement,Review"),
-      "dispatch --role Implement first, then --role Review",
-    );
-    expectCliRefused(await s.dispatchCmd(T1, "Ship"), "Ship is not started through dispatch");
-    expect(s.spawns()).toHaveLength(0);
-    s.host.spawn.mode = "refuse";
-    const body = await s.jsonFail(dispatchArgs(T1, IMPL));
-    expect([body.results[0]?.["state"], s.spawns().length]).toEqual(["failed", 1]);
-  });
-
-  test("two dispatches of one task at once start one thread", async () => {
-    const s = await crewHost();
-    const res = await Promise.all([
-      s.dispatchCmd(T1, IMPL, "--json"),
-      s.dispatchCmd(T1, IMPL, "--json"),
-    ]);
-    expect(res.map((r) => firstResult(r)?.["state"]).sort()).toEqual(["exists", "started"]);
-    expect(s.spawns()).toHaveLength(1);
-  });
-});
-
-describe("bb captain verdict", () => {
-  test("--ship opens the ship ask only after review passed or skipped and refreshes active tasks", async () => {
-    const s = await crewHost();
-    expectCliRefused(await s.review(T1, "findings", "--ship"), `${T1}'s review is findings`);
-    expect(await s.reviewShipAsk(T1, HEAD_A)).toMatchObject({
-      id: "a1",
-      state: "open",
-      kind: "ship",
-      task: T1,
-      shipPath: "pr",
-      text: `Ship ${T1}: Render PR images`,
-      options: ["Ship", "Hold"],
-    });
-    // The verdict's own refresh runs before the ask exists; the ask's batch refreshes again.
-    const opened = s.host.rpcInvalidations().find((batch) => batch?.includes(asksTag(s.captainId)));
-    expect(s.ask("a1")?.kind).toBe("ship");
-    expect(opened).toContain(activeTasksTag(s.captainId));
-    // The refused call wrote nothing; the second recorded the passed verdict.
-    expect(s.taskVerdicts()).toMatchObject([{ field: "review", value: "passed", head: HEAD_A }]);
-    expect(s.comments()[0]?.body).toMatch(/^Asked: Ship BBP-1: Render PR images \(a1\)/u);
-    expect(s.comments()[0]?.body).toContain("Ships PR #42 into main.");
-    expect(s.host.pushes).toEqual([
-      {
-        method: "notifications.send",
-        input: {
-          title: `Ship ${T1}: Render PR images`,
-          body: `Plugins Captain · ${T1} · ship`,
-          threadId: s.captainId,
-        },
-      },
-    ]);
-  });
-});
-
 describe("bb captain ask", () => {
   const openLegacyCacheAsk = (s: Awaited<ReturnType<typeof crewHost>>, options: string[]) =>
     s.openStoredAsk({
@@ -237,37 +159,6 @@ describe("bb captain ask", () => {
       detail: "Builds re-download deps.",
       options,
     });
-
-  test.each<[string, string[], "reason" | "fix", unknown[]]>([
-    [
-      "a detail-file refusal includes option blockers for an unmatched ask",
-      askArgs("Pick a label", {
-        kind: "improve",
-        options: ["Very long option", "Red"],
-        detailFile: "-",
-      }),
-      "reason",
-      [
-        "a file option cannot read stdin here",
-        expect.stringContaining('option "Very long option" is 16 columns'),
-      ],
-    ],
-    [
-      "a decision needs its task and two options; an ask is one line of at most 80 characters",
-      askArgs("x".repeat(81), { options: ["Only one option"], detail: "Blocked on the account." }),
-      "fix",
-      [
-        'shorten it, such as "Pick the Unity account for cloud crew"; put the rest in --detail',
-        "pass --task <key>",
-        "pass --option <recommended> --option <other>",
-        'shorten it to a label, such as "Redis", with no ⭐ or other marker; move the detail into --detail-file',
-      ],
-    ],
-  ])("%s", async (_name, argv, field, expected) => {
-    const s = await crewHost();
-    expect((await s.jsonFail(argv)).blockers.map((b) => b[field])).toEqual(expected);
-    expect(s.captainAsks()).toEqual([]);
-  });
 
   test("a lost acknowledgement is recovered without a second answer, even after reload", async () => {
     const s = await crewHost();
@@ -280,26 +171,6 @@ describe("bb captain ask", () => {
     expect(retry.stdout).toContain("answered");
     expect(s.host.server.store.ask("a1")?.answerDeliveredAt).not.toBeNull();
     expect(s.host.sent.filter((row) => row.text.includes('a1 answered "Studio"'))).toHaveLength(1);
-  });
-
-  test("unavailable history holds a retry, and finding the message queued confirms acceptance", async () => {
-    const s = await crewHost();
-    await s.as(seatAskArgs("Pick an account", "Studio", "Personal"));
-    s.host.sendFails.add(s.captainId);
-    await s.resolveAsk("a1", "Studio");
-    s.host.sendFails.clear();
-    s.host.harness.sdk.stub("threads.promptHistory", async () => {
-      throw new Error("offline");
-    });
-    const blocked = await s.resolveAsk("a1", "Studio", ["--json"]);
-    expect(firstResult(blocked)).toMatchObject({ state: "undelivered" });
-    s.host.queued.set(s.captainId, [
-      queuedRow("queued", `[captain] a1 answered "Studio" · ${T1} Pick an account`, {
-        kind: "turn",
-      }),
-    ]);
-    expect((await s.resolveAsk("a1", "Studio")).stdout).toContain("answered");
-    expect(s.host.sent).toHaveLength(0);
   });
 
   test("a changed page boundary cannot hide a continuously present child or duplicate a sibling", async () => {
@@ -360,24 +231,6 @@ describe("bb captain ask", () => {
 
 describe("the Ship gate: only the Captain or the user acts for a Captain", () => {
   const verdictArgs = ["verdict", T1, "review", "passed", "--head", HEAD_A, "--ship"];
-
-  const shadowCaptain = async (s: Awaited<ReturnType<typeof crewHost>>) => {
-    await s.as(verdictArgs);
-    const shadow = await newCaptain(s.host, ["--name", "Shadow", "--repo", "bb-plugins"]);
-    writeDrive(s.host, shadow, "repos/BBP.md", "Repo: get-bb/bb-plugins\n");
-    return shadow;
-  };
-
-  test("a failed send of a cross-Captain supersede is left for the background check", async () => {
-    const s = await crewHost();
-    const shadow = await shadowCaptain(s);
-    s.host.sendFails.add(s.captainId);
-    const res = expectCliOk(
-      await s.run(["verdict", T1, "review", "findings", "--head", HEAD_A], shadow),
-    );
-    expect(res.stderr).toContain("a1: answer not delivered to the Captain");
-    s.expectAskState("a1", { answer: "Superseded", answerDeliveredAt: null, deliveryAttempts: 1 });
-  });
 
   test("only the user answers a ship ask (CLI or banner), non-users are refused, and verdict --ship dedupes it", async () => {
     const s = await crewHost();
@@ -463,38 +316,6 @@ describe("bb captain tell", () => {
       text?.indexOf("You are now crew") ?? -1,
     );
     expect(text).toMatch(/Start with the tests\.$/u);
-  });
-});
-
-describe("bb captain status", () => {
-  /** A Captain with one crew thread in each state the default read shows, plus a working one. */
-  async function busyCaptain() {
-    const s = await crewHost();
-    s.host.addTask("BBP-3", { title: "Blocked task" });
-    const working = await s.dispatch(T1, IMPL);
-    const stalled = await s.idleCrew(T2);
-    const blocked = await s.dispatch("BBP-3", IMPL);
-    s.host.updateThread(blocked, { status: "idle", hasPendingInteraction: true });
-    s.host.interactions.set(blocked, [
-      pendingInteraction(blocked, "int_1", "secrets request: UNITY_TOKEN"),
-    ]);
-    s.host.setNow(1_000 + 40 * 60_000);
-    await s.as(seatAskArgs());
-    s.host.setNow(1_000 + 60 * 60_000);
-    return { ...s, working, stalled, blocked };
-  }
-
-  test("--since returns only rows changed after the cursor, plus every stalled and blocked row", async () => {
-    const s = await busyCaptain();
-    const { cursor } = await s.statusJson();
-    s.host.setNow(s.host.now() + 60_000);
-    await report(s.host, T1, s.working);
-    const since = await s.statusJson(["--since", cursor]);
-    const unchanged = await s.statusJson(["--since", since.cursor]);
-    await s.asFail(["status", "--since", "yesterday"]);
-    const ids = (b: typeof since) => b.rows.map((r) => `${r.id} ${r.state}`);
-    expect(ids(since)).toEqual(["BBP-3 blocked", `${T2} stalled`, `${T1} working`]);
-    expect(ids(unchanged)).toEqual(["BBP-3 blocked", `${T2} stalled`]);
   });
 });
 

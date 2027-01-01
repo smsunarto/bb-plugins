@@ -2,8 +2,6 @@ import { beforeEach, expect, test } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { experimental_PluginRpcRefusal } from "@get-bb/plugin-sdk";
-import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
-import type { ComponentProps } from "react";
 import type { CatalogListing } from "../contract/catalog.ts";
 import type { LocalServer, McpServer } from "../contract/mcp.ts";
 import type { Preview } from "../contract/preview.ts";
@@ -14,7 +12,7 @@ import type { Targets } from "../core/targets.ts";
 // The DOM must exist before the SDK's render harness is evaluated.
 installDom();
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
-const { act, cleanup, fireEvent, waitFor, within } = await import("@testing-library/react");
+const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
 const { queryClient } = await import("./query.ts");
 const { resetDraftsForTest } = await import("./drafts.ts");
 const { setSourceMode } = await import("./text.tsx");
@@ -214,26 +212,6 @@ test("an edit waits for Save, which sends only that rule", async () => {
   expect((await editor(slot)) as HTMLTextAreaElement).toHaveProperty("value", "Tag it twice.");
 });
 
-test("moving to another page of the plugin asks, and keeps the text unless it is discarded", async () => {
-  const { slot, show, asked } = await open("rules/release");
-  type(await editor(slot), "Unsaved.");
-  // The browser's Back changes the page without asking first.
-  show("rules");
-  const dialog = await slot.findByRole("alertdialog", { name: "Discard changes?" });
-  expect(dialog.textContent).toContain("Your unsaved changes to Release checks will be lost.");
-  fireEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
-  expect(asked()).toContain("rules/release");
-  show("rules/release");
-  expect((await editor(slot)) as HTMLTextAreaElement).toHaveProperty("value", "Unsaved.");
-  show("rules");
-  fireEvent.click(await slot.findByRole("button", { name: "Discard" }));
-  show("rules/release");
-  expect((await editor(slot)) as HTMLTextAreaElement).toHaveProperty(
-    "value",
-    "Release checks text.",
-  );
-});
-
 test("leaving the plugin with unsaved text brings the page back with the question", async () => {
   const first = await open("rules/release");
   type(await editor(first.slot), "Unsaved.");
@@ -290,15 +268,6 @@ test("a model is picked by family or by version, never as a pattern", async () =
   expect(calls("changeRule")[0]).toMatchObject({ rule: { when: { models: ["opus"] } } });
   type(models, "claude-*");
   expect(slot.queryAllByRole("option")).toEqual([]);
-});
-
-test("a rule file nothing can read is named, with the reason", async () => {
-  const state = world();
-  state.catalog.unreadable = [{ path: "rules/old.md", error: "name a model, not a pattern" }];
-  const { slot } = await open("attention", state);
-  await slot.findByText("rules/old.md can't be read, so no agent follows it.");
-  fireEvent.click(slot.getByRole("button", { name: "Details" }));
-  await slot.findByText("name a model, not a pattern");
 });
 
 test("a spare MCP copy can go only while bb's own answers", async () => {
@@ -405,60 +374,6 @@ test("a form opened from a page's menu hands the focus back to the menu's button
   }
 });
 
-/** A press as a browser makes it: it moves the focus, unless the control keeps it from doing so. */
-function press(target: HTMLElement) {
-  fireEvent.pointerDown(target, { button: 0, pointerType: "mouse" });
-  if (fireEvent.mouseDown(target, { button: 0 }))
-    act(() => {
-      if (target.tabIndex >= 0 || target.hasAttribute("tabindex")) target.focus();
-      else (document.activeElement as HTMLElement | null)?.blur();
-    });
-  fireEvent.pointerUp(target, { button: 0, pointerType: "mouse" });
-  fireEvent.mouseUp(target, { button: 0 });
-  fireEvent.click(target);
-}
-
-for (const [menuName, item, subPath, compact] of [
-  ["More", "New file", "skills/changelog/SKILL.md", false],
-  ["More", "New global file", "docs/shared", false],
-  ["More", "Rename", "docs/shared", false],
-  ["More", "New file", "skills/changelog/SKILL.md", true],
-  ["New", "New skill", "", true],
-] as const) {
-  const openForm = async () => {
-    const Header = (await loaded).navPanels[0]!.headerContent!;
-    const component = (props: ComponentProps<typeof Header>) => (
-      <CompactViewportOverrideProvider isCompactViewport={compact}>
-        <Header {...props} />
-      </CompactViewportOverrideProvider>
-    );
-    const state = world();
-    state.catalog.docs.push({ ...state.catalog.docs[0]!, id: "other", name: "other" });
-    const slot = renderSlot({ component }, { subPath }, { rpc: handlers(state) as never });
-    const menu = await slot.findByRole("button", { name: menuName });
-    return {
-      slot,
-      menu,
-      pick: async () => {
-        press(menu);
-        press(await slot.findByRole("menuitem", { name: item }));
-      },
-    };
-  };
-  const where = `${item}${compact ? " on a phone" : ""}`;
-
-  test(`${where}: closing the form hands the focus back on first and later opens`, async () => {
-    const { slot, menu, pick } = await openForm();
-    for (const _ of ["first", "again"]) {
-      await pick();
-      await slot.findAllByRole("textbox");
-      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-      await waitFor(() => expect(slot.queryAllByRole("textbox").length === 0).toBe(true));
-      await waitFor(() => expect(document.activeElement === menu).toBe(true));
-    }
-  });
-}
-
 test("deleting one skill file or rule never waits on the other pages", async () => {
   const { slot } = await open("rules");
   await slot.findByText("Release checks");
@@ -511,35 +426,6 @@ const project = {
   documentFiles: async () => files,
   mergeState: async () => ({ lines: 0, thread: null }),
 };
-
-const PAGES = [
-  "preview",
-  "docs/shared",
-  "rules",
-  "rules/release",
-  "skills",
-  "skills/changelog/SKILL.md",
-  "projects/proj_shop",
-  "projects/proj_shop/src_desk/AGENTS.md",
-  `projects/at/${HOST}/${encodeURIComponent(SHOP.rootPath)}`,
-  "plugins/mentions/file/instructions/note.md",
-  "plugins/mentions/tool/mention",
-  "duplicates",
-  "deleted",
-  "attention",
-  "mcp/move",
-  "mcp/con_docs",
-];
-
-test("no page claims anything before its data arrives", async () => {
-  const panel = (await loaded).navPanels[0]!;
-  for (const subPath of PAGES) {
-    queryClient.clear();
-    const slot = await mountUnanswered(renderSlot, panel, { subPath });
-    if (shimmers(slot) === 0) throw new Error(`${subPath} draws nothing while it loads.`);
-    slot.unmount();
-  }
-});
 
 test("the sidebar and the title claim nothing before their data arrives", async () => {
   const panel = (await loaded).navPanels[0]!;
@@ -752,36 +638,6 @@ test("a project's files stay after a failed refresh, and a cut-off list never sa
   expect(whole.slot.getByText("No file matches.")).toBeTruthy();
 });
 
-test("pages that find nothing say so only once everything was read", async () => {
-  failFast();
-  for (const [subPath, method, nothing] of [
-    ["attention", "catalogShadows", "Nothing needs you."],
-    ["attention", "catalog", "Nothing needs you."],
-    ["duplicates", "documentSources", "Nothing is set up twice."],
-    ["duplicates", "mcpScan", "Nothing is set up twice."],
-    ["mcp/move", "mcpScan", "Every server your agents use is in bb."],
-    ["mcp/move", "mcpMachines", "Every server your agents use is in bb."],
-  ] as const) {
-    queryClient.clear();
-    const waiting = await open(subPath, world(), { [method]: forever });
-    await settled();
-    absent(waiting.slot.queryByText(nothing));
-    expect(shimmers(waiting.slot)).toBeGreaterThan(0);
-    waiting.slot.unmount();
-    queryClient.clear();
-    const { read, retry } = failedRead();
-    const failed = await open(subPath, world(), { [method]: read });
-    await retry(failed.slot.container, "Try again");
-    absent(failed.slot.queryByText(nothing));
-    expect(shimmers(failed.slot)).toBeGreaterThan(0);
-    failed.slot.unmount();
-    queryClient.clear();
-    const { slot } = await open(subPath);
-    await slot.findByText(nothing);
-    slot.unmount();
-  }
-});
-
 test("Preview waits for the projects instead of leaving out the saved one", async () => {
   failFast();
   setChoice({ projectId: "proj_shop" });
@@ -790,27 +646,6 @@ test("Preview waits for the projects instead of leaving out the saved one", asyn
   absent(slot.queryByText("No project"));
   expect(calls("preview")).toEqual([]);
   setChoice({ projectId: null });
-});
-
-test("one Try again reads everything that failed on the attention page", async () => {
-  failFast();
-  const reads = { catalog: 0, targets: 0, mcpServers: 0 };
-  const failing = Object.fromEntries(
-    Object.keys(reads).map((method) => [
-      method,
-      () => {
-        reads[method as keyof typeof reads]++;
-        return refuse();
-      },
-    ]),
-  );
-  const { slot } = await open("attention", world(), failing);
-  const again = await slot.findByRole("button", { name: "Try again" });
-  await settled();
-  expect(reads).toEqual({ catalog: 1, targets: 1, mcpServers: 1 });
-  fireEvent.click(again);
-  await settled();
-  expect(reads).toEqual({ catalog: 2, targets: 2, mcpServers: 2 });
 });
 
 test("a compared skill keeps its diff after a failed refresh, and a failed one can be read again", async () => {

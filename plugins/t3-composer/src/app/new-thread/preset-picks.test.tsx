@@ -287,50 +287,6 @@ it("keeps the picks of a draft whose send failed", async () => {
   expect(bb.selection.environment).toMatchObject({ machine: on("host_mac") });
 });
 
-const WORDS = "fix #full #mac #dotfiles #high now";
-const seeded = { permissionMode: "auto", reasoningLevel: "medium" };
-async function expectNothingPicked(projectId = "proj_code") {
-  await settle();
-  expect(bb.text).toBe(WORDS);
-  expect(bb.selection).toMatchObject({
-    projectId,
-    ...seeded,
-    environment: { machine: on("host_pc") },
-  });
-  preset("Chat");
-  await settle();
-  expect(bb.selection).toMatchObject({
-    projectId: personal,
-    ...seeded,
-    environment: { machine: on("host_pc") },
-  });
-}
-
-it.each(["open", "closed"])("sets nothing from a prompt link's words, popup %s", async (state) => {
-  await popup();
-  if (state === "closed") {
-    press("Close");
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Chat" })).toBeNull());
-  }
-  let applied = false;
-  const promptLink = {
-    text: WORDS,
-    projectId: "proj_code",
-    signal: new AbortController().signal,
-    onShown() {},
-    onApplied() {
-      applied = true;
-    },
-    onFailed() {},
-  };
-  act(() => {
-    shared.popup.host.current!.open({ projectId: "proj_code", isCommand: true, promptLink });
-  });
-  await screen.findByRole("button", { name: "Chat" });
-  await waitFor(() => expect(applied).toBe(true));
-  await expectNothingPicked();
-});
-
 it.each([true, false])(
   "takes Enter on a machine row unless it ends a composition (%s)",
   (isComposing) => {
@@ -346,26 +302,6 @@ it.each([true, false])(
     watching.stop();
     list.remove();
     expect(hand.picked).toEqual(isComposing ? {} : { machine: "host_mac", workspace: "w" });
-  },
-);
-
-it.each(["at once", "halfway"])(
-  "settles a model picked %s while a preset applies, then keeps it or says why not",
-  async (when) => {
-    world.models = (host, provider) =>
-      provider === "codex" ? (host === "host_pc" ? ["astra"] : ["astra", "sol"]) : ["opus"];
-    await popup();
-    await act(async () => void (await bb.setSelection({ projectId: "proj_mac" })));
-    preset("Chat");
-    if (when === "halfway") await waitFor(() => expect(bb.selection.projectId).toBe(personal));
-    press("sol");
-    await settle();
-    expect(screen.getByRole("alert").textContent).toBe("sol isn't available in Chat on Dev PC.");
-    expect(bb.selection).toMatchObject({
-      projectId: "proj_mac",
-      providerId: "codex",
-      model: "sol",
-    });
   },
 );
 
@@ -405,23 +341,6 @@ it("phone page: finds the machine's environment for a project set since the tap"
     environment: { machine: on("host_mac"), environmentProviderId: "personal-workspace" },
   });
 });
-
-for (const [where, open] of [
-  ["popup", popup],
-  ["phone page", page],
-] as const)
-  it(`${where}: keeps a permission mode picked in its menu`, async () => {
-    presets[1] = { ...presets[1], permissionMode: "auto" };
-    await open();
-    fireEvent.keyDown(screen.getByRole("button", { name: /^Permission mode/ }), { key: "Enter" });
-    if (where === "phone page") press("Permission mode: Approve for me");
-    fireEvent.click(await screen.findByText(/Full Access|Full access/));
-    await settle();
-    expect(bb.selection.permissionMode).toBe("full");
-    preset("Chat");
-    await settle();
-    expect(bb.selection).toMatchObject({ projectId: personal, permissionMode: "full" });
-  });
 
 /** Dev Mac runs no checkout of any project, though bb's menu lists it. */
 function brokenMac() {

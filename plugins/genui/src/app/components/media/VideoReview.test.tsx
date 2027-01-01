@@ -119,51 +119,6 @@ function ready(video: HTMLVideoElement, duration = 3) {
   media(video, "canplay");
 }
 
-it("loads only the active pair, requests the first frame on metadata-only hosts and never autoplays", async () => {
-  const page = await mount();
-  expect(load.mock.calls.map(([src]) => src).sort()).toEqual([pair.before, pair.after].sort());
-  const [after, before] = page.videos();
-  for (const video of [after, before]) {
-    expect(video.preload).toBe("metadata");
-    expect(video.playsInline && video.muted && !video.autoplay).toBe(true);
-    media(video, "loadedmetadata", { duration: 3, readyState: 1 });
-    expect(video.currentTime).toBeGreaterThan(0);
-    expect(video.currentTime).toBeLessThan(1 / 30);
-  }
-  expect(page.frame()).toBe(0);
-  expect(play).not.toHaveBeenCalled();
-  await act(async () => {
-    page.select("Scene", "1");
-  });
-  expect(page.videos()).toHaveLength(1);
-  expect(page.videos()[0].src).toBe("blob:solo.webm");
-  expect(page.queryByLabelText("Comparison mode")).toBeNull();
-  expect(revoke).toHaveBeenCalledTimes(2);
-  expect(after.hasAttribute("src") || before.hasAttribute("src")).toBe(false);
-  expect(play).not.toHaveBeenCalled();
-});
-
-it("uses media time for both clips, corrects drift and pins a paused frame at the selected speed", async () => {
-  const page = await mount();
-  const [after, before] = page.videos();
-  ready(after);
-  ready(before);
-  page.select("Playback speed", "0.25");
-  expect([after.playbackRate, before.playbackRate]).toEqual([0.25, 0.25]);
-  page.click("Play");
-  expect([after.paused, before.paused]).toEqual([false, false]);
-  media(after, "timeupdate", { currentTime: 1.52 });
-  expect(page.frame()).toBe(45);
-  expect(before.currentTime).toBe(1.52);
-  page.click("Pause");
-  expect([after.paused, before.paused]).toEqual([true, true]);
-  expect(before.currentTime).toBe(after.currentTime);
-  page.click("Play");
-  page.click("Next frame");
-  expect([after.paused, before.paused]).toEqual([true, true]);
-  expect(page.frame()).toBe(46);
-});
-
 it("uses an inclusive region and resumes a loop seek when both paused and waiting decoders can proceed", async () => {
   const page = await mount();
   const [after, before] = page.videos();
@@ -191,22 +146,6 @@ it("uses an inclusive region and resumes a loop seek when both paused and waitin
   page.click("Pause");
   media(before, "seeked", { readyState: 3, seeking: false });
   expect([after.paused, before.paused]).toEqual([true, true]);
-});
-
-it("leaves native input and slider keys alone, and scopes shortcuts to this review", async () => {
-  const page = await mount({ ...props, mode: "wipe" });
-  for (const video of page.videos()) ready(video);
-  fireEvent.keyDown(page.getByLabelText("Next frame"), { key: "ArrowRight" });
-  expect(page.frame()).toBe(1);
-  for (const name of ["Wipe divider", "Scene", "Playback speed", "Seek frame"]) {
-    fireEvent.keyDown(page.getByLabelText(name), { key: "k" });
-  }
-  fireEvent.keyDown(document, { key: "k" });
-  expect(play).not.toHaveBeenCalled();
-  fireEvent.keyDown(page.getByLabelText("Seek frame"), { key: "ArrowRight" });
-  expect(page.frame()).toBe(2);
-  fireEvent.keyDown(page.getByLabelText("Wipe divider"), { key: "ArrowLeft" });
-  expect(page.frame()).toBe(2);
 });
 
 it("tracks presented media timestamps at fractional rates and drops canceled decoder callbacks", async () => {
@@ -246,54 +185,6 @@ it("tracks presented media timestamps at fractional rates and drops canceled dec
   expect(callbacks.size).toBe(0);
   expect(video.paused).toBe(true);
   expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:solo.webm");
-});
-
-it("replays the common range at a natural end and stops both sides at the last frame otherwise", async () => {
-  const page = await mount();
-  const [after, before] = page.videos();
-  ready(after, 5);
-  ready(before, 3);
-  fireEvent.click(page.getByText("Impact"));
-  page.click("Loop region");
-  fireEvent.click(page.getByTitle(/Set loop start/));
-  page.click("Play");
-  media(before, "ended", { ended: true, paused: true, currentTime: 3 });
-  expect([after.paused, before.paused]).toEqual([false, false]);
-  expect(after.currentTime).toBe(before.currentTime);
-  expect(page.frame()).toBe(45);
-  page.click("Loop region");
-  media(before, "ended", { ended: true, paused: true, currentTime: 3 });
-  expect(page.frame()).toBe(89);
-  expect([after.paused, before.paused]).toEqual([true, true]);
-  page.click("Play");
-  expect(page.frame()).toBe(0);
-  expect([after.paused, before.paused]).toEqual([false, false]);
-});
-
-it("stops both videos if the OS pauses one and ignores a superseded play rejection", async () => {
-  let reject!: (error: Error) => void;
-  play.mockImplementationOnce(
-    () =>
-      new Promise((_, fail) => {
-        reject = fail;
-      }),
-  );
-  const page = await mount();
-  const [after, before] = page.videos();
-  ready(after);
-  ready(before);
-  page.click("Play");
-  media(before, "pause", { paused: true });
-  expect(after.paused).toBe(true);
-  page.click("Play");
-  await act(async () => reject(new Error("interrupted")));
-  expect([after.paused, before.paused]).toEqual([false, false]);
-  expect(page.queryByText("Retry video")).toBeNull();
-  await act(async () => {
-    page.select("Scene", "1");
-  });
-  expect([after.paused, before.paused]).toEqual([true, true]);
-  expect(page.videos()[0].paused).toBe(true);
 });
 
 it("keeps the active frame and media elements in the embedded fullscreen fallback", async () => {

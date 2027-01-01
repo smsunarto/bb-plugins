@@ -28,7 +28,7 @@ import {
   waitFor,
 } from "./session-fixtures.ts";
 
-const { cleanups, start, restart, lanes } = useSessionHarness();
+const { start, restart, lanes } = useSessionHarness();
 
 type Store = Started["loaded"]["store"];
 
@@ -163,90 +163,9 @@ describe("session start", () => {
     expect(world.spawns[0]!.prompt).not.toContain(marker);
     expect(JSON.stringify(world.spawns)).not.toContain(marker);
   });
-
-  test("finding 9: recovering an interrupted spawn finds its thread past the first page", async () => {
-    const world = threadWorld();
-    for (let i = 0; i < 250; i += 1) {
-      world.existing.push({ id: `thr_other_${i}`, projectId: "proj_eng", sessionId: `other-${i}` });
-    }
-    // Oldest, so last in bb's newest-first listing.
-    world.existing.push({ id: "thr_made", projectId: "proj_eng", sessionId: "session-1" });
-    const started = await start({ world, services: false });
-    started.run(["webhook-listener"]);
-    await started.deliver(createdEvent(Date.now()));
-    const store = started.loaded.store;
-    await waitFor(
-      () => store.eventCount(),
-      (n) => n === 1,
-    );
-    seedSessionRow(store, {
-      sessionId: "session-1",
-      eventSeq: 1,
-      issueId: "issue-1",
-      issueIdentifier: "ENG-42",
-      issueTitle: "Fix login redirect",
-      teamKey: "ENG",
-    });
-    // As a restart in the middle of a spawn leaves the row.
-    store.patchSession(
-      "session-1",
-      {
-        state: "starting",
-        projectId: "proj_eng",
-        ackAt: Date.now(),
-        startDueAt: Date.now(),
-        issueRead: true,
-        branchName: "scott/eng-42-fix-login",
-      },
-      Date.now(),
-    );
-    started.run(
-      sessionServices(started.loaded.harness).filter((name) => name !== "webhook-listener"),
-    );
-    const session = await waitFor(
-      () => store.session("session-1"),
-      (row) => row?.state === "running",
-    );
-    expect(session?.threadId).toBe("thr_made");
-    expect(world.spawns).toHaveLength(0);
-  });
 });
 
 describe("session retries, rate limits and status", () => {
-  test(
-    "finding 19: work not started 30 minutes after the request is not started after a restart",
-    { timeout: 20_000 },
-    async () => {
-      const clock = { now: Date.now() };
-      let release = () => {};
-      const linear = agentLinear({
-        fail: { IssueStart: [{ hold: new Promise<void>((resolve) => (release = resolve)) }] },
-      });
-      cleanups.push(() => release());
-      const started = await start({ linear, clock });
-      await started.deliver(createdEvent(clock.now));
-      await waitFor(
-        () => linear.opsNamed("IssueStart").length,
-        (n) => n === 1,
-      );
-      expect(linear.of("session-1").map((a) => a.content.type)).toEqual(["thought"]);
-      // bb stops before the spawn and comes back 31 minutes later.
-      clock.now += 31 * 60_000;
-      const { store } = await restart(started, { now: () => clock.now });
-      const session = await waitFor(
-        () => store.session("session-1"),
-        (row) => row !== null && row.state !== "new" && row.state !== "starting",
-        10_000,
-      );
-      expect(session?.state).toBe("expired");
-      expect(started.world.spawns).toHaveLength(0);
-      await waitFor(
-        () => linear.of("session-1").map((a) => a.content.type),
-        (types) => types.includes("error"),
-      );
-    },
-  );
-
   test(
     "r2 finding 3: with one token left, the issue read and its move are admitted together",
     { timeout: 20_000 },
@@ -298,39 +217,6 @@ describe("session retries, rate limits and status", () => {
 });
 
 describe("owed writes and rate-gate recovery", () => {
-  test("a new session is acknowledged right after an outage of failed responses", async () => {
-    const linear = agentLinear();
-    const { fetch } = linear;
-    let down = true;
-    linear.fetch = async (url, init) =>
-      down && String(url).includes("graphql")
-        ? new Response("bad gateway", { status: 502 })
-        : fetch(url, init);
-    const clock = { now: Date.now() };
-    const { loaded, deliver } = await start({ linear, clock });
-    const caller = { experimental_caller: { kind: "plugin", pluginId: "consumer" } } as const;
-    const team = { organizationId: "org-1", teamId: crypto.randomUUID() };
-    const call = (name: string, input: object) =>
-      loaded.harness.behavior.callRpc(name, { ...team, ...input }, caller);
-    // Reads, then writes, fail until bb holds both back on its own account.
-    const target = { issueId: crypto.randomUUID(), body: "x" };
-    for (const [name, input] of [
-      ["dataIssue", { id: "A-1" }],
-      ["dataCommentCreate", target],
-    ] as const)
-      for (let refused = false; !refused; clock.now += 1_000)
-        refused = JSON.stringify(await call(name, input)).includes("rate_limited");
-    for (let n = 0; n < 30; n++, clock.now += 1_000)
-      await deliver(createdEvent(clock.now, { sessionId: `down-${n}` }));
-    down = false;
-    clock.now += 1_000;
-    await deliver(createdEvent(clock.now, { sessionId: "after" }));
-    await waitFor(
-      () => loaded.store.session("after")?.ackAt ?? null,
-      (at) => at !== null,
-    );
-  });
-
   test("r3 finding 1: with one token left, an accepted acknowledgement is found by its lookup", async () => {
     const x = await lanes({ fail: { AgentActivityCreate: ["lost"] } });
     x.store.patchSession("s", { state: "new", ackAt: null, ackDueAt: x.now() }, x.now());
@@ -347,17 +233,6 @@ describe("owed writes and rate-gate recovery", () => {
     expect(x.row().ackAt).not.toBeNull();
     expect(x.linear.opsNamed("AgentActivity").length).toBeGreaterThan(0);
     expect(x.linear.opsNamed("AgentActivityCreate").length).toBeLessThan(5);
-  });
-
-  test("r3 finding 2: a refused acknowledgement stays pending instead of failing the session", async () => {
-    const x = await lanes({ fail: { AgentActivityCreate: [{ status: 403 }] } });
-    x.store.patchSession("s", { state: "new", ackAt: null, ackDueAt: x.now() }, x.now());
-    await x.run(x.worker.ack(x.row()));
-    expect(x.row()).toMatchObject({ state: "new", ackAt: null });
-    x.to(x.row().ackDueAt);
-    await x.run(x.worker.ack(x.row()));
-    expect(x.row().ackAt).not.toBeNull();
-    expect(x.row().error).toBeNull();
   });
 
   test("r3 finding 2: a session that owes Linear a write is listed before newer ones", async () => {

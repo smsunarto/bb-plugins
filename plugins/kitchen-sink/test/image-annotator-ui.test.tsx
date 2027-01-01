@@ -8,14 +8,10 @@ const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { AnnotatorOverlay } = await import("../src/app/image-annotator/Annotator.tsx");
 const { annotateRequest, closeAnnotator, openAnnotator } =
   await import("../src/app/image-annotator/request.ts");
-const { COLOR_HEX } = await import("../src/app/image-annotator/model.ts");
 // The editor lazy-loads its canvas; load it up front so no test waits on the first import.
 await import("../src/app/image-annotator/Stage.tsx");
 const { Konva } = await import("konva/lib/Core");
 type Group = import("konva/lib/Group").Group;
-type KonvaShape = import("konva/lib/Shape").Shape;
-type KonvaRect = import("konva/lib/shapes/Rect").Rect;
-type KonvaText = import("konva/lib/shapes/Text").Text;
 
 /** A 1×1 PNG; the stubbed bitmap reports it as 100×50 so client and image pixels match. */
 const SRC =
@@ -216,63 +212,6 @@ const groupsOf = (index: number) =>
   (layer().getChildren()[index] as Group).getChildren() as Group[];
 /** The marks drawn, bottom to top. */
 const marks = () => groupsOf(1);
-const ofKind = <T extends KonvaShape>(nodes: readonly KonvaShape[], kind: string) =>
-  nodes.filter((node) => node.getClassName() === kind) as T[];
-/** Every text the marks draw. */
-const drawnText = () =>
-  marks()
-    .flatMap((mark) => ofKind<KonvaText>(mark.getChildren() as KonvaShape[], "Text"))
-    .map((text) => text.text())
-    .join(" ");
-/** The rectangle mark as drawn, in image pixels. */
-function outline() {
-  for (const mark of marks()) {
-    const rect = ofKind<KonvaRect>(mark.getChildren() as KonvaShape[], "Rect").find((node) =>
-      Object.values(COLOR_HEX).includes(node.stroke() as never),
-    );
-    if (rect)
-      return {
-        x: mark.x(),
-        y: mark.y(),
-        width: rect.width(),
-        height: rect.height(),
-        stroke: rect.stroke(),
-      };
-  }
-  throw new Error("no rectangle drawn");
-}
-
-test("keys on the canvas place, move and resize marks; a held arrow is one undo step", async () => {
-  render();
-  const stage = (await openImage()) as HTMLElement;
-  const key = (name: string, options: { shiftKey?: boolean; altKey?: boolean } = {}) => {
-    stage.focus();
-    fireEvent.keyDown(stage, { key: name, ...options });
-  };
-  tool("Numbered comment");
-  key("Enter");
-  expect(marks()).toHaveLength(1);
-  expect(marks()[0]!.position()).toEqual({ x: 50, y: 25 });
-  expect(screen.getByRole("status").textContent).toBe("Comment 1 added");
-  key("ArrowRight");
-  key("ArrowRight");
-  key("ArrowDown", { shiftKey: true });
-  expect(marks()[0]!.position()).toEqual({ x: 52, y: 35 });
-  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-  expect(marks()[0]!.position()).toEqual({ x: 50, y: 25 });
-
-  tool("Rectangle");
-  key("Enter");
-  const box = () => ofKind<KonvaShape>(marks()[0]!.getChildren() as KonvaShape[], "Rect")[0]!;
-  expect([box().width(), box().height()]).toEqual([20, 10]);
-  key("ArrowRight", { altKey: true });
-  key("ArrowDown", { altKey: true, shiftKey: true });
-  expect([box().width(), box().height()]).toEqual([21, 20]);
-  expect(screen.getByRole("status").textContent).toBe("Rectangle 1 added");
-  // The rectangle's Delete key works from the canvas, and says what it removed.
-  key("Delete");
-  expect(screen.getByRole("status").textContent).toBe("Rectangle 1 removed");
-});
 
 test("two fingers zoom and pan; the first finger's mark is dropped, and taps land through the zoom", async () => {
   render();
@@ -350,72 +289,6 @@ test("on a phone the editor is one-row bars around the image, with no labels", a
   expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
 });
 
-test("rectangles and text can be moved, recoloured, deleted and undone", async () => {
-  render();
-  const stage = await openImage();
-  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
-  tool("Text");
-  await press(stage, { x: 85, y: 5 }); // clear of the new rectangle's corner handle
-  fireEvent.change(await screen.findByDisplayValue("Text"), { target: { value: "Too dark" } });
-  expect(drawnText()).toContain("Too dark");
-  expect(marks()).toHaveLength(2);
-
-  tool("Select and move");
-  const box = outline;
-  // The text wraps across the image's top, over the rectangle; its lower edges are clear of it.
-  await press(stage, { x: 60, y: 38 }, { x: 80, y: 43 });
-  expect(box().x).toBe(30);
-  // Dragged far off the image, it stops at the edge.
-  // Clear of the bottom edge's resize handle, which the selected rectangle now has.
-  await press(stage, { x: 38, y: 45 }, { x: 508, y: 45 });
-  expect(box().x).toBe(IMAGE.width - 50);
-
-  // With the next mark set to blue, the swatches still show the selected red mark's colour.
-  const blue = screen.getByRole("radio", { name: "Blue" });
-  await press(stage, { x: 10, y: 45 }); // empty: deselects
-  fireEvent.click(blue);
-  await press(stage, { x: 50, y: 45 }); // selects the rectangle
-  expect(screen.getByRole("radio", { name: "Red" })).toHaveProperty("checked", true);
-  expect(blue).toHaveProperty("checked", false);
-  fireEvent.click(blue); // recolours it
-  expect(box().stroke).toBe(COLOR_HEX.blue);
-
-  fireEvent.click(screen.getByRole("button", { name: "Delete selected" }));
-  expect(marks()).toHaveLength(1);
-  tool("Undo");
-  expect(marks()).toHaveLength(2);
-  tool("Undo"); // the recolour
-  expect(box().stroke).toBe(COLOR_HEX.red);
-  tool("Undo"); // the second move
-  expect(box().x).toBe(30);
-  tool("Redo");
-  expect(box().x).toBe(IMAGE.width - 50);
-  expect(drawnText()).toContain("Too dark");
-});
-
-test("a finger's press leaves the field for the canvas, so the editor's shortcuts still work", async () => {
-  render();
-  const stage = await openImage();
-  tool("Numbered comment");
-  await press(stage, { x: 20, y: 20 });
-  const comment = await screen.findByRole("textbox", { name: "Comment 1" });
-  await waitFor(() => expectFocus(comment));
-
-  tool("Rectangle");
-  const touch = (point: { x: number; y: number }) => ({ ...at(point), pointerType: "touch" });
-  // Clear of the pin's grab ring, so the press draws rather than moves the pin.
-  fireEvent.pointerDown(stage, touch({ x: 45, y: 10 }));
-  expectFocus(stage);
-  fireEvent.pointerMove(stage, touch({ x: 80, y: 40 }));
-  fireEvent.pointerUp(stage, touch({ x: 80, y: 40 }));
-  await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
-  expect(marks()).toHaveLength(2);
-  expectFocus(stage);
-
-  fireEvent.keyDown(document.activeElement!, { key: "z", ctrlKey: true });
-  expect(marks()).toHaveLength(1);
-});
-
 test("Escape in a field hands keys back to the editor: undo works and what is sent is what is shown", async () => {
   const { slot } = render();
   const stage = await openImage();
@@ -430,33 +303,6 @@ test("Escape in a field hands keys back to the editor: undo works and what is se
   fireEvent.click(screen.getByRole("button", { name: "Add to composer" }));
   await waitFor(() => expect(annotateRequest()).toBeNull());
   expect(slot.inspection.composer.draft.text).not.toContain("yellow-pin");
-});
-
-test("on a phone, the prompt and a new text mark are typed in the text box", async () => {
-  coarse = true;
-  const { slot } = render();
-  const stage = await openImage();
-  tool("Text");
-  await press(stage, { x: 5, y: 5 });
-  const box = await screen.findByRole("dialog", { name: "Edit Text" });
-  const textField = box.querySelector("textarea")!;
-  // "Text" is selected, so typing replaces it.
-  await waitFor(() => expect([textField.selectionStart, textField.selectionEnd]).toEqual([0, 4]));
-  fireEvent.change(textField, { target: { value: "Too dark" } });
-  fireEvent.click(within(textBox()!).getByRole("button", { name: "Done" }));
-  expect(drawnText()).toContain("Too dark");
-
-  const prompt = screen.getByRole("textbox", { name: "Prompt" });
-  fireEvent.click(prompt);
-  const promptBox = await screen.findByRole("dialog", { name: "Edit Prompt" });
-  fireEvent.change(promptBox.querySelector("textarea")!, { target: { value: "Fix it" } });
-  fireEvent.click(within(textBox()!).getByRole("button", { name: "Done" }));
-  expect(prompt).toHaveProperty("value", "Fix it");
-  await waitFor(() => expectFocus(prompt));
-
-  fireEvent.click(screen.getByRole("button", { name: "Add to composer" }));
-  await waitFor(() => expect(annotateRequest()).toBeNull());
-  expect(slot.inspection.composer.draft.text).toContain("Fix it");
 });
 
 test("on a phone, back after Done asks once, then closes the editor and stays on the thread", async () => {

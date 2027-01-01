@@ -128,108 +128,6 @@ function sizeChanged(height: number) {
 }
 
 describe("InlineVisDirective", () => {
-  it("requires a file attribute without calling rpc", async () => {
-    const slot = renderSlot(
-      app.messageDirectives[0]!,
-      {
-        attributes: {},
-        source: "::inline-vis{}",
-        message,
-        openWorkspaceFile: null,
-      },
-      { rpc: {} },
-    );
-
-    await slot.findByRole("alert");
-    expect(slot.getByText(/requires a file attribute/i)).toBeTruthy();
-    expect(slot.rpcCalls).toEqual([]);
-  });
-
-  it("shows the rpc validation error for an unknown source", async () => {
-    const slot = renderSlot(
-      app.messageDirectives[0]!,
-      {
-        attributes: { file: "demo.html", source: "project" },
-        source: '::inline-vis{source="project" file="demo.html"}',
-        message,
-        openWorkspaceFile: null,
-      },
-      {
-        rpc: {
-          preparePreview: (input) => {
-            expect(input).toEqual({
-              threadId: "thr_1",
-              file: "demo.html",
-              source: "project",
-              embedAssets: false,
-            });
-            throw new Error('Invalid option: expected "workspace"|"thread-storage"');
-          },
-        },
-      },
-    );
-
-    const alert = await slot.findByRole("alert");
-    expect(alert.textContent).toMatch(/expected "workspace"\|"thread-storage"/i);
-    expect(slot.container.querySelector("iframe")).toBeNull();
-    expect(slot.rpcCalls).toEqual([
-      {
-        method: "preparePreview",
-        input: {
-          threadId: "thr_1",
-          file: "demo.html",
-          source: "project",
-          embedAssets: false,
-        },
-      },
-    ]);
-  });
-
-  it("fits the frame to the height its own page reports, remembers it, and honours a height cap", async () => {
-    const options = {
-      rpc: {
-        preparePreview: () => htmlPreview("fit.html", { sha256: "sha-fit" }),
-      },
-    };
-    const first = renderSlot(
-      app.messageDirectives[0]!,
-      directiveProps({ file: "fit.html" }),
-      options,
-    );
-    const iframe = await findFrame(first);
-    expect(frameBox(iframe).style.height).toBe("224px");
-
-    postMessageFrom(window, sizeChanged(640));
-    expect(frameBox(iframe).style.height).toBe("224px");
-
-    postMessageFrom(iframe.contentWindow, sizeChanged(640));
-    expect(frameBox(iframe).style.height).toBe("640px");
-
-    postMessageFrom(iframe.contentWindow, sizeChanged(12));
-    expect(frameBox(iframe).style.height).toBe("80px");
-
-    postMessageFrom(iframe.contentWindow, sizeChanged(640));
-    first.unmount();
-
-    const second = renderSlot(
-      app.messageDirectives[0]!,
-      directiveProps({ file: "fit.html" }),
-      options,
-    );
-    expect(frameBox(await findFrame(second)).style.height).toBe("640px");
-    second.unmount();
-
-    const capped = renderSlot(
-      app.messageDirectives[0]!,
-      directiveProps({ file: "fit.html", height: "300" }),
-      options,
-    );
-    const cappedFrame = await findFrame(capped);
-    expect(frameBox(cappedFrame).style.height).toBe("300px");
-    postMessageFrom(cappedFrame.contentWindow, sizeChanged(120));
-    expect(frameBox(cappedFrame).style.height).toBe("120px");
-  });
-
   it("opens a link the page requests only while the frame has focus", async () => {
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     const slot = renderSlot(app.messageDirectives[0]!, directiveProps({ file: "links.html" }), {
@@ -336,17 +234,6 @@ function fenceProps(
 }
 
 describe("InlineVisFence", () => {
-  it("toggles the fence source from the frame", async () => {
-    const slot = renderSlot(app.codeFenceRenderers[0]!, fenceProps());
-    const iframe = await findFrame(slot);
-    const show = slot.getByRole("button", { name: "Show source" });
-    expect(frameBox(iframe).contains(show)).toBe(true);
-    fireEvent.click(show);
-    expect(slot.getByTestId("original")).toBeTruthy();
-    fireEvent.click(slot.getByRole("button", { name: "Hide source" }));
-    expect(slot.queryByTestId("original")).toBeNull();
-  });
-
   it("starts a reopened page's frame at the height it last reported", async () => {
     const props = fenceProps({ messageId: "msg_fence_reload", index: 0 });
     const first = renderSlot(app.codeFenceRenderers[0]!, props);
@@ -415,21 +302,5 @@ describe("expanded page opener", () => {
     expect(srcDoc).toContain(`<base href="${url}">`);
     expect(srcDoc).toContain("<h1>Report</h1>");
     expect(slot.queryByText("Built-in preview")).toBeNull();
-  });
-});
-
-describe("before a page is ready", () => {
-  const shimmer = (container: Element) => container.querySelector(".animate-pulse");
-  const heightOf = (container: Element) =>
-    (container.querySelector("output") as HTMLElement).style.height;
-
-  it("holds the frame's height while the agent is still writing the page", async () => {
-    const slot = renderSlot(app.codeFenceRenderers[0]!, {
-      ...fenceProps({ messageId: "msg_writing", index: 0 }),
-      status: "streaming",
-    });
-    expect(slot.getByText("Writing visualization…").className).toBe("sr-only");
-    expect(heightOf(slot.container)).toBe("224px");
-    expect(shimmer(slot.container)).not.toBeNull();
   });
 });

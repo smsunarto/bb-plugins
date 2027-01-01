@@ -154,7 +154,7 @@ export const identityReply = {
  * `process.kill(-0)` would signal the test runner's own group, and -1 every
  * process the user owns.
  */
-export function killGroup(pgid: number): void {
+function killGroup(pgid: number): void {
   if (!Number.isSafeInteger(pgid) || pgid <= 1) {
     throw new Error(`refusing to signal process group ${pgid}`);
   }

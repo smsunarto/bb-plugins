@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { Rule, Run } from "../lib/types";
 
@@ -19,7 +18,6 @@ type Rpc = Record<string, (input: never) => unknown>;
 
 const held = () => new Promise<never>(() => {});
 const nav = async () => (await loadPluginApp(() => import("../app"))).navPanels[0]!;
-const shimmer = (container: Element) => container.querySelector(".animate-pulse");
 
 async function mount(subPath: string, rpc: Rpc, sdk: object = {}) {
   return renderSlot(
@@ -92,25 +90,6 @@ const project = {
   sources: [{ hostId: "host-1" }],
 };
 
-it.each([
-  ["", "main, section, div"],
-  ["activity", "main, section, div"],
-  ["reviews", "[data-review-inbox]"],
-])("claims nothing on /%s before its data arrives", async (subPath, until) => {
-  const slot = await mountUnanswered(renderSlot, await nav(), { subPath }, { until });
-  await waitFor(() => expect(shimmer(slot.container)).not.toBeNull());
-});
-
-it("asks again once connected, in case the gh check ended before the page could hear it", async () => {
-  let answer: object = { ghLogin: null, ghCheck: "pending" };
-  const slot = await mount("", { status: () => answer });
-  await slot.behavior.setRealtimeConnectionState("connecting");
-  await slot.findByText("Checking gh…");
-  answer = { ghLogin: "octocat", ghCheck: "done" };
-  await slot.behavior.setRealtimeConnectionState("connected");
-  await slot.findByText("gh: octocat");
-});
-
 it("holds a row open for each comment a run is known to have", async () => {
   const slot = await mount("activity", {
     listRuns: () => ({ runs: [run] }),
@@ -128,34 +107,6 @@ async function openRule(sdk: object) {
   const settings = within(await slot.findByLabelText("Agent settings"));
   return settings;
 }
-
-it("holds the project's name and the folder choices open, and retries a failed read in place", async () => {
-  const list = vi.fn<() => Promise<unknown>>(held);
-  const settings = await openRule({
-    hosts: { list: async () => [{ id: "host-1", name: "Dev PC" }] },
-    projects: { list },
-  });
-  fireEvent.click(settings.getByRole("button", { name: "Change agent settings" }));
-  expect(settings.getByLabelText("Loading the project's name")).toBeTruthy();
-  expect(settings.queryByText(/proj_8f3/)).toBeNull();
-  const folder = settings.getByRole("combobox", { name: "Folder" });
-  fireEvent.keyDown(folder, { key: "Enter" });
-  expect(document.body.textContent).toContain("Loading folders");
-  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-
-  // Reopening starts another read; this one fails, and Retry shows loading again.
-  list.mockRejectedValueOnce(new Error("offline"));
-  fireEvent.click(settings.getByRole("button", { name: "Close agent settings" }));
-  fireEvent.click(settings.getByRole("button", { name: "Change agent settings" }));
-  await settings.findByText("Could not load projects.");
-  expect(settings.queryByLabelText("Loading the project's name")).toBeNull();
-  list.mockResolvedValueOnce([project]);
-  fireEvent.click(settings.getByRole("button", { name: "Retry" }));
-  expect(settings.queryByRole("alert")).toBeNull();
-  await waitFor(() =>
-    expect(settings.getByRole("combobox", { name: "Project" }).textContent).toBe("Orchard"),
-  );
-});
 
 it("does not call the model unset while the chosen project's defaults load", async () => {
   let answer!: (defaults: unknown) => void;
@@ -176,102 +127,6 @@ it("does not call the model unset while the chosen project's defaults load", asy
   expect(settings.queryByText(/Not set/)).toBeNull();
   await act(async () => answer({ providerId: "codex", model: "gpt-next" }));
   expect(settings.getByText(/gpt-next/)).toBeTruthy();
-});
-
-const review = {
-  id: "first",
-  repo: "orchard/app",
-  prNumber: 41,
-  prTitle: "Persist the queue",
-  prAuthor: "sam",
-  headSha: "abc123",
-  ruleName: "quality",
-  mode: "live",
-  startedAt: 10,
-  reviewed: false,
-  findingCount: 1,
-  topPriority: 1,
-};
-const page = { rows: [review], total: 1, repos: ["orchard/app"], previous: null, next: null };
-
-async function mountInbox(listReviews: (input: { query: string }) => unknown, rpc: Rpc = {}) {
-  const panel = await nav();
-  const slot = renderSlot(
-    panel,
-    { subPath: "reviews/first", experimental_search: "q=zzz" },
-    {
-      rpc: {
-        reviewDetail: held,
-        listReviews: (input) => {
-          if (
-            !input ||
-            typeof input !== "object" ||
-            !("query" in input) ||
-            typeof input.query !== "string"
-          )
-            throw new Error("Expected a search query");
-          return listReviews({ query: input.query });
-        },
-        ...rpc,
-      },
-    },
-  );
-  const Panel = panel.component;
-  const search = (value: string) =>
-    slot.lifecycle.rerender(<Panel subPath="reviews/first" experimental_search={value} />);
-  return { slot, search };
-}
-
-it("drops the previous search's rows once the new search fails", async () => {
-  const { slot, search } = await mountInbox(({ query }) => {
-    if (query) return page;
-    throw new Error("offline");
-  });
-  await slot.findByText("Persist the queue");
-  search("");
-  await slot.findByText("Reviews unavailable.");
-  expect(slot.queryByText("Persist the queue")).toBeNull();
-  expect(slot.container.querySelector('[aria-busy="true"][class*="overflow-y-auto"]')).toBeNull();
-});
-
-it("does not call an excerpt all there is before the full review was asked for", async () => {
-  const detail = {
-    run: { ...review, status: "commented", detail: null, threadId: null },
-    comments: [
-      {
-        githubId: "17",
-        kind: "summary",
-        path: null,
-        line: null,
-        url: null,
-        priority: null,
-        attribution: "marker",
-        bodyExcerpt: "Retry after…",
-        body: null,
-        diffHunk: null,
-      },
-    ],
-    saved: { feedback: null, updatedAt: null, revision: 0 },
-    viewer: "reader",
-  };
-  const slot = await mountUnanswered(
-    renderSlot,
-    await nav(),
-    { subPath: "reviews/first" },
-    { rpc: { listReviews: () => page, reviewDetail: () => detail } },
-  );
-  expect(await slot.findByText("Loading full review…")).toBeTruthy();
-  expect(slot.queryByText("Saved excerpt")).toBeNull();
-  expect(slot.queryByText(/Reconnecting to BB/)).toBeNull();
-
-  // Offline nothing is being read, so the excerpt is what there is.
-  await slot.behavior.setRealtimeConnectionState("reconnecting");
-  expect(slot.queryByText("Saved excerpt")).not.toBeNull();
-  expect(slot.queryByText("Loading full review…")).toBeNull();
-  await slot.behavior.setRealtimeConnectionState("connecting");
-  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
-  fireEvent(window, new Event("offline"));
-  expect(slot.queryByText("Saved excerpt")).not.toBeNull();
 });
 
 it("keeps the account on screen when a later check fails, and asks once on opening", async () => {

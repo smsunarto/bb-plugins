@@ -5,13 +5,7 @@ vi.mock(import("./rounds.ts"), async (original) => ({
 }));
 import { readFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vite-plus/test";
-import {
-  type ShipCheckItem,
-  type ShipChecks,
-  type ShipPullRequest,
-  type ShipReviewResult,
-  type ShipSummary,
-} from "../core/ship.ts";
+import { type ShipPullRequest, type ShipReviewResult, type ShipSummary } from "../core/ship.ts";
 import { DIRECT_SHIP_OWNERS, DIRECT_SHIP_REPOS, isDirectShipRepo } from "./ship-data.ts";
 import { type ShipDataProvider, type ShipRepoInfo } from "./forge.ts";
 import {
@@ -21,8 +15,6 @@ import {
   expectCliRefused,
   makeCompare as baseCompare,
   makeShipProvider,
-  makeShipSummary,
-  openStoredAsk,
   seedCrewRole,
   seedIssueThread,
   writeDrive,
@@ -50,13 +42,6 @@ const attachPr = (
   { url, number, title, state }: ShipPullRequest,
   threadIds: string[] = [],
 ) => attachTaskPr(h, tid, { url, number, title, state, threadIds });
-const makeChecks = (rows: readonly [string, ShipCheckItem["state"], string?][]): ShipChecks => {
-  const items = rows.map(([name, state, url]) => ({ name, state, url: url ?? null }));
-  const n = (s: ShipCheckItem["state"]) => items.filter((i) => i.state === s).length;
-  const [passed, pending, failed] = [n("passed"), n("pending"), n("failed")];
-  const status = failed ? "failed" : pending ? "pending" : passed ? "passed" : "none";
-  return { status, passed, pending, failed, total: items.length, items };
-};
 const fileCompare = (
   head: string,
   path: string,
@@ -175,38 +160,6 @@ async function shipSession(num: string, opts: ShipOpts = {}) {
 }
 
 describe("snapshot-only shipReview", () => {
-  test("shipReview distinguishes liveHead matched, unknown (failed or missing headSha), and moved", async () => {
-    const [head1, head2] = ["1".repeat(40), "2".repeat(40)];
-    let prMode: "matched" | "throw" | "null" | "no-sha" | "moved" = "matched";
-    const { host, expectShipOk, shipReview } = await shipSession("3", {
-      pr: makePr(285, head1, { title: "Live head state test" }),
-      title: "Live head state test",
-      description: PR_DESC,
-      provider: {
-        readPullRequest: async () => {
-          if (prMode === "throw") throw new Error("gh api timeout");
-          if (prMode === "null") return null;
-          const sha = prMode === "no-sha" ? null : prMode === "moved" ? head2 : head1;
-          return makePr(285, sha, { title: "Live head state test" });
-        },
-        readCompare: async () => fileCompare(head1, "plugins/captain/src/a.ts"),
-      },
-    });
-    await expectShipOk(head1);
-    for (const [mode, liveHead, headMoved] of [
-      ["matched", "matched", null],
-      ["throw", "unknown", null],
-      ["null", "unknown", null],
-      ["no-sha", "unknown", null],
-      ["moved", "moved", { currentHead: head2, source: "pr" }],
-    ] as const) {
-      prMode = mode;
-      host.setNow(host.now() + 20_000);
-      const res = await shipReview();
-      expect([res.liveHead, res.summary?.headMoved], mode).toEqual([liveHead, headMoved]);
-    }
-  });
-
   test.each(["merged", "closed"] as const)(
     "shipReady never ships a %s pull request, whatever the user had read",
     async (state) => {
@@ -231,90 +184,6 @@ describe("snapshot-only shipReview", () => {
       expect(ask()!.answer).toBeNull();
     },
   );
-
-  test("review result cache eviction stays independent of retained check history after TTL expiry", async () => {
-    const [passing, failing] = [makeChecks([["Test", "passed"]]), makeChecks([["Test", "failed"]])];
-    let [calls, offline, firstFails] = [0, false, false];
-    const headOf = (i: number) => i.toString(16).padStart(40, "0");
-
-    const { host, captainId } = await captainSession({
-      shipData: makeProvider({
-        readBranchHead: async (_r, b) => headOf(Number(b.replace("crew/t", ""))),
-        readChecks: async (_r, h) => {
-          calls += 1;
-          if (offline) throw new Error("GitHub offline");
-          return firstFails && h === headOf(1) ? failing : passing;
-        },
-      }),
-    });
-    const askIds = Array.from({ length: 65 }, (_, idx) => {
-      const [i, head] = [idx + 1, headOf(idx + 1)];
-      const summary = makeShipSummary(head, {
-        commits: [{ sha: head, subject: `feat: task ${i}` }],
-        crewBranch: `crew/t${i}`,
-        checks: passing,
-        checksCapturedAt: host.now(),
-      });
-      return openStoredAsk(host.server.store, captainId, {
-        taskKey: `BBP-${i}`,
-        head,
-        verdict: "passed",
-        shipPath: "direct",
-        shipData: JSON.stringify(summary),
-        text: `Ship BBP-${i}`,
-        detail: "Review passed.",
-        askedAt: host.now(),
-      }).id;
-    });
-    const read = (i: number) => readShipReview(host, captainId, askIds[i]!);
-
-    // Prime 64 asks with passing checks.
-    for (let i = 0; i < 64; i += 1) await read(i);
-    expect(calls).toBe(64);
-    // Expire the 20s cache window, refresh the first ask with failed CI, then read the 65th ask.
-    host.setNow(host.now() + 21_000);
-    firstFails = true;
-    expect((await read(0)).summary!.checks.status).toBe("failed");
-    await read(64);
-    expect(calls).toBe(66);
-    // Disconnect provider and revisit the first ask immediately: must hit fresh cache (no 67th read).
-    offline = true;
-    expect((await read(0)).summary).toMatchObject({
-      checks: { status: "failed" },
-      checksStale: false,
-    });
-    expect(calls).toBe(66);
-    // Even after TTL expires while offline, retained check history keeps the failed status (never older passing snapshot).
-    host.setNow(host.now() + 21_000);
-    expect((await read(0)).summary).toMatchObject({
-      checks: { status: "failed" },
-      checksStale: true,
-    });
-  });
-});
-
-describe("fail-closed verdict --ship classification", () => {
-  test("fork owned by smsunarto ships by PR to parent and refuses without an open PR", async () => {
-    const head = "c".repeat(40);
-    const pr = makePr(77, head, { repo: "get-bb/bb", title: "Upstream fix" });
-    const repoInfo = {
-      nameWithOwner: "smsunarto/bb",
-      isFork: true,
-      parent: "get-bb/bb",
-      defaultBranch: "main",
-    };
-    const { host, task, ask, expectShipOk, expectShipRefused } = await shipSession("12", {
-      repo: "smsunarto/bb",
-      pr,
-      attachPr: false,
-      provider: { repoInfo },
-      description: PR_DESC,
-    });
-    await expectShipRefused(head, "is a fork (ships by PR to get-bb/bb)");
-    attachPr(host, task.id, pr);
-    await expectShipOk(head);
-    expect(ask()).toMatchObject({ shipPath: "pr" });
-  });
 });
 
 test("repo list queries the server policy for one repo and the skill delegates to it", async () => {

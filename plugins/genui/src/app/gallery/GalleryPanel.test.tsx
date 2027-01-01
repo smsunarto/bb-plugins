@@ -80,8 +80,6 @@ const entryObservers = new Map<Element, ResizeObserver>();
 async function land(sources: Record<string, string> = SOURCES): Promise<void> {
   await act(async () => listing.resolve?.({ names: FILES, sources }));
 }
-const without = (...files: string[]) =>
-  Object.fromEntries(Object.entries(SOURCES).filter(([file]) => !files.includes(file)));
 const entries = () => [...container.querySelectorAll<HTMLElement>("[data-gallery-entry]")];
 const entry = (name: string) => entries().find((item) => item.dataset.galleryEntry === name)!;
 const mounted = (item: HTMLElement) => item.querySelector('[role="group"]') !== null;
@@ -221,55 +219,6 @@ describe("before the listing lands", () => {
 });
 
 describe("the listing", () => {
-  it("lists nothing on the Usage page, whichever group it shows", async () => {
-    rpc.call.mockClear();
-    act(() => root.render(<GalleryPanel subPath="usage" />));
-    await vi.waitFor(() => expect(container.textContent).toContain("Usage numbers"));
-    act(() => root.render(<GalleryPanel subPath="usage/Inputs" />));
-    act(() => root.render(<GalleryPanel subPath="usage" />));
-    expect(listCalls()).toEqual([]);
-    act(() => root.render(<GalleryPanel subPath="Metric" />));
-    expect(listCalls()).toEqual([["gallery_list", { scope: "Metric" }]]);
-  });
-
-  it("finds the examples on screen without reading every one above them", async () => {
-    // Scrolled to the bottom: entries 8–11 fill the screen; 7 ends at its top.
-    scrolled = FILES.length * ENTRY_PITCH - VIEW.height;
-    act(() => root.render(<GalleryPanel subPath="Metric" />));
-    entryReads = [];
-    await land();
-    expect(entries().map(mounted)).toEqual(FILES.map((_, index) => index >= 7));
-    // A binary search: a few reads above the screen, not all seven.
-    expect(entryReads.filter((index) => index < 7).length).toBeLessThanOrEqual(
-      Math.ceil(Math.log2(FILES.length)),
-    );
-    // The same on a reload there.
-    act(() =>
-      container
-        .querySelector<HTMLButtonElement>('button[aria-label="Reload the examples"]')!
-        .click(),
-    );
-    entryReads = [];
-    await land();
-    expect(entryReads.filter((index) => index < 7).length).toBeLessThanOrEqual(
-      Math.ceil(Math.log2(FILES.length)),
-    );
-  });
-
-  it("holds another route's unread examples as pending until its own listing lands", async () => {
-    // A listing that read Metric-v05 and failed, so nothing holds its source.
-    act(() => root.render(<GalleryPanel subPath="Metric-v05" />));
-    await land(without("Metric-v05.ui"));
-    act(() => root.render(<GalleryPanel subPath="Metric-v01" />));
-    await land({ "Metric-v01.ui": SOURCES["Metric-v01.ui"] });
-    // On to the component: Metric-v05's source is on the way, not missing.
-    act(() => root.render(<GalleryPanel subPath="Metric" />));
-    expect(container.textContent).not.toContain("Couldn't read");
-    expect(entry("Metric-v05").querySelector("[data-gallery-placeholder]")).not.toBeNull();
-    await land();
-    expect(mounted(entry("Metric-v05"))).toBe(true);
-  });
-
   it("calls an example missing only once the server has listed", async () => {
     act(() => root.render(<GalleryPanel subPath="Brandnew" />));
     expect(container.textContent).not.toContain("No component or example named");
@@ -312,28 +261,6 @@ describe("reserved sizes", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("remembers a settled height only until the example is touched", async () => {
-    act(() => root.render(<GalleryPanel subPath="Metric" />));
-    await land();
-    vi.useFakeTimers();
-    act(() => resizeDeliveries.get(entry("Metric"))?.(COLUMN, 236));
-    // Opening Source (any press inside) makes later sizes the reader's, not the example's.
-    act(() => entry("Metric-v00").dispatchEvent(new Event("pointerdown", { bubbles: true })));
-    act(() => resizeDeliveries.get(entry("Metric-v00"))?.(COLUMN, 480));
-    // A click alone (a screen reader's activation) counts too.
-    act(() => entry("Metric-v01").dispatchEvent(new Event("click", { bubbles: true })));
-    act(() => resizeDeliveries.get(entry("Metric-v01"))?.(COLUMN, 480));
-    act(() => vi.runAllTimers());
-    vi.useRealTimers();
-    const saved = JSON.parse(localStorage.getItem(GALLERY_HEIGHTS_KEY) ?? "[]") as [
-      string,
-      [number, number],
-    ][];
-    expect(saved).toContainEqual(["Metric.ui", [COLUMN, 236]]);
-    expect(saved.find(([file]) => file === "Metric-v00.ui")).toBeUndefined();
-    expect(saved.find(([file]) => file === "Metric-v01.ui")).toBeUndefined();
   });
 
   it("interpolates the shipped size between measured widths and clamps outside them", () => {

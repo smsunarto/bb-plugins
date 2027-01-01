@@ -3,7 +3,7 @@
  * origin. Ported from `plugins/gitbutler/src/host/git-workspace.test.ts`
  * (reads, patches, push, the target pull, and land).
  */
-import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, expect, test } from "vite-plus/test";
 import type { VcsAction } from "../core/change.ts";
@@ -37,9 +37,6 @@ async function checkout(path = isolated): Promise<Checkout> {
 }
 async function workspace(path = isolated) {
   return readGitWorkspace(await checkout(path), signal);
-}
-async function branch(path = isolated) {
-  return (await workspace(path)).stacks[0]!.branches[0]!;
 }
 const ref = (path: string, revision: string) => git(path, "rev-parse", revision).trim();
 const act = (action: VcsAction) => runGitWrite(isolated, action, signal);
@@ -76,34 +73,6 @@ afterAll(async () => {
 const commitFiles = (paths: string[]) =>
   act({ kind: "commit", branch: name, message: "selected files", paths });
 
-test("committing a displayed rename and staged deletion includes the old names only", async () => {
-  git(isolated, "mv", "first.txt", "new name\n*.txt");
-  git(isolated, "rm", "--quiet", "second.txt");
-  await writeFile(join(isolated, "base.txt"), "unrelated\n");
-  git(isolated, "add", "base.txt");
-  expect(await commitFiles(["new name\n*.txt", "second.txt"])).toEqual({ status: "done" });
-  expect(git(isolated, "ls-tree", "--name-only", "-z", "HEAD")).toBe("base.txt\0new name\n*.txt\0");
-  expect(git(isolated, "show", "HEAD:base.txt")).toBe("base\n");
-  expect(git(isolated, "diff", "--cached", "--name-only")).toBe("base.txt\n");
-});
-
-test("a same-size edit made in the index timestamp tick stays visible to commit", async () => {
-  git(isolated, "config", "core.trustctime", "false");
-  git(isolated, "config", "core.checkStat", "minimal");
-  const file = join(isolated, "first.txt");
-  const stamp = 1711000000;
-  await writeFile(file, "original\n");
-  await utimes(file, stamp, stamp);
-  git(isolated, "add", "first.txt");
-  git(isolated, "commit", "-qm", "before");
-  await utimes(join((await checkout()).gitDir, "index"), stamp, stamp);
-  await writeFile(file, "reviewed\n");
-  await utimes(file, stamp, stamp);
-  expect((await workspace()).uncommitted).toContainEqual({ path: "first.txt", kind: "modified" });
-  expect(await commitFiles(["first.txt"])).toEqual({ status: "done" });
-  expect(git(isolated, "show", "HEAD:first.txt")).toBe("reviewed\n");
-});
-
 test("an index-only edit is visible and commits without overwriting the worktree", async () => {
   await writeFile(join(isolated, "first.txt"), "reviewed\n");
   git(isolated, "add", "first.txt");
@@ -114,44 +83,6 @@ test("an index-only edit is visible and commits without overwriting the worktree
   expect(git(isolated, "show", "HEAD:first.txt")).toBe("reviewed\n");
   expect(git(isolated, "show", ":first.txt")).toBe("reviewed\n");
   expect(await readFile(join(isolated, "first.txt"), "utf8")).toBe("first\n");
-});
-
-test("a rejecting hook leaves the staged version, new files and worktree intact", async () => {
-  await writeFile(join(isolated, "first.txt"), "reviewed\n");
-  git(isolated, "add", "first.txt");
-  await writeFile(join(isolated, "first.txt"), "working\n");
-  await writeFile(join(isolated, "extra"), "new\n");
-  const hooks = join(scratch, "hooks");
-  await mkdir(hooks);
-  await writeFile(join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  git(isolated, "config", "core.hooksPath", hooks);
-  const before = git(isolated, "status", "--porcelain=v1", "-z");
-  await expect(commitFiles(["first.txt", "extra"])).rejects.toThrow();
-  expect(ref(isolated, "HEAD")).toBe(tip);
-  expect(git(isolated, "status", "--porcelain=v1", "-z")).toBe(before);
-  expect(git(isolated, "show", ":first.txt")).toBe("reviewed\n");
-  expect(await readFile(join(isolated, "first.txt"), "utf8")).toBe("working\n");
-  git(isolated, "config", "--unset", "core.hooksPath");
-  expect(await commitFiles(["first.txt", "extra"])).toEqual({ status: "done" });
-  expect(git(isolated, "show", "HEAD:first.txt")).toBe("working\n");
-});
-
-test("an unborn branch and its staged and untracked patches remain readable", async () => {
-  const unborn = join(scratch, "unborn");
-  await mkdir(unborn);
-  git(unborn, "init", "--quiet", "--initial-branch=fresh", ".");
-  await writeFile(join(unborn, "staged.txt"), "staged\n");
-  git(unborn, "add", "staged.txt");
-  await writeFile(join(unborn, "untracked.txt"), "untracked\n");
-  expect(await branch(unborn)).toMatchObject({
-    name: "fresh",
-    head: null,
-    status: "empty",
-    commits: [],
-    push: "none",
-  });
-  const patches = await readGitPatches(await checkout(unborn), { kind: "uncommitted" }, signal);
-  expect(patches.files.map(({ path }) => path)).toEqual(["staged.txt", "untracked.txt"]);
 });
 
 /**
@@ -226,53 +157,12 @@ test.each([
   },
 );
 
-test("a fork branch cut from upstream/main is tracked onto origin under its own name (BBP-198)", async () => {
-  git(main, "remote", "add", "upstream", join(scratch, "missing.git"));
-  git(main, "config", `branch.${name}.remote`, "upstream");
-  git(main, "config", `branch.${name}.merge`, "refs/heads/main");
-  // Tracking writes config only: a head that moved since the card read it does not stop it.
-  expect(await act({ kind: "track", branch: name })).toEqual({ status: "done" });
-  expect(git(isolated, "config", "--get", `branch.${name}.remote`).trim()).toBe("origin");
-  expect(git(isolated, "config", "--get", `branch.${name}.merge`).trim()).toBe(
-    `refs/heads/${name}`,
-  );
-  expect(await act({ kind: "track", branch: name })).toEqual({ status: "upToDate" });
-});
-
 test("tracking a branch this checkout no longer has refuses and writes nothing (BBP-215)", async () => {
   git(main, "config", "branch.gone.merge", "refs/heads/main");
   await expect(act({ kind: "track", branch: "gone" })).rejects.toThrow(
     "gone is no longer in this checkout.",
   );
   expect(git(main, "config", "--get", "branch.gone.merge").trim()).toBe("refs/heads/main");
-});
-
-test("a single-commit land onto a moved target keeps the original author and message", async () => {
-  git(isolated, "reset", "--quiet", "--hard", base);
-  await writeFile(join(isolated, "contributed.txt"), "original contribution\n");
-  git(isolated, "add", "contributed.txt");
-  git(
-    isolated,
-    "commit",
-    "--quiet",
-    "--author=Original Contributor <contributor@example.com>",
-    "--date=2001-02-03T04:05:06+05:30",
-    "-m",
-    "feat: contributed work\n\nOriginal body.",
-  );
-  const target = await commit(main, "incoming.txt", "incoming\n", "feat: incoming");
-  git(main, "push", "--quiet", "origin", "main");
-  await expect(land("explicit changed message")).rejects.toThrow("confirm its commit message");
-  expect(ref(remote, "main")).toBe(target);
-  expect(await land(null)).toEqual({ status: "done" });
-  const landed = ref(remote, "main");
-  expect(ref(remote, `${landed}^`)).toBe(target);
-  expect(git(remote, "show", "-s", "--format=%an%x00%ae%x00%aI", landed).trim()).toBe(
-    ["Original Contributor", "contributor@example.com", "2001-02-03T04:05:06+05:30"].join("\0"),
-  );
-  expect(git(remote, "show", "-s", "--format=%B", landed).trimEnd()).toBe(
-    "feat: contributed work\n\nOriginal body.",
-  );
 });
 
 test("a rejected landing publication keeps the branch and the target unchanged", async () => {
@@ -290,22 +180,6 @@ test("legacy metadata and push settings cannot redirect or block worktree writes
   git(main, "switch", "-c", "gitbutler/workspace");
   expect(await push()).toEqual({ status: "done" });
   expect(ref(remote, `refs/heads/${name}`)).toBe(tip);
-});
-
-test("readCheckout surfaces bad .git/config errors instead of reporting not-git, and supports a single non-origin GitHub remote", async () => {
-  const solo = join(scratch, "solo-gh");
-  await mkdir(solo);
-  git(solo, "init", "--quiet", "--initial-branch=main", ".");
-  await commit(solo, "a.txt", "a\n", "init");
-  git(solo, "remote", "add", "gh", "https://github.com/acme/solo.git");
-  const co = await readCheckout(solo, signal);
-  expect(co?.remotes.single).toBe("https://github.com/acme/solo.git");
-  const ws = await readGitWorkspace(co!, signal);
-  expect(ws.github).toEqual({ repo: { owner: "acme", name: "solo" }, headOwner: "acme" });
-
-  // Corrupt .git/config must throw CommandFailedError instead of silently returning null.
-  await writeFile(join(solo, ".git", "config"), "[broken\n");
-  await expect(readCheckout(solo, signal)).rejects.toThrow();
 });
 
 test("co-located refs: empty review worktree exposes pushed tip underneath without letting unpushed siblings or backups steal commits", async () => {

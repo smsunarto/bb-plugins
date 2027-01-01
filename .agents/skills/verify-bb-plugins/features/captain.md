@@ -203,7 +203,7 @@ Drive, in this order. Asks are `a1` to `a5` on a fresh instance; after an earlie
 - **Ship and stray presses (`captain-ship`, `captain-stray-press`).** <!-- unverified in the app: needs a pull request --> Run the plugin's own Chromium and server tests:
 
   ```bash
-  (cd plugins/captain && bun run test src/app/double-tap.test.ts src/app/oneline-layout.test.tsx src/server/ship-ready.test.ts)
+  (cd plugins/captain && bun run test src/app/moved-buttons.test.ts src/server/ship-ready.test.ts)
   ```
 
 - **Phone.** OPS-2 is still stopped from **Maintenance**. Add asks, one with a title near 80 characters, and start the phone:

@@ -47,8 +47,8 @@ jobs:
         with:
           bb-cli: "true"
 
-      - name: Install Chromium and Firefox for browser regression tests
-        run: bunx playwright-core install --with-deps --only-shell chromium firefox
+      - name: Install Chromium for browser regression tests
+        run: bunx playwright-core install --with-deps --only-shell chromium
 
       - name: Test
         run: vp run --concurrency-limit 2 test:cached

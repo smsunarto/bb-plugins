@@ -1,5 +1,4 @@
 // The Blocked marks: who can make one, what ends it, and what outlives a restart.
-// Where a marked thread is drawn is in blocked-list.test.ts.
 import assert from "node:assert/strict";
 import { afterEach, describe, it, vi } from "vite-plus/test";
 import {

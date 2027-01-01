@@ -11,8 +11,6 @@ test("the plugin imports only the public Plugin SDK, zod, Node, Pierre, sonner, 
       /^@testing-library\//,
       // Parses the built stylesheet in css.test.ts.
       /^lightningcss$/,
-      // Renders the rewritten pull request text as Markdown in guided.test.tsx.
-      /^markdown-it$/,
       /^react(\/jsx-runtime)?$/,
       // The vendored responsive overlay flushes a sync render; bb provides react-dom.
       /^react-dom$/,
@@ -39,14 +37,7 @@ test("the plugin imports only the public Plugin SDK, zod, Node, Pierre, sonner, 
     // Shared app test harness.
     "test/review-harness.ts": ["@get-bb/plugin-sdk/testing/app"],
     // The shared check of what a surface shows before its reads answer.
-    "src/app/page/unanswered.test.tsx": ["@bb-plugins/testing/unanswered"],
-    "src/app/unanswered.test.tsx": ["@bb-plugins/testing/unanswered"],
-    "src/app/page/unanswered-files.test.tsx": ["@bb-plugins/testing/unanswered"],
     // Root dev tools: measure layout in Chromium with compiled Tailwind.
-    "test/compile-css.ts": ["tailwindcss"],
-    "src/app/page/file-tree-layout.test.tsx": ["playwright-core", "@bb-plugins/testing/browser"],
-    "test/file-tree-entry.tsx": ["react-dom/client"],
-    "src/app/composer-strip-layout.test.tsx": ["playwright-core"],
   };
   const violations = scan.violations.filter(({ file, reason, specifier }) => {
     const path = file.replaceAll("\\", "/");

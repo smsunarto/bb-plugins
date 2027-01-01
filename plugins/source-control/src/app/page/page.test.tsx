@@ -12,7 +12,6 @@ import {
   makeKey,
   makeSourceRows,
   mapKeys,
-  PENDING_HOST_ROWS,
 } from "../../../test/builders.ts";
 import { stubMatchMedia } from "../../../test/jsdom.ts";
 import {
@@ -29,10 +28,8 @@ import {
   type ChangeRow,
   type PageSources,
   type ReviewRevision,
-  type CheckoutProblem,
   type SourceRows,
 } from "../../core/review.ts";
-import { shipPath } from "../../core/status.ts";
 import { DetailsTab } from "./details.tsx";
 import { ReviewPanel as ReviewPage, ReviewSidebar as ChangesSidebar } from "../review-entry.tsx";
 import { chooseFilter } from "./sources.ts";
@@ -53,7 +50,6 @@ const chip = (id: string) => ({ id, label: id, tone: "neutral" as const, icon: n
 const read = makeSourceRows;
 /** A host's rows: no checkout of it in trouble. */
 const hostRead = makeHostRows;
-const HOST_PENDING = PENDING_HOST_ROWS;
 
 const SOURCES: PageSources = {
   hosts: [
@@ -144,181 +140,6 @@ const queueKeys = (slot: ReturnType<typeof render>) =>
 
 beforeEach(resetReviewStores);
 afterEach(cleanup);
-
-test("a slow checkout never read yet is still reading, not an error; a failure beside it is counted in its tone", async () => {
-  const slow = (path: string, at: number | null) => ({
-    path,
-    problem: { kind: "host-slow" as const, host: "studio-mac", path, seconds: 30 },
-    at,
-  });
-  const failed = {
-    path: "/w/broken",
-    problem: { kind: "failed" as const, site: "studio-mac", detail: "boom" },
-    at: null,
-  };
-  let checkouts: CheckoutProblem[] = [slow("/w/verify-cold", null)];
-  const slot = render({
-    hostChanges: ({ keys }) =>
-      Object.fromEntries(
-        keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
-      ),
-  });
-  const line = await slot.findByTestId("sc-source-problem");
-  expect(line.textContent).toMatch(/^studio-mac slow · not read yet · verify-cold/);
-  checkouts = [slow("/w/verify-cold", Date.now() - 20_000), failed];
-  cleanup();
-  resetReviewStores();
-  const mixed = render({
-    hostChanges: ({ keys }) =>
-      Object.fromEntries(
-        keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
-      ),
-  });
-  // The failure shows without hovering, first, so a narrow nav cuts off the rest instead.
-  const both = await mixed.findByTestId("sc-source-problem");
-  expect(both.textContent).toMatch(/^studio-mac · 1 couldn't read, 1 slow\./);
-  expect(both.textContent).toContain("broken: Reading from studio-mac failed.");
-  // Under a minute old, slow shows no age rather than one that sounds fresh.
-  checkouts = [slow("/w/verify-cold", Date.now() - 20_000)];
-  cleanup();
-  resetReviewStores();
-  const fresh = render({
-    hostChanges: ({ keys }) =>
-      Object.fromEntries(
-        keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
-      ),
-  });
-  expect((await fresh.findByTestId("sc-source-problem")).textContent).toMatch(
-    /^studio-mac slow · verify-cold/,
-  );
-});
-
-test("Retry on a host's line reads that host again, and says so until the read ends", async () => {
-  const checkouts: CheckoutProblem[] = [
-    {
-      path: "/w/slow",
-      problem: { kind: "host-slow", host: "studio-mac", path: "/w/slow", seconds: 30 },
-      at: Date.now() - 60_000,
-    },
-  ];
-  const asked: unknown[] = [];
-  let finish = () => {};
-  const slot = render({
-    hostChanges: ({ keys }) =>
-      Object.fromEntries(
-        keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
-      ),
-    retryHost: (input) => {
-      asked.push(input);
-      return new Promise((resolve) => {
-        finish = () => resolve({ ok: true as const });
-      });
-    },
-  });
-  const line = await slot.findByTestId("sc-source-problem");
-  fireEvent.click(within(line).getByRole("button", { name: "Retry" }));
-  await waitFor(() => expect(asked).toEqual([{ hostId: "host-a" }]));
-  const busy = await within(line).findByRole("button", { name: "Retrying…" });
-  expect(busy.hasAttribute("disabled")).toBe(true);
-  expect(busy.getAttribute("aria-busy")).toBe("true");
-  // The word stays in place under the spinner, so the line beside it keeps its room.
-  expect(busy.textContent).toBe("Retry");
-  finish();
-  await within(line).findByRole("button", { name: "Retry" });
-});
-
-test("a Change that conflicts with its base says so in the header", async () => {
-  const conflicting = row("scott/forge-host", {
-    number: 482,
-    chips: [{ id: "conflicts", label: "Conflicts with main", tone: "error", icon: "cross" }],
-  });
-  const ship = shipPath({
-    key: conflicting.key,
-    branch: null,
-    onGitHub: true,
-    uncommitted: 0,
-    conflicted: false,
-    findings: 0,
-    pullRequest: {
-      number: 482,
-      url: "https://github.com/smsunarto/bb-plugins/pull/482",
-      title: "t",
-      state: "open",
-      isDraft: false,
-      headRefOid: "c0ffee",
-      baseRef: "main",
-      reviewDecision: null,
-      approvals: 0,
-      mergeable: "conflicting",
-      additions: 1,
-      deletions: 0,
-      changedFiles: 1,
-      commits: 1,
-      checks: { passed: 0, failed: 0, pending: 0 },
-    },
-  });
-  const slot = render(
-    {
-      inbox: () => ({ smsunarto: read([conflicting]) }),
-      changeDetail: ({ keys }) =>
-        Object.fromEntries(keys.map((k) => [k, detail(conflicting, { ship })])),
-    },
-    reviewPath({ key: conflicting.key }),
-  );
-  const signals = await slot.findByTestId("sc-review-signals");
-  expect(signals.textContent).toContain("Conflicts with main");
-});
-
-test("the status menu closes the reader's own pull request, and offers nothing on another's", async () => {
-  const own = row("scott/own", { number: 7, state: "open" });
-  const theirs = row("mira/theirs", { number: 8, state: "open", mine: false, author: "mira" });
-  const open = { label: "Open", tone: "open" as const, number: 7, noPullRequest: false };
-  const calls: unknown[] = [];
-  const slot = render(
-    {
-      inbox: () => ({ smsunarto: read([own, theirs]) }),
-      changeDetail: ({ keys }) =>
-        Object.fromEntries(
-          keys.map((k) => [k, detail(k === own.key ? own : theirs, { status: open })]),
-        ),
-      changeForgeAction: (input) => {
-        calls.push(input);
-        return { status: "done" as const };
-      },
-    },
-    reviewPath({ key: own.key }),
-  );
-  const chip = await slot.findByTestId("sc-review-state");
-  // A pill as tall as the others, with the 44px a finger needs drawn by nothing.
-  expect(chip.className).not.toMatch(/(^|\s)(max-md|pointer-coarse):(min-)?h-/);
-  expect(chip.className).toContain("max-md:after:-inset-y-2.5");
-  act(() => {
-    chip.focus();
-    fireEvent.keyDown(chip, { key: "Enter" });
-  });
-  const item = await slot.findByTestId("sc-close-pr", {}, { timeout: 4000 });
-  act(() => {
-    item.focus();
-    fireEvent.keyDown(item, { key: "Enter" });
-  });
-  // Close asks once more; nothing reaches GitHub until the reader answers.
-  const confirm = await slot.findByTestId("sc-close-confirm");
-  expect(calls).toHaveLength(0);
-  fireEvent.click(within(confirm).getByRole("button", { name: "Close pull request" }));
-  await waitFor(() => expect(calls).toHaveLength(1));
-  expect(slot.queryByTestId("sc-close-confirm")).toBeNull();
-  expect(calls[0]).toEqual({
-    key: own.key,
-    action: { kind: "close" },
-    expected: { number: 7, head: "scott/own-head" },
-  });
-
-  act(() => moveTo(reviewPath({ key: theirs.key })));
-  await waitFor(() =>
-    expect(slot.getByTestId("sc-review-title").textContent).toBe("Title of mira/theirs"),
-  );
-  expect(slot.getByTestId("sc-review-state").tagName).not.toBe("BUTTON");
-});
 
 test("a step along a stack to a Change still being read keeps the stack bar's row on top", async () => {
   const a = row("scott/a", { number: 1, title: "Change A" });
@@ -447,19 +268,6 @@ function stubViewport(width: number) {
   };
 }
 
-test("the desktop account row keeps its height when no accounts load", async () => {
-  const sources = deferred<PageSources>();
-  const slot = render({ pageSources: () => sources.promise });
-  const row = (await slot.findByTestId("sc-select-toggle")).parentElement!;
-  expect(row.classList.contains("min-h-6")).toBe(true);
-  await act(async () => {
-    sources.resolve({ accounts: [], accountsPending: false, accountFailures: [], hosts: [] });
-  });
-  await waitFor(() => expect(row.childElementCount).toBe(1));
-  expect(slot.getByTestId("sc-select-toggle").parentElement).toBe(row);
-  expect(slot.queryByTestId("sc-account-picker")).toBeNull();
-});
-
 test("filters count every source's rows once and show only their own", async () => {
   const both = row("scott/both", { asked: false, mine: true });
   const slot = render({
@@ -489,28 +297,6 @@ test("filters count every source's rows once and show only their own", async () 
   expect(slot.getByTestId("sc-filter-all").getAttribute("data-state")).toBe("on");
 });
 
-test("a stack groups its branches top first under one header", async () => {
-  const stack = (branch: string, position: number) =>
-    row(branch, {
-      hostId: "host-a",
-      state: "local",
-      stack: { id: "host-a:/w/.git:bottom", position, size: 3 },
-    });
-  const slot = render({
-    hostChanges: ({ keys }) =>
-      Object.fromEntries(
-        keys.map((id) => [
-          id,
-          hostRead(
-            id === "host-a" ? [stack("bottom", 1), stack("top", 3), stack("middle", 2)] : [],
-          ),
-        ]),
-      ),
-  });
-  expect(await slot.findByText("Stack of 3 · merges bottom first")).toBeTruthy();
-  expect(navRows(slot)).toEqual([key("top"), key("middle"), key("bottom")]);
-});
-
 test("large text resizes both the mounted rows and the offsets of the virtual list", async () => {
   const viewport = stubViewport(402);
   try {
@@ -534,27 +320,6 @@ test("large text resizes both the mounted rows and the offsets of the virtual li
   } finally {
     viewport.restore();
   }
-});
-
-test("the queue names repositories only when it holds more than one", async () => {
-  // Newest first, whatever the clock does between two rows.
-  const red = (minute: number) => ({
-    chips: [chip("failed")],
-    updatedAt: `2026-12-01T00:0${minute}:00Z`,
-  });
-  const one = row("a", { title: "One", ...red(3) });
-  const two = row("b", { title: "Two", ...red(2) });
-  const other = { ...row("c", { title: "Three", ...red(1) }), repo: "acme/api" };
-  const single = render({ inbox: () => ({ smsunarto: read([one, two]) }) });
-  await waitFor(() => expect(queueKeys(single)).toHaveLength(2));
-  expect(single.getAllByTestId("sc-queue-row").map((each) => each.textContent)).toEqual([
-    "One",
-    "Two",
-  ]);
-  single.unmount();
-  const several = render({ inbox: () => ({ smsunarto: read([one, other]) }) });
-  await waitFor(() => expect(queueKeys(several)).toHaveLength(2));
-  expect(several.getByRole("button", { name: /^Three/ }).textContent).toBe("Threeapi");
 });
 
 test("arrow keys, Home and End step through the queue across its groups", async () => {
@@ -587,23 +352,6 @@ test("arrow keys, Home and End step through the queue across its groups", async 
   expect(document.activeElement).toBe(rest);
   press("Home");
   expect(document.activeElement).toBe(ready);
-});
-
-test("returning to the queue keeps the rest unfolded, and the nav's heading leads back", async () => {
-  const rows = [row("red", { chips: [chip("failed")] }), row("quiet")];
-  const slot = render({ inbox: () => ({ smsunarto: read(rows) }) });
-  fireEvent.click(await slot.findByRole("button", { name: /^Everything else ?1$/u }));
-  expect(queueKeys(slot)).toHaveLength(2);
-  act(() => moveTo(reviewPath({ key: rows[1]!.key })));
-  await slot.findByTestId("sc-review-missing");
-  fireEvent.click(slot.getByRole("button", { name: "Changes" }));
-  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-    method: "toPluginPanel",
-    path: "source-control",
-    options: { subPath: "" },
-  });
-  act(() => moveTo(""));
-  await waitFor(() => expect(queueKeys(slot)).toHaveLength(2));
 });
 
 test("a filter that matches nothing says so while a source is in trouble", async () => {

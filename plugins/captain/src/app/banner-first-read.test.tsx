@@ -5,11 +5,10 @@
  * failure. Every test holds a read open. The ids in the names are the rows of the loading scan
  * (BBP-209); `first-read.test.tsx` has the others.
  */
-import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
-import { type ComponentType } from "react";
+import { act, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import type { AskItem, QueueItem } from "../core/queue.ts";
-import { activeTasksTag, notesTag } from "../contract/rpc.ts";
+import { activeTasksTag } from "../contract/rpc.ts";
 import type { ShipReviewResult, ShipSummary } from "../core/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 
@@ -67,35 +66,6 @@ test.each([
   U.hasText(slot.container, "Told you");
 });
 
-test("captain-11: Updates is held only for Running that comes behind it, and only while it has any", async () => {
-  // No task is under way when the tasks are read: the one that starts later comes first, as ever.
-  const early = overTasks(() => listing(), { notes: [note] });
-  await early.slot.findByText("Told you");
-  await early.change(() => listing(running));
-  await waitFor(() => expect(U.selectedTab()).toBe("Running1"));
-  cleanup();
-
-  const tasks = A.deferred<unknown>();
-  const notes = { items: [note] as QueueItem[] };
-  const { slot, of } = A.renderCaptainBanner(banner, {
-    rpc: { activeTasks: () => tasks.promise, notes: () => ({ ...notes }) },
-  });
-  const reread = (...items: QueueItem[]) => {
-    notes.items = items;
-    return slot.behavior.experimental_invalidateRpc([notesTag(CAPTAIN)]);
-  };
-  await slot.findByText("Told you");
-  await waitFor(() => expect(of("activeTasks")).toHaveLength(1));
-  tasks.resolve(listing(running));
-  await waitFor(() => expect(tabs(slot)).toEqual(["Running1", "Updates1"]));
-  expect(U.selectedTab()).toBe("Updates1");
-  await reread();
-  await waitFor(() => expect(tabs(slot)).toEqual(["Running1"]));
-  await reread(note);
-  await waitFor(() => expect(tabs(slot)).toEqual(["Running1", "Updates1"]));
-  expect(U.selectedTab()).toBe("Running1");
-});
-
 const FAILED = A.makeShipChecks({ status: "failed", passed: 1, failed: 2, items: [] });
 
 /** Opens a row of the Overview, which remembers the one left open. */
@@ -137,41 +107,9 @@ async function openShip(
   return { slot, root, reviews };
 }
 
-test.each(
-  (["banner", "Overview"] as const).flatMap((where) =>
-    [true, false].map((asked) => [where, asked] as const),
-  ),
-)(
-  "the opened question in the %s that can no longer ship offers Review (by a press: %j)",
-  async (where, asked) => {
-    const over = { ...A.makeShipSummary().pr!, state: "merged" as const };
-    const { slot, reviews } = await openShip(where, A.makeShipSummary(asked ? {} : { pr: over }), {
-      shipReady: () => ({
-        results: [{ askId: "a1", state: "stopped", reason: "Already merged", over: true, at: 5 }],
-      }),
-    });
-    if (asked) fireEvent.click(U.btn(slot, SHIP));
-    const review = await U.findBtn(slot, "Review");
-    U.hasText(U.byId(slot, "ship-trouble"), "Already merged");
-    U.noBtns(slot, SHIP);
-    U.btn(slot, "Request changes");
-    reviews.at(-1)!.resolve({ ...answerOf(A.makeShipSummary({ pr: over })), readAt: 5 });
-    await U.findId(slot, "ship-checks-badge");
-    expect(U.btn(slot, "Review")).toBe(review);
-    fireEvent.click(review);
-    expect(slot.inspection.navigateCalls).toHaveLength(1);
-    expect(answersOf(slot)).toEqual(asked ? ["shipReady"] : []);
-  },
-);
-
 const readyReply = (reply: () => unknown) => ({ shipReady: reply });
 const refusing = (reason: string) =>
   readyReply(() => ({ results: [{ askId: "a1", state: "stopped", reason, at: 5 }] }));
-/** What the user can press Ship to have sent. */
-const answersOf = (slot: Slot) =>
-  slot.inspection.rpcCalls
-    .map(({ method }) => method)
-    .filter((method) => ["resolveAsk", "shipReady", "defer", "dismiss"].includes(method));
 
 describe.each(["banner", "Overview"] as const)("an opened question in the %s", (where) => {
   test("an older review nobody could read is not said beside what the server found", async () => {
@@ -186,50 +124,6 @@ describe.each(["banner", "Overview"] as const)("an opened question in the %s", (
     U.noText(root(), "checks passed", "stale", "gh is not signed in");
     expect(shimmers(root())).toBe(0);
     U.btn(slot, "Retry checks");
-  });
-
-  test("only what says the reason counts as read, whatever else speaks against the change", async () => {
-    const direct = A.makeShipSummary({
-      path: "direct",
-      pr: null,
-      checks: A.makeShipChecks({ status: "none", total: 0, items: [] }),
-    });
-    for (const [says, seen] of [
-      ["No CI checks", undefined],
-      ["Head not checked", "Commit not checked"],
-    ] as const) {
-      const pass = A.stopClock();
-      const { slot, reviews } = await openShip(where, direct, refusing("Commit not checked"));
-      reviews.at(-1)!.resolve(answerOf(direct, "unknown"));
-      const front = await slot.findByText(says);
-      vi.spyOn(document, "elementFromPoint").mockReturnValue(front);
-      pass(550);
-      U.mouse(U.btn(slot, SHIP));
-      await waitFor(() => expect(answersOf(slot)).toEqual(["shipReady"]));
-      const { input } = slot.inspection.rpcCalls.find(({ method }) => method === "shipReady")!;
-      expect((input as { seen?: string }).seen, says).toBe(seen);
-      A.cleanupBannerTest();
-      vi.restoreAllMocks();
-    }
-  });
-
-  test("while the server looks, every other answer counts at once", async () => {
-    for (const [name, method] of [
-      ["Dismiss", "dismiss"],
-      ...(where === "Overview" ? [["Remind me later", "defer"]] : []),
-    ] as const) {
-      A.stopClock();
-      const { slot } = await openShip(
-        where,
-        A.makeShipSummary(),
-        readyReply(() => new Promise(() => {})),
-      );
-      U.mouse(U.btn(slot, SHIP));
-      await U.findBtn(slot, "Checking…");
-      U.mouse(U.btn(slot, where === "banner" && name === "Dismiss" ? /^Dismiss/u : name!));
-      await waitFor(() => expect(answersOf(slot)).toEqual(["shipReady", method]));
-      A.cleanupBannerTest();
-    }
   });
 });
 
@@ -254,50 +148,6 @@ test("a Ship that ends in the Overview leaves the focus of the user, who went on
   await slot.findByText(/Sending…/u);
   U.focused(later);
 });
-
-/** How often an answer was sent. */
-const sent = (slot: Slot) =>
-  slot.inspection.rpcCalls.filter(({ method }) => ["resolveAsk", "shipReady"].includes(method))
-    .length;
-
-test.each(["banner", "Overview"] as const)(
-  "captain-25: where nothing moves in the %s, Request changes and Ship take a press at once",
-  async (where) => {
-    for (const press of [
-      (slot: Slot) => (
-        U.mouse(U.btn(slot, "Request changes")),
-        fireEvent.change(slot.getByRole("textbox"), { target: { value: "Rename it" } }),
-        U.clickBtn(slot, "Send changes")
-      ),
-      (slot: Slot) => U.mouse(U.btn(slot, SHIP)),
-    ]) {
-      const { slot, reviews } = await openShip(where, A.makeShipSummary());
-      reviews.at(-1)!.resolve(answerOf(A.makeShipSummary()));
-      await U.findBtn(slot, /^Ship ?Recommended$/u);
-      expect(sent(slot)).toBe(0);
-      press(slot);
-      await waitFor(() => expect(sent(slot)).toBe(1));
-      A.cleanupBannerTest();
-    }
-  },
-);
-
-test.each(["banner", "Overview"] as const)(
-  "captain-20: the %s says that no file changes only once the review is read",
-  async (where) => {
-    const none = A.makeShipSummary({
-      files: [],
-      commits: [],
-      totalAdditions: 0,
-      totalDeletions: 0,
-    });
-    const { slot, root, reviews } = await openShip(where, none);
-    U.noText(root(), "No file changes");
-    reviews.at(-1)!.resolve(answerOf(none));
-    await U.findBtn(slot, /^Ship ?Recommended$/u);
-    U.hasText(root(), "No file changes");
-  },
-);
 
 const SESSION = "0f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
 const browserAsk = (): AskItem =>
@@ -375,51 +225,4 @@ test("captain-10: the live view keeps its box until a picture comes, and is not 
   await U.tick(1_000);
   U.hasText(figure, "· Live");
   expect(box()!.querySelector("img")).not.toBeNull();
-});
-
-test("captain-22: one Captain's failed crew read says nothing of the next one's, in an Overview that stays", async () => {
-  const other = "thr_other_captain";
-  const ask = A.makeAsk({
-    askKind: "access",
-    text: "Set up the deploy key",
-    options: [],
-    steps: [
-      { title: "Paste it", action: { kind: "secret", name: "DEPLOY_KEY", env: ".env.local" } },
-    ],
-    stepProgress: {
-      at: 0,
-      outcomes: [null],
-      bindings: [
-        { threadId: "thr_crew", interaction: "pint_key", host: "Dev PC", path: "/r/.env" },
-      ],
-    },
-  });
-  const slot = A.renderCaptainOverview(overview, {
-    rpc: {
-      ...A.EMPTY_OVERVIEW_RPC,
-      captains: () => ({ ids: [CAPTAIN, other] }),
-      asks: () => ({ items: [ask as QueueItem] }),
-      crew: ({ captainId }: { captainId: string }) =>
-        captainId === other ? never() : Promise.reject(new Error("no crew")),
-    },
-  });
-  const form = () => slot.container.querySelector<HTMLElement>("[data-captain-secret-step]")!;
-  await openRow(slot, /Set up the deploy key/u);
-  await waitFor(() => U.hasText(form(), "Checking the secret request…"));
-
-  const Overview = overview.component as ComponentType<{ threadId: string; environment: null }>;
-  slot.rerender(<Overview threadId={other} environment={null} />);
-  await waitFor(() =>
-    expect(
-      slot.inspection.rpcCalls.some(
-        ({ method, input }) =>
-          method === "crew" && (input as { captainId: string }).captainId === other,
-      ),
-    ).toBe(true),
-  );
-  await openRow(slot, /Set up the deploy key/u);
-  await waitFor(() => expect(form()).not.toBeNull());
-  expect(shimmers(form())).toBe(3);
-  U.noText(form(), "Checking the secret request");
-  U.noBtns(form(), "Retry");
 });

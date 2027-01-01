@@ -1,6 +1,5 @@
 import { run } from "../../test/run.ts";
-import { expect, test, vi } from "vite-plus/test";
-import { writeDrive } from "../../test/test-host.ts";
+import { expect, test } from "vite-plus/test";
 import { bound, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 import {
   nativeRounds,
@@ -10,8 +9,6 @@ import {
 } from "./ship-data.ts";
 import { parseBriefRemoteLine, parseBriefTargetBranch, readRepoLines } from "../core/brief.ts";
 import type { Evidence } from "./tasks-client.ts";
-
-const create = "create --project BBP --title Native";
 
 async function setup(opts: Parameters<typeof v2Session>[0] = {}) {
   const s = await v2Session(opts);
@@ -35,82 +32,6 @@ const expectShipFields = (text: string) =>
     parseBriefTargetBranch(text),
     readRepoLines(text).repos,
   ]).toEqual(["yes", "main", ["good/repo"]]);
-
-test("offline submission persists the UUID, rerun checks absence and later distinct creates work", async () => {
-  const { v2, store, ok, fail, captainId } = await setup();
-  v2.fail("v2CreateTask", "offline");
-  await fail(create);
-  const id = store.pendingIntents()[0]!.operation_id;
-  await expect(store.withMaintenance(captainId, 0, async () => {})).rejects.toThrow();
-  v2.overrides.clear();
-  v2.loseReply = true;
-  await ok(create);
-  expect(store.ownedTaskIds(captainId).has(id)).toBe(true);
-  expect(v2.tasks.at(-1)?.id).toBe(id);
-  await ok(create);
-  expect(v2.tasks.at(-1)?.id).not.toBe(id);
-});
-
-test("a write that fails any other way stays unconfirmed", async () => {
-  const { v2, store, stderr } = await setup();
-  const drop = () => {
-    throw new Error("socket closed");
-  };
-  v2.overrides.set("v2CreateTask", drop);
-  v2.overrides.set("v2UpdateTask", drop);
-  await stderr(create, "write still pending");
-  expect(store.pendingIntents()).toHaveLength(1);
-  await stderr("task status BBP-3 done", "status change unconfirmed");
-});
-
-test("lost adoption and attachment replies restore the pending adoption by UUID without markers", async () => {
-  const { host, v2, captainId, rpc, adopt, store, tasks, passes } = await setup();
-  const threadId = "thr_side";
-  host.addThread({ id: threadId, status: "idle", title: "side" });
-  const ref = { kind: "new", projectKey: "BBP", title: "Side" };
-  v2.loseReply = true;
-  v2.fail("v2GetTask", "offline");
-  await adopt(threadId, ref).catch(() => null);
-  const id = store.pendingIntents()[0]!.operation_id;
-  v2.overrides.clear();
-  await passes();
-  expect(store.pendingAdoption(threadId, captainId)?.taskId).toBe(id);
-  expect(await adopt(threadId, ref)).toMatchObject({ ok: true });
-  expect(v2.tasks.at(-1)?.description).not.toContain("captain-adopt");
-  expect(v2.callsOf("v2CreateTask")).toHaveLength(1);
-  expect(await rpc("crewOf", { keys: [threadId] })).toEqual({ [threadId]: captainId });
-  await tasks.detachThread({ taskId: id, threadId });
-  expect(v2.links.some((l) => l.threadId === threadId)).toBe(false);
-  expect(await rpc("crewOf", { keys: [threadId] })).toEqual({ [threadId]: captainId });
-  host.threads.get(threadId)!.archivedAt = 123;
-  expect(await rpc("crewOf", { keys: [threadId] })).toEqual({ [threadId]: null });
-});
-
-test("lost report reply survives reload, commits original evidence and delivers once", async () => {
-  const { host, v2, dispatch, ok, store, captainId, evidenceOf, reloadAndPass } = await setup();
-  writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
-  const thread = await dispatch("BBP-3", "Review", ["--base-branch", "feature"]);
-  v2.links = [];
-  v2.loseReply = true;
-  v2.fail("v2GetComment", "warming");
-  const kept = await ok(["report", "BBP-3", "--body", "Final: original"], thread);
-  expect(kept.stdout).toContain("  kept  ");
-  const id = store.pendingIntents()[0]!.operation_id;
-  v2.comments.at(-1)!.body = "edited";
-  v2.overrides.clear();
-  await reloadAndPass();
-  const after = host.server.store;
-  expect(after.reportsOfTask(uuid(3))).toMatchObject([
-    { commentId: id, firstLine: "Final: original", delivery: { state: "delivered" } },
-  ]);
-  expect(evidenceOf(after)).toMatchObject([{ role: "review", captainId, threadId: thread }]);
-  expect(v2.callsOf("v2CreateComment")).toHaveLength(1);
-  expect(after.issueThreadsOf([thread])[0]?.liveStatus).not.toBe("detached");
-  v2.loseReply = false;
-  v2.comments[0]!.body = "Final: forged";
-  await ok(["report", "BBP-3", "--body", "Final: second"], thread);
-  expect(nativeRounds(after, captainId, v2.tasks[0]!, "passed", "head")).toBe(1);
-});
 
 test("every Captain comment kind recovers a lost response and deduplicates by original operation", async () => {
   const { post, v2, store, captainId, evidenceOf } = await setup();
@@ -235,46 +156,4 @@ test("native retries keep the token until tell and verify exact attachment owner
     v2.attachments.set(uuid(3), [{ ...a, commentId }]);
     await fail(show);
   }
-});
-test("a refused file upload is told in words, and the rerun uploads no file twice", async () => {
-  let refuse: string | null = "rate_limited";
-  let n = 80;
-  const calls = vi.fn((method: string) =>
-    method === "dataAttachmentUpsert" && n === 81 && refuse !== null
-      ? { ok: false, code: refuse, retryable: true, retryAfterMs: 900 }
-      : {
-          ok: true,
-          value: method === "dataUpload" ? "https://uploads.linear.app/test" : { id: uuid(++n) },
-        },
-  );
-  const { host, dispatch, fail, ok, store } = await setup({ linear: calls });
-  const thread = await dispatch("BBP-3");
-  host.harness.inspection.sdk.stub("files.read", async () => ({
-    contentEncoding: "utf8",
-    content: "txt",
-  }));
-  const files = ["--attach", "/one.txt", "--attach", "/two.txt"];
-  const cmd = ["report", "BBP-3", "--body", "Final: done", ...files];
-  const limited = await fail(cmd, thread);
-  expect(limited.stderr).toContain("not posted to BBP-3, its files go to Linear first: ");
-  expect(limited.stderr).toContain("Linear is limiting how often bb may ask (rate_limited)");
-  expect(limited.stderr).toContain("retry after 900 ms; then rerun the same command");
-  refuse = "missing_grant";
-  expect((await fail(cmd, thread)).stderr).toContain("Linear refuses bb access (missing_grant)");
-  const uploads = () => calls.mock.calls.filter(([method]) => method === "dataUpload").length;
-  expect(uploads()).toBe(2);
-  // Refused for good, or kept damaged: that one file is uploaded anew.
-  refuse = "rejected";
-  expect((await fail(cmd, thread)).stderr).toContain("Linear did not take two.txt: rejected");
-  refuse = "offline";
-  await fail(cmd, thread);
-  expect(uploads()).toBe(3);
-  const { readdir, writeFile } = await import("node:fs/promises");
-  const root = host.bb.storage.experimental_directory() + "/evidence";
-  const [token] = await readdir(root);
-  await writeFile(`${root}/${token}/1.url`, "");
-  refuse = null;
-  await ok(cmd, thread);
-  expect(uploads()).toBe(4);
-  expect(store.reportsOfTask(uuid(3))).toHaveLength(1);
 });

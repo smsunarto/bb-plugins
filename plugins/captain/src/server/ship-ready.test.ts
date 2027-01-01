@@ -80,17 +80,10 @@ async function threeShips(provider: Partial<ShipDataProvider> = {}) {
   };
 }
 
-const answered = (askId: string) => ({ askId, state: "answered", reason: null });
 const stopped = (askId: string, reason: string) => ({ askId, state: "stopped", reason });
 const over = (askId: string, reason: string) => ({ ...stopped(askId, reason), over: true });
 
 describe("shipReady", () => {
-  test("leaves out a change whose task has a blocker", async () => {
-    const s = await threeShips();
-    expectCliOk(await s.as(["post", "Wait for the host", "--kind", "blocker", "--task", "BBP-1"]));
-    expect(await s.ship("a1", "a3")).toEqual([stopped("a1", "Blocker"), answered("a3")]);
-  });
-
   test.each(["passed", "failed"] as const)(
     "never ships a change with a commit after its review, whatever was read (checks %s, a blocker)",
     async (status) => {

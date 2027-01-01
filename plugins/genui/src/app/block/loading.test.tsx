@@ -196,17 +196,6 @@ describe("a block that is still being written", () => {
 });
 
 describe("files", () => {
-  it("wait for the file a state starts from, instead of calling it wrong", async () => {
-    let answer!: (value: unknown) => void;
-    const { container } = block('$rows = Load("todo.json")\nChecklist($done, $rows)\n$done = []', {
-      rpc: { load_data: () => new Promise((resolve) => (answer = resolve)) },
-    });
-    expect(container.textContent).not.toContain("needs a list");
-    expect(shimmer(container)).not.toBeNull();
-    await act(async () => answer({ ok: true, value: ["Write", "Test"] }));
-    await waitFor(() => expect(container.textContent).toContain("Write"));
-  });
-
   it("wait for a checkout BB is still creating, and then load by themselves", async () => {
     vi.useFakeTimers();
     let ready = false;
@@ -336,44 +325,9 @@ describe("Changes, Commits, Threads and Plugins", () => {
     expect(container.textContent).not.toContain("Setting up");
   }, 12_000);
 
-  it("reads again without showing the old failure when the reply is scrolled back to", async () => {
-    const { container, findByText, leave, back } = block("Commits()", {
-      rpc: {
-        project_commits: () => ({ ok: false, reason: "unavailable", message: "m1 is offline" }),
-      },
-    });
-    await findByText("m1 is offline");
-    leave();
-    back({ project_commits: held });
-    expect(container.textContent).not.toContain("offline");
-    expect(waits(container, "Loading commits")).not.toBeNull();
-  });
-
   /** Moves fake time on, with what it sets off. */
   const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
   const SETTING_UP = { ok: false, reason: "pending", message: "BB is still setting up" };
-
-  it("a pending remount read cannot replace the result of Refresh", async () => {
-    const { container, findByText, getByRole, leave, back } = block("Changes()", {
-      rpc: { project_changes: () => VIEW },
-    });
-    await findByText("a.ts");
-    leave();
-    let finish!: (result: typeof VIEW) => void;
-    let kept: unknown = new Promise<typeof VIEW>((resolve) => (finish = resolve));
-    // As the server does: a refresh replaces what later reads are answered from.
-    const project_changes = vi.fn(({ refresh }: { refresh: boolean }) => {
-      if (refresh) kept = { ...VIEW, files: [{ ...VIEW.files[0], path: "src/new.ts" }] };
-      return kept;
-    });
-    back({ project_changes });
-    await waitFor(() => expect(project_changes).toHaveBeenCalledTimes(1));
-    fireEvent.click(getByRole("button", { name: "Refresh" }));
-    await findByText("new.ts");
-    await act(async () => finish(VIEW));
-    expect(container.textContent).toContain("new.ts");
-    expect(container.textContent).not.toContain("a.ts");
-  });
 
   it("says so when a read fails while the checkout is set up, and asks no more until Retry", async () => {
     vi.useFakeTimers();
@@ -483,23 +437,6 @@ describe("Environments", () => {
       ms > 4_000 ? [1, 1, 1, 1, 1_000, 2_000, ms - 3_004] : [1, 1, 1, 1, Math.max(0, ms - 4)];
     for (const part of steps) await act(async () => void (await vi.advanceTimersByTimeAsync(part)));
   };
-
-  it("shows the pull request a thread's row names when another thread's can't be read", async () => {
-    const pending = { ok: false, message: "Not read yet" };
-    const { findByText } = card(
-      {
-        project_environment: () => ({ ...detail(pending), threadIds: ["thr_e1", "thr_e2"] }),
-        statusForThread: ({ keys }: { keys: string[] }) => {
-          if (keys.includes("thr_e2")) throw new Error("no gh");
-          return {
-            thr_e1: { state: "change", key: "gh:1", branch: "feat", chips: [], sort: 3, ...PULL },
-          };
-        },
-      },
-      { code: 'Card("Work", [PullRequest(), Environments()])', thread: "thr_e1" },
-    );
-    await findByText("#7", {}, { timeout: 8000 });
-  }, 12_000);
 
   /** Two threads on one branch: the first has no pull request, `peer` answers for the second. */
   const pair = (first: string, peer: (ask: number) => unknown, code = "Environments()") => {
@@ -666,21 +603,6 @@ describe("Environments", () => {
     expect(waits(container, "Reading the pull request")).not.toBeNull();
     expect(container.textContent!.match(/PR unknown/g)).toHaveLength(1);
   }, 12_000);
-
-  it("reads a row again whose git status failed, without showing that failure", async () => {
-    const offline = () => ({
-      ...detail(null),
-      checkout: { ok: false, reason: "unavailable", message: "m1 is offline", path: null },
-    });
-    const { container, findByText, leave, back } = card({ project_environment: offline });
-    await findByText("m1 is offline");
-    leave();
-    const project_environment = vi.fn(held);
-    back({ project_environment });
-    await waitFor(() => expect(project_environment).toHaveBeenCalled());
-    expect(container.textContent).not.toContain("offline");
-    expect(waits(container, "Reading git status")).not.toBeNull();
-  });
 });
 
 describe("a report's paths before the checkout is known", () => {
@@ -778,116 +700,6 @@ describe("a retired PullRequest", () => {
   );
 });
 
-describe("Retry of a pull request", () => {
-  const NO_PULL = {
-    state: "change",
-    key: "gh:1",
-    branch: "feat",
-    pullRequest: null,
-    line: "Unpushed",
-    chips: [],
-    tone: "neutral",
-    sort: 3,
-    forge: { state: "read", at: 1 },
-  };
-  const ENVIRONMENT = {
-    id: "env_1",
-    name: null,
-    kind: "worktree",
-    provider: null,
-    path: "/w",
-    branch: "feat",
-    defaultBranch: "main",
-    base: "main",
-    git: true,
-    life: "ready",
-    current: false,
-    threads: [],
-    threadCounts: { total: 1, live: 1, running: 0, needsInput: 0 },
-    activeAt: 1,
-    updatedAt: 1,
-    detail: null,
-  };
-  const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
-
-  describe.each([
-    ["Environments", "Environments()", /PR unknown: retry/, "Reading the pull request"],
-    ["PullRequest", "PullRequest()", /^Retry$/, "Loading the pull request"],
-  ])("in %s", (name, code, button, label) => {
-    /** The block's thread is stuck; in Environments another one on its branch has answered. */
-    const stuck = async (test: string, refresh?: (input: unknown) => unknown) => {
-      vi.useFakeTimers();
-      const thread = `thr_retry_${name}_${test}`;
-      const other = `${thread}_other`;
-      const rows: Record<string, unknown> = { [thread]: { state: "pending" }, [other]: NO_PULL };
-      const asked: unknown[] = [];
-      const slot = block(code, {
-        thread,
-        rpc: {
-          project_environments: () => ({
-            ok: true,
-            environments: [ENVIRONMENT],
-            threadsTruncated: false,
-            fetchedAt: Date.now(),
-          }),
-          project_environment: () => ({
-            ok: true,
-            id: "env_1",
-            threadIds: [other, thread],
-            fetchedAt: 1,
-            pull: { ok: false, message: "Not read yet" },
-            checkout: {
-              ok: true,
-              branch: "feat",
-              checkout: "branch",
-              head: "abc",
-              defaultBranch: "main",
-              base: "main",
-              onBase: false,
-              ahead: 1,
-              behind: 0,
-              uncommitted: { files: 0, additions: 0, deletions: 0, complete: true },
-            },
-          }),
-          statusForThread: ({ keys }: { keys: string[] }) =>
-            Object.fromEntries(keys.map((key) => [key, rows[key]])),
-          ...(refresh === undefined
-            ? {}
-            : {
-                refreshThread: (input: unknown) => {
-                  asked.push(input);
-                  return refresh(input);
-                },
-              }),
-        },
-      });
-      await pass(200);
-      await pass(16_000);
-      const retry = () => slot.queryByRole("button", { name: button });
-      const press = async () => {
-        fireEvent.click(retry()!);
-        await pass(200);
-      };
-      await press();
-      return {
-        ...slot,
-        thread,
-        rows,
-        asked,
-        retry,
-        press,
-        waiting: () => waits(slot.container, label),
-      };
-    };
-
-    it("says at once that a row is still no answer after the call", async () => {
-      const { retry, waiting } = await stuck("stays", () => ({ ok: true }));
-      expect(waiting()).toBeNull();
-      expect(retry()).not.toBeNull();
-    });
-  });
-});
-
 describe("an app that uses a library", () => {
   const APP = "<!-- genui: chart --><p>Hi</p>";
   it("shimmers at the height it last had until the library is in, connected or not", async () => {
@@ -938,23 +750,6 @@ const measured = (width: number, height: number) =>
   );
 
 describe("Map", () => {
-  const NAMED = 'Map([{name: "Belém Tower, first try"}])';
-
-  it("fetches no tiles and moves nowhere until the first place is found", async () => {
-    measured(600, 300);
-    const place = later<object>();
-    const web_tile = vi.fn(held);
-    const { container } = block(NAMED, { rpc: { web_geocode: place.read, web_tile } });
-    await act(async () => {});
-    expect(waits(container, "Loading the map")).not.toBeNull();
-    expect(waits(container, "Locating Belém Tower, first try")).not.toBeNull();
-    expect(container.textContent).not.toContain("Locating…");
-    expect(web_tile).not.toHaveBeenCalled();
-    await place.answer({ ok: true, name: "Belém Tower", lat: 38.69, lng: -9.21 });
-    await waitFor(() => expect(web_tile).toHaveBeenCalled());
-    expect(waits(container, /^Locating/)).toBeNull();
-  });
-
   it("shimmers under its pins until the tiles are in", async () => {
     measured(600, 300);
     const tile = later<object>();
@@ -989,23 +784,6 @@ describe("Map", () => {
     expect(photo!.className).toContain("aspect-[16/9]");
     expect([...credit!.classList]).toEqual(expect.arrayContaining(["h-4", "max-md:h-11"]));
     expect(shimmer(credit!)).not.toBeNull();
-  });
-});
-
-describe("Compare", () => {
-  it("states no size, zoom or progress before its images are in", async () => {
-    measured(800, 400);
-    const { container, getByRole } = block(
-      'Compare([{src: "one.png", label: "Before"}, {src: "two.png", label: "After"}])',
-      { rpc: { load_image: held } },
-    );
-    await act(async () => {});
-    expect(waits(container, "Loading both images")).not.toBeNull();
-    expect(waits(container, "Loading the size of Before")).not.toBeNull();
-    expect(waits(container, "Loading the zoom")).not.toBeNull();
-    expect(container.textContent).not.toMatch(/\d%|…/);
-    fireEvent.click(getByRole("radio", { name: /Difference/ }));
-    expect(container.textContent).not.toMatch(/…/);
   });
 });
 

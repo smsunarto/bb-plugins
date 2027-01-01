@@ -5,7 +5,6 @@ import {
   noteExpiresAt,
   type AskItem,
   type BlockedItem,
-  type HealthItem,
   type NoteItem,
   type QueueItem,
 } from "../src/core/queue.ts";
@@ -15,12 +14,7 @@ import {
   type DriveFileItem,
   type RoutineRow,
 } from "../src/contract/rpc.ts";
-import {
-  toShipPreview,
-  type ShipChecks,
-  type ShipReviewResult,
-  type ShipSummary,
-} from "../src/core/ship.ts";
+import { toShipPreview, type ShipChecks, type ShipSummary } from "../src/core/ship.ts";
 import { storedImage, withImageAddresses } from "../src/core/item-images.ts";
 import { clearSessionNotes, stopFormPoll } from "../src/app/banner-actions.tsx";
 import { captainUi } from "../src/app/captain-ui.ts";
@@ -44,7 +38,7 @@ if (typeof Element !== "undefined") {
 }
 
 export const CAPTAIN = "thr_captain";
-export const SHIP_HEAD = "a".repeat(40);
+const SHIP_HEAD = "a".repeat(40);
 const BASE_QUEUE = { snoozedUntil: null, skipOrder: null } as const;
 
 export const EMPTY_TASKS = {
@@ -62,7 +56,7 @@ export const EMPTY_DRIVE = {
 };
 
 /** A task's page in Linear, which every task of a live Captain has. */
-export const issueUrl = (key: string) => `https://linear.app/example/issue/${key}`;
+const issueUrl = (key: string) => `https://linear.app/example/issue/${key}`;
 
 export const makeAsk = (o: Partial<AskItem> = {}): AskItem => ({
   kind: "ask",
@@ -117,19 +111,7 @@ export const makeBlocked = (o: Partial<BlockedItem> = {}): BlockedItem => ({
   ...o,
 });
 
-export const makeHealth = (o: Partial<HealthItem> = {}): HealthItem => ({
-  kind: "health",
-  key: `health:${CAPTAIN}:7000`,
-  title: "Captain thread errored",
-  detail: null,
-  task: null,
-  since: Date.now(),
-  action: { kind: "retry-thread", threadId: CAPTAIN },
-  ...BASE_QUEUE,
-  ...o,
-});
-
-export const fileChange = (
+const fileChange = (
   path: string,
   additions: number,
   deletions: number,
@@ -314,13 +296,6 @@ if (typeof document !== "undefined" && !("elementFromPoint" in document)) {
   };
 }
 
-/** Stops the clock the click guards read, so a slow machine never runs it out; call to move it on. */
-export const stopClock = () => {
-  let now = performance.now();
-  vi.spyOn(performance, "now").mockImplementation(() => now);
-  return (ms: number) => void (now += ms);
-};
-
 type ListOf<T> = T[] | (() => T[]);
 type RenderBannerOptions = {
   connection?: "connecting" | "connected" | "reconnecting";
@@ -413,49 +388,6 @@ export function renderCaptainBanner(banner: CaptainSlots["banner"], o: RenderBan
   return { slot, calls, of, inputsOf };
 }
 
-type RenderShipBannerOptions = Omit<RenderBannerOptions, "asks"> & {
-  summary?: ShipSummary | null;
-  /** Cached preview on the ask item; defaults to `summary` (`null` for legacy asks without preview). */
-  preview?: ShipSummary | null;
-  ask?: Partial<AskItem>;
-  pendingReview?: boolean;
-  shipReview?: (i: {
-    captainId: string;
-    askId: string;
-  }) => ShipReviewResult | Promise<ShipReviewResult>;
-};
-
-export function renderShipBanner(banner: CaptainSlots["banner"], o: RenderShipBannerOptions = {}) {
-  const {
-    summary = makeShipSummary(),
-    preview = summary,
-    ask,
-    pendingReview,
-    shipReview,
-    rpc,
-    context,
-    ...rest
-  } = o;
-  const item = makeShipAsk(preview, {
-    ...(summary !== null && { shipPath: summary.path }),
-    ...ask,
-  });
-  const defaultReview = () =>
-    pendingReview
-      ? new Promise<never>(() => {})
-      : {
-          summary,
-          unavailableReason: summary === null ? "ship snapshot unavailable" : null,
-          liveHead: "matched" as const,
-        };
-  return renderCaptainBanner(banner, {
-    asks: [item],
-    context: context ?? { projectId: "proj_home", threadId: rest.threadId ?? CAPTAIN },
-    ...rest,
-    rpc: { shipReview: shipReview ?? defaultReview, ...rpc },
-  });
-}
-
 type RenderOverviewOptions = {
   threadId?: string;
   pluginId?: string | null;
@@ -512,41 +444,6 @@ export function mockMatchMedia(matches: boolean | ((query: string) => boolean)) 
   const restore = () => void (window.matchMedia = orig);
   const fire = () => act(() => listeners.forEach((l) => l()));
   return Object.assign(restore, { fire, restore });
-}
-
-export function mockResizeObserver(o?: {
-  onObserve?: (target: Element, notify: ResizeObserverCallback, observer: ResizeObserver) => void;
-}) {
-  const subs = new Map<ResizeObserverCallback, Element[]>();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      readonly #cb: ResizeObserverCallback;
-      constructor(cb: ResizeObserverCallback) {
-        subs.set((this.#cb = cb), []);
-      }
-      observe(t: Element) {
-        subs.get(this.#cb)?.push(t);
-        o?.onObserve?.(t, this.#cb, this as never);
-      }
-      unobserve() {}
-      disconnect() {
-        subs.delete(this.#cb);
-      }
-    },
-  );
-  const fire = (entryFor: (t: Element) => Partial<ResizeObserverEntry>) =>
-    subs.forEach((ts, cb) =>
-      cb(
-        ts.map((t) => Object.assign({ target: t }, entryFor(t)) as ResizeObserverEntry),
-        {} as ResizeObserver,
-      ),
-    );
-  const notify = (
-    entryFor: (t: Element) => Partial<ResizeObserverEntry> = (t) => ({ target: t }),
-    wrapAct = true,
-  ) => (wrapAct ? act(() => fire(entryFor)) : fire(entryFor));
-  return { subs, notify };
 }
 
 export function deferred<T = void>() {

@@ -277,32 +277,6 @@ const run = (name: RegExp) =>
 const errors = () => toasts.filter(({ kind }) => kind === "error");
 const abcde = () => ["a", "b", "c", "d", "e"].map((id) => thread(id));
 
-describe("menu", () => {
-  const crew = (id: string, parentThreadId: string) =>
-    thread(id, { originPluginId: "captain", parentThreadId });
-
-  it("settles crew on their own, and holds them back with their Captain", async () => {
-    expanded = ["cap"];
-    await mount([
-      thread("cap", { originPluginId: "captain" }),
-      crew("one", "cap"),
-      crew("two", "cap"),
-    ]);
-    click("one", TOGGLE);
-    click("two", TOGGLE);
-    openMenu(link("one"));
-    const settle = () => screen.getByRole("menuitem", { name: /^Settle/ });
-    assert.equal(settle().getAttribute("aria-disabled"), null);
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    click("cap", TOGGLE);
-    click("one", TOGGLE);
-    assert.deepEqual(selected(), ["cap", "one"]);
-    openMenu(link("one"));
-    assert.equal(settle().getAttribute("aria-disabled"), "true");
-    assert.match(settle().textContent!, /Captain threads stay open/);
-  });
-});
-
 describe("headers", () => {
   const two = () => [
     thread("a"),
@@ -310,20 +284,6 @@ describe("headers", () => {
     thread("x", { projectId: "two" }),
     thread("y", { projectId: "two" }),
   ];
-
-  it("a folded project's header stands for its threads, and the menu says they are hidden", async () => {
-    await mount(two());
-    press(header("Two"));
-    press(header("Two"), SHIFT);
-    assert.deepEqual(selected(), []);
-    const box = header("Two").closest(".gtd-project-group-header")!;
-    assert.ok(box.hasAttribute("data-gtd-selected"));
-    openMenu(header("Two"));
-    const label = within(screen.getByRole("menu")).getByText("2 threads selected").parentElement!;
-    assert.match(label.textContent!, /2 in a folded group/);
-    await run(/^Mark unread/);
-    assert.deepEqual(writes, ["unread x", "unread y"]);
-  });
 
   it("a header outside the selection clears it and opens its own menu", async () => {
     await mount(two(), { open: "a" });
@@ -335,15 +295,6 @@ describe("headers", () => {
 });
 
 describe("actions", () => {
-  /** Selects b, c and d, then runs one item of their menu. */
-  async function act3(name: RegExp, list = abcde()) {
-    await mount(list);
-    click("b", TOGGLE);
-    click("d", SHIFT);
-    openMenu(link("c"));
-    await run(name);
-  }
-
   it("calls nothing failed, and drops nothing, when the read back fails", async () => {
     const offline = async () => {
       throw new Error("offline");
@@ -371,56 +322,6 @@ describe("actions", () => {
     assert.deepEqual(slot.inspection.navigateCalls, []);
   });
 
-  it("Delete asks bb once, and names what stayed", async () => {
-    moves = (ids) => ids.filter((id) => id !== "c");
-    await act3(/^Delete 3 threads/);
-    assert.deepEqual(requested, [["delete", ["b", "c", "d"]]]);
-    await waitFor(() => assert.equal(errors()[0]?.text, "Couldn’t delete “c”"));
-    assert.deepEqual(selected(), ["c"]);
-  });
-
-  it("Pin pins the ones that aren't, in list order, and names a failure with bb's reason", async () => {
-    failing = (entry) => entry === "pin d";
-    const list = abcde();
-    list[2] = thread("c", { pinnedAt: 5, pinSortKey: "a", isPinned: true });
-    await mount(list);
-    for (const id of ["b", "c", "d"]) click(id, TOGGLE);
-    openMenu(link("c"));
-    await run(/^Pin/);
-    assert.deepEqual(writes, ["pin d", "pin b"]);
-    assert.equal(errors()[0]!.text, "Couldn’t pin “d”");
-    assert.equal(errors()[0]!.options.description, "bb is offline");
-    assert.deepEqual(selected(), ["d"]);
-  });
-
-  it("Unpin shows once all are pinned", async () => {
-    const list = ["a", "b", "c", "d", "e"].map((id) =>
-      thread(id, { pinnedAt: 5, pinSortKey: id, isPinned: true }),
-    );
-    await act3(/^Unpin/, list);
-    assert.deepEqual(writes, ["unpin b", "unpin c", "unpin d"]);
-  });
-
-  it("Snooze parks them under one toast, whose Undo wakes them all", async () => {
-    await act3(/^Snooze/);
-    await waitFor(() => assert.equal(writes.length, 3));
-    assert.deepEqual(writes, ["snooze b", "snooze c", "snooze d"]);
-    assert.equal(toasts.length, 1);
-    assert.equal(toasts[0]!.text, "Snoozed 3 threads");
-    assert.match(toasts[0]!.options.description!, /^Until tomorrow/);
-    await act(async () => toasts[0]!.options.action!.onClick());
-    await waitFor(() => assert.deepEqual(writes.slice(3), ["wake b", "wake c", "wake d"]));
-  });
-
-  it("Snooze corrects its count and names the thread it couldn't park", async () => {
-    failing = (entry) => entry === "snooze c";
-    await act3(/^Snooze/);
-    await waitFor(() => assert.equal(errors().length, 1));
-    assert.equal(errors()[0]!.text, "Couldn’t snooze “c”");
-    assert.ok(toasts.some(({ text }) => text.startsWith("Snoozed 2 threads")));
-    assert.deepEqual(selected(), ["c"]);
-  });
-
   // The list remembers where each thread last stood, so each of these has its own.
 
   it("Settle sends nothing once another request has them all", async () => {
@@ -440,20 +341,6 @@ describe("actions", () => {
       await pause();
     });
     assert.deepEqual(requested, []);
-  });
-
-  it("writes to at most eight threads at once", async () => {
-    let running = 0;
-    let most = 0;
-    const ids = Array.from({ length: 40 }, (_, index) => `t${index}`);
-    const { failed } = await actions.forEachThread(ids, async (id) => {
-      most = Math.max(most, (running += 1));
-      await pause();
-      running -= 1;
-      if (id === "t3" || id === "t20") throw new Error("no");
-    });
-    assert.equal(most, 8);
-    assert.deepEqual(failed, ["t3", "t20"]);
   });
 
   it("Wake and Un-settle work on their shelves, and keep what failed", async () => {

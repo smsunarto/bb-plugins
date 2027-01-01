@@ -189,7 +189,7 @@ type FakeProviderCatalogEntry = {
   pluginEnabled: boolean;
   pluginName: string;
 };
-export type FakeProviderState = {
+type FakeProviderState = {
   providerId: string;
   status: ProviderStatus;
   loginCommand?: string | null;

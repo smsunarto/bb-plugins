@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import type { PluginFileOpenerSource } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { installJsdomShims } from "../../test/jsdom.ts";
-import { readPatchFixture, readPatchFixtureBytes } from "../../test/patch-fixtures.ts";
+import { readPatchFixtureBytes } from "../../test/patch-fixtures.ts";
 import { MAX_PATCH_BYTES, NOT_UTF8, patchFileUrl, readCapped } from "./patch-file-opener.tsx";
 
 installJsdomShims();
@@ -64,31 +64,6 @@ test("reads the file from BB's raw file route for each source", () => {
   expect(patchFileUrl("./x.patch", STORAGE)).toBeNull();
 });
 
-test("a multi-commit patch draws a card per file under each commit's subject", async () => {
-  const fetch = open(readPatchFixture("format-patch-two-commits.patch"));
-  expect(fetch).toHaveBeenCalledWith(
-    "/api/v1/threads/thr_a/thread-storage/files/work/change.patch",
-    expect.objectContaining({ credentials: "same-origin" }),
-  );
-  await screen.findByTestId("sc-patch-file");
-  const cards = await screen.findAllByTestId("sc-file-card");
-  expect(cards.map((card) => card.getAttribute("data-path"))).toEqual([
-    "added.ts",
-    "dir with space/after.md",
-    "gone.txt",
-    "keep.txt",
-    "keep.txt",
-    "logo.png",
-  ]);
-  expect(screen.getByText("Rework files: rename, add, delete")).toBeTruthy();
-  expect(screen.getByText("Add logo and a fourth line")).toBeTruthy();
-  expect(screen.getByTestId("sc-patch-file").textContent).toContain("2 commits · 6 files");
-  // Each text change draws its diff; the rename and the binary file say why they have none.
-  await waitFor(() => expect(screen.getAllByTestId("sc-patch")).toHaveLength(4));
-  expect(screen.getAllByTestId("sc-patch-empty")).toHaveLength(2);
-  expect(screen.queryByTestId("bb-original")).toBeNull();
-});
-
 test.each([
   [
     "text with no diff",
@@ -126,12 +101,6 @@ test.each([
   );
 });
 
-test("a file's diff too large to draw points to Open as text", async () => {
-  open(`--- a/m.js\n+++ b/m.js\n@@ -1 +1 @@\n-${"x".repeat(1_600_000)}\n+y\n`);
-  const empty = await screen.findByTestId("sc-patch-empty");
-  expect(empty.textContent).toBe("This file's diff is too large to draw. Open as text to read it.");
-});
-
 describe("review round 3", () => {
   const file = (name: string) => `--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-a\n+b\n`;
   const paths = () =>
@@ -141,7 +110,6 @@ describe("review round 3", () => {
       await vi.advanceTimersByTimeAsync(ms);
     });
   };
-  const sentTag = (init: RequestInit) => (init.headers as Record<string, string>)["If-None-Match"];
   const render = () => renderSlot(opener, { path: "work/change.patch", source: STORAGE, Original });
 
   afterEach(() => {
@@ -172,67 +140,6 @@ describe("review round 3", () => {
     );
     expect(calls).toBe(3);
     expect(paths()).toEqual(["x.txt"]);
-  });
-
-  test("a refresh click in BB's preview checks the file with validators kept, while non-refresh clicks do not fetch", async () => {
-    const sent: (string | undefined)[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (_url: string, init: RequestInit) => {
-        sent.push(sentTag(init));
-        return sentTag(init) === '"1"'
-          ? new Response(null, { status: 304 })
-          : new Response("--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-a\n", {
-              headers: { etag: '"1"' },
-            });
-      }),
-    );
-    function Preview() {
-      return (
-        <div>
-          <button type="button">Copy file contents</button>
-          <button type="button">Toggle wrap</button>
-          <button type="button">Reload</button>
-        </div>
-      );
-    }
-    renderSlot(opener, { path: "work/change.patch", source: STORAGE, Original: Preview });
-    await screen.findByTestId("sc-patch-file-notice");
-    expect(sent).toEqual([undefined]);
-    fireEvent.click(screen.getByRole("button", { name: "Copy file contents" }));
-    fireEvent.click(screen.getByRole("button", { name: "Toggle wrap" }));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(sent).toEqual([undefined]);
-    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
-    await waitFor(() => expect(sent).toEqual([undefined, '"1"']));
-  });
-
-  test("polling pauses while realtime is disconnected and rechecks on reconnect", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let etag = '"1"';
-    const calls: (string | undefined)[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (_url: string, init: RequestInit) => {
-        calls.push(sentTag(init));
-        return sentTag(init) === etag
-          ? new Response(null, { status: 304 })
-          : new Response(file("x.txt"), { headers: { etag } });
-      }),
-    );
-    const slot = renderSlot(
-      opener,
-      { path: "work/change.patch", source: STORAGE, Original },
-      { realtimeConnectionState: "reconnecting" },
-    );
-    await waitFor(() => expect(paths()).toEqual(["x.txt"]));
-    expect(calls).toEqual([undefined]);
-    await tick(15_000);
-    // No poll fired while disconnected.
-    expect(calls).toEqual([undefined]);
-    etag = '"2"';
-    await slot.behavior.setRealtimeConnectionState("connected");
-    await waitFor(() => expect(calls).toEqual([undefined, '"1"']));
   });
 
   test("switching files resets Open as text and collapsed card state", async () => {

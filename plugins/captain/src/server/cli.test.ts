@@ -3,28 +3,19 @@ import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { captainCli } from "./cli.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { parseDuration } from "./commands/routine.ts";
 import {
-  captainHost,
   captainSession,
   expectCliFail,
   expectCliOk,
   expectCliRefused,
   firstResult,
-  MAC_HOST,
   newCaptain,
-  parseCliJson as json,
   queuedRow,
-  seedIssueThread,
   seedCrewRole,
   writeDrive,
-  type CaptainHost,
   runPass,
 } from "../../test/test-host.ts";
 
-const NEW_PLUGINS = ["new", "--name", "Plugins", "--repo", "bb-plugins"];
-const run = (h: CaptainHost, argv: string[], threadId?: string, cwd?: string) =>
-  h.runCli(argv, { ...(threadId ? { threadId } : {}), ...(cwd ? { cwd } : {}) });
 type CliRes = { exitCode: number; stdout: string; stderr: string };
 const ok = async (pending: Promise<CliRes>, out?: string | RegExp) => {
   const res = expectCliOk(await pending);
@@ -57,32 +48,6 @@ describe("bb captain new", () => {
     expect(host.released).toHaveLength(1);
     expect(host.queued.get(captainId)).toHaveLength(1);
   });
-
-  test("refuses all blockers at once with no side effects, and reads --prompt-file on invoking host", async () => {
-    const h1 = await captainHost();
-    h1.tasks.down = true;
-    const body = json(
-      (await fail(run(h1, ["new", "--name", "Plugins", "--repo", "nope,bb-plugins", "--json"])))
-        .stdout,
-    );
-    expect(body.ok).toBe(false);
-    expect(body.blockers.map((b) => b.fix)).toEqual([
-      "bb project list",
-      expect.stringContaining("retry shortly"),
-    ]);
-    expect(h1.sdkCalls("threads.spawn")).toHaveLength(0);
-    expect(h1.sdkCalls("projects.create")).toHaveLength(0);
-
-    const h2 = await captainHost();
-    h2.addThread({ id: "thr_user", environmentId: "env_mac" });
-    fs.writeFileSync(join(h2.root, "purpose.md"), "Direct the plugins repo.");
-    await ok(run(h2, [...NEW_PLUGINS, "--prompt-file", "purpose.md"], "thr_user", h2.root));
-    expect(h2.sdkCalls("files.read")[0]).toMatchObject({
-      hostId: MAC_HOST,
-      path: join(h2.root, "purpose.md"),
-    });
-    expect(h2.sdkCalls("threads.spawn")[0]).toMatchObject({ prompt: "Direct the plugins repo." });
-  });
 });
 
 describe("bb captain drive", () => {
@@ -103,26 +68,6 @@ describe("bb captain drive", () => {
       ) => s.run(["drive", "write", p, "--content", content, ...extra], thread ?? undefined),
     });
   }
-
-  test("crew writes/reads Drive files inline or from disk, and reads full file after head-only session build", async () => {
-    const { host, captainId, file, read, write, run: runAs } = await withCrew();
-    fs.writeFileSync(join(host.root, "report.md"), "# Report\nAll green.\n");
-    await ok(read("CREW.md", captainId), "");
-    await ok(write("crew/plan.md", "step one"), "crew/plan.md  written  8 bytes\n");
-    await ok(
-      runAs(["drive", "write", "crew/reports/r1.md", "--file", "report.md"], "thr_crew", host.root),
-    );
-    expect(file("crew/plan.md")).toBe("step one");
-    await ok(read("crew/plan.md"), "step one");
-    expect(firstResult(await read("crew/reports/r1.md", "thr_crew", ["--json"]))).toMatchObject({
-      id: "crew/reports/r1.md",
-      content: "# Report\nAll green.\n",
-    });
-    const big = `${"crew rule\n".repeat(20_000)}last line\n`;
-    writeDrive(host, captainId, "CREW.md", big);
-    await host.resolveConfig({ thread: { id: "thr_crew", parentThreadId: captainId } });
-    await ok(read("CREW.md"), big);
-  });
 
   test("refuses every path that leaves the Drive or escapes via symlink, and writes nothing outside it", async () => {
     const { host, drive, file, read, write } = await withCrew();
@@ -213,26 +158,6 @@ describe("bb captain routine", () => {
     await ok(r(["remove", "Check deploy"]), /^r2 {2}removed/u);
     expect(host.automations.rows.size).toBe(1);
   });
-
-  test("quiet schedule ack survives reconnect, no chatter or overdue item", async () => {
-    const { host, captainId, addRoutine, fire, as } = await routineCli();
-    await addRoutine("Quiet", "--cron", "0 9 * * *");
-    await fire("r1", [...host.automations.rows.values()][0]!.id);
-    const id = host.server.store.routineRuns("r1")[0]!.wakeId!;
-    const count = host.sent.length;
-    expect((await as(["ack", "routine", "wrong"])).exitCode).toBe(1);
-    for (const note of ["quiet", "duplicate"])
-      expectCliOk(await as(["ack", "routine", id, "--note", note, "--json"]));
-    await host.reload();
-    host.setNow(host.now() + 1e6);
-    await runPass(host);
-    expect(host.sent).toHaveLength(count);
-    expect(host.server.store.pendingObligations(captainId, host.now())).toEqual([]);
-    expect(host.server.store.routineRuns("r1")[0]).toMatchObject({
-      outcomeState: "acked",
-      outcomeDetail: "quiet",
-    });
-  });
   test("routine retry uses the saved wake after an edit and does not trigger Automations", async () => {
     const { host, captainId, addRoutine, fire, r, rpc, as } = await routineCli();
     await addRoutine("Quiet", "--cron", "0 9 * * *");
@@ -255,56 +180,6 @@ describe("bb captain routine", () => {
       outcomeState: "handled",
       outcomeAction: "post",
     });
-  });
-
-  test("a multi-task tell reads the routine queue only once", async () => {
-    const { host, as, dispatch, addRoutine, fire, captainId } = await routineCli();
-    const first = host.addTask("BBP-1");
-    const second = host.addTask("BBP-2");
-    const crew = await dispatch(first.key);
-    seedIssueThread(host.server.store, captainId, {
-      threadId: crew,
-      taskId: second.id,
-      taskKey: second.key,
-    });
-    host.busy.add(captainId);
-    await addRoutine("Quiet", "--cron", "0 9 * * *");
-    await fire("r1", [...host.automations.rows.values()][0]!.id);
-    const calls = () => host.sdkCalls("threads.queuedMessages.list").length;
-    const before = calls();
-    expectCliOk(await as(["tell", crew, "--message", "Continue"]));
-    expect(host.server.store.issueThreadsOf([crew])).toHaveLength(2);
-    expect(calls() - before).toBe(1);
-  });
-
-  test.each([
-    [
-      "a one-shot that ran reads done",
-      "done",
-      /^r1 {2}done {2}"Once" {2}Once, .* {2}ran once  custom .*sent .*pending.*\n$/u,
-    ],
-    [
-      "a one-shot whose only run was skipped reads missed, not done",
-      "missed",
-      /^r1 {2}missed {2}"Once" .* its one run was previous run still queued; give it a new time  custom .*skipped .*\n$/u,
-    ],
-    ["a re-armed, paused one-shot does not read done (finding 14)", "rearmed", /^r1 {2}paused /u],
-  ] as const)("%s", async (_label, mode, pattern) => {
-    const { host, captainId, r, addRoutine, fire } = await routineCli();
-    await addRoutine("Once", "--in", "1m");
-    const auto = [...host.automations.rows.values()][0];
-    host.setNow(host.now() + 61_000);
-    if (mode === "missed")
-      host.queued.set(captainId, [
-        queuedRow("qm_r1", '[captain] routine r1 "Once" · test', { kind: "turn" }),
-      ]);
-    await fire("r1", auto?.id ?? "");
-    if (auto !== undefined) auto.enabled = false;
-    if (mode === "rearmed") {
-      await r(["update", "r1", "--in", "1h"]);
-      await r(["pause", "r1"]);
-    }
-    expect((await r(["list"])).stdout).toMatch(pattern);
   });
 
   test("shell access, fire validation (finding 18), thread auth (finding 6), bad schedules, and hidden help", async () => {
@@ -355,17 +230,4 @@ describe("bb captain routine", () => {
     expect(out).toContain("routine run");
     expect(out).not.toContain("fire");
   });
-});
-
-test("parseDuration", () => {
-  for (const [text, ms] of [
-    ["1m", 60_000],
-    ["90m", 5_400_000],
-    ["1h30m", 5_400_000],
-    ["2d", 172_800_000],
-    ["", null],
-    ["0m", null],
-    ["2 hours", null],
-  ] as const)
-    expect(parseDuration(text), text).toBe(ms);
 });

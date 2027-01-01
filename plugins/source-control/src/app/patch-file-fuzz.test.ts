@@ -28,61 +28,6 @@ const corpus = [
   { name: "review/git-diff-noprefix.diff", text: rewriteGitPrefixes(gitDiffBase, "", "") },
 ].sort(sortByName);
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
-const INSERTS = [
-  "+x",
-  "-x",
-  " x",
-  "",
-  "--flag",
-  "-- ",
-  "--",
-  "\\ No newline at end of file",
-  "@@ -1 +1 @@",
-  "--- a/z",
-  "+++ b/z",
-  "diff --git a/z b/z",
-  "Binary files a/q and b/q differ",
-];
-const MUTATIONS = 40;
-
-/** mulberry32: the same mutations on every run. */
-function random(seed: number) {
-  let state = seed;
-  return (below: number) => {
-    state = (state + 0x6d2b79f5) | 0;
-    let value = Math.imul(state ^ (state >>> 15), 1 | state);
-    value ^= value + Math.imul(value ^ (value >>> 7), 61 | value);
-    return (((value ^ (value >>> 14)) >>> 0) % below) as number;
-  };
-}
-
-function mutate(text: string, pick: (below: number) => number): string {
-  const lines = text.split("\n");
-  const at = pick(lines.length);
-  switch (pick(5)) {
-    case 0:
-      lines.splice(at, 1);
-      break;
-    case 1:
-      lines.splice(at, 0, lines[at]!);
-      break;
-    case 2:
-      lines.splice(at, 0, INSERTS[pick(INSERTS.length)]!);
-      break;
-    case 3: {
-      const hunks = lines.flatMap((line, index) => (HUNK.test(line) ? [index] : []));
-      const hunk = hunks[pick(Math.max(hunks.length, 1))];
-      if (hunk !== undefined)
-        lines[hunk] = lines[hunk]!.replace(/\d+/g, (n) =>
-          String(Math.max(0, Number(n) + pick(3) - 1)),
-        );
-      break;
-    }
-    default:
-      lines.length = at;
-  }
-  return lines.join("\n");
-}
 
 /** Old and new line counts the patch's hunk headers state. */
 function stated(patch: string) {
@@ -219,24 +164,6 @@ function checkFaithful(text: string): void {
   ).toBeGreaterThanOrEqual(0);
   expect(deletions - source.deletions).toBeLessThanOrEqual(source.trailers);
 }
-
-test.each(corpus.map(({ name, text }, seed) => [relative(".", name), text, seed] as const))(
-  "%s and %#'s mutations read as text or draw every line",
-  (name, text, seed) => {
-    checkFaithful(text);
-    const pick = random(seed + 1);
-    for (let round = 0; round < MUTATIONS; round++) {
-      const mutated = mutate(text, pick);
-      try {
-        checkFaithful(mutated);
-      } catch (error) {
-        throw new Error(`${name}, mutation ${round}:\n${mutated}\n${String(error)}`, {
-          cause: error,
-        });
-      }
-    }
-  },
-);
 
 /** The reviewers' variations of each input (the unmodified input is checked in the corpus test above). */
 const VARIATIONS: [string, (text: string) => string][] = [

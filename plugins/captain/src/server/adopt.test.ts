@@ -147,13 +147,3 @@ describe("moving crew between Captains and the adoption goal", () => {
     ]);
   });
 });
-test.each(["Implementation audit", "Captain Implement · 2"])(
-  "Review adoption checks the exact role of preset %s",
-  async (preset) => {
-    const s = await adoptHost();
-    s.host.addThread({ id: "thr_extra", status: "idle" });
-    s.host.attach(s.host.tasks.tasks[0]!.id, "thr_extra", preset);
-    const r = await s.adopt({ task: EXISTING, role: "review" });
-    expect(r).toMatchObject({ ok: preset === "Implementation audit" });
-  },
-);

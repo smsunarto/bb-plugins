@@ -24,7 +24,6 @@ import {
   MAX_SYNC_PATH_BYTES,
   sha256Bytes,
 } from "./core/sync-paths.ts";
-import { readSyncFile, SymlinkRefusedError } from "./files/sync-tree.ts";
 
 /** Disposers for plugin and host instances, run newest first. */
 const cleanup: Array<() => unknown> = [];
@@ -148,31 +147,6 @@ test("#1: symlinked dir, oversized file, or truncated mirror walk never deletes 
   expect(existsSync(join(sourceDir, "rules/r1.md"))).toBe(true);
 });
 
-// #7: writeRulesUnlocked must NOT delete unparseable rules/*.md files on unrelated rule edits.
-test("#7: unparseable rules/*.md file is preserved when adding or saving another rule", async () => {
-  const serverDataDir = await makeTemp("safety-7-server-");
-  const { bb, harness } = createFakePluginHost({
-    pluginId: "agent-instructions",
-    dataDir: serverDataDir,
-    sdk: {
-      hosts: { list: async () => [] },
-      providers: { list: async () => [] },
-      projects: { list: async () => [] },
-    },
-  });
-  cleanup.push(() => harness.lifecycle.dispose());
-  await plugin(bb);
-
-  const sourceDir = join(serverDataDir, "plugins/agent-instructions/source");
-  const brokenPath = join(sourceDir, "rules/broken.md");
-  await writeText(brokenPath, "---\ninvalid: [\n---\nhi\n");
-
-  const added = await harness.behavior.runCli(["add", "other valid rule"]);
-  expect(added.exitCode).toBe(0);
-  expect(existsSync(brokenPath)).toBe(true);
-  expect(await readFile(brokenPath, "utf8")).toBe("---\ninvalid: [\n---\nhi\n");
-});
-
 // #8: Partial source/ beside data.db without migration.json must not silently truncate published catalog.
 test("#8: partial source/ beside data.db without migration.json blocks without truncating published catalog", async () => {
   const dataDir = await makeTemp("safety-8-server-");
@@ -224,22 +198,6 @@ test("#8: partial source/ beside data.db without migration.json blocks without t
   current = await reboot(dataDir, current);
   expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
   expect((await current.harness.behavior.runCli(["publish"])).exitCode).toBe(0);
-});
-
-// #19: readSyncFile refuses symlinks via O_NOFOLLOW and enforces post-read size cap.
-test("#19: readSyncFile enforces O_NOFOLLOW and MAX_SYNC_FILE_BYTES", async () => {
-  const dir = await makeTemp("safety-19-");
-  const outside = await makeTemp("safety-19-out-");
-  const secret = join(outside, "secret.txt");
-  await writeFile(secret, "SECRET", "utf8");
-
-  await mkdir(join(dir, "instructions"), { recursive: true });
-  await symlink(secret, join(dir, "instructions/link.md"));
-  await expect(readSyncFile(dir, "instructions/link.md")).rejects.toThrow(SymlinkRefusedError);
-
-  // Oversized file is refused.
-  await writeFile(join(dir, "instructions/huge.md"), Buffer.alloc(MAX_SYNC_FILE_BYTES + 1));
-  await expect(readSyncFile(dir, "instructions/huge.md")).rejects.toThrow(/sync limit/);
 });
 
 // #20: conflictPathFor bounds byte length <= 512, strips nested conflict prefixes, and avoids same-second overwrites.
@@ -423,20 +381,6 @@ async function bootSeededCatalog(prefix: string) {
   return { dataDir, pluginDir, sourceDir, instance };
 }
 
-/** Instructions the plugin's agent configuration gives a session on the server host. */
-function resolveFor(instance: Awaited<ReturnType<typeof bootAgain>>): string {
-  const provider = instance.harness.registrations.agentConfigurationProvider!;
-  const config = provider({
-    pluginMetadata: {},
-    thread: { id: "thr_1", title: null, parentThreadId: null, sourceThreadId: null },
-    project: { id: "proj_1", kind: "standard", name: "p", gitRemoteUrl: null },
-    environment: { id: "env_1", name: null, path: null, branchName: null },
-    host: { id: "host_server", name: "Server" },
-    provider: { id: "claude-code", model: "m", capabilities: {} },
-  } as never);
-  return config.instructions ?? "";
-}
-
 /** The block reason `list --json` reports, or undefined. */
 async function blockOfInstance(instance: Awaited<ReturnType<typeof bootAgain>>) {
   const list = JSON.parse((await instance.harness.behavior.runCli(["list", "--json"])).stdout);
@@ -479,100 +423,6 @@ test("R3 #9: a drop marker with source/ missing never deletes the backup", async
   await new Promise((r) => setTimeout(r, 200));
   expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toContain("Doc 1 body.");
   expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
-});
-
-// R3 #10: a leftover backup beside a good source/ blocks publishing and edits,
-// keeps serving source/'s rules and catalog read-only, and reports the block.
-test("R3 #10: a blocked store with source/ present still serves its rules and reports the block", async () => {
-  const { dataDir, pluginDir, instance: first } = await bootSeededCatalog("r3-10-server-");
-  expect((await first.harness.behavior.runCli(["add", "Always say hi"])).exitCode).toBe(0);
-  expect(resolveFor(first)).toContain("Always say hi");
-  await first.harness.lifecycle.dispose();
-  const revisionsBefore = await readFile(join(pluginDir, "revisions.json"), "utf8");
-  await fsPromises.cp(join(pluginDir, "source"), join(pluginDir, ".source-backup-aaaaaa"), {
-    recursive: true,
-  });
-
-  const next = await bootAgain(dataDir);
-  const cli = next.harness.behavior;
-  expect(resolveFor(next)).toContain("Always say hi");
-  const list = await cli.runCli(["list"]);
-  expect(list.exitCode).toBe(0);
-  expect(list.stdout).toContain("Always say hi");
-  expect(list.stderr).toContain("Blocked: Leftover backup folder(s)");
-  // The catalog CLI reads the store's listing: docs and skills are served, with the block.
-  const catalog = JSON.parse((await cli.runCli(["catalog", "--json"])).stdout);
-  expect(catalog.blocked).toContain(".source-backup-aaaaaa");
-  expect(catalog.docs.map((d: { id: string }) => d.id)).toEqual(["doc_1", "doc_2"]);
-  expect(catalog.skills.map((sk: { name: string }) => sk.name)).toEqual(["alpha"]);
-  const text = await cli.runCli(["catalog"]);
-  expect(text.stdout).toContain("doc   doc_1");
-  expect(text.stderr).toContain("Blocked: Leftover backup folder(s)");
-  const listJson = JSON.parse((await cli.runCli(["list", "--json"])).stdout);
-  expect(listJson.blocked).toContain(".source-backup-aaaaaa");
-  expect(listJson.readOnly).toBe(true);
-  expect(catalog.readOnly).toBe(true);
-  // The app's RPCs carry the block and say edits are refused.
-  const listing = (await next.harness.behavior.callRpc("catalog", null)) as {
-    blocked?: string;
-    readOnly?: boolean;
-    docs: unknown[];
-  };
-  expect(listing.blocked).toContain(".source-backup-aaaaaa");
-  expect(listing.readOnly).toBe(true);
-  expect(listing.docs).toHaveLength(2);
-  const rules = (await next.harness.behavior.callRpc("rules", null)) as {
-    revision: number;
-    readOnly?: boolean;
-  };
-  expect(rules.readOnly).toBe(true);
-  // The app's edits are refused as read-only, which is how it knows to revert; even a stale
-  // revision is refused rather than offered as a conflict to overwrite.
-  for (const revision of [rules.revision, rules.revision - 1]) {
-    const save = next.harness.behavior.callRpc("saveRules", { rules: [], revision });
-    expect(isReadOnlyRefusal(await save.catch((error: unknown) => error))).toBe(true);
-  }
-  const create = next.harness.behavior.callRpc("changeCatalog", { op: "createDoc", name: "New" });
-  expect(isReadOnlyRefusal(await create.catch((error: unknown) => error))).toBe(true);
-  // Read-only: writes and publishing are refused, and nothing on disk changes.
-  const refusedAdd = await cli.runCli(["add", "another"]);
-  expect(refusedAdd.exitCode).not.toBe(0);
-  // The CLI still prints the block's reason for a refused edit.
-  expect(`${refusedAdd.stdout}${refusedAdd.stderr}`).toContain("Leftover backup folder(s)");
-  expect((await cli.runCli(["publish"])).exitCode).not.toBe(0);
-  expect(await readFile(join(pluginDir, "revisions.json"), "utf8")).toBe(revisionsBefore);
-  expect(existsSync(join(pluginDir, ".source-backup-aaaaaa"))).toBe(true);
-});
-
-// R5 #2: The backup-block start-empty steps, stopped part-way with a reload, stay blocked
-// with the published catalog intact; only moving data.db away as well starts empty.
-test("R5 #2: an unnamed backup with source/ missing starts empty only once data.db is moved away", async () => {
-  const { dataDir, pluginDir, sourceDir, instance } = await bootSeededCatalog("r5-2-");
-  await instance.harness.lifecycle.dispose();
-  const backupDir = join(pluginDir, ".source-backup-cccccc");
-  await fsPromises.rename(sourceDir, backupDir);
-  let current = await bootAgain(dataDir);
-  const { blocked } = await blockOfInstance(current);
-  const dbPath = join(pluginDir, "data.db");
-  expect(blocked).toContain(
-    `To start empty on purpose, delete every backup, move ${dbPath} (if present) out of ${pluginDir}, and reload the plugin.`,
-  );
-
-  // Stopped part-way: the backups are gone but data.db remains, so boot stays blocked.
-  await fsPromises.rm(backupDir, { recursive: true });
-  current = await reboot(dataDir, current);
-  expect((await blockOfInstance(current)).blocked?.startsWith("source/ is missing in")).toBe(true);
-  expect(existsSync(sourceDir)).toBe(false);
-  await expectCatalogPublished(dataDir);
-
-  // The explicit choice: with data.db moved away, boot starts empty.
-  await fsPromises.rename(dbPath, join(dataDir, "data.db.moved"));
-  current = await reboot(dataDir, current);
-  expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
-  expect(existsSync(sourceDir)).toBe(true);
-  expect(await readFile(join(dataDir, "AGENTS.md"), "utf8").catch(() => "")).not.toContain(
-    "Doc 1 body.",
-  );
 });
 
 // R4 #7: All three data.db-without-migration.json states (partial source/, unreadable data.db

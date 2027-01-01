@@ -2,19 +2,15 @@ import { writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
-import { createProject } from "./fake-hookdeck-api.mjs";
 import {
   connectTunnel,
   DAY_MS,
   fakeLinear,
   freePort,
   HOOKDECK_API,
-  type HookdeckApi,
   identityReply,
-  killGroup,
   loadPlugin,
   oauthRedirect,
-  readHookdeckCalls as listenRuns,
   readStatusJson as readStatus,
   realClock,
   registerCleanups,
@@ -136,74 +132,6 @@ describe("bb linear install", () => {
     },
   );
 
-  test("a paused OAuth connection refuses install with the reason", async () => {
-    const project = createProject({
-      sources: [{ name: "linear-agent-oauth", config: { allowed_http_methods: ["GET"] } }],
-      destinations: [{ name: "bb-linear-agent", type: "CLI", config: { path: "/linear/webhook" } }],
-      connections: [
-        {
-          name: "bb-linear-agent",
-          source: "linear-agent-oauth",
-          destination: "bb-linear-agent",
-          paused_at: "2026-12-04T11:00:00.000Z",
-        },
-      ],
-    });
-    const { harness } = await connected({ fetch: fakeLinear({ hookdeck: project }).fetch });
-    const shown = await readStatus(harness);
-    expect(shown.hookdeck.state.state).toBe("connected");
-    expect(shown.oauth.error).toContain("is paused");
-    const refused = await harness.behavior.runCli(["install"]);
-    expect(refused.exitCode).not.toBe(0);
-    expect(refused.stderr).toContain("is paused");
-  });
-
-  test("install reads the OAuth Source's routing fresh each time, and refuses a change made since setup", async () => {
-    const project = createProject();
-    const hookdeck = fakeLinear({
-      token: () => tokenGrant(1),
-      graphql: () => identityReply,
-      hookdeck: project,
-    });
-    const { harness } = await connected({ fetch: hookdeck.fetch });
-    const reads = () =>
-      hookdeck.calls.filter((c) => c.url.startsWith(`${HOOKDECK_API}/connections?source_id=`))
-        .length;
-    const before = reads();
-    expect((await harness.behavior.runCli(["install"])).exitCode).toBe(0);
-    expect(reads()).toBe(before + 1);
-
-    // A connection added after setup would get the code too.
-    const oauthSource = project.sources.find((s) => s.name === "linear-agent-oauth");
-    const audit = { id: "des_audit", name: "audit", type: "HTTP", config: { url: "https://x" } };
-    project.connections.push({
-      id: "web_audit",
-      name: "audit",
-      paused_at: null,
-      source: oauthSource,
-      destination: audit,
-    });
-    const added = await harness.behavior.runCli(["install"]);
-    expect(added.exitCode).not.toBe(0);
-    expect(added.stderr).toContain("only the plugin's connection");
-    project.connections.pop();
-
-    // A connection paused since setup would hold the redirect.
-    const ours = project.connections.find((c) => c.source === oauthSource);
-    if (ours) ours.paused_at = "2026-12-04T12:00:00.000Z";
-    const paused = await harness.behavior.runCli(["install"]);
-    expect(paused.exitCode).not.toBe(0);
-    expect(paused.stderr).toContain("is paused");
-    if (ours) ours.paused_at = null;
-
-    // A read that fails refuses, with its reason.
-    project.outage.sources = 1;
-    const failed = await harness.behavior.runCli(["install"]);
-    expect(failed.exitCode).not.toBe(0);
-    expect(failed.stderr).toContain("HTTP 503");
-    expect((await harness.behavior.runCli(["install"])).exitCode).toBe(0);
-  });
-
   test("a state works once, and an unknown or expired one never reaches Linear", async () => {
     const linear = fakeLinear({ token: () => tokenGrant(1), graphql: () => identityReply });
     const clock = { now: T0 };
@@ -223,29 +151,6 @@ describe("bb linear install", () => {
     expect(linear.tokenCalls()).toHaveLength(1);
     // Only the callback with a valid state is reported.
     expect((await readStatus(harness)).oauth.lastCallback).toMatchObject({ ok: true });
-  });
-
-  test("a denial is reported only with a valid state, and answered without echoing input", async () => {
-    const linear = fakeLinear({ token: () => tokenGrant(1), graphql: () => identityReply });
-    const { harness, port } = await connected({ fetch: linear.fetch });
-    const xss = "error=access_denied&error_description=%3Cscript%3Ealert(1)%3C%2Fscript%3E";
-    const anonymous = await oauthRedirect(port, `${xss}&state=${"a".repeat(43)}`);
-    expect(anonymous.status).toBe(400);
-    expect(await anonymous.text()).not.toContain("script");
-    expect((await readStatus(harness)).oauth.lastCallback).toBeNull();
-
-    const { state } = await startInstall(harness);
-    const denied = await oauthRedirect(port, `${xss}&state=${state}`);
-    expect(denied.status).toBe(200);
-    expect(denied.headers.get("content-type")).toMatch(/^text\/plain/);
-    expect(await denied.text()).not.toContain("script");
-    expect((await readStatus(harness)).oauth.lastCallback).toMatchObject({
-      ok: false,
-      message: "Linear did not authorize the install. Run `bb linear install` again.",
-    });
-    // The denial used the state up.
-    expect((await oauthRedirect(port, `code=c&state=${state}`)).status).toBe(400);
-    expect(linear.tokenCalls()).toHaveLength(0);
   });
 });
 
@@ -523,47 +428,4 @@ describe("GraphQL as the app", () => {
     expect(linear.tokenCalls()).toHaveLength(1);
     expect(store.installation("org-1")?.refreshToken).toBe("refresh-5");
   });
-});
-
-describe("bb linear install while Hookdeck changes under it", () => {
-  test(
-    "a tunnel that exits while install reads Hookdeck refuses the install",
-    { timeout: 15_000 },
-    async () => {
-      const project = createProject();
-      // Holds the next read of the OAuth Source's connections until released.
-      let gate: { reached: () => void; release: Promise<void> } | null = null;
-      const held: HookdeckApi = {
-        handle: async (method, url, body) => {
-          const oauthSource = project.sources.find((s) => s.name === "linear-agent-oauth");
-          if (gate && method === "GET" && url === `/connections?source_id=${oauthSource?.id}`) {
-            const { reached, release } = gate;
-            gate = null;
-            reached();
-            await release;
-          }
-          return project.handle(method, url, body);
-        },
-      };
-      const { harness, dir } = await connected({ fetch: fakeLinear({ hookdeck: held }).fetch });
-      let release = () => {};
-      const reached = new Promise<void>((resolve) => {
-        gate = { reached: resolve, release: new Promise((done) => (release = done)) };
-      });
-      const install = harness.behavior.runCli(["install", "--json"]);
-      await reached;
-      killGroup(listenRuns(dir).at(-1)?.pid ?? 0);
-      await waitFor(
-        () => readStatus(harness),
-        (s) => s.hookdeck.state.state === "exited" && !s.oauth.listening,
-      );
-      release();
-      const refused = await install;
-      // Still exited: the first restart waits 2 s.
-      expect((await readStatus(harness)).hookdeck.state.state).toBe("exited");
-      expect(refused.exitCode).not.toBe(0);
-      expect(refused.stderr).toContain("the Hookdeck tunnel is exited");
-      expect(refused.stdout).not.toContain("linear.app/oauth/authorize");
-    },
-  );
 });

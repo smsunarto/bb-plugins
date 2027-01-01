@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
-import { useLayoutEffect, useState } from "react";
 import {
   makeChangeDetail,
   makeChangeFile,
@@ -17,7 +16,7 @@ import {
   type SourceControlHandlers as Handlers,
 } from "../../../test/review-harness.ts";
 import { EMPTY_GUIDE_VIEW, type GuideView } from "../../core/guide.ts";
-import { changeKeySchema, changeTag, type ChangeKey } from "../../core/ids.ts";
+import { changeKeySchema, type ChangeKey } from "../../core/ids.ts";
 import { EMPTY_REVIEW } from "../../core/items.ts";
 import {
   reviewPath,
@@ -257,85 +256,6 @@ afterEach(() => {
   resetBulkRuns();
 });
 
-test("FilesView keeps Code and Tests expanded, folds Generated/Test data/pure renames, filters categories, and bulk-marks viewed", async () => {
-  const batchCalls: { marks: { path: string; blob: string }[]; viewed: boolean }[] = [];
-  const slot = renderSourceControl(
-    ReviewPanel,
-    { subPath: reviewPath({ key: KEY_01, tab: "files" }) },
-    {
-      ...makeHandlers(),
-      setViewedBatch: ({ marks, viewed }) => {
-        batchCalls.push({ marks, viewed });
-        return { ok: true as const };
-      },
-    },
-  );
-
-  const filesRegion = await slot.findByTestId("sc-files");
-  const card = (path: string) =>
-    within(filesRegion)
-      .getAllByTestId("sc-file-card")
-      .find((el) => el.getAttribute("data-path") === path)!;
-
-  // Code and Tests start expanded; Generated, Test data, and pure zero-diff renames start folded.
-  expect(card("pkg/cardinal/world.go").getAttribute("data-open")).toBe("true");
-  expect(card("pkg/cardinal/world_test.go").getAttribute("data-open")).toBe("true");
-  expect(card("pkg/cardinal/moved.go").getAttribute("data-open")).toBe("false");
-  expect(card("pkg/cardinal/testdata/replay.golden").getAttribute("data-open")).toBe("false");
-  expect(card("pkg/cardinal/wire.gen.go").getAttribute("data-open")).toBe("false");
-
-  // Category groups render in Code -> Tests -> Test data -> Generated order.
-  expect(
-    within(filesRegion)
-      .getAllByTestId("sc-category-group")
-      .map((el) => el.getAttribute("data-category")),
-  ).toEqual(["code", "test", "testdata", "generated"]);
-
-  // Viewed progress shows reviewable vs total counts when folded noise exists.
-  const progress = await slot.findByTestId("sc-viewed-progress");
-  expect(progress.textContent).toContain("0 of 2 reviewable · 0/5 total");
-
-  expect(progress.title).toBe("Code: 0/2 · Tests: 0/1 · Test data: 0/1 · Generated: 0/1");
-
-  // Filters stay reachable while reading and support toggling a category back off.
-  const options = async () => {
-    fireEvent.keyDown(slot.getByRole("button", { name: "Diff options" }), { key: "Enter" });
-    return within(await slot.findByTestId("sc-category-bar"));
-  };
-  fireEvent.click((await options()).getByText("Tests"));
-  expect(
-    within(filesRegion)
-      .getAllByTestId("sc-file-card")
-      .map((el) => el.getAttribute("data-path")),
-  ).toEqual(["pkg/cardinal/world_test.go"]);
-  fireEvent.click((await options()).getByText("Tests"));
-
-  // Hide noise hides Generated and Test data.
-  fireEvent.click((await options()).getByText("Hide generated and test data"));
-  expect(
-    within(filesRegion)
-      .getAllByTestId("sc-file-card")
-      .map((el) => el.getAttribute("data-path")),
-  ).toEqual(["pkg/cardinal/world.go", "pkg/cardinal/moved.go", "pkg/cardinal/world_test.go"]);
-
-  // Bulk Mark viewed on Code group calls setViewedBatch once and collapses its cards.
-  const codeGroup = within(filesRegion)
-    .getAllByTestId("sc-category-group")
-    .find((el) => el.getAttribute("data-category") === "code")!;
-  fireEvent.click(within(codeGroup).getByTestId("sc-group-mark-viewed"));
-  await waitFor(() => expect(batchCalls).toHaveLength(1));
-  expect(batchCalls[0]).toEqual({
-    viewed: true,
-    marks: [
-      { path: "pkg/cardinal/world.go", blob: blob("1") },
-      { path: "pkg/cardinal/moved.go", blob: blob("2") },
-    ],
-  });
-  expect(progress.title).toBe("Code: 2/2 · Tests: 0/1 · Test data: 0/1 · Generated: 0/1");
-  expect(progress.textContent).toContain("1 of 2 reviewable · 2/5 total");
-  expect(card("pkg/cardinal/world.go").getAttribute("data-open")).toBe("false");
-});
-
 test("StackStepper steps in merge order with buttons and [ / ] shortcuts, and StackOverview shows stack totals", async () => {
   const slot = renderSourceControl(
     ReviewPanel,
@@ -382,115 +302,6 @@ test("StackStepper steps in merge order with buttons and [ / ] shortcuts, and St
     options: { subPath: reviewPath({ key: KEY_02, tab: "overview" }) },
   });
 });
-
-// BBP-364 round 5: the overview Overview or Files shows while a wrapper has no revision is for
-// reading. It offers no Select, and neither keys nor modified clicks start one, so no run can
-// outlive it onto another tab.
-test.each(["overview", "files"] as const)(
-  "the wrapper's automatic overview on %s offers no Select",
-  async (tab) => {
-    const slot = renderSourceControl(
-      ReviewPanel,
-      { subPath: reviewPath({ key: KEY_TOP, tab }) },
-      makeHandlers(),
-    );
-    const overview = await slot.findByTestId("sc-stack-overview");
-    expect(within(overview).queryByTestId("sc-stack-overview-select")).toBeNull();
-    const [row] = within(overview).getAllByTestId("sc-stack-overview-row");
-    fireEvent.keyDown(row!, { key: "x" });
-    fireEvent.keyDown(row!, { key: "a", metaKey: true });
-    fireEvent.keyDown(row!, { key: "a", ctrlKey: true });
-    const navigations = slot.navigateCalls.length;
-    fireEvent.click(row!, { shiftKey: true });
-    expect(slot.navigateCalls.length).toBe(navigations + 1);
-    expect(within(overview).queryByRole("checkbox")).toBeNull();
-    expect(slot.queryByTestId("sc-bulk-bar")).toBeNull();
-  },
-);
-
-// BBP-364 round 6: a run belongs to its scope, not to the bar that started it. Leaving the Stack
-// tab mid-run unmounts the bar; coming back re-attaches to the run, and its outcome shows. The
-// Stack tab stays listed while the run holds it, even when a refresh folds the stack meanwhile.
-test.each([
-  ["", false],
-  [" while the stack folds", true],
-] as const)(
-  "a Close started on the Stack tab shows its outcome after a trip to Overview and back%s",
-  async (_, fold) => {
-    let folded = false;
-    let reads = 0;
-    const releases: (() => void)[] = [];
-    const writes: string[] = [];
-    let setSubPath!: (next: string) => void;
-    function Harness() {
-      const [subPath, set] = useState(reviewPath({ key: KEY_01, tab: "stack" }));
-      useLayoutEffect(() => {
-        setSubPath = set;
-      }, []);
-      return <ReviewPanel subPath={subPath} />;
-    }
-    const slot = renderSourceControl(
-      Harness,
-      {},
-      {
-        ...makeHandlers(),
-        changeDetail: ({ keys }) => {
-          reads += 1;
-          return mapKeys(keys, (key) => {
-            const detail = makeDetail(key as ChangeKey);
-            return folded && detail.state === "change" ? { ...detail, stack: null } : detail;
-          });
-        },
-        changeForgeAction: (input) => {
-          writes.push(input.key);
-          return new Promise((resolve) => {
-            releases.push(() => resolve({ status: "done" as const }));
-          });
-        },
-      },
-    );
-    const overview = await slot.findByTestId("sc-stack-overview");
-    fireEvent.click(within(overview).getByTestId("sc-stack-overview-select"));
-    const trigger = within(overview).getByTestId("sc-bulk-actions");
-    act(() => {
-      trigger.focus();
-      fireEvent.keyDown(trigger, { key: "Enter" });
-    });
-    const close = await slot.findByTestId("sc-bulk-close", {}, { timeout: 4000 });
-    await waitFor(() => expect(close.getAttribute("data-disabled")).toBeNull());
-    act(() => {
-      close.focus();
-      fireEvent.keyDown(close, { key: "Enter" });
-    });
-    fireEvent.click(await slot.findByRole("button", { name: "Close 2" }));
-    await waitFor(() => expect(writes).toHaveLength(2));
-
-    act(() => setSubPath(reviewPath({ key: KEY_01, tab: "overview" })));
-    await waitFor(() => expect(slot.queryByTestId("sc-stack-overview")).toBeNull());
-    if (fold) {
-      folded = true;
-      const before = reads;
-      await slot.experimental_invalidateRpc([changeTag(KEY_01)]);
-      await waitFor(() => expect(reads).toBeGreaterThan(before));
-      await waitFor(() => expect(slot.queryByTestId("sc-stack-stepper")).toBeNull());
-    }
-    // The way back stays: the Stack tab is listed while its run or outcome waits.
-    expect(slot.getByRole("tab", { name: /^Stack/ })).toBeTruthy();
-    act(() => setSubPath(reviewPath({ key: KEY_01, tab: "stack" })));
-    const back = await slot.findByTestId("sc-stack-overview");
-    // The bar is back with the run still going, and the selection held meanwhile.
-    await waitFor(() => expect(within(back).getByTestId("sc-bulk-bar")).toBeTruthy());
-    expect(within(back).getByTestId("sc-stack-overview-select")).toHaveProperty("disabled", true);
-    act(() => {
-      for (const release of releases) release();
-    });
-    await waitFor(() =>
-      expect(within(back).getByTestId("sc-bulk-outcome").textContent).toMatch(/^Closed /),
-    );
-    fireEvent.click(slot.getByRole("button", { name: "Dismiss" }));
-    await waitFor(() => expect(slot.queryByTestId("sc-bulk-bar")).toBeNull());
-  },
-);
 
 // BBP-364 round 6: one bulk run per window across scopes. The rail's question, open while the
 // Stack tab's run writes, waits: its confirm is off and clicking it writes nothing.

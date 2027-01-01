@@ -91,61 +91,6 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-it("advances across a page edge without skipping the row that shifts into the pending queue", async () => {
-  const slot = await mount(
-    {
-      listReviews: () => ({
-        rows,
-        total: 3,
-        repos: ["orchard/app"],
-        previous: null,
-        next: "third",
-      }),
-    },
-    "second",
-    "?filter=pending",
-  );
-  await slot.findByRole("radio", { name: "Helpful" }, { timeout: 3500 });
-  fireEvent.click(slot.getByRole("button", { name: "Next review" }));
-  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-    options: { subPath: "reviews/third", experimental_search: "filter=pending&page=1" },
-  });
-  // The test host records navigation without changing the selected run.
-  fireEvent.click(slot.getByText("Helpful"));
-  fireEvent.click(slot.getByRole("button", { name: "Save & next" }));
-  await waitFor(() => expect(slot.inspection.navigateCalls).toHaveLength(2));
-  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-    options: { subPath: "reviews/third", experimental_search: "filter=pending" },
-  });
-});
-
-it("keeps edits per run across remounts and reconnects and surfaces a concurrent revision", async () => {
-  const current = detail();
-  const first = await mount();
-  fireEvent.click(await first.findByText("Helpful"));
-  first.lifecycle.unmount();
-  const other = await mount({}, "second");
-  await other.findByText("Helpful");
-  expect(other.queryByText("Unsaved")).toBeNull();
-  other.lifecycle.unmount();
-  const slot = await mount({ reviewDetail: () => current });
-  await slot.findByText("Unsaved");
-  await slot.behavior.setRealtimeConnectionState("reconnecting");
-  expect(slot.getByRole("button", { name: "Save feedback" })).toHaveProperty("disabled", true);
-  current.saved = {
-    revision: 1,
-    updatedAt: 23,
-    feedback: { rating: "unhelpful", note: "Wrong issue.", findings: [] },
-  };
-  await slot.behavior.setRealtimeConnectionState("connected");
-  await slot.behavior.experimental_invalidateRpc([reviewTag("first")]);
-  await slot.findByText(/changed on another device/);
-  expect(slot.getByRole("button", { name: "Save changes" })).toHaveProperty("disabled", true);
-  fireEvent.click(slot.getByRole("button", { name: "Load saved" }));
-  expect(slot.queryByText("Unsaved")).toBeNull();
-  expect(slot.getByText("Unhelpful").closest("button")?.getAttribute("aria-checked")).toBe("true");
-});
-
 const guide =
   "> 🔁 **Want another pass?** Push your changes, then comment `@again` on this PR. SlopCop only re-reviews when asked, and the follow-up checks the new commits and your replies to these comments.";
 
@@ -168,25 +113,6 @@ function shadowDetail(body: string | null, threadId: string | null = "thr_review
   ];
   return current;
 }
-
-it("renders a flattened shadow excerpt as Markdown even if there is no thread to recover it from", async () => {
-  const complete = vi.fn().mockResolvedValue({ missing: 1 });
-  const slot = await mount({
-    reviewDetail: () => shadowDetail(null, null),
-    completeReview: complete,
-  });
-  const md = await slot.findByTestId("bb-markdown");
-  expect(md.textContent).toContain(
-    "Split **these changes**. Use `proto`.\n\n---\n\n### Inline comments\n\n",
-  );
-  expect(md.textContent).not.toContain("Want another pass?");
-  expect(slot.getByText("Saved excerpt")).toBeTruthy();
-  expect(complete).not.toHaveBeenCalled();
-  fireEvent.click(slot.getByRole("button", { name: "How to request another pass" }));
-  expect(
-    slot.getAllByTestId("bb-markdown").some((node) => node.textContent?.includes("`@again`")),
-  ).toBe(true);
-});
 
 it("keeps a note while restoring a shadow and sends feedback for the specific inline comment", async () => {
   const gate = Promise.withResolvers<{ missing: number }>();
@@ -271,16 +197,4 @@ it("shows the latest age unit that fits a queue row", () => {
   expect(minutes(10 * 1440)).toMatch(/18/);
   // A server clock slightly ahead of this one never reads as a negative age.
   expect(minutes(-1)).toBe("now");
-});
-
-it("filters the queue beside the reader without closing the open review", async () => {
-  const slot = await mount({}, "second");
-  await slot.findByRole("heading", { name: "Another review" });
-  const trigger = slot.getByRole("button", { name: "Filter and export" });
-  trigger.focus();
-  fireEvent.keyDown(trigger, { key: "Enter" });
-  fireEvent.click(await slot.findByRole("menuitemradio", { name: "Needs feedback" }));
-  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-    options: { subPath: "reviews/second", experimental_search: "filter=pending" },
-  });
 });

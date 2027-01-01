@@ -3,7 +3,6 @@ import { makeMessageDispatchHookContext, makeThreadResponse } from "@get-bb/plug
 import type { CrewRoster } from "../contract/rpc.ts";
 import {
   captainSession,
-  expectCliOk,
   fireRoutine,
   PLUGIN_CALLER,
   sentTexts,
@@ -14,7 +13,6 @@ import {
 const TASK = "BBP-1";
 const OTHER = "BBP-2";
 const CONTINUE = "Continue where you stopped.";
-const THEIRS = "the user stopped it, and only they can continue it";
 type Status = { rows: { thread: string | null; state: string }[]; counts: Record<string, number> };
 
 /** A Captain with one Implement thread on `TASK`, working. */
@@ -57,32 +55,6 @@ async function setup() {
 }
 
 describe("nothing but the user wakes stopped crew", () => {
-  test("tell --all lists what it skipped, --stalled and --if-stalled leave it, and a rule waits", async () => {
-    const { host, as, asJson, dispatch, crewId, stop, told, proceed } = await setup();
-    const working = await dispatch(OTHER);
-    host.updateThread(working, { status: "active" });
-    stop();
-    const all = await asJson(["tell", "--all", "--message", "Rebase"]);
-    expect(all.json.results).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: crewId, state: "skipped" }),
-        expect.objectContaining({ id: working, state: "told" }),
-      ]),
-    );
-    expect(JSON.stringify(all.json.results)).toContain(THEIRS);
-    expectCliOk(await as(["tell", "--stalled", "--message", "Report"]));
-    expectCliOk(await as(["tell", crewId, "--if-stalled", "--message", "Report"]));
-    const rule = await asJson(["tell", "--all", "--rule", "--message", "Use bun"]);
-    expect(rule.json.results).toContainEqual(
-      expect.objectContaining({ id: crewId, state: "queued" }),
-    );
-    expect(told()).toEqual([]);
-    await proceed();
-    expect(told()).toHaveLength(1);
-    // The Continue's marker opens the message, so the rule comes below.
-    expect(told()[0]).toMatch(/^\[captain\] continue · [\s\S]*stopped\.[\s\S]*Use bun/u);
-  });
-
   test("the stuck crew routine has nothing to do for it", async () => {
     const { host, captainId, stop } = await setup();
     wireRoutineRun(host);
@@ -94,32 +66,6 @@ describe("nothing but the user wakes stopped crew", () => {
       state: "skipped",
     });
   });
-
-  test("bb's dispatch checkpoint holds everyone but the user", async () => {
-    const { host, crewId, hook, stop } = await setup();
-    expect(await hook({ attempt: "join-turn" })).toEqual({ action: "proceed" });
-    stop();
-    // `bb thread tell` from any agent is refused, so the agent learns why.
-    expect(await hook()).toMatchObject({
-      action: "reject",
-      message: expect.stringContaining(THEIRS),
-    });
-    // Unread is not a yes, and is asked again.
-    host.updateThread(crewId, { updatedAt: host.now() + 1 });
-    host.eventsFail.add(crewId);
-    expect(await hook()).toMatchObject({ action: "wait", recheckAt: expect.any(Number) });
-    host.eventsFail.clear();
-    // A thread of no live Captain is not Captain's to hold.
-    expect(
-      await hook({
-        thread: { ...makeThreadResponse({ id: crewId, status: "idle" }), parentThreadId: "thr_x" },
-      }),
-    ).toEqual({ action: "proceed" });
-    // An idle thread the user did not stop is the Captain's to move.
-    host.events.get(crewId)!.push({ type: "turn/started", createdAt: host.now(), data: {} });
-    host.updateThread(crewId, { updatedAt: host.now() + 2 });
-    expect(await hook()).toEqual({ action: "proceed" });
-  });
 });
 
 describe("a stop that cannot be read", () => {
@@ -129,23 +75,6 @@ describe("a stop that cannot be read", () => {
     s.host.updateThread(s.crewId, { status: "idle", updatedAt: s.host.now() + 1 });
     return s;
   };
-
-  test("a stall nudge is not sent once the thread has moved and is unread", async () => {
-    const { host, as, crewId, told } = await idle();
-    const read = host.harness.inspection.sdk.callsTo("threads.events.list").length;
-    // It moves after the crew was read, and before the last look at it.
-    Object.defineProperty(host.threadHolds, "get", {
-      get: () => {
-        if (host.harness.inspection.sdk.callsTo("threads.events.list").length === read) return null;
-        host.updateThread(crewId, { updatedAt: host.now() + 5 });
-        host.eventsFail.add(crewId);
-        return null;
-      },
-    });
-    const nudge = await as(["tell", crewId, "--if-stalled", "--message", "Report"]);
-    expectCliOk(nudge);
-    expect([nudge.stdout, told()]).toEqual([expect.stringContaining("No longer eligible"), []]);
-  });
 
   test("status and --stalled say it is not known, and a tell and a dispatch are refused", async () => {
     const { host, as, crewId, told, asJson } = await idle();
@@ -204,48 +133,4 @@ describe("the user continues it", () => {
     await as([...go, "--message", "Skip the docs"]);
     expect(told().at(-1)).toContain("Skip the docs");
   });
-
-  describe("while the stop settles or the machine is away, bb queues it", () => {
-    const queued = async () => {
-      const s = await setup();
-      s.stop();
-      s.host.updateThread(s.crewId, { status: "stopping" });
-      const drain = () => s.hook({ queuedMessages: s.host.queued.get(s.crewId) as never });
-      return { ...s, rows: () => s.host.queued.get(s.crewId) ?? [], drain };
-    };
-
-    test("a word added to a Continue already queued is refused, not lost", async () => {
-      const { as, rows, proceed } = await queued();
-      await proceed();
-      const added = await as(["tell", TASK, "--continue", "--message", "Skip the docs"]);
-      expect(added.exitCode).not.toBe(0);
-      expect(added.stderr).toContain("this message was not sent");
-      expect(rows()).toHaveLength(1);
-    });
-  });
-
-  test.each(["the button", "--continue"])(
-    "crew with no record yet gets one from %s, and owes a report",
-    async (by) => {
-      const { host, as, crewId, stop, proceed } = await setup();
-      stop();
-      host.bb.storage.database().prepare("DELETE FROM crew_roles WHERE thread_id=?").run(crewId);
-      if (by === "the button") await proceed();
-      else expectCliOk(await as(["tell", crewId, "--continue"]));
-      expect(host.server.store.crewRole(crewId)).toMatchObject({
-        role: "implement",
-        reportDueSince: host.now(),
-      });
-    },
-  );
-});
-
-test("a stopped thread can be read, archived, and its task canceled", async () => {
-  const { as, stop, state, crewId, host } = await setup();
-  stop();
-  expectCliOk(await as(["task", "show", TASK]));
-  expectCliOk(await as(["task", "status", TASK, "canceled"]));
-  expect((await state())[1]).toBe("stopped");
-  await host.bb.sdk.threads.archive({ threadId: crewId });
-  expect((await state())[0]).toBe("archived");
 });

@@ -265,8 +265,6 @@ export function makeChangeReview(overrides: Partial<ChangeReview> = {}): ChangeR
   };
 }
 
-export const PENDING_HOST_ROWS: HostRows = { read: null, problem: null, checkouts: [] };
-
 export function makeSourceRows(rows: ChangeRow[], at = Date.now()): SourceRows {
   return { read: { rows, at }, problem: null };
 }

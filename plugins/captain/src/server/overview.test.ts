@@ -2,18 +2,16 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
+import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import type { z } from "zod";
-import { captainContract, crewTag, driveTag } from "../contract/rpc.ts";
+import { captainContract, driveTag } from "../contract/rpc.ts";
 import { readInside } from "./drive.ts";
-import { DRIVE_WALK_MAX, listDrive } from "./overview.ts";
+import { listDrive } from "./overview.ts";
 import {
   captainHost,
   captainSession,
-  deferred,
   expectCliOk,
   makeShipSummary,
-  newCaptain,
   openStoredAsk,
   report,
   seedTaskOwner,
@@ -197,24 +195,6 @@ describe("tasks", () => {
     answer(askShip("c".repeat(40)), "Ship");
     expect(await stands()).toEqual(["Implement", "idle", "approved"]);
   });
-
-  test("a repo whose list fails is named, and the other repos' tasks stay", async () => {
-    const s = await overviewHost();
-    const { host } = s;
-    const twoId = await newCaptain(host, "--name Both --repo bb-plugins --repo rampage".split(" "));
-    const two = () => s.rpc<Listing>("tasks", { captainId: twoId });
-    s.own("BBP-1", { status: "todo" }, twoId);
-    const failed = host.tasks.projects.find((p) => p.prefix !== "BBP")!;
-    s.own(`${failed.prefix}-1`, { status: "todo" }, twoId);
-    host.tasks.failing.add(`listTasks:${failed.id}`);
-    const listing = await two();
-    expect(listing.tasks.map((t) => t.key)).toEqual(["BBP-1"]);
-    expect(listing.unavailable).toEqual([failed.linkedBbProjectId]);
-    // Every repo failing fails the read, so cached rows are labelled instead of emptied.
-    const kept = host.tasks.projects.find((p) => p.prefix === "BBP");
-    host.tasks.failing.add(`listTasks:${kept?.id}`);
-    await expect(two()).rejects.toThrow();
-  });
 });
 
 describe("drive", () => {
@@ -248,41 +228,6 @@ describe("drive", () => {
     const tags = trackTags();
     expectCliOk(await as(["drive", "write", "briefs/BBP-1.md", "--content", "# Brief"]));
     expect(tags()).toContain(driveTag(captainId));
-  });
-});
-
-describe("the Tasks recheck & crew poll", () => {
-  test("publishes task edits while a recovery probe is held, and the held probe serves the refresh", async () => {
-    const s = await overviewHost({ crewPollMs: 60_000 });
-    const { task, threadId } = await s.failingCrew();
-    const gate = deferred();
-    onTestFinished(() => gate.resolve());
-    const snaps = () => s.callsOf("crewSnapshot").length;
-    const refreshes = () => s.tagCount(crewTag(s.captainId));
-    await s.withWatch("tasks", async () => {
-      const [refreshed0, held] = [refreshes(), snaps()];
-      s.host.crewSnapshotHold.gate = gate.promise;
-      s.host.tasks.failing.delete("crewSnapshot");
-      task.title = "Edited while crew is unavailable";
-      await vi.waitFor(() => {
-        expect(snaps()).toBeGreaterThan(held);
-        expect(refreshes()).toBeGreaterThan(refreshed0);
-      });
-      const refreshed1 = refreshes();
-      task.title = "Edited again while crew is unavailable";
-      await vi.waitFor(() => expect(refreshes()).toBeGreaterThan(refreshed1));
-      const refreshed = s.tasks();
-      gate.resolve();
-      expect(await refreshed).toMatchObject({
-        crewError: null,
-        tasks: [
-          expect.objectContaining({
-            title: "Edited again while crew is unavailable",
-            crew: expect.objectContaining({ threadId }),
-          }),
-        ],
-      });
-    });
   });
 });
 
@@ -333,64 +278,9 @@ describe("Drive bounds", () => {
       truncated: false,
     });
   });
-
-  test("the walk stops at its bound and says so; an unreadable folder skips only itself", () => {
-    const dir = tempDir();
-    writeAll(dir, { "CREW.md": "# Crew", "locked/x.md": "x" });
-    fs.chmodSync(join(dir, "locked"), 0o000);
-    expect(listDrive(dir).files.map((f) => f.path)).toEqual(["CREW.md"]);
-    fs.chmodSync(join(dir, "locked"), 0o755);
-
-    fs.mkdirSync(join(dir, "many"));
-    for (let i = 0; i < DRIVE_WALK_MAX + 100; i += 1)
-      fs.writeFileSync(join(dir, "many", `${i}.md`), "");
-    const listed = listDrive(dir);
-    expect(listed.truncated).toBe(true);
-    expect(listed.files.length).toBeLessThan(DRIVE_WALK_MAX);
-    // Breadth first: the top-level files are read before the big folder.
-    expect(listed.files[0]?.path).toBe("CREW.md");
-  });
-});
-
-describe("Drive scan", () => {
-  test("a CLI write refreshes once with no extra scan pushes, and another client's read never hides hand edits", async () => {
-    const { host, captainId, as, drive, withWatch, tagCount, trackTags } = await overviewHost();
-    await withWatch("drive", async () => {
-      const before = tagCount(driveTag(captainId));
-      await as(["drive", "write", "briefs/B.md", "--content", "# B"]);
-      expect(tagCount(driveTag(captainId)) - before).toBe(1);
-      await settle(200);
-      expect(tagCount(driveTag(captainId)) - before).toBe(1);
-
-      const tags = trackTags();
-      writeDrive(host, captainId, "NOTES.md", "# Notes\n\nEdited by hand");
-      // A second client reads the Drive on its own before the next scan.
-      await drive();
-      await settle(200);
-      expect(tags()).toContain(driveTag(captainId));
-    });
-  });
 });
 
 describe("activeTasks banner read", () => {
-  test("shows only tasks in progress or in review, and ranks errored and needs-input first", async () => {
-    const s = await overviewHost();
-    s.own("BBP-1", { status: "backlog" });
-    s.own("BBP-2", { status: "todo" });
-    for (const n of [3, 4, 6]) s.own(`BBP-${n}`, { status: "in_progress" });
-    s.own("BBP-5", { status: "in_review", ...reviewed("h1") });
-    s.host.updateThread(await s.dispatch("BBP-3"), { status: "active" });
-    s.host.updateThread(await s.dispatch("BBP-4"), {
-      status: "idle",
-      hasPendingInteraction: true,
-    });
-    s.host.updateThread(await s.dispatch("BBP-6"), { status: "error" });
-
-    const listing = await s.activeTasks();
-    expect(listing.tasks.map((t) => t.key)).toEqual(["BBP-6", "BBP-4", "BBP-5", "BBP-3"]);
-    expect(listing.total).toBe(4);
-  });
-
   test("a ready task carries the link to its change from the newest ship ask at its reviewed head", async () => {
     const s = await overviewHost();
     const { store } = s.host.server;

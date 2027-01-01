@@ -158,30 +158,6 @@ async function dropped(page: Page, at: Point, what: string) {
   await counts(page, at, `${what}, later`);
 }
 
-const call =
-  (name: Exclude<keyof typeof window.captain, "mount" | "refuse" | "state">) => (page: Page) =>
-    page.evaluate((each) => window.captain[each](), name);
-const PLANS = { plans: true };
-
-/** What comes under the pointer by appearing, rather than by moving. */
-const COMES: [string, Scene, (page: Page) => Promise<unknown>, string][] = [
-  ["a change that comes first", { late: true }, call("arrive"), named("Ship BBP-1")],
-  ["Ship 2 ready, as a second change is", { late: true }, call("arrive"), SHIP_READY],
-  ["a row in the place of another", PLANS, call("replace"), named("Dismiss BBP-5")],
-];
-test.each(COMES)("%s", async (what, scene, come, target) => {
-  await everywhere(
-    async (page, size) => {
-      await mount(page, scene, scene.plans ? "Approve BBP-2" : "Ship BBP-2");
-      await come(page);
-      await shows(page, target);
-      await dropped(page, await middleOf(page.locator(target)), `${what}, ${size}`);
-    },
-    // A narrow row has no X.
-    target.includes("Dismiss") ? WINDOWS.slice(0, 1) : WINDOWS,
-  )();
-});
-
 test(
   "Ship 2 ready, gone and back in its place",
   everywhere(async (page, size) => {

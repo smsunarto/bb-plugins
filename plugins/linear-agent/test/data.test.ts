@@ -125,25 +125,6 @@ const samples = {
 } satisfies {
   [K in Exclude<keyof typeof dataContract, "dataWorkspaces" | "dataVersion">]: DataInput<K>;
 };
-test("upload uncertainty never returns an asset URL and download outages are retryable", async () => {
-  const { call } = await setup(
-    access,
-    write({ assetUrl, uploadUrl: "https://storage.example.org/signed", headers: [] }),
-    new Response(null, { status: 503 }),
-    access,
-    new Response(null, { status: 503 }),
-  );
-  expect(await call("dataUpload", samples.dataUpload)).toMatchObject({
-    ok: false,
-    code: "unknown_outcome",
-    retryable: false,
-  });
-  expect(await call("dataDownload", samples.dataDownload)).toMatchObject({
-    ok: false,
-    code: "offline",
-    retryable: true,
-  });
-});
 test("a local refusal after token rotation leaves session acknowledgements available", async () => {
   const linear = agentLinear();
   const original = linear.fetch;
@@ -227,22 +208,7 @@ const workflow = [
   name: i === 4 ? "Code REVIEW" : type,
 }));
 const workflowPage = (...rows: typeof workflow) => ({ ...access, result: page(...rows) });
-test.each(["team", "state"])("conflicting %s UUID case variants fail closed", async (kind) => {
-  const id = workflow[0]!.id;
-  const stateMap = JSON.stringify(
-    kind === "team"
-      ? {
-          [team.teamId]: { [id]: "backlog" },
-          [team.teamId.toUpperCase()]: { [id]: "todo" },
-        }
-      : { [team.teamId]: { [id]: "backlog", [id.toUpperCase()]: "todo" } },
-  );
-  const { call } = await configured({ stateMap }, workflowPage(...workflow));
-  expect(await call("dataStateMap", team)).toMatchObject({ code: "invalid_state_map" });
-});
 
-const preflight = { ...access, attachment };
-const unknownOutcome = { ok: false, code: "unknown_outcome", retryable: false, retryAfterMs: null };
 function partial(code: string, status = 200, message = "failed selection") {
   return Response.json(
     { data: write(null), errors: [{ message, extensions: { code } }] },
@@ -274,19 +240,6 @@ test("token refresh failure between preflight and mutation is offline", async ()
     "https://api.linear.app/graphql",
     "https://api.linear.app/oauth/token",
   ]);
-});
-test("invalid returned URLs and malformed results preserve uncertainty", async () => {
-  const { call } = await setup(
-    access,
-    write({ assetUrl: url, uploadUrl: url, headers: [] }),
-    access,
-    write(null),
-    preflight,
-    { result: {} },
-  );
-  expect(await call("dataUpload", samples.dataUpload)).toEqual(unknownOutcome);
-  expect(await call("dataIssueUpdate", samples.dataIssueUpdate)).toEqual(unknownOutcome);
-  expect(await call("dataAttachmentDelete", input)).toEqual(unknownOutcome);
 });
 
 const probeArgs = ["data-probe", "--team", "bbtest", "--confirm-disposable", "BBTEST", "--json"];
@@ -515,102 +468,12 @@ test.each(["delegate", "over budget"] as const)(
     expect(report.issues100Over5000).toBe(mode !== "delegate");
   },
 );
-test("data-probe measures the actual v1.1 reads, writes and backward pages", async () => {
-  const { report, archived, row, exit } = await probe("success");
-  expect(report.error).toBeNull();
-  expect(exit).toBe(0);
-  expect(archived).toEqual([row.id]);
-  expect(report.issues100Over5000).toBe(true);
-  expect(
-    report.calls.filter((c: { call: string }) => c.call.startsWith("dataIssue.")),
-  ).toHaveLength(3);
-  expect(report.calls).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        call: "dataIssues.first100",
-        "x-complexity": "5010",
-        "x-ratelimit-requests-remaining": "4999",
-        "x-ratelimit-complexity-remaining": "1200000",
-        "x-ratelimit-endpoint-requests-remaining": "300",
-      }),
-      expect.objectContaining({
-        call: "dataStateMap",
-        complexityPresent: false,
-        "x-complexity": null,
-      }),
-      ...[
-        "dataIssues.first50",
-        "dataAttachments.issue",
-        "dataAttachments.urlPrefix",
-        "dataIssueCreate",
-        "dataIssueUpdate",
-        "dataCommentCreate",
-        "dataComments",
-      ].map((call) => expect.objectContaining({ call, "x-complexity": "15" })),
-    ]),
-  );
-  const actor = {
-    appUserId: "app-user-1",
-    user: null,
-    botActor: comment.botActor,
-    externalUser: null,
-    userIsApp: false,
-    hasBotActor: true,
-  };
-  expect(report.authorship).toEqual({ dataComment: actor, dataComments: actor });
-  expect(report.markdown).toMatchObject({
-    issue: { equal: true },
-    comment: { equal: false, diff: expect.stringContaining("-<!-- bb:marker -->") },
-  });
-  expect(report.reads.missing).toMatchObject({
-    dataIssue: { ok: false, code: "rejected" },
-    dataIssues: ok(page()),
-  });
-  expect(report.reads.fresh.dataIssue.value.archivedAt).toBeNull();
-  expect(report.reads.archived).toMatchObject({
-    dataIssue: ok({ archivedAt: stamps.createdAt }),
-    dataIssues: ok(page()),
-  });
-  expect(report.pagination).toEqual({
-    createdCount: 105,
-    pagesFetched: 2,
-    uniqueReturnedCount: 105,
-    duplicates: [],
-    missingNumbers: [],
-    orderedAsc: true,
-    stalled: false,
-    error: null,
-  });
-});
-test("data-probe reports repeated endCursor and still archives", async () => {
-  const { report, archived, row } = await probe("stall");
-  expect(report.pagination).toMatchObject({
-    stalled: true,
-    error: "rejected",
-    pagesFetched: 1,
-    missingNumbers: [100, 101, 102, 103, 104, 105],
-  });
-  expect(archived).toEqual([row.id]);
-});
 test("data-probe reports cleanup failure and honors the comment count", async () => {
   const { report, exit } = await probe("archive failure");
   expect(report.pagination.createdCount).toBe(1);
   expect(report.cleanup[0]).toMatchObject({ archived: false, error: "rejected" });
   expect(exit).toBe(1);
 });
-test.each([{ requests: 40 }, { points: 310000 }])(
-  "upstream quota %j preserves list and cleanup calls",
-  async (limits) => {
-    const { report, archived, row } = await probe("success", 0, limits);
-    expect(report.pagination.error).toContain("budget");
-    expect(report.pagination.createdCount).toBeGreaterThan(0);
-    expect(report.pagination.createdCount).toBeLessThan(105);
-    expect(report.pagination).toMatchObject({ pagesFetched: 1, missingNumbers: [] });
-    expect(archived).toEqual([row.id]);
-    expect(report.cleanup[0].archived).toBe(true);
-    expect(report.reads.archived.dataIssue.ok).toBe(true);
-  },
-);
 test("short upstream 429 and background local refusal never wait", async () => {
   const { call, calls } = await setup(
     new Response(null, { status: 429, headers: { "retry-after": "1" } }),

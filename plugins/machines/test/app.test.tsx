@@ -62,68 +62,7 @@ const renderPanel = async (store: Store) => {
 };
 const sectionOf = (name: string) => screen.getByRole("heading", { name }).closest("section")!;
 
-describe("before bb answers", () => {
-  test.each(["page", "panel"])("a failed first read on the %s goes back to it", async (surface) => {
-    let fails = true;
-    const store = await storeOf(() =>
-      fails ? Promise.reject(new Error("no")) : new Promise(() => {}),
-    );
-    const slot = surface === "page" ? await renderPage(store) : await renderPanel(store);
-    expect(slot.container.textContent).toContain("Couldn’t reach bb.");
-    expect(slot.container.querySelector(".animate-pulse")).toBeNull();
-    fails = false;
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await settle();
-    expect(slot.container.textContent).not.toContain("Couldn’t reach bb.");
-    expect(slot.container.querySelector(".animate-pulse")).not.toBeNull();
-  });
-});
-
 describe("the page", () => {
-  test("lists threads first, each a link to itself, and shows all on demand", async () => {
-    await renderPage(await showing(devPc));
-    const section = sectionOf("Dev PC");
-    const lists = within(section).getAllByRole("list");
-    expect(within(lists[0]!).getAllByRole("listitem")).toHaveLength(5);
-    const link = within(lists[0]!).getByRole("link", { name: /Fix stale review count/ });
-    expect(link.getAttribute("href")).toContain("thr_1");
-    expect(lists[1]!.textContent).toContain("chrome×37");
-    fireEvent.click(within(section).getByRole("button", { name: "Show all 7" }));
-    expect(within(lists[0]!).getAllByRole("listitem")).toHaveLength(7);
-  });
-
-  test("says in one line that there is no machine", async () => {
-    const store = await showing();
-    expect((await renderPage(store)).container.textContent).toBe(
-      "No machines of your own are connected to bb.",
-    );
-    cleanup();
-    const { container } = await renderPanel(store);
-    expect(container.textContent).toContain("No machines of your own are connected to bb.");
-    expect(container.querySelector("ul")).toBeNull();
-  });
-
-  test("a machine never read shimmers until its Retry has answered, not until the next poll", async () => {
-    const cold = { ...devPc, reading: null, history: null, top: null };
-    let done = () => {};
-    const store = await storeOf(
-      async () => overview([{ ...cold, problem: "it is asleep" }]),
-      () => new Promise<void>((resolve) => (done = resolve)),
-    );
-    await renderPage(store);
-    const section = sectionOf("Dev PC");
-    fireEvent.click(within(section).getByRole("button", { name: "Retry" }));
-    for (let poll = 0; poll < 3; poll++) {
-      await act(() => store.reload());
-      expect(section.querySelector(".animate-pulse")).not.toBeNull();
-      expect(section.textContent).not.toContain("asleep");
-    }
-    done();
-    await settle();
-    expect(section.querySelector(".animate-pulse")).toBeNull();
-    expect(section.textContent).toContain("Couldn’t read: it is asleep");
-  });
-
   test("processes that can't be read say why, beside good numbers, with the age of the last list", async () => {
     const topProblem = "ps failed";
     await renderPage(

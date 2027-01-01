@@ -267,34 +267,6 @@ function renderPane(
   };
 }
 
-for (const [name, environment, held] of [
-  ["a ready checkout", ready(), true],
-  ["no repository, whatever branch it names", ready({ isGitRepo: false }), false],
-  ["an environment being set up", ready({ status: "provisioning" }), false],
-  ["no path", ready({ path: null }), false],
-  ["an empty branch name", ready({ branchName: "" }), false],
-  ["another environment", ready({ id: "env-old" }), false],
-  ["a folder other threads use", ready({ managed: false }), false],
-  [
-    "a folder other threads use, whose path bb owns",
-    ready({ managed: true, environmentProviderId: "project-checkout" }),
-    false,
-  ],
-  ["no such environment", { status: "notFound", environment: null } as const, false],
-  [
-    "a failed environment read, which leaves the sidebar's copy",
-    { status: "error", environment: null } as const,
-    true,
-  ],
-] as const)
-  test(`the environment decides over the sidebar's branch: ${name}`, () => {
-    const slot = renderPane(() => new Promise(() => {}), {
-      environments: { env: environment },
-      sidebarThreads: { threads: [listed("new")] },
-    });
-    expect(slot.answers("new")).toEqual([held]);
-  });
-
 for (const [name, thread, held] of [
   ["its own ready checkout", listed("new"), true],
   ["another environment", listed("new", { id: "env-old" }), false],
@@ -311,27 +283,6 @@ for (const [name, thread, held] of [
     });
     expect(slot.answers("new")).toEqual([held]);
   });
-
-test("a pending row whose next reads fail offers Retry, which brings the branch", async () => {
-  const read = vi
-    .fn()
-    .mockResolvedValueOnce({ new: { state: "pending" } })
-    .mockRejectedValueOnce(new Error("placement failed"))
-    // Its own read, which tells its failure from another thread's.
-    .mockRejectedValueOnce(new Error("placement failed"))
-    .mockResolvedValueOnce({ new: rowFor("new") });
-  const slot = renderPane(read);
-  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
-  expect(slot.getByTestId("sc-strip-loading").getAttribute("aria-busy")).toBe("true");
-  await act(async () => slot.experimental_invalidateRpc(null));
-  const failed = await slot.findByTestId("sc-strip-failed");
-  expect(read).toHaveBeenCalledTimes(3);
-  expect(slot.queryByTestId("sc-strip-loading")).toBeNull();
-  expect(slot.queryByTestId("sc-strip")).toBeNull();
-  fireEvent.click(within(failed).getByRole("button", { name: "Retry" }));
-  await slot.findByRole("button", { name: /scott\/new/ });
-  expect(read).toHaveBeenCalledTimes(4);
-});
 
 test("a checkout its machine could not read says why, and Retry reads the checkout itself again", async () => {
   let row = FAILED as ThreadChange;

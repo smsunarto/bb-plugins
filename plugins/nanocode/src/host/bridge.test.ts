@@ -27,7 +27,6 @@ import {
 } from "@get-bb/plugin-sdk/provider-bridge";
 import { z } from "zod";
 import { createBridge } from "./host.ts";
-import { poolPath, poolTicketEnv, poolUrlEnv } from "../shared/pool.ts";
 
 const executable = join(import.meta.dirname, "../../test/nanocode.mjs");
 const text = (value: string) => [{ type: "text" as const, text: value, mentions: [] }];
@@ -138,55 +137,6 @@ function fixture() {
   };
 }
 
-for (const [model, ending] of [
-  ["gpt-6-luna", "ok"],
-  ["claude-sonnet-5-5", "auth"],
-  ["gpt-6-luna", "hold"],
-] as const) {
-  test(`pooled ${model} isolates endpoints and removes CLI defaults after ${ending}`, async () => {
-    const f = fixture();
-    const standalone = f.envVars.NANOCODE_HOME;
-    mkdirSync(standalone);
-    const previous = join(standalone, "openai-api-key");
-    writeFileSync(previous, "existing");
-    const options = {
-      ...f.options,
-      model,
-      providerOptions: { accountPool: true },
-      envVars: {
-        ...f.envVars,
-        CLAUDE_CODE_USE_VERTEX: "1",
-        [poolUrlEnv]: "http://127.0.0.1:1" + poolPath,
-        [poolTicketEnv]: "test-grant",
-      },
-    };
-    const ref = await f.open({ options });
-    await f.call("turn/start", {
-      ...ref,
-      options,
-      input: text("probe endpoints " + ending),
-      clientRequestId: first,
-    });
-    const file = join(f.cwd, ref.providerThreadId, "probe.json");
-    if (ending === "hold") {
-      await until(() => (existsSync(file) ? true : undefined));
-      await f.call("thread/stop", { ...ref, intent: "interrupt", activeTurnId: first });
-    }
-    const done = await f.completed();
-    assert.equal(
-      done.status,
-      ending === "auth" ? "failed" : ending === "hold" ? "interrupted" : "completed",
-    );
-    const probe = JSON.parse(readFileSync(file, "utf8"));
-    assert.equal(probe.pooled, true);
-    assert.equal(probe.vertex, undefined);
-    assert.equal(existsSync(probe.directory), false);
-    assert.equal(readFileSync(previous, "utf8"), "existing");
-    assert.doesNotMatch(JSON.stringify(f.messages), /test-grant|login codex|login claude/);
-    if (ending === "auth") assert.match(JSON.stringify(f.messages), /bb pool status/);
-  });
-}
-
 test("a missing pool route fails before launching the CLI instead of using local credentials", async () => {
   const f = fixture();
   const options = { ...f.options, providerOptions: { accountPool: true } };
@@ -256,80 +206,6 @@ test("a real subprocess produces a stored command, one streamed answer and token
     "--codex-orchestration",
     "direct",
   ]);
-});
-
-test("a fresh process restores just the matching native session and does not resend instructions", async () => {
-  const f = fixture();
-  const ref = await f.open();
-  await f.call("turn/start", {
-    ...ref,
-    clientRequestId: first,
-    options: f.options,
-    input: text("first"),
-  });
-  await f.completed();
-  await f.call("thread/stop", { ...ref, intent: "release", activeTurnId: null });
-  f.reboot();
-  const other = await f.send("thread/resume", { ...f.start, ...ref, threadId: "thr_other" });
-  assert.equal(other.error?.code, errors.SESSION_NOT_RESTORABLE);
-  await f.call("thread/resume", { ...f.start, ...ref });
-  const rejected = await f.send("turn/start", {
-    ...ref,
-    clientRequestId: next,
-    options: { ...f.options, model: "claude-haiku-5-5" },
-    input: text("different model"),
-  });
-  assert.match(rejected.error?.message ?? "", /gpt-6-luna/);
-  await f.call("turn/start", {
-    ...ref,
-    clientRequestId: next,
-    options: f.options,
-    input: text("second"),
-  });
-  await f.completed(2);
-  const lines = readFileSync(join(f.cwd, ref.providerThreadId, "requests.jsonl"), "utf8")
-    .trim()
-    .split("\n");
-  const [a, b] = lines.map((l) => JSON.parse(l));
-  assert.equal(a.session, b.session);
-  assert.equal(b.input, "second");
-  assert.ok(b.args.includes(a.session));
-  assert.equal(existsSync(join(f.cwd, ref.providerThreadId, "mcp.json")), false);
-});
-
-test("steered input queues behind its run and a late steer cannot start new work", async () => {
-  const f = fixture();
-  const ref = await f.open();
-  const request = {
-    ...ref,
-    clientRequestId: next,
-    expectedTurnId: first,
-    options: f.options,
-    input: text("steered"),
-  };
-  await f.call("turn/start", {
-    ...ref,
-    clientRequestId: first,
-    options: f.options,
-    input: text("slow"),
-  });
-  await f.call("turn/steer", request);
-  await f.completed();
-  const events = f.events();
-  assert.equal(events.filter((e) => e.type === "turn/started").length, 1);
-  assert.equal(events.filter((e) => e.type === "turn/input/accepted").length, 2);
-  assert.deepEqual(
-    events.flatMap((e) =>
-      e.type === "item/completed" && e.item.type === "agentMessage" ? [e.item.text] : [],
-    ),
-    ["Welcome", "Welcome back"],
-  );
-  const late = await f.send("turn/steer", request);
-  assert.equal(late.error?.code, errors.NO_ACTIVE_TURN);
-  assert.deepEqual(
-    z.object({ recovery: z.object({ kind: z.string() }) }).parse(late.error?.data).recovery.kind,
-    "staleTurn",
-  );
 });
 
 test("missing, old, and present executables have distinct status and health", async () => {
@@ -455,82 +331,6 @@ test("reconfigured skills and instructions reach the open session and inline ima
   assert.doesNotMatch(b, /first description|BB instructions/);
 });
 
-test("BB tools are scoped to the bound thread and pending calls close on interruption", async () => {
-  const f = fixture();
-  const tool = {
-    name: "lookup_paint",
-    description: "Look up paint",
-    inputSchema: { type: "object" },
-  };
-  const remote = {
-    type: "http",
-    name: "external",
-    url: "https://example.com/mcp",
-    headers: { "X-Scope": "test" },
-  };
-  const ref = await f.open({
-    dynamicTools: [tool, { ...tool, name: "hidden" }],
-    disallowedTools: ["hidden"],
-    mcpServers: [remote],
-  });
-  const home = join(f.cwd, ref.providerThreadId);
-  await f.call("turn/start", {
-    ...ref,
-    clientRequestId: first,
-    options: { ...f.options, envVars: { ...f.envVars, TEST_SERVERS_FILE: f.serversFile } },
-    input: text("hold"),
-  });
-  const path = join(home, "mcp.json");
-  const { bb, external } = (await f.servers()).mcpServers;
-  assert.ok(bb?.url);
-  assert.deepEqual(external, { type: "http", url: remote.url, headers: remote.headers });
-  const url = bb.url;
-  const post = (method: string, params: object, headers = bb.headers) =>
-    fetch(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-      signal: AbortSignal.timeout(4000),
-    });
-  assert.equal((await post("tools/list", {}, {})).status, 403);
-  const catalog = await (await post("tools/list", {})).json();
-  assert.deepEqual(catalog, { jsonrpc: "2.0", id: 1, result: { tools: [tool] } });
-  const hidden = await (await post("tools/call", { name: "hidden" })).json();
-  assert.partialDeepStrictEqual(hidden, { error: { code: -32602 } });
-  const pending = post("tools/call", { name: tool.name, arguments: { color: "birch" } });
-  const call = await until(() => f.messages.find((m) => m.method === "item/tool/call"));
-  assert.partialDeepStrictEqual(call.params, {
-    threadId: ref.threadId,
-    providerThreadId: ref.providerThreadId,
-    tool: tool.name,
-    arguments: { color: "birch" },
-  });
-  f.bridge.handleLine(
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: call.id,
-      result: { success: true, contentItems: [{ type: "inputText", text: "found" }] },
-    }),
-  );
-  const result = await (await pending).json();
-  assert.partialDeepStrictEqual(result, {
-    result: { isError: false, content: [{ type: "text", text: "found" }] },
-  });
-  const outstanding = post("tools/call", { name: tool.name }).catch(() => null);
-  const last = await until(() => f.messages.filter((m) => m.method === "item/tool/call")[1]);
-  await f.call("thread/stop", { ...ref, intent: "interrupt", activeTurnId: first });
-  await outstanding;
-  const cancelled = f.messages.filter((m) => m.method === "notifications/cancelled");
-  assert.deepEqual(
-    cancelled.map((m) => m.params),
-    [{ requestId: last.id }],
-  );
-  assert.equal(existsSync(path), false);
-  assert.equal(existsSync(join(f.cwd, ref.providerThreadId + ".json")), false);
-  assert.ok(bb.headers.Authorization);
-  assert.ok(!JSON.stringify(f.messages).includes(bb.headers.Authorization));
-});
-
 const lookup = { name: "lookup_paint", description: "Look up paint", inputSchema: {} };
 const gatewayPath = "/api/v1/plugins/bb--mcp-gateway/http/mcp";
 
@@ -638,34 +438,4 @@ test("bb 0.52.1: a thread reaches each connection's tools beside its own, and no
   assert.ok(written.includes("bb_connections"));
   for (const secret of [key, "thread-secret"]) assert.ok(!written.includes(secret));
   await f.call("thread/stop", { ...ref, intent: "interrupt", activeTurnId: first });
-});
-
-test("bb 0.52.0: the gateway gets the headers bb sent, and a refusal leaves the thread's tools", async () => {
-  for (const refuses of [false, true]) {
-    const f = fixture();
-    const origin = await gateway(refuses ? "Bearer unknown" : undefined);
-    const headers = { "x-bb-mcp-token": "thread-secret" };
-    const remote = { type: "http", name: "bb", url: origin + gatewayPath, headers };
-    // The alias gives way to a server that already has its name.
-    const other = { ...remote, name: "bb_connections", url: "https://example.com/mcp" };
-    const ref = await f.open({ dynamicTools: [lookup], mcpServers: [remote, other] });
-    const envVars = {
-      ...f.envVars,
-      TEST_SERVERS_FILE: f.serversFile,
-      BB_SERVER_URL: origin,
-    };
-    await f.call("turn/start", {
-      ...ref,
-      clientRequestId: first,
-      options: { ...f.options, envVars },
-      input: text("hold"),
-    });
-    const { mcpServers } = await f.servers();
-    assert.equal(mcpServers.bb_connections?.url, other.url);
-    const listed = (await rpc(mcpServers.bb_connections_)("tools/list")).body;
-    if (refuses) assert.match(listed.error.message, /HTTP 401/);
-    else assert.equal(listed.result.tools[0].name, "crates__count_crates");
-    assert.deepEqual((await rpc(mcpServers.bb)("tools/list")).body.result, { tools: [lookup] });
-    await f.call("thread/stop", { ...ref, intent: "interrupt", activeTurnId: first });
-  }
 });

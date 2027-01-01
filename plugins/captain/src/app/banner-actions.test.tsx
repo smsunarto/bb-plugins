@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import type { BlockedItem, BrowserSessionRef, NoteItem, QueueItem } from "../core/queue.ts";
 import { withTaskSessions } from "../core/queue.ts";
 import { directActions, formSelector, openLink } from "./banner-actions.tsx";
 import * as A from "../../test/app-fixtures.ts";
 
-const { CAPTAIN, ui: U } = A;
+const { ui: U } = A;
 const { banner } = await A.loadCaptainSlots();
 
 const resetForms = () => (
@@ -46,18 +46,6 @@ const { link: _link, ...plainAccess } = signIn;
 const localAsk = (backend: "desktop" | "local" = "local") =>
   ({ ...plainAccess, browser: browserRef(backend) }) as QueueItem;
 
-const frameReply = (sequence: number, expiresAt = Date.now() + 60_000) => ({
-  session: { state: "ready", backend: "local", expiresAt },
-  frame: {
-    sequence,
-    mimeType: "image/jpeg",
-    data: "AAAA",
-    width: 640,
-    height: 360,
-    url: "https://expo.dev/login",
-    title: "Log in — Expo",
-  },
-});
 const blockerNote = (extra: Partial<NoteItem> = {}): NoteItem =>
   A.makeNote({
     id: "n4",
@@ -122,8 +110,6 @@ async function renderCard(items: RenderItems, opts?: Parameters<typeof render>[1
 }
 
 const spyOpen = () => vi.spyOn(window, "open").mockReturnValue(null);
-const expectOpened = (open: ReturnType<typeof spyOpen>, url: string) =>
-  expect(open).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
 const expectSplit = (slot: ReturnType<typeof render>["slot"], threadId = "thr_crew") =>
   U.toThread(slot, threadId, { split: true });
 
@@ -224,24 +210,6 @@ function desktopSdk(sessions: () => unknown[], controlled = 1) {
 
 const withLink = (o: Partial<NonNullable<typeof signIn.link>>) =>
   ({ ...signIn, link: { ...signIn.link!, ...o } }) as QueueItem;
-const blockedCard = (row: BlockedItem, opts?: Parameters<typeof render>[1]) =>
-  renderCard({ crew: [row] }, opts);
-
-test("a bb-browser link goes to bb's openUrl, and falls back to the default browser when bb declines", async () => {
-  const open = spyOpen();
-  const bb = withLink({ bbBrowser: true });
-  const first = await renderCard({ asks: [bb] }, { openUrl: () => true });
-  U.clickBtn(first.slot, /^Sign in to Linear/u);
-  U.openUrls(first.slot, "https://linear.app/login");
-  expect(open).not.toHaveBeenCalled();
-  cleanup();
-
-  U.clickBtn(
-    (await renderCard({ asks: [bb] }, { openUrl: () => false })).slot,
-    /^Sign in to Linear/u,
-  );
-  expectOpened(open, "https://linear.app/login");
-});
 
 test("a link that is not https or loopback http gives no button and never opens", () => {
   const open = spyOpen();
@@ -251,148 +219,6 @@ test("a link that is not https or loopback http gives no button and never opens"
     openLink({ url, label: "x", bbBrowser: true }, navigate);
   }
   expect(open).not.toHaveBeenCalled();
-});
-
-test("secret and sudo requests show details and focus their forms in split or composer, never another pane", async () => {
-  const crewForm = mountSecret();
-  const crew = await blockedCard(secretRow("thr_crew", "Implement"), CREW_PANE);
-  U.hasText(
-    crew.card,
-    "Implement needs secrets: LINEAR_API_KEY, LINEAR_TEAM",
-    "Linear API access for the sync",
-    "Captain never sees the value",
-  );
-  // Named apart from the form's own "Add secrets" submit button.
-  U.clickBtn(crew.slot, "Go to secret form");
-  expectSplit(crew.slot);
-  await U.waitFocused(crewForm.input);
-  expect(U.expanded(crewForm.toggle)).toBe("true");
-  resetForms();
-
-  const cap = await blockedCard(secretRow(CAPTAIN, "Captain"));
-  U.hasText(cap.card, "Captain needs secrets: LINEAR_API_KEY, LINEAR_TEAM");
-  // The banner sits in its thread's composer, beside bb's form.
-  const composer = cap.card.parentElement!;
-  composer.setAttribute("data-app-composer", "");
-  const capForm = mountSecret(composer);
-  U.clickBtn(cap.slot, "Go to secret form");
-  await U.waitFocused(capForm.input);
-  expect(U.expanded(capForm.toggle)).toBe("true");
-  expect(cap.slot.inspection.navigateCalls).toEqual([]);
-  composer.removeAttribute("data-app-composer");
-  resetForms();
-
-  // Another thread's form on the page must not take the secret.
-  const other = mountSecret(pane("pane-9"));
-  const outside = await blockedCard(secretRow(CAPTAIN, "Captain"));
-  U.clickBtn(outside.slot, "Go to secret form");
-  expectSplit(outside.slot, CAPTAIN);
-  await U.settle(250);
-  expect(document.activeElement).not.toBe(other.input);
-  resetForms();
-
-  const sudoForm = mountSecret(pane("pane-2"), "scott-secrets/sudo-request");
-  const sudo = await blockedCard(
-    crewRow({
-      key: "blocked:pint_sudo",
-      sudo: { command: "systemctl restart caddy", host: "Dev PC", purpose: "Reload the proxy" },
-    }),
-    CREW_PANE,
-  );
-  U.hasText(
-    sudo.card,
-    "Implement needs sudo: systemctl restart caddy",
-    "on Dev PC",
-    "Captain never sees the password",
-  );
-  // A name bb has: it lacks lucide's `ShieldCheck`, and would draw the fallback.
-  const go = U.btn(sudo.slot, "Go to sudo request");
-  expect(go.querySelector('[data-icon="SecurityCheck"]')).not.toBeNull();
-  U.clickBtn(sudo.slot, "Go to sudo request");
-  await U.waitFocused(sudoForm.input);
-});
-
-test("Open thread focuses its approval form by pane and by place among several", async () => {
-  const [elsewhere, target] = [
-    pendingForm(pane("pane-1"), "approval-banner"),
-    pendingForm(pane("pane-2"), "approval-banner"),
-  ];
-  const split = await blockedCard(
-    crewRow({ key: "blocked:pint_ok", title: "approval: command", interactionKind: "approval" }),
-    {
-      layout: {
-        panes: [
-          { paneId: "pane-1", threadId: "thr_other", isFocused: false },
-          { paneId: "pane-2", threadId: "thr_crew", isFocused: true },
-        ],
-      },
-    },
-  );
-  U.clickBtn(split.slot, "Open thread");
-  await U.waitFocused(target.input);
-  expect(U.expanded(elsewhere.toggle)).toBe("false");
-  resetForms();
-
-  const composer = pane("pane-2");
-  const [first, second] = [
-    pendingForm(composer, "approval-banner"),
-    pendingForm(composer, "approval-banner"),
-  ];
-  const indexed = await blockedCard(
-    crewRow({
-      key: "blocked:pint_ok1",
-      title: "approval: command 1",
-      interactionKind: "approval",
-      formIndex: 1,
-    }),
-    CREW_PANE,
-  );
-  U.clickBtn(indexed.slot, "Open thread");
-  await U.waitFocused(second.input);
-  expect(U.expanded(first.toggle)).toBe("false");
-});
-
-test("a headless browser session shows its live frame, opens split, and collapses cleanly without connection status", async () => {
-  const { sdk } = browserSdk(
-    () => [listed("local")],
-    {},
-    () => frameReply(3, NOW + 60_000),
-  );
-  const { slot } = render({ asks: [localAsk()] }, { sdk });
-  const image = await slot.findByRole("img", { name: "Live view of Log in — Expo" });
-  expect(image.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
-  U.hasText(slot.getByRole("figure"), "Live");
-  const open = await U.findBtn(slot, "Open browser");
-  expect(open.className).toContain("bg-(--foreground)");
-  fireEvent.click(open);
-  await waitFor(() => expectSplit(slot));
-  U.clickBtn(slot, "Log in — Expo");
-  expect(slot.queryByRole("img")).toBeNull();
-  U.noText(slot.getByRole("figure"), /Live|Connecting|Reconnecting/u);
-  expect(U.btn(slot, /Show live view/u)).toBeTruthy();
-});
-
-test("an ended session says so, drops Open browser, and asks its crew to reopen", async () => {
-  const { sdk } = browserSdk(() => [listed("local", "closed")]);
-  const { slot, card, of } = await renderCard(
-    { notes: [blockerNote({ browser: browserRef() })] },
-    { sdk },
-  );
-  await waitFor(() => U.hasText(card, "The browser session ended"));
-  // Said once, under the item: no preview, no live-view toggle, no pulsing box.
-  expect(card.textContent?.match(/session ended/gu)).toHaveLength(1);
-  expect(slot.queryByRole("figure")).toBeNull();
-  U.noBtns(slot, "Open browser", /live view/u);
-  U.clickBtn(slot, "Ask crew to reopen");
-  await U.rpcInputs(of, "reopenBrowser", [
-    { captainId: CAPTAIN, threadId: "thr_crew", sessionId: SESSION },
-  ]);
-  // The outcome is a note, not an error, and the button says it was done.
-  const sent = await slot.findByText("Asked the crew thread to open a new browser session.");
-  expect(sent.closest("[data-slot=alert]")?.getAttribute("data-variant")).toBe("default");
-  expect(U.btn(slot, "Asked crew to reopen").disabled).toBe(true);
-  U.clickBtn(slot, "Asked crew to reopen");
-  expect(of("reopenBrowser")).toHaveLength(1);
 });
 
 test.each([

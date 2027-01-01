@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { waitLonger } from "./dom-wait.ts";
 
 /**
  * Install a jsdom document onto `globalThis` for component tests. For a
@@ -58,4 +59,5 @@ export function installDom(): void {
   target["CustomEvent"] = domWindow["CustomEvent"];
   target["window"] = domWindow;
   target["document"] = domWindow["document"];
+  waitLonger();
 }

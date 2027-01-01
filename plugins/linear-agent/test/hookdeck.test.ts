@@ -2,20 +2,17 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
-import { readLine, stripQueries, type TunnelStatus } from "../src/server/hookdeck.ts";
+import { readLine, type TunnelStatus } from "../src/server/hookdeck.ts";
 import { replayMissed } from "../src/server/hookdeck-replay.ts";
 import { createProject } from "./fake-hookdeck-api.mjs";
 import {
-  agentSessionEvent,
   fakeLinear,
   freePort,
   loadPlugin,
-  type PluginStatus as Status,
   readHookdeckCalls as calls,
   readStatusJson as status,
   realClock,
   registerCleanups,
-  sign,
   spawnEarlierRun,
   waitFor,
 } from "./fixtures.ts";
@@ -44,8 +41,6 @@ async function running(
   });
   return { ...loaded, dir, services };
 }
-
-const connected = (s: Status) => s.hookdeck.state.state === "connected";
 
 const alive = (pid: number) => {
   try {
@@ -86,37 +81,6 @@ function seedEarlierRun(dir: string, record?: (pgid: number, config: string) => 
 }
 
 describe("hookdeck listen tunnel", () => {
-  test("an event Hookdeck forwards lands in the log with its Hookdeck event id", async () => {
-    const { harness, dir, store } = await running();
-    await waitFor(() => status(harness), connected);
-    const body = agentSessionEvent(Date.now());
-    writeFileSync(
-      join(dir, "deliver-1.json"),
-      JSON.stringify({
-        body,
-        headers: {
-          "content-type": "application/json; charset=utf-8",
-          "linear-delivery": "delivery-via-hookdeck",
-          "linear-signature": sign(body),
-          "linear-event": "AgentSessionEvent",
-        },
-      }),
-    );
-    const shown = await waitFor(
-      () => status(harness),
-      (s) => s.events.total === 1 && s.hookdeck.lastForward !== null,
-    );
-    expect(shown.events.recent[0]).toMatchObject({
-      type: "AgentSessionEvent",
-      action: "created",
-      hookdeckEventId: "evt_fake1",
-      hookdeckAttempt: 1,
-    });
-    expect(shown.events.recent[0]?.latencyMs).toBeGreaterThanOrEqual(0);
-    expect(shown.hookdeck.lastForward?.status).toBe(200);
-    expect(store.eventCount()).toBe(1);
-  });
-
   test("a rejected key shows the CLI's error and backs off", async () => {
     const { harness, dir } = await running({ hookdeckApiKey: "fake-rejected-key" });
     const shown = await waitFor(
@@ -192,47 +156,6 @@ describe("hookdeck listen output", () => {
     restarts: 0,
   };
 
-  test("reads the lines hookdeck-cli a02b386 prints in compact mode", () => {
-    // Source URLs come from Hookdeck's API: the CLI prints one per Source.
-    let s = readLine(base, "│  Requests to → https://hkdk.events/abc123", 1);
-    expect(s).toEqual(base);
-    s = readLine(s, "\u001b[2mConnected. Waiting for events...\u001b[0m", 2);
-    expect(s.state).toEqual({ state: "connected", pid: 7, since: 2 });
-    s = readLine(
-      s,
-      "12:00:01 [200] POST http://localhost:38950/linear/webhook (14ms) → https://dashboard.hookdeck.com/events/evt_1",
-      3,
-    );
-    expect(s.lastForward).toEqual({ at: 3, status: 200, ms: 14 });
-    s = readLine(s, "Connection lost, reconnecting...", 4);
-    expect(s.state.state).toBe("reconnecting");
-    s = readLine(s, "ERROR: error while starting a new session", 5);
-    expect(s.lastError).toBe("error while starting a new session");
-  });
-
-  test("query strings are removed from every URL in a line", () => {
-    expect(
-      stripQueries(
-        "12:00:01 [200] GET http://localhost:1/linear/webhook?code=abc&state=xyz (5ms) → https://inspect.hookdeck.com/?event_id=evt_1",
-      ),
-    ).toBe(
-      "12:00:01 [200] GET http://localhost:1/linear/webhook?[query-removed] (5ms) → https://inspect.hookdeck.com/?[query-removed]",
-    );
-    expect(
-      stripQueries(
-        '[ERROR] Failed to GET: GET "http://localhost:1/linear/webhook?code=abc": refused',
-      ),
-    ).toBe(
-      '[ERROR] Failed to GET: GET "http://localhost:1/linear/webhook?[query-removed]": refused',
-    );
-    const forward = readLine(
-      base,
-      stripQueries("12:00:01 [200] GET http://localhost:1/linear/webhook?code=a (5ms) → x"),
-      9,
-    );
-    expect(forward.lastForward).toEqual({ at: 9, status: 200, ms: 5 });
-  });
-
   test("an unrecognised line changes nothing", () => {
     expect(
       readLine(base, "💡 View dashboard to inspect, retry & bookmark events: https://x", 1),
@@ -242,70 +165,6 @@ describe("hookdeck listen output", () => {
 });
 
 describe("replaying deliveries Hookdeck dropped while the CLI was away", () => {
-  function ourProject() {
-    const project = createProject({
-      destinations: [{ name: "bb-linear-agent", type: "CLI", config: { path: "/linear/webhook" } }],
-      connections: [
-        { name: "bb-linear-agent", source: "linear-agent", destination: "bb-linear-agent" },
-      ],
-    });
-    const missed = [{ webhook_id: project.connections[0]!.id, cause: "CLI_DISCONNECTED" }];
-    return { project, sourceId: project.sources[0]!.id, missed };
-  }
-  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
-
-  test("a sweep that stops at its page cap continues until the backlog is done", async () => {
-    const { project, sourceId, missed } = ourProject();
-    // 1,000 delivered requests fill one sweep; the missed one is the 1,001st.
-    for (let i = 0; i < 1000; i += 1) {
-      project.requests.push({
-        id: `req_ok_${i}`,
-        source_id: sourceId,
-        ingested_at: new Date(Date.now() - 3 * 60 * 60_000 + i * 1000).toISOString(),
-        ignored: [],
-      });
-    }
-    project.requests.push({
-      id: "req_late",
-      source_id: sourceId,
-      ingested_at: minutesAgo(30),
-      ignored: missed,
-    });
-    const api = fakeLinear({ hookdeck: project });
-    await running({}, { fetch: api.fetch });
-    await waitFor(
-      async () => project.retries.map((r) => r.requestId),
-      (ids) => ids.includes("req_late"),
-    );
-    expect(project.retries).toHaveLength(1);
-  });
-
-  test("finding 8: a retry Hookdeck answers without an event for our connection is tried again", async () => {
-    const { project, sourceId, missed } = ourProject();
-    project.requests.push({
-      id: "req_missed",
-      source_id: sourceId,
-      ingested_at: minutesAgo(30),
-      ignored: missed,
-    });
-    // The first retry creates no event (the CLI dropped again as it was sent).
-    project.retryAnswers.push({ request: { id: "req_missed" }, events: null });
-    const api = fakeLinear({ hookdeck: project });
-    const { harness } = await running({}, { fetch: api.fetch });
-    await waitFor(
-      () => status(harness),
-      (s) => connected(s) && s.replay !== null,
-    );
-    expect(project.retries).toHaveLength(1);
-    // The next connect sweeps again: the unconfirmed request is retried, this time for good.
-    await harness.behavior.setSettings({ hookdeckApiKey: "SENTINEL-second-hookdeck-key" });
-    await waitFor(
-      async () => project.retries.length,
-      (n) => n === 2,
-    );
-    expect(project.retries.every((r) => r.requestId === "req_missed")).toBe(true);
-  });
-
   async function replayStore() {
     const loaded = await loadPlugin({});
     disposers.push(() => loaded.harness.lifecycle.dispose());

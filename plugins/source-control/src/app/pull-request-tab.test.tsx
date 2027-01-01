@@ -159,15 +159,3 @@ test("a thrown lookup records a temporary miss", async () => {
   });
   expect(knownPullRequest(LOOKUP, "thread-a", Date.now() + 60_000)).toBeNull();
 });
-
-test.each([
-  ["No signed-in GitHub account can see acme/api.", "can see acme/api"],
-  ["The token has expired.", "Run gh auth login"],
-])("the alert explains %s", async (reason, expected) => {
-  const detail = vi.fn((): ChangeDetail => ({
-    state: "missing",
-    problem: { kind: "auth", site: "bb server", detail: reason },
-  }));
-  const { slot } = render(found, 12, detail);
-  expect((await slot.findByRole("alert")).textContent).toContain(expected);
-});

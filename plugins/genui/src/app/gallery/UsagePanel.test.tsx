@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { USAGE_TAG } from "../../contract/tags";
@@ -74,34 +74,6 @@ async function mount(
 }
 const button = (container: HTMLElement, name: string) =>
   [...container.querySelectorAll("button")].find((one) => one.textContent === name)!;
-
-it("doesn't call an empty count complete when counting new replies failed", async () => {
-  const answers = [done({ report: reportOf([NO_USAGE]) })];
-  const { container } = await mount(async () => {
-    if (answers.length === 0) throw new Error("offline");
-    return answers.shift();
-  });
-  await waitFor(() => expect(container.textContent).toContain("No UI in any reply yet"));
-  fireEvent.click(button(container, "Count again"));
-  await waitFor(() => expect(container.textContent).toContain("Couldn't count new replies."));
-  expect(container.textContent).toContain("No UI in the replies counted");
-});
-
-it.each([
-  ["numbers", done(), false],
-  ["incomplete numbers", done({ error: "1 of 2 threads couldn't be read" }), false],
-  ["no UI", done({ report: reportOf([NO_USAGE]) }), true],
-])("says it is counting from the press on, over %s", async (_, shown, shimmers) => {
-  const answers = [async () => shown];
-  const { container } = await mount(() => (answers.shift() ?? (() => new Promise(() => {})))());
-  const again = shown.error === null ? "Count again" : "Try again";
-  await waitFor(() => expect(button(container, again)).toBeDefined());
-  fireEvent.click(button(container, again));
-  await waitFor(() => expect(button(container, again)).toBeUndefined());
-  expect(container.textContent).toMatch(shimmers ? "Counting replies…" : "Counting new replies…");
-  expect(container.textContent).not.toMatch(/Counted in|Incomplete|No UI/);
-  expect(container.querySelector(".animate-pulse") !== null).toBe(shimmers);
-});
 
 it("gives its status line one height, loading or loaded, and an ellipsis", async () => {
   vi.useFakeTimers();

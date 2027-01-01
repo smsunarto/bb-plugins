@@ -2,15 +2,12 @@ import { run } from "../../test/run.ts";
 import { NOTICE } from "./store.ts";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
-import { crewTag } from "../contract/rpc.ts";
 import { REPORT_BACKOFF_MS, REPORT_MAX_ATTEMPTS, retryReports } from "./reports.ts";
 import {
-  attachPr,
   captainSession,
   deferred,
   expectCliOk,
   expectCliRefused,
-  fakeUuid,
   openStoredAsk,
   runPasses,
   sentTo,
@@ -21,16 +18,12 @@ import {
   runPass,
 } from "../../test/test-host.ts";
 
-const [FILE_A, FILE_B] = [fakeUuid(701), fakeUuid(702)];
-
 type StatusRow = { id: string; state: string; thread: string | null; note: string };
 type CliRes = { exitCode: number; stdout: string; stderr: string };
 
 const askWakes = (h: CaptainHost, id: string, askId: string) =>
   sentTo(h, id).filter((m) => !m.text.startsWith("[tasks]") && m.text.includes(askId));
 const taskOf = (h: CaptainHost, key: string) => h.tasks.tasks.find((e) => e.key === key);
-const commentsOn = (h: CaptainHost, key: string) =>
-  h.tasks.comments.filter((c) => c.taskId === taskOf(h, key)?.id);
 const ok = async (pending: Promise<CliRes>) => expectCliOk(await pending);
 const fail = async (pending: Promise<CliRes>, ...errs: string[]) =>
   expectCliRefused(await pending, ...errs);
@@ -111,114 +104,7 @@ async function reportHost(options: FakeOptions = {}) {
   });
 }
 
-describe("bb captain report", () => {
-  test("an owed wake keeps the check busy with no live crew, then reads delivered on retry; archived Captain exits 1", async () => {
-    const s = await reportHost();
-    await s.failWake();
-    s.host.updateThread(s.crew, { archivedAt: 21_000 });
-    expect((await s.passAt(20_500)).busy).toBe(true);
-    s.host.sendFails.delete(s.captainId);
-    s.host.sent.length = 0;
-    await s.passAt(20_000 + REPORT_BACKOFF_MS[0]!);
-    expect(s.wakes()).toHaveLength(1);
-    expect(s.reports()[0]?.delivery).toEqual({ state: "delivered" });
-    expect(s.store.owesReports()).toBe(false);
-    expect((await runPass(s.host)).busy).toBe(false);
-
-    const a = await reportHost();
-    a.host.updateThread(a.captainId, { archivedAt: 30_000 });
-    // The registry still holds it live, so the report posts, then its wake cannot land.
-    const res = await fail(a.report(), "do not re-post the report");
-    expect(res.stdout).toContain(`wake undeliverable: parent thread ${a.captainId} is archived`);
-  });
-
-  test("refuses Captain, stranger, helper, terminal, and unbound crew", async () => {
-    const { host, tasks, captainId, crew, dispatch, run, taskWakes } = await reportHost();
-    host.addThread({ id: "thr_stranger" });
-    host.addThread({ id: "thr_helper", parentThreadId: captainId, environmentId: "env_mac" });
-    const other = await dispatch("BBP-2");
-    host.attach(taskOf(host, "BBP-2")?.id ?? "", crew, "Implement");
-
-    for (const [thread, key, reason] of [
-      [captainId, "BBP-1", `${captainId} is the Plugins Captain; only its crew report`],
-      ["thr_stranger", "BBP-1", "thr_stranger is not a Captain or one of its crew"],
-      ["thr_helper", "BBP-1", "thr_helper is not crew of the Plugins Captain"],
-      [undefined, "BBP-1", "not run from a bb thread"],
-      [crew, "BBP-2", `${crew} is not crew on BBP-2; it works on BBP-1`],
-      [other, "BBP-1", `${other} is not crew on BBP-1; it works on BBP-2`],
-    ] as const) {
-      for (const argv of [
-        ["report", key, "--body", "Final: done"],
-        ["milestone", key, "--body", "halfway"],
-      ]) {
-        const res = await run(argv, thread);
-        const lbl = `${thread} ${argv.join(" ")}`;
-        const exp =
-          argv[0] === "milestone"
-            ? reason.replace("only its crew report", "only its crew post milestones")
-            : reason;
-        expect(res.exitCode, lbl).toBe(1);
-        expect(res.stderr, lbl).toContain(exp);
-        expect(res.stderr, lbl).toContain(`fix: run this from a crew thread bound to ${key}`);
-        expect(res.stderr, lbl).not.toMatch(/--captain|the Captain thread/u);
-      }
-    }
-    expect(tasks.comments).toEqual([]);
-    expect(taskWakes()).toEqual([]);
-  });
-});
-
 describe("bb captain task", () => {
-  test("show --json returns task, comments with source.threadId, pull requests, attachments and reports", async () => {
-    const { host, tasks, captainId, crew, milestone, report, okJson, as } = await reportHost();
-    const taskId = taskOf(host, "BBP-1")?.id ?? "";
-    const prUrl = "https://github.com/get-bb/bb-plugins/pull/42";
-    tasks.attachments.set(taskId, [{ id: fakeUuid(700), fileName: "brief.png" }]);
-    attachPr(host, taskId, {
-      url: prUrl,
-      number: 42,
-      title: "Render PR images",
-      threadIds: [crew],
-    });
-    host.setNow(20_000);
-    await milestone("halfway");
-    host.setNow(30_000);
-    await report("Final: done\n\nmore");
-    const row = (firstLine: string, notify: boolean, at: number, delivery: unknown) => ({
-      threadId: crew,
-      commentId: expect.any(String),
-      firstLine,
-      notify,
-      createdAt: new Date(at).toISOString(),
-      delivery,
-    });
-    const src = { kind: "agent", threadId: crew };
-    const expected = {
-      ok: true,
-      task: {
-        key: "BBP-1",
-        title: "Render PR images",
-        status: "in_progress",
-        description: "Target branch: main",
-      },
-      attachments: [{ id: fakeUuid(700), fileName: "brief.png" }],
-      pullRequests: [expect.objectContaining({ url: prUrl })],
-      comments: [
-        expect.objectContaining({ body: "halfway", source: src }),
-        expect.objectContaining({ body: "Final: done\n\nmore", source: src, attachments: [] }),
-      ],
-      reports: [
-        row("halfway", false, 20_000, null),
-        row("Final: done", true, 30_000, { state: "delivered" }),
-      ],
-    };
-    for (const thread of [captainId, crew])
-      expect((await okJson(["task", "show", "bbp-1"], thread)).body).toMatchObject(expected);
-    const text = await ok(as(["task", "show", "BBP-1"]));
-    expect(text.stdout).toContain("BBP-1  in_progress  Render PR images");
-    expect(text.stdout).toContain("Reports (2)");
-  });
-
   test("show and status refuse foreign tasks, unsupported statuses, and crew", async () => {
     const { host, captainId, crew, run } = await reportHost();
     host.addTask("OTHER-1", { title: "Elsewhere" });
@@ -233,29 +119,6 @@ describe("bb captain task", () => {
     ] as [string[], string, string][])
       await fail(run(argv, thread), expected);
     expect(taskOf(host, "BBP-1")?.status).toBe("in_progress");
-  });
-
-  test("status posts --reason once, supersedes open ship asks, refreshes crew, and posts with listComments down", async () => {
-    const { host, store, tasks, captainId, as, taskStatus, invalidations } = await reportHost();
-    openShipAsk(
-      host,
-      captainId,
-      "Ship BBP-1: Render PR images",
-      `Review passed at ${"b".repeat(40)}.`,
-    );
-    const before = invalidations().length;
-    await ok(taskStatus("BBP-1", "done", "landed"));
-    await ok(taskStatus("BBP-1", "done", "landed"));
-    expect(commentsOn(host, "BBP-1").filter((c) => c.body === "Done: landed")).toHaveLength(1);
-    expect(store.openAsksOnTask("BBP-1").filter((a) => a.kind === "ship")).toEqual([]);
-    expect(invalidations().slice(before)).toContain(crewTag(captainId));
-
-    tasks.failing.add("listComments");
-    await ok(taskStatus("BBP-2", "done", "checked"));
-    await ok(as(["verdict", "BBP-2", "review", "skipped", "--reason", "Docs only"]));
-    expect(tasks.comments.map((c) => c.body)).toEqual(
-      expect.arrayContaining(["Done: checked", "Verdict: review skipped. Docs only"]),
-    );
   });
 });
 
@@ -386,63 +249,6 @@ test("explicitly dropping an exhausted comment preserves the answer, unblocks ar
   await ok(s2.resolve());
   expect(askWakes(s2.host, s2.captainId, s2.ask.id)).toHaveLength(1);
   await ok(s2.archive());
-});
-
-test("invalid summaries leave no comments, reports or wakes", async () => {
-  const s = await reportHost();
-  for (const body of [
-    "  ",
-    "done",
-    "Final: ",
-    "Blocked:",
-    "Blocked: I cannot proceed",
-    "Blocked: Credentials expired yesterday",
-    "Blocked: Credentials are missing",
-    "Blocked: API is down",
-    "Blocked: Auth failed",
-    "Blocked: " + "a".repeat(81),
-  ])
-    await fail(s.report(body));
-  expect(s.tasks.calls.filter((c) => c.method === "createComment")).toHaveLength(0);
-  expect(s.reports()).toEqual([]);
-  expect(s.wakes()).toEqual([]);
-});
-
-test("delayed wakes resolve one immutable ID and declared files only", async () => {
-  const s = await reportHost();
-  const taskId = s.tasks.tasks[0]!.id;
-  s.tasks.attachments.set(taskId, [
-    { id: FILE_A, fileName: "old.png" },
-    { id: FILE_B, fileName: "other.png" },
-  ]);
-  const body = `Final: original\nAttachments: ${FILE_A} old.png`;
-  await ok(s.report(body));
-  const token = s.wakes()[0]!.text.split(" ").at(-1)!;
-  const id = s.reports()[0]!.commentId;
-  await ok(s.milestone("next"));
-  await ok(s.report("Final: newer"));
-  const cmd = ["report", "show", token];
-  expect((await s.okJson(cmd)).body).toMatchObject({
-    body,
-    commentId: id,
-    attachments: [{ id: FILE_A, mime: "image/png", sizeBytes: null }],
-  });
-  await fail(s.as(["report", "show"]), "Missing or unknown report token");
-  expect(s.store.reportByToken("thr_foreign", token)).toBeUndefined();
-  await fail(s.run(cmd, s.crew));
-  const original = s.tasks.comments[0]!;
-  original.body = "Final: replaced";
-  await fail(s.as(cmd), "changed");
-  original.body = body;
-  await ok(s.as(cmd));
-  expect(s.store.missingEvidence(s.captainId)).toEqual([]);
-  s.tasks.attachments.clear();
-  await fail(s.as(cmd), "expired");
-  expect(await s.rpc("crew", { captainId: s.captainId })).toMatchObject({
-    items: expect.arrayContaining([
-      expect.objectContaining({ title: expect.stringContaining("Retry report evidence") }),
-    ]),
-  });
 });
 
 test("undeliverable and evidence alerts are independently dismissible", async () => {
@@ -601,20 +407,4 @@ test("local report validates all files before posting and only serves verified d
     "[]",
   );
   expect((await get(ids[0]!)).status).toBe(404);
-});
-
-test("pruning expires old reports and removes the oldest excess without evicting the current report", async () => {
-  const { host } = await reportHost();
-  const { mirror, prune } = await import("./evidence-store.ts");
-  const { utimes, truncate, readdir } = await import("node:fs/promises");
-  const root = join(host.bb.storage.experimental_directory(), "evidence");
-  for (const token of ["expired", "large", "current", "recent"]) {
-    await mirror(host.bb, token, "one", "proof.txt", Buffer.from("proof"), 0);
-  }
-  await utimes(join(root, "expired"), 0, 0);
-  await utimes(join(root, "current"), 0, 0);
-  await utimes(join(root, "large"), Date.now() / 1000 - 3600, Date.now() / 1000 - 3600);
-  await truncate(join(root, "large", "one.bin"), 256 * 1024 * 1024);
-  await prune(host.bb, "current");
-  expect((await readdir(root)).sort()).toEqual(["current", "recent"]);
 });

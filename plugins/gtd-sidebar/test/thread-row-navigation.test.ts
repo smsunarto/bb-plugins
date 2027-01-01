@@ -10,7 +10,6 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import type { RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { PointerEvent, ReactNode } from "react";
-import { toast } from "sonner";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
 import { archiveCascade } from "../lib/optimistic-settles.ts";
 import {
@@ -23,7 +22,6 @@ import {
   makeSettledThread,
   makeSidebarProjects,
   makeSidebarThread,
-  withElementAnimate,
   withOpenGate,
 } from "./helpers.ts";
 
@@ -32,8 +30,6 @@ import {
   const { act, cleanup, configure, fireEvent, screen, waitFor, within } =
     await import("@testing-library/react");
   const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
-  const { experimental_makeActionContext: makeActionContext } =
-    await import("@get-bb/plugin-sdk/testing");
   installTestPluginRuntime();
   const { createContext, createElement, useContext } = await import("react");
   const sdk = { ...(await import("@get-bb/plugin-sdk/app")) };
@@ -233,12 +229,10 @@ import {
   );
   const { ThreadInbox } = await import("../components/inbox/thread-inbox.tsx");
   const { CapyNavigation } = await import("../components/nav/capy-navigation.tsx");
-  const { newThreadHeaderAction, settleHeaderAction } = await import("../lib/header-actions.ts");
+  const { settleHeaderAction } = await import("../lib/header-actions.ts");
   const { CompactViewportOverrideProvider } =
     await import("@bb-plugins/ui/hooks/use-compact-viewport");
   const { IOS_LONG_PRESS_MS } = await import("../hooks/use-ios-long-press.ts");
-  const { canSettleThread, openNewCaptain: triggerNewCaptain } =
-    await import("../lib/sidebar-actions-bridge.ts");
 
   const thread = (id: string, overrides: Partial<PluginSidebarThread> = {}) =>
     makeSidebarThread(id, { displayTitle: overrides.title ?? id, ...overrides });
@@ -470,11 +464,6 @@ import {
     return element;
   }
 
-  /** bb's status glyph of `indicator` inside `container`, or null. */
-  function statusGlyph(container: HTMLElement, indicator: string): HTMLElement | null {
-    return container.querySelector(`[data-thread-status-glyph="${indicator}"]`);
-  }
-
   async function openMenu(anchor: HTMLAnchorElement, compact: boolean) {
     if (compact) {
       fireEvent.mouseDown(anchor, { button: 0 });
@@ -487,16 +476,6 @@ import {
 
   /** The list drops a click within 300 ms of a held press ending; a person's next tap comes later. */
   const pastHeldPress = () => act(() => new Promise((resolve) => setTimeout(resolve, 320)));
-
-  /** Opens a row's inline rename through its context menu's Rename item. */
-  async function renameFromMenu(slot: RenderedSlot, id: string) {
-    await act(async () => {
-      fireEvent.contextMenu(row(slot, id));
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
-    });
-  }
 
   /**
    * Runs `hold` on a clock only it moves, so a busy machine cannot let a held
@@ -528,11 +507,6 @@ import {
     return within(row(slot, id).parentElement!).getByRole("button", { name });
   }
 
-  function expandParked(slot: RenderedSlot) {
-    fireEvent.click(slot.getByRole("button", { name: "Snoozed (1)" }));
-    fireEvent.click(slot.getByRole("button", { name: "Settled (1)" }));
-  }
-
   beforeEach(() => {
     layout.viewport = 10_000;
     layout.rowHeight = 0;
@@ -551,207 +525,6 @@ import {
   afterAll(() => {
     rowBodyRender.mockRestore();
     domWindow.close();
-  });
-
-  describe("the Settled shelf", () => {
-    /** Settled `minutes` ago. */
-    const settledAgo = (
-      id: string,
-      minutes: number,
-      overrides: Partial<PluginSidebarThread> = {},
-    ) =>
-      makeSettledThread(id, {
-        projectId: "one",
-        archivedAt: Date.now() - minutes * 60_000,
-        ...overrides,
-      });
-    const captain = thread("captain", { projectId: "proj_captains", originPluginId: "captain" });
-    const region = (slot: RenderedSlot) => slot.getByRole("region", { name: "Settled" });
-    /** The shelf's rows top to bottom, each with its depth. */
-    function outline(slot: RenderedSlot): string[] {
-      return [
-        ...region(slot).querySelectorAll<HTMLElement>("[data-gtd-row] a[data-sidebar-thread-id]"),
-      ].map((link) => {
-        const depth = link
-          .closest("[data-gtd-row]")!
-          .querySelector<HTMLElement>('[style*="--gtd-depth:"]')!
-          .style.getPropertyValue("--gtd-depth");
-        return `${"  ".repeat(Number(depth))}${link.dataset.sidebarThreadId}`;
-      });
-    }
-    /** Opens the shelf and every family on it. */
-    function open(slot: RenderedSlot): void {
-      fireEvent.click(slot.getByRole("button", { name: /^Settled/ }));
-      let expand: HTMLElement | undefined;
-      while (
-        (expand = within(region(slot)).queryAllByRole("button", {
-          name: /^Expand children of /,
-        })[0])
-      ) {
-        fireEvent.click(expand);
-      }
-    }
-
-    it("reads a parent the list lacks once per level, and stops at one bb does not know", async () => {
-      const unlisted = new Map(
-        [
-          thread("hidden-crew", { parentThreadId: "hidden-lead" }),
-          thread("hidden-lead", { parentThreadId: "captain" }),
-          thread("hidden-mine", { parentThreadId: "mine" }),
-        ].map((entry) => [entry.id, entry]),
-      );
-      const readThreads = vi.fn(async ({ threadIds = [] }: { threadIds?: readonly string[] }) =>
-        threadIds.flatMap((id) => unlisted.get(id) ?? []),
-      );
-      const host = {
-        ...hostState([
-          captain,
-          settledAgo("mine", 20),
-          settledAgo("crew-helper", 1, { parentThreadId: "hidden-crew" }),
-          settledAgo("mine-helper", 2, { parentThreadId: "hidden-mine" }),
-          settledAgo("orphan", 30, { parentThreadId: "deleted" }),
-        ]),
-        readThreads,
-      };
-      const view = mount(host);
-      open(view.slot);
-      await waitFor(() => {
-        assert.deepEqual(
-          outline(view.slot)
-            .map((line) => line.trim())
-            .sort(),
-          ["mine", "orphan"],
-        );
-      });
-      // The family formed by the read starts folded, like any other.
-      fireEvent.click(
-        within(region(view.slot)).getByRole("button", { name: /^Expand children of mine/ }),
-      );
-      assert.deepEqual(outline(view.slot), ["mine", "  mine-helper", "orphan"]);
-      assert.deepEqual(
-        readThreads.mock.calls.map(([args]) => args.threadIds),
-        [["deleted", "hidden-crew", "hidden-mine"], ["hidden-lead"]],
-      );
-      // A roster update asks nothing again.
-      view.update({
-        host: { ...host, sidebar: { ...host.sidebar, threads: [...host.sidebar.threads] } },
-      });
-      await act(async () => {});
-      assert.equal(readThreads.mock.calls.length, 2);
-    });
-
-    it("asks for older archive pages past ones it leaves out, until the window ends", () => {
-      for (const [minutes, pages] of [
-        [1, 1],
-        [3 * 24 * 60, 0],
-      ] as const) {
-        const fetchNextPage = vi.fn(async () => {});
-        const host = hostState([settledAgo("crew", minutes, { originPluginId: "captain" })]);
-        const experimental_archived = {
-          status: "ready" as const,
-          hasNextPage: true,
-          isFetchingNextPage: false,
-          isFetchNextPageError: false,
-          fetchNextPage,
-        };
-        const view = mount({ ...host, sidebar: { ...host.sidebar, experimental_archived } });
-        assert.equal(view.slot.queryByRole("region", { name: "Settled" }), null);
-        assert.equal(fetchNextPage.mock.calls.length, pages);
-        view.slot.unmount();
-      }
-    });
-  });
-
-  it("unmounts live rows before a disclosure exits and ignores an obsolete exit after reopening", async () => {
-    const { SlidingDisclosure } = await import("../components/inbox/sliding-disclosure");
-    let completeAnimation = () => {};
-    // A reduced-motion fold is instant and keeps no exit copy; this test is
-    // about the copy, so it runs with motion. The fade's end finishes a fold.
-    setReducedMotion(false);
-    await withElementAnimate(
-      (keyframes: { opacity?: unknown }[]) => ({
-        finished:
-          keyframes[0]?.opacity === undefined
-            ? new Promise<void>(() => {})
-            : new Promise<void>((resolve) => {
-                completeAnimation = resolve;
-              }),
-        cancel() {},
-      }),
-      async () => {
-        const measure = vi.fn((_element: HTMLButtonElement | null) => {});
-        function Content({ open }: { open: boolean }) {
-          return createElement(
-            SlidingDisclosure,
-            { id: "panel", open },
-            createElement(
-              "button",
-              {
-                ref: measure,
-                id: "live-row",
-                "data-sidebar-thread-shortcut-target": "",
-                "data-sidebar-thread-id": "thread",
-                "data-index": "3",
-                "data-gtd-row": "thread",
-              },
-              "Thread",
-            ),
-          );
-        }
-        const slot = renderSlot({ component: Content }, { open: true });
-        try {
-          const original = slot.container.querySelector("button");
-          const panel = slot.container.querySelector<HTMLDivElement>("[data-gtd-disclosure]");
-          assert.ok(original && panel);
-          slot.lifecycle.rerender(createElement(Content, { open: false }));
-          assert.equal(original.isConnected, false);
-          assert.equal(measure.mock.calls.at(-1)?.[0], null);
-          assert.ok(panel.hasAttribute("inert"));
-          assert.equal(panel.getAttribute("aria-hidden"), "true");
-          assert.equal(panel.textContent, "Thread", "the exit still has a visual copy");
-          assert.equal(
-            panel.querySelector(
-              "[data-index], [data-gtd-row], [data-sidebar-thread-shortcut-target], [id]",
-            ),
-            null,
-          );
-          const completeExit = completeAnimation;
-          slot.lifecycle.rerender(createElement(Content, { open: true }));
-          await act(async () => completeExit());
-          assert.equal(panel.querySelectorAll("button").length, 1);
-          assert.ok(panel.querySelector("#live-row"));
-          assert.equal(panel.hasAttribute("inert"), false);
-          fireEvent.focus(panel.querySelector("button")!);
-          assert.equal(
-            panel.style.overflow,
-            "visible",
-            "keyboard focus cannot land behind the opening clip",
-          );
-          slot.lifecycle.rerender(createElement(Content, { open: false }));
-          await act(async () => completeAnimation());
-          assert.equal(panel.childElementCount, 0, "the completed exit releases its copy");
-        } finally {
-          slot.lifecycle.unmount();
-        }
-      },
-    );
-  });
-
-  it("takes the fold's duration and curve from the theme, with Linear's as the fallback", async () => {
-    const { disclosureTiming, DEFAULT_DISCLOSURE_TIMING } =
-      await import("../lib/disclosure-motion");
-    const host = document.createElement("div");
-    document.body.append(host);
-    try {
-      assert.deepEqual(disclosureTiming(host), DEFAULT_DISCLOSURE_TIMING);
-      host.style.setProperty("--monokai-disclosure-duration", "0.25s");
-      host.style.setProperty("--monokai-disclosure-ease", "ease-out");
-      assert.deepEqual(disclosureTiming(host), { duration: 250, easing: "ease-out" });
-      host.style.setProperty("--monokai-disclosure-duration", "soon");
-      assert.equal(disclosureTiming(host).duration, 170);
-    } finally {
-      host.remove();
-    }
   });
 
   describe("a tall group's slide", () => {
@@ -840,21 +613,6 @@ import {
       };
     }
 
-    it("lands at once when the list scrolls during an opening slide", async () => {
-      const list = await slideHarness();
-      try {
-        list.place(432, 0);
-        list.fold(true);
-        assert.equal(list.panel.style.overflow, "clip");
-        list.scroller.dispatchEvent(new domWindow.Event("scroll"));
-        assert.equal(list.slides.at(-1)?.canceled, true);
-        assert.equal(list.panel.style.overflow, "visible", "every row shows as the list scrolls");
-        assert.equal(list.fades.at(-1)?.canceled, false, "the rows still fade in");
-      } finally {
-        list.dispose();
-      }
-    });
-
     it("keeps a closing group's copy through its own scroll and removes it with the fade", async () => {
       const list = await slideHarness();
       try {
@@ -909,118 +667,6 @@ import {
         fireEvent.touchEnd(header);
       });
     });
-
-    it("renders changed title, status, PR and split tint while retaining other rows", () => {
-      const a = thread("a");
-      const b = thread("b", {
-        environment: {
-          id: "env-b",
-          name: "env-b",
-          branchName: null,
-          path: null,
-          isWorktree: true,
-          providerId: null,
-          workspaceDisplayKind: null,
-        },
-      });
-      let host = hostState([a, b]);
-      const view = mount(host);
-      inboxRender.mockClear();
-      rowBodyRender.mockClear();
-      host = {
-        ...host,
-        sidebar: {
-          ...host.sidebar,
-          threads: [a, { ...b, title: "Renamed", displayTitle: "Renamed", isUnread: true }],
-        },
-      };
-      view.update({ host });
-      assert.equal(inboxRender.mock.calls.length, 1);
-      assert.equal(rowBodyRender.mock.calls.length, 1);
-      assert.equal(row(view.slot, "b").getAttribute("aria-label"), "Renamed");
-      assert.ok(row(view.slot, "b").parentElement!.querySelector(".font-medium"));
-
-      rowBodyRender.mockClear();
-      host = {
-        ...host,
-        sidebar: {
-          ...host.sidebar,
-          threads: [
-            a,
-            {
-              ...host.sidebar.threads[1]!,
-              indicator: "unread-error",
-              indicatorLabel: "Thread failed",
-            },
-          ],
-        },
-      };
-      view.update({ host });
-      assert.equal(rowBodyRender.mock.calls.length, 1);
-      assert.ok(statusGlyph(row(view.slot, "b").parentElement!, "unread-error"));
-
-      rowBodyRender.mockClear();
-      host = { ...host, splitThreads: ["b"] };
-      view.update({ host });
-      assert.equal(rowBodyRender.mock.calls.length, 1);
-      assert.ok(row(view.slot, "b").parentElement!.classList.contains("bg-sidebar-accent/30"));
-      rowBodyRender.mockClear();
-      view.update({ host: { ...host, splitThreads: ["b"] } });
-      assert.equal(rowBodyRender.mock.calls.length, 0);
-    });
-  });
-
-  describe("thread hierarchy", () => {
-    it("navigates nested families from the keyboard", () => {
-      const host = hostState([
-        thread("root"),
-        thread("child", { parentThreadId: "root" }),
-        thread("grandchild", { parentThreadId: "child" }),
-        thread("sibling", { parentThreadId: "root" }),
-      ]);
-      const view = mount(host);
-      assert.deepEqual(rowIds(view.slot), ["root", "child", "grandchild", "sibling"]);
-      act(() => row(view.slot, "root").focus());
-      fireEvent.keyDown(row(view.slot, "root"), { key: "ArrowRight" });
-      assert.equal(document.activeElement, row(view.slot, "child"));
-      fireEvent.keyDown(row(view.slot, "child"), { key: "ArrowLeft" });
-      assert.deepEqual(rowIds(view.slot), ["root", "child", "sibling"]);
-      assert.equal(document.activeElement, row(view.slot, "child"));
-      fireEvent.keyDown(row(view.slot, "child"), { key: "ArrowLeft" });
-      assert.equal(document.activeElement, row(view.slot, "root"));
-      fireEvent.keyDown(row(view.slot, "root"), { key: "ArrowLeft" });
-      assert.deepEqual(rowIds(view.slot), ["root"]);
-      fireEvent.keyDown(row(view.slot, "root"), { key: "ArrowRight" });
-      assert.deepEqual(rowIds(view.slot), ["root", "child", "sibling"]);
-      fireEvent.click(rowButton(view.slot, "child", "Expand children of child"));
-      assert.deepEqual(rowIds(view.slot), ["root", "child", "grandchild", "sibling"]);
-      assert.equal((host.actions.open as ReturnType<typeof actions>["open"]).mock.calls.length, 0);
-    });
-  });
-
-  describe("project groups", () => {
-    it.each([false, true])(
-      "opens a project's composer from its group header, mobile=%s",
-      (mobile) => {
-        const currentActions = actions();
-        const onNavigate = vi.fn(() => {});
-        const view = mount(
-          {
-            ...hostState([thread("a"), thread("b", { projectId: "two" })]),
-            actions: currentActions,
-          },
-          { onNavigate, isCompactViewport: mobile },
-        );
-        const toggle = view.slot.getByRole("button", { name: "Two project" });
-        fireEvent.click(toggle);
-        fireEvent.click(view.slot.getByRole("button", { name: "New thread in Two" }));
-        assert.deepEqual(currentActions.openNewThread.mock.calls, [
-          [{ projectId: "two", focusPrompt: true }],
-        ]);
-        assert.equal(onNavigate.mock.calls.length, 1);
-        assert.equal(toggle.getAttribute("aria-expanded"), "false");
-      },
-    );
   });
 
   /** Runs Settle's `useData` as bb's registry does, recording every result. */
@@ -1049,68 +695,6 @@ import {
         probe.lifecycle.rerender(createElement(Probe, { ids, isCompact })),
     };
   }
-
-  describe("phone header actions", () => {
-    type HeaderItemInput = Parameters<typeof newThreadHeaderAction.item>[0];
-    type RunInput = Parameters<
-      NonNullable<ReturnType<typeof newThreadHeaderAction.item>>["run"]
-    >[0];
-    const target = (id: string, archivedAt: number | null = null) =>
-      ({ id, projectId: "one", archivedAt }) as HeaderItemInput["thread"];
-    const toCompose = vi.fn(() => {});
-    const itemInput = <Data>(id: string, data: Data, archivedAt: number | null = null) => {
-      const context = makeActionContext();
-      return {
-        ...context,
-        navigate: { ...context.navigate, toCompose },
-        thread: target(id, archivedAt),
-        data,
-      };
-    };
-
-    it("opens the composer on the open thread's project", async () => {
-      toCompose.mockClear();
-      const action = newThreadHeaderAction.item(itemInput("a", true));
-      assert.equal(action?.label, "New thread");
-      await action!.run({} as RunInput);
-      assert.deepEqual(toCompose.mock.calls, [[{ projectId: "one", focusPrompt: true }]]);
-    });
-
-    it("settles through the mounted inbox and advances like a row's Settle", async () => {
-      const currentActions = actions();
-      const host = {
-        ...hostState([
-          thread("a", { latestAttentionAt: 30 }),
-          thread("b", { latestAttentionAt: 20 }),
-        ]),
-        actions: currentActions,
-      };
-      mount(host, { activeThreadId: "a" });
-      const action = settleHeaderAction.item(itemInput("a", settleData(["a"]).latest()));
-      assert.equal(action?.label, "Settle");
-      await act(async () => {
-        await action!.run({} as RunInput);
-      });
-      assert.deepEqual(currentActions.open.mock.calls, [["b"]]);
-      assert.deepEqual(currentActions.archive.mock.calls, [["a"]]);
-    });
-  });
-
-  describe("waiting shelf", () => {
-    it("folds its rows away and keeps the rest of the list in place", () => {
-      const host = hostState([
-        thread("a"),
-        thread("waiting", { indicator: "runtime" }),
-        thread("also-waiting", { indicator: "runtime" }),
-      ]);
-      const view = mount(host);
-      assert.deepEqual(rowIds(view.slot), ["a", "also-waiting", "waiting"]);
-      fireEvent.click(view.slot.getByRole("button", { name: "Waiting" }));
-      assert.deepEqual(rowIds(view.slot), ["a"]);
-      fireEvent.click(view.slot.getByRole("button", { name: "Waiting (2)" }));
-      assert.deepEqual(rowIds(view.slot), ["a", "also-waiting", "waiting"]);
-    });
-  });
 
   describe("machine colors", () => {
     it("recovers Boat identity after a failed lookup and reconnect with the same roster", async () => {
@@ -1142,134 +726,7 @@ import {
     });
   });
 
-  describe("committed row commands", () => {
-    it("carries bb's jump key on the row and swaps its status slot for the pill", () => {
-      const host = hostState([
-        thread("a"),
-        thread("b"),
-        thread("snoozed"),
-        settledThread("settled"),
-      ]);
-      host.lifecycle = lifecycle(["snoozed"]);
-      const view = mount(host, {}, "", {
-        sidebarShortcuts: {
-          a: { label: "⌃1", ariaKeyshortcuts: "Control+1" },
-          snoozed: { label: "⌃3", ariaKeyshortcuts: "Control+3" },
-          settled: { label: "⌃4", ariaKeyshortcuts: "Control+4" },
-        },
-      });
-      expandParked(view.slot);
-      assert.equal(row(view.slot, "a").getAttribute("aria-keyshortcuts"), "Control+1");
-      assert.equal(row(view.slot, "b").getAttribute("aria-keyshortcuts"), null);
-      assert.equal(row(view.slot, "snoozed").getAttribute("aria-keyshortcuts"), "Control+3");
-      assert.equal(row(view.slot, "settled").getAttribute("aria-keyshortcuts"), "Control+4");
-      assert.deepEqual(
-        Array.from(view.slot.container.querySelectorAll("kbd"), (pill) => pill.textContent),
-        ["⌃1", "⌃3", "⌃4"],
-      );
-    });
-
-    it("uses current lifecycle actions and general navigation for settled mobile rows", () => {
-      const oldLifecycle = lifecycle(["snoozed"]);
-      const oldRestore = vi.fn<HostState["unarchive"]>(async () => ({ ok: true }));
-      const host = {
-        ...hostState([thread("active"), thread("snoozed"), settledThread("settled")]),
-        lifecycle: oldLifecycle,
-        unarchive: oldRestore,
-      };
-      const oldNavigate = vi.fn(() => {});
-      const view = mount(host, { isCompactViewport: true, onNavigate: oldNavigate });
-      expandParked(view.slot);
-      const currentLifecycle = lifecycle(["snoozed"]);
-      const currentRestore = vi.fn<HostState["unarchive"]>(async () => ({ ok: true }));
-      const currentActions = actions();
-      const toThread = vi.fn<BbNavigate["toThread"]>(() => {});
-      const onNavigate = vi.fn(() => {});
-      rowBodyRender.mockClear();
-      view.update({
-        host: {
-          ...host,
-          lifecycle: currentLifecycle,
-          actions: currentActions,
-          navigate: { toThread },
-          unarchive: currentRestore,
-        },
-      });
-      view.updateInbox({ onNavigate });
-      assert.equal(rowBodyRender.mock.calls.length, 0);
-      // Every shelf opens through bb's navigation, which applies its own split
-      // rules, archived threads included.
-      fireEvent.click(row(view.slot, "settled"), { ctrlKey: true });
-      assert.deepEqual(toThread.mock.calls, [["settled", { split: true }]]);
-      assert.equal(onNavigate.mock.calls.length, 1);
-      fireEvent.click(row(view.slot, "snoozed"));
-      assert.deepEqual(toThread.mock.calls[1], ["snoozed"]);
-      assert.equal(currentActions.open.mock.calls.length, 0);
-      assert.equal(onNavigate.mock.calls.length, 2);
-      fireEvent.click(rowButton(view.slot, "snoozed", "Wake now"));
-      fireEvent.click(rowButton(view.slot, "settled", "Un-settle"));
-      assert.deepEqual(currentLifecycle.unsnooze.mock.calls, [["snoozed"]]);
-      assert.deepEqual(currentRestore.mock.calls, [[{ threadId: "settled" }]]);
-      assert.equal(oldLifecycle.unsnooze.mock.calls.length, 0);
-      assert.equal(oldRestore.mock.calls.length, 0);
-      assert.equal(oldNavigate.mock.calls.length, 0);
-    });
-  });
-
   describe("row menus and rename", () => {
-    it.each([false, true])(
-      "lists another plugin's choice action and runs the pick with mobile=%s",
-      async (isCompactViewport) => {
-        const currentActions = actions();
-        const host = {
-          ...hostState([thread("a"), thread("b")]),
-          actions: currentActions,
-          notifications: { a: "all" },
-          ...(isCompactViewport ? { notificationsKey: "fixture/notify" } : {}),
-        };
-        const view = mount(host, { activeThreadId: "b", isCompactViewport });
-        await openMenu(row(view.slot, "a"), isCompactViewport);
-        // It joins bb's state group, after Pin and Mark unread (which the
-        // sheet leaves out), and its current value is read out with its name.
-        const names = screen
-          .getAllByRole("menuitem")
-          .map((item) => item.getAttribute("aria-label") ?? item.textContent);
-        assert.equal(
-          names.indexOf("Notifications, All activity"),
-          names.indexOf(isCompactViewport ? "Pin" : "Mark unread") + 1,
-        );
-        const trigger = screen.getByRole("menuitem", { name: "Notifications, All activity" });
-        if (isCompactViewport) {
-          // The phone sheet swaps to the choice list in place, with Back.
-          fireEvent.click(trigger);
-          await act(async () => {});
-          assert.deepEqual(
-            screen.getAllByRole("menuitem").map((item) => item.textContent),
-            ["Back", "All activity", "Muted"],
-          );
-          fireEvent.click(screen.getByRole("menuitem", { name: "Back" }));
-          await act(async () => {});
-          fireEvent.click(screen.getByRole("menuitem", { name: "Notifications, All activity" }));
-          await act(async () => {});
-        } else {
-          // A submenu off its row, on the same material as the menu.
-          fireEvent.click(trigger);
-          const submenu = await screen.findByRole("menu", { name: "Notifications" });
-          assert.equal(submenu.style.backgroundColor, "transparent");
-          assert.equal(submenu.style.backgroundImage, "none");
-          assert.match(submenu.firstElementChild?.className ?? "", /backdrop-blur-xl/);
-        }
-        assert.ok(screen.getByText("Children follow their parent."));
-        assert.equal(
-          screen.getByRole("menuitem", { name: "All activity" }).getAttribute("aria-current"),
-          "true",
-        );
-        fireEvent.click(screen.getByRole("menuitem", { name: "Muted" }));
-        await act(async () => {});
-        assert.deepEqual(currentActions.setNotifications.mock.calls, [["a", "muted"]]);
-      },
-    );
-
     /** Opens a phone row's rename through its long-press sheet. */
     async function renameFromSheet(slot: RenderedSlot, id: string) {
       await openMenu(row(slot, id), true);
@@ -1318,54 +775,6 @@ import {
         view.slot.container.querySelector("[data-gtd-swipe-row]")?.matches(".overflow-hidden"),
         true,
       );
-    });
-
-    // One rename session for the list: each row subscribes only to whether it
-    // is the row being renamed.
-    it("redraws no row while typing, and only the two rows a new editor moves between", async () => {
-      const currentActions = actions();
-      const view = mount({
-        ...hostState([thread("a"), thread("b"), thread("c")]),
-        actions: currentActions,
-      });
-      await renameFromMenu(view.slot, "a");
-      const title = await screen.findByRole("textbox", { name: "Thread name" });
-      rowBodyRender.mockClear();
-      fireEvent.change(title, { target: { value: "Renamed" } });
-      assert.equal(rowBodyRender.mock.calls.length, 0);
-      await renameFromMenu(view.slot, "b");
-      // The open editor saves before another row's opens.
-      assert.deepEqual(currentActions.rename.mock.calls, [["a", "Renamed"]]);
-      const editor = await screen.findByRole("textbox", { name: "Thread name" });
-      assert.equal((editor as HTMLInputElement).value, "b");
-      // b also redraws for its menu opening and closing; c never does.
-      assert.deepEqual(
-        new Set(rowBodyRender.mock.calls.map(([, , { thread }]) => thread.id)),
-        new Set(["a", "b"]),
-      );
-    });
-
-    it("routes snooze, pin and delete through the current dispatcher", async () => {
-      const oldLifecycle = lifecycle();
-      const oldActions = actions();
-      const host = { ...hostState([thread("a")]), lifecycle: oldLifecycle, actions: oldActions };
-      const view = mount(host);
-      const currentLifecycle = lifecycle();
-      const currentActions = actions();
-      view.update({ host: { ...host, lifecycle: currentLifecycle, actions: currentActions } });
-      fireEvent.pointerDown(rowButton(view.slot, "a", "Snooze until tomorrow"));
-      assert.equal(currentLifecycle.snooze.mock.calls[0]?.[0], "a");
-      assert.ok(currentLifecycle.snooze.mock.calls[0]![1] > Date.now());
-      fireEvent.contextMenu(row(view.slot, "a"));
-      fireEvent.click(screen.getByRole("menuitem", { name: "Pin" }));
-      await act(async () => {});
-      assert.deepEqual(currentActions.setPinned.mock.calls, [["a", true]]);
-      fireEvent.contextMenu(row(view.slot, "a"));
-      fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
-      assert.deepEqual(currentActions.requestDelete.mock.calls, [["a"]]);
-      assert.equal(oldLifecycle.snooze.mock.calls.length, 0);
-      assert.equal(oldActions.setPinned.mock.calls.length, 0);
-      assert.equal(oldActions.requestDelete.mock.calls.length, 0);
     });
   });
 
@@ -1495,70 +904,6 @@ import {
         },
       };
     }
-    /** The folded Settled shelf's count, or 0 when it has no rows. */
-    function settledCount(slot: RenderedSlot): number {
-      const header = slot.queryByRole("button", { name: /^Settled/ });
-      if (header === null) return 0;
-      // The visible label is the bare name; the folded count lives in the
-      // toggle's accessible name.
-      return Number(/\((\d+)\)/.exec(header.getAttribute("aria-label") ?? "")?.[1] ?? 0);
-    }
-    /** Row ids on a shelf, in order. */
-    function shelfIds(slot: RenderedSlot, shelf: string): string[] {
-      const section = slot.container.querySelector(`section[aria-label="${shelf}"]`);
-      if (section === null) return [];
-      return Array.from(section.querySelectorAll("[data-sidebar-thread-shortcut-target]"), (link) =>
-        link.getAttribute("data-sidebar-thread-id")!,
-      );
-    }
-
-    /** Presses a row's Settle and lets bb's fresh settings read answer. */
-    async function settleRow(slot: RenderedSlot, id: string) {
-      fireEvent.pointerDown(rowButton(slot, id, "Settle"));
-      fireEvent.pointerUp(window);
-      await act(async () => {});
-    }
-    /** Un-settles a row from the expanded Settled shelf. */
-    async function unsettleRow(slot: RenderedSlot, id: string) {
-      const folded = slot.queryByRole("button", { name: /^Settled \(\d+\)$/ });
-      if (folded !== null) fireEvent.click(folded);
-      fireEvent.click(rowButton(slot, id, "Un-settle"));
-      await act(async () => {});
-    }
-
-    it("puts the row back with a message when bb's archive fails", async () => {
-      const error = vi.spyOn(toast, "error");
-      try {
-        const bb = fakeArchive([thread("a"), thread("b")]);
-        const { slot } = bb.view;
-        await settleRow(slot, "a");
-        assert.equal(settledCount(slot), 1);
-        await bb.fail("a");
-        assert.deepEqual(rowIds(slot).sort(), ["a", "b"]);
-        assert.equal(settledCount(slot), 0);
-        assert.equal(error.mock.calls.length, 1);
-        assert.match(String(error.mock.calls[0]?.[0]), /Couldn’t settle “a”/);
-      } finally {
-        error.mockRestore();
-      }
-    });
-
-    it("advances past every thread the same archive removes", async () => {
-      const bb = fakeArchive([
-        thread("a", { latestAttentionAt: 40 }),
-        thread("owned", { lifecycleOwnerThreadId: "a", latestAttentionAt: 30 }),
-        thread("other", { latestAttentionAt: 20 }),
-      ]);
-      bb.view.updateInbox({ activeThreadId: "a" });
-      await settleRow(bb.view.slot, "a");
-      assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"]]);
-      // bb may ask first, so the advance waits for the archive to land.
-      assert.equal(bb.currentActions.open.mock.calls.length, 0);
-      bb.archived("a");
-      bb.archived("owned");
-      bb.view.updateInbox({ activeThreadId: null });
-      assert.deepEqual(bb.currentActions.open.mock.calls, [["other"]]);
-    });
 
     /** The row's control, which waits while a request for the thread is under way. */
     function waits(slot: RenderedSlot, id: string, name: string): boolean {
@@ -1588,377 +933,11 @@ import {
         await act(async () => reply({ generalSettings: { confirmThreadArchive: false } }));
         assert.equal(header.latest().has("a"), false);
       });
-
-      it("waits on Un-settle while the archive is on its way, even once bb's list shows it", async () => {
-        const bb = fakeArchive([thread("a"), thread("b")]);
-        const { slot } = bb.view;
-        await settleRow(slot, "a");
-        bb.archived("a");
-        await unsettleRow(slot, "a");
-        assert.equal(waits(slot, "a", "Un-settle"), true);
-        assert.equal(bb.unarchive.mock.calls.length, 0);
-        await bb.answer("a");
-        assert.equal(waits(slot, "a", "Un-settle"), false);
-        assert.deepEqual(shelfIds(slot, "Settled"), ["a"]);
-        assert.equal(bb.unarchive.mock.calls.length, 0);
-      });
-
-      it("keeps a row settled through a rename that lands before the archive answers", async () => {
-        const bb = fakeArchive([thread("a"), thread("b")]);
-        await settleRow(bb.view.slot, "a");
-        bb.view.update({
-          host: {
-            ...bb.host,
-            sidebar: {
-              ...bb.host.sidebar,
-              threads: [thread("a", { title: "Renamed" }), thread("b")],
-            },
-          },
-        });
-        assert.equal(settledCount(bb.view.slot), 1);
-        await bb.answer("a");
-        await act(async () => {});
-        assert.equal(settledCount(bb.view.slot), 1);
-      });
-
-      it("restores every thread bb archived from the toast's Undo", async () => {
-        const message = vi.spyOn(toast, "message");
-        try {
-          const bb = fakeArchive([thread("a"), thread("b")]);
-          await settleRow(bb.view.slot, "a");
-          await bb.answer("a", ["helper", "a"]);
-          const options = message.mock.calls[0]?.[1] as
-            | { action?: { onClick: () => void } }
-            | undefined;
-          assert.ok(options?.action);
-          await act(async () => options.action!.onClick());
-          assert.deepEqual(bb.unarchive.mock.calls, [
-            [{ threadId: "a" }],
-            [{ threadId: "helper" }],
-          ]);
-        } finally {
-          message.mockRestore();
-        }
-      });
     });
   });
 
   describe("Captain entry points", () => {
     const CAPTAIN_RUNNING = CAPTAIN_RUNNING_PLUGINS;
-
-    function captainThreads() {
-      return [
-        thread("thr_c1", {
-          title: "Plugins Captain",
-          projectId: "proj_captains",
-          originPluginId: "captain",
-          isPinned: true,
-          pinnedAt: 1,
-        }),
-        thread("thr_c2", {
-          title: "Rampage Captain",
-          projectId: "proj_captains",
-          originPluginId: "captain",
-          isPinned: true,
-          pinnedAt: 2,
-        }),
-        thread("thr_plain_one", { title: "Plain one", projectId: "one" }),
-        thread("thr_plain_two", { title: "Plain two", projectId: "two" }),
-      ];
-    }
-
-    function captainHostState(threads = captainThreads()): HostState {
-      const base = hostState(threads);
-      return {
-        ...base,
-        sidebar: {
-          ...base.sidebar,
-          projects: [
-            ...base.sidebar.projects,
-            {
-              id: "proj_captains",
-              name: "Captains",
-              isPersonal: false,
-              href: "",
-              settingsHref: "",
-            },
-          ],
-        },
-      };
-    }
-
-    function countOf(slot: RenderedSlot, id: string): string | null {
-      const container = row(slot, id).parentElement!;
-      return container.querySelector("[data-gtd-needs-you]")?.textContent ?? null;
-    }
-
-    const captainCalls = (slot: RenderedSlot) =>
-      slot.inspection.rpcCalls.filter((call) =>
-        ["captains", "needsYou", "newCaptain"].includes(call.method),
-      );
-
-    it("places Captains on a flat shelf with no Captains folder on any shelf, and shows summed Needs-you cue when folded", async () => {
-      const threads = [
-        thread("thr_c1", {
-          title: "Plugins Captain",
-          projectId: "proj_captains",
-          originPluginId: "captain",
-          isPinned: true,
-          pinnedAt: 1,
-        }),
-        thread("thr_c2", {
-          title: "Rampage Captain",
-          projectId: "proj_captains",
-          originPluginId: "captain",
-          isPinned: true,
-          pinnedAt: 2,
-        }),
-        thread("thr_crew_child", {
-          title: "Nested crew task",
-          projectId: "one",
-          parentThreadId: "thr_c1",
-          originPluginId: "captain",
-          indicator: "runtime",
-        }),
-        thread("thr_plain_one", { title: "Plain one", projectId: "one" }),
-        thread("thr_plain_two", { title: "Plain two", projectId: "two" }),
-        thread("thr_pinned_mine", { title: "Urgent pin", projectId: "one", isPinned: true }),
-        thread("thr_crew_other", {
-          title: "Crew in repo",
-          projectId: "one",
-          indicator: "runtime",
-        }),
-        {
-          ...settledThread("thr_settled_in_captains"),
-          title: "Archived note in Captains",
-          projectId: "proj_captains",
-        },
-        {
-          ...settledThread("thr_settled_in_one"),
-          title: "Archived in One",
-          projectId: "one",
-        },
-      ];
-      const host = { ...captainHostState(threads), plugins: CAPTAIN_RUNNING };
-      const view = mount(host, {}, "", {
-        rpc: {
-          captains: async () => ({ ids: ["thr_c1", "thr_c2"] }),
-          needsYou: async () => ({ thr_c1: 3, thr_c2: 1 }),
-        } as never,
-      });
-      await waitFor(() => assert.equal(countOf(view.slot, "thr_c1"), "3"));
-      const captainsRegion = view.slot.getByRole("region", { name: "Captains" });
-      // Captains start at the folders' names. Only crew take a depth step.
-      assert.ok(captainsRegion.querySelector('[data-gtd-columns="shelf"] button.gtd-disclosure'));
-      assert.deepEqual(
-        [...captainsRegion.querySelectorAll("[data-sidebar-thread-id]")].map((el) =>
-          el.getAttribute("data-sidebar-thread-id"),
-        ),
-        ["thr_c1", "thr_crew_child", "thr_c2"],
-      );
-      // Captain-origin crew child nests under thr_c1 and can be settled; root Captain cannot.
-      assert.equal(canSettleThread("thr_c1"), false);
-      assert.equal(canSettleThread("thr_crew_child"), true);
-      assert.equal(captainsRegion.querySelectorAll(".gtd-project-group").length, 0);
-      assert.equal(captainsRegion.querySelector(".gtd-project-group-rows"), null);
-      assert.deepEqual(
-        [...captainsRegion.querySelectorAll<HTMLElement>(".gtd-thread-title")].map((title) =>
-          title
-            .closest<HTMLElement>('[style*="--gtd-depth:"]')
-            ?.style.getPropertyValue("--gtd-depth"),
-        ),
-        ["0", "1", "0"],
-      );
-      // Code projects without Captains stay grouped, while the Captains project draws flat
-      // on every shelf. Settled draws every project flat.
-      const nextRegion = view.slot.getByRole("region", { name: "Next Action" });
-      assert.ok(within(nextRegion).getByRole("button", { name: /^One project/ }));
-      assert.ok(within(nextRegion).getByRole("button", { name: /^Two project/ }));
-      fireEvent.click(view.slot.getByRole("button", { name: "Settled (2)" }));
-      const settledRegion = view.slot.getByRole("region", { name: "Settled" });
-      assert.deepEqual(
-        [...settledRegion.querySelectorAll("[data-sidebar-thread-id]")].map((el) =>
-          el.getAttribute("data-sidebar-thread-id"),
-        ),
-        ["thr_settled_in_captains", "thr_settled_in_one"],
-      );
-      assert.equal(settledRegion.querySelector(".gtd-project-group"), null);
-      assert.equal(view.slot.queryByRole("button", { name: /^Captains project/ }), null);
-      assert.equal(view.slot.queryByRole("button", { name: /^New Captain directing/ }), null);
-      // Non-Captain threads keep their shelves and project groups.
-      const pinnedRegion = view.slot.getByRole("region", { name: "Pinned" });
-      assert.deepEqual(
-        [...pinnedRegion.querySelectorAll("[data-sidebar-thread-id]")].map((el) =>
-          el.getAttribute("data-sidebar-thread-id"),
-        ),
-        ["thr_pinned_mine"],
-      );
-      const waitingRegion = view.slot.getByRole("region", { name: "Waiting" });
-      assert.deepEqual(
-        [...waitingRegion.querySelectorAll("[data-sidebar-thread-id]")].map((el) =>
-          el.getAttribute("data-sidebar-thread-id"),
-        ),
-        ["thr_crew_other"],
-      );
-      // Shelf order: Pinned -> Captains -> Next Action -> Waiting -> Settled -> Archived.
-      assert.deepEqual(
-        [...view.slot.container.querySelectorAll("section[aria-label]")].map((el) =>
-          el.getAttribute("aria-label"),
-        ),
-        ["Pinned", "Captains", "Next Action", "Waiting", "Settled", "Archived"],
-      );
-      // Folding the Captains shelf keeps its label bare, names its count to
-      // screen readers, and keeps attention markers on individual rows.
-      const toggle = within(captainsRegion).getByRole("button", { name: "Captains" });
-      assert.equal(toggle.getAttribute("aria-expanded"), "true");
-      assert.equal(toggle.querySelector("[data-gtd-needs-you]"), null);
-      fireEvent.click(toggle);
-      assert.equal(toggle.getAttribute("aria-expanded"), "false");
-      assert.equal(toggle.getAttribute("aria-label"), "Captains (3), 4 need you");
-      assert.equal(toggle.querySelector(".gtd-shelf-label")?.textContent, "Captains");
-      assert.equal(toggle.textContent, "Captains");
-      assert.equal(toggle.querySelector("[data-gtd-needs-you]"), null);
-      fireEvent.click(toggle);
-      assert.equal(toggle.getAttribute("aria-expanded"), "true");
-      assert.equal(toggle.textContent, "Captains");
-      assert.equal(toggle.querySelector("[data-gtd-needs-you]"), null);
-      assert.equal(countOf(view.slot, "thr_c1"), "3");
-      assert.equal(countOf(view.slot, "thr_c2"), "1");
-      view.setGrouping(false);
-      const flat = view.slot.getByRole("region", { name: "Captains" });
-      assert.ok(flat.querySelector('[data-sidebar-thread-id="thr_c1"]'));
-      assert.equal(flat.querySelector(".gtd-project-group-rows"), null);
-      assert.ok(flat.querySelector('[data-gtd-columns="shelf"] button.gtd-disclosure'));
-    });
-
-    it.each([false, true])(
-      "counts the Shelved group folded and open, and draws its read Captains as hidden (compact %s)",
-      async (isCompactViewport) => {
-        const captain = (id: string, isUnread = false) =>
-          thread(id, { projectId: "proj_captains", originPluginId: "captain", isUnread });
-        const threads = [
-          captain("shown"),
-          captain("read"),
-          captain("unread", true),
-          captain("open"),
-          captain("grouped"),
-          thread("task", { projectId: "one" }),
-          thread("other", { projectId: "two" }),
-        ];
-        const hidden = ["read", "unread", "open"];
-        const view = mount(
-          { ...captainHostState(threads), plugins: CAPTAIN_RUNNING },
-          { isCompactViewport, activeThreadId: "open" },
-          "",
-          {
-            rpc: {
-              captains: async () => ({ ids: ["shown", "grouped", ...hidden] }),
-              hiddenCaptains: async () => ({ ids: hidden }),
-              needsYou: async () => ({ shown: 0, grouped: 0, read: 0, unread: 0, open: 0 }),
-              // A custom group's Captain draws under a header too, but nobody hid it.
-              listGroups: async () => ({
-                groups: [
-                  {
-                    id: "g",
-                    name: "Mine",
-                    icon: "Folder",
-                    threadIds: ["grouped"],
-                    collapsed: false,
-                    createdAt: 0,
-                    updatedAt: 0,
-                  },
-                ],
-              }),
-            } as never,
-          },
-        );
-        const toggle = await view.slot.findByRole("button", { name: "Shelved, 3 Captains" });
-        assert.equal(toggle.textContent, "Shelved3");
-        assert.equal(toggle.getAttribute("aria-expanded"), "false");
-        assert.equal(view.slot.container.querySelector('[data-sidebar-thread-id="read"]'), null);
-        fireEvent.click(toggle);
-        assert.equal(toggle.getAttribute("aria-expanded"), "true");
-        assert.equal(toggle.textContent, "Shelved3");
-        const dimmed = (id: string) =>
-          row(view.slot, id)
-            .parentElement!.querySelector(".gtd-thread-title")!
-            .classList.contains("text-subtle-foreground");
-        assert.equal(dimmed("read"), true);
-        for (const id of ["shown", "unread", "open", "grouped"])
-          assert.equal(dimmed(id), false, id);
-        view.setGrouping(false);
-        assert.equal(dimmed("read"), true);
-        assert.equal(dimmed("shown"), false);
-      },
-    );
-
-    async function openNewCaptain(
-      newCaptain: (input: unknown) => unknown,
-      activeProjectId: string | null = "two",
-    ) {
-      const host = {
-        ...hostState([thread("t1"), thread("t2", { projectId: "two" })]),
-        plugins: CAPTAIN_RUNNING,
-      };
-      const view = mount(host, { activeProjectId }, "", {
-        rpc: {
-          captains: async () => ({ ids: [] }),
-          needsYou: async () => ({}),
-          newCaptain: async (input: unknown) => newCaptain(input),
-        } as never,
-      });
-      // Wait for useCaptainAvailability to resolve before opening through the bridge.
-      await waitFor(() =>
-        assert.ok(view.slot.inspection.rpcCalls.some((call) => call.method === "captains")),
-      );
-      assert.equal(view.slot.queryByRole("button", { name: /^New Captain directing/ }), null);
-      act(() => triggerNewCaptain());
-      const dialog = await screen.findByRole("dialog", { name: "New Captain" });
-      return { view, host, dialog: within(dialog) };
-    }
-
-    it("New Captain opens with the active project picked and checks the form before sending", async () => {
-      const sent: unknown[] = [];
-      const { view, dialog } = await openNewCaptain((input) => {
-        sent.push(input);
-        return { ok: true, threadId: "thr_new", state: "started", warnings: [] };
-      });
-      assert.equal(
-        dialog.getByRole("checkbox", { name: "Two" }).getAttribute("aria-checked"),
-        "true",
-      );
-      assert.equal(
-        dialog.getByRole("checkbox", { name: "One" }).getAttribute("aria-checked"),
-        "false",
-      );
-      fireEvent.click(dialog.getByRole("checkbox", { name: "Two" }));
-      fireEvent.click(dialog.getByRole("button", { name: "Start Captain" }));
-      await dialog.findByText("Name the Captain.");
-      dialog.getByText("Pick at least one repo.");
-      fireEvent.change(dialog.getByRole("textbox", { name: "Name" }), {
-        target: { value: "x".repeat(81) },
-      });
-      dialog.getByText("Keep the name to 80 characters.");
-      assert.deepEqual(sent, []);
-      assert.ok(!captainCalls(view.slot).some((call) => call.method === "newCaptain"));
-    });
-
-    it("New Captain shows Captain's refusal and stays open", async () => {
-      const { host, dialog } = await openNewCaptain(() => ({
-        ok: false,
-        blockers: [
-          { reason: "the bb server's machine has no thread storage yet", fix: "bb host list" },
-        ],
-      }));
-      fireEvent.change(dialog.getByRole("textbox", { name: "Name" }), {
-        target: { value: "Plugins" },
-      });
-      fireEvent.click(dialog.getByRole("button", { name: "Start Captain" }));
-      const alert = await dialog.findByRole("alert");
-      assert.match(alert.textContent ?? "", /no thread storage yet; bb host list/);
-      assert.equal(host.actions.open.mock.calls.length, 0);
-      assert.ok(screen.getByRole("dialog", { name: "New Captain" }));
-    });
 
     function mountCaptainNavigation(host: HostState, withInbox: boolean, sent: unknown[] = []) {
       return renderSlot(

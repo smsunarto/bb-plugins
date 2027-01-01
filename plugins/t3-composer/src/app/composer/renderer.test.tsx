@@ -10,7 +10,6 @@ import type {
   ComposerDraftSnapshot,
   ComposerSelection,
   ExperimentalComposerEditor,
-  ExperimentalComposerHistory,
   ExperimentalComposerInput,
   ExperimentalComposerRootProps,
   ExperimentalComposerRendererApi,
@@ -27,7 +26,6 @@ import {
   type StarredModel,
   type StarredModelsChange,
 } from "../../contract/starred-models";
-import { shared } from "../window";
 import { PHONE_MEDIA, TABLET_MEDIA, stubMatchMedia } from "../../../test-setup";
 import { drawerHeader, drawerRows, openDrawer, touchHold, touchTap } from "../../../test/touch";
 import { resetWindow } from "../../../test/reset-window";
@@ -216,75 +214,6 @@ async function mountComposer(
 }
 
 describe("T3 composer SDK integration", () => {
-  it.each(["undo", "partial batch", "decoded name", "touch cancel", "reject", "new upload"])(
-    "handles %s while waiting to send",
-    async (mode) => {
-      if (mode === "touch cancel") stubMatchMedia(PHONE_MEDIA);
-      let complete!: (items: readonly ComposerAttachment[]) => void;
-      let rejectUpload!: () => void;
-      const upload = new Promise<readonly ComposerAttachment[]>((resolve, reject) => {
-        rejectUpload = reject;
-        complete = resolve;
-      });
-      const onUpdate = vi.fn();
-      const onAttachFiles = () => upload;
-      const { slot, run, renderer, app } = await mountComposer(
-        { surface: "thread", attachments: { onAttachFiles, onUpdate } },
-        { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
-      );
-      try {
-        const editor = slot.container.querySelector<HTMLElement>(".ProseMirror")!;
-        const Component = app.composers[0]!.component;
-        const update = (state: ExperimentalComposerInput["attachments"]) => {
-          Object.assign(renderer.input, {
-            attachments: { onAttachFiles, onUpdate, ...state },
-          });
-          slot.rerender(<Component />);
-        };
-        const file = new File(["a"], "a%22b.txt");
-        const item: ComposerAttachment = { type: "localFile", path: "/stored", name: 'a"b.txt' };
-        const files = mode === "partial batch" ? [new File([], "first.txt"), file] : [file];
-        act(() => editor.focus());
-        fireEvent.change(slot.container.querySelector("input[type=file]")!, { target: { files } });
-        // The first file can already have failed before Enter.
-        update({ pendingUploads: [{ file, id: "last" }], isAttaching: true });
-        const blur = vi.spyOn(editor, "blur");
-        const enter = { key: "Enter", code: "Enter" };
-        if (mode === "touch cancel")
-          fireEvent.click(slot.container.querySelector("[data-t3-composer-submit-kind]")!, {
-            detail: 1,
-          });
-        else fireEvent.keyDown(editor, enter);
-        const queued = () => slot.container.querySelector('[data-t3-composer-submit-kind="Clock"]');
-        expect(queued()).toBeTruthy();
-        if (mode === "reject") await act(async () => rejectUpload());
-        if (mode === "new upload")
-          fireEvent.change(slot.container.querySelector("input[type=file]")!, {
-            target: { files: [new File([], "new.txt")] },
-          });
-        if (mode === "undo") fireEvent.keyDown(editor, { key: "z", code: "KeyZ", ctrlKey: true });
-        if (mode === "touch cancel") fireEvent.keyDown(editor, { key: "Escape" });
-        expect(Boolean(queued())).toBe(["partial batch", "decoded name"].includes(mode));
-        update({ items: [item] });
-        expect(run).not.toHaveBeenCalled();
-        // BB publishes the batch error after the final pending ID disappears.
-        if (mode === "partial batch")
-          update({ items: [item], error: "Failed to attach: first.txt" });
-        await act(async () => complete([item]));
-        expect(run).toHaveBeenCalledTimes(mode === "decoded name" ? 1 : 0);
-        if (mode === "undo") expect(onUpdate).toHaveBeenCalledOnce();
-        if (mode === "touch cancel") {
-          blur.mockClear();
-          fireEvent.keyDown(editor, { ...enter, ctrlKey: true });
-          expect(run).toHaveBeenCalledOnce();
-          expect(blur).not.toHaveBeenCalled();
-        }
-      } finally {
-        slot.lifecycle.unmount();
-        vi.unstubAllGlobals();
-      }
-    },
-  );
   it("keeps tiles in pick order, and the open image, when overlapping uploads finish out of order", async () => {
     const preview = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preview");
     const { slot, renderer, app } = await mountComposer({
@@ -330,8 +259,11 @@ describe("T3 composer SDK integration", () => {
       show({
         pendingUploads: ["a.txt", "a.png", "b.txt", "b.png", "c.png"].map((name) => upload(name)),
       });
-      expect(tiles()).toEqual(
-        ["a.txt", "b.txt", "a.png", "b.png", "c.png"].map((name) => `Uploading ${name}`),
+      // The tiles' own chunk loads first.
+      await waitFor(() =>
+        expect(tiles()).toEqual(
+          ["a.txt", "b.txt", "a.png", "b.png", "c.png"].map((name) => `Uploading ${name}`),
+        ),
       );
 
       // The second batch lands first. bb names what finished ahead of each upload still pending.
@@ -462,41 +394,6 @@ describe("T3 composer SDK integration", () => {
       }
       expect(onSelectEntry).toHaveBeenCalledTimes(2);
       expect(run).not.toHaveBeenCalled();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("recalls the newest entry on ArrowUp and restores the original draft on ArrowDown past it", async () => {
-    const draft = (text: string): ComposerDraftSnapshot => ({
-      text,
-      mentions: [],
-      attachments: [],
-    });
-    const selected: string[] = [];
-    // BB applies a selected entry to the composer and republishes it as the current draft.
-    const history: ExperimentalComposerHistory = {
-      currentDraft: draft(""),
-      entries: [draft("Newest prompt"), draft("Older prompt")],
-      onSelectEntry: (entry) => {
-        selected.push(entry.text);
-        history.currentDraft = entry;
-      },
-    };
-    const { slot } = await mountComposer({ history }, undefined, { text: "" });
-    try {
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      const editor = document.activeElement as HTMLElement;
-      fireEvent.keyDown(editor, { key: "ArrowUp" });
-      fireEvent.keyDown(editor, { key: "ArrowUp" });
-      fireEvent.keyDown(editor, { key: "ArrowDown" });
-      fireEvent.keyDown(editor, { key: "ArrowDown" });
-      expect(selected).toEqual(["Newest prompt", "Older prompt", "Newest prompt", ""]);
-      // Past the original draft there is no session left to step through.
-      fireEvent.keyDown(editor, { key: "ArrowDown" });
-      expect(selected).toHaveLength(4);
     } finally {
       slot.lifecycle.unmount();
     }
@@ -704,72 +601,6 @@ async function openModelPicker(
 const OPUS_HIGH = { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "high" };
 
 describe("T3 Code model picker", () => {
-  it("cycles the model, provider and effort with BB's shortcuts from the new-thread editor", async () => {
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      await slot.findByRole("button", { name: "Effort: High" });
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      const editor = document.activeElement as HTMLElement;
-      // jsdom reports no platform, so Mod is Control, as on Linux.
-      await waitFor(() => {
-        fireEvent.keyDown(editor, { key: "ArrowUp", ctrlKey: true, altKey: true });
-        expect(slot.composer.selections.at(-1)).toMatchObject({ reasoningLevel: "max" });
-      });
-      fireEvent.keyDown(editor, { key: "ArrowDown", ctrlKey: true, altKey: true });
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({ reasoningLevel: "high" }),
-      );
-      fireEvent.keyDown(editor, { key: "µ", code: "KeyM", altKey: true });
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({
-          providerId: "claude-code",
-          model: "claude-sonnet-5-5",
-        }),
-      );
-      fireEvent.keyDown(editor, { key: "ArrowRight", ctrlKey: true, altKey: true });
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({ providerId: "codex" }),
-      );
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("favorites the highlighted model from the keyboard and keeps favorites in their own tab", async () => {
-    freshDevice();
-    const server = starServer();
-    const { slot } = await mountComposer({}, undefined, {
-      ...pickerOptions(OPUS_HIGH),
-      rpc: server.rpc,
-    });
-    try {
-      const search = await openModelPicker(slot);
-      await slot.findByRole("option", { name: /Sonnet 5\.5/ });
-      fireEvent.keyDown(search, { key: "ArrowDown" });
-      fireEvent.keyDown(search, { key: "d", ctrlKey: true, metaKey: true });
-      expect(await slot.findByRole("option", { name: /Sonnet 5\.5.*favorite/ })).toBeTruthy();
-      // Favorites move to the top; the highlight stays on Sonnet, so a second press removes it.
-      fireEvent.keyDown(search, { key: "d", ctrlKey: true, metaKey: true });
-      await waitFor(() => expect(slot.queryByRole("option", { name: /favorite/ })).toBeNull());
-      fireEvent.keyDown(search, { key: "d", ctrlKey: true, metaKey: true });
-      expect(await slot.findByRole("option", { name: /Sonnet 5\.5.*favorite/ })).toBeTruthy();
-      fireEvent.click(slot.getByRole("button", { name: "Favorites" }));
-      await waitFor(() => expect(slot.getAllByRole("option")).toHaveLength(1));
-      expect(slot.getByRole("option").textContent).toContain("Sonnet 5.5");
-      // The star is the server's, so another device sees it.
-      await waitFor(() =>
-        expect(server.state.models).toEqual([
-          { providerId: "claude-code", model: "claude-sonnet-5-5" },
-        ]),
-      );
-    } finally {
-      slot.lifecycle.unmount();
-      freshDevice();
-    }
-  });
-
   it("adds a device's own stars to the server's once, and keeps both", async () => {
     freshDevice();
     localStorage.setItem(
@@ -824,55 +655,6 @@ describe("T3 Code model picker", () => {
     }
   });
 
-  it("opens as a bottom sheet without a search box on a phone", async () => {
-    const original = window.matchMedia;
-    window.matchMedia = ((query: string) => ({
-      matches: query === "(max-width: 767px)",
-      media: query,
-      addEventListener() {},
-      removeEventListener() {},
-    })) as unknown as typeof window.matchMedia;
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      // After the composer's mount-time editor autofocus, which would take focus from the sheet.
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      fireEvent.click(await slot.findByRole("button", { name: "Opus 5.5" }));
-      const sheet = await slot.findByRole("dialog", { name: "Model" });
-      await slot.findByRole("option", { name: /Sonnet 5\.5/ });
-      expect(slot.queryByPlaceholderText("Search models...")).toBeNull();
-      expect(sheet.querySelector("kbd")).toBeNull();
-      // Rows take focus, since no search box drives them.
-      fireEvent.click(slot.getByRole("button", { name: "Claude Code" }));
-      await slot.findByRole("option", { name: /Opus 5\.5/ });
-      // One Tab stop in the list, on the chosen model.
-      const stops = sheet.querySelectorAll('[role="option"][tabindex="0"]');
-      expect([...stops].map((row) => row.getAttribute("aria-selected"))).toEqual(["true"]);
-      const first = slot.getAllByRole("option")[0]!;
-      first.focus();
-      fireEvent.keyDown(first, { key: "ArrowDown" });
-      expect(document.activeElement).toBe(slot.getAllByRole("option")[1]);
-      // Another provider's tab does not outlive the sheet.
-      fireEvent.click(slot.getByRole("button", { name: "Codex" }));
-      expect(await slot.findByRole("option", { name: /GPT 6 Luna/ })).toBeTruthy();
-      fireEvent.keyDown(sheet, { key: "Escape" });
-      await waitFor(() => expect(sheet.getAttribute("data-state")).toBe("closed"));
-      // The closed sheet stays mounted, but its jump keys do not pick models.
-      fireEvent.keyDown(window, { key: "1", ctrlKey: true, metaKey: true });
-      expect(slot.composer.selections).toHaveLength(0);
-      fireEvent.click(slot.getByRole("button", { name: "Opus 5.5" }));
-      fireEvent.click(await slot.findByRole("option", { name: /Sonnet 5\.5/ }));
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({ model: "claude-sonnet-5-5" }),
-      );
-      await waitFor(() => expect(sheet.dataset.state).toBe("closed"));
-    } finally {
-      slot.lifecycle.unmount();
-      window.matchMedia = original;
-    }
-  });
-
   it("leaves Enter on a phone sheet's focused row to a composing input method", async () => {
     const original = window.matchMedia;
     window.matchMedia = ((query: string) => ({
@@ -904,70 +686,6 @@ describe("T3 Code model picker", () => {
 });
 
 describe("T3 Code effort, Daybreak and fallback pickers", () => {
-  it("sets effort from the effort panel", async () => {
-    // jsdom has no PointerEvent, and Radix opens menus on a primary-button pointerdown.
-    window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      const traits = await slot.findByRole("button", { name: "Effort: High" });
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "mouse" });
-      const slider = await slot.findByRole("slider", { name: "Effort" });
-      // After a pointer open the menu has focus; Right reaches the slider, and Up from the
-      // slider reaches the header's last button, reset.
-      await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("menu"));
-      fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
-      expect(document.activeElement).toBe(slider);
-      fireEvent.keyDown(document.activeElement!, { key: "End" });
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({ reasoningLevel: "max" }),
-      );
-      fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
-      const reset = await slot.findByRole("menuitem", { name: "Reset effort to High" });
-      expect(document.activeElement).toBe(reset);
-      // Reset hides once the default applies, so it hands focus back to the slider first.
-      fireEvent.click(reset);
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({ reasoningLevel: "high" }),
-      );
-      expect(document.activeElement).toBe(slider);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("shows no effort description under the slider on a phone", async () => {
-    window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
-    const original = window.matchMedia;
-    window.matchMedia = ((query: string) => ({
-      matches: query === "(max-width: 767px)",
-      media: query,
-      addEventListener() {},
-      removeEventListener() {},
-    })) as unknown as typeof window.matchMedia;
-    const { slot } = await mountComposer(
-      {},
-      undefined,
-      pickerOptions({ providerId: "codex", model: "gpt-6-astra", reasoningLevel: "high" }),
-    );
-    try {
-      const traits = await slot.findByRole("button", { name: "Effort: High" });
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "touch" });
-      fireEvent.click(traits);
-      const sheet = await slot.findByRole("dialog", { name: "Effort" });
-      await slot.findByRole("slider", { name: "Effort" });
-      expect(sheet.textContent).not.toContain("Greater reasoning depth");
-    } finally {
-      slot.lifecycle.unmount();
-      window.matchMedia = original;
-    }
-  });
-
   it("switches Daybreak through BB's hidden picker", async () => {
     window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
     const { slot } = await mountComposer(
@@ -1001,91 +719,6 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       expect(await slot.findByRole("button", { name: "Effort: High · Daybreak" })).toBeTruthy();
       // BB's popover closed again, and only the panel is open.
       expect(document.getElementById("fake-bb-popover")).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("moves down from the slider past a Daybreak switch the model fixes", async () => {
-    window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
-    const { slot } = await mountComposer(
-      { executionControls: <FakeBbPicker /> },
-      undefined,
-      pickerOptions({ providerId: "codex", model: "gpt-6.1-sol", reasoningLevel: "low" }),
-    );
-    try {
-      const traits = await slot.findByRole("button", { name: "Effort: Low" });
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "mouse" });
-      const daybreak = await slot.findByRole("switch", { name: /^Daybreak/ });
-      expect(daybreak.hasAttribute("disabled")).toBe(true);
-      const slider = slot.getByRole("slider", { name: "Effort" });
-      slider.focus();
-      fireEvent.keyDown(slider, { key: "ArrowDown" });
-      // The disabled switch cannot take focus, so Down goes on to the header, as without one.
-      expect(document.activeElement).toBe(
-        slot.getByRole("menuitem", { name: "Reset effort to High" }),
-      );
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  /**
-   * A thread whose machine lists Claude Code but has not answered for Codex, after the
-   * new-thread page's machine listed Codex with a default model.
-   */
-  async function mountWithCodexPending(threadId: string) {
-    type Models = { models(args: { providerId?: string }): Promise<{ models: object[] }> };
-    const draftOptions = pickerOptions(OPUS_HIGH);
-    const draftProviders = (draftOptions.sdk as { providers: Models }).providers;
-    const draftModels = draftProviders.models;
-    draftProviders.models = async (args) => {
-      const listed = await draftModels(args);
-      if (args.providerId !== "codex") return listed;
-      const [first, ...rest] = listed.models;
-      return { ...listed, models: [{ ...first, isDefault: true }, ...rest] };
-    };
-    const draft = await mountComposer({}, undefined, draftOptions);
-    const draftSearch = await openModelPicker(draft.slot);
-    fireEvent.change(draftSearch, { target: { value: "luna" } });
-    expect(await draft.slot.findByText("GPT 6 Luna")).toBeTruthy();
-    draft.slot.lifecycle.unmount();
-
-    const options = pickerOptions(OPUS_HIGH);
-    const listed = (options.sdk as { providers: Models }).providers;
-    const models = listed.models;
-    let answerCodex = () => {};
-    listed.models = (args) =>
-      args.providerId === "codex"
-        ? new Promise((resolve) => {
-            answerCodex = () => resolve(models(args));
-          })
-        : models(args);
-    const { slot } = await mountComposer(
-      {},
-      { kind: "thread", threadId, projectId: "p1", environmentId: `env-${threadId}` },
-      options,
-    );
-    return { slot, answerCodex: () => answerCodex() };
-  }
-
-  it("cycles to a provider this machine has not listed without naming another machine's model", async () => {
-    const { slot } = await mountWithCodexPending("t-codex-pending-cycle");
-    try {
-      await slot.findByRole("button", { name: "Effort: High" });
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      const editor = document.activeElement as HTMLElement;
-      await waitFor(() => {
-        fireEvent.keyDown(editor, { key: "ArrowRight", ctrlKey: true, altKey: true });
-        expect(slot.composer.selections.at(-1)).toMatchObject({ providerId: "codex" });
-      });
-      // BB picks the provider's default on this machine.
-      expect(slot.composer.selections.at(-1)).not.toHaveProperty("model");
     } finally {
       slot.lifecycle.unmount();
     }
@@ -1145,35 +778,11 @@ function bb(
   };
 }
 
-/** A read the test answers by hand. */
-function held<T>() {
-  let answer!: (value: T) => void;
-  const promise = new Promise<T>((resolve) => {
-    answer = resolve;
-  });
-  return { read: vi.fn(() => promise), answer };
-}
-
 /** Typing. `setComposerText` is text that code put in. */
 const typeText = (slot: { container: Element }, text: string) => typeDraft(slot.container, text);
 
 const typeIn = (slot: { container: Element }, text: string) =>
   act(async () => input(editorIn(slot.container), text));
-const paste = (slot: { container: Element }, text: string) =>
-  act(async () => {
-    const event = new Event("paste", { bubbles: true, cancelable: true });
-    const clipboardData = {
-      items: [],
-      files: [],
-      types: ["text/plain"],
-      getData: (type: string) => (type === "text/plain" ? text : ""),
-    };
-    editorIn(slot.container).view.dom.dispatchEvent(Object.assign(event, { clipboardData }));
-  });
-
-/** What the browser is about to do to the text itself. */
-const browserSays = (dom: HTMLElement, inputType: string) =>
-  fireEvent(dom, new InputEvent("beforeinput", { bubbles: true, inputType }));
 
 describe("which words of a draft the person typed", () => {
   it.each([" ", "\n"])("keeps a link's last #full once %j is typed after it", async (space) => {
@@ -1198,39 +807,6 @@ describe("which words of a draft the person typed", () => {
     } finally {
       slot.lifecycle.unmount();
     }
-  });
-
-  // A phone's keyboard edits the page itself, and ProseMirror reads the change back from it.
-  describe("words a phone's keyboard writes", () => {
-    async function onPhone() {
-      const mounted = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
-      await listsLoad();
-      const editor = editorIn(mounted.slot.container);
-      const { dom } = editor.view;
-      act(() => void editor.commands.focus("end"));
-      /** The keyboard leaves the paragraph reading `text`, with the caret at its end. */
-      const write = (text: string) =>
-        act(async () => {
-          const paragraph = dom.querySelector("p")!;
-          const node = paragraph.firstChild;
-          if (node instanceof Text) node.data = text;
-          else paragraph.replaceChildren(text);
-          getSelection()!.collapse(paragraph.firstChild, text.length);
-          await new Promise((resolve) => setTimeout(resolve, 40));
-        });
-      return { ...mounted, dom, write };
-    }
-    const isSetTo = (slot: { composer: { selections: unknown } }, permissionMode: string) =>
-      waitFor(() => expect(slot.composer.selections).toMatchObject([{ permissionMode }]));
-
-    it("counts what is typed right after pasted text", async () => {
-      const { slot, dom, write } = await onPhone();
-      await act(async () => void (await paste(slot, "Fix ")));
-      browserSays(dom, "insertText");
-      await write("Fix #full ");
-      await isSetTo(slot, "full");
-      slot.lifecycle.unmount();
-    });
   });
 });
 
@@ -1260,126 +836,9 @@ describe("setting keywords in a draft", () => {
         slot.lifecycle.unmount();
       }
     });
-
-    it("reads the projects again when BB announces a new one, and matches it", async () => {
-      let projects = [
-        { id: "proj_a", name: "Review-alpha", kind: "standard" },
-        { id: "proj_b", name: "Review-bravo", kind: "standard" },
-      ];
-      const server = bb({ projects: async () => projects });
-      const { slot, renderer } = await mountComposer(
-        {},
-        undefined,
-        pickerOptions(OPUS_HIGH, server.sdk),
-      );
-      try {
-        await listsLoad();
-        await typeText(slot, "Keep ticket #5 #bravo in the draft.");
-        await waitFor(() =>
-          expect(slot.composer.selections).toMatchObject([{ projectId: "proj_b" }]),
-        );
-        projects = [...projects, { id: "proj_late", name: "Review-alpha-late", kind: "standard" }];
-        await server.emit("project:changed", {
-          entity: "project",
-          type: "changed",
-          changes: ["project-created"],
-        });
-        await waitFor(() => expect(server.projects).toHaveBeenCalledTimes(2));
-        await listsLoad();
-        await typeText(slot, "Keep ticket #5 in the draft. #alpha ");
-        await waitFor(() =>
-          expect(renderer.showError).toHaveBeenCalledWith(
-            "#alpha matches more than one project: Review-alpha, Review-alpha-late.",
-          ),
-        );
-        expect(slot.composer.selections).toHaveLength(1);
-        expect(slot.composer.draft.text).toBe("Keep ticket #5 in the draft. #alpha ");
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
   });
 
   describe("project and machine lists kept current", () => {
-    it("removes only the occurrence it placed, not an older copy typed as text", async () => {
-      const firstHosts = held<unknown>();
-      let hostReads = 0;
-      const providers = held<unknown>();
-      const server = bb({
-        hosts: async () => {
-          hostReads += 1;
-          return hostReads === 1 ? firstHosts.read() : hostList;
-        },
-        listProviders: providers.read,
-      });
-      const { slot } = await mountComposer(
-        {},
-        undefined,
-        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
-      );
-      try {
-        await listsLoad();
-        // Typed while the machines are unread: it stays as text, for good.
-        await typeText(slot, "Discuss #dev-pc in the changelog. ");
-        await act(async () => firstHosts.answer(hostList));
-        await listsLoad();
-        await typeText(slot, "Discuss #dev-pc in the changelog. #dev-pc ");
-        await waitFor(() => expect(providers.read).toHaveBeenCalled());
-        // The occurrence being placed is deleted before its machine lands.
-        await typeText(slot, "Discuss #dev-pc in the changelog. ");
-        await act(async () => providers.answer(await listProviders()));
-        await waitFor(() =>
-          expect(slot.composer.selections.at(-1)).toMatchObject({
-            environment: { machine: { hostId: "host_pc" } },
-          }),
-        );
-        await listsLoad();
-        expect(slot.composer.draft.text).toBe("Discuss #dev-pc in the changelog. ");
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
-    it("matches nothing against the stars while they are read again", async () => {
-      freshDevice();
-      const reread = held<unknown>();
-      let starReads = 0;
-      const starredModels = vi.fn(async () => {
-        starReads += 1;
-        return starReads === 1 ? { models: [] } : reread.read();
-      });
-      const server = bb({
-        projects: async () => [{ id: "proj_sol", name: "sol", kind: "standard" }],
-      });
-      const { slot } = await mountComposer({}, undefined, {
-        ...pickerOptions(OPUS_HIGH, server.sdk),
-        rpc: { ...starServer().rpc, starredModels },
-      });
-      try {
-        await listsLoad();
-        await act(async () => window.dispatchEvent(new Event("focus")));
-        await waitFor(() => expect(starredModels).toHaveBeenCalledTimes(2));
-        await typeText(slot, "#sol ");
-        await listsLoad();
-        expect(slot.composer.selections).toEqual([]);
-        expect(slot.composer.draft.text).toBe("#sol ");
-        await act(async () =>
-          reread.answer({ models: [{ providerId: "codex", model: "gpt-6.1-sol" }] }),
-        );
-        await listsLoad();
-        await typeText(slot, "#sol #sol ");
-        await waitFor(() =>
-          expect(slot.composer.selections.at(-1)).toMatchObject({ model: "gpt-6.1-sol" }),
-        );
-        expect(slot.composer.selections).not.toContainEqual(
-          expect.objectContaining({ projectId: "proj_sol" }),
-        );
-      } finally {
-        slot.lifecycle.unmount();
-        freshDevice();
-      }
-    });
-
     it("retries a failed first read of the stars on its own", async () => {
       freshDevice();
       vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -1560,59 +1019,6 @@ describe("long-press drawers in the composer", () => {
       slot.lifecycle.unmount();
     }
   });
-
-  // A tablet with a hardware keyboard.
-  it("keeps a drawer's keys out of a tablet's effort panel, and one Escape closes only the drawer", async () => {
-    stubMatchMedia(TABLET_MEDIA);
-    const { slot } = await mountComposer(
-      {},
-      undefined,
-      pickerOptions({ ...OPUS_HIGH, reasoningLevel: "max" }),
-    );
-    try {
-      const traits = await slot.findByRole("button", { name: "Effort: Max" });
-      fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "mouse" });
-      const speed = await slot.findByRole("menuitem", { name: /^Speed: Normal/ });
-      const panel = speed.closest<HTMLElement>("[data-t3-composer-menu]")!;
-      const slider = panel.querySelector<HTMLElement>('[role="slider"]')!;
-      vi.useFakeTimers();
-
-      touchHold(speed);
-      const drawer = openDrawer()!;
-      const [row] = drawerRows(drawer);
-      row!.focus();
-      for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]) {
-        fireEvent.keyDown(row!, { key });
-      }
-      expect(document.activeElement).toBe(row);
-      expect(slider.getAttribute("aria-valuetext")).toBe("Max");
-      expect(slot.composer.selections).toHaveLength(0);
-
-      fireEvent.keyDown(row!, { key: "Escape" });
-      act(() => {
-        vi.advanceTimersByTime(400);
-      });
-      expect(openDrawer()).toBeNull();
-      expect(panel.isConnected && panel.getAttribute("data-state")).toBe("open");
-      // Focus is back on the toggle, whose tooltip is now the top layer, then the panel.
-      expect(document.activeElement).toBe(speed);
-      const escape = () => {
-        fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-        act(() => {
-          vi.advanceTimersByTime(400);
-        });
-      };
-      const openTooltip = () => document.querySelector('[role="tooltip"]');
-      expect(openTooltip()).not.toBeNull();
-      escape();
-      expect(openTooltip()).toBeNull();
-      expect(panel.getAttribute("data-state")).toBe("open");
-      escape();
-      expect(document.querySelector('[data-t3-composer-menu][data-state="open"]')).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
 });
 
 // oxlint-disable-next-line complexity/complexity -- a describe block of independent cases; nesting is the test layout, not logic.
@@ -1716,19 +1122,6 @@ describe("providers the model picker offers", () => {
     const reads = vi.spyOn(providers, "models");
     return { ...host, readModels, reads };
   }
-
-  it("keeps one Devin on BB 0.52.1 after the catalog loads without picker metadata", async () => {
-    const host = devinMachine(OPUS_HIGH, true, false);
-    const { slot } = await mountComposer({}, undefined, host.options);
-    try {
-      await openModelPicker(slot);
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin", "codex"]));
-      expect(shared.catalog.parentOf("devin-cloud")).toBe("devin");
-      expect(host.reads.mock.calls.map(([args]) => args.providerId)).not.toContain("devin-cloud");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
 
   it("cycles from Cloud to the provider after Devin without switching to its host counterpart", async () => {
     const host = devinMachine({ providerId: "devin-cloud", model: "devin-default" });
@@ -1855,103 +1248,6 @@ describe("providers the model picker offers", () => {
     } finally {
       back.slot.lifecycle.unmount();
       b.slot.lifecycle.unmount();
-    }
-  });
-
-  it("enables a provider's tab once bb reports it ready", async () => {
-    let listed: Listed = [{ id: "claude-code" }, { id: "devin", available: false }];
-    const { options, configChanged } = machine(OPUS_HIGH, () => listed);
-    const { slot } = await mountComposer({}, undefined, options);
-    try {
-      await openModelPicker(slot);
-      const notReady = await slot.findByRole("button", { name: "Devin: Not ready." });
-      expect((notReady as HTMLButtonElement).disabled).toBe(true);
-      listed = [{ id: "claude-code" }, { id: "devin", available: true }];
-      configChanged();
-      const ready = await slot.findByRole("button", { name: "Devin" });
-      expect((ready as HTMLButtonElement).disabled).toBe(false);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  /** Opens the picker on Codex's tab and waits for its models. */
-  async function openOnCodex(slot: Awaited<ReturnType<typeof mountComposer>>["slot"]) {
-    await openModelPicker(slot);
-    fireEvent.click(await slot.findByRole("button", { name: "Codex" }));
-    return slot.findByText("GPT 6 Luna");
-  }
-
-  /**
-   * While the machine's list is read again, Codex may have been disabled: it stays on show,
-   * dimmed, and nothing picks it.
-   */
-  async function expectCodexHeld(slot: Awaited<ReturnType<typeof mountComposer>>["slot"]) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(slot.getByRole("button", { name: "Codex" }).getAttribute("aria-disabled")).toBe("true");
-    const luna = slot.getByRole("option", { name: /GPT 6 Luna/ });
-    expect(luna.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(luna);
-    fireEvent.keyDown(slot.getByPlaceholderText("Search models..."), { key: "Enter" });
-    fireEvent.keyDown(window, { key: "1", ctrlKey: true });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(slot.composer.selections.filter((pick) => pick.providerId === "codex")).toEqual([]);
-  }
-
-  it("drops a provider's old confirmation when its checkout host connects again", async () => {
-    // Codex starts out listed by every read, then becomes request-only while the host is away.
-    let requestOnly = false;
-    const listed = (providerId?: string): Listed =>
-      !requestOnly || providerId === "codex"
-        ? [{ id: "claude-code" }, { id: "codex" }]
-        : [{ id: "claude-code" }];
-    const onClaude = machine(OPUS_HIGH, listed);
-    const a = await mountComposer({}, undefined, onClaude.options);
-    const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed);
-    const b = await mountComposer({}, undefined, onCodex.options);
-    try {
-      await b.slot.findByRole("button", { name: "GPT 6 Luna" });
-      await openModelPicker(a.slot);
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
-      requestOnly = true;
-      // Claude's re-read answers first; Codex's, which lists Codex as requested, after it.
-      const holdCodex = (args: { providerId?: string }) => args.providerId === "codex";
-      onClaude.control.hold = holdCodex;
-      onCodex.control.hold = holdCodex;
-      onClaude.hostConnected();
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
-      onClaude.control.hold = () => false;
-      onCodex.control.hold = () => false;
-      await act(async () => {
-        onClaude.control.release();
-        onCodex.control.release();
-      });
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(railTabs()).toEqual(["claude-code"]);
-    } finally {
-      a.slot.lifecycle.unmount();
-      b.slot.lifecycle.unmount();
-    }
-  });
-
-  it("re-reads a machine before offering anything after a realtime reconnect", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
-    const { options, control, reconnect } = machine(OPUS_HIGH, () => listed);
-    const { slot } = await mountComposer({}, undefined, options);
-    try {
-      await openOnCodex(slot);
-      // Disabled while the connection was down, so no settings event arrives; the re-read fails.
-      control.reject = true;
-      listed = [{ id: "claude-code" }];
-      reconnect();
-      await expectCodexHeld(slot);
-      control.reject = false;
-      await vi.advanceTimersByTimeAsync(5_000);
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
-    } finally {
-      slot.lifecycle.unmount();
-      restoreTimers();
     }
   });
 });

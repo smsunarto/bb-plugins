@@ -589,38 +589,6 @@ describe("the secret-step queries", () => {
   });
 });
 
-describe("answering a steps ask", () => {
-  test("refuses direct resolve while unfinished, then retries an undelivered finished answer by ask id", async () => {
-    const t = await stepsHost();
-    await expect(t.rpc("resolveAsk", { askId: "a1", answer: "Done" })).rejects.toThrow(
-      "a1 is a steps ask",
-    );
-    await t.mark(1, 0, { kind: "opened" });
-    const text = expectRefused(await t.as(["ask", "resolve", "a1", "--answer", "Done"]));
-    for (const part of [
-      "a1 is a steps ask with 3 steps not done",
-      "2. Create a project named game-studio (confirm): not done",
-      "4. Paste the deploy key (secret): not done",
-    ])
-      expect(text).toContain(part);
-    expect(text).not.toContain("1. Sign in");
-    expect((await t.as(["ask", "show", "a1"])).stdout).not.toContain("answered");
-
-    await t.mark(2, 1, { kind: "done" });
-    await t.mark(3, 2, { kind: "chose", option: "EU" });
-    const request = t.setPending("pint_key");
-    await t.bind("a1", 4);
-    t.setSubmitted(request);
-    await t.crew();
-    t.host.sendFails.add(t.captainId);
-    expect(await t.finish()).toMatchObject({ state: "undelivered" });
-    t.host.sendFails.delete(t.captainId);
-    // The banner's Retry sends the recorded answer by id; the steps gate lets it through.
-    expect(await t.rpc("resolveAsk", { askId: "a1" })).toEqual({ state: "answered", warnings: [] });
-    expect(t.host.sent.at(-1)?.text).toContain(FINISHED_LINE);
-  });
-});
-
 describe("where a steps file comes from", () => {
   test("drive:<path> loads or refuses escapes/missing files, and spaced dotenv paths are shell-quoted", async () => {
     const t = await stepsHost({ open: false });

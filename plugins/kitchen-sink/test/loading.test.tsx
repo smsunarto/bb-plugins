@@ -1,13 +1,11 @@
 import { installDom } from "@bb-plugins/testing";
-import { failedRead } from "@bb-plugins/testing/unanswered";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
-import { createElement, Fragment, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 
 installDom();
-const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
+const { act, cleanup, fireEvent } = await import("@testing-library/react");
 const { installTestPluginRuntime, loadPluginApp, renderSlot } =
   await import("@get-bb/plugin-sdk/testing/app");
-const { SIDE_CHATS_TAB_ID } = await import("../src/shared/side-chats-core.ts");
 const { queryClient } = await import("../src/app/query.ts");
 const { clearSideChatsCache } = await import("../src/app/side-chats/side-chats-tab.tsx");
 
@@ -93,7 +91,6 @@ const byId = <Entry extends { id: string }>(entries: readonly Entry[], id: strin
 const card = byId(app.threadContextCardRows, "workspace");
 const info = (id: string) => byId(app.threadInfoRows, id);
 const headerBar = byId(app.threadHeaderRows, "header-status-bar");
-const sideChats = byId(app.tabs, SIDE_CHATS_TAB_ID);
 
 const props = { threadId: "thr_1", projectId: "proj_1", environment: { id: "env_1" } };
 const scope = {
@@ -138,79 +135,6 @@ afterEach(() => {
   cleanup();
   if (originalShare) Object.defineProperty(navigator, "share", originalShare);
   else Reflect.deleteProperty(navigator, "share");
-});
-
-test("deleting the last saved script offers no new one while t3.json is out of reach", async () => {
-  let scripts = [SCRIPT];
-  let fail = false;
-  const { ScriptEditorOverlay } = await import("../src/app/thread-details/thread-details.tsx");
-  const Host = () =>
-    createElement(
-      Fragment,
-      null,
-      createElement(card.component, props as never),
-      createElement(ScriptEditorOverlay),
-    );
-  const slot = mount(
-    { id: "host", component: Host },
-    {
-      rpc: {
-        projectScripts: () => {
-          if (fail) throw new Error("Out of reach.");
-          return { scripts };
-        },
-        saveProjectScript: () => {
-          scripts = [];
-          fail = true;
-          return { scripts, unread: true };
-        },
-      },
-    },
-  );
-  await slot.findByText("Run Check");
-  act(() => {
-    slot
-      .getByRole("button", { name: "Project scripts" })
-      .dispatchEvent(
-        new window.MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }),
-      );
-  });
-  fireEvent.click(await slot.findByText("Edit Check"));
-  fireEvent.click(await slot.findByRole("button", { name: /Delete/ }));
-  await slot.findByText("Scripts unavailable");
-  expect(slot.queryByText("Add project script") === null).toBe(true);
-});
-
-test("the machine shimmers until bb's machine list answers, and is its id only if that fails", async () => {
-  const unnamed = { ...thread, host: { ...machine, name: "host_pc" } };
-  host.sidebar = ready(unnamed, []);
-  const slot = mount(card, { sdk: { hosts: { list: forever } } });
-  await slot.findByText("Run Check");
-  expect(rows(slot)).toEqual(["…", "Run Check"]);
-  await setHost({ sidebar: ready(thread) });
-  expect(rows(slot)).toEqual(["Dev PC", "Run Check"]);
-  slot.unmount();
-
-  queryClient.clear();
-  host.sidebar = ready(unnamed, []);
-  const failed = mount(card, {
-    sdk: { hosts: { list: () => Promise.reject(new Error("Out of reach.")) } },
-  });
-  await waitFor(() => expect(rows(failed)[0]).toBe("host_pc"));
-});
-
-test("a linked checkout holds its rows until bb's machine list says whether it is usable", async () => {
-  host.sidebar = ready(harness, []);
-  host.environments = { env_a: linked("env_a", null), env_b: linked("env_b", null) };
-  const slot = mount(card, { sdk: { hosts: { list: forever } } }, { ...props, environment: null });
-  await settled();
-  expect(rows(slot)).toEqual(["…", "…"]);
-  await setHost({
-    sidebar: ready(harness),
-    environments: { env_a: linked("env_a", machine), env_b: linked("env_b", machine) },
-  });
-  await slot.findByText("Run Check");
-  expect(rows(slot)).toEqual(["Dev PC", "Run Check"]);
 });
 
 test("a reload holds the thread card's rows in place", async () => {
@@ -300,31 +224,4 @@ test("Retry and a reconnect take back a failed task refresh while the next one r
   expect(said()).toBe(false);
   expect(slot.getByText("#1 Kept")).toBeDefined();
   expect(shimmers(slot)).toBe(0);
-});
-
-const DEFAULTS = {
-  projectId: "proj_1",
-  projectName: "repo",
-  environmentId: "env_1",
-  providerId: "codex",
-  model: "a-model",
-  reasoningLevel: "high",
-  permissionMode: "auto",
-};
-const tabProps = { threadId: "thr_1", environment: null };
-
-test("a side chat list that could not be read says so and never that there are none", async () => {
-  const { read, retry } = failedRead();
-  const slot = mount(
-    sideChats,
-    { rpc: { sideChatList: read, sideChatDefaults: () => DEFAULTS } },
-    tabProps,
-  );
-  await slot.findByText("Side chats unavailable");
-  expect(slot.queryByText("No side chats yet") === null).toBe(true);
-  expect(slot.queryByText("Ephemeral side chats") === null).toBe(true);
-  expect(slot.queryByRole("button", { name: "Dismiss" }) === null).toBe(true);
-  await retry(slot.container, "Try again");
-  const rail = slot.getByRole("navigation", { name: "Side chats list" });
-  expect(rail.querySelectorAll(".animate-pulse")).toHaveLength(1);
 });

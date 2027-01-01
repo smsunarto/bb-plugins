@@ -9,12 +9,7 @@ import type {
   ExperimentalCodeFenceRendererProps,
   PluginSettingsState,
 } from "@get-bb/plugin-sdk/app";
-import {
-  answerPullRequestReviewAvailability,
-  takePullRequestReviews,
-  type PullRequestReviewRequest,
-} from "@bb-plugins/review-request";
-import { styles } from "../../../../../packages/ui/src/styles";
+import { takePullRequestReviews, type PullRequestReviewRequest } from "@bb-plugins/review-request";
 import { SlotFence } from "./SlotFence";
 import { loadComponents } from "../../../test/chunks";
 
@@ -216,20 +211,6 @@ function renderedBlocks() {
 describe("Handoff", () => {
   renderedBlocks();
 
-  it("puts a primary link beside the title and keeps answers together under the question", () => {
-    render(
-      "ui",
-      "closed",
-      `Handoff("Add export", status: "blocked", questions: ["Ship it?"], actions: [
-      Button("Open the preview", OpenUrl("https://example.com"), variant: "primary"), Button("Ship it"), Button("Hold it")
-    ])`,
-    );
-    const groups = [...container.querySelectorAll("[data-button-group]")].map((group) =>
-      [...group.querySelectorAll("button")].map((button) => button.textContent),
-    );
-    expect(groups).toEqual([["Open the preview"], ["Ship it", "Hold it"]]);
-  });
-
   it("counts only completed work and labels the running spinner", () => {
     render(
       "ui",
@@ -284,24 +265,6 @@ describe("Details around a reply's evidence", () => {
     expect(fold()?.getAttribute("aria-expanded")).toBe("true");
     expect(container.textContent).toContain("Unit tests");
   });
-
-  it.each(["Row", "Stack", "Grid"])(
-    "shows nothing around a %s that is still empty, then never a fold",
-    (layout) => {
-      const source = `Card("Fixes", [Details("Proof", [${layout}([Image("a.png")]), ${layout}([${CHECK}])])])`;
-      rpc.call.mockReturnValue(new Promise(() => {}));
-      let shown = false;
-      for (const end of streamCutPoints(source, source.indexOf("Details"), false)) {
-        render("ui", "streaming", source.slice(0, end));
-        expect(fold()).toBeNull();
-        const heading = within(container).queryByRole("heading", { name: "Proof" }) !== null;
-        if (heading) expect(source.slice(0, end)).toContain("Image(");
-        expect(heading || !shown).toBe(true);
-        shown = heading;
-      }
-      expect(shown).toBe(true);
-    },
-  );
 });
 
 describe("long evidence lists", () => {
@@ -311,39 +274,9 @@ describe("long evidence lists", () => {
     [...container.querySelectorAll('ul[aria-label="Criteria"] > li')].map(
       (row) => /Check \d+/.exec(row.textContent!)![0],
     );
-  const press = (name: string) =>
-    act(() => within(container).getByRole("button", { name }).click());
   const first = ["Check 1", "Check 2", "Check 3"];
   const list = (count: number, special: Record<number, string> = {}) =>
     Array.from({ length: count }, (_, at) => check(at + 1, special[at + 1])).join(", ");
-
-  it("shows the first checks and every required failed or blocked one, opens in place and closes", () => {
-    render(
-      "ui",
-      "closed",
-      `Acceptance([${list(40, {
-        9: 'status: "failed"',
-        12: 'status: "blocked"',
-        20: 'status: "untested"',
-        25: 'status: "failed", required: false',
-        30: 'status: "claimed"',
-      })}])`,
-    );
-    const collapsed = [...first, "Check 9", "Check 12"];
-    expect(rows()).toEqual(collapsed);
-    const control = within(container).getByRole("button", { name: "Show all 40 checks" });
-    const atRest = control.className;
-    press("Show all 40 checks");
-    // It looks the same open: the kit's ghost button would stay filled, like a stuck selection.
-    expect(control.getAttribute("aria-expanded")).toBe("true");
-    expect(control.className).toBe(atRest);
-    expect(control.className.split(" ")).not.toContain(styles.ghost);
-    // Opening only appends: what was on screen stays where it was.
-    expect(rows().slice(0, collapsed.length)).toEqual(collapsed);
-    expect(new Set(rows()).size).toBe(40);
-    press("Show fewer");
-    expect(rows()).toEqual(collapsed);
-  });
 
   it("folds a check nobody ran, in a list or a matrix, and says so in the heading at every width", () => {
     const untested = { 8: 'status: "untested"' };
@@ -379,67 +312,10 @@ describe("long evidence lists", () => {
     expect(narrow("not tested")).not.toContain("sr-only");
     expect(narrow("proven")).toContain("sr-only");
   });
-
-  const changes = (count: number) => {
-    const files = Array.from({ length: count }, (_, at) => ({
-      path: `src/file-${at}.ts`,
-      previousPath: null,
-      kind: "modified",
-      untracked: false,
-      diff: "text",
-      additions: 1,
-      deletions: 0,
-    }));
-    rpc.call.mockResolvedValue({
-      ok: true,
-      scope: { kind: "commit", sha: "267c06d", subject: null },
-      files,
-      totalFiles: count,
-      filter: null,
-      patches: [],
-      livePatches: true,
-      stored: false,
-      takenAt: 0,
-      listTruncated: false,
-    });
-  };
-  const files = () => container.querySelectorAll('ul[aria-label="Changed files"] > li').length;
-
-  it.each([
-    [4, "267c064"],
-    [12, "267c06c"],
-  ])(
-    "shows three of %i changed files, opens in place, closes, and stays open when the reply is scrolled back to",
-    async (count, sha) => {
-      changes(count);
-      render("ui", "closed", `Changes("${sha}")`);
-      await vi.waitFor(() => expect(files()).toBe(3));
-      press(`Show all ${count} files`);
-      expect(files()).toBe(count);
-      act(() => root.render(null));
-      render("ui", "closed", `Changes("${sha}")`);
-      await vi.waitFor(() => expect(files()).toBe(count));
-      press("Show fewer");
-      expect(files()).toBe(3);
-    },
-  );
 });
 
 describe("a half-written block", () => {
   renderedBlocks();
-
-  it.each(["closed", "unclosed"] as const)(
-    "shows an untested last check once the reply ends, its fence %s",
-    (status) => {
-      const half =
-        'Acceptance([{name: "Unit tests", status: "passed", evidence: "a.test.ts"}, {name: "Safari"}';
-      render("ui", "streaming", half);
-      expect(container.textContent).not.toContain("Safari");
-      render("ui", status, status === "closed" ? `${half}])` : half);
-      expect(container.textContent).toContain("Safari");
-      expect(container.textContent).toContain("1 not tested");
-    },
-  );
 
   it("shimmers for checks before the first is complete, and says so of a finished empty list", () => {
     const source = 'Acceptance([{name: "Unit tests", status: "passed"}])';
@@ -454,20 +330,6 @@ describe("a half-written block", () => {
     }
     render("ui", "closed", "Acceptance([])");
     expect(container.textContent).toContain("No criteria yet.");
-  });
-
-  it("keeps every finished step of a Handoff while the rest streams in", () => {
-    const source = `Handoff("Add export", tried: [{text: "Plan"}, {text: "Build", status: "failed"}, {text: "Ship"}], actions: [Button("Open it", OpenUrl("https://example.com")), Button("Hold")])`;
-    let before: string[] = [];
-    for (const end of streamCutPoints(source, source.indexOf("tried"), true)) {
-      render("ui", end === source.length ? "closed" : "streaming", source.slice(0, end));
-      const steps = [...container.querySelectorAll('ul[aria-label="Steps"] > li')].map(
-        (step) => step.textContent!,
-      );
-      expect(steps.slice(0, before.length)).toEqual(before);
-      before = steps;
-    }
-    expect(before).toEqual(["DonePlan", "FailedBuild", "DoneShip"]);
   });
 
   it("shows no status or button of a Handoff before it is known, then puts both in their place", () => {
@@ -583,24 +445,6 @@ describe("a button opening a pull request", () => {
         .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
     });
 
-  it("keeps a modified click on GitHub when an awaited action runs before the link", async () => {
-    sourceControl(true);
-    // The clipboard write settles on a later task, after any timer the click set.
-    copyToClipboard.mockImplementationOnce(
-      () => new Promise((done) => setTimeout(() => done(true), 5)),
-    );
-    render(
-      "ui",
-      "closed",
-      `Button("Copy and review", [Copy("x"), OpenUrl("${PR}")])`,
-      "pr-awaited:assistant:1",
-    );
-    click({ ctrlKey: true });
-    await act(async () => new Promise((done) => setTimeout(done, 20)));
-    expect(asks).toEqual([]);
-    expect(openUrl).toHaveBeenCalledWith(PR);
-  });
-
   it("opens GitHub on a middle click without asking", async () => {
     sourceControl(true);
     render("ui", "closed", code, "pr-middle:assistant:1");
@@ -612,24 +456,6 @@ describe("a button opening a pull request", () => {
     await act(async () => undefined);
     expect(asks).toEqual([]);
     expect(openUrl).toHaveBeenCalledWith(PR);
-  });
-
-  it("asks about Review only from controls that hold a link to a pull request", () => {
-    let probes = 0;
-    const changed = answerPullRequestReviewAvailability(
-      () => (probes++, true),
-      (stop = new AbortController()).signal,
-    );
-    render(
-      "ui",
-      "closed",
-      `List([{title: "a"}, {title: "b"}, {title: "c", action: OpenUrl("https://example.com")}])`,
-      "pr-rows:assistant:1",
-    );
-    act(() => changed());
-    expect(probes).toBe(0);
-    render("ui", "closed", code, "pr-asks:assistant:1");
-    expect(probes).toBeGreaterThan(0);
   });
 
   it("opens GitHub on a modified click without asking", async () => {

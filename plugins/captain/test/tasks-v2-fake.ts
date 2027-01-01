@@ -46,10 +46,7 @@ const version = {
     " ",
   ),
 };
-export const refusal = (
-  code: Failure["error"]["code"],
-  retryAfterMs: number | null = null,
-): Failure => ({
+const refusal = (code: Failure["error"]["code"], retryAfterMs: number | null = null): Failure => ({
   ok: false,
   error: { code, message: code, retryAfterMs, outcome: "no_write" },
 });
@@ -608,7 +605,7 @@ export async function v2Session(
   });
 }
 
-export const SWITCH_ARGS =
+const SWITCH_ARGS =
   "switch-model --provider codex --model gpt-6.3-astra --reasoning medium --captain".split(" ");
 export const releasedFor = (host: CaptainHost, threadId: string) =>
   host.released.filter((r) => r.threadId === threadId);

@@ -24,7 +24,7 @@ export const CAPTAIN_RUNNING_PLUGINS = [
 export const EMPTY_QUEUE = { list: async () => [] };
 
 /** bb's reason for a turn its concurrency limit holds. */
-export const SLOTS = "16 of 16 running on host Dev PC";
+const SLOTS = "16 of 16 running on host Dev PC";
 
 type QueueEntry = ReturnType<typeof makeQueueEntry>;
 
@@ -42,51 +42,12 @@ const message = (threadId: string, overrides: Partial<QueueEntry> = {}): QueueEn
   return { ...entry, state };
 };
 
-/** `answer`, or a rejection once `signal` aborts, as a fetch gives. */
-export const likeFetch = <T>(signal: AbortSignal | undefined, answer: () => Promise<T>) =>
-  new Promise<T>((resolve, reject) => {
-    signal?.throwIfAborted();
-    signal?.addEventListener("abort", () => reject(signal.reason));
-    answer().then(resolve, reject);
-  });
-
 /** One bb's concurrency limit holds. */
 export const heldMessage = (threadId: string, overrides: Partial<QueueEntry> = {}) =>
   message(threadId, {
     waitingOn: { kind: "plugin", pluginId: "concurrency-limit", reason: SLOTS },
     ...overrides,
   });
-
-/** bb's news to `threadId` of how a child's turn ended, which it gathers for two seconds. */
-export const notice = (
-  threadId: string,
-  child: string,
-  status: "completed" | "failed" | "interrupted",
-  waitingOn: QueueEntry["waitingOn"] = { kind: "time" },
-) =>
-  message(threadId, {
-    waitingOn,
-    sendAt: waitingOn?.kind === "time" ? 2_000 : null,
-    systemNotice: {
-      kind: `child-${status}`,
-      subject: {
-        kind: "thread",
-        threadId: child,
-        threadName: child,
-        outcomes: [{ threadId: child, status }],
-      },
-    },
-  });
-
-/** A hidden worker of the thread `parent`. */
-export const worker = (id: string, status: string, overrides: object = {}) => ({
-  id,
-  parentThreadId: "parent",
-  lifecycleOwnerThreadId: null,
-  visibility: "hidden",
-  status,
-  ...overrides,
-});
 
 export function makeSidebarThread(
   id: string,
@@ -288,22 +249,6 @@ export function setWindowMatchMedia(matches: (query: string) => boolean): () => 
   };
 }
 
-export async function withElementAnimate<T>(
-  animate: (...args: any[]) => unknown,
-  run: () => Promise<T> | T,
-): Promise<T> {
-  const previous = Object.getOwnPropertyDescriptor(window.Element.prototype, "animate");
-  Object.defineProperty(window.Element.prototype, "animate", {
-    configurable: true,
-    value: animate,
-  });
-  try {
-    return await run();
-  } finally {
-    if (previous) Object.defineProperty(window.Element.prototype, "animate", previous);
-  }
-}
-
 export interface InboxDomShimsOptions {
   /** Initial `(pointer: coarse)` media query match (default `false`). */
   coarsePointer?: boolean;
@@ -468,43 +413,6 @@ export function installInboxDomShims(options: InboxDomShimsOptions = {}): InboxD
     document: domDocument,
     layout,
     ...media,
-  };
-}
-
-export interface FakeNativeBridge {
-  posted: unknown[];
-  emit: (event: unknown) => void;
-  listenerCount: () => number;
-  uninstall: () => void;
-}
-
-export function installFakeNativeBridge(
-  capabilities: readonly string[] = ["haptic"],
-): FakeNativeBridge {
-  const posted: unknown[] = [];
-  const listeners = new Set<(event: unknown) => void>();
-  (window as { bb?: unknown }).bb = {
-    native: {
-      bridgeVersion: 5,
-      capabilities: [...capabilities],
-      post: (message: unknown) => posted.push(message),
-      subscribe: (cb: (event: unknown) => void) => {
-        listeners.add(cb);
-        return () => listeners.delete(cb);
-      },
-    },
-  };
-  return {
-    posted,
-    emit(event: unknown) {
-      for (const listener of listeners) listener(event);
-    },
-    listenerCount() {
-      return listeners.size;
-    },
-    uninstall() {
-      delete (window as { bb?: unknown }).bb;
-    },
   };
 }
 

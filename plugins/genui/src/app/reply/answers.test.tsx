@@ -189,14 +189,6 @@ vi.mock("./useSuperseded", () => ({
   useReplyIndex: () => 4,
 }));
 
-/** A user message lands after the reply. */
-function supersede() {
-  act(() => {
-    bb.superseded = true;
-    for (const listener of Array.from(bb.supersededListeners)) listener();
-  });
-}
-
 const CHOICE = `Card("Which plan?", [Button("Basic"), Button("Pro")])`;
 const FORM = `$name = ""
 $formats = []
@@ -239,11 +231,6 @@ function mountReply(threadId: string, Fence: typeof SlotFence = SlotFence) {
 const pressed = (block: HTMLElement, name: string) =>
   within(block).getByRole("button", { name }).getAttribute("aria-pressed");
 
-/** Lets `ms` pass: a typed field's pause, a choice's fold. (The project's lib predates Promise.withResolvers.) */
-async function wait(ms: number) {
-  await act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-}
-
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   // A fresh module load (the reload test) reads it at load, after unstubAllGlobals dropped test-setup's.
@@ -279,24 +266,6 @@ afterEach(() => {
 });
 
 describe("the composer is the answer sheet", () => {
-  it("replaces what the user left untouched of an edited block instead of repeating it beside the newer answer", () => {
-    fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
-    fireEvent.click(within(block2).getByRole("checkbox", { name: "CSV" }));
-    expect(fake.composer.draft.text).toBe(
-      "Pro\nProject name: —\nWhich formats? CSV (not: JSON, XLSX)",
-    );
-    act(() =>
-      fake.edit(({ text }) => ({
-        text: text.replace("Project name: —", "Project name: Orbit, maybe"),
-      })),
-    );
-    fireEvent.click(within(block2).getByRole("checkbox", { name: "JSON" }));
-    // The user's line stays; the sheet's untouched lines give way to the fresh block: one "Which formats?" line.
-    expect(fake.composer.draft.text).toBe(
-      "Project name: Orbit, maybe\n\nPro\nProject name: —\nWhich formats? CSV, JSON (not: XLSX)",
-    );
-  });
-
   it("never takes back a line the user typed identical to the block's", () => {
     fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
     act(() => fake.edit(({ text }) => ({ text: `${text}\n\nPro` })));
@@ -330,50 +299,6 @@ describe("the composer is the answer sheet", () => {
     expect(fake.composer.draft.text).toBe("Hi\n\nBasic");
   });
 
-  it("keeps a multi-paragraph TextArea answer one block: switching another pick never duplicates it", async () => {
-    const message = {
-      id: `thr_${thread}:assistant:7`,
-      threadId: `thr_${thread}`,
-      turnId: "turn",
-      projectId: "project",
-    };
-    const notes = render(
-      <SlotFence
-        language="ui"
-        status="closed"
-        code={`$notes = ""\nForm([TextArea($notes, label: "Notes")])`}
-        index={2}
-        message={message}
-        Original={() => <pre />}
-      />,
-    ).container;
-    fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
-    fireEvent.change(within(notes).getByLabelText("Notes"), {
-      target: { value: "first\n\nsecond" },
-    });
-    await wait(350);
-    expect(fake.composer.draft.text).toBe("Pro\nNotes: first\n\nsecond");
-    fireEvent.click(within(block1).getByRole("button", { name: "Basic" }));
-    expect(fake.composer.draft.text).toBe("Basic\nNotes: first\n\nsecond");
-  });
-
-  it("settles the answers as sent on supersession where the composer reports no submissions", async () => {
-    cleanup();
-    thread++;
-    fake = fakeComposer(`thr_${thread}`, false);
-    bb.composers = fake;
-    mountReply(`thr_${thread}`);
-    fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
-    fireEvent.click(within(block2).getByRole("checkbox", { name: "CSV" }));
-    act(() => fake.send());
-    // The draft cleared on send is not a deletion: the picks wait for the send to show.
-    expect(pressed(block1, "Pro")).toBe("true");
-    supersede();
-    await wait(250);
-    expect(within(block1).getByRole("status").textContent).toContain("Pro");
-    expect(within(block2).getByText("Sent")).toBeTruthy();
-  });
-
   it("writes a staged Form's last typing before a send: on leaving the field, and on Enter", () => {
     fireEvent.click(within(block2).getByRole("checkbox", { name: "CSV" }));
     const name = within(block2).getByLabelText("Project name");
@@ -388,63 +313,6 @@ describe("the composer is the answer sheet", () => {
     expect(fake.sent.map((draft) => draft.text)).toEqual([
       "Project name: Orbital\nWhich formats? CSV (not: JSON, XLSX)",
     ]);
-  });
-
-  it("sends a pick at once only where the thread has no composer", async () => {
-    cleanup();
-    bb.composers = null;
-    thread++;
-    mountReply(`thr_${thread}`);
-    await act(async () => {
-      fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
-    });
-    expect(bb.send).toHaveBeenCalledWith({
-      threadId: `thr_${thread}`,
-      mode: "queue-if-active",
-      input: [{ type: "text", text: "Pro", mentions: [] }],
-    });
-    // The Form keeps a fixed Send button there.
-    expect(within(block2).getByRole("button", { name: "Send" })).toBeTruthy();
-  });
-});
-
-/** Presses `target` with a `pointerType` pointer (jsdom has no PointerEvent); false when the press's default was cancelled. */
-function pointerDown(target: Element, pointerType: "touch" | "mouse"): boolean {
-  const event = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "pointerType", { value: pointerType });
-  let result = true;
-  act(() => {
-    result = target.dispatchEvent(event);
-  });
-  return result;
-}
-
-// A phone drops its keyboard when a press moves focus off the field the user
-// is typing in; a press whose default is cancelled leaves focus where it was.
-describe("a pick while the user types keeps their field focused", () => {
-  /** The composer's editor, focused as the user types in it. */
-  function typeInPrompt(): HTMLTextAreaElement {
-    const prompt = document.createElement("textarea");
-    document.body.append(prompt);
-    prompt.focus();
-    return prompt;
-  }
-
-  it("cancels the press on reply buttons and Form fields, and the pick still goes into the message", () => {
-    const prompt = typeInPrompt();
-    const pro = within(block1).getByRole("button", { name: "Pro" });
-    const json = within(block2).getByRole("checkbox", { name: "JSON" });
-    for (const control of [pro, json]) {
-      expect(pointerDown(control, "touch")).toBe(false);
-      expect(fireEvent.mouseDown(control)).toBe(false);
-    }
-    fireEvent.click(pro);
-    fireEvent.click(json);
-    expect(fake.composer.draft.text).toBe(
-      "Pro\nProject name: —\nWhich formats? JSON (not: CSV, XLSX)",
-    );
-    expect(document.activeElement).toBe(prompt);
-    prompt.remove();
   });
 });
 

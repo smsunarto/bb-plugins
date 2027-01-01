@@ -17,7 +17,10 @@ export const cachedLibraries = [
 
 export const tests = {
   globalSetup: [resolve(import.meta.dirname, "scripts/test-tmp-root.mjs")],
-  setupFiles: [resolve(import.meta.dirname, "scripts/test-assert-guard.mjs")],
+  setupFiles: [
+    resolve(import.meta.dirname, "scripts/test-assert-guard.mjs"),
+    resolve(import.meta.dirname, "packages/testing/src/dom-wait.ts"),
+  ],
   clearMocks: false,
   isolate: true,
   testTimeout: 30_000,

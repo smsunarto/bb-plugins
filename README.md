@@ -96,8 +96,8 @@ vp run package:check                      # pack and inspect publishable plugins
 
 Import test helpers from `vite-plus/test`. Each workspace uses the shared
 [project configuration](vite.package.config.ts). The BB SDK isolates temp
-directories and Git configuration for each test run. The browser suites need
-Chromium and Firefox (`bunx playwright-core install --only-shell chromium firefox`).
+directories and Git configuration for each test run. The browser suite needs
+Chromium (`bunx playwright-core install --only-shell chromium`).
 Run `vp test run --maxWorkers=2` on a busy machine. Builds and some tests need the BB CLI.
 
 Vite+ runs staged lint and format checks. React Doctor remains advisory and

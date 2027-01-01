@@ -27,7 +27,7 @@ One service (`src/server/keep-fresh.ts`) reads the Review list's sources for as 
 
 ### Composer PR link
 
-The PR links content script adds a CSS rule because the segment API cannot hide another segment's summary. It depends on bb's context row markup (d021dc15). The two plugin roots must be siblings, and the built-in PR anchor must sit directly inside the summary group. Source Control hides that anchor only when its own `data-sc-strip-pr` link in the same row has the exact same GitHub PR URL. If a branch is reused and the two reads disagree, both links stay visible. Merge and Mark ready stay with bb. If the markup changes, check the fixture in `composer-strip-layout.test.tsx` against the new bb version.
+The PR links content script adds a CSS rule because the segment API cannot hide another segment's summary. It depends on bb's context row markup (d021dc15). The two plugin roots must be siblings, and the built-in PR anchor must sit directly inside the summary group. Source Control hides that anchor only when its own `data-sc-strip-pr` link in the same row has the exact same GitHub PR URL. If a branch is reused and the two reads disagree, both links stay visible. Merge and Mark ready stay with bb. If the markup changes, check the strip in a browser on the new bb version.
 
 ### Git agent behavior
 

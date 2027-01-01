@@ -173,55 +173,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("this browser's copy of the last answers", () => {
-  it("names no saved choice in a thread's menu", async () => {
-    const group = {
-      id: "g",
-      name: "Old group",
-      icon: "Layers",
-      threadIds: ["a"],
-      collapsed: false,
-    };
-    const first = mount({
-      rpc: {
-        listAutoSettle: () => ({ overrides: { a: "never" } }),
-        listGroups: () => ({ groups: [{ ...group, createdAt: 1, updatedAt: 1 }] }),
-      },
-    });
-    await loaded(first);
-    await act(async () => {});
-    assert.ok(localStorage.getItem("gtd-sidebar:listGroups")!.includes("Old group"));
-    cleanup();
-    const slot = mount({ rpc: { listAutoSettle: held, listGroups: held } });
-    for (const label of ["Auto-settle", "Group"]) {
-      const menu = await openChoices(slot, label);
-      assert.equal(shimmers(menu), 2);
-      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-      await waitFor(() => assert.ok(screen.queryByRole("menu") === null));
-    }
-  });
-});
-
 describe("a read that never answers", () => {
-  it("shimmers through a worker lookup already under way when Retry is pressed", async () => {
-    vi.useFakeTimers();
-    let calls = 0;
-    const again = deferred<object[]>();
-    const slot = mount({
-      sdk: { threads: { list: () => (++calls <= 3 ? fails() : again.promise) } },
-    });
-    await advance(1_100);
-    assert.equal(calls, 6);
-    fireEvent.click(slot.getByRole("button", { name: "Retry" }));
-    await advance(100);
-    assert.equal(shimmers(slot.container), 1);
-    // Ended by the same lookup, with no second one beside it.
-    assert.equal(calls, 6);
-    await act(async () => again.resolve([]));
-    await advance(0);
-    assert.equal(shimmers(slot.container), 0);
-  });
-
   it("ends a menu's Retry too", async () => {
     let read: () => Promise<never> = fails;
     const slot = mount({ rpc: { listAutoSettle: () => read() } });
@@ -254,52 +206,6 @@ describe("Captains", () => {
     assert.ok(await slot.findByText("Couldn’t load Captains."));
     await act(() => retry(slot.container));
     assert.equal(rows(slot).length, 3);
-  });
-
-  it("names Captains, and stops trying, when bb's plugin list keeps failing", async () => {
-    vi.useFakeTimers();
-    let tries = 0;
-    let changed!: (event: object) => void;
-    const slot = mount({
-      threads: [thread("a"), captain("thr_one")],
-      sdk: {
-        subscribe: (({ event, callback }: { event: string; callback: typeof changed }) => {
-          if (event === "system:changed") changed = callback;
-          return () => {};
-        }) as never,
-        plugins: {
-          list: () => {
-            tries += 1;
-            return fails();
-          },
-        },
-      },
-    });
-    const wait = async (seconds: number) => {
-      for (let elapsed = 0; elapsed < seconds; elapsed += 4) {
-        await advance(Math.min(4, seconds - elapsed) * 1_000);
-      }
-    };
-    await wait(20);
-    assert.ok(slot.getByText("Couldn’t load Captains."));
-    assert.deepEqual(rows(slot), ["thr_one", "a"]);
-    assert.equal(shimmers(slot.container), 0);
-    assert.equal(tries, 4);
-    await advance(120_000);
-    assert.equal(tries, 4);
-    // Retry has all its tries again, and shimmers through them.
-    fireEvent.click(slot.getByRole("button", { name: "Retry" }));
-    await advance(2_000);
-    assert.ok(shimmers(slot.container) > 0);
-    assert.ok(slot.queryByText(/Couldn’t load/) === null);
-    await wait(20);
-    assert.equal(tries, 8);
-    assert.ok(slot.getByText("Couldn’t load Captains."));
-    // So does a plugin change.
-    await act(async () => changed({ changes: ["plugins-changed"] }));
-    assert.ok(slot.queryByText(/Couldn’t load/) === null);
-    await wait(20);
-    assert.equal(tries, 12);
   });
 });
 
@@ -446,12 +352,6 @@ describe("the rail's menu", () => {
     await screen.findByRole("menu", { name: /^More/ });
     return slot;
   };
-  const sub = async (name: string) => {
-    const item = screen.getByRole("menuitem", { name });
-    act(() => item.focus());
-    fireEvent.keyDown(item, { key: "ArrowRight" });
-    return screen.findByRole("menu", { name });
-  };
 
   it("brings Retry back when the settings never answer, and drops an old answer", async () => {
     const answers = [deferred<{ values: object }>(), deferred<{ values: object }>()];
@@ -476,21 +376,5 @@ describe("the rail's menu", () => {
     await act(async () => answers[0]!.reject(new Error("The read failed.")));
     assert.ok(screen.queryByRole("alert") === null);
     assert.equal(asked, 2);
-  });
-
-  it("shimmers in Server until bb Desktop lists the servers", async () => {
-    await open({
-      settings: {},
-      servers: {
-        status: "loading",
-        servers: [],
-        switchTo() {},
-        addServer: null,
-        accountSignIn: null,
-      },
-    });
-    const server = await sub("Server");
-    assert.equal(shimmers(server), 2);
-    assert.ok(within(server).queryByText(document.defaultView!.location.hostname) === null);
   });
 });

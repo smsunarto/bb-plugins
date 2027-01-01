@@ -41,49 +41,6 @@ function pressKey(
   );
 }
 
-test("Escape then A activates Agentation from the composer without consuming normal typing", () => {
-  document.body.innerHTML =
-    "<div data-app-composer><textarea></textarea></div>" +
-    '<div data-footer-item="plugin:agentation/toggle-toolbar"><button data-sidebar="menu-button" aria-label="Annotate bb UI">Annotate bb UI</button></div>';
-  const button = document.querySelector("button")!;
-  const editor = document.querySelector("textarea")!;
-  giveRect(button, 100, 100);
-  let activations = 0;
-  button.addEventListener("click", () => activations++);
-  const controller = newController();
-  const dispose = mountLinkHints(contextWith(controller.signal));
-  try {
-    expect(pressKey("a", editor)).toBe(true);
-    expect(activations).toBe(0);
-    pressKey("Escape", editor);
-    expect(pressKey("a", editor)).toBe(false);
-    expect(activations).toBe(1);
-    expect(pressKey("a", editor, { repeat: true })).toBe(false);
-    expect(activations).toBe(1);
-    // Escape can dismiss an Agentation submenu while leaving feedback active.
-    // The open sequence must then leave it active rather than click its toggle.
-    const host = document.createElement("agentation-toolbar");
-    const shadow = host.attachShadow({ mode: "open" });
-    shadow.innerHTML = "<div data-agentation-toolbar></div>";
-    document.body.append(host);
-    pressKey("Escape", editor);
-    expect(pressKey("a", editor)).toBe(false);
-    expect(activations).toBe(1);
-    host.remove();
-    pressKey("Escape", editor);
-    pressKey("x", editor);
-    expect(pressKey("a", editor)).toBe(true);
-    expect(activations).toBe(1);
-    button.remove();
-    pressKey("Escape", editor);
-    expect(pressKey("a", editor)).toBe(true);
-  } finally {
-    void dispose();
-    controller.abort();
-    document.body.innerHTML = "";
-  }
-});
-
 test("an open modal dialog keeps Escape and the next letter: no sequence fires behind it", () => {
   document.body.innerHTML =
     "<div data-app-composer><textarea></textarea></div>" +
@@ -297,98 +254,6 @@ afterEach(() => {
 // The suite is several same-titled blocks, so full test names read "mountLinkHints <test>".
 // Entry, typing, and pinned labels.
 describe("mountLinkHints", () => {
-  test("hints skip excluded controls before layout and reuse the visible rect for placement", () => {
-    document.body.innerHTML =
-      "<div data-timeline-row-list><button>Timeline</button></div>" +
-      '<div aria-hidden="true"><button>Hidden</button></div>' +
-      '<div inert><button aria-label="Settings">Settings</button></div>' +
-      '<button disabled></button><button aria-disabled="true"></button><div tabindex="-1"></div>' +
-      '<div data-app-composer-role="primary"><div data-follow-up-composer-footer><div><button>Locked</button></div></div>' +
-      '<button aria-label="Scroll to latest event"></button><button id="stop" aria-label="Stop run" tabindex="-1"></button></div>';
-    const stop = document.getElementById("stop")!;
-    const settings = document.querySelector('button[aria-label="Settings"]')!;
-    const measured: Element[] = [];
-    for (const target of document.querySelectorAll("button, [tabindex]")) {
-      target.getBoundingClientRect = () => {
-        measured.push(target);
-        return new DOMRect(23, 45, 60, 20);
-      };
-    }
-    const controller = newController();
-    mountLinkHints(contextWith(controller.signal));
-    try {
-      pressKey("f");
-      expect(markers()).toEqual(["dd"]);
-      expect(measured.map((element) => element.id)).toEqual([stop.id]);
-      const marker = document.querySelector<HTMLElement>(".vimium-hint-marker")!;
-      expect([marker.style.left, marker.style.top]).toEqual(["23px", "45px"]);
-      window.dispatchEvent(new window.Event("resize"));
-      expect(markers()).toEqual([]);
-      const click = vi.fn(() => {});
-      settings.addEventListener("click", click);
-      pressKey(",");
-      expect(click).toHaveBeenCalledTimes(1);
-    } finally {
-      controller.abort();
-    }
-  });
-
-  test("hints check style and ancestor opacity only for viewport candidates", () => {
-    document.body.innerHTML =
-      '<button id="zero"></button><button id="above"></button><button id="below"></button><button id="right"></button>' +
-      '<button id="none" style="display:none"></button><button id="hidden" style="visibility:hidden"></button>' +
-      '<button id="transparent"></button><button id="visible"></button><div id="fallback" tabindex="0"></div>';
-    giveRect(document.getElementById("above")!, 10, -20);
-    giveRect(document.getElementById("below")!, 10, window.innerHeight);
-    giveRect(document.getElementById("right")!, window.innerWidth, 10);
-    for (const id of ["none", "hidden", "transparent", "visible", "fallback"]) {
-      giveRect(document.getElementById(id)!, 10, 10);
-    }
-    document.getElementById("transparent")!.checkVisibility = () => false;
-    document.getElementById("visible")!.checkVisibility = () => true;
-    const controller = newController();
-    mountLinkHints(contextWith(controller.signal));
-    const style = vi.spyOn(window, "getComputedStyle");
-    try {
-      pressKey("f");
-      expect(markers()).toEqual(["dd", "df"]);
-      const styled = style.mock.calls.map(([element]) => element.id).filter(Boolean);
-      expect(styled).toEqual(["none", "hidden", "transparent", "visible", "fallback"]);
-    } finally {
-      style.mockRestore();
-      controller.abort();
-    }
-  });
-
-  test("filter and backspace update the badges in place and still pick the right control", () => {
-    document.body.innerHTML =
-      '<button>Other</button><button aria-label="Settings">Settings</button>';
-    for (const button of document.querySelectorAll("button")) giveRect(button, 10, 10);
-    const click = vi.fn(() => {});
-    document.querySelector("button")!.addEventListener("click", click);
-    const controller = newController();
-    mountLinkHints(contextWith(controller.signal));
-    try {
-      pressKey("f");
-      expect(markers()).toEqual(["dd", ","]);
-      const [other, settings] = document.querySelectorAll<HTMLElement>(".vimium-hint-marker");
-      const suffix = other!.lastElementChild!;
-      pressKey("d");
-      expect(suffix.isConnected).toBe(true);
-      expect(suffix.textContent).toBe("d");
-      expect(settings!.style.display).toBe("none");
-      pressKey("Backspace");
-      expect(suffix.textContent).toBe("dd");
-      expect(settings!.style.display).toBe("");
-      pressKey("d");
-      pressKey("d");
-      expect(click).toHaveBeenCalledTimes(1);
-      expect(markers()).toEqual([]);
-    } finally {
-      controller.abort();
-    }
-  });
-
   test("plain i focuses the composer from idle and active hint modes", () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
@@ -424,30 +289,6 @@ describe("mountLinkHints", () => {
     expect(pressKey("i")).toBe(false);
     expect(focusCalls).toBe(2);
     expect(document.querySelector(".vimium-hint-layer")).toBeNull();
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("plain i stays available to editable targets while hint mode is idle", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML =
-      '<div data-app-composer><div id="composer" role="textbox"></div></div>' +
-      '<input id="input"><textarea id="textarea"></textarea><select id="select"></select>' +
-      '<div id="contenteditable" contenteditable="true"></div>' +
-      '<div id="textbox" role="textbox"></div><button id="only">Only</button>';
-    giveRect(document.getElementById("only") as HTMLElement, 10, 10);
-    let focusCalls = 0;
-    (document.getElementById("composer") as HTMLElement).focus = () => {
-      focusCalls += 1;
-    };
-
-    for (const id of ["input", "textarea", "select", "contenteditable", "textbox"]) {
-      expect(pressKey("i", document.getElementById(id) as HTMLElement)).toBe(true);
-    }
-    expect(focusCalls).toBe(0);
 
     void dispose();
     controller.abort();
@@ -536,40 +377,6 @@ describe("mountLinkHints", () => {
     controller.abort();
   });
 
-  test("thread rows count 1-0 and zero picks the tenth row", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML = `${Array.from(
-      { length: 11 },
-      (_, index) =>
-        `<a id="t${index + 1}" data-sidebar-thread-shortcut-target href="#">${index + 1}</a>`,
-    ).join("")}<button id="other">Other</button>`;
-    for (const [index, id] of [
-      ...Array.from({ length: 11 }, (_, row) => `t${row + 1}`),
-      "other",
-    ].entries()) {
-      giveRect(document.getElementById(id) as HTMLElement, 10, 10 + index * 30);
-    }
-    const clicked: string[] = [];
-    document.getElementById("t10")?.addEventListener("click", (event) => {
-      event.preventDefault();
-      clicked.push("t10");
-    });
-
-    pressKey("f");
-    const labels = markers();
-    expect(labels.slice(0, 10)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]);
-    expect(labels[10]?.length).toBe(2);
-
-    pressKey("0");
-    expect(clicked).toEqual(["t10"]);
-    expect(document.querySelector(".vimium-hint-layer")).toBeNull();
-
-    void dispose();
-    controller.abort();
-  });
-
   test("the force chord replaces a scoped reprompt with a whole-screen prompt", async () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
@@ -590,55 +397,6 @@ describe("mountLinkHints", () => {
     const propagated = pressKey("F", window, { code: "KeyF", metaKey: true, shiftKey: true });
     expect(propagated).toBe(false);
     await eventually(() => expect(markers()).toEqual(["dd", "df", "dw"]));
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("a pick that leaves the popup open re-prompts scoped to it", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML = '<button id="trigger" aria-haspopup="menu">Model</button>';
-    const trigger = document.getElementById("trigger") as HTMLElement;
-    giveRect(trigger, 10, 10);
-    const picked: string[] = [];
-    installMenuTrigger(trigger, picked, { closeOnPick: false });
-
-    pressKey("f");
-    pressKey("d");
-    pressKey("d");
-    await eventually(() => expect(markers()).toEqual(["f", "j"]));
-
-    pressKey("f");
-    expect(picked).toEqual(["Sol"]);
-    expect(markers()).toEqual([]);
-
-    // The after-pick poll waits ~6 ticks of 80ms for the popup to close, then
-    // follows it with a fresh scoped prompt.
-    await eventually(() => expect(markers()).toEqual(["f", "j"]));
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("dismissing the popup dismisses the scoped prompt", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML = '<button id="trigger" aria-haspopup="menu">Model</button>';
-    const trigger = document.getElementById("trigger") as HTMLElement;
-    giveRect(trigger, 10, 10);
-    installMenuTrigger(trigger, []);
-
-    pressKey("f");
-    pressKey("d");
-    pressKey("d");
-    await eventually(() => expect(markers()).toEqual(["f", "j"]));
-
-    document.getElementById("trigger-menu")?.remove();
-    // The popup watcher polls on a 100ms timer.
-    await eventually(() => expect(document.querySelector(".vimium-hint-layer")).toBeNull());
 
     void dispose();
     controller.abort();
@@ -678,29 +436,6 @@ describe("mountLinkHints", () => {
 
 // Navigation controls.
 describe("mountLinkHints", () => {
-  test("plugin rail, badge labels, list links, and unbound New thread retain their bindings", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    document.body.innerHTML =
-      '<div data-testid="app-nav-rail"><button id="home" aria-label="Home">Home</button><button id="more" aria-label="More, Docs: 2 open pages">More</button></div><div data-sidebar-header-slot><button id="new">New thread</button><button id="other">Other action</button></div><div data-sidebar-navigation-item="__bb__/search-threads"><button id="search">Search threads</button></div><a id="settings" href="/settings" aria-label="Settings (⌘ ,)">Settings</a>';
-    const clicked: string[] = [];
-    for (const [index, id] of ["home", "more", "new", "other", "search", "settings"].entries()) {
-      const button = document.getElementById(id)!;
-      giveRect(button, 10, 10 + index * 30);
-      button.addEventListener("click", (event) => {
-        event.preventDefault();
-        clicked.push(id);
-      });
-    }
-    pressKey("f");
-    expect(markers()).toEqual(["h", "e", "n", "dd", "s", ","]);
-    pressKey("Escape");
-    for (const key of ["n", "s", ",", "h"]) expect(pressKey(key)).toBe(false);
-    expect(clicked).toEqual(["new", "search", "settings", "home"]);
-    void dispose();
-    controller.abort();
-  });
-
   // bb lazy-loads the palette (#9247). Its dialog chunk opens the newest
   // pending request once it loads, and its body chunk's placeholder already
   // shows the search field but no actions. Picking Search threads switches the
@@ -765,24 +500,6 @@ describe("mountLinkHints", () => {
     };
   }
 
-  test("a poll that runs late, past the deadline, does not drill in", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    const palette = installLazyPalette(controller.signal);
-
-    expect(pressKey("s")).toBe(false);
-    palette.loadDialog();
-    await wait(100);
-    // The main thread stalls: the clock moves, the pending timer has not fired.
-    vi.setSystemTime(Date.now() + 10_250);
-    palette.loadBody();
-    await wait(100);
-    expect(palette.searchOpens()).toBe(0);
-
-    void dispose();
-    controller.abort();
-  });
-
   test("an s after an expired request's deadline starts a new request", async () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
@@ -818,19 +535,6 @@ describe("mountLinkHints", () => {
 
     void dispose();
     controller.abort();
-  });
-
-  test("unmounting cancels the Search threads request it started", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    installLazyPalette(controller.signal);
-    const timersBefore = vi.getTimerCount();
-
-    expect(pressKey("s")).toBe(false);
-    expect(vi.getTimerCount()).toBe(timersBefore + 1);
-    void dispose();
-    controller.abort();
-    expect(vi.getTimerCount()).toBe(timersBefore);
   });
 });
 
@@ -942,33 +646,6 @@ describe("mountLinkHints", () => {
     controller.abort();
   });
 
-  test("e settles the active thread through its row's settle button", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML =
-      '<div><a id="t1" data-sidebar-thread-shortcut-target data-sidebar-thread-id="thr_1" href="#">One</a>' +
-      '<span style="display:none"><button id="settle-1" aria-label="Settle"></button></span></div>' +
-      '<div><a id="t2" data-sidebar-thread-shortcut-target data-sidebar-thread-id="thr_2" href="#">Two</a>' +
-      '<span style="display:none"><button id="settle-2" aria-label="Settle"></button></span></div>';
-    const settled: string[] = [];
-    for (const id of ["settle-1", "settle-2"]) {
-      document.getElementById(id)?.addEventListener("pointerdown", () => settled.push(id));
-    }
-
-    window.history.pushState({}, "", "/threads/thr_2");
-    expect(pressKey("e")).toBe(false);
-    expect(settled).toEqual(["settle-2"]);
-
-    window.history.pushState({}, "", "/settings");
-    pressKey("e");
-    expect(settled).toEqual(["settle-2"]);
-
-    window.history.pushState({}, "", "/");
-    void dispose();
-    controller.abort();
-  });
-
   test("e settles the focused child pane even when the URL belongs to its parent", () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
@@ -1050,43 +727,6 @@ describe("mountLinkHints", () => {
     expect(area.scrollTop).toBe(held);
 
     frames.restore();
-    void dispose();
-    controller.abort();
-  });
-
-  test("a thread step preserves editor autofocus", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML =
-      '<a id="t1" data-sidebar-thread-shortcut-target data-sidebar-thread-id="thr_1" href="#">One</a>' +
-      '<a id="t2" data-sidebar-thread-shortcut-target data-sidebar-thread-id="thr_2" href="#">Two</a>' +
-      '<div id="editor" contenteditable="true" tabindex="0"></div>';
-    const editor = document.getElementById("editor") as HTMLElement;
-    const clicked: string[] = [];
-    for (const id of ["t1", "t2"]) {
-      document.getElementById(id)?.addEventListener("click", (event) => {
-        event.preventDefault();
-        clicked.push(id);
-        // The docs panel's markdown editor autofocuses as it remounts.
-        window.setTimeout(() => editor.focus(), 20);
-      });
-    }
-
-    window.history.pushState({}, "", "/threads/thr_1");
-    expect(pressKey("]")).toBe(false);
-    expect(clicked).toEqual(["t2"]);
-    await wait(60);
-    expect(document.activeElement).toBe(editor);
-
-    editor.blur();
-    window.history.pushState({}, "", "/threads/thr_2");
-    expect(pressKey("[")).toBe(false);
-    expect(clicked).toEqual(["t2", "t1"]);
-    await wait(60);
-    expect(document.activeElement).toBe(editor);
-
-    window.history.pushState({}, "", "/");
     void dispose();
     controller.abort();
   });

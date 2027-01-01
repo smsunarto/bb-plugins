@@ -16,6 +16,7 @@
     "jsdom": "*"
   },
   "devDependencies": {
+    "@testing-library/dom": "catalog:",
     "@types/node": "catalog:",
     "jsdom": "catalog:",
     "vite-plus": "catalog:"

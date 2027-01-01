@@ -131,7 +131,7 @@
       "id": "monokai/panel-chat",
       "defect": "bb draws a chat in the compact right panel unlike the main chat. The panel and its tab row stay on --sidebar whatever the open tab. aside[data-surface-tone=\"sidebar\"] mixes the composer cards' solid fills from --sidebar, and a chat on --background inherits them. ThreadScreenPanelShell pads its footer 1rem, with no class a theme can match to the main chat's footer, which Monokai's own .chat-prompt-box rule sets to 0.5rem.",
       "verifiedOn": "0.52.0",
-      "manual": "Delete the fenced blocks in plugins/monokai/themes/bb-monokai.css and plugins/monokai/test/panel-chat.test.ts. In the same change, give Kitchen Sink's COMPOSER_FRAME and the placeholder built on it (plugins/kitchen-sink/src/app/side-chats/new-side-chat-composer.tsx) the padding bb's panel footer has by then: the fenced theme rules override both.",
+      "manual": "Delete the fenced blocks in plugins/monokai/themes/bb-monokai.css In the same change, give Kitchen Sink's COMPOSER_FRAME and the placeholder built on it (plugins/kitchen-sink/src/app/side-chats/new-side-chat-composer.tsx) the padding bb's panel footer has by then: the fenced theme rules override both.",
       "probe": {
         "needed": null,
         "fixed": null
@@ -170,9 +170,7 @@
         "needed": null,
         "fixed": null
       },
-      "afterRemoval": [
-        "cd plugins/source-control && bun run typecheck && bun run test src/app/page/unanswered-files.test.tsx src/app/page/unanswered.test.tsx src/app/composer-strip.test.tsx src/app/page/ask-panel.test.tsx src/app/page/bulk-bar.test.tsx src/app/failed-reads.test.tsx"
-      ],
+      "afterRemoval": ["cd plugins/source-control && bun run typecheck && bun run test"],
       "verify": "On a review's Files tab, make guideForChange fail for one Change, then open another while its own read is held: the second shimmers and never says that its viewed files couldn't be read. Try again on the first shows a shimmer until it answers."
     },
     {
@@ -184,9 +182,7 @@
         "needed": null,
         "fixed": null
       },
-      "afterRemoval": [
-        "cd plugins/source-control && bun run typecheck && bun run test src/app/page/review-items.test.tsx"
-      ],
+      "afterRemoval": ["cd plugins/source-control && bun run typecheck && bun run test"],
       "verify": "On a pull request's Files tab, add comments on three lines one after another: all three stay on screen without a reload. Tick two findings one after another: both stay ticked. Dismiss two findings one after another: neither comes back."
     },
     {
@@ -294,7 +290,6 @@
       "verifiedOn": "0.52.0",
       "files": [
         "plugins/t3-composer/src/hidden-prompt-stack-cards.css",
-        "plugins/t3-composer/src/hidden-prompt-stack-cards.test.ts",
         "scripts/fixtures/bb-0.51-prompt-stack/own.html",
         "scripts/fixtures/bb-0.51-prompt-stack/captain.html",
         "scripts/fixtures/bb-0.51-prompt-stack/queue.html",
@@ -323,16 +318,13 @@
       "verifiedOn": "0.52.0",
       "files": [
         "plugins/source-control/src/app/composer-strip.css",
-        "plugins/source-control/src/app/styles.d.ts",
-        "plugins/source-control/src/app/composer-strip-layout.test.tsx"
+        "plugins/source-control/src/app/styles.d.ts"
       ],
       "probe": {
         "needed": null,
         "fixed": null
       },
-      "afterRemoval": [
-        "cd plugins/source-control && bun run typecheck && bun run test src/app/composer-strip.test.tsx"
-      ],
+      "afterRemoval": ["cd plugins/source-control && bun run typecheck && bun run test"],
       "verify": "In banner layout (thread column under about 1072px wide), show bb's pull request Merge and Source Control's Ship it together: they sit side by side at the strip's right edge with no gap between them beyond bb's own inset."
     },
     {
@@ -406,7 +398,7 @@
         "fixed": null
       },
       "afterRemoval": ["cd plugins/gtd-sidebar && bun run typecheck && bun run test"],
-      "verify": "Run plugins/gtd-sidebar/test/model-logo.test.ts without the block: 'shimmers until the model is known' and 'falls back to bb's mark' must pass when the whole file runs, not only alone."
+      "verify": "Without the block, reload bb with threads on several models in the sidebar. Each row's logo shimmers until its model is known, then shows the model's mark or bb's own, and none keeps shimmering."
     },
     {
       "id": "machines/footer-words",

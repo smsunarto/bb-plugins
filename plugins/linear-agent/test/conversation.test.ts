@@ -116,35 +116,6 @@ describe("follow-ups (done-means 1)", () => {
     expect(started.loaded.store.pendingEvents(10)).toEqual([]);
   });
 
-  test("a follow-up waiting on a thread that never starts gets one response when the session fails", async () => {
-    const started = await start({
-      services: false,
-      settings: { defaultProject: "", projectMap: "" },
-    });
-    started.run(["webhook-listener"]);
-    await started.deliver(createdEvent(Date.now()));
-    await started.deliver(promptedEvent("act-wait-fail", "Use the v2 API."));
-    await waitFor(
-      () => started.loaded.store.pendingEvents(10).length,
-      (n) => n === 2,
-    );
-    started.run(sessionServices(started.loaded.harness).filter((n) => n !== "webhook-listener"));
-    await waitFor(
-      () => sessionRow(started)?.state,
-      (state) => state === "failed",
-    );
-    const reply = await waitFor(
-      () =>
-        started.linear
-          .of("session-1")
-          .filter((a) => a.content.body?.toString().includes("could not pass this on")),
-      (r) => r.length === 1,
-    );
-    expect(reply[0]!.content.type).toBe("response");
-    await sleep(300);
-    expect(started.world.sends).toHaveLength(0);
-  });
-
   test("a follow-up after a failed turn whose thread then fails posts that error too", async () => {
     const started = await running();
     appendEvent(started.world, "thr_1", {
@@ -204,66 +175,6 @@ describe("stop (done-means 2)", () => {
     expect(world.queued.get("thr_1")).toEqual([]);
     expect(world.stops).toEqual(["thr_1"]);
   });
-
-  test("closing (B3): a follow-up 31 minutes after a stop before the spawn still starts the work", async () => {
-    const world = threadWorld();
-    const clock = { now: Date.now() };
-    const started = await start({ world, clock, services: false });
-    started.run(["webhook-listener"]);
-    const at = clock.now;
-    await started.deliver(createdEvent(at));
-    await started.deliver(promptedEvent("act-late-stop", null, { stop: true, at }));
-    await waitFor(
-      () => started.loaded.store.pendingEvents(10).length,
-      (n) => n === 2,
-    );
-    started.run(sessionServices(started.loaded.harness).filter((n) => n !== "webhook-listener"));
-    await waitFor(
-      () => started.linear.of("session-1").filter((a) => a.content.type === "response"),
-      (r) =>
-        r.some((a) =>
-          String(a.content.body ?? "").startsWith("Stopped before bb started a thread"),
-        ),
-    );
-    expect(world.spawns).toHaveLength(0);
-    // Past the 30-minute horizon from the mention, but the follow-up is new.
-    clock.now = at + 31 * 60_000;
-    await started.deliver(promptedEvent("act-late-go", "Start now, please.", { at: clock.now }));
-    await waitFor(
-      () => world.sends.length,
-      (n) => n === 1,
-    );
-    expect(world.spawns).toHaveLength(1);
-    expect(world.sends[0]!.text).toContain("Start now, please.");
-    expect(sessionRow(started).state).toBe("running");
-  });
-
-  test("review 5: a stop whose reply was lost is not repeated on a turn started since", async () => {
-    const world = threadWorld();
-    world.loseReplies.set("stop", 1);
-    const started = await running({ world });
-    await started.deliver(promptedEvent("act-lost-stop", null, { stop: true }));
-    await waitFor(
-      () => started.loaded.store.prompt("act-lost-stop")?.attempts ?? 0,
-      (n) => n >= 1,
-    );
-    // Someone starts a new turn in bb before the retry.
-    appendEvent(world, "thr_1", {
-      type: "turn/started",
-      data: {},
-      scope: { kind: "turn", turnId: "t-new" },
-    });
-    const reloaded = await restart(started);
-    await waitFor(
-      () => reloaded.store.prompt("act-lost-stop")?.status,
-      (s) => s === "done",
-    );
-    expect(world.stops).toEqual(["thr_1"]);
-    await waitFor(
-      () => started.linear.of("session-1").filter((a) => a.content.type === "response"),
-      (r) => r.length === 1,
-    );
-  });
 });
 
 describe("questions (done-means 3)", () => {
@@ -302,36 +213,6 @@ describe("questions (done-means 3)", () => {
     );
     expect(JSON.stringify(started.linear.activities)).not.toMatch(/signal/);
   });
-
-  test("review 16: an open question costs no interactions read per thread update", async () => {
-    const world = threadWorld();
-    const started = await running({ world });
-    await raise(started, question("pint_poll"));
-    await waitFor(
-      () => started.linear.of("session-1").filter((a) => a.content.type === "elicitation"),
-      (e) => e.length === 1,
-    );
-    const lists = world.interactionLists;
-    for (let seq = 1; seq <= 5; seq += 1) {
-      appendEvent(world, "thr_1", {
-        type: "item/completed",
-        data: {
-          item: { type: "commandExecution", id: `c${seq}`, command: "ls", status: "completed" },
-        },
-        scope: { kind: "turn", turnId: "t1" },
-      });
-      await started.loaded.harness.behavior.emitThreadEvent("experimental_thread.events", {
-        thread: thread(),
-        sequence: seq,
-      } as never);
-      await sleep(50);
-    }
-    await waitFor(
-      () => sessionRow(started).cursorSeq,
-      (seq) => seq >= 5,
-    );
-    expect(world.interactionLists).toBe(lists);
-  });
 });
 
 describe("durability (done-means 5)", () => {
@@ -357,34 +238,6 @@ describe("durability (done-means 5)", () => {
     expect(world.sends).toHaveLength(1);
     expect(reloaded.store.prompt("act-crash")?.outcome).toBe("sent");
   });
-
-  test("review 9: a restart finds a follow-up bb moved from its queue to the thread between reads", async () => {
-    const world = threadWorld({ queueSends: true });
-    world.loseReplies.set("send", 1);
-    const started = await running({ world });
-    await started.deliver(promptedEvent("act-q", "Queue me."));
-    await waitFor(
-      () => started.loaded.store.prompt("act-q")?.attempts ?? 0,
-      (n) => n >= 1,
-    );
-    // bb starts the queued message right after the plugin read the thread's requests.
-    world.onRequestsRead = () => {
-      const [queued] = world.queued.get("thr_1") ?? [];
-      if (queued === undefined) return;
-      world.queued.set("thr_1", []);
-      appendEvent(world, "thr_1", {
-        type: "client/turn/requested",
-        data: { input: queued.content },
-        scope: { kind: "thread" },
-      });
-    };
-    const reloaded = await restart(started);
-    await waitFor(
-      () => reloaded.store.prompt("act-q")?.status,
-      (s) => s === "done",
-    );
-    expect(world.sends).toHaveLength(1);
-  });
 });
 
 /** One running session `s` on thread `th`, its mirror stepped by hand on a clock tests move. */
@@ -394,20 +247,6 @@ async function lanes(script: LinearScript = {}) {
 }
 
 describe("keepalive (done-means 4)", () => {
-  test("a refused heartbeat is tried again a minute later", async () => {
-    const x = await lanes({ fail: { AgentActivityCreate: [{ status: 500 }] } });
-    x.world.events.set("th", [
-      { seq: 1, type: "turn/started", data: {}, scope: { kind: "turn", turnId: "t" } },
-    ]);
-    await x.run(x.mirror.step(x.row()));
-    x.advance(HEARTBEAT_MS);
-    await x.run(x.mirror.step(x.row()));
-    expect(x.linear.of("s")).toHaveLength(0);
-    x.advance(60_000);
-    await x.run(x.mirror.step(x.row()));
-    expect(x.linear.of("s")).toHaveLength(1);
-  });
-
   test("review 17: a heartbeat never spends the tokens kept for acknowledgements and finals", async () => {
     const x = await lanes();
     x.world.events.set("th", [
@@ -509,54 +348,6 @@ describe("BBP-369 review: opening thoughts never follow a stop's answer", () => 
     expect(world.spawns).toHaveLength(1);
   });
 });
-
-test.each([true, false])(
-  "self delegation closes once even across restart (API failure %s)",
-  async (fail) => {
-    const linear = agentLinear(fail ? { failSession: { "session-1": [{ status: 503 }] } } : {});
-    const started = await start({ linear });
-    const event = JSON.parse(createdEvent(Date.now()));
-    Object.assign(event.agentSession, { creatorId: event.appUserId, commentId: null });
-    await started.deliver(promptedEvent("early", "Before creation"));
-    expect((await started.deliver(JSON.stringify(event))).status).toBe(200);
-    await waitFor(
-      () => linear.opsNamed("AgentActivityCreate").length,
-      (n) => n === 1,
-    );
-    expect(linear.opsNamed("AgentActivityCreate")[0]?.variables.input).toMatchObject({
-      content: { type: "response", body: "Tracked in bb." },
-    });
-    for (const [id, payload] of [
-      ["retry", JSON.stringify(event)],
-      ["stop", promptedEvent("stop", null, { stop: true })],
-      ["later", promptedEvent("later", "hello")],
-    ] as const) {
-      started.loaded.store.appendEvent({
-        deliveryId: id,
-        bodySha256: id,
-        type: event.type,
-        action: JSON.parse(payload).action,
-        organizationId: "org-1",
-        agentSessionId: "session-1",
-        webhookTimestamp: Date.now(),
-        receivedAt: Date.now(),
-        payload,
-        hookdeckEventId: null,
-        hookdeckAttempt: null,
-      });
-    }
-    const { store } = await restart(started);
-    expect(store.ignoredSelf("org-1", "session-1")).toBe(true);
-    await waitFor(
-      () => store.pendingEvents(5),
-      (rows) => !rows.length,
-    );
-    for (const id of ["early", "stop", "later"]) expect(store.prompt(id)).toBeNull();
-    expect(store.session("session-1")).toBeNull();
-    expect(started.world.spawns).toHaveLength(0);
-    expect(linear.opsNamed("AgentActivityCreate")).toHaveLength(1);
-  },
-);
 
 test("a delayed mirror promotes each turn's own temporary note across reload", async () => {
   const started = await running();

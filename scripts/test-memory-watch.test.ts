@@ -42,17 +42,17 @@ test("it", () => { ${body} });
   return { status: result.status, output: result.stdout + result.stderr, dir: project };
 }
 
-/** Far over the 1 GB limit, yet harmless to the machine if the limit ever stops working. */
+/** Far over the 0.6 GB limit, yet harmless to the machine if the limit ever stops working. */
 const runaway = `const all = [];
 while (all.length < 128) all.push(Buffer.alloc(2 ** 25, 1));
 throw new Error("Nothing stopped this at 4 GB.");`;
 
 test("a run over its limit loses the worker at fault, and the other files finish", () => {
-  const { status, output } = run({ "runaway.test.js": runaway, "fine.test.js": "" }, "1");
+  const { status, output } = run({ "runaway.test.js": runaway, "fine.test.js": "" }, "0.6");
 
   expect(status, output).toBe(1);
-  expect(output).toMatch(/over its limit of 1 GB/);
-  expect(output).toContain("BB_TEST_MEMORY_GB=2 vp test run <file>");
+  expect(output).toMatch(/over its limit of 0.6 GB/);
+  expect(output).toContain("BB_TEST_MEMORY_GB=1.2 vp test run <file>");
   expect(output).toMatch(/Worker exited unexpectedly .*runaway\.test\.js/);
   expect(output).toMatch(/Test Files .*1 passed/);
 });
