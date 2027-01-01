@@ -138,6 +138,21 @@ function panelPage(
 
 type Rgb = [number, number, number];
 
+/** Captures a PNG screenshot, retrying transient headless Chromium compositor errors under load. */
+async function screenshotBase64(page: Awaited<ReturnType<Browser["newPage"]>>): Promise<string> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return (await page.screenshot()).toString("base64");
+    } catch (error) {
+      if (attempt === 2 || !String(error).includes("Unable to capture screenshot")) throw error;
+      await page.evaluate(
+        () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+      );
+    }
+  }
+  throw new Error("unreachable");
+}
+
 /** Renders `html` and reads the colour of each pixel whose top-left corner is listed. */
 async function samplePixels(
   html: string,
@@ -150,7 +165,7 @@ async function samplePixels(
     : await browser.newPage({ viewport: { width: 1000, height: HEIGHT }, deviceScaleFactor });
   try {
     await page.setContent(html);
-    const png = (await page.screenshot()).toString("base64");
+    const png = await screenshotBase64(page);
     const colours = await page.evaluate(
       async ({ png, points }) => {
         const image = new Image();
@@ -365,7 +380,7 @@ test("draws nothing over the page with the right panel closed", async () => {
   // a split drops it. Both must paint exactly what a page without a panel does.
   const shot = async (html: string) => {
     await sharedPage.setContent(html);
-    return (await sharedPage.screenshot()).toString("base64");
+    return screenshotBase64(sharedPage);
   };
   const host = HOSTS["single thread"];
   const closed = (handle: string) =>
