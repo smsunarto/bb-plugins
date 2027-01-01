@@ -1,10 +1,10 @@
 /**
  * Captain's view of its tasks: Linear issues, read and written through the
- * `scott-tasks` plugin. `native-tasks.ts` implements it over `tasks-v2.ts`,
+ * `linear-agent` plugin. `native-tasks.ts` implements it over `tasks-v2.ts`,
  * the only module that calls the plugin.
  */
 
-export const TASKS_PLUGIN_ID = "scott-tasks";
+export const TASKS_PLUGIN_ID = "linear-agent";
 export const TASKS_DEADLINE_MS = 10_000;
 
 /** One bound repo of one Captain, as the project its tasks live in. */

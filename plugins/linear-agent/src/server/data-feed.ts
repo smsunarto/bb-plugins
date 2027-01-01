@@ -1,7 +1,15 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { change } from "./data-contract.ts";
+import { PLUGIN_ID } from "./settings.ts";
 import type { NewEvent, Store } from "./store.ts";
+
+/** One delivery to a subscriber. A gap in `seq` means changes it was never told about. */
+export interface FeedNotice {
+  feedEpoch: string;
+  seq: number;
+  changes: z.infer<typeof change>[];
+}
 
 const payload = z.object({
   data: z.object({
@@ -14,8 +22,9 @@ const payload = z.object({
 
 /** Subscriptions are idempotent per installation and SDK caller. Renew on
  * reload of either plugin. Delivery is a hint, never a grant or a receipt.
- * The subscriber checks the linear-agent caller on linearDataChanged. */
-export function dataFeed(bb: BbPluginApi, store: Store) {
+ * This plugin's own issue cache is told in process through `own`. Another
+ * plugin gets the linearDataChanged RPC and checks the linear-agent caller. */
+export function dataFeed(bb: BbPluginApi, store: Store, own: (notice: FeedNotice) => void) {
   const feedEpoch = crypto.randomUUID();
   type Subscriber = {
     org: string;
@@ -45,13 +54,16 @@ export function dataFeed(bb: BbPluginApi, store: Store) {
       listener.inFlight = true;
       try {
         if (!store.installation(org)) return;
-        await bb.sdk.plugins.callRpc({
-          pluginId,
-          method: "linearDataChanged",
-          input: { feedEpoch, seq: listener.seq, changes },
-          outputSchema: z.unknown(),
-          signal: AbortSignal.timeout(5000),
-        });
+        const notice: FeedNotice = { feedEpoch, seq: listener.seq, changes };
+        if (pluginId === PLUGIN_ID) own(notice);
+        else
+          await bb.sdk.plugins.callRpc({
+            pluginId,
+            method: "linearDataChanged",
+            input: { ...notice },
+            outputSchema: z.unknown(),
+            signal: AbortSignal.timeout(5000),
+          });
       } catch {
         bb.log.debug("Linear change notification missed");
       } finally {

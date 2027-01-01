@@ -7,6 +7,8 @@ import { Effect } from "effect";
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import { migrate } from "./migrate.ts";
 import { dataProbe, type ProbeData } from "./data-probe.ts";
+import type { Cache } from "./issues/cache.ts";
+import { issueCommands } from "./issues/cli.ts";
 import { Linear } from "./linear.ts";
 import type { TunnelState, TunnelStatus } from "./hookdeck.ts";
 import { isWorking, pendingWrites, type SessionRow } from "./session-store.ts";
@@ -28,6 +30,8 @@ export interface ReplayStatus {
 
 export interface CliDeps {
   data: ProbeData;
+  /** The task API's cache, which `bb linear issue` reads and writes through. */
+  issues: Cache;
   appUrl: () => string | null;
   getThread: (threadId: string) => Promise<{ projectId: string }>;
   runtime: PluginRuntime<Linear>;
@@ -384,8 +388,10 @@ export function linearCli(deps: CliDeps) {
   } as const;
   return defineCli({
     name: "linear",
-    summary: "Install bb as a Linear agent and inspect its webhook ingress",
+    summary:
+      "Work with Linear issues, install bb as a Linear agent, and inspect its webhook ingress",
     commands: {
+      ...issueCommands(deps.issues),
       "migrate apply": cliCommand({
         summary: "Import a sealed Tasks export",
         options: {

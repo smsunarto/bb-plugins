@@ -542,26 +542,17 @@ describe("t3-composer prompt suggestion UI", () => {
       expect(node?.textContent).toContain("run the tests");
       return node as HTMLElement;
     });
-    // The accept control lives in the action row, never inside the editor ghost overlay.
     expect(overlay.querySelector("button")).toBeNull();
-    const actionRow = rendered.container.querySelector("[data-promptbox-action-row]");
-    const tabButton = actionRow?.querySelector('[data-prompt-suggestion-accept="tab"]');
-    expect(tabButton?.textContent).toBe("⇥ Tab");
-    expect(tabButton?.getAttribute("aria-label")).toContain("Tab");
-    expect(tabButton?.nextElementSibling?.hasAttribute("data-promptbox-submit-group")).toBe(true);
-    // app.css keys the fine-pointer one-line row on this attribute.
-    expect(actionRow?.getAttribute("data-prompt-suggestion-offered")).toBe("tab");
+    expect(rendered.container.querySelector("[data-prompt-suggestion-accept]")).toBeNull();
 
     await rendered.setComposerText("h");
 
     await waitFor(() => {
       expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
-      expect(rendered.container.querySelector("[data-prompt-suggestion-accept]")).toBeNull();
-      expect(actionRow?.hasAttribute("data-prompt-suggestion-offered")).toBe(false);
     });
   });
 
-  it("puts the Tab hint between an idle microphone and Send", async () => {
+  it("keeps the action row as it is without a suggestion", async () => {
     const { rendered } = await mountThreadComposer({
       enabled: true,
       suggestion: sampleSuggestion,
@@ -584,17 +575,17 @@ describe("t3-composer prompt suggestion UI", () => {
         },
       },
     });
+    const ghost = () => rendered.container.querySelector("[data-prompt-suggestion]");
+    await waitFor(() => expect(ghost()).not.toBeNull());
 
-    const actionRow = rendered.container.querySelector("[data-promptbox-action-row]");
-    const tabButton = await waitFor(() => {
-      const btn = actionRow?.querySelector('[data-prompt-suggestion-accept="tab"]');
-      expect(btn).not.toBeNull();
-      return btn!;
-    });
-    const mic = actionRow?.querySelector("[data-t3-composer-voice]");
-    expect(mic).not.toBeNull();
-    expect(tabButton.previousElementSibling).toBe(mic);
-    expect(tabButton.nextElementSibling?.hasAttribute("data-promptbox-submit-group")).toBe(true);
+    const actionRow = rendered.container.querySelector("[data-promptbox-action-row]")!;
+    const mic = actionRow.querySelector("[data-t3-composer-voice]");
+    expect(mic?.nextElementSibling?.hasAttribute("data-promptbox-submit-group")).toBe(true);
+    const offered = actionRow.outerHTML;
+
+    fireEvent.keyDown(rendered.container.querySelector(".ProseMirror")!, { key: "Escape" });
+    await waitFor(() => expect(ghost()).toBeNull());
+    expect(actionRow.outerHTML).toBe(offered);
   });
 
   it("renders the Use button in the action row beside Send on coarse pointers and accepts on tap", async () => {
@@ -615,10 +606,10 @@ describe("t3-composer prompt suggestion UI", () => {
 
     expect(rendered.container.querySelector("[data-prompt-suggestion] button")).toBeNull();
     expect(tapButton.textContent).toBe("Use");
+    // Tab is no way to accept here, so nothing says that it is.
+    expect(rendered.container.querySelector("[aria-describedby]")).toBeNull();
     expect(tapButton.getAttribute("aria-label")).toContain("Use");
     expect(tapButton.nextElementSibling?.hasAttribute("data-promptbox-submit-group")).toBe(true);
-    // Touch keeps its own row rules; only the fine-pointer hint makes the row one line.
-    expect(actionRow?.getAttribute("data-prompt-suggestion-offered")).toBe("tap");
 
     fireEvent.click(tapButton);
     await waitFor(() => {

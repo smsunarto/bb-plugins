@@ -41,7 +41,7 @@ function failed(code: Code, message: string, unknown = false, cause?: unknown): 
 }
 
 /**
- * What this client knows about a failure beyond its wire code: the Tasks plugin
+ * What this client knows about a failure beyond its wire code: Linear Agent
  * is not installed, not running, not set to Linear or another version than
  * Captain needs, or it restarted since the last call.
  */
@@ -220,7 +220,7 @@ async function send(
   } catch (cause) {
     const gone = pluginGone(cause);
     if (gone !== undefined) {
-      const message = `the Tasks plugin (scott-tasks) is ${gone === "missing" ? "not installed" : "not running"}`;
+      const message = `the Linear Agent plugin (linear-agent) is ${gone === "missing" ? "not installed" : "not running"}`;
       return faulted(gone, failed("unavailable", message, false, cause));
     }
     const code = transportCode(deadline.signal.aborted, signal.aborted, write);
@@ -231,7 +231,7 @@ async function send(
   }
 }
 
-/** The typed `scott-tasks` client. One instance per plugin lifetime; invalidate it on reload. */
+/** The typed `linear-agent` client. One instance per plugin lifetime; invalidate it on reload. */
 export function selectTasksClient(
   bb: Host,
   _contract: "v2",
@@ -280,7 +280,7 @@ export function selectTasksClient(
         "version",
         failed(
           "incompatible",
-          "Require Tasks 2 with " +
+          "Require task API 2 with " +
             capabilities.join(", ") +
             "; observed " +
             JSON.stringify(version),
@@ -362,7 +362,7 @@ export function selectTasksClient(
         reset();
         return faulted(
           "restarted",
-          failed("incompatible", "Tasks generation changed; renegotiate"),
+          failed("incompatible", "task API generation changed; renegotiate"),
         );
       }
       if (blocked !== undefined && blockedGeneration !== undefined && next !== blockedGeneration) {

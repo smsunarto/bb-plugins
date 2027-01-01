@@ -1090,6 +1090,25 @@ button.gtd-disclosure,
     background: var(--state-hover);
   }
 }
+/* A moved icon rides above the rail while its place there stays open. Nothing
+   lights up under the pointer on the way. */
+.gtd-tile[data-gtd-lifted] {
+  opacity: 0;
+}
+[data-gtd-rail-dragging] {
+  cursor: grabbing;
+}
+[data-gtd-rail-dragging] > .gtd-tile {
+  pointer-events: none;
+}
+.gtd-tile.gtd-rail-lifted {
+  width: 100%;
+  height: 100%;
+  /* The accent is see-through in the dark theme, and the icon passes over others. */
+  background: linear-gradient(var(--sidebar-accent) 0 0), var(--sidebar);
+  box-shadow: var(--shadow-md);
+  cursor: grabbing;
+}
 /* New thread, the header's main action, after Linear's compose button: a white
    disc with a dark glyph. Dark takes the theme's white, its ink, dimmed a step
    so it doesn't glare on the dark header, and needs no ring; Light takes the
@@ -1152,6 +1171,9 @@ button.gtd-disclosure,
 .gtd-rail-scroll {
   height: 100%;
   overflow-y: auto;
+  /* A dropped icon already stands where the drag drew it, so the browser must
+     not scroll to make up for its move. */
+  overflow-anchor: none;
   scrollbar-width: none;
 }
 .gtd-rail-scroll::-webkit-scrollbar {

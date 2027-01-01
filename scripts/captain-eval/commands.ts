@@ -105,7 +105,7 @@ const protectedPath = (path: string) =>
   );
 
 function attachment(s: Session, argv: string[]) {
-  const id = argv[4] ?? "";
+  const id = argv[5] ?? "";
   const text = s.uploads.get(id);
   const path = option(argv, "--out");
   if (text === undefined || !path) return missing("attachment or --out path");
@@ -147,7 +147,8 @@ function bb(s: Session, thread: string, argv: string[]) {
     s.host.updateThread(id, { archivedAt: s.host.now() });
     return result("archive", "Archived " + id, 0, true);
   }
-  if (name === "tasks attachment" && id === "get") return attachment(s, argv);
+  if (name === "linear issue" && argv.slice(3, 5).join(" ") === "attachment get")
+    return attachment(s, argv);
   return denied("bb " + name);
 }
 

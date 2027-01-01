@@ -4,6 +4,11 @@
 
 ### Minor Changes
 
+- Move the rail's pinned icons, Search and Source Control included: Cmd-drag one
+  (Ctrl-drag off macOS), or press Option/Alt+Up or Down while it has focus. Home
+  stays first and More last. The order is bb's own navigation order, so it follows
+  you to every window and to the Capy List navigation. Until you move an icon, the
+  rail looks as before. Desktop only.
 - Select several threads and act on them together. Shift-click takes a range,
   Cmd/Ctrl-Shift-click adds or removes one, and a project's or group's header
   takes all of its threads. Right-click the selection to settle, snooze, pin,

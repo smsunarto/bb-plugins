@@ -271,47 +271,6 @@
   }
 }
 
-/* Accept hint beside Send while a ghost prompt suggestion is shown. The outer
-   button stays rectangular for corner hit-testing; the inner span paints the pill. */
-[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept] {
-  height: 28px;
-  min-height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 2px;
-  background-color: transparent;
-  box-shadow: none;
-}
-
-[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept-pill] {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 28px;
-  padding: 0 8px;
-  border: var(--t3-composer-ring-width) solid var(--t3-composer-hairline);
-  border-radius: 9999px;
-  background-color: transparent;
-  color: var(--muted-foreground);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1;
-  white-space: nowrap;
-  transition:
-    background-color 150ms,
-    color 150ms;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  [data-t3-composer][data-promptbox]
-    [data-prompt-suggestion-accept]:hover
-    [data-prompt-suggestion-accept-pill] {
-    background-color: var(--state-hover);
-    color: var(--foreground);
-  }
-}
-
 [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu] svg {
   width: 18px;
   height: 18px;
@@ -791,70 +750,6 @@
   }
 }
 
-/* While a fine pointer's Tab hint shows, keep the action row on one line and let the
-   model label truncate, so the hint never adds a row. The hint shows only where the row
-   would be one line without it: above 340px, or above 376px once the effort pill carries
-   Fast or Daybreak glyphs (up to 28px more). Both hold the widest labels, "Extra High"
-   beside "Edits", plus a 4px gap for one empty plugin action (Agentation's anchor), with
-   3px to spare. Where the hint hides these rules lapse too, so the row lays out as with
-   no suggestion; Tab still accepts.
-   PromptBoxToolbar marks the row "tab" only for fine pointers; touch keeps its own rules. */
-@container t3-composer (width > 340px) {
-  [data-t3-composer][data-promptbox]
-    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]:not(
-      :has([data-t3-traits-trigger] > :is([data-t3-traits-speed], [data-t3-traits-agent-switch]))
-    ),
-  [data-t3-composer][data-promptbox]
-    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]:not(
-      :has([data-t3-traits-trigger] > :is([data-t3-traits-speed], [data-t3-traits-agent-switch]))
-    )
-    > [data-promptbox-expanded-only][data-promptbox-standard-actions] {
-    flex-wrap: nowrap;
-  }
-
-  [data-t3-composer][data-promptbox]
-    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]:not(
-      :has([data-t3-traits-trigger] > :is([data-t3-traits-speed], [data-t3-traits-agent-switch]))
-    )
-    [data-t3-composer-controls]
-    button[data-t3-model-picker-trigger] {
-    min-width: 48px;
-  }
-}
-
-@container t3-composer (width > 376px) {
-  [data-t3-composer][data-promptbox]
-    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"],
-  [data-t3-composer][data-promptbox]
-    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]
-    > [data-promptbox-expanded-only][data-promptbox-standard-actions] {
-    flex-wrap: nowrap;
-  }
-
-  [data-t3-composer][data-promptbox]
-    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]
-    [data-t3-composer-controls]
-    button[data-t3-model-picker-trigger] {
-    min-width: 48px;
-  }
-}
-
-@container t3-composer (max-width: 340px) {
-  [data-t3-composer][data-promptbox] [data-prompt-suggestion-accept="tab"] {
-    display: none;
-  }
-}
-
-@container t3-composer (max-width: 376px) {
-  [data-t3-composer][data-promptbox]
-    [data-promptbox-action-row]:has(
-      [data-t3-traits-trigger] > :is([data-t3-traits-speed], [data-t3-traits-agent-switch])
-    )
-    [data-prompt-suggestion-accept="tab"] {
-    display: none;
-  }
-}
-
 /* The model's much larger shrink factor lets it give way first without
    a stray ellipsis on effort. At the model's floor truncate the effort
    word; its tooltip carries the full label. */
@@ -1119,6 +1014,8 @@
     background-clip: padding-box;
   }
 
+  /* Use, beside Send while a prompt suggestion is offered on touch. The outer button stays
+     rectangular for corner hit-testing; the inner span paints the pill. */
   [data-t3-composer][data-promptbox] [data-prompt-suggestion-accept] {
     height: 48px;
     min-height: 48px;
@@ -1128,9 +1025,13 @@
     border: 0;
     border-radius: 2px;
     background-color: transparent;
+    box-shadow: none;
   }
 
   [data-t3-composer][data-promptbox] [data-prompt-suggestion-accept-pill] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     height: 40px;
     min-width: 40px;
     padding: 0 12px;
@@ -1143,6 +1044,7 @@
     font-size: 14px;
     font-weight: 500;
     line-height: 20px;
+    white-space: nowrap;
   }
 
   [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu],

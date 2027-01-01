@@ -21,7 +21,8 @@ import {
   type DataResult,
 } from "./data-contract.ts";
 
-import { parseProjectMap, type Settings } from "./settings.ts";
+import type { DataCall } from "./issues/data.ts";
+import { parseProjectMap, PLUGIN_ID, type Settings } from "./settings.ts";
 import { stateMap } from "./state-map.ts";
 type DataContext = Pick<
   ExperimentalPluginRpcHandlerContext,
@@ -684,8 +685,21 @@ export function registerDataRpc(
   }
   const handlers = methods();
   bb.rpc.register(dataContract, handlers, { experimental_discoverable: false });
+  /** A data method for this plugin's own issue API: what its RPC does, without the trip through bb. */
+  const call: DataCall = async (name, input, signal) => {
+    // bb parses an RPC's input before its handler runs; nothing has been sent when this refuses.
+    const parsed = dataContract[name].input.safeParse(input);
+    if (!parsed.success)
+      return { ok: false, code: "invalid", retryable: false, retryAfterMs: null } satisfies Failure;
+    const handler = handlers[name] as (input: unknown, ctx: DataContext) => unknown;
+    return handler(parsed.data, {
+      experimental_signal: signal,
+      experimental_caller: { kind: "plugin", pluginId: PLUGIN_ID },
+    });
+  };
   return {
     handlers,
+    call,
     maxWebhookSeq: store.maxWebhookSeq,
     delegationEvidence: store.delegationEvidence,
     headroom: (org: string) => runtime.run(Linear.use((l) => l.dataHeadroom(org))),

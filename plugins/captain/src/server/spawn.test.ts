@@ -89,7 +89,7 @@ describe("crew seed prompt and title", () => {
       ## Attachments
 
       - delegation-notes.md · 01J00000000000000000000006
-        Fetch with: bb tasks attachment get 01J00000000000000000000006 --out <path>
+        Fetch with: bb linear issue attachment get 01J00000000000000000000006 --out <path>
 
       ## Recent comments
 
@@ -133,7 +133,7 @@ describe("crew seed prompt and title", () => {
     );
     const blank = buildSeedPrompt({ ...base, reportContract: "   " });
     expect(blank).not.toContain("## Report-back contract");
-    expect(blank).not.toContain("bb tasks update CRW-1 --status in_review");
+    expect(blank).not.toContain("bb linear issue update CRW-1 --status in_review");
     expect(blank.split(/^## /mu).at(-1)?.trim()).toBe("Additional instructions\n\nFollow crew.md.");
   });
 

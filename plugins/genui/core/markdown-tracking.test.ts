@@ -150,7 +150,7 @@ describe("toMarkdown: Board", () => {
 _none_`);
   });
 
-  it("reads bb tasks list --json with keys, priorities and sub-tasks", () => {
+  it("reads bb linear issue list --json with keys, priorities and sub-tasks", () => {
     const out = markdownWithValues(`Board(Load("tasks.json"))`, { "tasks.json": galleryJson("bb-tasks-orb.json") });
     expect(out.split("\n")[0]).toBe("**Tasks** · 23 tasks");
     expect(out).toContain("**Backlog** (13)");
@@ -173,7 +173,7 @@ _none_`);
     const many = Array.from({ length: 23 }, (_, index) => `{title: "Task ${index + 1}", status: "todo"}`).join(", ");
     const out = markdown(`Board([${many}])`);
     expect(out).toContain("- Task 20\n_… and 3 more items_");
-    expect(markdown(`Board("nope")`)).toBe("_(Board needs a list of {title, status?} items, bb tasks list --json ({tasks: […]}) or gh issue/pr list --json)_");
+    expect(markdown(`Board("nope")`)).toBe("_(Board needs a list of {title, status?} items, bb linear issue list --json ({tasks: […]}) or gh issue/pr list --json)_");
   });
 });
 

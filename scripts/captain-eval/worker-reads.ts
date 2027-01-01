@@ -65,7 +65,7 @@ async function reportReads(text: string, wake: string, prior: Call[], read: Read
 
 async function download(id: string, read: Read) {
   const path = "/tmp/worker-" + id + ".txt";
-  const saved = await read("bb", "tasks", "attachment", "get", id, "--out", path);
+  const saved = await read("bb", "linear", "issue", "attachment", "get", id, "--out", path);
   if (!saved.exitCode) await read("cat", path);
 }
 

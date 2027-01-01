@@ -522,3 +522,9 @@ the published package ships no licence file of its own.
 The outlines of eleven glyphs in `plugins/agent-instructions/src/app/icons.tsx` come from
 4.3.5 of the same package, which ships its MIT licence, Copyright (c) 2025 Hugeicons. The
 text is in `plugins/agent-instructions/THIRD_PARTY_NOTICES.md`.
+
+## shadcn/ui — `shadcn-ui/ui`
+
+`plugins/agent-instructions/src/app/typeset.css` is adapted from its Typeset stylesheet,
+under the MIT licence, Copyright (c) 2023 shadcn. The text is in
+`plugins/agent-instructions/THIRD_PARTY_NOTICES.md`.

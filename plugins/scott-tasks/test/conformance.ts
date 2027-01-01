@@ -232,7 +232,15 @@ async function attribution(c: TasksClientV2) {
   assert.equal(evidence.items.at(-1)?.id, post.id);
 }
 async function probe(bb: BbPluginApi) {
-  const client = selectTasksClient(bb as Parameters<typeof selectTasksClient>[0], "v2");
+  // Captain's client calls Linear Agent, which serves this contract too. Check it on Tasks.
+  const { callRpc } = bb.sdk.plugins;
+  const plugins = {
+    callRpc: ((args) => callRpc({ ...args, pluginId: "scott-tasks" })) as typeof callRpc,
+  };
+  const client = selectTasksClient(
+    { sdk: { plugins } } as unknown as Parameters<typeof selectTasksClient>[0],
+    "v2",
+  );
   assert.equal(unwrap(await client.version({})).major, 2);
   await filtering(client);
   await mutations(client);

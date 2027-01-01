@@ -114,7 +114,7 @@ An opened item has one white button too: the answer the Captain recommends, or o
 
 **While it loads** the banner draws nothing it has not read, and no shimmer.
 
-- **The lists** come up as soon as the questions, the crew and the updates are read. Tasks that come later leave the list on show where it is. While the Tasks plugin still loads some, for up to a minute after bb starts, Running shows those it has, and the banner reads the rest again by itself.
+- **The lists** come up as soon as the questions, the crew and the updates are read. Tasks that come later leave the list on show where it is. While the Linear Agent plugin still loads some, for up to a minute after bb starts, Running shows those it has, and the banner reads the rest again by itself.
 - **A change** has its button from the first draw: Ship, or Review where the question itself knows that Ship can lead nowhere. Opened, it also shows its size, its path and its review; the checks and View diff come with the live review, or with the reason it could not be read. The Overview shimmers in their places. None of these moves Ship.
 
 In Running the lit bar and the word say what the task waits for:
@@ -381,7 +381,7 @@ To review and ship tasks of several repos in one bb project:
 
 ## Requirements
 
-- **Linear, where Captain keeps its tasks:** connect it with `bb linear install` and allow at least one team, then run `bb plugin enable scott-tasks` and `bb plugin config scott-tasks set backend linear`. Without it Captain still starts; `new` and every task command refuse, and Captain settings says what is missing. While Linear or the Tasks plugin is only out of reach for a moment, both say so and when to retry. `repo add` refuses while Linear cannot be read, and adds a repo with no team as unbound. A bb whose Captains still keep their tasks in local Tasks is left untouched: every command says how to go on.
+- **Linear, where Captain keeps its tasks:** connect it with `bb linear install` and allow at least one team. The Linear Agent plugin (`linear-agent`) serves them; nothing else is needed. Without it Captain still starts; `new` and every task command refuse, and Captain settings says what is missing. While Linear or that plugin is only out of reach for a moment, both say so and when to retry. `repo add` refuses while Linear cannot be read, and adds a repo with no team as unbound. A bb whose Captains still keep their tasks in local Tasks is left untouched: every command says how to go on.
 - Push notifications, optional: without it `new` warns and continues.
 - bb's built-in Automations plugin, for routines. `routine add` refuses while it does not answer.
 

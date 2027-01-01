@@ -655,7 +655,7 @@ function uploadToLinear(s: FakeHostState, method: string, input: AnyRec) {
 }
 type LinearHandler = (s: FakeHostState, i: AnyRec, signal?: AbortSignal) => unknown;
 
-/** The Tasks plugin on its Linear backend, as Captain calls it, over `host.tasks`. */
+/** Linear Agent's task API, as Captain calls it, over `host.tasks`. */
 const LINEAR_HANDLERS: Record<string, LinearHandler> = {
   version: () => ({ ok: true, major: 2, minor: 0, capabilities: [...capabilities] }),
   listTeams: (s, i) => {
@@ -787,7 +787,7 @@ const LINEAR_HANDLERS: Record<string, LinearHandler> = {
 async function runTasksRpc(s: FakeHostState, wire: string, input: AnyRec, signal?: AbortSignal) {
   const method = wire.startsWith("v2") ? wire[2]!.toLowerCase() + wire.slice(3) : wire;
   s.tasks.calls.push({ method, input });
-  if (s.tasks.down) throw new Error("plugin scott-tasks is not loaded");
+  if (s.tasks.down) throw new Error("plugin linear-agent is not loaded");
   if (s.tasks.failing.has(method) || s.tasks.failing.has(`${method}:${String(input.teamId)}`))
     throw new Error(`${method} is failing`);
   const handler = LINEAR_HANDLERS[method];
@@ -1261,11 +1261,12 @@ const PLUGIN_RPC: Record<
   string,
   (s: FakeHostState, method: string, i: AnyRec, signal?: AbortSignal) => unknown
 > = {
-  "linear-agent": (s, m, i) =>
-    s.int.opt.linear ? s.int.opt.linear(m, i) : uploadToLinear(s, m, i),
+  "linear-agent": (s, m, i, sig) => {
+    if (m.startsWith("data"))
+      return s.int.opt.linear ? s.int.opt.linear(m, i) : uploadToLinear(s, m, i);
+    return s.int.opt.v2 ? s.int.opt.v2.handle(m, i) : runTasksRpc(s, m, i, sig);
+  },
   automations: (s, m, i) => s.automations.call(m, i),
-  "scott-tasks": (s, m, i, sig) =>
-    s.int.opt.v2 ? s.int.opt.v2.handle(m, i) : runTasksRpc(s, m, i, sig),
   "account-pool": (s) => {
     if (s.pool.status === null) throw new Error("plugin account-pool is not loaded");
     return { accepting: true, ...s.pool.status };

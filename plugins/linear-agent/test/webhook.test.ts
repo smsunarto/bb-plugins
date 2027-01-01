@@ -461,7 +461,9 @@ test.each([false, true])(
     });
     disposers.push(() => harness.lifecycle.dispose());
     seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
-    const feed = dataFeed(bb, store);
+    const feed = dataFeed(bb, store, () => {
+      throw new Error("another plugin's changes are not this plugin's own");
+    });
     feed.subscribe("org-1", "consumer");
     const append = (id: string) =>
       feed.append({
