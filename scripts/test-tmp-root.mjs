@@ -22,6 +22,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Worker } from "node:worker_threads";
 
 const MARKER = "BB_TEST_TMP_ROOT";
 const PREFIX = "bbt-";
@@ -124,12 +125,43 @@ function restoreEnv(name, value) {
   else process.env[name] = value;
 }
 
+/** A full run with 4 workers peaks at 2.5 GB. GitHub's test machine has 16 GB. */
+const MEMORY_GB = 8;
+
+function readMemoryLimit() {
+  const limitGb = Number(process.env.BB_TEST_MEMORY_GB || MEMORY_GB);
+  if (!Number.isFinite(limitGb) || limitGb <= 0)
+    throw new Error("BB_TEST_MEMORY_GB must be a number of gigabytes above 0.");
+  return limitGb;
+}
+
+/** Watches the whole run's memory. Returns the function that ends the watch. */
+function limitMemory(limitGb) {
+  const watch = new Worker(new URL("./test-memory-watch.mjs", import.meta.url), {
+    workerData: { limitGb },
+  });
+  const stops = [];
+  watch.on("message", (text) => stops.push(text));
+  watch.unref();
+  return async () => {
+    await watch.terminate();
+    // Again below Vitest's summary, where a reader of the last lines finds it.
+    for (const text of stops) console.error(text);
+  };
+}
+
 // Setup modules can be loaded separately by each project in the same process.
 const RUN = Symbol.for("bb-plugins.test-run");
 export default function setup() {
   if (!globalThis[RUN]) {
+    const limitGb = readMemoryLimit(); // Before the claim, which a throw would leave behind.
     const release = claimTestTmpRoot();
-    globalThis[RUN] = { projects: 0, release, teardown: experimental_sandboxTempDir() };
+    globalThis[RUN] = {
+      projects: 0,
+      release,
+      endWatch: limitMemory(limitGb),
+      teardown: experimental_sandboxTempDir(),
+    };
   }
   const run = globalThis[RUN];
   run.projects++;
@@ -137,6 +169,7 @@ export default function setup() {
     if (--run.projects !== 0) return;
     delete globalThis[RUN];
     try {
+      await run.endWatch();
       await run.teardown();
     } finally {
       run.release?.();

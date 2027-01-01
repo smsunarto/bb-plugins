@@ -16,6 +16,7 @@ export const cachedLibraries = [
 
 export const tests = {
   globalSetup: [resolve(import.meta.dirname, "scripts/test-tmp-root.mjs")],
+  setupFiles: [resolve(import.meta.dirname, "scripts/test-assert-guard.mjs")],
   clearMocks: false,
   isolate: true,
   testTimeout: 30_000,
@@ -53,7 +54,7 @@ export function workspace(root: string, alias?: { find: RegExp; replacement: str
       name,
       include: ["**/*.test.{ts,tsx,js,jsx,mjs}"],
       exclude: ["**/node_modules/**", "**/dist/**", "**/vendor/**"],
-      setupFiles: setup[name] ? [setup[name]] : [],
+      setupFiles: [...tests.setupFiles, ...(setup[name] ? [setup[name]] : [])],
       environment: name === "markdown-editor" ? "jsdom" : "node",
     },
     run: {
