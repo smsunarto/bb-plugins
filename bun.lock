@@ -505,6 +505,7 @@
       "devDependencies": {
         "@bb-plugins/testing": "workspace:*",
         "@bb-plugins/ui": "workspace:*",
+        "@smsunarto/bb-plugin-captain": "workspace:*",
         "@testing-library/react": "catalog:",
         "@types/node": "catalog:",
         "@types/react": "catalog:",

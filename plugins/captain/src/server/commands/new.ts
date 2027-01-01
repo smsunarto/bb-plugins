@@ -292,7 +292,7 @@ async function spawnCaptain(deps: CommandDeps, planned: Plan, projectId: string)
     model: "claude-opus-5-6",
     reasoningLevel: "high",
     // The user's call: Captains run unattended, and auto mode's classifier
-    // refused their own `bb tasks show`.
+    // refused their own `bb linear issue show`.
     permissionMode: "full",
     // Its plugin metadata marks it as a Captain, so the title is the name alone.
     title: planned.name,

@@ -295,7 +295,8 @@ test("verified readbacks of downloaded files work without access to outside file
     await t.io.command(
       cmd(
         "bb",
-        "tasks",
+        "linear",
+        "issue",
         "attachment",
         "get",
         "00000000-0000-4000-8000-000000000500",

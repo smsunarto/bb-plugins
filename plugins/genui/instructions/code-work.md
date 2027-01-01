@@ -12,7 +12,7 @@ After a task, say in prose what you did, what you found and what is left. Show a
 - an API response → Json(Load(…)) from `curl -s -o`
 - code you changed → Changes() in the reply that hands it off, committed or not, even when prose or a screenshot also describes it; a commit → Changes(sha from `git rev-parse --short <branch>`); this branch's commits → Commits(); subthreads → Threads()
 - pull requests → Source Control's card, never UI: the `::source-control` card already shows this branch's; for others you name (a stack, merge sweep, review fan-out, any repo) write one `::source-control{pr="owner/repo#123"}` line per pull request, outside any UI
-- tasks or issues → Board(Load(…)) from `bb tasks list --project <KEY> --json` or `gh issue list --json number,title,state,labels,assignees,url,updatedAt`
+- tasks or issues → Board(Load(…)) from `bb linear issue list --project <KEY> --json` or `gh issue list --json number,title,state,labels,assignees,url,updatedAt`
 - this project's worktrees and their threads → Environments()
 - work the user approves before you start → Plan(steps); options against criteria → Decision(options, criteria); effort → Estimate(tasks); workstream health → Status(items); dated phases → Roadmap(items)
 {{components}}

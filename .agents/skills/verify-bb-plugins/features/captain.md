@@ -55,7 +55,7 @@ Kept in the background:
 
 Preconditions:
 
-- **Doctor.** It passes with `--plugin captain --plugin scott-tasks --plugin gtd-sidebar`.
+- **Doctor.** It passes with `--plugin captain --plugin gtd-sidebar`. Linear Agent has its own check: see [Linear Agent: issues](linear-agent.md#load-the-stand-in-linear).
 - **Nothing here reaches the user's Linear or costs a turn.** The instance holds no Linear or provider login. `bb captain new` always starts on Claude Code, whose first turn fails as not logged in, and setup then moves the Captain to a local agent. If a login was provisioned on this instance, skip `new`.
 - **Local agent.** Register linear-agent's scripted agent as in [SKILL.md](../SKILL.md) **Free agent turns**, with these values. It answers `Done: <last line>`; a last line of `[slow 60]` keeps the turn running and `[ask]` asks the user a question.
 
@@ -71,7 +71,7 @@ Preconditions:
   for n in alpha beta; do git init -q "$FX/verify-$n" && git -C "$FX/verify-$n" commit -q --allow-empty -m init
     "$TB" project create --name "verify-$n" --root "$FX/verify-$n" --json >/dev/null; done
   cat > "$EV/captain.sh" <<'SH'
-  FX="$BB_THREAD_STORAGE/verify/$RUN-fixtures"; D="$INST/src/plugins/scott-tasks"
+  FX="$BB_THREAD_STORAGE/verify/$RUN-fixtures"
   B='[data-testid="captain-needs-you"]'; O='[data-testid="captain-overview"]'   # banner, Overview
   ab() { agent-browser --session "$RUN" "$@"; }
   cap() { "$TB" captain "$@" --captain verify-captain; }
@@ -83,23 +83,12 @@ Preconditions:
   ```
 
 - **Without Linear (free).** Run this before the next step, which would let it start a Captain: `"$TB" captain new --name verify-captain --repo verify-alpha` refuses and says how to connect Linear, and Captain settings shows the same alert above Crew models.
-- **Stand-in Linear.** Load scott-tasks with the fixture its own conformance check uses. It answers in memory as one team, `OPS`, with tasks `OPS-1` to `OPS-3`:
-
-  ```bash
-  bun build plugins/scott-tasks/test/conformance.ts --target=node --external zod --external @get-bb/plugin-sdk --outfile="$D/probe.js"
-  cp plugins/scott-tasks/server.ts "$D/conformance-base.ts"
-  cat > "$D/server.ts" <<'TS'
-  import plugin from "./conformance-base";
-  import { isolated } from "./probe.js";
-  export default (bb: Parameters<typeof plugin>[0]) => plugin(isolated(bb));
-  TS
-  "$TB" plugin reload scott-tasks
-  ```
+- **Stand-in Linear.** Load it into Linear Agent as in [Linear Agent: issues](linear-agent.md#load-the-stand-in-linear). It answers in memory as one team, `OPS`, with tasks `OPS-1` to `OPS-3`. Captain does not need `scott-tasks`.
 
 - **A Captain on the local agent.** `/context` is answered without a model, so it takes the thread from `error` to `idle`, which `switch-model` needs:
 
   ```bash
-  for i in 1 2 3; do   # the first try after a scott-tasks reload is refused with "just restarted"
+  for i in 1 2 3; do   # the first try after a linear-agent reload is refused with "just restarted"
     OLD=$("$TB" captain new --name verify-captain --repo verify-alpha --team OPS --json | jq -er '.results[0].id') && break; sleep 2; done
   "$TB" thread wait "$OLD" --status error; "$TB" thread tell "$OLD" "/context"; "$TB" thread wait "$OLD" --status idle
   C=$(cap switch-model --provider acp-verify-script --model acp-default --reasoning medium --json | jq -r '.results[0].successor')
@@ -167,9 +156,16 @@ Drive, in this order. Asks are `a1` to `a5` on a fresh instance; after an earlie
 - **Adopt (`captain-adopt`).** `ab open "$URL"`, then `menu "$A2" "Adopt into Captain…"`. The dialog asks for `Task`, `Title`, `Role` and `What should the Captain do with this?`.
   - Open the `Task` combobox, choose the option that starts `OPS-2`, and click `Adopt` (`--exact`). It reads `Adopted into verify-captain as Implement on OPS-2`; choose `Done`.
   - Click `Expand children of verify-captain` on the shelf: the row nests there, and its `Thread actions` menu shows `Adopt into Captain…` disabled.
-  - CLI twin: `cap dispatch OPS-1 --role Implement --thread "$A1" --json` and the same for `OPS-3` and `"$A3"` print `adopted`. Each prints `warning: could not delegate`, which comes from the stand-in.
-  - `New task from the thread's title` and `cap create` are refused here as `unauthorized`, and `cap task show` and `report show` as `scope_mismatch`. <!-- unverified: the stand-in Linear cannot create a delegated issue, and returns one sample issue's comments for every task; covered by src/server/adopt.test.ts and native-writes.test.ts -->
-- **Dispatch (`captain-adopt`).** `cap dispatch OPS-1 --role Implement --again --dry-run` refuses because no rung of the ladder can start: no provider is signed in. <!-- unverified: a real dispatch needs a provider login, and is paid -->
+  - CLI twin: `cap dispatch OPS-1 --role Implement --thread "$A1" --json` and the same for `OPS-3` and `"$A3"` print `adopted`.
+  - `cap create --project OPS --title "Verify create" --json` prints `created` with a new key.
+- **Dispatch (`captain-adopt`).** `cap dispatch OPS-1 --role Implement --again --dry-run` refuses because no rung of the ladder can start: no provider is signed in. To start crew for free, save the local agent as the only rung, dispatch a task without crew, then save `"rungs":null` to restore the default:
+
+  ```bash
+  echo '{"role":"implement","rungs":[{"providerId":"acp-verify-script","model":"acp-default","reasoningLevel":"medium"}]}' > "$EV/ladder.json"
+  "$TB" plugin rpc call captain setLadder --input-file "$EV/ladder.json" --json
+  cap dispatch OPS-4 --role Implement --json      # prints started
+  ```
+
 - **Tell and rules (`captain-tell`).** `cap tell OPS-1 --message "verify tell" --json` prints `told`. The crew's first message carries its contract (`You are now crew for the "verify-captain" Captain …`, then `# Role: Implement`). `cap tell --all --rule --message "verify rule"` appends to `CREW.md`; the next `tell` prints `rulesSent` `1`.
 - **Report (`captain-reports`).** `as "$A1" . captain report OPS-1 --body "Final: verify work is done"` prints `reported  woke …`, the Captain's thread gets one `[tasks] OPS-1 Final: …` line. In Overview, `OPS-1` is under `With the Captain`.
 - **Running and the split (`captain-split`).**
@@ -228,7 +224,7 @@ Drive, in this order. Asks are `a1` to `a5` on a fresh instance; after an earlie
 - **Cleanup.** Archive the Captain, then:
 
   ```bash
-  cp plugins/scott-tasks/server.ts "$D/server.ts"; rm -f "$D/conformance-base.ts" "$D/probe.js"; "$TB" plugin reload scott-tasks
+  cp plugins/linear-agent/package.json "$INST/src/plugins/linear-agent/package.json"; "$TB" plugin reload linear-agent
   "$TB" project list --json | jq -r '.[] | select(.name | startswith("verify-")).id' | while read -r id; do "$TB" project delete "$id" --yes; done
   rm -rf "$FX" "$INST/home/Captains"
   ```
@@ -237,7 +233,7 @@ Drive, in this order. Asks are `a1` to `a5` on a fresh instance; after an earlie
 
 ## Gotchas
 
-- The stand-in Linear keeps its tasks in memory: reloading scott-tasks resets them, and `test-instance.ts sync` or `up` can replace it. The doctor reports that scott-tasks differs from the checkout while it is loaded.
+- The stand-in Linear keeps its tasks in memory: reloading linear-agent resets them, and `test-instance.ts sync` or `up` can replace it. The doctor reports that linear-agent differs from the checkout while it is loaded.
 - `"$TB"` has no calling thread, so commands that act for a Captain need `--captain`. `new`, `ask show`, `ask resolve`, `maintenance` and `role` take none. Run crew commands through `as-thread.sh`.
 - Captain keeps verdicts, crew and ask ids for `OPS-1` to `OPS-3` after its Captain is archived. For a clean second run, start again with `test-instance.ts down` and `up`.
 - Two rows on one task share button names such as `Dismiss OPS-1`. Give each ask its own task, or scope to `[data-captain-item]`.

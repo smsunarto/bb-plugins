@@ -1,12 +1,12 @@
 # Tasks
 
-`scott-tasks` serves the `bb tasks` CLI and Captain's RPCs. Linear provides the task UI. Verify that the plugin runs before checking for missing controls. A disabled plugin would also hide them.
+`scott-tasks` serves the older `bb tasks` CLI. New work uses [`bb linear issue`](linear-agent.md). Linear provides the task UI. Verify that the plugin runs before checking for missing controls. A disabled plugin would also hide them.
 
 ## CLI and plugin checks
 
 Run the [doctor](../SKILL.md#doctor) with `--plugin scott-tasks`. Use the isolated instance's wrapper for every command.
 
-The instance mirrors live's `linear` backend, where the commands below are refused. Switch to local storage first; it never reaches Linear, and Captain does not run on it.
+The instance mirrors live's `linear` backend, where the commands below are refused. Switch to local storage first; it never reaches Linear.
 
 ```bash
 "$TB" plugin config scott-tasks set backend local

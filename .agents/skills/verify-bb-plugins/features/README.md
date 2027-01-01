@@ -69,6 +69,7 @@ Agents, providers, and automation:
 - [Agent Instructions](agent-instructions.md) (`agent-instructions`) covers instructions, rules, skills, plugin prompts, and MCP servers.
 - [Captain](captain.md) (`captain`) covers Captain threads and their crews.
 - [Devin](devin.md) (`devin`) covers the Devin provider and its Cloud handoff.
+- [Linear Agent: issues](linear-agent.md) (`linear-agent`) covers `bb linear issue` and the task RPCs over a stand-in Linear.
 - [Tasks](scott-tasks.md) (`scott-tasks`) covers the CLI and checks that bb exposes no Tasks UI.
 - [SlopCop](slopcop.md) (`slopcop`) covers GitHub issue and PR rules.
 - [Sauce Live](sauce.md) (`sauce`) covers real-device sessions.

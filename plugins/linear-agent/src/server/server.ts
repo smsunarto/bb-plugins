@@ -191,7 +191,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
       fetch: baseFetch,
     });
 
-    const { appended, data } = registerData(
+    const { appended, data, issues } = registerData(
       bb,
       runtime,
       store,
@@ -287,6 +287,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
     bb.cli.register(
       linearCli({
         data,
+        issues,
         appUrl,
         getThread: threadReader(bb),
         runtime,

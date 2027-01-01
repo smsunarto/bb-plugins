@@ -47,7 +47,7 @@ function createProjectId(store: CommandDeps["store"], captain: Captain, address:
  * `bb captain create`: create a task in one of the Captain's repos and record
  * the Captain as its owner, so the Overview lists it before any crew is
  * dispatched. Linear does not say which Captain made an issue, so one made with
- * `bb tasks create` belongs to no Captain until one dispatches or claims it.
+ * `bb linear issue create` belongs to no Captain until one dispatches or claims it.
  */
 export function createCommand(deps: CommandDeps) {
   return cliCommand({

@@ -60,8 +60,8 @@ test("offline submission persists the UUID, rerun checks absence and later disti
 });
 
 test.each([
-  ["plugin_not_found", "the Tasks plugin (scott-tasks) is not installed"],
-  ["plugin_not_running", "the Tasks plugin (scott-tasks) is not running"],
+  ["plugin_not_found", "the Linear Agent plugin (linear-agent) is not installed"],
+  ["plugin_not_running", "the Linear Agent plugin (linear-agent) is not running"],
 ])(
   "a write bb refuses with %s is reported as not made, and a retry makes it once",
   async (code, reason) => {

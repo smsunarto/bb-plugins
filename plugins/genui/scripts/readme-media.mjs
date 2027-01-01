@@ -31,7 +31,7 @@ const SLIDES = [
   ["Map", "light", "Map · places looked up and routed"],
   ["Decision", "light", "Decision · you tune the weights"],
   ["Shader-buffers", "dark", "Shader · Shadertoy GLSL with feedback buffers", 28],
-  ["Board", "dark", "Board · bb tasks or GitHub issues"],
+  ["Board", "dark", "Board · Linear or GitHub issues"],
   ["Roadmap", "light", "Roadmap"],
   ["Scene-model", "light", "Scene · glTF models lit by an HDR"],
   ["Transcript", "light", "Transcript · aligned word by word, with WER"],
