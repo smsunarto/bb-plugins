@@ -145,9 +145,7 @@ async function screenshotBase64(page: Awaited<ReturnType<Browser["newPage"]>>): 
       return (await page.screenshot()).toString("base64");
     } catch (error) {
       if (attempt === 2 || !String(error).includes("Unable to capture screenshot")) throw error;
-      await page.evaluate(
-        () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
-      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
   throw new Error("unreachable");

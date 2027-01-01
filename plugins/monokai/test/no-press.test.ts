@@ -36,7 +36,7 @@ function fixture(dark: boolean) {
     @layer theme, base, components, utilities;
     :root { --state-hover: rgb(0 0 0 / 0.06); --state-active: rgb(0 0 0 / 0.12); --press: rgb(200 0 0 / 0.5); --foreground: rgb(30 30 30); --muted: rgb(120 120 120); --ring: rgb(0 0 200); }
     @layer base {
-      button, input { all: unset; display: block; width: 160px; height: 36px; color: var(--muted); transition: background-color 10ms, color 10ms; }
+      button, input { all: unset; display: block; width: 160px; height: 36px; color: var(--muted); transition: background-color 150ms, color 150ms; }
     }
     /* bb's utilities: hover: waits for a hovering pointer, active: does not. The press colour is distinct from the
        open fill, so a press showing through can never pass for the open state. */
@@ -76,7 +76,21 @@ async function centre(page: Page, id: string) {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
-const settle = (page: Page) => page.waitForTimeout(30);
+const settle = async (page: Page) => {
+  await page.evaluate(() => {
+    for (const id of ["row", "trigger"]) {
+      const style = getComputedStyle(document.getElementById(id)!);
+      void style.backgroundColor;
+      void style.color;
+    }
+    for (const animation of document.getAnimations()) {
+      if (!(animation instanceof CSSTransition)) continue;
+      // Finish ordinary UI transitions immediately while leaving Monokai's 999999s press hold untouched.
+      const delay = animation.effect?.getTiming().delay ?? 0;
+      if (delay < 1_000) animation.finish();
+    }
+  });
+};
 
 describe("bb Monokai no press", () => {
   for (const dark of [true, false]) {
