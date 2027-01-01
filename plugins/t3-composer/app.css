@@ -18,8 +18,10 @@
 
 [data-t3-composer][data-promptbox],
 [data-t3-composer-host],
+[data-t3-new-thread],
 [data-thread-context-card],
 [data-promptbox-shell] {
+  --t3-composer-surface: var(--agent-surface-background, var(--card));
   --t3-composer-ring-width: var(--monokai-device-pixel, var(--t3-composer-ring-fallback));
   --t3-composer-hairline: color-mix(in srgb, var(--foreground) 8%, var(--background));
   /* The hover and open fill of the composer's quiet buttons. */
@@ -28,8 +30,11 @@
 
 .dark [data-t3-composer][data-promptbox],
 .dark [data-t3-composer-host],
+.dark [data-t3-new-thread],
 .dark [data-thread-context-card],
 .dark [data-promptbox-shell] {
+  /* ChatGPT lifts its dark surface well above the page. */
+  --t3-composer-surface: color-mix(in srgb, var(--foreground) 14%, var(--background));
   --t3-composer-hairline: color-mix(in srgb, var(--foreground) 18%, var(--background));
 }
 
@@ -44,7 +49,7 @@
   padding: 8px;
   border: 0;
   border-radius: 12px;
-  background: var(--agent-surface-background, var(--card));
+  background: var(--t3-composer-surface);
   box-shadow:
     0 1px 2px color-mix(in srgb, var(--foreground) 4%, transparent),
     inset 0 0 0 var(--t3-composer-ring-width) var(--t3-composer-hairline);
@@ -57,7 +62,6 @@
    hairline matches the tray's and is opaque: where the card's rounded corner
    meets the tray's side, two translucent hairlines stacked into a bright stub. */
 .dark [data-t3-composer][data-promptbox] {
-  background: color-mix(in srgb, var(--foreground) 14%, var(--background));
   box-shadow: inset 0 0 0 var(--t3-composer-ring-width) var(--t3-composer-hairline);
 }
 
@@ -1556,21 +1560,6 @@
     > [data-new-thread-footer]
     button[data-state][data-promptbox-project-control] {
     max-width: calc(100% - 2.75rem);
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  [data-t3-scrim],
-  [data-t3-new-thread][data-exiting] {
-    transition: opacity 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
-    @starting-style {
-      opacity: 0;
-    }
-  }
-  [data-t3-scrim][data-exiting="true"],
-  [data-t3-new-thread][data-exiting="true"] {
-    opacity: 0;
-    transition-duration: 100ms;
   }
 }
 

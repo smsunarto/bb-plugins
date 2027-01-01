@@ -27,6 +27,7 @@ import { mountPromptLinkListener } from "./src/prompt-links/listener";
 import { PromptLinkOverlay } from "./src/prompt-links/PromptLinkOverlay";
 import "./src/composer.css";
 import "./app.css";
+import "./src/new-thread/popup.css";
 // workaround:t3-composer/hide-prompt-stack-activity begin
 import "./src/hidden-prompt-stack-cards.css";
 // workaround:t3-composer/hide-prompt-stack-activity end

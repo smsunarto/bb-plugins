@@ -18,6 +18,7 @@ import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compac
 import { Dialog, DialogContent, DialogTitle, DialogClose } from "@bb-plugins/ui/dialog";
 
 import { Icon } from "@bb-plugins/ui/icon";
+import { cn } from "@bb-plugins/ui/utils";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { PersistentResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import { usePrefersReducedMotion } from "@bb-plugins/ui/hooks/use-media-query";
@@ -30,10 +31,14 @@ import { PopupDraftContext, type PopupDraft } from "./popup-draft";
 // The context rows, attachments and toolbar all change height independently.
 // Measure the natural content inside the scroll region, never the capped drawer.
 export function measureSheet(body: HTMLDivElement) {
+  let last = -Infinity;
   const observer = new ResizeObserver(([entry]) => {
     const editor = body.querySelector<HTMLElement>("[data-promptbox-editor-scroll]");
     if (!entry || !editor) return;
     const chrome = Math.ceil(entry.contentRect.height - editor.offsetHeight);
+    // While the editor's height animates, rounding alone must not restart its transition.
+    if (Math.abs(chrome - last) <= 1) return;
+    last = chrome;
     body.style.setProperty("--t3-sheet-controls", chrome + "px");
   });
   observer.observe(body);
@@ -198,8 +203,11 @@ function Popup({
   // bb resets an embedded composer to its defaults when the project changes, so a preset makes
   // them what it applies: no other machine or model shows on the way, or lands late.
   const [defaults, setDefaults] = useState(seed);
-  const { track, picker } = usePresetPicker(closing, draft.hand, picks, setDefaults);
+  const [expanded, setExpanded] = useState(false);
+  const { track, picker, notice } = usePresetPicker(closing, draft.hand, picks, setDefaults);
   const reduced = usePrefersReducedMotion();
+  // The dialog's exit in popup.css, and the sheet's below.
+  const exitMs = sheet ? 100 : 300;
 
   function dismiss(open: boolean) {
     if (open || closing) return;
@@ -208,13 +216,13 @@ function Popup({
   }
   useEffect(() => {
     if (!closing) return;
-    const timer = window.setTimeout(() => close(), 100);
+    const timer = window.setTimeout(() => close(), exitMs);
     return () => window.clearTimeout(timer);
-  }, [closing, close]);
+  }, [closing, close, exitMs]);
   const content = (
     <>
       {error && (
-        <p role="alert" className="text-destructive">
+        <p role="alert" className={cn("text-destructive", !sheet && "px-4 pb-2")}>
           {error}
         </p>
       )}
@@ -246,13 +254,14 @@ function Popup({
   const icon = <Icon name="X" className="size-4" />;
   const control =
     "flex items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground";
+  const windowControl = control + " size-6 rounded-full max-md:size-11 pointer-coarse:size-11";
   if (sheet)
     return (
       <PersistentResponsiveDrawerShell
         initialFocusRef={editorRef}
         open={!closing}
         onOpenChange={dismiss}
-        motionDurationMs={reduced ? 0 : closing ? 100 : 150}
+        motionDurationMs={reduced ? 0 : closing ? exitMs : 150}
         labelledBy={titleId}
       >
         <div
@@ -288,16 +297,16 @@ function Popup({
           data-t3-scrim=""
           data-exiting={closing}
           aria-hidden
-          className="fixed inset-0 z-50 bg-background/60"
+          className="fixed inset-0 z-50 bg-black/25 dark:bg-black/50"
         />,
         document.body,
       )}
       <DialogContent
         hideCloseButton
         aria-describedby={undefined}
-        data-t3-new-thread=""
-
+        data-t3-new-thread="dialog"
         data-exiting={closing}
+        data-expanded={expanded}
         inert={closing}
         style={{ animation: "none" }}
         onOpenAutoFocus={(event) => event.preventDefault()}
@@ -306,19 +315,31 @@ function Popup({
           if (!(event.target instanceof Element && event.target.hasAttribute("data-t3-scrim")))
             event.preventDefault();
         }}
-        className="max-h-[92dvh] max-w-3xl gap-2 max-md:[&_[data-promptbox-action-row]_button]:min-h-11! max-md:[&_[data-promptbox-action-row]_button]:min-w-11! overflow-y-auto p-3 shadow-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="block max-md:[&_[data-promptbox-action-row]_button]:min-h-11! max-md:[&_[data-promptbox-action-row]_button]:min-w-11! overflow-y-auto p-0 shadow-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        <div className="flex min-w-0 items-center justify-between pl-1">
-          <DialogTitle className="sr-only">New thread</DialogTitle>
-          {picker}
-          <DialogClose
-            aria-label="Close"
-            className={control + " size-7 max-md:size-11 pointer-coarse:size-11"}
-          >
-            {icon}
-          </DialogClose>
+        <div ref={measureSheet}>
+          <div className="flex min-h-11 min-w-0 items-center justify-between gap-2 pr-3 pl-2.5">
+            <DialogTitle className="sr-only">New thread</DialogTitle>
+            {picker}
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                aria-label={expanded ? "Collapse" : "Expand"}
+                // The caret stays in the prompt.
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setExpanded(!expanded)}
+                className={windowControl}
+              >
+                <Icon name={expanded ? "Minimize2" : "Maximize2"} className="size-3.5" />
+              </button>
+              <DialogClose aria-label="Close" className={windowControl}>
+                <Icon name="X" className="size-3.5" />
+              </DialogClose>
+            </div>
+          </div>
+          {notice}
+          {content}
         </div>
-        {content}
       </DialogContent>
     </Dialog>
   );
