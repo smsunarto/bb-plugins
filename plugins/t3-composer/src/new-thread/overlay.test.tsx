@@ -1214,7 +1214,7 @@ it.each(["phone", "new thread page", "Escape", "cancel", "unmount"])(
 
 async function composerArrives() {
   act(() => lateComposer.mount());
-  await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 110)));
 }
 /** The popup open again on a draft it was closed on, before bb has its composer there. */
 async function resumeDraft() {

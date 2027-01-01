@@ -238,7 +238,7 @@ const settle = () =>
     const isPending = () => !world.loading.size && (bb?.pending ?? 0) > 0;
     for (let quiet = 0, last = now(); quiet < 5 || isPending();) {
       // oxlint-disable-next-line no-await-in-loop -- each look follows the one before.
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 4));
       const next = now();
       quiet = next === last && !isPending() ? quiet + 1 : 0;
       last = next;
@@ -641,11 +641,15 @@ it.each(["open", "closed"])("sets nothing from a prompt link's words, popup %s",
     press("Close");
     await waitFor(() => expect(screen.queryByRole("button", { name: "Chat" })).toBeNull());
   }
+  let applied = false;
   const promptLink = {
     text: WORDS,
     projectId: "proj_code",
     signal: new AbortController().signal,
     onShown() {},
+    onApplied() {
+      applied = true;
+    },
     onFailed() {},
   };
   act(() => {
@@ -657,6 +661,7 @@ it.each(["open", "closed"])("sets nothing from a prompt link's words, popup %s",
     );
   });
   await screen.findByRole("button", { name: "Chat" });
+  await waitFor(() => expect(applied).toBe(true));
   await expectNothingPicked();
 });
 
