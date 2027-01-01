@@ -5,6 +5,7 @@
 // with its author, licence and Commons page beside it.
 import { useCallback, useContext, useEffect, useState } from "react";
 import { UrlLink } from "@get-bb/plugin-sdk/app";
+import { holdSideways } from "@bb-plugins/ui/sideways-scroll";
 import { cn } from "@bb-plugins/ui/utils";
 import { finiteNumber, isObject, list, optionalText, text, type Props } from "../../block/values";
 import { useImageSearch, type FoundImage, type SearchResult } from "../../block/webLookups";
@@ -173,7 +174,7 @@ export function ImageSearch({ props }: { props: Props }) {
     >
       <div className={cn(FRAME, aspect.box)}>
         {failure !== null ? (
-          <div className="absolute inset-0 flex flex-col overflow-y-auto overscroll-contain p-3 text-center wrap-anywhere [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="absolute inset-0 flex flex-col overflow-y-auto p-3 text-center wrap-anywhere [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <div className="my-auto">{failure}</div>
           </div>
         ) : url === null || credit === null ? (
@@ -443,7 +444,10 @@ function Pictures({ props }: { props: Props }) {
         aria-label="Gallery"
         className={
           strip
-            ? "flex min-w-0 snap-x snap-mandatory gap-2 overflow-x-auto overscroll-x-contain pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            ? cn(
+                holdSideways,
+                "flex min-w-0 snap-x snap-mandatory gap-2 overflow-x-auto overflow-y-hidden pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+              )
             : "grid min-w-0 gap-2"
         }
         style={strip ? undefined : { gridTemplateColumns: template }}

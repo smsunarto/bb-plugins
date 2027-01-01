@@ -13,6 +13,7 @@ import {
 } from "react";
 import type { PropsOf, Scalar } from "../../../core/language/types";
 import { Icon } from "@bb-plugins/ui/icon";
+import { holdSideways } from "@bb-plugins/ui/sideways-scroll";
 import { cn } from "@bb-plugins/ui/utils";
 import { resolveIconName } from "../../block/icons";
 import { RenderNode } from "../../block/render";
@@ -711,7 +712,8 @@ export function Carousel({ props }: { props: Props }) {
         onKeyDown={onKeyDown}
         style={{ maskImage: fade, WebkitMaskImage: fade }}
         className={cn(
-          "@container min-w-0 snap-x snap-mandatory overflow-x-auto overflow-y-hidden overscroll-x-contain rounded-lg py-1 [scrollbar-width:none] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [&::-webkit-scrollbar]:hidden",
+          holdSideways,
+          "@container min-w-0 snap-x snap-mandatory overflow-x-auto overflow-y-hidden rounded-lg py-1 [scrollbar-width:none] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [&::-webkit-scrollbar]:hidden",
         )}
       >
         <div ref={track} className="flex w-max items-stretch gap-3">

@@ -20,6 +20,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Loading } from "../kit/loading";
+import { holdSideways } from "@bb-plugins/ui/sideways-scroll";
 import { cn } from "@bb-plugins/ui/utils";
 import type { Size } from "../../../core/components/evidence/compare";
 import { RenderNodes } from "../../block/render";
@@ -146,7 +147,8 @@ function PartButtons({
   return (
     <div
       className={cn(
-        "flex min-w-0 shrink-0 flex-wrap gap-2 pt-3 max-md:flex-nowrap max-md:overflow-x-auto pointer-coarse:flex-nowrap pointer-coarse:overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+        holdSideways,
+        "flex min-w-0 shrink-0 flex-wrap gap-2 pt-3 max-md:flex-nowrap max-md:overflow-x-auto max-md:overflow-y-hidden pointer-coarse:flex-nowrap pointer-coarse:overflow-x-auto pointer-coarse:overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
         className,
       )}
     >

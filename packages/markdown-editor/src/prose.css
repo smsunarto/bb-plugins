@@ -130,6 +130,7 @@
   background: var(--surface-recessed, var(--secondary));
   padding: 12px;
   overflow-x: auto;
+  overflow-y: hidden;
   white-space: pre;
   font-size: var(--text-xs, 12px);
   line-height: 1.5;

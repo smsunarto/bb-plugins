@@ -35,7 +35,6 @@
   min-width: 0;
   flex: 1;
   overflow: auto;
-  overscroll-behavior: contain;
 }
 .bb-markdown-editor-surface .tiptap {
   outline: none;
@@ -77,7 +76,24 @@
 }
 .bb-markdown-editor .tableWrapper {
   overflow-x: auto;
-  overscroll-behavior-x: contain;
+  overflow-y: hidden;
+}
+/* A swipe past their edge must not go back a page. Only while they overflow sideways, which
+ * their own scroll timeline says: overscroll-behavior on a box with nothing to scroll stops a
+ * slightly slanted wheel from reaching the page. */
+@supports (animation-timeline: scroll()) {
+  .bb-markdown-editor-surface,
+  .bb-markdown-editor pre,
+  .bb-markdown-editor .tableWrapper {
+    animation: bb-markdown-editor-hold-sideways linear both;
+    animation-timeline: scroll(self inline);
+  }
+}
+@keyframes bb-markdown-editor-hold-sideways {
+  from,
+  to {
+    overscroll-behavior-x: contain;
+  }
 }
 .bb-markdown-editor ul[data-type="taskList"] {
   list-style: none;

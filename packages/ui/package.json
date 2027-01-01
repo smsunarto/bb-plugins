@@ -63,6 +63,7 @@
     "./sidebar-list": "./src/sidebar-list.tsx",
     "./sidebar-sizes": "./src/sidebar-sizes.ts",
     "./sidebar-slot": "./src/sidebar-slot.tsx",
+    "./sideways-scroll": "./src/sideways-scroll.ts",
     "./skeleton": "./src/skeleton.tsx",
     "./sliding-disclosure": "./src/sliding-disclosure.tsx",
     "./slider": "./src/slider.tsx",

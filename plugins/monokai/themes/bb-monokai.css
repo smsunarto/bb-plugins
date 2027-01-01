@@ -1155,15 +1155,6 @@
   }
 }
 
-/* A sideways scroller, such as a code block, stops bouncing sideways. Only the
- * x axis: overscroll-behavior on a box with nothing to scroll still ends scroll
- * chaining, so a vertical rule on every overflow-auto box stopped the wheel
- * from scrolling the thread over the composer. */
-.dark .overflow-x-auto,
-.dark .overflow-x-scroll {
-  overscroll-behavior-x: none;
-}
-
 /* Scroll areas fade at an edge with more content past it instead of cutting
  * rows off. Each edge's fade is a length a scroll timeline drives: 0 at that
  * edge, growing to 24px over the first 24px scrolled away from it. A box that
@@ -1174,7 +1165,15 @@
  * animations apply, so a keyframe mask never sees the animated lengths. The
  * lengths do not inherit, so nested scroll areas fade on their own, and each
  * scroll area resets the gate. Browsers without scroll timelines keep the
- * hard edge. */
+ * hard edge.
+ *
+ * The same timeline stops a sideways scroller, such as a code block, from
+ * bouncing or going back a page past its edge. overscroll-behavior on a box
+ * with nothing to scroll that way still ends scroll chaining: on the x axis a
+ * slightly slanted wheel then stops over the box instead of scrolling the
+ * thread. So it applies only while the box overflows sideways. Only boxes with
+ * an overflow-x class take it: the thread's own scroller must keep the swipe
+ * back. GenUI goes on with --bb-hold-sideways alone when its animations are off. */
 @property --monokai-fade-top {
   syntax: "<length>";
   inherits: false;
@@ -1208,6 +1207,7 @@
   .dark .overflow-x-scroll,
   .dark [data-radix-scroll-area-viewport] {
     --monokai-fade-gate: initial;
+    --bb-hold-sideways: none;
     mask-image:
       var(--monokai-fade-gate)
       linear-gradient(
@@ -1227,20 +1227,25 @@
     mask-composite: intersect;
     animation-name:
       monokai-fade-gate, monokai-fade-gate, monokai-fade-top, monokai-fade-bottom, monokai-fade-left,
-      monokai-fade-right;
+      monokai-fade-right, var(--bb-hold-sideways);
     animation-duration: auto;
     animation-timing-function: linear;
     animation-fill-mode: both;
     animation-timeline:
       scroll(self block), scroll(self inline), scroll(self block), scroll(self block), scroll(self inline),
-      scroll(self inline);
+      scroll(self inline), scroll(self inline);
     animation-range:
       normal,
       normal,
       0 24px,
       calc(100% - 24px) 100%,
       0 24px,
-      calc(100% - 24px) 100%;
+      calc(100% - 24px) 100%,
+      normal;
+  }
+  .dark .overflow-x-auto,
+  .dark .overflow-x-scroll {
+    --bb-hold-sideways: monokai-hold-sideways;
   }
 
   /* A Radix popover or dialog whose own box scrolls, such as the model
@@ -1290,6 +1295,13 @@
   .dark [class*="mask-"] {
     mask: revert-layer;
     animation: revert-layer;
+  }
+
+  @keyframes monokai-hold-sideways {
+    from,
+    to {
+      overscroll-behavior-x: none;
+    }
   }
 
   @keyframes monokai-fade-gate {

@@ -411,7 +411,7 @@ function LatestMessage({
           <>
             <Prose
               content={message.text}
-              className="max-h-80 min-w-0 overflow-y-auto overscroll-contain text-[13px] [&>:first-child]:mt-0 [&>:last-child]:mb-0"
+              className="max-h-80 min-w-0 overflow-y-auto text-[13px] [&>:first-child]:mt-0 [&>:last-child]:mb-0"
             />
             <span className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 text-[11px] leading-4">
               <Button

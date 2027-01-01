@@ -19,6 +19,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { Icon } from "@bb-plugins/ui/icon";
+import { holdSideways } from "@bb-plugins/ui/sideways-scroll";
 import { cn } from "@bb-plugins/ui/utils";
 import {
   conditionDifferences,
@@ -1489,7 +1490,12 @@ function ModeControls(props: StageProps & { pane: Size; image: Size }) {
           <span className="shrink-0 tabular-nums text-foreground">±{props.tolerance}</span>
           <span className="hidden shrink-0 @md:inline">of 255 per channel</span>
         </div>
-        <div className="flex min-h-6 min-w-0 items-center gap-2 overflow-x-auto overscroll-x-contain max-md:min-h-11 pointer-coarse:min-h-11 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div
+          className={cn(
+            holdSideways,
+            "flex min-h-6 min-w-0 items-center gap-2 overflow-x-auto overflow-y-hidden max-md:min-h-11 pointer-coarse:min-h-11 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          )}
+        >
           {ready === null &&
           diff.status !== "failed" &&
           (props.referenceImage.status !== "ready" || props.candidateImage.status !== "ready") ? (

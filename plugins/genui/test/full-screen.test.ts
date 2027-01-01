@@ -2,17 +2,16 @@
  * What opens full screen in a real browser: the picture fills the screen, and the chat behind it
  * is as it was after. The recordings are plain green, so what was painted can be measured.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { installDom } from "@bb-plugins/testing";
 import { browserFixture } from "@bb-plugins/testing/browser";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, afterEach, beforeAll, expect, it } from "vite-plus/test";
-import { pageCss } from "@bb-plugins/testing/page-css";
 import { videoPlayerResponse } from "@bb-plugins/video-player";
+import { blockCss } from "./block-css";
 
 installDom();
-const ROOT = resolve(import.meta.dirname, "../../..");
 const RECORDINGS = { wide: [640, 360], square: [360, 360], tall: [360, 640] } as const;
 type Recording = keyof typeof RECORDINGS;
 const SCREENS = {
@@ -41,20 +40,9 @@ beforeAll(async () => {
     define: { __BB_PLUGIN_ID__: '"genui"', "process.env.NODE_ENV": '"test"' },
   });
   script = fixture.script;
-  // The classes a block takes in full screen are in its source, not in what it first draws.
-  const classes = document.createElement("i");
-  classes.className = ["plugins/genui/src/app", "packages/ui/src"]
-    .flatMap((dir) =>
-      readdirSync(resolve(ROOT, dir), { recursive: true, encoding: "utf8" }).map((name) =>
-        resolve(ROOT, dir, name),
-      ),
-    )
-    .filter((path) => /(?<!\.test)\.tsx$/u.test(path))
-    .flatMap((path) => readFileSync(path, "utf8").split(/[\s"'`]+/u))
-    .join(" ");
   css = `@layer theme, base, components, utilities;
     @layer utilities { .bg-surface-recessed { background-color: #555 } .bg-background { background-color: #222 } }
-    ${await pageCss(classes.outerHTML)} ${fixture.css} body { margin: 0; background: #222 }`;
+    ${await blockCss()} ${fixture.css} body { margin: 0; background: #222 }`;
   browser = await chromium.launch();
 }, 60_000);
 afterEach(async () => {

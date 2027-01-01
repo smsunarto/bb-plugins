@@ -6,6 +6,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins
 import { Icon } from "@bb-plugins/ui/icon";
 import { Separator } from "@bb-plugins/ui/separator";
 import { Tabs as TabsRoot, TabsContent, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
+import { holdSideways } from "@bb-plugins/ui/sideways-scroll";
 import { cn } from "@bb-plugins/ui/utils";
 import { useMergedRefs } from "../kit/refs";
 import { RenderNode, RenderNodes } from "../../block/render";
@@ -338,7 +339,12 @@ export function Tabs({ props }: { props: Props }) {
       onValueChange={(value) => setSelected(Number(value))}
       className="flex min-w-0 flex-col gap-3"
     >
-      <TabsList className="max-w-full justify-start self-start max-md:h-auto pointer-coarse:h-auto overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <TabsList
+        className={cn(
+          holdSideways,
+          "max-w-full justify-start self-start max-md:h-auto pointer-coarse:h-auto overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+        )}
+      >
         {Array.from({ length: count }, (_, index) => (
           // Each tab is capped and ends in "…", so a long name never hides the next tab;
           // several tabs still scroll sideways.

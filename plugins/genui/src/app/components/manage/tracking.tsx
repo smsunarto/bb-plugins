@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { Icon } from "@bb-plugins/ui/icon";
+import { holdSideways } from "@bb-plugins/ui/sideways-scroll";
 import { cn } from "@bb-plugins/ui/utils";
 import { takeRows } from "../../../core/kit/take-rows";
 import { relativeTime } from "../../../core/components/project/project";
@@ -683,7 +684,10 @@ export function Board({ props }: { props: Props }) {
         role="tablist"
         aria-label="Columns"
         onKeyDown={onKeyDown}
-        className="flex min-w-0 gap-1 overflow-x-auto overscroll-x-contain rounded-lg bg-surface-recessed p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden @xl:hidden"
+        className={cn(
+          holdSideways,
+          "flex min-w-0 gap-1 overflow-x-auto overflow-y-hidden rounded-lg bg-surface-recessed p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden @xl:hidden",
+        )}
       >
         {board.columns.map((column, index) => (
           <button
@@ -714,7 +718,12 @@ export function Board({ props }: { props: Props }) {
           </button>
         ))}
       </div>
-      <div className="flex min-w-0 flex-col @xl:snap-x @xl:flex-row @xl:items-start @xl:gap-2 @xl:overflow-x-auto @xl:pb-1">
+      <div
+        className={cn(
+          holdSideways,
+          "flex min-w-0 flex-col @xl:snap-x @xl:flex-row @xl:items-start @xl:gap-2 @xl:overflow-x-auto @xl:overflow-y-hidden @xl:pb-1",
+        )}
+      >
         {board.columns.map((column, index) => (
           <Column
             key={column.status}
