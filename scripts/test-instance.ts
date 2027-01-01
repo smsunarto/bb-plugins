@@ -83,6 +83,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { readRegistry, type Workaround } from "./workarounds";
 import { affected, readWorkspaces, type Workspace } from "./workspace-dependencies";
 
 // A crew on a pre-migration branch may run the shared launcher from its own repo root.
@@ -1489,6 +1490,26 @@ function readLive(): { version: string; settings: Settings } {
   return { version: liveRead<string>(["--version"]), settings };
 }
 
+/**
+ * A reminder to recheck bb workarounds last verified on another bb version, or null.
+ * It never throws: `up` and `sync` have already reserved the instance when they print it.
+ */
+export function workaroundsDue(
+  version: string,
+  read: () => { workarounds: readonly Pick<Workaround, "verifiedOn">[] } = readRegistry,
+): string | null {
+  let workarounds: readonly Pick<Workaround, "verifiedOn">[];
+  let due: number;
+  try {
+    ({ workarounds } = read());
+    due = workarounds.filter((entry) => entry.verifiedOn !== version).length;
+  } catch (error) {
+    return `not checked, workarounds.json is unreadable: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  if (due === 0) return null;
+  return `${due} of ${workarounds.length} last verified on another bb version; run \`vp run workarounds check\` and follow docs/workarounds.md`;
+}
+
 function print(state: State, report: Report, wrapper: string): void {
   const lines = [
     `test instance ${state.name}`,
@@ -1503,6 +1524,8 @@ function print(state: State, report: Report, wrapper: string): void {
     `  exceptions (differences from live; list them in the handoff): ${report.exceptions.length || "none"}`,
   );
   for (const exception of report.exceptions) lines.push(`    - ${exception}`);
+  const due = workaroundsDue(state.version);
+  if (due) lines.push(`  workarounds ${due}`);
   console.log(lines.join("\n"));
 }
 

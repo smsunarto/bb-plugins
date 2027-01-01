@@ -55,7 +55,9 @@ import {
   touchedPluginDirs,
   type Plugin,
   type State,
+  workaroundsDue,
 } from "./test-instance";
+import { readRegistry } from "./workarounds";
 
 const ROOT = "/home/u/.bb-test/instances";
 const state = (over: Partial<State> = {}): State => ({
@@ -611,6 +613,20 @@ const write = (path: string, text: string) => {
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, text);
 };
+
+test("a bb upgrade brings up the workarounds last verified on another version", () => {
+  const workarounds = [{ verifiedOn: "0.52.0" }, { verifiedOn: "0.52.1" }];
+  expect(workaroundsDue("0.52.1", () => ({ workarounds }))).toContain("1 of 2");
+  expect(workaroundsDue("0.52.1", () => ({ workarounds: workarounds.slice(1) }))).toBeNull();
+  // A missing, malformed or misshapen registry must not fail a successful `up`.
+  const dir = scratch("registry");
+  const path = join(dir, "workarounds.json");
+  expect(workaroundsDue("0.52.1", () => readRegistry(path))).toContain("not checked");
+  for (const text of ["{ <<<<<<<", "{}", "null"]) {
+    write(path, text);
+    expect(workaroundsDue("0.52.1", () => readRegistry(path))).toContain("not checked");
+  }
+});
 
 describe("one verification at a time", () => {
   const held = state({ name: SHARED, expiresAt: new Date(5000).toISOString() });
