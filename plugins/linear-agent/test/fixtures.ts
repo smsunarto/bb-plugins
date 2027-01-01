@@ -220,6 +220,7 @@ export async function loadPlugin(options: {
   const clock = options.clock ?? { now: T0 };
   const { bb, harness } = createFakePluginHost({
     pluginId: "linear-agent",
+    agentSkillIds: ["linear-issues"],
     ...(options.sdk ? { sdk: options.sdk } : {}),
     ...(options.appUrl === undefined ? {} : { appUrl: options.appUrl }),
     settings: {

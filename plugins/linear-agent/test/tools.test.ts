@@ -160,7 +160,7 @@ describe("workspace scope", () => {
     expect(linear.ops).toHaveLength(0);
   });
 
-  test("the tools are offered only once a workspace is installed", async () => {
+  test("the tools and the skill are offered only once a workspace is installed", async () => {
     const started = await start({
       before: (loaded) => {
         loaded.bb.storage.database().prepare(`DELETE FROM installations`).run();
@@ -183,14 +183,16 @@ describe("workspace scope", () => {
     } as const;
     const resolve = () =>
       started.loaded.harness.behavior.resolveAgentConfiguration(context as never);
-    expect((await resolve()).tools).toEqual([]);
+    expect(await resolve()).toMatchObject({ tools: [], skills: [] });
     seedWorkspace(started.loaded.store, "org-1", T);
-    expect((await resolve()).tools.map((tool) => tool.name).sort()).toEqual([
+    const offered = await resolve();
+    expect(offered.tools.map((tool) => tool.name).sort()).toEqual([
       "linear_comment",
       "linear_create_issue",
       "linear_get_issue",
       "linear_update_issue",
     ]);
+    expect(offered.skills).toEqual(["linear-issues"]);
   });
 
   test("with several workspaces installed, a plain thread must name one", async () => {

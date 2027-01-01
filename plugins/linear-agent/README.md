@@ -295,7 +295,7 @@ Linear sends an `AgentSessionEvent` with action `prompted` for every message som
 | `bb linear issue threads <ISSUE>`, `attach`, `detach <ISSUE>` | Lists the bb threads linked to an issue with their status, and links or unlinks one                                                     |
 | `bb linear issue dispatch <ISSUE>`                            | Starts a bb thread on the issue and links it. This is an ordinary thread, not a Linear agent session: nothing it does streams to Linear |
 
-Each command prints one JSON value, compact with `--json`. The agent skill `skills/linear-issues` says when to use which.
+Each command prints one JSON value, compact with `--json`. The agent skill `skills/linear-issues` says when to use which. Threads get it, like the Linear tools, once a workspace is installed.
 
 - **Team.** `--project` takes a team key or UUID. Without it, the command uses the team `projectMap` gives the bb project, or the only team.
 - **Statuses** are bb's six (`backlog`, `todo`, `in_progress`, `in_review`, `done`, `canceled`). A team needs exactly one state for each write; otherwise writes are refused as `invalid_state_map`.

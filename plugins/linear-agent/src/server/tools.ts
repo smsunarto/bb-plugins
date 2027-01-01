@@ -546,9 +546,10 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
   });
 
   // Offered only once a workspace is installed: a thread of a bb without
-  // Linear gets no Linear tools.
-  bb.agents.configure(() => ({
-    tools: store.installations().length > 0 ? [...TOOL_NAMES] : [],
-    skills: [],
-  }));
+  // Linear gets no Linear tools or skills.
+  bb.agents.configure(() =>
+    store.installations().length > 0
+      ? { tools: [...TOOL_NAMES], skills: ["linear-issues"] }
+      : { tools: [], skills: [] },
+  );
 }
