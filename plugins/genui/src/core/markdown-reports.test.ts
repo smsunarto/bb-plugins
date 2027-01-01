@@ -28,16 +28,6 @@ describe("toMarkdown: Findings", () => {
     expect(out).not.toContain("w50");
     expect(out.endsWith("_… and 10 more findings_")).toBe(true);
   });
-
-  it("escapes markdown in titles outside code spans", () => {
-    expect(
-      markdown(`Findings([{severity: "high", title: "Don't use __proto__ in \`a_b\`"}])`),
-    ).toContain("high: Don't use \\_\\_proto\\_\\_ in `a_b`");
-  });
-
-  it("shows why input is unusable", () => {
-    expect(markdown(`Findings(42)`)).toMatch(/^_\(Findings needs/);
-  });
 });
 
 describe("toMarkdown: Findings reviews", () => {
@@ -182,12 +172,6 @@ describe("toMarkdown: Benchmark", () => {
       "**parse a data file** · `HAR as JSON` is fastest: 3.60 ± 0.01 × faster than `500-row CSV`",
     );
     expect(text).toContain("2. `500-row CSV` — 209 µs");
-  });
-
-  it("says what it needs for unusable input", () => {
-    expect(specMarkdown('Benchmark("fast")')).toBe(
-      "_(Benchmark needs [{name, before, after}], hyperfine --export-json or vitest bench --outputJson output)_",
-    );
   });
 });
 

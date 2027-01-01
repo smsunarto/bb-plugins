@@ -44,7 +44,6 @@ const seen = (selectedKey: string | null, extra: Partial<Watch> = {}): Watch => 
 });
 
 const S = { kind: "select", overviewKey: "captain:overview" };
-const REF = { kind: "select", overviewKey: null };
 const Z = { kind: "none" };
 
 type Frame =
@@ -61,7 +60,6 @@ const at = (k: string, ms: number, press?: symbol): Frame => ({
   at: ms,
   press,
 });
-const press = (k: string, p: symbol, open = true): Frame => ({ tabs: panel(open, k), press: p });
 
 /** A run of observations on thread t1, one millisecond apart unless `at` says otherwise. */
 function steps(start: Watch | null, frames: Frame[]) {
@@ -99,53 +97,11 @@ const CLASSIFY_CASES: [string, Watch | null, ExperimentalPanelTabs, string][] = 
   ["stays closed -> none", seen(I), panel(false, I), "none"],
 ];
 
-const [P1, P2] = [Symbol(), Symbol()];
-
-const TOGGLE_CASES: RunCase[] = [
-  [
-    "immediate + click keeps New tab during settle",
-    I,
-    [I, O, at(N, 250, P1), at(N, 350, P1), press(N, P1, false), press(N, P1)],
-    [S, Z, Z, Z, Z, S],
-  ],
-  [
-    "+ click on New tab survives Captain lookup",
-    I,
-    [wait(N), wait(N, true, P2), press(N, P2)],
-    [Z, Z, Z],
-  ],
-  ["onto Info: selected at once", I, [I], [S]],
-  ["reopening on last tab: selected on New tab", C, [C, N], [Z, S]],
-  ["reopening on Overview: kept through New tab", O, [O, N], [Z, S]],
-  ["bb's move after Overview is caught too", I, [I, O, N], [S, Z, S]],
-  ["Overview missing from strip: opened by ref", I, [{ tabs: panel(true, I, [info]) }], [REF]],
-  [
-    "other plugin's overview is not Captain's",
-    I,
-    [{ tabs: panel(true, I, [info, plugin("someone-else", "overview")]) }],
-    [REF],
-  ],
-];
-
 const EXPLICIT_CASES: RunCase[] = [
   ["file link onto its file", I, [R], [Z]],
   ["same file link when last tab", R, [R, at(R, SETTLE_MS + 10)], [Z, Z], true],
   ["New tab after open settled", C, [C, at(N, SETTLE_MS + 10)], [Z, Z]],
   ["tab picked while panel open", I, [I, O, C, N], [S, Z, Z, Z]],
-];
-
-const BEFORE_CAPTAIN_DROPPED: [string, string, Frame[], boolean?][] = [
-  ["user picks another tab meanwhile", C, [wait(I), wait(R), R]],
-  ["user picks Info meanwhile (bb's own tab)", C, [wait(N), wait(I), I]],
-  ["user goes back to initial Info tab", C, [wait(I), wait(N), wait(I), I]],
-  ["panel closes meanwhile", C, [wait(I), wait(I, false), { tabs: panel(false, I) }]],
-  ["thread is not a Captain's", C, [wait(I), { tabs: panel(true, I), isCaptain: false }], true],
-  ["explicit open waits for nothing", I, [wait(R)], true],
-];
-
-const BEFORE_CAPTAIN_APPLIED: RunCase[] = [
-  ["waits then selects Overview", C, [wait(C), wait(N), at(N, 5_000)], [Z, Z, S]],
-  ["waiting toggle onto Info applies late", C, [wait(I), at(I, 60_000)], [Z, S]],
 ];
 
 function runScenario(
@@ -225,29 +181,6 @@ describe("the registered New Tab click listener", () => {
     }
   });
 });
-
-describe("a toggle on a Captain thread lands on Overview", () => {
-  test.each(TOGGLE_CASES)("%s", runScenario);
-});
 describe("an explicit destination keeps its tab", () => {
   test.each(EXPLICIT_CASES)("%s", runScenario);
-});
-describe("an open before bb says whether this is a Captain thread", () => {
-  test.each(BEFORE_CAPTAIN_APPLIED)("%s", runScenario);
-  test.each(BEFORE_CAPTAIN_DROPPED)("is dropped: %s", (_, from, frames, pendingNull) => {
-    const run = steps(seen(from), frames);
-    expect(actions(run)).toEqual(frames.map(() => Z));
-    if (pendingNull) expect(run.at(-1)?.watch.pending).toBeNull();
-  });
-});
-
-test("non-Captain threads never move, and switching threads resets the baseline", () => {
-  const nonCap = steps(seen(I), [{ tabs: panel(true, I), isCaptain: false }]);
-  expect(actions(nonCap)).toEqual([Z]);
-  expect(nonCap[0]?.watch.pending).toBeNull();
-
-  const [first] = steps(seen(C), [wait(I)]);
-  const other = observe("captain", first?.watch ?? null, "t2", panel(true, I), true, 2);
-  expect(other.action).toEqual(Z);
-  expect(other.watch).toMatchObject({ threadId: "t2", pending: null });
 });

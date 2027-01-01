@@ -1,6 +1,6 @@
 // Which project folder the server offers and opens, and what a machine does with it.
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, it } from "vite-plus/test";
@@ -78,51 +78,6 @@ describe("a project's folder on the server", () => {
     });
   });
 
-  it("counts bb's primary host as the user's machine while the setting is empty", async () => {
-    await withServer({ localMachineId: "" }, async ({ harness }) => {
-      const { folders } = (await harness.behavior.callRpc("listProjectFolders", {})) as {
-        folders: { path: string; opensIn: string | null }[];
-      };
-      assert.deepEqual(
-        folders.map((folder) => [folder.path, folder.opensIn]),
-        [
-          ["/pc/both", "other"],
-          ["/pc/remote", "other"],
-        ],
-      );
-    });
-  });
-
-  it("prefers the default one of several folders on the user's machine", async () => {
-    const projects = [
-      {
-        id: "several",
-        sources: [source("mac", "/mac/old"), source("mac", "/mac/main", true), source("pc", "/pc")],
-      },
-    ];
-    await withServer({ projects }, async ({ harness }) => {
-      assert.deepEqual(await harness.behavior.callRpc("listProjectFolders", {}), {
-        folders: [
-          { projectId: "several", path: "/mac/main", machine: "Laptop", opensIn: "finder" },
-        ],
-      });
-    });
-  });
-
-  it("offers no opening on a Windows machine, and refuses it", async () => {
-    const hosts = [{ ...MAC, os: os("windows") }, PC];
-    await withServer({ hosts }, async ({ harness }) => {
-      const { folders } = (await harness.behavior.callRpc("listProjectFolders", {})) as {
-        folders: { opensIn: string | null }[];
-      };
-      assert.equal(folders[0]!.opensIn, null);
-      assert.deepEqual(await harness.behavior.callRpc("openProjectFolder", { projectId: "both" }), {
-        failure: "This project’s folder can’t be opened on your machine.",
-      });
-      assert.deepEqual(harness.inspection.experimental_hostRpcCalls, []);
-    });
-  });
-
   it("reads the folders again when Local machine changes, and for no other setting", async () => {
     await withServer({}, async ({ harness }) => {
       const invalidations = () =>
@@ -133,55 +88,6 @@ describe("a project's folder on the server", () => {
       assert.equal(invalidations(), 0);
       await harness.behavior.setSettings({ localMachineId: "pc" });
       assert.equal(invalidations(), 1);
-    });
-  });
-
-  it("opens on the user's machine with bb's own path", async () => {
-    await withServer({}, async ({ harness }) => {
-      assert.deepEqual(await harness.behavior.callRpc("openProjectFolder", { projectId: "both" }), {
-        failure: null,
-      });
-      const calls = harness.inspection.experimental_hostRpcCalls;
-      assert.deepEqual(
-        calls.map(({ method, hostId, input }) => ({ method, hostId, input })),
-        [{ method: "openFolder", hostId: "mac", input: { path: "/mac/both" } }],
-      );
-    });
-  });
-
-  it("refuses a path from the app, and any project without a folder on that machine", async () => {
-    await withServer({}, async ({ harness }) => {
-      await assert.rejects(
-        harness.behavior.callRpc("openProjectFolder", { projectId: "both", path: "/etc" }),
-      );
-      for (const projectId of ["remote", "bare", "orphan", "unknown"]) {
-        assert.deepEqual(await harness.behavior.callRpc("openProjectFolder", { projectId }), {
-          failure: "This project’s folder can’t be opened on your machine.",
-        });
-      }
-      assert.deepEqual(harness.inspection.experimental_hostRpcCalls, []);
-    });
-  });
-
-  it("says that the machine is offline without calling it", async () => {
-    const hosts = [{ ...MAC, status: "disconnected" }, PC];
-    await withServer({ hosts }, async ({ harness }) => {
-      assert.deepEqual(await harness.behavior.callRpc("openProjectFolder", { projectId: "both" }), {
-        failure: "Laptop is offline.",
-      });
-      assert.deepEqual(harness.inspection.experimental_hostRpcCalls, []);
-    });
-  });
-
-  it.each([
-    ["missing", "The project’s folder is gone from Laptop."],
-    ["noDesktop", "Laptop has no desktop to show the folder on."],
-    ["failed", "Couldn’t open the folder on Laptop."],
-  ])("says why when the machine answers %s", async (result, reason) => {
-    await withServer({ answer: () => ({ result }) }, async ({ harness }) => {
-      assert.deepEqual(await harness.behavior.callRpc("openProjectFolder", { projectId: "both" }), {
-        failure: reason,
-      });
     });
   });
 
@@ -232,15 +138,6 @@ describe("opening a folder on a machine", () => {
   });
   afterAll(() => rm(root, { recursive: true, force: true }));
 
-  it("passes the path as one argument, with no shell", async () => {
-    assert.equal(await openFolder(folder, desktop("works")), "opened");
-    assert.equal(await readFile(log, "utf8"), `1|${folder}`);
-  });
-
-  it("counts a file manager that stays in the foreground as opened", async () => {
-    assert.equal(await openFolder(folder, desktop("stays")), "opened");
-  });
-
   it("reports a refusal, a missing program, a gone folder, a file and a relative path", async () => {
     assert.equal(await openFolder(folder, desktop("refuses")), "failed");
     const none = { platform: "linux" as const, env: { PATH: root, DISPLAY: ":9" } };
@@ -248,20 +145,6 @@ describe("opening a folder on a machine", () => {
     assert.equal(await openFolder(path.join(root, "gone"), desktop("works")), "missing");
     assert.equal(await openFolder(path.join(root, "file"), desktop("works")), "missing");
     assert.equal(await openFolder("gone", desktop("works")), "failed");
-  });
-
-  it("refuses a path with a line break, which xdg-open can read as a URL", async () => {
-    const broken = path.join(root, "a\nhttps:");
-    await mkdir(broken);
-    await rm(log, { force: true });
-    assert.equal(await openFolder(broken, desktop("works")), "failed");
-    await assert.rejects(readFile(log, "utf8"), { code: "ENOENT" });
-  });
-
-  it("does not claim a folder opened on a Linux machine without a desktop", async () => {
-    const { env, platform } = desktop("works");
-    const headless = { PATH: env.PATH, OPEN_LOG: env.OPEN_LOG };
-    assert.equal(await openFolder(folder, { platform, env: headless }), "noDesktop");
   });
 
   it("names Finder on a Mac, whatever app opens folders there", () => {

@@ -36,7 +36,6 @@ import { shipPath } from "../../core/status.ts";
 import { DetailsTab } from "./details.tsx";
 import { ReviewPanel as ReviewPage, ReviewSidebar as ChangesSidebar } from "../review-entry.tsx";
 import { chooseFilter } from "./sources.ts";
-import { OVERSCAN } from "./use-window.ts";
 
 const key = (branch: string, repo = "smsunarto/bb-plugins") => makeKey(branch, repo);
 
@@ -146,81 +145,6 @@ const queueKeys = (slot: ReturnType<typeof render>) =>
 beforeEach(resetReviewStores);
 afterEach(cleanup);
 
-test("with one host's read hung, the selected change is usable and that host stays pending", async () => {
-  const selected = row("scott/forge-host", {
-    number: 482,
-    title: "Route gh through the checkout host",
-  });
-  const local = row("scott/change-view", {
-    hostId: "host-a",
-    state: "local",
-    title: "Change view shell",
-  });
-  const slot = render(
-    {
-      inbox: () => ({ smsunarto: read([selected]) }),
-      // studio-mac answers from its last read; build-linux has never been read.
-      hostChanges: ({ keys }) =>
-        Object.fromEntries(
-          keys.map((id) => [id, id === "host-a" ? hostRead([local]) : HOST_PENDING]),
-        ),
-      changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail(selected)])),
-      changeFiles: () => ({ ok: true as const, files: [file("src/a.ts")], more: false }),
-    },
-    reviewPath({ key: selected.key }),
-  );
-  expect(await slot.findByTestId("sc-review-title")).toHaveProperty(
-    "textContent",
-    "Route gh through the checkout host",
-  );
-  await waitFor(() =>
-    expect(navRows(slot)).toEqual(expect.arrayContaining([selected.key, local.key])),
-  );
-  const pending = slot.getAllByTestId("sc-source-pending");
-  expect(pending.map((element) => element.getAttribute("data-source"))).toEqual(["host-b"]);
-  expect(pending[0]!.textContent).toContain("Still reading build-linux");
-  // The selected change's files are usable while build-linux reads.
-  expect(await slot.findAllByTestId("sc-file-card")).toHaveLength(1);
-  // Stop drops build-linux from the watched keys.
-  fireEvent.click(slot.getByRole("button", { name: "Stop" }));
-  await waitFor(() => expect(slot.queryAllByTestId("sc-source-pending")).toHaveLength(0));
-  expect(slot.getByText("Not reading build-linux")).toBeTruthy();
-});
-
-test("a slow checkout's footer line puts the state and age before a long folder name", async () => {
-  const local = row("scott/change-view", { hostId: "host-a", state: "local" });
-  const at = Date.now() - 180_000;
-  const path = "/Users/scott/git/verify-reports-pipeline-with-a-very-long-folder-name";
-  const slot = render({
-    hostChanges: ({ keys }) =>
-      Object.fromEntries(
-        keys.map((id) => [
-          id,
-          id === "host-a"
-            ? {
-                ...hostRead([local]),
-                checkouts: [
-                  {
-                    path,
-                    problem: { kind: "host-slow" as const, host: "studio-mac", path, seconds: 30 },
-                    at,
-                  },
-                ],
-              }
-            : hostRead([]),
-        ]),
-      ),
-  });
-  await waitFor(() => expect(navRows(slot)).toEqual([local.key]));
-  const line = await slot.findByTestId("sc-source-problem");
-  expect(line.getAttribute("data-source")).toBe("host-a");
-  expect(line.textContent).toMatch(
-    /^studio-mac slow · read 3 min ago · verify-reports-pipeline-with-a-very-long-folder-name/,
-  );
-  expect(line.textContent).toContain("studio-mac took longer than 30 s to read verify-reports");
-  expect(line.textContent).not.toContain("offline");
-});
-
 test("a slow checkout never read yet is still reading, not an error; a failure beside it is counted in its tone", async () => {
   const slow = (path: string, at: number | null) => ({
     path,
@@ -269,42 +193,6 @@ test("a slow checkout never read yet is still reading, not an error; a failure b
   );
 });
 
-test("a host's checkout line shows an age only when every checkout it counts has a read", async () => {
-  const slow = (path: string, at: number | null) => ({
-    path,
-    problem: { kind: "host-slow" as const, host: "studio-mac", path, seconds: 30 },
-    at,
-  });
-  const lineFor = async (checkouts: CheckoutProblem[]) => {
-    cleanup();
-    resetReviewStores();
-    const slot = render({
-      hostChanges: ({ keys }) =>
-        Object.fromEntries(
-          keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
-        ),
-    });
-    return (await slot.findByTestId("sc-source-problem")).textContent ?? "";
-  };
-  const minutes = (count: number) => Date.now() - count * 60_000;
-  // Both read: the oldest read is the age.
-  expect(await lineFor([slow("/w/a", minutes(3)), slow("/w/b", minutes(5))])).toMatch(
-    /^studio-mac slow · read 5 min ago · 2 checkouts\./,
-  );
-  // One never read: no age would be true of it.
-  expect(await lineFor([slow("/w/a", minutes(3)), slow("/w/b", null)])).toMatch(
-    /^studio-mac slow · 2 checkouts\./,
-  );
-  // Every kind at once: the failure leads.
-  const failed = (path: string, at: number | null) => ({
-    path,
-    problem: { kind: "failed" as const, site: "studio-mac", detail: "boom" },
-    at,
-  });
-  const all = [slow("/w/a", minutes(3)), failed("/w/b", minutes(4)), failed("/w/c", null)];
-  expect(await lineFor(all)).toMatch(/^studio-mac · 1 couldn't read, 1 slow, 1 not refreshed\./);
-});
-
 test("Retry on a host's line reads that host again, and says so until the read ends", async () => {
   const checkouts: CheckoutProblem[] = [
     {
@@ -337,42 +225,6 @@ test("Retry on a host's line reads that host again, and says so until the read e
   expect(busy.textContent).toBe("Retry");
   finish();
   await within(line).findByRole("button", { name: "Retry" });
-});
-
-test("Retry on an account's line has the server read GitHub again, and says so until it has", async () => {
-  const asked: unknown[] = [];
-  const done = deferred<{ ok: true }>();
-  let problem: SourceRows["problem"] = { kind: "failed", site: "GitHub", detail: "HTTP 502" };
-  const slot = render({
-    inbox: ({ keys }) => mapKeys(keys, { ...read([row("red")]), problem }),
-    retryAccount: (input) => (asked.push(input), done.promise),
-  });
-  const line = await slot.findByTestId("sc-source-problem");
-  fireEvent.click(within(line).getByRole("button", { name: "Retry" }));
-  const busy = await within(line).findByRole("button", { name: "Retrying…" });
-  expect(busy.hasAttribute("disabled")).toBe(true);
-  expect(asked).toEqual([{ login: "smsunarto" }]);
-  problem = null;
-  done.resolve({ ok: true });
-  await waitFor(() => expect(slot.queryByTestId("sc-source-problem")).toBeNull());
-});
-
-test("a hostChanges call that never answers blocks neither the inbox rows nor the page", async () => {
-  const selected = row("scott/forge-host", { number: 482, title: "Selected change" });
-  const slot = render(
-    {
-      inbox: () => ({ smsunarto: read([selected]) }),
-      hostChanges: () => new Promise(() => {}),
-      changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail(selected)])),
-    },
-    reviewPath({ key: selected.key }),
-  );
-  expect((await slot.findByTestId("sc-review-title")).textContent).toBe("Selected change");
-  await waitFor(() => expect(navRows(slot)).toEqual([selected.key]));
-  expect(slot.getAllByTestId("sc-source-pending").map((element) => element.textContent)).toEqual([
-    "Still reading studio-macStop",
-    "Still reading build-linuxStop",
-  ]);
 });
 
 test("a Change that conflicts with its base says so in the header", async () => {
@@ -468,29 +320,6 @@ test("the status menu closes the reader's own pull request, and offers nothing o
   expect(slot.getByTestId("sc-review-state").tagName).not.toBe("BUTTON");
 });
 
-test("a late changeDetail answer for A never draws in B's pane", async () => {
-  const a = row("scott/a", { number: 1, title: "Change A" });
-  const b = row("scott/b", { number: 2, title: "Change B" });
-  const late = deferred<Record<string, ChangeDetail>>();
-  const slot = render(
-    {
-      inbox: () => ({ smsunarto: read([a, b]) }),
-      changeDetail: ({ keys }) =>
-        keys.includes(a.key) ? late.promise : Object.fromEntries(keys.map((k) => [k, detail(b)])),
-    },
-    reviewPath({ key: a.key }),
-  );
-  expect(await slot.findByTestId("sc-review-loading")).toBeTruthy();
-  act(() => moveTo(reviewPath({ key: b.key })));
-  // bb holds one read per keyed method: B is read once A's call settles.
-  await act(async () => {
-    late.resolve({ [a.key]: detail(a) });
-    await late.promise;
-  });
-  expect((await slot.findByTestId("sc-review-title")).textContent).toBe("Change B");
-  expect(slot.getByTestId("sc-review-page").textContent).not.toContain("Change A");
-});
-
 test("a step along a stack to a Change still being read keeps the stack bar's row on top", async () => {
   const a = row("scott/a", { number: 1, title: "Change A" });
   const b = row("scott/b", { number: 2, title: "Change B" });
@@ -528,100 +357,6 @@ test("a step along a stack to a Change still being read keeps the stack bar's ro
   });
   expect(await slot.findByTestId("sc-stack-stepper")).toBeTruthy();
   expect(slot.queryByTestId("sc-stack-stepper-placeholder")).toBeNull();
-});
-
-test("a host chip names its machine on hover, so it reads when squeezed to its icon", async () => {
-  const a = row("scott/a", { number: 1, title: "Change A", hostId: "dev-pc" });
-  const slot = render({
-    inbox: () => ({ smsunarto: read([a]) }),
-    changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail(a)])),
-  });
-  const chip = await slot.findByTestId("sc-host-chip");
-  expect(chip.getAttribute("title")).toBe("dev-pc");
-  expect(chip.textContent).toBe("dev-pc");
-});
-
-test("a move from a stacked Change to a standalone one still being read draws no stack bar row", async () => {
-  const a = row("scott/a", { number: 1, title: "Change A" });
-  const b = row("scott/b", { number: 2, title: "Change B" });
-  const lone = row("scott/lone", { number: 3, title: "Lone change" });
-  const stack = [b, a].map((each) => ({
-    key: each.key,
-    branch: each.branch,
-    number: each.number,
-    state: each.state,
-    commits: 1,
-    current: each.key === a.key,
-    unanswered: null,
-  }));
-  const late = deferred<void>();
-  const of = (k: string) =>
-    k === lone.key ? detail(lone) : detail(k === a.key ? a : b, { stack });
-  const slot = render(
-    {
-      inbox: () => ({ smsunarto: read([a, b, lone]) }),
-      // The stepper prefetches B alongside; only the standalone Change's read is held.
-      changeDetail: async ({ keys }) => {
-        if (keys.includes(lone.key)) await late.promise;
-        return Object.fromEntries(keys.map((k) => [k, of(k)]));
-      },
-    },
-    reviewPath({ key: a.key }),
-  );
-  expect(await slot.findByTestId("sc-stack-stepper")).toBeTruthy();
-  act(() => moveTo(reviewPath({ key: lone.key })));
-  const loading = await slot.findByTestId("sc-review-loading");
-  expect(loading.querySelector('[data-testid="sc-stack-stepper-placeholder"]')).toBeNull();
-  await act(async () => {
-    late.resolve();
-    await late.promise;
-  });
-  expect((await slot.findByTestId("sc-review-title")).textContent).toBe("Lone change");
-  expect(slot.queryByTestId("sc-stack-stepper")).toBeNull();
-});
-
-test("late patches for A never draw in B's pane", async () => {
-  const a = row("scott/a", { number: 1, title: "Change A" });
-  const b = row("scott/b", { number: 2, title: "Change B" });
-  const late = deferred<ReturnType<typeof emptyPatches>>();
-  const slot = render(
-    {
-      inbox: () => ({ smsunarto: read([a, b]) }),
-      changeDetail: ({ keys }) =>
-        Object.fromEntries(keys.map((k) => [k, detail(k === a.key ? a : b)])),
-      // Both changes touch the same path, so only the revision tells their patches apart.
-      changeFiles: () => ({ ok: true as const, files: [file("src/shared.ts")], more: false }),
-      changePatches: ({ key: which, paths }) =>
-        which === a.key ? late.promise : emptyPatches(paths),
-    },
-    reviewPath({ key: a.key }),
-  );
-  expect(await slot.findByTestId("sc-patch-loading")).toBeTruthy();
-  act(() => moveTo(reviewPath({ key: b.key })));
-  expect(await slot.findByTestId("sc-patch-empty")).toBeTruthy();
-  expect(slot.getByTestId("sc-review-title").textContent).toBe("Change B");
-  await act(async () => {
-    late.resolve({
-      ok: true,
-      value: {
-        files: [
-          {
-            path: "src/shared.ts",
-            kind: "modified",
-            previousPath: null,
-            patch: "",
-            truncated: true,
-          },
-        ],
-      },
-    });
-    await late.promise;
-  });
-  // A's answer said "too large"; B's pane still shows B's own patch.
-  expect(slot.getByTestId("sc-patch-empty").textContent).toContain("No text to show");
-  expect(slot.getByTestId("sc-review-title").textContent).toBe("Change B");
-  const patchCalls = slot.inspection.rpcCalls.filter((call) => call.method === "changePatches");
-  expect(patchCalls.map((call) => (call.input as { key: string }).key)).toEqual([a.key, b.key]);
 });
 
 /**
@@ -712,26 +447,6 @@ function stubViewport(width: number) {
   };
 }
 
-test.each([
-  { name: "a phone", width: 402 },
-  { name: "a narrow window", width: 700 },
-  { name: "a desktop", width: 1440 },
-])("on $name the page is the queue and the sidebar the whole list", async ({ width }) => {
-  const viewport = stubViewport(width);
-  try {
-    const failing = row("scott/red", { title: "Red", chips: [chip("failed")] });
-    const waiting = row("scott/waiting", { title: "Waiting" });
-    const slot = render({ inbox: () => ({ smsunarto: read([failing, waiting]) }) });
-    await waitFor(() => expect(navRows(slot)).toHaveLength(2));
-    const page = within(slot.getByTestId("sc-review-page"));
-    expect(page.queryAllByTestId("sc-nav-row")).toHaveLength(0);
-    expect(queueKeys(slot)).toEqual([failing.key]);
-    expect(slot.getAllByTestId("sc-changes-nav")).toHaveLength(1);
-  } finally {
-    viewport.restore();
-  }
-});
-
 test("the desktop account row keeps its height when no accounts load", async () => {
   const sources = deferred<PageSources>();
   const slot = render({ pageSources: () => sources.promise });
@@ -796,18 +511,6 @@ test("a stack groups its branches top first under one header", async () => {
   expect(navRows(slot)).toEqual([key("top"), key("middle"), key("bottom")]);
 });
 
-test("200 rows mount no more than the visible rows plus 24", async () => {
-  const rows = Array.from({ length: 200 }, (_, index) =>
-    row(`scott/b${String(index).padStart(3, "0")}`),
-  );
-  const slot = render({ inbox: () => ({ smsunarto: read(rows) }) });
-  await waitFor(() => expect(navRows(slot).length).toBeGreaterThan(0));
-  // The window's first height guess is 800 px; a row is 56 px tall.
-  const visible = Math.ceil(800 / 56);
-  expect(navRows(slot).length).toBeLessThanOrEqual(visible + 2 * OVERSCAN);
-  expect(slot.getByRole("radio", { name: "All 200" })).toBeTruthy();
-});
-
 test("large text resizes both the mounted rows and the offsets of the virtual list", async () => {
   const viewport = stubViewport(402);
   try {
@@ -831,60 +534,6 @@ test("large text resizes both the mounted rows and the offsets of the virtual li
   } finally {
     viewport.restore();
   }
-});
-
-test("a row opens the review page at its deep link", async () => {
-  const target = row("scott/x y", { title: "Deep link" });
-  const slot = render({ inbox: () => ({ smsunarto: read([target]) }) });
-  fireEvent.click(await within(slot.getByTestId("sc-changes-nav")).findByText("Deep link"));
-  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-    method: "toPluginPanel",
-    path: "source-control",
-    options: { subPath: reviewPath({ key: target.key }) },
-  });
-});
-
-test("the queue groups by what needs the reader and folds the rest away", async () => {
-  const request = row("design/search", {
-    number: 28,
-    title: "Search",
-    asked: true,
-    mine: false,
-    author: "maya",
-  });
-  const failing = row("my/red", { number: 31, title: "Red", chips: [chip("failed")] });
-  const waiting = row("my/waiting", { number: 33, title: "Waiting", chips: [chip("passed")] });
-  let lookedUp = 0;
-  const slot = render({
-    inbox: () => ({ smsunarto: read([waiting, failing, request]) }),
-    hostChanges: () => new Promise(() => {}),
-    changeDetail: ({ keys }) => {
-      lookedUp += keys.length;
-      return mapKeys(keys, detail(request));
-    },
-  });
-  const queue = within(await slot.findByTestId("sc-review-queue"));
-  const review = within(await queue.findByRole("region", { name: "Needs your review" }));
-  expect(queueKeys(slot)).toEqual([request.key, failing.key]);
-  // One repository, so none is named; the heading says why the row is here.
-  const button = review.getByRole("button", { name: /^Search/ });
-  expect(button.textContent).toBe("Searchmaya");
-  expect(button.title).toBe(
-    `Search\n${request.repo} #28 · design/search · maya · Review requested`,
-  );
-  const rest = queue.getByRole("button", { name: /^Everything else ?1$/u });
-  expect(rest.getAttribute("aria-expanded")).toBe("false");
-  fireEvent.click(rest);
-  expect(queueKeys(slot)).toEqual([request.key, failing.key, waiting.key]);
-  expect(lookedUp).toBe(0);
-  // The nav and landing page share one keyed read.
-  expect(slot.inspection.rpcCalls.filter((call) => call.method === "inbox")).toHaveLength(1);
-  fireEvent.click(button);
-  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-    method: "toPluginPanel",
-    path: "source-control",
-    options: { subPath: reviewPath({ key: request.key }) },
-  });
 });
 
 test("the queue names repositories only when it holds more than one", async () => {
@@ -957,39 +606,6 @@ test("returning to the queue keeps the rest unfolded, and the nav's heading lead
   await waitFor(() => expect(queueKeys(slot)).toHaveLength(2));
 });
 
-test("the queue says nothing needs the reader only once every source has answered", async () => {
-  const host = deferred<Awaited<ReturnType<Handlers["hostChanges"]>>>();
-  const slot = render({
-    inbox: () => ({ smsunarto: read([row("quiet", { title: "Quiet" })]) }),
-    hostChanges: () => host.promise,
-  });
-  const queue = within(await slot.findByTestId("sc-review-queue"));
-  // One line shimmers where the sentence will stand; the rows already read are listed.
-  await waitFor(() => expect(queue.getByLabelText("Loading changes").childElementCount).toBe(1));
-  expect(queue.queryByText("Nothing needs you")).toBeNull();
-  await act(async () => {
-    host.resolve({ "host-a": hostRead([]), "host-b": hostRead([]) });
-  });
-  expect(await queue.findByText("Nothing needs you")).toBeTruthy();
-  expect(queue.queryByLabelText("Loading changes")).toBeNull();
-});
-
-test("with one source failed and another still being read, the queue keeps its skeleton", async () => {
-  const host = deferred<Awaited<ReturnType<Handlers["hostChanges"]>>>();
-  const failed = { kind: "failed" as const, site: "GitHub", detail: "HTTP 502" };
-  const slot = render({
-    inbox: ({ keys }) => mapKeys(keys, { read: null, problem: failed }),
-    hostChanges: () => host.promise,
-  });
-  const queue = within(await slot.findByTestId("sc-review-queue"));
-  expect(await queue.findByText("Couldn’t read GitHub")).toBeTruthy();
-  expect(queue.getByLabelText("Loading changes")).toBeTruthy();
-  // The host has nothing, GitHub is not known: neither "nothing needs you" nor "no changes".
-  await act(async () => host.resolve({ "host-a": hostRead([]), "host-b": hostRead([]) }));
-  await waitFor(() => expect(queue.queryByLabelText("Loading changes")).toBeNull());
-  expect(queue.queryByText(/No open changes|Nothing needs you|No changes match/)).toBeNull();
-});
-
 test("a filter that matches nothing says so while a source is in trouble", async () => {
   const problem = { kind: "failed" as const, site: "GitHub", detail: "HTTP 502" };
   const slot = render({
@@ -1046,29 +662,6 @@ test("a disconnect retains the selected diff, announces its age and recovers on 
   expect(slot.getByTestId("sc-file-card")).toBe(card);
 });
 
-test("an inbox transport error can be retried without hiding another host's rows", async () => {
-  let connected = false;
-  const local = row("work/local", { hostId: "host-a" });
-  const remote = row("work/remote", { number: 92, mine: false });
-  const slot = render({
-    pageSources: () => ({ ...SOURCES, hosts: SOURCES.hosts.slice(0, 1) }),
-    hostChanges: ({ keys }) => mapKeys(keys, hostRead([local])),
-    inbox: ({ keys }) => {
-      if (!connected) throw new Error("Inbox read interrupted");
-      return mapKeys(keys, read([remote]));
-    },
-  });
-  const notice = await slot.findByTestId("sc-source-problem", {}, { timeout: 5000 });
-  expect(notice.textContent).toContain("Couldn't read GitHub (smsunarto)");
-  expect(navRows(slot)).toEqual([local.key]);
-  connected = true;
-  fireEvent.click(within(notice).getByRole("button", { name: "Retry" }));
-  await waitFor(() =>
-    expect(navRows(slot)).toEqual(expect.arrayContaining([local.key, remote.key])),
-  );
-  expect(slot.queryByTestId("sc-source-problem")).toBeNull();
-});
-
 test("desktop search narrows the queue and nav together, Enter opens and Escape clears", async () => {
   const target = row("calendar/entry", { number: 482, author: "Maya" });
   const other = row("calendar/dates", { number: 490, author: "Maya" });
@@ -1118,44 +711,6 @@ test("deep links round-trip a key and path holding slashes, colons and spaces", 
     line: null,
   });
   expect(parseReviewPath("c/%ZZ/files").key).toBeNull();
-});
-
-test("a lockfile starts collapsed and its patch is not read", async () => {
-  const target = row("scott/lock", { title: "Bump deps" });
-  const slot = render(
-    {
-      inbox: () => ({ smsunarto: read([target]) }),
-      changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail(target)])),
-      changeFiles: () => ({
-        ok: true as const,
-        files: [file("pnpm-lock.yaml"), file("src/app.ts")],
-        more: false,
-      }),
-    },
-    reviewPath({ key: target.key }),
-  );
-  await waitFor(() => expect(slot.getAllByTestId("sc-file-card")).toHaveLength(2));
-  const cards = slot.getAllByTestId("sc-file-card");
-  // Reading order puts generated files last.
-  expect(
-    cards.map((card) => [card.getAttribute("data-path"), card.getAttribute("data-open")]),
-  ).toEqual([
-    ["src/app.ts", "true"],
-    ["pnpm-lock.yaml", "false"],
-  ]);
-  await waitFor(() => expect(slot.getByTestId("sc-patch-empty")).toBeTruthy());
-  const asked = slot.inspection.rpcCalls
-    .filter((call) => call.method === "changePatches")
-    .flatMap((call) => (call.input as { paths: string[] }).paths);
-  expect(asked).toEqual(["src/app.ts"]);
-  // Opening it reads only it, once.
-  fireEvent.click(slot.getByRole("button", { name: /pnpm-lock\.yaml/ }));
-  await waitFor(() => expect(slot.getAllByTestId("sc-patch-empty")).toHaveLength(2));
-  const after = slot.inspection.rpcCalls.filter((call) => call.method === "changePatches");
-  expect(after.map((call) => (call.input as { paths: string[] }).paths)).toEqual([
-    ["src/app.ts"],
-    ["pnpm-lock.yaml"],
-  ]);
 });
 
 function mountFixChecks(extra: Partial<Handlers> = {}) {

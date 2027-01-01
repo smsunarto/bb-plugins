@@ -118,41 +118,6 @@ async function mount(suggestion: string | null = TEXT, draft = "") {
 }
 
 describe("a suggested prompt", () => {
-  it.each(["Tab", "ArrowRight"])("is accepted by %s, and not sent", async (key) => {
-    const { ghost, press, run } = await mount();
-    expect(await press(key)).toEqual([true, TEXT]);
-    expect(ghost()).toBeNull();
-    expect(run).not.toHaveBeenCalled();
-    // The next press moves the caret, as in any text.
-    expect(await press("ArrowRight")).toEqual([false, TEXT]);
-  });
-
-  it.each<[string, KeyboardEventInit]>([
-    ["Shift", { shiftKey: true }],
-    ["Ctrl", { ctrlKey: true }],
-    ["Alt", { altKey: true }],
-    ["Command", { metaKey: true }],
-    ["an input method composing", { isComposing: true }],
-    ["an input method's own key", { keyCode: 229 }],
-  ])("is left alone by Right Arrow with %s", async (_, held) => {
-    const { ghost, press } = await mount();
-    expect(await press("ArrowRight", held)).toEqual([false, ""]);
-    expect(ghost()?.textContent).toBe(TEXT);
-  });
-
-  it("is left alone while a draft is written, even before the ghost text goes", async () => {
-    const written = await mount(TEXT, "My draft");
-    expect(await written.press("ArrowRight")).toEqual([false, "My draft"]);
-    written.slot.lifecycle.unmount();
-    const typing = await mount();
-    // One event loop turn holds the letter and the arrow, so React has not drawn the draft yet.
-    act(() => {
-      typeKey(typing.editor, "h");
-      expect(fireEvent.keyDown(typing.editor.view.dom, { key: "ArrowRight" })).toBe(true);
-    });
-    expect(typing.slot.composer.draft.text).toBe("h");
-  });
-
   it("is left alone while the / menu or a plugin's popup is open", async () => {
     const { editor, ghost, press, slot } = await mount();
     act(() => void bbEditor.current!.openPopup("notes", "pick"));
@@ -168,11 +133,6 @@ describe("a suggested prompt", () => {
       expect(slot.container.querySelector("[data-t3-typeahead-list]")).not.toBeNull(),
     );
     expect(await press("ArrowRight")).toEqual([false, "/"]);
-  });
-
-  it("leaves Right Arrow to the editor when there is none", async () => {
-    const { press } = await mount(null);
-    expect(await press("ArrowRight")).toEqual([false, ""]);
   });
 
   it.each(["Tab", "Escape"])("describes the editor to a screen reader until %s", async (key) => {

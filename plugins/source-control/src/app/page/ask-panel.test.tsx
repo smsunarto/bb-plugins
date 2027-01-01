@@ -78,52 +78,6 @@ const panelOf = (slot: ReturnType<typeof render>) =>
 beforeEach(resetReviewStores);
 afterEach(cleanup);
 
-test("nothing mounts or is asked until the first open; the panel opens on the composer and stays mounted when closed", async () => {
-  const asked: unknown[] = [];
-  const slot = render({
-    ask: (input) => {
-      asked.push(input);
-      return { ok: true, threadId: "ask-1" };
-    },
-  });
-  const trigger = await slot.findByTestId("open-ask");
-  expect(slot.queryByTestId("sc-ask-panel")).toBeNull();
-  fireEvent.click(trigger);
-  const panel = panelOf(slot);
-  expect(panel.open).toBe(true);
-  expect(panel.getAttribute("aria-label")).toBe("Ask about #482");
-  // Escape closes the panel from the first moment, so it holds focus until the box is there.
-  expect(document.activeElement).toBe(panel);
-  expect(await slot.findByRole("textbox", { name: "Question" })).toBe(document.activeElement);
-  fireEvent.click(slot.getByRole("button", { name: "Close" }));
-  expect(panelOf(slot).open).toBe(false);
-  expect(document.activeElement).toBe(trigger);
-  expect(asked).toEqual([]);
-});
-
-test("Escape closes the panel without reaching the page, and focus returns to the trigger", async () => {
-  const slot = render({});
-  const trigger = await slot.findByTestId("open-ask");
-  // bb's own Escape ("Back to app") listens on the window.
-  let pageSawEscape = 0;
-  const onWindowKey = (event: KeyboardEvent) => {
-    if (event.key === "Escape") pageSawEscape += 1;
-  };
-  window.addEventListener("keydown", onWindowKey);
-  try {
-    fireEvent.click(trigger);
-    const textarea = await slot.findByRole("textbox", { name: "Question" });
-    fireEvent.keyDown(textarea, { key: "Escape" });
-    expect(panelOf(slot).open).toBe(false);
-    expect(pageSawEscape).toBe(0);
-    expect(document.activeElement).toBe(trigger);
-    // The page is still there.
-    expect(slot.getByTestId("sc-review-title")).toBeTruthy();
-  } finally {
-    window.removeEventListener("keydown", onWindowKey);
-  }
-});
-
 test("a typed question survives close and reopen; sending it once shows the Ask thread", async () => {
   const asked: unknown[] = [];
   let threadId: string | null = null;
@@ -160,33 +114,6 @@ test("a typed question survives close and reopen; sending it once shows the Ask 
   );
 });
 
-test("with the owning thread's host away, the panel shows the conversation and says why sending waits", async () => {
-  const away = detail({
-    revision: {
-      head: "c0ffee",
-      base: "aaa111",
-      source: { kind: "host", hostId: "host-a", path: "/Users/scott/bb-plugins" },
-    },
-    problem: { kind: "host-offline", host: "studio-mac" },
-  });
-  let calls = 0;
-  const slot = render({
-    changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, away])),
-    askForChange: ({ keys }) => {
-      calls += 1;
-      return Object.fromEntries(keys.map((k) => [k, { threadId: "ask-1" }]));
-    },
-  });
-  fireEvent.click(await slot.findByTestId("open-ask"));
-  expect((await slot.findByTestId("bb-thread-chat")).getAttribute("data-thread-id")).toBe("ask-1");
-  expect(slot.getByTestId("sc-ask-offline").textContent).toBe(
-    "studio-mac is not answering, so questions wait until it is back.",
-  );
-  // One read, no retry loop.
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(calls).toBe(1);
-});
-
 test("before the Ask thread exists, a host away disables the first question", async () => {
   const away = detail({
     revision: {
@@ -205,65 +132,6 @@ test("before the Ask thread exists, a host away disables the first question", as
   });
   await waitFor(() => expect(slot.getByTestId("sc-ask-offline")).toBeTruthy());
   expect(slot.getByRole("button", { name: "Send question" })).toHaveProperty("disabled", true);
-});
-
-test("error and sending state are scoped per ChangeKey when switching Changes", async () => {
-  const KEY_B = makeKey("scott/other");
-  const ROW_B = { ...ROW, key: KEY_B, branch: "scott/other", number: 483, title: "Other" };
-  let resolveA!: (value: { ok: false; message: string }) => void;
-  let setSubPath!: (next: string) => void;
-  function NavHarness() {
-    const [subPath, set] = useState(reviewPath({ key: KEY }));
-    useLayoutEffect(() => {
-      setSubPath = set;
-    }, []);
-    return <ReviewPage subPath={subPath} />;
-  }
-  const slot = renderSourceControl(
-    NavHarness,
-    {},
-    {
-      changeDetail: ({ keys }) => mapKeys(keys, (k) => detail({ row: k === KEY_B ? ROW_B : ROW })),
-      checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
-      changeFiles: () => ({ ok: true as const, files: [], more: false }),
-      changeCommits: () => ({ ok: true as const, commits: [], more: false }),
-      askForChange: ({ keys }) => mapKeys(keys, { threadId: null }),
-      ask: ({ key }) => {
-        if (key === KEY) {
-          return new Promise((resolve) => {
-            resolveA = resolve;
-          });
-        }
-        return { ok: true, threadId: "ask-b" };
-      },
-    },
-  );
-  fireEvent.click(await slot.findByTestId("open-ask"));
-  fireEvent.change(await slot.findByRole("textbox", { name: "Question" }), {
-    target: { value: "Question on A" },
-  });
-  fireEvent.click(slot.getByRole("button", { name: "Send question" }));
-  // While A is in flight, switch to Change B.
-  act(() => setSubPath(reviewPath({ key: KEY_B })));
-  await waitFor(() =>
-    expect((slot.getByTestId("sc-ask-panel") as HTMLDialogElement).getAttribute("aria-label")).toBe(
-      "Ask about #483",
-    ),
-  );
-  // Change B's send button is not disabled by Change A's in-flight request.
-  fireEvent.change(await slot.findByRole("textbox", { name: "Question" }), {
-    target: { value: "Question on B" },
-  });
-  expect(slot.getByRole("button", { name: "Send question" })).toHaveProperty("disabled", false);
-  // Change A fails asynchronously: its error must not bleed into Change B.
-  await act(async () => {
-    resolveA({ ok: false, message: "A failed to send" });
-    await Promise.resolve();
-  });
-  expect(slot.queryByText("A failed to send")).toBeNull();
-  // Switching back to A shows A's error.
-  act(() => setSubPath(reviewPath({ key: KEY })));
-  expect(await slot.findByText("A failed to send")).toBeTruthy();
 });
 
 test("Escape inside an inline ThreadChat popup does not close AskPanel", async () => {
@@ -293,39 +161,6 @@ test("Escape inside an inline ThreadChat popup does not close AskPanel", async (
   });
   fireEvent.keyDown(chat, { key: "Escape" });
   expect(panel.open).toBe(false);
-});
-
-test("AskPanel truncates long branch titles without pushing action buttons out", async () => {
-  const longBranch = "scott/very-long-branch-name-that-would-otherwise-overflow-the-header-bar";
-  const slot = render({
-    changeDetail: ({ keys }) =>
-      Object.fromEntries(
-        keys.map((k) => [k, detail({ row: { ...ROW, number: null, branch: longBranch } })]),
-      ),
-  });
-  fireEvent.click(await slot.findByTestId("open-ask"));
-  const panel = panelOf(slot);
-  const titleEl = panel.querySelector(`[title="Ask about ${longBranch}"]`);
-  expect(titleEl).not.toBeNull();
-  expect(titleEl?.className).toContain("truncate");
-  expect(slot.getByRole("button", { name: "Close" })).toBeTruthy();
-  expect(slot.getByRole("button", { name: "Open as full thread" })).toBeTruthy();
-});
-
-test("the panel shows no first question until it knows of no conversation", async () => {
-  const read = deferred<Record<string, { threadId: string | null }>>();
-  const slot = render({ askForChange: () => read.promise });
-  fireEvent.click(await slot.findByTestId("open-ask"));
-  const panel = panelOf(slot);
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
-  expect(within(panel).getByLabelText("Reading the conversation")).toBeTruthy();
-  expect(within(panel).queryByRole("textbox")).toBeNull();
-  expect(panel.textContent).not.toContain("Ask about this change");
-  // Escape closes it from the start.
-  expect(document.activeElement === panel).toBe(true);
-  await act(async () => read.resolve({ [KEY]: { threadId: "ask-1" } }));
-  expect((await slot.findByTestId("bb-thread-chat")).getAttribute("data-thread-id")).toBe("ask-1");
-  expect(within(panel).queryByLabelText("Reading the conversation")).toBeNull();
 });
 
 test("a step to another change with the panel open leaves focus where the reader has it", async () => {

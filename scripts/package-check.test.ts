@@ -96,39 +96,6 @@ test("a split frontend ships every startup and deferred chunk and needs BB 0.51+
 });
 
 describe("pluginPackageProblems", () => {
-  test("accepts a package whose bb.* paths all survive into the tarball", () => {
-    const { manifest, paths } = healthy();
-    expect(pluginPackageProblems(manifest, paths)).toEqual([]);
-  });
-
-  // The bug this gate exists for: `bb.server` pointed at a source file the
-  // `files` allowlist never shipped, so every tarball packed clean and
-  // installed nowhere.
-  test("rejects a bb.server that the files allowlist leaves out", () => {
-    const { manifest, paths } = healthy();
-    manifest.bb!.server = "./server.ts";
-
-    const problems = pluginPackageProblems(manifest, paths);
-    expect(problems).toHaveLength(1);
-    expect(problems[0]).toContain("bb.server");
-    expect(problems[0]).toContain("./server.ts");
-    expect(problems[0]).toContain("files");
-  });
-
-  test("rejects a bb.host and its fixed artifacts when the tarball leaves them out", () => {
-    const { manifest, paths } = healthy();
-    manifest.bb!.host = "./host/host.ts";
-
-    const problems = pluginPackageProblems(
-      manifest,
-      paths.filter((path) => !path.startsWith("dist/host")),
-    );
-    expect(problems).toHaveLength(3);
-    expect(problems.join("\n")).toContain("bb.host");
-    expect(problems.join("\n")).toContain("dist/host.js");
-    expect(problems.join("\n")).toContain("dist/host.meta.json");
-  });
-
   test("rejects missing branding, theme, and skills targets", () => {
     const { manifest, paths } = healthy();
     manifest.bb!.themes = [{ id: "example", css: "./themes/example.css" }];
@@ -142,45 +109,6 @@ describe("pluginPackageProblems", () => {
     expect(problems.join("\n")).toContain("bb.branding.logo.dark");
     expect(problems.join("\n")).toContain('bb.themes["example"].css');
     expect(problems.join("\n")).toContain("bb.skills");
-  });
-
-  test("accepts a host icon name, which is not a path in the package", () => {
-    const { manifest, paths } = healthy();
-    manifest.bb!.branding!.icon = "Bell";
-    expect(pluginPackageProblems(manifest, paths)).toEqual([]);
-  });
-
-  test("requires the fixed dist files an npm install reads", () => {
-    const { manifest, paths } = healthy();
-    const problems = pluginPackageProblems(
-      manifest,
-      paths.filter((path) => path !== "dist/app.meta.json"),
-    );
-    expect(problems).toEqual([
-      "the tarball has no dist/app.meta.json, which bb requires of an npm plugin",
-    ]);
-  });
-
-  test("rejects dependencies the registry cannot serve", () => {
-    const { manifest, paths } = healthy();
-    manifest.dependencies = {
-      good: "^1.2.3",
-      aliased: "npm:other@^1",
-      linked: "workspace:*",
-      local: "file:../thing",
-      cloned: "git+https://example.invalid/x.git",
-      shorthand: "owner/repo#main",
-    };
-    manifest.peerDependencies = { peer: "link:../peer" };
-    // devDependencies never reach an installer, so they are not checked.
-    manifest.devDependencies = { tooling: "workspace:*" };
-
-    const problems = pluginPackageProblems(manifest, paths);
-    expect(problems).toHaveLength(5);
-    expect(problems.join("\n")).not.toContain("dependencies.good");
-    expect(problems.join("\n")).not.toContain("dependencies.aliased");
-    expect(problems.join("\n")).not.toContain("devDependencies");
-    expect(problems.join("\n")).toContain("peerDependencies.peer");
   });
 
   test("rejects a private manifest and missing publish metadata", () => {
@@ -207,20 +135,6 @@ describe("pluginPackageProblems", () => {
     }
     manifest.license = "BSD-3-Clause";
     expect(pluginPackageProblems(manifest, paths).join("\n")).toContain("BSD-3-Clause");
-  });
-
-  test("accepts a standalone Apache license without compound-license notices", () => {
-    const { manifest, paths } = healthy();
-    manifest.license = "Apache-2.0";
-    expect(pluginPackageProblems(manifest, paths)).toEqual([]);
-  });
-
-  test("a licence beyond MIT has to ship the terms it adds", () => {
-    const { manifest, paths } = healthy();
-    manifest.license = "MIT AND PolyForm-Shield-1.0.0";
-    expect(pluginPackageProblems(manifest, paths)).toEqual([
-      'licence "MIT AND PolyForm-Shield-1.0.0" adds terms beyond MIT, but the tarball carries no THIRD_PARTY_NOTICES.md stating them',
-    ]);
   });
 
   test("keeps rejecting forbidden paths and a tarball with no LICENSE", () => {

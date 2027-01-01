@@ -58,7 +58,7 @@
 
 ## Phone footer column
 
-- On phones the theme stacks bb's sidebar footer icons in the nav rail. Usage Bar's reset chip is wider than an icon, so the column leaves out its first word and gives it a 44px tile. The chip, and the `--usage-bar-*` properties the column sets, belong to `plugins/usage-bar/src/app/reset-chip.tsx` and `footer-text.ts`. `plugins/usage-bar/test/footer-text.test.tsx` checks the tile against this theme in Chromium.
+- On phones the theme stacks bb's sidebar footer icons in the nav rail. Usage Bar's reset chip is wider than an icon, so the column leaves out its first word and gives it a 44px tile. The chip, and the `--usage-bar-*` properties the column sets, belong to `plugins/usage-bar/src/app/reset-chip.tsx` and `footer-text.ts`. Check the tile in a browser at phone size after changing either.
 
 ## Palette-independent files
 

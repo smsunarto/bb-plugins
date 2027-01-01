@@ -23,7 +23,6 @@
         "src/app/preview-page.tsx",
         "test/*.page.tsx",
         "test/full-screen-page.tsx",
-        "test/fixtures/{footer-page,sdk-app}.tsx",
         "test/*-entry.tsx",
         "test/*.browser.ts",
         "test/{browser-banner,conformance}.ts",

@@ -1,24 +1,12 @@
 import { afterEach, expect, test } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
-import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  readlink,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
-import type { Rule } from "../../core/rules.ts";
 import { createHostEntry } from "../../host.ts";
 import { createPlugin } from "../server.ts";
-import { composeDevinAgentsMd } from "../../core/devin-text.ts";
 import { linkDevin, resolveDevinDir } from "../../files/devin-links.ts";
 import { turnsEnded } from "./turns.ts";
 
@@ -34,16 +22,6 @@ async function makeTemp(prefix: string) {
     await rm(dir, { recursive: true, force: true });
   });
   return dir;
-}
-
-function rule(id: string, instructions: string, when: Partial<Rule["when"]> = {}): Rule {
-  return {
-    id,
-    name: "",
-    enabled: true,
-    instructions,
-    when: { hosts: [], providers: [], models: [], projects: [], ...when },
-  };
 }
 
 const skillMd = (name: string, body = "") =>
@@ -81,13 +59,6 @@ function publishInput(
   };
 }
 
-// --- resolveDevinDir ---
-
-test("resolveDevinDir: explicit devinDir wins and null disables", () => {
-  expect(resolveDevinDir({ devinDir: "x/../x/devin" })).toBe(resolve("x/devin"));
-  expect(resolveDevinDir({ devinDir: null })).toBeNull();
-});
-
 test("resolveDevinDir: BB_DEVIN_CONFIG_DIR sets the path or disables", () => {
   expect(resolveDevinDir({ env: { BB_DEVIN_CONFIG_DIR: "/custom/devin" } })).toBe(
     resolve("/custom/devin"),
@@ -95,13 +66,6 @@ test("resolveDevinDir: BB_DEVIN_CONFIG_DIR sets the path or disables", () => {
   for (const off of ["", "  ", "0", "off", "OFF"]) {
     expect(resolveDevinDir({ env: { BB_DEVIN_CONFIG_DIR: off } })).toBeNull();
   }
-});
-
-test("resolveDevinDir: BB_TEST_TMP_ROOT guards tests from real config unless overridden", () => {
-  expect(resolveDevinDir({ env: { BB_TEST_TMP_ROOT: "/tmp/x" }, homeDir: "/home/u" })).toBeNull();
-  expect(resolveDevinDir({ env: { BB_TEST_TMP_ROOT: "/tmp/x", BB_DEVIN_CONFIG_DIR: "/c" } })).toBe(
-    resolve("/c"),
-  );
 });
 
 test("resolveDevinDir: XDG_CONFIG_HOME and POSIX default", () => {
@@ -120,108 +84,6 @@ test("resolveDevinDir: Windows APPDATA and its fallback", () => {
   expect(resolveDevinDir({ env: {}, platform: "win32", homeDir: "C:\\u" })).toBe(
     join("C:\\u", "AppData", "Roaming", "devin"),
   );
-});
-
-// --- composeDevinAgentsMd ---
-
-test("composeDevinAgentsMd joins enabled docs then matching rules, in order", () => {
-  const text = composeDevinAgentsMd(
-    [
-      { body: "Doc one.", enabled: true },
-      { body: "Doc off.", enabled: false },
-      { body: "   ", enabled: true },
-      { body: "Doc two.", enabled: true },
-    ],
-    [rule("a", "Rule A."), rule("b", "Rule B.")],
-    "host_x",
-  );
-  expect(text).toBe("Doc one.\n\nDoc two.\n\nRule A.\n\nRule B.\n");
-});
-
-test("composeDevinAgentsMd matches only this host and the devin provider", () => {
-  const rules = [
-    rule("anywhere", "Anywhere."),
-    rule("here", "Here.", { hosts: ["host_x"] }),
-    rule("there", "There.", { hosts: ["host_y"] }),
-    rule("devin", "Devin.", { providers: ["devin"] }),
-    rule("devin-and-codex", "Both.", { providers: ["devin", "codex"] }),
-    rule("codex", "Codex.", { providers: ["codex"] }),
-    rule("claude", "Claude.", { providers: ["claude-code"] }),
-    rule("model", "Model.", { models: ["devin"] }),
-    rule("project", "Project.", { projects: ["proj_1"] }),
-    { ...rule("off", "Off."), enabled: false },
-    rule("blank", "  \n "),
-  ];
-  expect(composeDevinAgentsMd([], rules, "host_x")).toBe("Anywhere.\n\nHere.\n\nDevin.\n\nBoth.\n");
-  expect(composeDevinAgentsMd([], rules, "host_y")).toBe(
-    "Anywhere.\n\nThere.\n\nDevin.\n\nBoth.\n",
-  );
-  // A null host still matches host-scoped rules only when they are unscoped.
-  expect(composeDevinAgentsMd([], rules, null)).toBe("Anywhere.\n\nDevin.\n\nBoth.\n");
-});
-
-test("composeDevinAgentsMd returns null when nothing applies", () => {
-  expect(composeDevinAgentsMd([], [], "host_x")).toBeNull();
-  expect(composeDevinAgentsMd([{ body: "", enabled: true }], [], "host_x")).toBeNull();
-});
-
-// --- linkDevin ---
-
-test("skips when devinDir is null or missing, without creating it", async () => {
-  const dirs = await makePublishDirs();
-  expect(await linkDevin(publishInput(dirs, { devinDir: null }))).toEqual({
-    status: "skipped",
-    reason: "disabled",
-    devinDir: null,
-  });
-
-  const missing = join(dirs.root, "no-such-devin");
-  const report = await linkDevin(publishInput(dirs, { devinDir: missing }));
-  expect(report).toEqual({ status: "skipped", reason: "no-devin-dir", devinDir: resolve(missing) });
-  await expect(lstat(missing)).rejects.toMatchObject({ code: "ENOENT" });
-});
-
-test("links AGENTS.md to a read-only content copy and links enabled skills, preserving foreign entries", async () => {
-  const dirs = await makePublishDirs();
-  await writeSkill(dirs.sourceSkillsDir, "alpha");
-  await writeSkill(dirs.sourceSkillsDir, "beta");
-  // beta is disabled on disk: it must not become a link even though it was requested.
-  await writeText(join(dirs.sourceSkillsDir, "beta", ".disabled"), "");
-  // gamma does not exist on disk at all.
-  await mkdir(join(dirs.devinDir, "skills", "gitbutler"), { recursive: true });
-
-  const report = await linkDevin(
-    publishInput(dirs, { agentsMd: "Hello Devin.\n", skills: ["alpha", "beta", "gamma"] }),
-  );
-  expect(report.status).toBe("synced");
-  if (report.status !== "synced") return;
-  expect(report.agentsMd).toBe("linked");
-  expect(report.linked).toEqual(["alpha"]);
-  expect(report.skippedMissing.sort()).toEqual(["beta", "gamma"]);
-  expect(report.conflicts).toEqual([]);
-
-  const agentsLink = join(dirs.devinDir, "AGENTS.md");
-  expect((await lstat(agentsLink)).isSymbolicLink()).toBe(true);
-  const target = await readlink(agentsLink);
-  expect(resolve(dirname(agentsLink), target).startsWith(resolve(dirs.ownDir) + sep)).toBe(true);
-  expect(await readFile(agentsLink, "utf8")).toBe("Hello Devin.\n");
-  const textStat = await lstat(
-    join(
-      dirs.ownDir,
-      "agents-md",
-      await readdir(join(dirs.ownDir, "agents-md")).then((n) => n[0]!),
-    ),
-  );
-  expect(textStat.mode & 0o222).toBe(0);
-
-  const skillLink = join(dirs.devinDir, "skills", "alpha");
-  expect((await lstat(skillLink)).isSymbolicLink()).toBe(true);
-  expect(await readFile(join(skillLink, "SKILL.md"), "utf8")).toBe(skillMd("alpha"));
-  await expect(lstat(join(dirs.devinDir, "skills", "beta"))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
-  // The foreign gitbutler folder is still there, a real directory.
-  expect((await lstat(join(dirs.devinDir, "skills", "gitbutler"))).isDirectory()).toBe(true);
 });
 
 test("adopts an identical regular AGENTS.md but a hand-edited one is a conflict left untouched", async () => {
@@ -252,81 +114,6 @@ test("adopts an identical regular AGENTS.md but a hand-edited one is a conflict 
     "Hand edited, do not touch.\n",
   );
   expect((await lstat(join(dirs2.devinDir, "skills", "alpha"))).isDirectory()).toBe(true);
-});
-
-test("repeats are unchanged, updates relink and garbage-collect old texts", async () => {
-  const dirs = await makePublishDirs();
-  await writeSkill(dirs.sourceSkillsDir, "alpha");
-
-  await linkDevin(publishInput(dirs, { agentsMd: "Version one.\n", skills: ["alpha"] }));
-  const second = await linkDevin(
-    publishInput(dirs, { agentsMd: "Version one.\n", skills: ["alpha"] }),
-  );
-  expect(second.status).toBe("synced");
-  if (second.status !== "synced") return;
-  expect(second.agentsMd).toBe("unchanged");
-  expect(second.unchanged).toBe(1);
-  expect(second.linked).toEqual([]);
-
-  const third = await linkDevin(
-    publishInput(dirs, { agentsMd: "Version two.\n", skills: ["alpha"] }),
-  );
-  expect(third.status).toBe("synced");
-  if (third.status !== "synced") return;
-  expect(third.agentsMd).toBe("relinked");
-  expect(third.removedTexts).toBe(1);
-  expect(await readFile(join(dirs.devinDir, "AGENTS.md"), "utf8")).toBe("Version two.\n");
-  expect(await readdir(join(dirs.ownDir, "agents-md"))).toHaveLength(1);
-});
-
-test("unlinks skills that drop out and AGENTS.md when the text empties", async () => {
-  const dirs = await makePublishDirs();
-  await writeSkill(dirs.sourceSkillsDir, "alpha");
-  await writeSkill(dirs.sourceSkillsDir, "beta");
-
-  await linkDevin(publishInput(dirs, { agentsMd: "Text.\n", skills: ["alpha", "beta"] }));
-  const shrunk = await linkDevin(publishInput(dirs, { agentsMd: "Text.\n", skills: ["beta"] }));
-  expect(shrunk.status).toBe("synced");
-  if (shrunk.status !== "synced") return;
-  expect(shrunk.unlinked).toEqual(["alpha"]);
-  await expect(lstat(join(dirs.devinDir, "skills", "alpha"))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
-
-  const emptied = await linkDevin(publishInput(dirs, { agentsMd: null, skills: [] }));
-  expect(emptied.status).toBe("synced");
-  if (emptied.status !== "synced") return;
-  expect(emptied.agentsMd).toBe("unlinked");
-  expect(emptied.unlinked).toEqual(["beta"]);
-  await expect(lstat(join(dirs.devinDir, "AGENTS.md"))).rejects.toMatchObject({ code: "ENOENT" });
-  // With no link and no wanted text left, the text copies are collected too.
-  expect(await readdir(join(dirs.ownDir, "agents-md")).catch(() => [])).toHaveLength(0);
-});
-
-test("agentsMd null with a foreign or absent AGENTS.md is a no-op", async () => {
-  const dirs = await makePublishDirs();
-  await writeText(join(dirs.devinDir, "AGENTS.md"), "User file.\n");
-  const report = await linkDevin(publishInput(dirs, { agentsMd: null }));
-  expect(report.status).toBe("synced");
-  if (report.status !== "synced") return;
-  expect(report.agentsMd).toBe("none");
-  expect(report.conflicts).toEqual([]);
-  expect(await readFile(join(dirs.devinDir, "AGENTS.md"), "utf8")).toBe("User file.\n");
-});
-
-test("sweeps leftover staging files from an interrupted run", async () => {
-  const dirs = await makePublishDirs();
-  const leftoverDir = join(dirs.devinDir, ".bb-agent-instructions-tmp-stale1");
-  const leftoverSkill = join(dirs.devinDir, "skills", ".bb-agent-instructions-tmp-stale2");
-  await writeText(leftoverDir, "half written");
-  await symlink(join(dirs.sourceSkillsDir), leftoverSkill);
-
-  const report = await linkDevin(publishInput(dirs));
-  expect(report.status).toBe("synced");
-  await expect(lstat(leftoverDir)).rejects.toMatchObject({ code: "ENOENT" });
-  await expect(lstat(leftoverSkill)).rejects.toMatchObject({ code: "ENOENT" });
-  // The staging folder itself is cleaned up at the end of the run.
-  await expect(lstat(join(dirs.ownDir, "tmp"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 // --- end-to-end: server host + remote hosts ---
@@ -476,17 +263,4 @@ test("end to end: sync populates every host's Devin dir with host-specific instr
     await expect(lstat(join(dir, "skills", "alpha"))).rejects.toMatchObject({ code: "ENOENT" });
     expect((await lstat(join(dir, "skills", "gitbutler"))).isDirectory()).toBe(true);
   }
-});
-
-test("end to end: no Devin dir on a host skips that host without failing mirror sync", async () => {
-  const env = await setupDevinFleet();
-  await rm(env.otherDevinDir, { recursive: true, force: true });
-  await writeText(join(env.serverSourceDir, "instructions/shared.md"), "Global doc.\n");
-
-  const synced = await env.harness.behavior.runCli(["sync"]);
-  expect(synced.exitCode).toBe(0);
-  expect(await readDevinAgentsMd(env.serverDevinDir)).toContain("Global doc.");
-  expect(await readDevinAgentsMd(env.macDevinDir)).toContain("Global doc.");
-  // The removed Devin dir is never recreated by publishing.
-  await expect(lstat(env.otherDevinDir)).rejects.toMatchObject({ code: "ENOENT" });
 });

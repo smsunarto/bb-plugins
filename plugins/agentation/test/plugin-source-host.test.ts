@@ -66,12 +66,6 @@ async function annotateKitchenSink(clientContext: Record<string, unknown> = {}) 
   return text.split("\n").find((line) => line.startsWith("**Plugin source:**"));
 }
 
-test("a path source names the bb server's machine it lives on", async () => {
-  const line = await annotateKitchenSink();
-  assert.match(line ?? "", /`path:\/home\/codex\/git\/bb-plugins\/plugins\/kitchen-sink`/);
-  assert.match(line ?? "", /\(`linux-builder`\)/);
-});
-
 test("the browser cannot claim a different machine for the source", async () => {
   const line = await annotateKitchenSink({ pluginSourceHost: "Local Mac" });
   assert.match(line ?? "", /\(`linux-builder`\)/);

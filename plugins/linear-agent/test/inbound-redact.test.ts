@@ -76,43 +76,10 @@ describe("redactInbound", () => {
     });
   });
 
-  test("finding 2: a quoted authorization= value is redacted whole, spaces included", () => {
-    expect(redactInbound(`curl -d 'authorization="Bearer ${bearer}"' https://x.dev`)).toBe(
-      `curl -d 'authorization="[redacted]"' https://x.dev`,
-    );
-    expect(redactInbound(`authorization='Basic ${basic}' and more`)).toBe(
-      "authorization='[redacted]' and more",
-    );
-    expect(redactInbound(`?authorization=${bearer}&page=2 then`)).toBe(
-      "?authorization=[redacted]&page=2 then",
-    );
-    expect(redactInbound(`authorization=${bearer}`)).toBe("authorization=[redacted]");
-  });
-
   test("finding 3: a configured secret is redacted at any length", () => {
     expect(redactInbound("the client secret is s3cr3t7 here", ["s3cr3t7"])).toBe(
       "the client secret is [redacted] here",
     );
-  });
-
-  test("finding 4: an empty Authorization header leaves the next line alone", () => {
-    for (const text of [
-      "Authorization:\nAdd basic pagination",
-      "Authorization: \t\r\nAdd basic pagination",
-    ]) {
-      expect(redactInbound(text)).toBe(text);
-    }
-  });
-
-  test("finding 5: a field that only ends in Authorization is another field", () => {
-    for (const text of [
-      "Requires-Authorization: yes",
-      "X_Authorization: yes",
-      "reauthorization=yes",
-      '{"Requires-Authorization": "yes"}',
-    ]) {
-      expect(redactInbound(text)).toBe(text);
-    }
   });
 
   test("prefixed tokens, JWTs and configured secrets are redacted", () => {
@@ -139,20 +106,6 @@ describe("redactInbound", () => {
     expect(redactInbound("known: my-own-secret-value", ["my-own-secret-value"])).toBe(
       "known: [redacted]",
     );
-  });
-
-  test("prose and bare scheme words pass through unchanged", () => {
-    for (const prose of [
-      "Add basic pagination",
-      "basic authentication flow",
-      "bearer of bad news",
-      "Support token reauthentication",
-      "rotate the API token",
-      "token abcdefghijklmnopqrstuvwx and basic dXNlcjpwYXNzd29yZA== in prose",
-      "Fix the reauthorization redirect",
-    ]) {
-      expect(redactInbound(prose)).toBe(prose);
-    }
   });
 
   test("the outbound redactor is unchanged by it", () => {

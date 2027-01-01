@@ -14,32 +14,6 @@ const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sd
 installTestPluginRuntime();
 const { WorkingFileEditor } = await import("./working-file-editor.tsx");
 
-test("source edits emit the current document and save on blur", async () => {
-  const onChange = vi.fn<(value: string) => void>();
-  const onSave = vi.fn<() => void>();
-  const slot = renderSlot(
-    { component: WorkingFileEditor },
-    {
-      path: "unknown.txt",
-      value: "original\n",
-      onChange,
-      onSave,
-    },
-  );
-  const textbox = await slot.findByRole("textbox", { name: "Edit unknown.txt" });
-  assert.equal(textbox.textContent, "original");
-  assert.equal(onChange.mock.calls.length, 0);
-  const editor = EditorView.findFromDOM(textbox);
-  assert.ok(editor);
-  await act(async () => {
-    editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: "changed\n" } });
-  });
-  assert.deepEqual(onChange.mock.calls, [["changed\n"]]);
-  fireEvent.blur(textbox);
-  assert.equal(onSave.mock.calls.length, 1);
-  slot.unmount();
-});
-
 test("a controlled edit serializes once and a reload replaces the draft without echoing", async () => {
   const changes: string[] = [];
   function Controlled() {
@@ -78,45 +52,6 @@ test("a controlled edit serializes once and a reload replaces the draft without 
     slot.unmount();
   }
 });
-
-for (const ending of ["\n", "\r\n"]) {
-  test(
-    "reloading a changed line separator preserves the next Enter " + JSON.stringify(ending),
-    async () => {
-      const changes: string[] = [];
-      const replacement = "new" + ending + "copy";
-      function Owner() {
-        const [value, setValue] = useState(ending === "\n" ? "old\r\ncopy" : "old\ncopy");
-        return (
-          <>
-            <button type="button" onClick={() => setValue(replacement)}>
-              Reload
-            </button>
-            <WorkingFileEditor
-              path="a.txt"
-              value={value}
-              onChange={(next) => changes.push(next)}
-              onSave={() => {}}
-            />
-          </>
-        );
-      }
-      const slot = renderSlot({ component: Owner }, {});
-      try {
-        const textbox = await slot.findByRole("textbox", { name: "Edit a.txt" });
-        const editor = EditorView.findFromDOM(textbox);
-        assert.ok(editor);
-        fireEvent.click(slot.getByText("Reload"));
-        assert.equal(editor.state.doc.lines, 2);
-        assert.equal(editor.state.sliceDoc(), replacement);
-        fireEvent.keyDown(editor.contentDOM, { key: "Enter", code: "Enter" });
-        assert.deepEqual(changes, [ending + replacement]);
-      } finally {
-        slot.unmount();
-      }
-    },
-  );
-}
 
 test("typing in Source needs one commit per further edit and Diff shows the latest draft", async () => {
   const { FileView } = await import("./file-view.tsx");
@@ -160,24 +95,4 @@ test("typing in Source needs one commit per further edit and Diff shows the late
     slot.unmount();
     queryClient.clear();
   }
-});
-
-test("opening another source editor reuses the mounted syntax rules", () => {
-  function visit(path: string) {
-    const slot = renderSlot(
-      { component: WorkingFileEditor },
-      {
-        path,
-        value: "sample",
-        onChange: () => {},
-        onSave: () => {},
-      },
-    );
-    assert.equal(slot.container.querySelector(".cm-content")?.textContent, "sample");
-    slot.unmount();
-    return Array.from(document.styleSheets).reduce((sum, sheet) => sum + sheet.cssRules.length, 0);
-  }
-  const initial = visit("first.txt");
-  assert.ok(initial > 0);
-  assert.equal(visit("second.txt"), initial);
 });

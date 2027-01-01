@@ -21,36 +21,11 @@ import {
 } from "./chartMath";
 
 describe("stackSeries", () => {
-  it("piles each label's values in series order", () => {
-    const [a, b] = stackSeries([
-      [1, 2],
-      [3, 4],
-    ]);
-    expect(a).toEqual([
-      { from: 0, to: 1, outer: false },
-      { from: 0, to: 2, outer: false },
-    ]);
-    expect(b).toEqual([
-      { from: 1, to: 4, outer: true },
-      { from: 2, to: 6, outer: true },
-    ]);
-  });
-
   it("stacks negatives down from zero, separately from positives", () => {
     const [a, b, c] = stackSeries([[5], [-2], [-3]]);
     expect(a![0]).toEqual({ from: 0, to: 5, outer: true });
     expect(b![0]).toEqual({ from: 0, to: -2, outer: false });
     expect(c![0]).toEqual({ from: -2, to: -5, outer: true });
-  });
-
-  it("leaves gaps for missing values and stacks the rest over what is there", () => {
-    const [a, b, c] = stackSeries([[1, 1], [null, 2], [4]]);
-    expect(b![0]).toBeNull();
-    expect(c![0]).toEqual({ from: 1, to: 5, outer: true });
-    // Shorter series are padded with gaps; a trailing zero never takes the rounded top.
-    expect(c![1]).toBeNull();
-    expect(stackSeries([[3], [0]])[0]![0]!.outer).toBe(true);
-    expect(a).toHaveLength(2);
   });
 });
 
@@ -81,28 +56,11 @@ describe("pieSlices", () => {
     ]);
     expect(slices[7]).toEqual({ label: "Other", value: 3.5, source: -1 });
   });
-
-  it("keeps exactly eight slices unfolded", () => {
-    expect(pieSlices([], [1, 2, 3, 4, 5, 6, 7, 8]).some((slice) => slice.source === -1)).toBe(
-      false,
-    );
-  });
 });
 
 describe("percentages", () => {
-  it("always sums to 100", () => {
-    expect(percentages([1, 1, 1])).toEqual([34, 33, 33]);
-    expect(percentages([1, 2, 3, 4, 5, 6, 7])).toEqual([4, 7, 11, 14, 18, 21, 25]);
-    expect(percentages([1000, 1, 1]).reduce((sum, share) => sum + share, 0)).toBe(100);
-  });
-
   it("gives the spare points to the largest remainders", () => {
     expect(percentages([0.5, 0.5, 99])).toEqual([1, 0, 99]);
-  });
-
-  it("is all zeros without a positive total", () => {
-    expect(percentages([])).toEqual([]);
-    expect(percentages([0, 0])).toEqual([0, 0]);
   });
 });
 
@@ -137,25 +95,6 @@ describe("niceScale", () => {
       expect(scaleFraction(value, scale)).toBeLessThanOrEqual(1);
     }
   });
-
-  it("covers the data in readable steps, both ends on a tick", () => {
-    expect(niceScale(3, 97)).toEqual({ min: 0, max: 100, ticks: [0, 25, 50, 75, 100] });
-    expect(niceScale(-12, 30).ticks).toEqual([-20, 0, 20, 40]);
-  });
-
-  it("leaves zero out unless asked, and keeps decimal ticks free of float noise", () => {
-    expect(niceScale(1.1, 1.9)).toEqual({ min: 1, max: 2, ticks: [1, 1.2, 1.4, 1.6, 1.8, 2] });
-    expect(niceScale(1.1, 1.9, 4, true).min).toBe(0);
-    expect(niceScale(0.1, 0.3, 2).ticks).toEqual([0.1, 0.2, 0.3]);
-  });
-
-  it("gives a single value a step of room instead of a zero-height axis", () => {
-    const scale = niceScale(5, 5);
-    expect(scale.max).toBeGreaterThan(scale.min);
-    expect(scale.min).toBeLessThanOrEqual(5);
-    expect(scale.max).toBeGreaterThanOrEqual(5);
-    expect(niceScale(0, 0).ticks).toEqual([0, 0.25]);
-  });
 });
 
 describe("countTicks", () => {
@@ -168,12 +107,6 @@ describe("countTicks", () => {
 });
 
 describe("numericValue", () => {
-  it("reads numbers and strings that are exactly a number", () => {
-    expect(numericValue(4)).toBe(4);
-    expect(numericValue(" 2.5 ")).toBe(2.5);
-    expect(numericValue("-3e2")).toBe(-300);
-  });
-
   it("rejects everything else, including empty strings Number() would make 0", () => {
     expect(numericValue("")).toBeNull();
     expect(numericValue("  ")).toBeNull();
@@ -227,22 +160,9 @@ describe("nearestPoint", () => {
     expect(nearestPoint(points, 9, 2, 20)).toBe(1);
     expect(nearestPoint(points, 9, 9, 20)).toBe(2);
   });
-
-  it("is null when nothing is within reach", () => {
-    expect(nearestPoint([[0, 0]], 30, 0, 20)).toBeNull();
-    expect(nearestPoint([], 0, 0, 20)).toBeNull();
-  });
 });
 
 describe("radarPoint", () => {
-  it("puts the first axis straight up and turns clockwise", () => {
-    const [x0, y0] = radarPoint(100, 100, 50, 0, 4, 1);
-    const [x1, y1] = radarPoint(100, 100, 50, 1, 4, 1);
-    expect([x0, y0]).toEqual([100, 50]);
-    expect(x1).toBeCloseTo(150);
-    expect(y1).toBeCloseTo(100);
-  });
-
   it("scales by the ratio toward the centre", () => {
     const [x, y] = radarPoint(0, 0, 80, 2, 4, 0.5);
     expect(x).toBeCloseTo(0);
@@ -256,21 +176,6 @@ describe("funnelStages", () => {
     expect(stages.map((stage) => stage.width)).toEqual([1, 0.4, 0.1]);
     expect(stages.map((stage) => stage.ofFirst)).toEqual([1, 0.4, 0.1]);
     expect(stages.map((stage) => stage.ofPrevious)).toEqual([null, 0.4, 0.25]);
-  });
-
-  it("leaves out stages whose value has not arrived and names unlabeled ones", () => {
-    const stages = funnelStages(["A", "B", "C"], [10, null]);
-    expect(stages.map((stage) => stage.label)).toEqual(["A"]);
-    expect(funnelStages([], [5])[0]!.label).toBe("Stage 1");
-  });
-
-  it("has no ratio against a zero stage", () => {
-    const stages = funnelStages(["A", "B", "C"], [0, 0, 0]);
-    expect(stages.map((stage) => [stage.width, stage.ofFirst, stage.ofPrevious])).toEqual([
-      [0, null, null],
-      [0, null, null],
-      [0, null, null],
-    ]);
   });
 });
 

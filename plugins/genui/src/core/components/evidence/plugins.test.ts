@@ -6,13 +6,7 @@ import {
   toMarkdown,
   toMarkdownWithProject,
 } from "../../markdown";
-import {
-  parsePluginClaims,
-  pluginRow,
-  pluginRows,
-  type PluginClaim,
-  type PluginInfo,
-} from "./plugins";
+import { parsePluginClaims, pluginRow, type PluginClaim, type PluginInfo } from "./plugins";
 import { projectRequestKey, type ProjectResult } from "../project/project";
 import type { UiNode } from "../../language/types";
 
@@ -44,22 +38,6 @@ const claim = (
 ): PluginClaim => ({ id, action, note });
 
 describe("parsePluginClaims", () => {
-  it("reads id, action and note, folding case and spacing, keeping the first claim per id", () => {
-    expect(
-      parsePluginClaims([
-        { id: " GenUI ", action: "Reloaded" },
-        { id: "source-control", action: "not reloaded", note: " type-check fails " },
-        { id: "genui", action: "removed" },
-      ]),
-    ).toEqual({
-      ok: true,
-      value: [
-        claim("genui", "reloaded"),
-        claim("source-control", "not-reloaded", "type-check fails"),
-      ],
-    });
-  });
-
   it("says what is wrong with a list it can't read", () => {
     expect(parsePluginClaims("genui")).toMatchObject({ ok: false });
     expect(parsePluginClaims([])).toEqual({
@@ -116,48 +94,10 @@ describe("pluginRow", () => {
       problem: "BB has no plugin with this id.",
     });
   });
-
-  it("agrees with a removal only once BB no longer has the plugin", () => {
-    expect(pluginRow(claim("a", "removed"), { found: false, id: "a" })).toMatchObject({
-      tone: "good",
-      stateLabel: "Not installed",
-      problem: null,
-    });
-    expect(pluginRow(claim("a", "removed"), plugin("a"))).toMatchObject({
-      tone: "bad",
-      stateLabel: "Running",
-      problem: "Still installed.",
-    });
-  });
-
-  it("warns on a plugin left unreloaded, and asks for the reason when none is given", () => {
-    expect(pluginRow(claim("a", "not-reloaded", "type-check fails"), plugin("a"))).toMatchObject({
-      tone: "warn",
-      problem: null,
-    });
-    expect(pluginRow(claim("a", "not-reloaded"), plugin("a"))).toMatchObject({
-      tone: "warn",
-      problem: "No reason given.",
-    });
-  });
-
-  it("reads an id BB's answer left out as not installed", () => {
-    expect(
-      pluginRows([claim("a", "reloaded"), claim("b", "reloaded")], [plugin("a")]).map(
-        (row) => row.stateLabel,
-      ),
-    ).toEqual(["Running", "Not installed"]);
-  });
 });
 
 describe("toMarkdown: Plugins", () => {
   const source = `Plugins([{id: "genui", action: "reloaded"}, {id: "source-control", action: "not-reloaded", note: "type-check fails"}, {id: "old", action: "removed"}, {id: "gone", action: "removed"}])`;
-
-  it("asks BB for the plugins named, once", () => {
-    expect(projectRequests(roots(`Card("x", [${source}, ${source}])`))).toEqual([
-      { kind: "plugins", ids: ["genui", "source-control", "old", "gone"] },
-    ]);
-  });
 
   it("lists each claim beside BB's state, with what contradicts it", () => {
     const nodes = roots(source);

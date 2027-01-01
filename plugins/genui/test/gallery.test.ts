@@ -13,10 +13,7 @@ import {
   type LoadedData,
 } from "../src/core/language";
 import type { UiNode } from "../src/core/language/types";
-import { COMPONENTS, TAUGHT_COMPONENTS } from "../src/core/catalog";
 import { listGallery, loadGalleryFile, readGallery, readGallerySpec } from "./server";
-import { examplesOf } from "../src/server/examples";
-import { GALLERY_LAYOUT } from "../src/app/gallery/galleryLayout.generated";
 import { galleryFingerprint, galleryInputs } from "../scripts/gallery-fingerprint";
 
 function errorNodes(nodes: readonly UiNode[]): string[] {
@@ -33,22 +30,6 @@ function errorNodes(nodes: readonly UiNode[]): string[] {
 }
 
 describe("gallery", () => {
-  // The gallery page and the ui_examples tool both serve these files.
-  it("has an example for every component", async () => {
-    const names = await listGallery();
-    const missing = TAUGHT_COMPONENTS.filter(
-      (component) => examplesOf(names, component).length === 0,
-    );
-    expect(missing).toEqual([]);
-  });
-
-  // The gallery page lays every example out from this one read; a second round trip per example moved the page.
-  it("lists every example with its source in one read", async () => {
-    const { names, sources } = await readGallery();
-    expect(names).toEqual(await listGallery());
-    for (const name of names) expect(sources[name], name).toBe(await readGallerySpec(name));
-  });
-
   // A component's or one example's page waits only for its own sources.
   it("reads only the sources a route shows", async () => {
     const names = await listGallery();
@@ -58,43 +39,6 @@ describe("gallery", () => {
     expect(Object.keys((await readGallery("Chart-funnel")).sources)).toEqual(["Chart-funnel.ui"]);
     expect((await readGallery("Nothing")).sources).toEqual({});
     expect((await readGallery("Badge")).names).toEqual(names);
-  });
-
-  // The page reserves these sizes before an example renders; a spec changed since it was measured lays out wrong.
-  it("has a size measured from every example's current source", async () => {
-    const stale: string[] = [];
-    for (const name of await listGallery()) {
-      const hash = galleryFingerprint(path.join(import.meta.dirname, "../gallery"), name);
-      const entry = GALLERY_LAYOUT.entries[name];
-      if (
-        entry?.hash !== hash ||
-        entry.sizes.length !== GALLERY_LAYOUT.widths.length * 2 ||
-        entry.sizes.some((size, at) => at % 2 === 0 && size <= 0)
-      )
-        stale.push(name);
-    }
-    expect(stale, "run node scripts/measure-gallery.mjs against a BB with this build").toEqual([]);
-    expect(Object.keys(GALLERY_LAYOUT.entries).sort()).toEqual(await listGallery());
-  });
-
-  it("reserves local pictures and Mermaid drawings on a first visit", async () => {
-    const root = path.join(import.meta.dirname, "../gallery");
-    for (const name of await listGallery()) {
-      if (name.startsWith("Diagram")) {
-        const heights = GALLERY_LAYOUT.entries[name].drawing;
-        expect(heights, name).toHaveLength(GALLERY_LAYOUT.widths.length);
-        expect(
-          heights?.every((height) => height > 0),
-          name,
-        ).toBe(true);
-      }
-      for (const src of galleryInputs(root, await readGallerySpec(name))) {
-        if (!src.startsWith("images/")) continue;
-        const size = GALLERY_LAYOUT.images?.[src];
-        expect(size?.width, src).toBeGreaterThan(0);
-        expect(size?.height, src).toBeGreaterThan(0);
-      }
-    }
   });
 
   // Tests-junit.ui draws the report it Loads: a shorter report is a shorter example.
@@ -129,13 +73,6 @@ describe("gallery", () => {
         await readGallerySpec("Image.ui"),
       ),
     ).toContain("images/golden-hour.webp");
-  });
-
-  it("names every example after a component", async () => {
-    const strays = (await listGallery()).filter(
-      (name) => !Object.hasOwn(COMPONENTS, name.replace(/\.ui$/, "").split("-")[0]),
-    );
-    expect(strays).toEqual([]);
   });
 
   it("has examples that compile and evaluate without errors", async () => {

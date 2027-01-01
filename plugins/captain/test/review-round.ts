@@ -156,7 +156,7 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
   };
 }
 
-export function localReviewRepo({ host, captainId }: Awaited<ReturnType<typeof captainSession>>) {
+function localReviewRepo({ host, captainId }: Awaited<ReturnType<typeof captainSession>>) {
   const branch = "feature";
   const git = testGit(host.storageRoot);
   git("init", "-b", "main");

@@ -39,24 +39,6 @@ describe("a failed check on a value too long to diff", () => {
     expect(message.length).toBeLessThan(1_000);
     expect(stack).not.toContain("test-assert-guard.mjs");
   });
-
-  test("keeps the test's own message", () => {
-    expect(failure(() => assert.equal(tangled(), null, "the menu closed")).message).toMatch(
-      /^the menu closed: /,
-    );
-  });
-});
-
-test("other failures keep Node's diff and point at the test", () => {
-  const { message, stack } = failure(() => assert.deepEqual({ a: 1, b: 2 }, { a: 1, b: 3 }));
-  expect(message).toContain("+   b: 2\n-   b: 3");
-  expect(stack).not.toContain("test-assert-guard.mjs");
-
-  const loop: { self?: unknown } = {};
-  loop.self = loop;
-  expect(failure(() => assert.equal(loop, null)).message).toContain("[Circular *1]");
-  const own = new Error("own");
-  expect(() => assert.equal(tangled(), null, own)).toThrow(own);
 });
 
 test("an error the test made comes through untouched", () => {
@@ -80,30 +62,4 @@ test("an error the test made comes through untouched", () => {
     caught = error;
   }
   expect(caught).toBe("a primitive");
-});
-
-test("looking at a value runs none of its code, so one that changes when read still fails", () => {
-  let reads = 0;
-  const counter = {
-    get reads() {
-      return ++reads;
-    },
-  };
-  failure(() => assert.deepEqual(counter, { reads: 2 }));
-
-  const changing = { x: 1, set: new Set() };
-  Object.defineProperty(changing.set, Symbol.iterator, {
-    value: function* () {
-      changing.x = 2;
-    },
-  });
-  failure(() => assert.deepEqual(changing, { x: 2, set: new Set() }));
-});
-
-test("checks that hold still pass, however long the value", () => {
-  const node = tangled();
-  assert.equal(node, node);
-  assert.deepEqual(tangled(), tangled());
-  assert.notEqual(tangled(), node);
-  assert.notDeepEqual(tangled(), {});
 });

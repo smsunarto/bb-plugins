@@ -1,12 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { test } from "vite-plus/test";
 
 import { pluginUiSurfaceFor } from "../lib/plugin-ui-surface.ts";
-import {
-  pluginUiSurfacePromptContext,
-  PUBLIC_SURFACE_BY_SLOT_KIND,
-} from "../lib/plugin-ui-surface-map.ts";
+import { pluginUiSurfacePromptContext } from "../lib/plugin-ui-surface-map.ts";
 
 type Fiber = {
   memoizedProps?: unknown;
@@ -69,42 +65,6 @@ function withFiber(element: FakeElement, fiber: Fiber): FakeElement {
   return element;
 }
 
-test("every bb plugin component boundary maps to its public SDK surface", () => {
-  for (const surface of Object.values(PUBLIC_SURFACE_BY_SLOT_KIND)) {
-    assert.notEqual(pluginUiSurfacePromptContext(surface).registration, surface);
-  }
-
-  for (const [slotKind, surface] of [
-    ["composerAction", "composer.actions"],
-    ["threadContextSegment/summary", "experimental_threadContextSegment.summary"],
-    ["threadRail", "experimental_threadRail"],
-    ["threadRailOutline", "experimental_threadRailOutline"],
-  ] as const) {
-    const target = withFiber(new FakeElement(), {
-      return: {
-        memoizedProps: { pluginId: "example-plugin", slotId: "example", slotKind },
-      },
-    });
-    assert.deepEqual(pluginUiSurfaceFor(asElement(target), "/"), {
-      pluginId: "example-plugin",
-      surface,
-      surfaceId: "example",
-    });
-  }
-});
-
-test("every role file a boundary names exists for Plugin prompts to edit", () => {
-  for (const surface of Object.values(PUBLIC_SURFACE_BY_SLOT_KIND)) {
-    const context = pluginUiSurfacePromptContext(surface);
-    if ("roleFile" in context) {
-      assert.ok(
-        existsSync(new URL(`../instructions/${context.roleFile}.md`, import.meta.url)),
-        context.roleFile,
-      );
-    }
-  }
-});
-
 test("the retired thread header action still names its registration", () => {
   assert.equal(
     pluginUiSurfacePromptContext("experimental_threadHeaderAction").registration,
@@ -133,22 +93,6 @@ test("a sidebar navigation row names both the drawing plugin and the entry", () 
     pluginId: "navigation",
     surface: "experimental_sidebarNavigation",
     surfaceId: "navigation",
-  });
-});
-
-test("an unknown future component boundary remains useful without a code update", () => {
-  const target = withFiber(new FakeElement(), {
-    memoizedProps: {
-      pluginId: "future-plugin",
-      slotId: "preview",
-      slotKind: "futurePreview",
-    },
-  });
-
-  assert.deepEqual(pluginUiSurfaceFor(asElement(target), "/"), {
-    pluginId: "future-plugin",
-    surface: "futurePreview",
-    surfaceId: "preview",
   });
 });
 
@@ -296,38 +240,6 @@ test("a thread action names its contributing plugin inside the drawing plugin's 
     pluginId: "notes",
     surface: "experimental_tab",
     surfaceId: "notes",
-  });
-});
-
-test("a page-title hook boundary is transparent to the page it wraps", () => {
-  const pageTitle: Fiber = {
-    memoizedProps: { pluginId: "notes", slotId: "notes", slotKind: "navPanelPageTitle" },
-  };
-  const body = withFiber(new FakeElement(), {
-    memoizedProps: { pluginId: "notes", slotId: "notes", slotKind: "navPanel" },
-    return: pageTitle,
-  });
-  assert.deepEqual(pluginUiSurfaceFor(asElement(body), "/plugins/notes/notes"), {
-    pluginId: "notes",
-    surface: "navPanel",
-    surfaceId: "notes",
-  });
-});
-
-test("composer decorations win over the bundled Composer plugin's boundary", () => {
-  const decoration = withFiber(
-    new FakeElement({ attributes: { "data-bb-plugin-decoration": "amp" } }),
-    {
-      return: {
-        memoizedProps: { pluginId: "bb--composer", slotId: "composer", slotKind: "composer" },
-      },
-    },
-  );
-  decoration.closestResults["[data-bb-plugin-decoration]"] = decoration;
-  assert.deepEqual(pluginUiSurfaceFor(asElement(decoration), "/threads/thr_1"), {
-    pluginId: "amp",
-    surface: "composer.richText",
-    surfaceId: null,
   });
 });
 

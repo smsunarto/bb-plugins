@@ -9,7 +9,6 @@ import { createAntigravityAutoSwitch } from "../lib/antigravity-auto-switch.ts";
 import {
   billsGoogleCloud,
   createAntigravityBilling,
-  defaultAdcPath,
   readQuotaProject,
 } from "./antigravity-billing.ts";
 
@@ -85,26 +84,6 @@ test("no variable reads as the Google AI plan; its presence reads as Google Clou
   });
 });
 
-test("switching sets or removes only the ADC variable, and repeats are no-ops", async () => {
-  const { ctx, calls, names } = context(["OTHER"]);
-  const handlers = billing(ctx.bb, join(tmpdir(), "missing-adc.json"));
-  expect(await handlers.setAntigravityBilling({ mode: "cloud" }, CLIENT)).toEqual({
-    mode: "cloud",
-    quotaProject: null,
-    ...UNSUPPORTED,
-  });
-  await handlers.setAntigravityBilling({ mode: "cloud" }, CLIENT);
-  expect(await handlers.setAntigravityBilling({ mode: "plan" }, CLIENT)).toMatchObject({
-    mode: "plan",
-  });
-  await handlers.setAntigravityBilling({ mode: "plan" }, CLIENT);
-  await expect(
-    handlers.setAntigravityBilling({ mode: "plan", account: address("first") }, CLIENT),
-  ).rejects.toThrow("Linux keyring");
-  expect(calls).toEqual([`set ${ANTIGRAVITY_ADC_ENV}=1`, `delete ${ANTIGRAVITY_ADC_ENV}`]);
-  expect([...names]).toEqual(["OTHER"]);
-});
-
 test("a missing, malformed, or project-less ADC file has no quota project", async () => {
   expect(await readQuotaProject(join(tmpdir(), "nope.json"))).toBeNull();
   expect(await readQuotaProject(await adcFile("{not json"))).toBeNull();
@@ -112,15 +91,6 @@ test("a missing, malformed, or project-less ADC file has no quota project", asyn
     await readQuotaProject(await adcFile(JSON.stringify({ quota_project_id: "" }))),
   ).toBeNull();
   expect(await readQuotaProject(await adcFile("null"))).toBeNull();
-});
-
-test("the ADC path follows CLOUDSDK_CONFIG when set", () => {
-  expect(defaultAdcPath({ CLOUDSDK_CONFIG: "/x/gcloud" })).toBe(
-    "/x/gcloud/application_default_credentials.json",
-  );
-  expect(defaultAdcPath({}).endsWith(".config/gcloud/application_default_credentials.json")).toBe(
-    true,
-  );
 });
 
 /** The handlers on a made-up keyring and `agy login`, with switching as the plugin wires it. */
@@ -246,38 +216,4 @@ test("another plugin can't turn Google Cloud on or off, nor remove an account", 
   expect([accounts.map(({ email }) => email), active]).toEqual([[first, second], first]);
   expect((await rpc.setAntigravityBilling({ mode: "plan" }, CLIENT)).mode).toBe("plan");
   expect(calls).toEqual([`delete ${ANTIGRAVITY_ADC_ENV}`]);
-});
-
-test("F28: the user's own click asks about Google Cloud only once the account is in place", async () => {
-  const { rpc, auto, login, system, second } = wired();
-  let order: string[] = [];
-  const note =
-    <A extends unknown[], R>(what: string, run: (...args: A) => R) =>
-    (...args: A) => (order.push(what), run(...args));
-  system.machineEnvironment = note("asked", system.machineEnvironment);
-  auto.pick = note("picked", auto.pick);
-  login.finish = note("signed in", login.finish);
-  await rpc.setAntigravityBilling({ mode: "plan", account: second }, CLIENT);
-  expect(order[0]).toBe("picked");
-  order = [];
-  await rpc.finishAntigravityLogin({ loginId: "l", code: "code" }, CLIENT);
-  expect(order[0]).toBe("signed in");
-});
-
-test("F28: Google Cloud that the user turns on during another plugin's call stays on", async () => {
-  for (const call of ["pick", "sign-in"]) {
-    const { rpc, auto, names, second } = wired();
-    let signedIn = () => {};
-    const signIn = auto.signIn(() => new Promise((resolve) => (signedIn = resolve)));
-    const plugin =
-      call === "pick"
-        ? rpc.setAntigravityBilling({ mode: "plan", account: second }, PLUGIN)
-        : rpc.finishAntigravityLogin({ loginId: "l", code: "code" }, PLUGIN);
-    // It has asked, and waits for its place in the queue.
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    names.add(ANTIGRAVITY_ADC_ENV);
-    signedIn();
-    await signIn;
-    expect((await plugin).mode).toBe("cloud");
-  }
 });

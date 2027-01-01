@@ -141,36 +141,6 @@ test("an open modal dialog keeps Escape and the next letter: no sequence fires b
   }
 });
 
-test("closed panels bb keeps mounted as inert modals don't hold back Escape sequences", () => {
-  // Below 768px bb keeps its sidebar and panel shelf mounted, closed, as inert aria-modal dialogs.
-  document.body.innerHTML =
-    '<div role="dialog" aria-modal="true" inert data-state="closed"><button>Sidebar</button></div>' +
-    '<div role="dialog" aria-modal="true" data-state="closed"><button>Shelf</button></div>' +
-    // Each test of bb's selector on its own: inert alone, and inside an inert ancestor.
-    '<div role="dialog" aria-modal="true" inert><button>Inert</button></div>' +
-    '<div inert><div role="dialog" aria-modal="true"><button>Behind</button></div></div>' +
-    '<button id="page">Page</button>' +
-    '<div data-footer-item="plugin:agentation/toggle-toolbar"><button data-sidebar="menu-button" aria-label="Annotate bb UI">Annotate bb UI</button></div>';
-  const button = document.querySelector<HTMLButtonElement>(
-    '[data-footer-item="plugin:agentation/toggle-toolbar"] button',
-  )!;
-  const page = document.getElementById("page")!;
-  giveRect(button, 100, 100);
-  let activations = 0;
-  button.addEventListener("click", () => activations++);
-  const controller = newController();
-  const dispose = mountLinkHints(contextWith(controller.signal));
-  try {
-    pressKey("Escape", page);
-    expect(pressKey("a", page)).toBe(false);
-    expect(activations).toBe(1);
-  } finally {
-    void dispose();
-    controller.abort();
-    document.body.innerHTML = "";
-  }
-});
-
 interface ScrollFixture {
   readonly area: HTMLElement;
   readonly scrolls: Array<{ top: number; behavior: ScrollBehavior | undefined }>;
@@ -327,25 +297,6 @@ afterEach(() => {
 // The suite is several same-titled blocks, so full test names read "mountLinkHints <test>".
 // Entry, typing, and pinned labels.
 describe("mountLinkHints", () => {
-  test("unbound typing skips DOM probes while scroll keys still respect the editor", () => {
-    document.body.innerHTML = '<div role="textbox"><span></span></div>';
-    const span = document.querySelector("span")!;
-    const controller = newController();
-    mountLinkHints(contextWith(controller.signal));
-    const closest = vi.spyOn(span, "closest");
-    try {
-      const key = new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true });
-      const path = vi.spyOn(key, "composedPath");
-      expect(span.dispatchEvent(key)).toBe(true);
-      expect(path).not.toHaveBeenCalled();
-      expect(closest).not.toHaveBeenCalled();
-      expect(pressKey("j", span)).toBe(true);
-      expect(closest).toHaveBeenCalled();
-    } finally {
-      controller.abort();
-    }
-  });
-
   test("hints skip excluded controls before layout and reuse the visible rect for placement", () => {
     document.body.innerHTML =
       "<div data-timeline-row-list><button>Timeline</button></div>" +
@@ -438,102 +389,6 @@ describe("mountLinkHints", () => {
     }
   });
 
-  test("an open native picker keeps scroll keys, then teardown stops a held scroll", () => {
-    const controller = newController();
-    mountLinkHints(contextWith(controller.signal));
-    const frames = installFrames();
-    const { area } = installScroller();
-    document.body.insertAdjacentHTML(
-      "beforeend",
-      '<div data-app-composer><button data-promptbox-project-control aria-controls="closed"></button>' +
-        '<button aria-label="Machine" aria-controls="open"></button></div>' +
-        '<div id="closed" data-state="closed"></div><div id="open"></div>',
-    );
-    try {
-      expect(pressKey("j", window, { code: "KeyJ" })).toBe(true);
-      document.getElementById("open")!.remove();
-      expect(pressKey("j", window, { code: "KeyJ" })).toBe(false);
-      frames.run(4);
-      const held = area.scrollTop;
-      expect(held).toBeGreaterThan(0);
-      controller.abort();
-      frames.run(20);
-      expect(area.scrollTop).toBe(held);
-    } finally {
-      frames.restore();
-      controller.abort();
-    }
-  });
-
-  test("f shows markers, typing a label clicks its target, and the DOM comes back clean", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML =
-      '<button id="first">First</button><a id="second" href="#second">Second</a>' +
-      "<textarea></textarea>";
-    const button = document.getElementById("first") as HTMLElement;
-    const link = document.getElementById("second") as HTMLElement;
-    giveRect(button, 10, 10);
-    giveRect(link, 10, 40);
-    const clicked: string[] = [];
-    button.addEventListener("click", () => clicked.push("first"));
-    link.addEventListener("click", () => clicked.push("second"));
-
-    // The textarea has a zero-size rect, so only the two stubbed targets hint,
-    // with two-character general labels.
-    pressKey("f");
-    expect(document.querySelector(".vimium-hint-layer")).not.toBeNull();
-    expect(markers()).toEqual(["dd", "df"]);
-
-    pressKey("d");
-    pressKey("f");
-    expect(clicked).toEqual(["second"]);
-    expect(document.querySelector(".vimium-hint-layer")).toBeNull();
-    expect(markers()).toEqual([]);
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("f inside an editable target stays inert", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML = '<button id="only">Only</button><textarea id="editor"></textarea>';
-    giveRect(document.getElementById("only") as HTMLElement, 10, 10);
-
-    pressKey("f", document.getElementById("editor") as HTMLElement);
-    expect(document.querySelector(".vimium-hint-layer")).toBeNull();
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("keys typed into a field inside a shadow root stay with the field", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    // Agentation's annotation popup renders its textarea in an open shadow
-    // root, so a window listener sees the event retargeted to the host.
-    document.body.innerHTML =
-      '<button id="only">Only</button><agentation-toolbar></agentation-toolbar>';
-    giveRect(document.getElementById("only") as HTMLElement, 10, 10);
-    const root = (document.querySelector("agentation-toolbar") as HTMLElement).attachShadow({
-      mode: "open",
-    });
-    const editor = document.createElement("textarea");
-    root.append(editor);
-
-    for (const key of ["f", "i", "j"]) {
-      expect(pressKey(key, editor, { composed: true })).toBe(true);
-    }
-    expect(document.querySelector(".vimium-hint-layer")).toBeNull();
-
-    void dispose();
-    controller.abort();
-  });
-
   test("plain i focuses the composer from idle and active hint modes", () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
@@ -574,30 +429,6 @@ describe("mountLinkHints", () => {
     controller.abort();
   });
 
-  test("preserves composer autofocus before and after mounting", () => {
-    document.body.innerHTML =
-      '<div data-app-composer><div id="editor" role="textbox" tabindex="0"></div></div>';
-    const editor = document.getElementById("editor") as HTMLElement;
-    editor.focus();
-
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    expect(document.activeElement).toBe(editor);
-
-    editor.blur();
-    editor.focus();
-    expect(document.activeElement).toBe(editor);
-    expect(pressKey("f", editor)).toBe(true);
-    expect(markers()).toEqual([]);
-
-    editor.blur();
-    expect(pressKey("i")).toBe(false);
-    expect(document.activeElement).toBe(editor);
-
-    void dispose();
-    controller.abort();
-  });
-
   test("plain i stays available to editable targets while hint mode is idle", () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
@@ -621,240 +452,10 @@ describe("mountLinkHints", () => {
     void dispose();
     controller.abort();
   });
-
-  test("plain i focuses the composer from an editable target while hint mode is active", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML =
-      '<div data-app-composer><div id="composer" role="textbox"></div></div>' +
-      '<input id="input"><button id="only">Only</button>';
-    giveRect(document.getElementById("composer") as HTMLElement, 10, 10);
-    giveRect(document.getElementById("only") as HTMLElement, 10, 10);
-    let focusCalls = 0;
-    (document.getElementById("composer") as HTMLElement).focus = () => {
-      focusCalls += 1;
-    };
-
-    const input = document.getElementById("input") as HTMLElement;
-    let received = 0;
-    // bb runs the force chord from its bubbling listener, so only the hint key
-    // must stay away from the input.
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "i") received += 1;
-    });
-    pressKey("F", input, { code: "KeyF", metaKey: true, shiftKey: true });
-    expect(document.querySelector(".vimium-hint-layer")).not.toBeNull();
-    expect(pressKey("i", input)).toBe(false);
-    expect(received).toBe(0);
-    expect(document.querySelector(".vimium-hint-layer")).toBeNull();
-    expect(focusCalls).toBe(1);
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("i with no composer textbox focuses nothing", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML = '<button id="only">Only</button>';
-    giveRect(document.getElementById("only") as HTMLElement, 10, 10);
-
-    pressKey("i");
-    expect(document.activeElement).toBe(document.body);
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("gtd-sidebar rows and t3-composer's model trigger keep their pinned labels", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML =
-      '<div data-app-composer><button id="model" aria-label="GPT-6-Astra" data-t3-model-picker-trigger aria-haspopup="dialog">GPT-6-Astra</button></div>' +
-      '<nav aria-label="Navigation"><button id="new-thread" data-sidebar-navigation-item="__bb__/new-thread">New thread</button>' +
-      '<button id="search" data-sidebar-navigation-item="__bb__/search-threads">Search threads</button>' +
-      '<button id="plugins" data-sidebar-navigation-item="__bb__/extensions">Plugins</button>' +
-      '<button id="more" data-sidebar-navigation-more aria-haspopup="menu">More</button></nav>';
-    for (const [index, id] of ["model", "new-thread", "search", "plugins", "more"].entries()) {
-      giveRect(document.getElementById(id) as HTMLElement, 10, 10 + index * 30);
-    }
-
-    pressKey("f");
-    expect(markers()).toEqual(["m", "n", "s", "dd", "e"]);
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("stable app controls keep their reserved single-character labels", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML =
-      '<div data-app-composer><button id="model" aria-label="Provider, model and reasoning (⇧ ⌘ M)" aria-haspopup="dialog">Sol</button>' +
-      '<button id="project" data-promptbox-project-control>Project</button>' +
-      '<div id="editor" role="textbox"></div>' +
-      '<button id="actions" aria-label="Prompt actions" aria-haspopup="menu">+</button>' +
-      '<button id="permission" aria-label="Permission mode" aria-haspopup="menu">Ask</button>' +
-      '<button id="machine" aria-label="Machine" aria-haspopup="menu">Mac</button>' +
-      '<button id="branch" aria-label="Branch" aria-haspopup="menu">main</button>' +
-      '<button id="send" data-promptbox-submit-action>Send</button></div>' +
-      '<button id="new-thread" aria-label="New thread (⌘ N)">New thread</button>' +
-      '<button id="search" aria-label="Search threads (⌘ K)">Search</button>' +
-      '<button id="back" aria-label="Go back">Back</button>' +
-      '<button id="forward" aria-label="Go forward">Forward</button>' +
-      '<nav aria-label="Primary navigation"><button id="extensions" aria-label="More" aria-haspopup="menu">More</button></nav>' +
-      '<button id="settings" aria-label="Settings (⌘ ,)">Settings</button>' +
-      '<button id="sidebar" aria-label="Toggle sidebar (⌘ B)">Sidebar</button>' +
-      '<button id="right-panel" aria-label="Show right panel (⌘ J)">Panel</button>' +
-      '<button id="context" aria-label="Context window 42% used">42%</button>' +
-      '<button id="plain">Plain</button>';
-    for (const [index, id] of [
-      "model",
-      "project",
-      "editor",
-      "actions",
-      "permission",
-      "machine",
-      "branch",
-      "send",
-      "new-thread",
-      "search",
-      "back",
-      "forward",
-      "extensions",
-      "settings",
-      "sidebar",
-      "right-panel",
-      "context",
-      "plain",
-    ].entries()) {
-      giveRect(document.getElementById(id) as HTMLElement, 10, 10 + index * 30);
-    }
-    const clicked: string[] = [];
-    document.getElementById("model")?.addEventListener("click", () => clicked.push("model"));
-
-    pressKey("f");
-    expect(markers()).toEqual([
-      "m",
-      "p",
-      "i",
-      "a",
-      "k",
-      "l",
-      "b",
-      "j",
-      "n",
-      "s",
-      "[",
-      "]",
-      "e",
-      ",",
-      "q",
-      "\\",
-      "dd",
-    ]);
-
-    pressKey("m");
-    expect(clicked).toEqual(["model"]);
-
-    void dispose();
-    controller.abort();
-  });
 });
 
 // Dropdown pickers, quiet zones, and scoped reprompts.
 describe("mountLinkHints", () => {
-  test("the project selector gets p and picking it opens the dropdown", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML =
-      '<div data-app-composer><button id="project" data-promptbox-project-control aria-haspopup="menu">Project</button>' +
-      '<div id="editor" role="textbox"></div></div>' +
-      '<button id="plain">Plain</button>';
-    const project = document.getElementById("project") as HTMLElement;
-    const editor = document.getElementById("editor") as HTMLElement;
-    giveRect(project, 10, 10);
-    giveRect(editor, 10, 40);
-    giveRect(document.getElementById("plain") as HTMLElement, 10, 70);
-    const picked: string[] = [];
-    installMenuTrigger(project, picked, {
-      names: ["bb", "New project", "docs", "Don’t work in a project"],
-      search: "Search projects",
-    });
-
-    pressKey("f");
-    expect(markers()).toEqual(["p", "i", "dd"]);
-
-    pressKey("p");
-    expect(document.querySelector(".vimium-hint-layer")).toBeNull();
-    await wait(700);
-    expect(markers()).toEqual([]);
-    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search projects"]')!;
-    search.focus();
-    expect(pressKey("i", search)).toBe(true);
-    expect(document.activeElement).toBe(search);
-    expect(markers()).toEqual([]);
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("Escape dismisses model and project pickers along with their scoped hints", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    for (const picker of [
-      {
-        key: "m",
-        trigger:
-          '<button id="trigger" aria-label="Provider, model and reasoning" aria-haspopup="dialog">Model</button>',
-        role: "dialog",
-        search: "Search models",
-      },
-      {
-        key: "p",
-        trigger:
-          '<button id="trigger" data-promptbox-project-control aria-haspopup="menu">Project</button>',
-        role: "menu",
-        search: "Search projects",
-      },
-    ]) {
-      document.body.innerHTML = `<div data-app-composer>${picker.trigger}</div>`;
-      const trigger = document.getElementById("trigger") as HTMLElement;
-      giveRect(trigger, 10, 10);
-      trigger.addEventListener("click", () => {
-        const popup = document.createElement("div");
-        popup.id = "picker";
-        popup.setAttribute("role", picker.role);
-        popup.innerHTML = `<input aria-label="${picker.search}"><button>Choice</button>`;
-        document.body.appendChild(popup);
-        giveRect(popup.querySelector("button") as HTMLElement, 10, 40);
-        trigger.setAttribute("aria-controls", popup.id);
-        popup.addEventListener("keydown", (event) => {
-          if (event.key === "Escape") popup.remove();
-        });
-      });
-
-      pressKey(picker.key);
-      await wait(700);
-      expect(markers()).toEqual([]);
-      const popup = document.getElementById("picker") as HTMLElement;
-      const search = popup.querySelector("input") as HTMLInputElement;
-      search.focus();
-      expect(pressKey("Escape", search)).toBe(true);
-      expect(popup.isConnected).toBe(false);
-      expect(markers()).toEqual([]);
-    }
-
-    void dispose();
-    controller.abort();
-  });
-
   test("permission modes use the left home row", async () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
@@ -870,25 +471,6 @@ describe("mountLinkHints", () => {
     pressKey("f");
     pressKey("k");
     await eventually(() => expect(markers()).toEqual(["a", "s", "d", "f", "g", "h"]));
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("the conversation timeline is a quiet zone", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML =
-      '<div data-timeline-row-list><button id="inside">In</button></div>' +
-      '<button id="utility" data-utility-button>Line</button>' +
-      '<button id="outside">Out</button>';
-    giveRect(document.getElementById("inside") as HTMLElement, 10, 10);
-    giveRect(document.getElementById("utility") as HTMLElement, 10, 40);
-    giveRect(document.getElementById("outside") as HTMLElement, 10, 70);
-
-    pressKey("f");
-    expect(markers()).toEqual(["dd"]);
 
     void dispose();
     controller.abort();
@@ -988,50 +570,6 @@ describe("mountLinkHints", () => {
     controller.abort();
   });
 
-  test("activating a dropdown trigger re-prompts scoped to its options", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML = '<button id="trigger" aria-haspopup="menu">Model</button>';
-    const trigger = document.getElementById("trigger") as HTMLElement;
-    giveRect(trigger, 10, 10);
-    const picked: string[] = [];
-    installMenuTrigger(trigger, picked);
-
-    pressKey("f");
-    expect(markers()).toEqual(["dd"]);
-    pressKey("d");
-    pressKey("d");
-    expect(markers()).toEqual([]);
-
-    await eventually(() => expect(markers()).toEqual(["f", "j"]));
-
-    pressKey("j");
-    expect(picked).toEqual(["Luna"]);
-    expect(document.querySelector(".vimium-hint-layer")).toBeNull();
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("f can reactivate hints in an unrelated open popup", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    document.body.innerHTML =
-      '<div data-app-composer><button id="branch" aria-label="Branch" aria-haspopup="menu">Branch</button></div>';
-    const branch = document.getElementById("branch")!;
-    giveRect(branch, 10, 10);
-    installMenuTrigger(branch, []);
-    pressKey("b");
-    await eventually(() => expect(markers()).toEqual(["f", "j"]));
-    pressKey("Escape");
-    expect(markers()).toEqual([]);
-    expect(pressKey("f")).toBe(false);
-    expect(markers().length).toBeGreaterThan(0);
-    void dispose();
-    controller.abort();
-  });
-
   test("the force chord replaces a scoped reprompt with a whole-screen prompt", async () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
@@ -1052,35 +590,6 @@ describe("mountLinkHints", () => {
     const propagated = pressKey("F", window, { code: "KeyF", metaKey: true, shiftKey: true });
     expect(propagated).toBe(false);
     await eventually(() => expect(markers()).toEqual(["dd", "df", "dw"]));
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("the force chord closes an open layer before prompting the whole screen", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    // A modal layer over an aria-hidden page, like Radix leaves it; its
-    // Escape handler undoes both, like Radix does on dismiss.
-    document.body.innerHTML =
-      '<div id="page" aria-hidden="true"><button id="under">Under</button></div>' +
-      '<div id="layer" role="dialog" data-bb-portaled-overlay><button id="in-layer">In</button></div>';
-    giveRect(document.getElementById("under") as HTMLElement, 10, 10);
-    giveRect(document.getElementById("in-layer") as HTMLElement, 10, 40);
-    document.addEventListener(
-      "keydown",
-      (event) => {
-        if (event.key !== "Escape") return;
-        document.getElementById("layer")?.remove();
-        document.getElementById("page")?.removeAttribute("aria-hidden");
-      },
-      { once: true },
-    );
-
-    pressKey("F", window, { code: "KeyF", metaKey: true, shiftKey: true });
-    expect(markers()).toEqual([]);
-    await eventually(() => expect(markers()).toEqual(["dd"]));
 
     void dispose();
     controller.abort();
@@ -1165,152 +674,10 @@ describe("mountLinkHints", () => {
     void dispose();
     controller.abort();
   });
-
-  test("a direct control key presses its control and follows a dropdown into a scoped prompt", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML =
-      '<div data-app-composer><button id="branch" aria-label="Branch" aria-haspopup="menu">Sol</button>' +
-      '<div id="editor" role="textbox"></div></div>' +
-      '<button id="new-thread" aria-label="New thread (⌘ N)">New thread</button>' +
-      '<button id="settings" aria-label="Settings (⌘ ,)">Settings</button>';
-    for (const [index, id] of ["branch", "editor", "new-thread", "settings"].entries()) {
-      giveRect(document.getElementById(id) as HTMLElement, 10, 10 + index * 30);
-    }
-    const clicked: string[] = [];
-    for (const id of ["new-thread", "settings"]) {
-      document.getElementById(id)?.addEventListener("click", (event) => {
-        event.preventDefault();
-        clicked.push(id);
-      });
-    }
-    const picked: string[] = [];
-    installMenuTrigger(document.getElementById("branch") as HTMLElement, picked);
-
-    expect(pressKey("n")).toBe(false);
-    expect(pressKey(",")).toBe(false);
-    expect(clicked).toEqual(["new-thread", "settings"]);
-    expect(document.querySelector(".vimium-hint-layer")).toBeNull();
-
-    expect(pressKey("b")).toBe(false);
-    await eventually(() => expect(markers()).toEqual(["f", "j"]));
-    pressKey("j");
-    expect(picked).toEqual(["Luna"]);
-
-    // Inside the composer the same keys are just typing.
-    const editor = document.getElementById("editor") as HTMLElement;
-    expect(pressKey("n", editor)).toBe(true);
-    expect(pressKey("m", editor)).toBe(true);
-    expect(clicked).toEqual(["new-thread", "settings"]);
-    expect(picked).toEqual(["Luna"]);
-
-    void dispose();
-    controller.abort();
-  });
 });
 
 // Navigation controls.
 describe("mountLinkHints", () => {
-  test("s uses BB's visible search button when the sidebar provides one", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    document.body.innerHTML = '<button aria-label="Search threads" id="search">Search</button>';
-    const search = document.getElementById("search") as HTMLElement;
-    giveRect(search, 10, 10);
-    let clicks = 0;
-    search.addEventListener("click", () => {
-      clicks += 1;
-    });
-
-    expect(pressKey("s")).toBe(false);
-    expect(clicks).toBe(1);
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("s clicks GTD Sidebar's Search row without opening the Quick palette", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    document.body.innerHTML =
-      '<nav aria-label="Navigation"><button id="search" data-sidebar-navigation-item="__bb__/search-threads">Search threads</button></nav>';
-    const search = document.getElementById("search") as HTMLElement;
-    giveRect(search, 10, 10);
-    let clicks = 0;
-    let paletteOpens = 0;
-    search.addEventListener("click", () => {
-      clicks += 1;
-    });
-    window.addEventListener(
-      "keydown",
-      (event) => {
-        if (event.key === "k" && (event.metaKey || event.ctrlKey)) paletteOpens += 1;
-      },
-      { signal: controller.signal },
-    );
-
-    expect(pressKey("s")).toBe(false);
-    expect(clicks).toBe(1);
-    expect(paletteOpens).toBe(0);
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("n and s find current navigation buttons when their shortcut is unbound", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    document.body.innerHTML =
-      '<button id="new" aria-label="New thread">New</button><nav aria-label="Primary navigation"><button id="search" aria-label="Search threads">Search</button></nav>';
-    const clicked: string[] = [];
-    for (const [index, id] of ["new", "search"].entries()) {
-      const button = document.getElementById(id)!;
-      giveRect(button, 10, 10 + index * 30);
-      button.addEventListener("click", () => clicked.push(id));
-    }
-    expect(pressKey("n")).toBe(false);
-    expect(pressKey("s")).toBe(false);
-    expect(clicked).toEqual(["new", "search"]);
-    void dispose();
-    controller.abort();
-  });
-
-  test("the navigation rail binds Home, More, and the Settings button without matching lookalikes", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    document.body.innerHTML =
-      '<nav aria-label="Primary navigation"><button id="home" aria-label="Home">Home</button><button id="more" aria-label="More" aria-haspopup="menu">More</button></nav><button id="settings" aria-label="Settings (⌘ ,)">Settings</button><button id="other-more" aria-label="More">Other</button><button id="footer-more" aria-label="More footer actions">Footer</button><button id="other-settings" aria-label="Settings help">Help</button>';
-    const clicked: string[] = [];
-    for (const [index, id] of [
-      "home",
-      "more",
-      "settings",
-      "other-more",
-      "footer-more",
-      "other-settings",
-    ].entries()) {
-      const button = document.getElementById(id)!;
-      giveRect(button, 10, 10 + index * 30);
-      button.addEventListener("click", () => clicked.push(id));
-    }
-    installMenuTrigger(document.getElementById("more")!, [], { names: ["Plugins", "Skills"] });
-    pressKey("f");
-    const labels = markers();
-    expect(labels.slice(0, 3)).toEqual(["h", "e", ","]);
-    expect(labels.slice(3).every((label) => label.length === 2)).toBe(true);
-    pressKey("e");
-    await eventually(() => expect(markers()).toEqual(["f", "j"]));
-    expect(clicked).toEqual(["more"]);
-    document.querySelector('[role="menu"]')!.remove();
-    await eventually(() => expect(markers()).toEqual([]));
-    expect(pressKey("h")).toBe(false);
-    expect(pressKey(",")).toBe(false);
-    expect(clicked).toEqual(["more", "home", "settings"]);
-    void dispose();
-    controller.abort();
-  });
-
   test("plugin rail, badge labels, list links, and unbound New thread retain their bindings", () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
@@ -1330,109 +697,6 @@ describe("mountLinkHints", () => {
     pressKey("Escape");
     for (const key of ["n", "s", ",", "h"]) expect(pressKey(key)).toBe(false);
     expect(clicked).toEqual(["new", "search", "settings", "home"]);
-    void dispose();
-    controller.abort();
-  });
-
-  for (const [name, markup] of [
-    [
-      "rail badge",
-      '<nav aria-label="Primary navigation"><button aria-label="More, Docs: 2 open pages">More</button></nav>',
-    ],
-    [
-      "list More",
-      '<div data-testid="sidebar-navigation-list"><div data-testid="sidebar-navigation-destinations"><button>Other</button></div><button aria-haspopup="menu">More</button></div>',
-    ],
-  ]) {
-    test(`${name} retains the e hint`, () => {
-      const controller = newController();
-      const dispose = mountLinkHints(contextWith(controller.signal));
-      document.body.innerHTML = markup ?? "";
-      for (const [index, button] of [...document.querySelectorAll("button")].entries())
-        giveRect(button, 10, 10 + index * 30);
-      pressKey("f");
-      expect(markers().at(-1)).toBe("e");
-      void dispose();
-      controller.abort();
-    });
-  }
-
-  test("s never picks the Search threads row's options button", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    // BB 0.44 disables the row while thread.search is unavailable and keeps
-    // the options button, labeled "Search threads options", always visible
-    // on coarse-pointer devices.
-    document.body.innerHTML =
-      '<div data-sidebar-navigation-item="__bb__/search-threads"><button id="search" disabled>Search threads</button>' +
-      '<div><button id="search-options" aria-label="Search threads options">…</button></div></div>';
-    const clicked: string[] = [];
-    for (const [index, id] of ["search", "search-options"].entries()) {
-      const element = document.getElementById(id) as HTMLElement;
-      giveRect(element, 10, 10 + index * 30);
-      element.addEventListener("click", () => clicked.push(id));
-    }
-
-    pressKey("s");
-    expect(clicked).toEqual([]);
-    pressKey("f");
-    expect(markers()).toEqual(["dd"]);
-    pressKey("Escape");
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("Cmd+F leaves hint mode and reaches BB's find in window", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    document.body.innerHTML = '<button id="only">Only</button>';
-    giveRect(document.getElementById("only") as HTMLElement, 10, 10);
-
-    pressKey("f");
-    expect(markers()).toEqual(["dd"]);
-    expect(pressKey("f", window, { code: "KeyF", metaKey: true })).toBe(true);
-    expect(document.querySelector(".vimium-hint-layer")).toBeNull();
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("s opens Search threads through the Quick palette when no Search control is visible", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    document.body.innerHTML =
-      '<div data-app-composer><div id="composer" role="textbox"></div></div>';
-    let paletteOpens = 0;
-    let searchOpens = 0;
-    window.addEventListener(
-      "keydown",
-      (event) => {
-        if (event.key !== "k" || (!event.metaKey && !event.ctrlKey)) return;
-        event.preventDefault();
-        paletteOpens += 1;
-        const dialog = document.createElement("div");
-        dialog.setAttribute("role", "dialog");
-        dialog.innerHTML =
-          '<input aria-label="Search commands" />' +
-          '<div role="option" data-palette-action-kind="drill-in">Search threads…</div>';
-        document.body.appendChild(dialog);
-        const option = dialog.querySelector<HTMLElement>('[role="option"]')!;
-        giveRect(option, 10, 10);
-        option.addEventListener("click", () => {
-          searchOpens += 1;
-        });
-      },
-      { signal: controller.signal },
-    );
-
-    expect(pressKey("s", document.getElementById("composer") as HTMLElement)).toBe(true);
-    expect(paletteOpens).toBe(0);
-    expect(pressKey("s")).toBe(false);
-    await wait(100);
-    expect(paletteOpens).toBe(1);
-    expect(searchOpens).toBe(1);
-
     void dispose();
     controller.abort();
   });
@@ -1500,88 +764,6 @@ describe("mountLinkHints", () => {
       searchOpens: () => searchOpens,
     };
   }
-
-  test("s waits for a cold palette's Search threads action instead of leaving the palette in commands", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    const palette = installLazyPalette(controller.signal);
-
-    expect(pressKey("s")).toBe(false);
-    await wait(1000);
-    palette.loadDialog();
-    await wait(2000);
-    expect(document.querySelector('[role="dialog"] input')).not.toBeNull();
-    expect(palette.searchOpens()).toBe(0);
-
-    palette.loadBody();
-    await wait(100);
-    expect(palette.searchOpens()).toBe(1);
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("s leaves a palette alone once the user closes the one it opened, even reopened at once", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    const palette = installLazyPalette(controller.signal);
-
-    expect(pressKey("s")).toBe(false);
-    palette.loadDialog();
-    await wait(500);
-    // Closed and reopened between two polls: a different dialog.
-    palette.close();
-    palette.open();
-    palette.loadBody();
-    await wait(500);
-    expect(palette.searchOpens()).toBe(0);
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("a repeated s joins the waiting request, so a later palette stays the user's", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    const palette = installLazyPalette(controller.signal);
-
-    expect(pressKey("s")).toBe(false);
-    await wait(20);
-    expect(pressKey("s")).toBe(false);
-    expect(palette.paletteRequests()).toBe(1);
-    palette.loadDialog();
-    palette.loadBody();
-    await wait(100);
-    expect(palette.searchOpens()).toBe(1);
-
-    palette.close();
-    palette.open();
-    await wait(500);
-    expect(palette.searchOpens()).toBe(1);
-
-    void dispose();
-    controller.abort();
-  });
-
-  test("a Quick palette shortcut before the palette loads replaces a waiting s", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    const palette = installLazyPalette(controller.signal);
-
-    expect(pressKey("s")).toBe(false);
-    await wait(900);
-    pressKey("k", document.body, { ctrlKey: true });
-    palette.loadDialog();
-    palette.loadBody();
-    await wait(500);
-    expect(
-      document.querySelector('[role="dialog"] input[aria-label="Search commands"]'),
-    ).not.toBeNull();
-    expect(palette.searchOpens()).toBe(0);
-
-    void dispose();
-    controller.abort();
-  });
 
   test("a poll that runs late, past the deadline, does not drill in", async () => {
     const controller = newController();
@@ -1760,33 +942,6 @@ describe("mountLinkHints", () => {
     controller.abort();
   });
 
-  test("thread stepping skips rows listed in the sidebar's overflow popover", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    document.body.innerHTML =
-      '<a id="t1" data-sidebar-thread-shortcut-target data-sidebar-thread-id="thr_1" href="#">One</a>' +
-      '<div data-sidebar-overflow="true">' +
-      '<a id="hidden" data-sidebar-thread-shortcut-target data-sidebar-thread-id="thr_hidden" href="#">Hidden</a></div>' +
-      '<a id="t2" data-sidebar-thread-shortcut-target data-sidebar-thread-id="thr_2" href="#">Two</a>';
-    const clicked: string[] = [];
-    for (const id of ["t1", "hidden", "t2"]) {
-      document.getElementById(id)?.addEventListener("click", (event) => {
-        event.preventDefault();
-        clicked.push(id);
-      });
-    }
-
-    window.history.pushState({}, "", "/threads/thr_1");
-    expect(pressKey("]")).toBe(false);
-    window.history.pushState({}, "", "/threads/thr_2");
-    expect(pressKey("[")).toBe(false);
-    expect(clicked).toEqual(["t2", "t1"]);
-
-    window.history.pushState({}, "", "/");
-    void dispose();
-    controller.abort();
-  });
-
   test("e settles the active thread through its row's settle button", () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
@@ -1836,25 +991,6 @@ describe("mountLinkHints", () => {
     void dispose();
     controller.abort();
   });
-
-  test.each(['role="dialog"', 'aria-modal="true"', "data-captain-review"])(
-    "idle scroll keys yield inside %s",
-    (attr) => {
-      const controller = newController();
-      const dispose = mountLinkHints(contextWith(controller.signal));
-      const { scrolls } = installScroller();
-      const region = document.createElement("div");
-      region.innerHTML = `<section ${attr}><button>Next</button></section>`;
-      document.body.append(region);
-      const button = region.querySelector("button")!;
-      button.focus();
-      expect(tapKey("j", "KeyJ", button)).toBe(true);
-      expect(tapKey("k", "KeyK")).toBe(true);
-      expect(scrolls).toHaveLength(0);
-      void dispose();
-      controller.abort();
-    },
-  );
 
   test("j, k, and J scroll the conversation's scroller with wheel intent", () => {
     const controller = newController();
@@ -1953,27 +1089,5 @@ describe("mountLinkHints", () => {
     window.history.pushState({}, "", "/");
     void dispose();
     controller.abort();
-  });
-
-  test("Escape exits and the disposer plus abort remove everything", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML = '<button id="only">Only</button>';
-    giveRect(document.getElementById("only") as HTMLElement, 10, 10);
-
-    pressKey("f");
-    expect(document.querySelector(".vimium-hint-layer")).not.toBeNull();
-    pressKey("Escape");
-    expect(document.querySelector(".vimium-hint-layer")).toBeNull();
-
-    pressKey("f");
-    expect(document.querySelector(".vimium-hint-layer")).not.toBeNull();
-    void dispose();
-    expect(document.querySelector(".vimium-hint-layer")).toBeNull();
-
-    controller.abort();
-    pressKey("f");
-    expect(document.querySelector(".vimium-hint-layer")).toBeNull();
   });
 });

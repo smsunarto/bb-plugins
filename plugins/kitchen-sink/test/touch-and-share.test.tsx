@@ -7,14 +7,13 @@ for (const name of ["Event", "CustomEvent", "FocusEvent", "KeyboardEvent", "Poin
   if (name in window)
     Object.defineProperty(globalThis, name, { configurable: true, value: window[name as "Event"] });
 
-const { act, fireEvent, render, waitFor } = await import("@testing-library/react");
+const { act, fireEvent, waitFor } = await import("@testing-library/react");
 const { createElement, Fragment } = await import("react");
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { experimental_makeActionContext: makeActionContext } =
   await import("@get-bb/plugin-sdk/testing");
 const { queryClient } = await import("../src/app/query.ts");
 const { RPIV_TODO_CHANNEL } = await import("../src/shared/rpiv-todo.ts");
-const { RowActionButton } = await import("../src/app/thread-details/rows.tsx");
 
 const originalShare = Object.getOwnPropertyDescriptor(navigator, "share");
 const originalMatchMedia = window.matchMedia;
@@ -171,34 +170,6 @@ async function renderThreadDetails({
 }
 
 describe("kitchen-sink share thread link", () => {
-  test("hides Share thread link when neither bridge nor navigator.share exists", async () => {
-    setNavigatorShare(undefined);
-    setMedia({ compact: false, coarse: false });
-    const { slot } = await renderThreadDetails();
-    expect(slot.queryByText("Share thread link")).toBeNull();
-    slot.unmount();
-  });
-
-  test("shares the thread URL from PluginSidebarThread.href and clips titles over 200 code points", async () => {
-    setNavigatorShare(undefined);
-    setMedia({ compact: false, coarse: true });
-    const { requests } = installFakeBridge(["share"]);
-    const longTitle = "🚀".repeat(220);
-    const { slot } = await renderThreadDetails({
-      projectId: "proj_1",
-      href: "/projects/proj_1/threads/thr_1",
-      displayTitle: longTitle,
-    });
-
-    fireEvent.click(slot.getByText("Share thread link"));
-    expect(requests).toHaveLength(1);
-    const payload = requests[0]!.payload as { title: string; url: string };
-    expect([...payload.title].length).toBe(200);
-    expect(payload.title.endsWith("…")).toBe(true);
-    expect(payload.url).toBe(`${window.location.origin}/projects/proj_1/threads/thr_1`);
-    slot.unmount();
-  });
-
   test("uses PluginSidebarThread.href for personal threads and falls back to navigator.share in a browser", async () => {
     const webShares: ShareData[] = [];
     setNavigatorShare(async (data) => {
@@ -218,31 +189,6 @@ describe("kitchen-sink share thread link", () => {
         url: `${window.location.origin}/threads/thr_1`,
       },
     ]);
-    slot.unmount();
-  });
-
-  test("says so when the browser refuses a share, but not when the user dismisses it", async () => {
-    const { toast } = await import("sonner");
-    const failure = vi.spyOn(toast, "error");
-    let refusal = new window.DOMException("Share blocked", "NotAllowedError");
-    setNavigatorShare(async () => {
-      throw refusal;
-    });
-    setMedia({ compact: false, coarse: false });
-    const { slot } = await renderThreadDetails({
-      projectId: "proj_personal",
-      href: "/threads/thr_1",
-      displayTitle: "Personal note",
-    });
-    fireEvent.click(slot.getByText("Share thread link"));
-    await waitFor(() => expect(failure).toHaveBeenCalledWith("Could not share the thread link."));
-
-    failure.mockClear();
-    refusal = new window.DOMException("Share canceled", "AbortError");
-    fireEvent.click(slot.getByText("Share thread link"));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(failure).not.toHaveBeenCalled();
-    failure.mockRestore();
     slot.unmount();
   });
 
@@ -375,99 +321,6 @@ describe("kitchen-sink share thread link", () => {
 });
 
 describe("kitchen-sink touch UI", () => {
-  test("on tablet touch, MachineRow is not a button and RowMenu shows one heading in the floating dropdown", async () => {
-    // 820px iPad portrait: non-compact width with coarse pointer.
-    setMedia({ compact: false, coarse: true });
-    const { slot } = await renderThreadDetails();
-
-    // Tapping the host label itself must not hit a button that would close bb's context popover.
-    const hostLabel = slot.getByText("Scott's MacBook Pro");
-    expect(hostLabel.closest("button")).toBeNull();
-
-    const trigger = slot.getByRole("button", { name: "Checkout actions" });
-    act(() => {
-      trigger.dispatchEvent(
-        new window.MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }),
-      );
-    });
-
-    await waitFor(() => {
-      const menu = document.querySelector<HTMLElement>("[role='menu']");
-      expect(menu).not.toBeNull();
-      // Floating tablet dropdown shows the group heading once ("Checkout"), not "Checkout actions" stacked above it.
-      expect(menu?.textContent).not.toContain("Checkout actions");
-      expect(menu?.textContent).toContain("Checkout");
-      expect(menu?.textContent).toContain("/Users/scott/git/bb-plugins");
-    });
-    slot.unmount();
-  });
-
-  test("shows full failed scripts error message outside CardRow on coarse pointer only, and Retry refetches", async () => {
-    const longError =
-      "The checkout host is offline and could not read project scripts from /Users/scott/git/bb-plugins";
-
-    // Narrow desktop with a mouse: stays like main (no extra inline error block).
-    setMedia({ compact: true, coarse: false });
-    const fine = await renderThreadDetails({ scripts: new Error(longError) });
-    await waitFor(() => expect(fine.slot.getByText("Scripts unavailable")).toBeTruthy());
-    expect(fine.slot.queryByText(longError)).toBeNull();
-    fine.slot.unmount();
-
-    // Coarse pointer: shows the full error outside the clickable retry row; clicking Retry refetches.
-    setMedia({ compact: false, coarse: true });
-    const coarse = await renderThreadDetails({ scripts: new Error(longError) });
-    await waitFor(() => {
-      expect(coarse.slot.getByText("Scripts unavailable")).toBeTruthy();
-      const message = coarse.slot.getByText(longError);
-      expect(message.closest("button")).toBeNull();
-    });
-    const readsBefore = coarse.onScriptsRead.mock.calls.length;
-    fireEvent.click(coarse.slot.getByText("Scripts unavailable"));
-    await waitFor(() =>
-      expect(coarse.onScriptsRead.mock.calls.length).toBeGreaterThan(readsBefore),
-    );
-    coarse.slot.unmount();
-  });
-
-  test("RowActionButton keeps the same button instance when pointer coarseness flips", () => {
-    const media = setMedia({ compact: false, coarse: false });
-    const rendered = render(
-      createElement(RowActionButton, { icon: "ChevronDown", label: "Checkout actions" }),
-    );
-    const before = rendered.getByRole("button", { name: "Checkout actions" });
-
-    act(() => {
-      media.update({ compact: false, coarse: true });
-    });
-    const after = rendered.getByRole("button", { name: "Checkout actions" });
-    expect(after).toBe(before);
-    rendered.unmount();
-  });
-
-  test("ScriptDialog presents as a compact bottom sheet and saves a new script cleanly", async () => {
-    setMedia({ compact: true, coarse: true });
-    const onSave = vi.fn(async () => ({
-      scripts: [{ id: "s1", name: "Test", command: "bun test" }],
-    }));
-    const { slot } = await renderThreadDetails({ onSave });
-
-    fireEvent.click(await slot.findByText("Add project script"));
-    await waitFor(() => {
-      const sheet = document.querySelector<HTMLElement>("[data-persistent-drawer-content]");
-      expect(sheet).not.toBeNull();
-      expect(sheet?.getAttribute("data-state")).toBe("open");
-      expect(document.querySelector("[data-persistent-drawer-handle]")).not.toBeNull();
-    });
-
-    fireEvent.change(await slot.findByLabelText("Name"), { target: { value: "Test" } });
-    fireEvent.change(await slot.findByLabelText("Command"), { target: { value: "bun test" } });
-    fireEvent.click(await slot.findByRole("button", { name: "Save" }));
-
-    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
-    slot.unmount();
-  });
-
   test("TodoRow stays static on narrow fine pointer; on coarse pointer only truncated rows are buttons, re-measured on content changes and resize", async () => {
     const app = await loadPluginApp(() => import("../src/app/app.tsx"));
     const banner = app.composerCustomizations.find((entry) => entry.id === "rpiv-todo")

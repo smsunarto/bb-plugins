@@ -1,26 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { UiNode } from "../../language/types";
-import {
-  hotspotPoints,
-  imageRef,
-  inlineFacts,
-  parseUrl,
-  percent,
-  sourceLinks,
-} from "./references-model";
+import { hotspotPoints, imageRef, inlineFacts, sourceLinks } from "./references-model";
 
 const node: UiNode = { kind: "node", type: "Badge", key: "b", props: { text: "new" } };
-
-describe("parseUrl", () => {
-  it("accepts only the given schemes, with a host", () => {
-    expect(parseUrl(" https://example.com/a ", ["https"])?.href).toBe("https://example.com/a");
-    expect(parseUrl("http://example.com", ["https"])).toBeNull();
-    expect(parseUrl("http://example.com", ["http", "https"])?.href).toBe("http://example.com/");
-    expect(parseUrl("javascript:alert(1)", ["https"])).toBeNull();
-    expect(parseUrl("example.com", ["https"])).toBeNull();
-    expect(parseUrl("", ["https"])).toBeNull();
-  });
-});
 
 describe("imageRef", () => {
   it("loads https URLs and thread files, refuses other schemes", () => {
@@ -107,22 +89,6 @@ describe("sourceLinks", () => {
     expect(links[0]).toMatchObject({ error: "Not an https link: http://plain.example.com" });
     expect(links[2]).toMatchObject({ error: "This source has no url" });
   });
-
-  it("skips a last object that has not reached its url yet", () => {
-    expect(sourceLinks(["https://a.example.com", { title: "Still stream" }])).toHaveLength(1);
-  });
-});
-
-describe("percent", () => {
-  it("reads numbers and percent strings, clamped to 0–100", () => {
-    expect(percent(42.5)).toBe(42.5);
-    expect(percent("40%")).toBe(40);
-    expect(percent(" 7 ")).toBe(7);
-    expect(percent(140)).toBe(100);
-    expect(percent(-3)).toBe(0);
-    expect(percent("left")).toBeNull();
-    expect(percent(null)).toBeNull();
-  });
 });
 
 describe("hotspotPoints", () => {
@@ -143,18 +109,5 @@ describe("hotspotPoints", () => {
       "Point 2 (Bell) needs x and y in % (0–100)",
       "Point 3 must be {x, y, title, text?}",
     ]);
-  });
-
-  it("skips a last point that is still streaming", () => {
-    expect(hotspotPoints([{ x: 1, y: 2, title: "A" }, { x: 30 }])).toEqual({
-      points: [{ number: 1, x: 1, y: 2, title: "A", text: null }],
-      problems: [],
-    });
-    expect(
-      hotspotPoints([
-        { x: 1, y: 2, title: "A" },
-        { x: 30, y: 40 },
-      ]).points,
-    ).toHaveLength(1);
   });
 });

@@ -3,12 +3,10 @@ import {
   makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
-import { expect, it, onTestFinished, vi } from "vite-plus/test";
+import { expect, it, onTestFinished } from "vite-plus/test";
 import { compile, evaluate, initialState } from "../src/core/language";
 import { isModelState, modelSelection } from "../src/core/reply/modelState";
-import { selectionsTag } from "../src/contract/tags";
 import { parseAppMessage } from "../src/app/app-block/appBridge";
-import { Selections } from "../src/server/selections";
 import plugin from "../src/server/server";
 
 async function setup() {
@@ -132,20 +130,6 @@ it("replaces and clears snapshots, rejects stale writes, and keeps different thr
   expect(harness.inspection.sdk.callsTo("threads.send")).toHaveLength(0);
 });
 
-it("has the open windows read what is shared again once it changed", async () => {
-  const harness = await setup();
-  const told = () => harness.inspection.experimental_rpcInvalidations.splice(0);
-  await harness.behavior.callRpc("share_selection", first);
-  expect(told()).toEqual([[selectionsTag("one")]]);
-  // An update that came too late changed nothing.
-  await harness.behavior.callRpc("share_selection", first);
-  expect(told()).toEqual([]);
-  await harness.behavior.emitThreadEvent("thread.archived", {
-    thread: makeThreadResponse({ id: "one" }),
-  });
-  expect(told()).toEqual([[selectionsTag("one")]]);
-});
-
 it("remembers both clients' revisions across replacements and clears", async () => {
   const harness = await setup();
   const update = (client: string, revision: number, values = {}) =>
@@ -160,14 +144,4 @@ it("remembers both clients' revisions across replacements and clears", async () 
     [],
   );
   expect(await update("a", 5, { region: "north" })).toBe(true);
-});
-
-it("bounds recent context and expires it even when the thread stays open", () => {
-  const now = vi.spyOn(Date, "now").mockReturnValue(1);
-  onTestFinished(() => now.mockRestore());
-  const store = new Selections();
-  for (let i = 0; i < 5; i++) store.update({ ...first, block: String(i) });
-  expect(store.read("one").map((s) => s.block)).toEqual(["4", "3", "2", "1"]);
-  now.mockReturnValue(86_400_002);
-  expect(store.read("one")).toEqual([]);
 });

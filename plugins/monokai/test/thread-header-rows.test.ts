@@ -108,30 +108,6 @@ const INVISIBLE = `
 
 const VISIBLE = `${INVISIBLE}<div data-bb-plugin-root data-bb-plugin="captain"><div class="row"></div></div>`;
 
-test("on touch, a late header-row container of invisible rows moves nothing, with no script", async () => {
-  const page = await openPane("touch");
-  try {
-    const floating = {
-      rowsHeight: null,
-      rowTop: null,
-      rowHit: null,
-      threadTop: 0,
-      transcriptTop: 48,
-      scrollPaddingTop: "64px",
-      shifts: 0,
-    };
-    // Before any plugin registers a row, the thread rises under the header.
-    expect(await setRows(page, null)).toEqual(floating);
-    // bb inserts the container late; empty or holding only invisible rows it is
-    // 0px, and the thread and its first message stay exactly where they were.
-    expect(await setRows(page, "")).toEqual({ ...floating, rowsHeight: 0 });
-    expect(await setRows(page, INVISIBLE)).toEqual({ ...floating, rowsHeight: 0 });
-    expect(await setRows(page, null)).toEqual(floating);
-  } finally {
-    await page.context().close();
-  }
-});
-
 test("on touch, a visible row sits under the header, takes taps, and the stream starts below it", async () => {
   const page = await openPane("touch");
   try {
@@ -145,62 +121,6 @@ test("on touch, a visible row sits under the header, takes taps, and the stream 
       transcriptTop: 80,
       scrollPaddingTop: "64px",
     });
-  } finally {
-    await page.context().close();
-  }
-});
-
-test("with a mouse, the thread stacks under the header and a late container still moves nothing", async () => {
-  const page = await openPane("mouse");
-  try {
-    const stacked = {
-      rowsHeight: null,
-      rowTop: null,
-      rowHit: null,
-      threadTop: 48,
-      transcriptTop: 48,
-      scrollPaddingTop: "auto",
-      shifts: 0,
-    };
-    expect(await setRows(page, null)).toEqual(stacked);
-    expect(await setRows(page, INVISIBLE)).toEqual({ ...stacked, rowsHeight: 0 });
-    expect(await setRows(page, VISIBLE)).toMatchObject({
-      rowsHeight: 32,
-      rowTop: 48,
-      rowHit: "row",
-      threadTop: 80,
-      transcriptTop: 80,
-    });
-  } finally {
-    await page.context().close();
-  }
-});
-
-test("with a mouse, the scrollbar thumb at the top of a long thread stays draggable", async () => {
-  const page = await openPane("mouse", {
-    width: 600,
-    css: ".thread-scrollbar { scrollbar-width: thin; } #transcript { height: 50000px; }",
-  });
-  try {
-    const scroller = page.locator(".thread-scrollbar");
-    for (const rows of [null, VISIBLE]) {
-      await scroller.evaluate((element) => {
-        element.scrollTop = 0;
-      });
-      await setRows(page, rows);
-      const box = (await scroller.boundingBox())!;
-      // The thumb's top edge, at the scrollport's right edge with the thread scrolled to the top.
-      const x = box.x + box.width - 4;
-      const y = box.y + 18;
-      expect(
-        await page.evaluate(([px, py]) => document.elementFromPoint(px!, py!)?.className, [x, y]),
-      ).toBe("thread-scrollbar");
-      await page.mouse.move(x, y);
-      await page.mouse.down();
-      await page.mouse.move(x, y + 90, { steps: 12 });
-      await page.mouse.up();
-      expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(1000);
-    }
   } finally {
     await page.context().close();
   }

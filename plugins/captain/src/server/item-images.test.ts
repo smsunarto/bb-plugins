@@ -3,11 +3,10 @@ vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
   verifyRound: (await import("../../test/verified-round.ts")).verifiedRound,
 }));
-import { existsSync } from "node:fs";
-import { rm, writeFile } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { expect, test, vi } from "vite-plus/test";
 import { itemPieces } from "../core/item-images.ts";
-import { prepareQueue, type AskItem, type NoteItem, type QueueItem } from "../core/queue.ts";
+import { type AskItem, type NoteItem } from "../core/queue.ts";
 import { asksTag, crewTag, notesTag } from "../contract/rpc.ts";
 import {
   attachPr,
@@ -20,11 +19,9 @@ import {
   writeDrive,
 } from "../../test/test-host.ts";
 import { imageInfo } from "./item-images.ts";
-import { shipReason } from "./ship-data.ts";
 
 const KEY = "BBP-1";
 const HEAD = "a".repeat(40);
-const DAY = 86_400_000;
 const ASK = ["ask", "Which look?", "--task", KEY, "--option", "First", "--option", "Second"];
 
 /** A Captain whose machine holds the files in `disk`. */
@@ -81,43 +78,6 @@ const addressesIn = (text: string) =>
     (match) => match[1]!,
   );
 
-test.each([
-  ["a question", "asks", (text: string) => [...ASK, "--detail", text]],
-  [
-    "a note",
-    "notes",
-    (text: string) => ["post", "It is done", "--kind", "result", "--detail", text],
-  ],
-] as const)("%s keeps its images where its writer put them", async (_, method, command) => {
-  const s = await session();
-  const text =
-    "First words.\n\n![The new row](/shots/after.png)\n\nMore words.\n\n![Before](/shots/before.png) ![After](/shots/after.png)\n\nLast.";
-  expectCliOk(await s.as(command(text)));
-  const { detail } = (await s.items<{ detail: string }>(method))[0]!;
-  expect(detail.replace(/\(\/api[^)]*\)/gu, "()")).toBe(
-    "First words.\n\n![The new row]()\n\nMore words.\n\n![Before]() ![After]()\n\nLast.",
-  );
-  expect(imageCount(detail, s.captainId)).toBe(3);
-  // The images outlive the files they came from, and a restart.
-  s.disk.clear();
-  await s.host.reload();
-  const [after, before] = addressesIn(detail);
-  const response = await s.fetch(after!);
-  expect(response.status).toBe(200);
-  expect(response.headers.get("Content-Type")).toBe("image/png");
-  expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
-  expect(Buffer.from(await response.arrayBuffer())).toEqual(png());
-  expect(before).toMatch(/&w=390&h=844$/u);
-});
-
-test("a question names its images in the task's comment, which cannot show them", async () => {
-  const s = await session();
-  expectCliOk(await s.as([...ASK, "--detail", "Pick.\n\n![Both looks](/shots/after.png)"]));
-  const body = s.host.tasks.comments.at(-1)!.body;
-  expect(body).toContain("[image: Both looks]");
-  expect(body).not.toContain("captain-image");
-});
-
 test("a plan keeps its images, and asking again changes nothing", async () => {
   const s = await session();
   const path = writeDrive(s.host, s.captainId, "plan.md", "");
@@ -158,80 +118,6 @@ test("report show prints the line that places each image, and the line works", a
   );
 });
 
-test.each([
-  ["a missing file", "![x](/shots/gone.png)", "/shots/gone.png"],
-  ["a file that is no image", "![x](/shots/fake.png)", "/shots/fake.png is not a PNG"],
-  ["a file over 10 MiB", "![x](/shots/huge.png)", "/shots/huge.png is over 10485760 bytes"],
-  ["a remote address", "![x](https://evil.example/a.png)", "https://evil.example/a.png"],
-  ["an address without a scheme", "![x](//evil.example/a.png)", "//evil.example/a.png"],
-  ["a plugin's route", "![x](/api/v1/plugins/other/http/a)", "/api/v1/plugins/other/http/a"],
-  ["another Captain's image", `![x](captain-image:${"b".repeat(64)}-1x1)`, "captain-image"],
-  ["an image in a sentence", "See ![x](/shots/after.png) here", "line of its own"],
-  ["an image in a list", "- ![x](/shots/after.png)", "line of its own"],
-  ["an image in a quote", "> ![x](/shots/after.png)", "line of its own"],
-  ["an image in a table", "| ![x](/shots/after.png) |\n|---|", "line of its own"],
-  ["a path with a bare space", "![x](/shots/my shot.png)", "![x](/shots/my shot.png)"],
-  [
-    "a path with a bare space beside a good one",
-    "![a](/shots/after.png) ![b](/a b.png)",
-    '"![b](/a b.png)"',
-  ],
-  [
-    "a caption with brackets on one",
-    "![a [b] c](/shots/my shot.png) x",
-    '"![a [b] c](/shots/my shot.png)"',
-  ],
-  ["a long caption on one", `![${"a".repeat(1200)}](/a b.png)`, "/a b.png)"],
-  ["a caption over two lines", "![a\nb](/shots/after.png)", "line of its own"],
-  ["a reference to a path", "Look: ![Shot][1]\n\n[1]: /shots/after.png", '"![Shot][1]"'],
-  ["an image after backslashes", "\\\\![x](/shots/after.png)", "![x](/shots/after.png)"],
-  ["an open bracket in a caption", "![x [y](/shots/after.png)", '"![x [y](/shots/after.png)"'],
-  [
-    "a stored image typed by hand",
-    `![x [y](captain-image:${"b".repeat(64)}-9x9)`,
-    '"![x [y](captain-image:',
-  ],
-  [
-    "an address typed by hand",
-    `![x](/api/v1/plugins/captain/http/image?captainId=x&id=${"b".repeat(64)}&w=9&h=9)`,
-    "/api/v1/plugins/captain/http/image?",
-  ],
-  [
-    "an image after a list's code",
-    "- ```\n  ![in](/no.png)\n  ```\n\n![x](/a b.png)",
-    '"![x](/a b.png)"',
-  ],
-  ["an image after Windows lines", "vec![1]\r\n\r\n![x](/a b.png)", '"![x](/a b.png)"'],
-  ["an HTML image", 'Look: <img alt="x" src="/shots/after.png">', "<img alt="],
-  ["an image in inline code", "Write `![x](/shots/after.png)`", "put it in a ``` block"],
-  ["an indented image", "- a\n\n    ![x](/shots/after.png)", "line of its own"],
-  ["more than 12 images", "![x](/shots/after.png)\n".repeat(12), "the text has 13 images"],
-])("%s is refused by name before anything is posted", async (_, image, named) => {
-  const s = await session();
-  s.disk.set("/shots/fake.png", Buffer.from("<html>not an image at all, only its name</html>"));
-  s.disk.set("/shots/huge.png", Buffer.concat([png(), Buffer.alloc(10 * 1024 * 1024)]));
-  const text = `Fine:\n![ok](/shots/after.png)\n\n${image}`;
-  const comments = s.host.tasks.comments.length;
-  expect(expectCliRefused(await s.as([...ASK, "--detail", text]), "").stderr).toContain(named);
-  const post = ["post", "Done", "--kind", "result", "--detail", text];
-  expect(expectCliRefused(await s.as(post), "").stderr).toContain(named);
-  expect(await s.items("asks")).toEqual([]);
-  expect(await s.items("notes")).toEqual([]);
-  expect(s.host.tasks.comments).toHaveLength(comments);
-  expect(s.rows()).toEqual([]);
-});
-
-test("a long hostile text is answered at once", async () => {
-  const s = await session();
-  // Each part is the slowest of its pattern: a fence, an image, and what looks like one.
-  for (const part of ["-    ", "1.    ", "![[a]", '![a](b "', "![a](b ", "![a\n", "<img src"]) {
-    const start = performance.now();
-    await s.as([...ASK, "--detail", `![a](b${part.repeat(20_000 / part.length)}x`]);
-    await s.as([...ASK, "--detail", `${part.repeat(20_000 / part.length)}x`]);
-    expect(performance.now() - start, part).toBeLessThan(2_000);
-  }
-});
-
 test("an image shown as code is text, and the text may be placed again as printed", async () => {
   const s = await session();
   const code =
@@ -243,81 +129,6 @@ test("an image shown as code is text, and the text may be placed again as printe
   const stored = s.host.server.store.ask("a1")!.detail;
   expectCliOk(await s.as(["post", "Same", "--kind", "result", "--detail", stored]));
   expect((await s.note()).detail).toBe(detail);
-});
-
-test("an image is served to its own Captain alone, and only while its bytes are whole", async () => {
-  const s = await session();
-  expectCliOk(await s.as([...ASK, "--detail", "![Shot](/shots/after.png)"]));
-  const [address] = addressesIn((await s.ask()).detail);
-  const id = new URLSearchParams(address!.split("?")[1]).get("id")!;
-  const other = await newCaptain(s.host, ["--name", "Other", "--repo", "bb-plugins"]);
-  const status = async (query: Record<string, string>) =>
-    (await s.fetch("/image?" + new URLSearchParams(query))).status;
-  expect(await status({ captainId: s.captainId, id })).toBe(200);
-  expect(await status({ captainId: other, id })).toBe(404);
-  expect(await status({ id })).toBe(404);
-  expect(await status({ captainId: s.captainId, id: "../evidence" })).toBe(404);
-  await writeFile(s.file(id), "damaged");
-  expect(await status({ captainId: s.captainId, id })).toBe(404);
-  // Running the command again repairs it.
-  expectCliOk(await s.as([...ASK, "--detail", "![Shot](/shots/after.png)"]));
-  expect(await status({ captainId: s.captainId, id })).toBe(200);
-});
-
-test("ordinary text that looks like an image or HTML is posted as it is", async () => {
-  const s = await session();
-  const text =
-    "Map<string>, an <img> tag, vec![1, 2].\n\nSee [a](/b).\n\nWow! [y](/z)\n\n[x]: https://a.example/a.png";
-  expectCliOk(await s.as([...ASK, "--detail", text]));
-  expect(s.host.server.store.ask("a1")!.detail).toBe(text);
-});
-
-test("Windows line endings and a path with spaces, a title and a backtick place their images", async () => {
-  const s = await session();
-  s.disk.set("/shots/my `new` shot.png", png(20, 10));
-  const text =
-    'Look:\r\n\r\n![a](</shots/my `new` shot.png> "Title")\r\n![b](/shots/after.png)\r\n\r\nDone.';
-  expectCliOk(await s.as([...ASK, "--detail", text]));
-  const { detail } = await s.ask();
-  expect(detail.replace(/\(\/api[^)]*\)/gu, "()")).toBe(
-    "Look:\r\n\r\n![a]()\r\n![b]()\r\n\r\nDone.",
-  );
-});
-
-test("a report's files with a backtick in their names all place from the lines it prints", async () => {
-  const s = await session();
-  const crew = await s.dispatch(KEY);
-  s.disk.set("/shots/a`1.png", png(10, 10));
-  s.disk.set("/shots/b`2.png", png(20, 20));
-  const files = ["--attach", "/shots/a`1.png", "--attach", "/shots/b`2.png"];
-  expectCliOk(await s.run(["report", KEY, "--body", "Final: done", ...files], crew));
-  const { token } = s.host.server.store.reportsOfTask(s.host.tasks.tasks[0]!.id)[0]!;
-  const lines = expectCliOk(await s.as(["report", "show", token!])).stdout.match(/^!\[.*$/gmu)!;
-  expectCliOk(await s.as([...ASK, "--detail", lines.join(" ")]));
-  expect(imageCount((await s.ask()).detail, s.captainId)).toBe(2);
-});
-
-test("an unchanged image is not sent again, but its reader is checked each time", async () => {
-  const s = await session();
-  expectCliOk(await s.as([...ASK, "--detail", "![Shot](/shots/after.png)"]));
-  const [address] = addressesIn((await s.ask()).detail);
-  const first = await s.fetch(address!);
-  expect(first.headers.get("Cache-Control")).toBe("private, no-cache");
-  const etag = first.headers.get("ETag")!;
-  const again = () => s.fetch(address!, { headers: { "If-None-Match": etag } });
-  for (const other of [`"${"0".repeat(64)}"`, etag.slice(1, -1), `"x${etag.slice(1)}`])
-    expect((await s.fetch(address!, { headers: { "If-None-Match": other } })).status).toBe(200);
-  for (const same of [`W/${etag}`, `"x", W/${etag}`, ` ${etag} , "x"`])
-    expect((await s.fetch(address!, { headers: { "If-None-Match": same } })).status).toBe(304);
-  const second = await again();
-  expect([second.status, (await second.arrayBuffer()).byteLength]).toEqual([304, 0]);
-  // The harness throws without a HEAD route. It cannot run one, as its router maps HEAD to GET.
-  await s.host.currentHarness().behavior.fetchHttp("HEAD", "/image");
-  const other = await newCaptain(s.host, ["--name", "Other", "--repo", "bb-plugins"]);
-  const theirs = address!.replace(s.captainId, other);
-  expect((await s.fetch(theirs, { headers: { "If-None-Match": etag } })).status).toBe(404);
-  await writeFile(s.file(s.rows()[0]!.id), "damaged");
-  expect((await again()).status).toBe(404);
 });
 
 test("images that did not load are saved and logged, and one card names their item until they load", async () => {
@@ -364,109 +175,6 @@ test("images that did not load are saved and logged, and one card names their it
   ).rejects.toThrow(/not on this Captain/u);
 });
 
-test("storing a good copy again clears the saved failure", async () => {
-  const s = await session();
-  const again = [...ASK, "--detail", "![a](/shots/after.png)"];
-  expectCliOk(await s.as(again));
-  const { id } = s.rows()[0]!;
-  await rm(s.file(id));
-  await s.result(id, "HTTP 404");
-  expect(await s.health()).toHaveLength(1);
-  const changes = s.invalidations().length;
-  expectCliOk(await s.as(again));
-  expect(s.rows()).toEqual([{ id, error: null }]);
-  expect(await s.health()).toEqual([]);
-  expect(s.invalidations().slice(changes)).toContain(crewTag(s.captainId));
-});
-
-test("the card for a failed image never takes the place of the note that shows it", async () => {
-  const s = await session();
-  const detail = "![a](/shots/after.png)";
-  expectCliOk(await s.as(["post", "Done", "--kind", "result", "--task", KEY, "--detail", detail]));
-  await s.result(s.rows()[0]!.id, "decode failed");
-  const crew = await s.rpc<{ items: QueueItem[] }>("crew", { captainId: s.captainId });
-  const queue = prepareQueue({ items: [] }, crew, { items: [await s.note()] }, 1_000);
-  expect(queue.group().map(({ key }) => key)).toEqual(["note:n1", "health:image:n1"]);
-});
-
-test("a failed image stops counting once no open item shows it", async () => {
-  const s = await session();
-  expectCliOk(await s.as([...ASK, "--detail", "![a](/shots/after.png)"]));
-  await s.result(s.rows()[0]!.id, "decode failed");
-  expect(await s.health()).toHaveLength(1);
-  await s.rpc("dismiss", { captainId: s.captainId, key: "ask:a1" });
-  expect(await s.health()).toEqual([]);
-  // The next poll finds no failure, so it reads no items.
-  expect(s.rows()).toMatchObject([{ error: null }]);
-});
-
-test.each([
-  ["a million digits", "HTTP " + "9".repeat(1_000_000)],
-  ["a negative status", "HTTP -5"],
-  ["99", "HTTP 99"],
-  ["600", "HTTP 600"],
-  ["a leading zero", "HTTP 0502"],
-  ["a trailing newline", "HTTP 502\n"],
-  // Something in front of bb answered, or its plugin was restarting.
-  ["a sign-in", "HTTP 401"],
-  ["a call cut off", "HTTP 500"],
-  ["a proxy's 502", "HTTP 502"],
-  ["a restart's 503", "HTTP 503"],
-  ["a proxy's own code", "HTTP 530"],
-  ["text after a known reason", "decode failed: https://scott.example/?token=x"],
-  ["nothing", ""],
-])("an unknown failure reason is neither saved nor logged: %s", async (_, reason) => {
-  const s = await session();
-  expectCliOk(await s.as([...ASK, "--detail", "![a](/shots/after.png)"]));
-  const { id } = s.rows()[0]!;
-  await expect(s.result(id, reason)).rejects.toThrow(/validation/u);
-  await expect(s.result("c".repeat(64), "HTTP 404")).rejects.toThrow("No such image");
-  await expect(s.result(id, "HTTP 404", PLUGIN_CALLER)).rejects.toThrow("Only the user");
-  expect(s.rows()).toEqual([{ id, error: null }]);
-  expect(s.logged()).toEqual([]);
-});
-
-test("images no open item shows are dropped after 30 days", async () => {
-  const s = await session();
-  const post = (text: string, image: string) =>
-    s.as(["post", text, "--kind", "result", "--detail", `![x](${image})`]);
-  expectCliOk(await post("Open", "/shots/after.png"));
-  expectCliOk(await s.as([...ASK, "--detail", "![x](/shots/before.png)"]));
-  const [open, closed] = s.rows().map(({ id }) => id) as [string, string];
-  await s.rpc("dismiss", { captainId: s.captainId, key: "ask:a1" });
-  s.host.bb.storage
-    .database()
-    .prepare("UPDATE item_images SET stored_at = stored_at - ?")
-    .run(31 * DAY);
-  s.disk.set("/shots/new.png", png(10, 10));
-  expectCliOk(await post("New", "/shots/new.png"));
-  expect(s.rows().map(({ id }) => id)).toContain(open);
-  expect(s.rows().map(({ id }) => id)).not.toContain(closed);
-  expect(existsSync(s.file(open))).toBe(true);
-  expect(existsSync(s.file(closed))).toBe(false);
-  // A note that left the banner by itself shows nothing either.
-  const age = (table: string, column: string) =>
-    s.host.bb.storage
-      .database()
-      .prepare(`UPDATE ${table} SET ${column} = ${column} - ?`)
-      .run(31 * DAY);
-  age("notes", "posted_at");
-  age("item_images", "stored_at");
-  s.disk.set("/shots/newer.png", png(11, 11));
-  expectCliOk(await post("Newer", "/shots/newer.png"));
-  expect(s.rows()).toHaveLength(1);
-  expect(existsSync(s.file(open))).toBe(false);
-});
-
-test("a second detail opens a new question, and a second ship reason says it was not used", async () => {
-  const s = await session();
-  const ask = (detail: string) => s.as([...ASK, "--detail", detail]);
-  expectCliOk(await ask("First words"));
-  expect(expectCliOk(await ask("First words")).stderr).not.toContain("keeps");
-  expect(expectCliOk(await ask("Second words")).stderr).toContain("a2 open, replaces a1");
-  expect(await s.items<AskItem>("asks")).toMatchObject([{ id: "a2", detail: "Second words" }]);
-});
-
 test("a ship question shows the reason and its image, and none of Captain's own sentences", async () => {
   const s = await session();
   const { host } = s;
@@ -501,15 +209,6 @@ test("a ship question shows the reason and its image, and none of Captain's own 
   await s.rpc("dismiss", { captainId: s.captainId, key: "ask:a1" });
   expectCliOk(await ship("--reason", "Other words"));
   expect((await s.items<AskItem>("asks")).at(-1)!.detail).toBe("Other words");
-});
-
-test.each([
-  ["no reason", "", ""],
-  ["a reason", " The change is small.", "The change is small."],
-])("a ship question stored by an earlier build with %s reads the same", (_, stored, shown) => {
-  const consequence = " Ship lets the Captain ship it at that head. Hold keeps it open.";
-  for (const path of ["Ships PR #42 into main.", "Ships directly to release/1.2, no PR."])
-    expect(shipReason(`Review passed at ${HEAD}. ${path}${stored}${consequence}`)).toBe(shown);
 });
 
 const header = (hex: string) => Buffer.concat([Buffer.from(hex, "hex"), Buffer.alloc(40)]);

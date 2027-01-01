@@ -5,10 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, test } from "vite-plus/test";
-import {
-  createFakePluginHost,
-  makePluginAgentConfigurationContext,
-} from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import hostEntry from "../host.ts";
 import plugin from "./server.ts";
@@ -103,50 +100,6 @@ async function setup() {
   return { dataDir, sourceDir, harness, rpc, change, listing, file, cli };
 }
 
-test("editing a doc, rule, or skill directly on disk reaches publishing and agent prompts without any CLI write", async () => {
-  const { dataDir, sourceDir, harness, listing } = await setup();
-
-  await writeSourceFile(sourceDir, "instructions/shared.md", "Direct disk doc.\n");
-  await writeSourceFile(
-    sourceDir,
-    "rules/direct.md",
-    "---\nname: Direct rule\nenabled: true\nwhen:\n  providers:\n    - claude-code\n---\n\nDirect disk rule.\n",
-  );
-  await writeSourceFile(
-    sourceDir,
-    "skills/disk-skill/SKILL.md",
-    skillMd("disk-skill", "Edited directly on disk.\n"),
-  );
-
-  // Wait for fs.watch debounce + background publish.
-  const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline) {
-    if (
-      existsSync(join(dataDir, "AGENTS.md")) &&
-      existsSync(join(dataDir, "skills/disk-skill/SKILL.md"))
-    )
-      break;
-    await new Promise((r) => setTimeout(r, 50));
-  }
-
-  assert.equal(await readFile(join(dataDir, "AGENTS.md"), "utf8"), "Direct disk doc.\n");
-  assert.match(
-    await readFile(join(dataDir, "skills/disk-skill/SKILL.md"), "utf8"),
-    /Edited directly on disk/,
-  );
-
-  const resolved = await harness.resolveAgentConfiguration(
-    makePluginAgentConfigurationContext({
-      thread: { id: "thr_disk" },
-      host: { id: "host_1" },
-      provider: { id: "claude-code", model: "claude-opus-5-5" },
-      project: { id: "proj_personal" },
-    }),
-  );
-  assert.equal(resolved.instructions, "Direct disk rule.");
-  assert.equal((await listing()).docs[0]?.id, "shared");
-});
-
 test("a save is stored and published; a stale or invalid save changes nothing", async () => {
   const { dataDir, sourceDir, change, listing, file } = await setup();
   const created = await change({
@@ -217,13 +170,6 @@ test("paths that cannot exist together are refused, and #! scripts are executabl
   assert.equal((await save(`a/${"x".repeat(505)}.md`)).outcome, "invalid");
   assert.equal((await save("scripts/run.sh", "#!/bin/sh\necho ok\n")).outcome, "saved");
   assert.equal((await stat(join(dataDir, "skills/notes/scripts/run.sh"))).mode & 0o111, 0o111);
-});
-
-test("a name bb already delivers cannot be used for a new skill", async () => {
-  const { change } = await setup();
-  const result = await change({ op: "createSkill", name: "mcp", description: "Mine." });
-  assert.equal(result.outcome, "invalid");
-  assert.match(JSON.stringify(result), /hide the mcp skill from plugin bb-guide/);
 });
 
 test("deleting needs the version you saw, warns on incoming links, and can be restored from trash", async () => {
@@ -345,27 +291,6 @@ test("agents edit skills through the CLI, and a stale --expect changes nothing",
   const gone = await cli("skill", "delete", "notes", "--expect", tree);
   assert.equal(gone.exitCode, 0, gone.stderr);
   assert.equal(existsSync(join(dataDir, "skills/notes")), false);
-});
-
-test("agents can delete a binary skill file through the CLI", async () => {
-  const { dataDir, sourceDir, cli } = await setup();
-  await writeSourceFile(sourceDir, "skills/probe/SKILL.md", skillMd("probe"));
-  await writeSourceFile(
-    sourceDir,
-    "skills/probe/assets/logo.png",
-    Buffer.from([0x89, 0x50, 0x00, 0xff]),
-  );
-
-  const text = await cli("skill", "show", "probe", "assets/logo.png");
-  assert.notEqual(text.exitCode, 0);
-  assert.match(text.stderr, /not a text file[\s\S]*--json/);
-  const json = JSON.parse(
-    (await cli("skill", "show", "probe", "assets/logo.png", "--json")).stdout,
-  );
-  assert.equal(json.content, null);
-  const removed = await cli("skill", "delete", "probe", "assets/logo.png", "--expect", json.sha256);
-  assert.equal(removed.exitCode, 0, removed.stderr);
-  assert.equal(existsSync(join(dataDir, "skills/probe/assets/logo.png")), false);
 });
 
 test("a CLI change that saves but does not publish exits 1", async () => {

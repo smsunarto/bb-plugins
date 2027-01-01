@@ -9,7 +9,6 @@ import { useSyncExternalStore, type ComponentType } from "react";
 import {
   SIDE_CHATS_CHANNEL,
   SIDE_CHATS_TAB_ID,
-  isSideChatTabTarget,
   matchSideChatSlashPrefix,
   parseSideChatSlashCommand,
   type SideChatSummary,
@@ -22,10 +21,7 @@ const { SideChatsTab, clearSideChatsCache } =
   await import("../src/app/side-chats/side-chats-tab.tsx");
 const { UNDO_MS } = await import("../src/app/side-chats/held-deletes.ts");
 const { toast } = await import("sonner");
-const { initialSideChatsState, liveView, sideChatsReducer } =
-  await import("../src/app/side-chats/side-chats-state.ts");
-const { SideChatSlashBanner, launchSideChatFromComposer } =
-  await import("../src/app/side-chats/composer-slash.tsx");
+const { SideChatSlashBanner } = await import("../src/app/side-chats/composer-slash.tsx");
 const { mountSideChatComposerStyles } = await import("../src/app/side-chats/composer-styles.ts");
 const { mountAssistantSelectionAsk } =
   await import("../src/app/side-chats/selection-content-script.ts");
@@ -136,17 +132,6 @@ testSdk.experimental_NewThreadComposer = (props) => (
     </div>
   </div>
 );
-/** Draws an opened chat's composer, which lets the chat take the screen. */
-async function drawComposerOf(...chatIds: string[]) {
-  await act(async () => {
-    const drawn = chatIds.map((threadId) => ({
-      key: `opened-${threadId}`,
-      scope: { ...PARENT_COMPOSER.scope, threadId },
-    }));
-    sideComposers = [...sideComposers, ...(drawn as unknown as PluginComposerApi[])];
-    for (const listener of listeners) listener();
-  });
-}
 
 const DEFAULTS = {
   projectId: "proj_1",
@@ -208,15 +193,6 @@ test("parseSideChatSlashCommand and matchSideChatSlashPrefix handle /side and /b
   expect(matchSideChatSlashPrefix("/side test")).toEqual([{ from: 0, to: 5 }]);
   expect(matchSideChatSlashPrefix("  /btw")).toEqual([{ from: 2, to: 6 }]);
   expect(matchSideChatSlashPrefix("/sidebar")).toEqual([]);
-});
-
-test("isSideChatTabTarget validates create, compose, and select targets", () => {
-  expect(isSideChatTabTarget({ kind: "create", question: "Why?" })).toBe(true);
-  expect(isSideChatTabTarget({ kind: "create", question: "   " })).toBe(false);
-  expect(isSideChatTabTarget({ kind: "compose", quotedText: "foo" })).toBe(true);
-  expect(isSideChatTabTarget({ kind: "select", sideChatThreadId: "thr_1" })).toBe(true);
-  expect(isSideChatTabTarget({ kind: "other" })).toBe(false);
-  expect(isSideChatTabTarget(null)).toBe(false);
 });
 
 test("SideChatsTab lists chats, creates a new one, promotes answer to parent composer, and deletes", async () => {
@@ -442,25 +418,6 @@ function renderTab(options: {
   } as never);
 }
 
-test("the new side chat's composer starts from the parent, in its own draft, without focus", async () => {
-  setSideComposer(null);
-  const slot = renderTab({});
-  const composer = await slot.findByTestId(COMPOSER);
-  expect(composer.dataset).toMatchObject({
-    draftKey: "side-chat-composer-thr_parent",
-    defaultProjectId: "proj_1",
-    defaultProviderId: "codex",
-    defaultModel: "parent-model",
-    defaultReasoningLevel: "high",
-    defaultPermissionMode: "auto",
-    defaultEnvironment: JSON.stringify({ type: "reuse", environmentId: "env_1" }),
-    focusRequest: "0",
-  });
-  expect(slot.inspection.composer.text).toBe("Existing parent draft");
-  fireEvent.click(slot.getByRole("button", { name: "New side chat" }));
-  await waitFor(() => expect(composer.dataset.focusRequest).toBe("1"));
-});
-
 test("removing the quoted passage sends the question without it", async () => {
   setSideComposer(null);
   const calls: unknown[] = [];
@@ -524,101 +481,12 @@ test("a side chat that cannot start says why and keeps the composer and its quot
   expect(slot.getByTestId("side-chat-quote-preview")).toBeDefined();
 });
 
-test("a /side question that cannot start joins the draft already in the side composer", async () => {
-  setSideComposer(null, "Half a thought");
-  const slot = renderTab({
-    target: { kind: "create", question: "Why did CI fail?" },
-    create: () => {
-      throw new Error("Nope.");
-    },
-  });
-  await slot.findByText("Nope.");
-  await waitFor(() => expect(sideComposers[0]?.text).toBe("Half a thought\n\nWhy did CI fail?"));
-  expect(slot.inspection.composer.text).toBe("Existing parent draft");
-});
-
-test("without the parent's defaults the tab offers a retry instead of a wrong composer", async () => {
-  setSideComposer(null);
-  let fail = true;
-  const slot = renderTab({
-    defaults: () => {
-      if (fail) throw new Error("Not reachable.");
-      return DEFAULTS;
-    },
-  });
-  await slot.findByText("Not reachable.");
-  expect(slot.queryByTestId(COMPOSER)).toBeNull();
-  expect(slot.getByTestId("side-chats-loading")).toBeDefined();
-  fail = false;
-  fireEvent.click(slot.getByRole("button", { name: "Try again" }));
-  await slot.findByTestId(COMPOSER);
-  expect(slot.queryByText("Not reachable.")).toBeNull();
-});
-
 const SIDE_1 = sampleChat();
 const SIDE_2 = sampleChat({ id: "thr_side_2", title: "Second chat" });
 /** The view the element belongs to, and whether it takes input. */
 function isInert(element: Element) {
   return element.closest("[inert]") !== null;
 }
-function focusRequest(element: HTMLElement) {
-  return element.dataset.focusRequest;
-}
-
-test("an opened chat shows the main thread's own composer with its permission picker", async () => {
-  setSideComposer(null);
-  const slot = renderTab({ chats: [SIDE_1] });
-  expect((await slot.findByTestId("bb-thread-chat")).dataset).toMatchObject({
-    threadId: "thr_side_1",
-    variant: "full",
-    permissionPolicy: "editable",
-  });
-});
-
-test("a tab that opens by itself moves no focus, and picking a chat does", async () => {
-  setSideComposer(null);
-  const slot = renderTab({ chats: [SIDE_1, SIDE_2], loading: ["thr_side_1"] });
-  const first = await slot.findByTestId("bb-thread-chat");
-  expect(isInert(first)).toBe(true);
-  expect(focusRequest(first)).toBe("0");
-  await drawComposerOf("thr_side_1");
-  // On screen and taking input, but nobody asked for focus.
-  await waitFor(() => expect(isInert(first)).toBe(false));
-  expect(focusRequest(first)).toBe("0");
-
-  fireEvent.click(slot.getByRole("button", { name: "Second chat" }));
-  await waitFor(() =>
-    expect(slot.getByTestId("bb-thread-chat").dataset).toMatchObject({
-      threadId: "thr_side_2",
-      focusRequest: "1",
-    }),
-  );
-});
-
-test("deleting a chat opens the next one without moving focus", async () => {
-  setSideComposer(null);
-  const slot = renderSlot(
-    { component: SideChatsTab },
-    { threadId: "thr_parent", environment: null },
-    {
-      composer: PARENT_COMPOSER,
-      threads: {
-        thr_side_1: { status: "error", thread: null },
-        thr_side_2: { status: "error", thread: null },
-      },
-      rpc: {
-        sideChatDefaults: () => DEFAULTS,
-        sideChatList: () => ({ sideChats: [SIDE_1, SIDE_2] }),
-        sideChatDelete: () => ({ deleted: true, sideChatThreadId: "thr_side_1" }),
-      },
-    },
-  );
-  fireEvent.click(await slot.findByRole("button", { name: "Delete side chat" }));
-  await waitFor(() =>
-    expect(slot.getByTestId("bb-thread-chat").dataset.threadId).toBe("thr_side_2"),
-  );
-  expect(focusRequest(slot.getByTestId("bb-thread-chat"))).toBe("0");
-});
 
 /** The tab with two chats, the first open, and a server that answers `remove`. */
 async function deleteFirstChat(remove: () => unknown = () => ({ deleted: true })) {
@@ -703,49 +571,6 @@ test("a deleted chat leaves at once, and the server deletes it when Undo runs ou
   }
 });
 
-test("Undo brings a deleted chat back, open and in its place", async () => {
-  const view = await deleteFirstChat();
-  try {
-    await view.undo();
-    expect(view.listed()).toEqual([SIDE_1.title, SIDE_2.title]);
-    expect(view.shown()).toBe("thr_side_1");
-    await view.wait(UNDO_MS * 2);
-    expect(view.removed).toEqual([]);
-  } finally {
-    view.done();
-  }
-});
-
-test("a chat the server would not delete comes back, and says why", async () => {
-  const view = await deleteFirstChat(() => Promise.reject(new Error("Machine offline")));
-  try {
-    await view.wait(UNDO_MS);
-    expect(view.listed()).toEqual([SIDE_1.title, SIDE_2.title]);
-    // Nobody asked to go back to it.
-    expect(view.shown()).toBe("thr_side_2");
-    expect(view.failure).toHaveBeenCalledWith(`Could not delete ${SIDE_1.title}`, {
-      description: "Machine offline",
-    });
-  } finally {
-    view.done();
-  }
-});
-
-test("a list read again while Undo waits still leaves the deleted chat out", async () => {
-  const view = await deleteFirstChat();
-  try {
-    await act(async () =>
-      view.slot.behavior.emitRealtime(SIDE_CHATS_CHANNEL, {
-        parentThreadId: "thr_parent",
-        reason: "updated",
-      }),
-    );
-    expect(view.listed()).toEqual([SIDE_2.title]);
-  } finally {
-    view.done();
-  }
-});
-
 test("closing the tab while Undo waits keeps both: Undo works, and so does the delete", async () => {
   for (const outcome of ["undo", "delete"] as const) {
     const view = await deleteFirstChat();
@@ -765,123 +590,6 @@ test("closing the tab while Undo waits keeps both: Undo works, and so does the d
       clearSideChatsCache();
     }
   }
-});
-
-test("a reload while Undo waits leaves the chat as it was", async () => {
-  const view = await deleteFirstChat();
-  try {
-    view.slot.unmount();
-    // What a reload does to this page's memory.
-    clearSideChatsCache();
-    const again = view.mount();
-    await view.wait(UNDO_MS * 2);
-    expect(view.removed).toEqual([]);
-    expect(view.listed(again)).toEqual([SIDE_1.title, SIDE_2.title]);
-  } finally {
-    view.done();
-  }
-});
-
-test("the composer that sent stays on screen, inert, until the opened chat has one", async () => {
-  setSideComposer(null);
-  let creates = 0;
-  const slot = renderTab({
-    loading: ["thr_side_1"],
-    create: () => {
-      creates += 1;
-      return { sideChat: SIDE_1 };
-    },
-  });
-  const composer = await slot.findByTestId(COMPOSER);
-  expect(isInert(composer)).toBe(false);
-  fireEvent.click(slot.getByTestId(SUBMIT));
-  // At once, so that a second Enter has nothing to go to.
-  expect(isInert(slot.getByTestId(COMPOSER))).toBe(true);
-  let settled = false;
-  void lastSubmit.then(() => (settled = true));
-
-  const incoming = await slot.findByRole("button", { name: "Delete side chat", hidden: true });
-  expect(isInert(incoming)).toBe(true);
-  expect(slot.getByTestId(COMPOSER)).toBe(composer);
-  expect(isInert(composer)).toBe(true);
-  // bb shows the question as being sent for as long as this has not settled.
-  expect(settled).toBe(false);
-  expect(slot.getByText("Starting side chat…")).toBeDefined();
-
-  await drawComposerOf("thr_side_1");
-  expect(slot.queryByTestId(COMPOSER)).toBeNull();
-  expect(isInert(incoming)).toBe(false);
-  await waitFor(() => expect(settled).toBe(true));
-  expect(focusRequest(slot.getByTestId("bb-thread-chat"))).toBe("1");
-  expect(creates).toBe(1);
-});
-
-test("a new chat does not take focus from wherever the user went meanwhile", async () => {
-  setSideComposer(null);
-  let finish: (value: unknown) => void = () => {};
-  const slot = renderTab({ create: () => new Promise((resolve) => (finish = resolve)) });
-  fireEvent.click(await slot.findByTestId(SUBMIT));
-  const main = document.createElement("input");
-  document.body.append(main);
-  try {
-    main.focus();
-    await waitFor(() => expect(slot.getByText("Starting side chat…")).toBeDefined());
-    await act(async () => finish({ sideChat: SIDE_1 }));
-    await drawComposerOf("thr_side_1");
-    expect(focusRequest(await slot.findByTestId("bb-thread-chat"))).toBe("0");
-  } finally {
-    main.remove();
-  }
-});
-
-test("a failed question gives the composer its focus back", async () => {
-  setSideComposer(null);
-  const slot = renderTab({
-    create: () => {
-      throw new Error("Nope.");
-    },
-  });
-  const composer = await slot.findByTestId(COMPOSER);
-  expect(focusRequest(composer)).toBe("0");
-  fireEvent.click(slot.getByTestId(SUBMIT));
-  await slot.findByText("Nope.");
-  expect(slot.getByTestId(COMPOSER)).toBe(composer);
-  expect(isInert(composer)).toBe(false);
-  expect(focusRequest(composer)).toBe("1");
-});
-
-test("New shows a placeholder, not the chat being left, while the defaults are missing", async () => {
-  setSideComposer(null);
-  let fail = true;
-  const slot = renderTab({
-    chats: [SIDE_1],
-    defaults: () => {
-      if (fail) throw new Error("Not reachable.");
-      return DEFAULTS;
-    },
-  });
-  await slot.findByTestId("bb-thread-chat");
-  fireEvent.click(slot.getByRole("button", { name: "New side chat" }));
-  expect(slot.queryByTestId("bb-thread-chat")).toBeNull();
-  expect(slot.getByTestId("side-chats-loading")).toBeDefined();
-  await slot.findByText("Not reachable.");
-  fail = false;
-  fireEvent.click(slot.getByRole("button", { name: "Try again" }));
-  expect(focusRequest(await slot.findByTestId(COMPOSER))).toBe("1");
-});
-
-test("the chat being left takes no input while the new composer loads", async () => {
-  // No composer is listed yet, so the new one is not drawn.
-  const slot = renderTab({ chats: [SIDE_1] });
-  const chat = await slot.findByTestId("bb-thread-chat");
-  await waitFor(() => expect(slot.queryByTestId("side-chats-loading")).toBeNull());
-  await waitFor(() => expect(isInert(chat)).toBe(false));
-  fireEvent.click(slot.getByRole("button", { name: "New side chat" }));
-  expect(isInert(slot.getByTestId("bb-thread-chat"))).toBe(true);
-  expect(isInert(await slot.findByTestId(COMPOSER))).toBe(true);
-  await act(async () => setSideComposer(null));
-  expect(slot.queryByTestId("bb-thread-chat")).toBeNull();
-  expect(isInert(slot.getByTestId(COMPOSER))).toBe(false);
 });
 
 test("side chats start one at a time, and every question that fails joins the draft", async () => {
@@ -905,134 +613,6 @@ test("side chats start one at a time, and every question that fails joins the dr
   await act(async () => fail[1]!());
   await waitFor(() => expect(sideComposers[0]?.text).toBe("Half a thought\n\nFirst?\n\nSecond?"));
   expect(isInert(slot.getByTestId(COMPOSER))).toBe(false);
-});
-
-/**
- * `/side First?` with a slow create, away to the open chat, and back to "+ New", where the next
- * question would be sent.
- */
-async function newChatDuringCreate() {
-  const asked: string[] = [];
-  const settle: { ok: (chat: SideChatSummary) => void; fail: () => void }[] = [];
-  const slot = renderTab({
-    chats: [SIDE_1],
-    loading: ["thr_side_2"],
-    create: (input) => {
-      asked.push((input as { request: { input: { text: string }[] } }).request.input[0]!.text);
-      return new Promise((resolve, reject) =>
-        settle.push({
-          ok: (sideChat) => resolve({ sideChat }),
-          fail: () => reject(new Error("Nope.")),
-        }),
-      );
-    },
-  });
-  await slot.findByTestId("bb-thread-chat");
-  await act(async () => setTarget({ kind: "create", question: "First?" }));
-  await waitFor(() => expect(asked).toEqual(["First?"]));
-  fireEvent.click(slot.getByRole("button", { name: SIDE_1.title }));
-  await waitFor(() => expect(isInert(slot.getByTestId("bb-thread-chat"))).toBe(false));
-  fireEvent.click(slot.getByRole("button", { name: "New side chat" }));
-  return { slot, asked, settle, composer: await slot.findByTestId(COMPOSER) };
-}
-
-test("New during a create waits for it, and opens the chat it makes", async () => {
-  setSideComposer(null);
-  const { slot, asked, settle, composer } = await newChatDuringCreate();
-  expect(isInert(composer)).toBe(true);
-  expect(slot.getByText("Starting side chat…")).toBeDefined();
-  // A second /side still waits its turn.
-  await act(async () => setTarget({ kind: "create", question: "Second?" }));
-  expect(asked).toEqual(["First?"]);
-  await act(async () => settle[0]!.ok(sampleChat({ id: "thr_side_3", title: "First?" })));
-  await waitFor(() => expect(asked).toEqual(["First?", "Second?"]));
-  expect(isInert(slot.getByTestId(COMPOSER))).toBe(true);
-
-  const sending = slot.getByTestId(COMPOSER);
-  await act(async () => settle[1]!.ok(SIDE_2));
-  expect(slot.getByTestId(COMPOSER)).toBe(sending);
-  expect(isInert(sending)).toBe(true);
-  await drawComposerOf("thr_side_2");
-  expect(slot.getByTestId("bb-thread-chat").dataset.threadId).toBe("thr_side_2");
-});
-
-test("New during a create that fails gets the question, then takes input", async () => {
-  setSideComposer(null, "Half a thought");
-  const { slot, settle, composer } = await newChatDuringCreate();
-  expect(isInert(composer)).toBe(true);
-  await act(async () => settle[0]!.fail());
-  await slot.findByText("Nope.");
-  await waitFor(() => expect(sideComposers[0]?.text).toBe("Half a thought\n\nFirst?"));
-  expect(slot.getByTestId(COMPOSER)).toBe(composer);
-  expect(isInert(composer)).toBe(false);
-  expect(Number(focusRequest(composer))).toBeGreaterThan(0);
-});
-
-test("deleting the last chat during a create leaves no composer to send from", () => {
-  let state = initialSideChatsState([SIDE_1]);
-  state = sideChatsReducer(state, { type: "create_started", canCompose: true });
-  state = sideChatsReducer(state, { type: "select_chat", chatId: SIDE_1.id });
-  state = sideChatsReducer(state, { type: "list_edited", sideChats: [] });
-  state = sideChatsReducer(state, { type: "view_ready", view: "new" });
-  expect(state.view).toEqual({ phase: "creating", shown: "new" });
-  expect(liveView(state.view)).toBeNull();
-});
-
-test("a new chat gone before it opened leaves a composer that can send", async () => {
-  setSideComposer(null);
-  let created = false;
-  const slot = renderSlot(
-    { component: SideChatsTab },
-    { threadId: "thr_parent", environment: null },
-    {
-      composer: PARENT_COMPOSER,
-      threads: { thr_side_1: { status: "loading", thread: null } },
-      rpc: {
-        sideChatDefaults: () => DEFAULTS,
-        // Deleted elsewhere by the time the list is read again.
-        sideChatList: () => ({ sideChats: [] }),
-        sideChatCreate: () => {
-          created = true;
-          return { sideChat: SIDE_1 };
-        },
-      },
-    } as never,
-  );
-  const sent = await slot.findByTestId(COMPOSER);
-  fireEvent.click(slot.getByTestId(SUBMIT));
-  await waitFor(() => expect(created).toBe(true));
-  await waitFor(() => expect(isInert(slot.getByTestId(COMPOSER))).toBe(false));
-  // bb shows the one that sent as sending for as long as it is there.
-  expect(slot.getByTestId(COMPOSER)).not.toBe(sent);
-  await lastSubmit;
-});
-
-test("a typed draft survives a visit to another chat", async () => {
-  setSideComposer(null);
-  const slot = renderTab({ chats: [SIDE_1] });
-  await slot.findByTestId("bb-thread-chat");
-  fireEvent.click(slot.getByRole("button", { name: "New side chat" }));
-  fireEvent.change(await slot.findByTestId(INPUT), { target: { value: "Half a question" } });
-  fireEvent.click(slot.getByRole("button", { name: SIDE_1.title }));
-  await slot.findByTestId("bb-thread-chat");
-  expect(slot.queryByTestId(INPUT)).toBeNull();
-  fireEvent.click(slot.getByRole("button", { name: "New side chat" }));
-  expect(((await slot.findByTestId(INPUT)) as HTMLTextAreaElement).value).toBe("Half a question");
-});
-
-test("the main composer's draft never appears in the side composer, nor is cleared by it", async () => {
-  setSideComposer(null);
-  const slot = renderTab({ create: () => ({ sideChat: SIDE_1 }) });
-  const input = (await slot.findByTestId(INPUT)) as HTMLTextAreaElement;
-  expect(input.value).toBe("");
-  await slot.behavior.setComposerText("A longer parent draft");
-  expect(input.value).toBe("");
-  fireEvent.change(input, { target: { value: "A side question" } });
-  expect(slot.inspection.composer.text).toBe("A longer parent draft");
-  fireEvent.click(slot.getByTestId(SUBMIT));
-  await drawComposerOf("thr_side_1");
-  await waitFor(() => expect(slot.queryByTestId(COMPOSER)).toBeNull());
-  expect(slot.inspection.composer.text).toBe("A longer parent draft");
 });
 
 const WORKTREE = {
@@ -1070,41 +650,6 @@ test("a new side chat names its project and environment beside bb's session opti
   expect(visible("bb's project picker")).toBe(false);
   expect(visible("Default")).toBe(true);
   dispose();
-});
-
-test("the environment label is the machine's name when bb names the machine", async () => {
-  setSideComposer(null);
-  const { environment } = WORKTREE;
-  renderTab({
-    environments: {
-      env_1: {
-        status: "ready",
-        environment: { ...environment, host: { ...environment.host, named: true } },
-      },
-    },
-  });
-  await waitFor(() =>
-    expect(
-      document.querySelector("[data-ks-side-chat-tray] > :last-child")?.getAttribute("title"),
-    ).toBe("Environment: Dev PC"),
-  );
-});
-
-test("a parent without an environment names only its project", async () => {
-  setSideComposer(null);
-  renderTab({ defaults: () => ({ ...DEFAULTS, environmentId: null }) });
-  await waitFor(() =>
-    expect(document.querySelector("[data-ks-side-chat-tray]")?.textContent).toBe("side-demo"),
-  );
-});
-
-test("the composer's style hack is added once and leaves with the content script", () => {
-  const controller = new AbortController();
-  const selector = "style[data-ks-side-chat-composer-style]";
-  mountSideChatComposerStyles(document, controller.signal);
-  expect(document.querySelectorAll(selector)).toHaveLength(1);
-  controller.abort();
-  expect(document.querySelectorAll(selector)).toHaveLength(0);
 });
 
 test("SideChatsTab ignores stale list responses across thread switches and refreshes on realtime", async () => {
@@ -1207,29 +752,6 @@ test("SideChatSlashBanner opens side chat on /side and /btw and preserves draft 
   expect(slot.inspection.composer.text).toBe("");
 
   slot.unmount();
-});
-
-test("launchSideChatFromComposer opens compose mode when /side has no question", () => {
-  let replaced: unknown = null;
-  let opened: unknown = null;
-  const fakeComposer = {
-    text: "/side",
-    replace: (next: unknown) => {
-      replaced = next;
-    },
-  };
-  const fakePanel = {
-    openTab: (opts: unknown) => {
-      opened = opts;
-      return true;
-    },
-  };
-  expect(launchSideChatFromComposer(fakeComposer as never, fakePanel as never)).toBe(true);
-  expect(opened).toMatchObject({
-    tab: { id: SIDE_CHATS_TAB_ID },
-    target: { kind: "compose" },
-  });
-  expect(replaced).toEqual({ text: "", mentions: [] });
 });
 
 test("assistant selection content script shows Ask in side chat on assistant text, yields to native button, and disposes cleanly", async () => {

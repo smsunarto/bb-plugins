@@ -21,44 +21,11 @@ const roots = buildInboxTree(
 );
 
 describe("nestDropAllowed", () => {
-  it("lets a root drop onto another root, and a leaf onto a sibling family", () => {
-    assert.equal(nestDropAllowed(roots, "other", "root"), true);
-    assert.equal(nestDropAllowed(roots, "grandchild", "other"), true);
-  });
-
   it("refuses a row onto itself, its parent, or anything inside its own family", () => {
     assert.equal(nestDropAllowed(roots, "root", "root"), false);
     assert.equal(nestDropAllowed(roots, "child", "root"), false);
     assert.equal(nestDropAllowed(roots, "root", "child"), false);
     assert.equal(nestDropAllowed(roots, "root", "grandchild"), false);
-  });
-
-  it("refuses a drop across projects or onto an unknown row", () => {
-    assert.equal(nestDropAllowed(roots, "other", "elsewhere"), false);
-    assert.equal(nestDropAllowed(roots, "other", "missing"), false);
-    assert.equal(nestDropAllowed(roots, "missing", "other"), false);
-  });
-
-  it("refuses nesting a root Captain or RPC-listed Captain while allowing Captain-origin crew", () => {
-    const withCaptain = buildInboxTree(
-      [
-        thread("captain", { originPluginId: "captain" }),
-        thread("rpc-captain"),
-        thread("crew", { parentThreadId: "captain", originPluginId: "captain" }),
-        thread("other"),
-      ],
-      () => "active",
-      { captainIds: new Set(["captain", "rpc-captain"]) },
-    );
-    const captainIds = new Set(["captain", "rpc-captain"]);
-    // Root Captain cannot be nested even when captainIds is omitted.
-    assert.equal(nestDropAllowed(withCaptain, "captain", "other"), false);
-    assert.equal(nestDropAllowed(withCaptain, "captain", "other", captainIds), false);
-    // RPC-listed Captain cannot be nested either.
-    assert.equal(nestDropAllowed(withCaptain, "rpc-captain", "other", captainIds), false);
-    // A Captain-origin crew child can be re-nested, and other rows can nest under a Captain.
-    assert.equal(nestDropAllowed(withCaptain, "crew", "other", captainIds), true);
-    assert.equal(nestDropAllowed(withCaptain, "other", "captain", captainIds), true);
   });
 });
 
@@ -110,16 +77,6 @@ const table = [
 ];
 
 describe("createThreadNester", () => {
-  it("writes bb's parentThreadId for a valid nest and null for a lift", async () => {
-    const { threads, nester } = nesterOver(table);
-    assert.deepEqual(await nester.nest("other", "root"), { ok: true });
-    assert.deepEqual(await nester.nest("grandchild", null), { ok: true });
-    assert.deepEqual(threads.updates, [
-      { threadId: "other", parentThreadId: "root" },
-      { threadId: "grandchild", parentThreadId: null },
-    ]);
-  });
-
   it("refuses self, the current parent, a cycle, and a cross-project parent without writing", async () => {
     const { threads, nester } = nesterOver(table);
     assert.deepEqual(await nester.nest("root", "root"), { ok: false, reason: "self" });

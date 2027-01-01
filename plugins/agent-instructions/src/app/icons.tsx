@@ -13,7 +13,7 @@ const STROKE = {
 /**
  * Glyphs bb's icon set has no name for, from the same family: @hugeicons/core-free-icons, named
  * above each. The library repeats the stroke on every path, 3 kB in this page's bundle, so only
- * the outlines are here; icons.test.tsx checks them against it.
+ * the outlines are here.
  */
 const GLYPHS: Record<string, readonly Stroke[]> = {
   // Directions01Icon

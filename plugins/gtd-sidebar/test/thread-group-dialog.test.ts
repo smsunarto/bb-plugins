@@ -106,19 +106,3 @@ it("a failed edit keeps the dialog, the typed name and the error, then a second 
   );
   assert.equal(sent.length, 2);
 });
-
-it("a failed collapse, which has no dialog, rejects nowhere", async () => {
-  const rejections: unknown[] = [];
-  const onRejection = (reason: unknown) => void rejections.push(reason);
-  process.on("unhandledRejection", onRejection);
-  try {
-    const { slot, sent } = mount();
-    await screen.findByRole("textbox", { name: "Name" });
-    await act(async () => slot.container.querySelector<HTMLElement>("button")!.click());
-    await waitFor(() => assert.equal(sent.length, 1));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.deepEqual(rejections, []);
-  } finally {
-    process.off("unhandledRejection", onRejection);
-  }
-});

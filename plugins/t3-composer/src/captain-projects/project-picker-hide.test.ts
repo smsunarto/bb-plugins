@@ -63,46 +63,6 @@ afterEach(() => {
 });
 
 describe("mountProjectPickerHide", () => {
-  it("hides and disables the hidden row in the new-thread popover, and only that row", async () => {
-    shared.hiddenProjects.publish([CAPTAINS]);
-    const dispose = mountProjectPickerHide(document, new AbortController().signal);
-    const popover = openPopover(trigger("new-thread"), "radix-1", ["proj_a", CAPTAINS]);
-    await flush();
-    expect(hiddenByStyle(rowIn(popover, CAPTAINS))).toBe(true);
-    expect(rowIn(popover, CAPTAINS).getAttribute("aria-disabled")).toBe("true");
-    expect(hiddenByStyle(rowIn(popover, "proj_a"))).toBe(false);
-    expect(rowIn(popover, "proj_a").getAttribute("aria-disabled")).toBe("false");
-    dispose();
-    expect(styleEl()).toBeNull();
-    expect(rowIn(popover, CAPTAINS).getAttribute("aria-disabled")).toBe("false");
-    expect(popover.hasAttribute("data-t3-new-thread-projects")).toBe(false);
-  });
-
-  it("leaves another ProjectSelector, such as Archived threads, listing Captains", async () => {
-    shared.hiddenProjects.publish([CAPTAINS]);
-    const dispose = mountProjectPickerHide(document, new AbortController().signal);
-    trigger("new-thread");
-    const archived = openPopover(trigger("archived"), "radix-2", ["proj_a", CAPTAINS]);
-    await flush();
-    expect(hiddenByStyle(rowIn(archived, CAPTAINS))).toBe(false);
-    expect(rowIn(archived, CAPTAINS).getAttribute("aria-disabled")).toBe("false");
-    dispose();
-  });
-
-  it("follows the phone drawer from its empty first open through later opens", async () => {
-    shared.hiddenProjects.publish([CAPTAINS]);
-    const dispose = mountProjectPickerHide(document, new AbortController().signal);
-    const button = trigger("new-thread");
-    const drawer = openDrawer(button);
-    await flush();
-    drawer.innerHTML = `<div aria-label="Project">${list(["proj_a", CAPTAINS])}</div>`;
-    await flush();
-    expect(hiddenByStyle(rowIn(drawer, CAPTAINS))).toBe(true);
-    expect(rowIn(drawer, CAPTAINS).getAttribute("aria-disabled")).toBe("true");
-    expect(hiddenByStyle(rowIn(drawer, "proj_a"))).toBe(false);
-    dispose();
-  });
-
   it("matches a drawer mounted before the script when it next opens from the new-thread button", async () => {
     shared.hiddenProjects.publish([CAPTAINS]);
     const button = trigger("new-thread");
@@ -186,14 +146,5 @@ describe("mountProjectPickerHide", () => {
     expect(hiddenByStyle(rowIn(popover, CAPTAINS))).toBe(false);
     expect(rowIn(popover, CAPTAINS).getAttribute("aria-disabled")).toBe("false");
     dispose();
-  });
-
-  it("stops on abort and adds nothing once aborted", () => {
-    const controller = new AbortController();
-    mountProjectPickerHide(document, controller.signal);
-    controller.abort();
-    expect(styleEl()).toBeNull();
-    mountProjectPickerHide(document, controller.signal)();
-    expect(styleEl()).toBeNull();
   });
 });

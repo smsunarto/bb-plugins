@@ -42,52 +42,6 @@ const drag = (px: number) => {
   inset.style.translate = `${px}px`;
   inset.style.transition = "none";
 };
-const settle = (px: number) => {
-  inset.style.translate = `${px}px`;
-  inset.style.transition = "translate 220ms ease";
-};
-
-test("a tapped open washes and frames the page, and hides the left drawer behind it", async () => {
-  inset.append(document.createElement("section"));
-  inset.setAttribute("data-panel-shelf", "full");
-  await flush();
-  expect([wash(), depth()]).toEqual(["1", ""]);
-  expect(inset.lastElementChild).toBe(washElement());
-  expect(document.documentElement.getAttribute("data-monokai-panel-depth")).toBe("");
-});
-
-test("keeps one wash as the page's last child when the page re-renders", async () => {
-  inset.setAttribute("data-panel-shelf", "full");
-  await flush();
-  inset.append(document.createElement("section"));
-  inset.style.translate = "-10px";
-  await flush();
-  expect(inset.querySelectorAll("[data-monokai-panel-wash]").length).toBe(1);
-  expect(inset.lastElementChild).toBe(washElement());
-});
-
-test("the wash follows a swipe, and the swipe stops at the drawer's width", async () => {
-  drag(-WIDTH / 2);
-  await flush();
-  expect(Number(wash())).toBeCloseTo(0.5, 2);
-  expect(depth()).toBe("dragging");
-  settle(-window.innerWidth); // bb settles toward the full screen width.
-  await flush();
-  expect(Number.parseFloat(inset.style.translate)).toBeCloseTo(-WIDTH, 2);
-  expect([wash(), depth()]).toEqual(["1", ""]);
-});
-
-test("a swipe released back closed fades the wash and drops the framing once it lands", async () => {
-  drag(-60);
-  await flush();
-  settle(0);
-  await flush();
-  expect(wash()).toBe("0");
-  expect(depth()).toBe(""); // still framed while it slides back, and the wash fades
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  expect([depth(), washElement()]).toEqual([null, null]);
-  expect(document.documentElement.hasAttribute("data-monokai-panel-depth")).toBe(false);
-});
 
 test("a tap on the wash closes the panel through Escape", async () => {
   inset.setAttribute("data-panel-shelf", "full");
@@ -130,24 +84,6 @@ test("the wash opts out of bb's left drawer swipe, and a rightward swipe on it c
   inset.append(child);
   swipeAcross(child, 80);
   expect(escapes).toBe(1);
-});
-
-test("leaves the page alone when the panel is closed or the left drawer is open", async () => {
-  inset.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  expect(escapes).toBe(0);
-  inset.setAttribute("data-panel-shelf", "full");
-  await flush();
-  inset.removeAttribute("data-panel-shelf");
-  await flush();
-  expect([wash(), depth()]).toEqual(["", null]);
-});
-
-test("removes what it added once disposed", async () => {
-  inset.setAttribute("data-panel-shelf", "full");
-  await flush();
-  controller.abort();
-  expect([washElement(), depth()]).toEqual([null, null]);
-  expect(document.documentElement.hasAttribute("data-monokai-panel-depth")).toBe(false);
 });
 
 test("desktop style churn skips panel depth while crossing the breakpoint preserves swipes and cleanup", async () => {

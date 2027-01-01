@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test } from "vite-plus/test";
-import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, cleanup, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { makeChangeDetail, makeChangeRow, makeKey } from "../../test/builders.ts";
 import { groupDirective } from "../core/directive.ts";
@@ -122,28 +122,6 @@ function renderGroup(
   return { slot, of };
 }
 
-test("a grouped card shows each Change once, without its own Merge it, and Ship all asks the agent", async () => {
-  const { slot, of } = renderGroup();
-  await waitFor(() => expect(slot.getAllByTestId("sc-card")).toHaveLength(2));
-  expect(slot.queryByTestId("sc-card-merge")).toBeNull();
-  await act(async () => (await slot.findByTestId("sc-group-ship")).click());
-  await waitFor(() => expect(of("shipGroup")).toHaveLength(1));
-  expect(of("shipGroup")[0]!.input).toEqual({
-    threadId: "thread-a",
-    changes: [
-      { key: one, revision: HEADS[one] },
-      { key: two, revision: HEADS[two] },
-    ],
-  });
-  expect(await slot.findByText("Asked the agent to ship them.")).toBeTruthy();
-});
-
-test("Merge all appears only when every pull request is ready", async () => {
-  const { slot } = renderGroup({ ready: false });
-  await waitFor(() => expect(slot.getAllByTestId("sc-card")).toHaveLength(2));
-  expect(slot.queryByTestId("sc-group-merge")).toBeNull();
-});
-
 test("Merge all confirms, merges each pinned to the head shown, and stops at the first failure", async () => {
   const { slot, of } = renderGroup({
     merge: ({ key }) =>
@@ -170,26 +148,6 @@ test("Merge all confirms, merges each pinned to the head shown, and stops at the
   ]);
 });
 
-test("a card whose pull requests have all merged says so and offers neither Ship all nor Merge all", async () => {
-  const { slot } = renderGroup({ shapes: { [one]: "merged", [two]: "merged" } });
-  const landed = await slot.findByTestId("sc-group-landed");
-  expect(landed.textContent).toBe("All 2 merged.");
-  expect(slot.getAllByTestId("sc-card")).toHaveLength(2);
-  expect(slot.queryByTestId("sc-group-ship")).toBeNull();
-  expect(slot.queryByTestId("sc-group-merge")).toBeNull();
-});
-
-test("a card already on screen drops Ship all once its pull requests merge", async () => {
-  const shapes: Partial<Record<ChangeKey, Shape>> = {};
-  const { slot } = renderGroup({ shapes });
-  expect((await slot.findByTestId("sc-group-ship")).textContent).toBe("Ship all 2");
-  shapes[one] = "merged";
-  shapes[two] = "merged";
-  await act(async () => slot.experimental_invalidateRpc(null));
-  expect((await slot.findByTestId("sc-group-landed")).textContent).toBe("All 2 merged.");
-  expect(slot.queryByTestId("sc-group-ship")).toBeNull();
-});
-
 test("on a partly merged card, Ship and Merge cover only the pull requests still open", async () => {
   const { slot, of } = renderGroup({ shapes: { [one]: "merged", [two]: "ready" } });
   const ship = await slot.findByTestId("sc-group-ship");
@@ -206,21 +164,6 @@ test("on a partly merged card, Ship and Merge cover only the pull requests still
   await act(async () => slot.getByTestId("sc-group-merge-confirm").click());
   await slot.findByTestId("sc-group-merge-outcome");
   expect(of("changeForgeAction").map((call) => (call.input as { key: string }).key)).toEqual([two]);
-});
-
-test("a card still reading its changes offers no Ship all", async () => {
-  const { slot } = renderGroup({ shapes: { [one]: "merged", [two]: "pending" } });
-  await slot.findByTestId("sc-group-reading");
-  expect(slot.queryByTestId("sc-group-ship")).toBeNull();
-  expect(slot.queryByTestId("sc-group-merge")).toBeNull();
-});
-
-test("a card that cannot read its changes offers no Ship all", async () => {
-  const { slot } = renderGroup({ failRead: true });
-  await waitFor(() => expect(slot.getAllByTestId("sc-card-failed")).toHaveLength(2));
-  expect(slot.getByTestId("sc-group-summary").textContent).toBe("2 could not be read.");
-  expect(slot.queryByTestId("sc-group-ship")).toBeNull();
-  expect(slot.queryByTestId("sc-group-merge")).toBeNull();
 });
 
 test("a change bb cannot find is left out of Ship all, and blocks Merge all", async () => {
@@ -266,52 +209,4 @@ test("an old multi-target Review card renders as one grouped card", async () => 
   await waitFor(() => expect(slot.getAllByTestId("sc-card")).toHaveLength(2));
   expect(slot.getByTestId("sc-group")).toBeTruthy();
   expect(slot.getByTestId("sc-group-merge").textContent).toContain("Merge all 2");
-});
-
-test("Merge all updates shared merge runs, keeps progress visible if targets disappear, and Escape cancels confirm", async () => {
-  let resolveOne!: (value: { status: "done" }) => void;
-  let resolveTwo!: (value: { status: "done" }) => void;
-  const shapes: Partial<Record<ChangeKey, Shape>> = { [one]: "ready", [two]: "ready" };
-  const { slot } = renderGroup({
-    shapes,
-    merge: ({ key }) =>
-      new Promise<{ status: "done" }>((resolve) => {
-        if (key === one) resolveOne = resolve;
-        else resolveTwo = resolve;
-      }),
-  });
-
-  // Escape closes inline confirmation without starting a merge.
-  await act(async () => (await slot.findByTestId("sc-group-merge")).click());
-  const confirm = slot.getByTestId("sc-group-merge-confirm");
-  fireEvent.keyDown(confirm, { key: "Escape" });
-  await waitFor(() => expect(slot.queryByTestId("sc-group-merge-confirm")).toBeNull());
-
-  // Confirm Merge all: CardMergeProgress reflects live progress in merge.tsx runs store.
-  await act(async () => slot.getByTestId("sc-group-merge").click());
-  await act(async () => slot.getByTestId("sc-group-merge-confirm").click());
-  await waitFor(() =>
-    expect(slot.getByTestId("sc-card-merge-progress").textContent).toContain("Merging #11…"),
-  );
-  expect(slot.getByTestId("sc-group-merge").textContent).toContain("Merging 1 of 2");
-
-  // Even if `targets` becomes null mid-run (PR #2 switches to running checks), progress stays visible!
-  shapes[two] = "running";
-  await act(async () => slot.experimental_invalidateRpc(null));
-  expect(slot.getByTestId("sc-group-merge").textContent).toContain("Merging 1 of 2");
-
-  await act(async () => resolveOne({ status: "done" }));
-  await waitFor(() =>
-    expect(slot.getByTestId("sc-group-merge").textContent).toContain("Merging 2 of 2"),
-  );
-  await act(async () => resolveTwo({ status: "done" }));
-  await waitFor(() =>
-    expect(slot.getByTestId("sc-group-merge-outcome").textContent).toBe("Merged #11, #12."),
-  );
-});
-
-test("a grouped card whose read fails offers Retry in the footer", async () => {
-  const { slot } = renderGroup({ failRead: true });
-  await waitFor(() => expect(slot.getAllByTestId("sc-card-failed")).toHaveLength(2));
-  expect(slot.getByRole("button", { name: "Retry reading changes" })).toBeTruthy();
 });

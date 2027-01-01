@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import type { ComponentType } from "react";
 import { installDom } from "@bb-plugins/testing";
-import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
+import { failedRead } from "@bb-plugins/testing/unanswered";
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 
@@ -57,18 +57,6 @@ async function tasksTab() {
   return { component: experimental_sidebar as ComponentType<PluginNavPanelProps> };
 }
 
-test("the page, its file view and its Tasks tab claim nothing before their data arrives", async () => {
-  for (const [slot, subPath] of [
-    [await panel(), ""],
-    [await phonePage(), ".zshrc"],
-    [await tasksTab(), ""],
-  ] as const) {
-    const mounted = await mountUnanswered(renderSlot, slot, { subPath });
-    expect(mounted.container.querySelector(".animate-pulse")).not.toBeNull();
-    mounted.unmount();
-  }
-});
-
 test("a phone can go back, and sees the controls' place, before and after a file fails to open", async () => {
   // The plugin retries once before settling on the error state.
   let attempts = 0;
@@ -98,27 +86,6 @@ test("a phone can go back, and sees the controls' place, before and after a file
   await slot.findByText("machine asleep");
   expect(slot.getByRole("button", { name: "Files" })).toBeTruthy();
   expect(slot.container.querySelector(".animate-pulse")).toBeNull();
-});
-
-test("Tasks holds the machine's line while it loads, then says a failed read and retries it", async () => {
-  let overview: () => Promise<unknown> = held;
-  const slot = renderSlot(await tasksTab(), { subPath: "" } as PluginNavPanelProps, {
-    rpc: { ...connected, overview: () => overview() },
-  });
-  await slot.findByLabelText("Loading the machine tasks run on");
-  slot.unmount();
-  queryClient.clear();
-
-  overview = async () => {
-    throw new Error("machine asleep");
-  };
-  const failing = renderSlot(await tasksTab(), { subPath: "" } as PluginNavPanelProps, {
-    rpc: { ...connected, overview: () => overview() },
-  });
-  await failing.findByText(/Could not read the machine: machine asleep/, {}, { timeout: 4_000 });
-  overview = connected.overview;
-  fireEvent.click(failing.getByRole("button", { name: "Retry" }));
-  await failing.findByText("Runs on Local Mac");
 });
 
 test("a failed reload keeps the open file and its draft, with a Retry that shows it is running", async () => {

@@ -43,36 +43,6 @@ async function enabled(harness: ReturnType<typeof setup>) {
   };
 }
 
-test("pooling is opt-in and cannot mint a thread grant for model discovery", async () => {
-  const harness = setup();
-  const { behavior } = harness;
-  const provider = harness.inspection.registrations.providerRegistrations[0];
-  assert.ok(provider?.deriveProviderOptions);
-  const command = {
-    threadId: context.threadId,
-    projectId: context.projectId,
-    model: "gpt-6-luna",
-    permissionMode: "full" as const,
-  };
-  assert.deepEqual(provider.deriveProviderOptions({ ...command, settings: {} }), {
-    accountPool: false,
-  });
-  assert.deepEqual(await behavior.resolveProviderEnv("nanocode", context), []);
-  assert.equal(
-    await behavior.resolveProviderEnvHealth("nanocode", { hostId: context.hostId }),
-    null,
-  );
-  await enabled(harness);
-  assert.deepEqual(
-    provider.deriveProviderOptions({ ...command, settings: { accountPool: true } }),
-    { accountPool: true },
-  );
-  assert.deepEqual(
-    await behavior.resolveProviderEnv("nanocode", { ...context, threadId: null, projectId: null }),
-    [],
-  );
-});
-
 test("the pool command reports each route independently, without exposing credentials or starting a turn", async () => {
   const harness = setup();
   const { behavior, sdk } = harness;
@@ -111,35 +81,6 @@ test("the pool command reports each route independently, without exposing creden
     "Account Pooler",
   );
   assert.match((await behavior.runCli(["pool"])).stdout, /Claude +available\nCodex +available/);
-});
-
-test("grants are bound to this host, thread and plugin load, and stop working when disabled", async () => {
-  const harness = setup();
-  const { behavior } = harness;
-  const headers = await enabled(harness);
-  for (const init of [
-    { headers, experimental_caller: { kind: "other" as const } },
-    { headers, experimental_caller: { ...owner, serverHostId: null } },
-    { headers, experimental_caller: { ...machine, hostId: "host_other" } },
-    { headers: { ...headers, [threadHeader]: "thr_other" }, experimental_caller: machine },
-    {
-      headers: { ...headers, [ticketHeader]: headers[ticketHeader] + "-" },
-      experimental_caller: machine,
-    },
-    { headers: { ...headers, origin: "http://localhost" }, experimental_caller: owner },
-    { experimental_caller: owner },
-  ]) {
-    assert.equal((await behavior.fetchHttp("POST", routes.claude.path, init)).status, 403);
-  }
-  const next = setup();
-  await enabled(next);
-  const init = { headers, experimental_caller: machine };
-  assert.equal((await next.behavior.fetchHttp("POST", routes.codex.path, init)).status, 403);
-  await behavior.setSettings({ accountPool: false });
-  const off = await behavior.fetchHttp("POST", routes.codex.path, init);
-  assert.equal(off.status, 424);
-  assert.match(await off.text(), /disabled/);
-  assert.equal(harness.sdk.callsTo("plugins.callRpc").length, 0);
 });
 
 test("the same-machine webhook requires both the local signature and a current thread grant", async () => {

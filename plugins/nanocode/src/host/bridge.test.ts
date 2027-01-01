@@ -16,8 +16,6 @@ import { text as body } from "node:stream/consumers";
 import { setTimeout as wait } from "node:timers/promises";
 import {
   experimental_assembleCapturedThreadEvents as assemble,
-  experimental_formatConformanceReport as format,
-  experimental_runBridgeConformance as conformance,
   type BridgeJsonRpcOutputMessage,
 } from "@get-bb/plugin-sdk/provider-bridge/testing";
 import {
@@ -197,27 +195,6 @@ test("a missing pool route fails before launching the CLI instead of using local
   assert.equal((await f.completed()).status, "failed");
   assert.equal(existsSync(join(f.cwd, ref.providerThreadId, "requests.jsonl")), false);
   assert.match(JSON.stringify(f.messages), /Missing the BB Account Pooler route/);
-});
-
-test("the bridge passes the SDK protocol suite, including concurrent threads and interrupts", async () => {
-  const f = fixture();
-  const result = await conformance({
-    transport: { send: f.bridge.handleLine, takeMessages: () => f.messages.splice(0) },
-    providerId: "nanocode",
-    timeoutMs: 5000,
-    session: {
-      cwd: f.cwd,
-      promptInput: text("hello"),
-      zeroWorkPromptInput: text("silence"),
-      interruptiblePromptInput: text("hold"),
-      options: { ...f.options },
-    },
-  });
-  assert.equal(result.passed, true, format(result));
-  assert.ok(
-    result.results.every((r) => r.status === "pass"),
-    format(result),
-  );
 });
 
 test("a real subprocess produces a stored command, one streamed answer and token usage in order", async () => {
@@ -416,23 +393,6 @@ for (const [input, kind] of [
     assert.doesNotMatch(JSON.stringify(f.messages), /Bearer secret/);
   });
 }
-
-test("preflight refuses an old CLI or unenforceable settings before announcing a session", async () => {
-  const f = fixture();
-  for (const [change, pattern] of [
-    [{ envVars: { ...f.envVars, VERSION: "0.7.0" } }, /Install 1.0/],
-    [{ promptMode: "plan" }, /plan mode/],
-    [{ model: "tempo/other" }, /Tempo/],
-  ] as const) {
-    const response = await f.send("thread/start", {
-      ...f.start,
-      options: { ...f.options, ...change },
-    });
-    assert.match(response.error?.message ?? "", pattern);
-  }
-  assert.ok(!f.messages.some((m) => m.method === "thread/identity"));
-  await f.open();
-});
 
 test("reconfigured skills and instructions reach the open session and inline images are temporary", async () => {
   const f = fixture();

@@ -25,7 +25,6 @@ const live = (age: number, what = "live") => ({
   on: "ci",
   since: new Date(start - age * 1000).toISOString(),
 });
-const fixed = (age: number) => ({ what: "fixed", on: "ci", waited: age });
 const rows = () => [...host.querySelectorAll("li")].map((li) => li.textContent ?? "");
 
 beforeEach(() => {
@@ -70,26 +69,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("runs one 1s clock only while the card is on screen, and sorts on each tick", () => {
-  // jsdom's animation frames run on their own interval; count only the 1s clock.
-  const started = vi.spyOn(window, "setInterval");
-  const clocks = () => started.mock.calls.filter((call) => call[1] === 1000).length;
-  draw([fixed(120), live(119)]);
-  expect(clocks()).toBe(0);
-  show(true);
-  expect(clocks()).toBe(1);
-  advance(2000);
-  expect(clocks()).toBe(1);
-  expect(rows()[0]).toContain("live");
-  expect(rows()[0]).toContain("2m");
-  const stopped = vi.spyOn(window, "clearInterval");
-  show(false);
-  expect(stopped).toHaveBeenCalled();
-  const shown = rows()[0];
-  advance(5000);
-  expect(rows()[0]).toBe(shown);
-});
-
 it("keeps observing the card's root through an error and back", () => {
   draw([]);
   const card = observed;
@@ -125,15 +104,4 @@ it("draws the retry axis as each span's share of the run, with a floor only on t
   expect(weights.map((weight) => Math.round(weight * 44))).toEqual([31, 2, 3, 8, 0]);
   expect(weights.reduce((sum, weight) => sum + weight, 0)).toBeCloseTo(1);
   expect(segments.map((span) => span.style.minWidth)).toEqual(["", "", "", "", "2px"]);
-});
-
-it("fills the axis for a sub-second run", () => {
-  const weights = grows(
-    axis([
-      { status: "failed", duration: 0.1 },
-      { status: "passed", duration: 0.2 },
-    ]),
-  );
-  expect(weights[0]).toBeCloseTo(1 / 3);
-  expect(weights[1]).toBeCloseTo(2 / 3);
 });

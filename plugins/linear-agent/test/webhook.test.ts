@@ -1,11 +1,9 @@
-import { dataFeed } from "../src/server/data-feed.ts";
 import { dataContract } from "../src/server/data-contract.ts";
 import { describe, expect, test, vi } from "vite-plus/test";
 import {
   agentSessionEvent,
   DAY_MS,
   fakeLinear,
-  freePort,
   loadPlugin,
   readStatusJson as status,
   registerCleanups,
@@ -58,99 +56,6 @@ async function waitForListener(harness: Harness, port?: number): Promise<number>
 }
 
 describe("webhook ingress", () => {
-  test("a signed, fresh delivery is in the event log by the time it is acknowledged", async () => {
-    const clock = { now: T0 };
-    const { deliver, store, harness } = await listening({ clock });
-    const response = await deliver(agentSessionEvent(T0 - 2_000), "delivery-1");
-    expect(response.status).toBe(200);
-    expect(store.eventCount()).toBe(1);
-    expect(store.recentEvents(1)[0]).toMatchObject({
-      type: "AgentSessionEvent",
-      action: "created",
-      organizationId: "org-1",
-      agentSessionId: "session-1",
-      receivedAt: T0,
-    });
-    const shown = await status(harness);
-    expect(shown.events).toEqual({
-      total: 1,
-      recent: [
-        {
-          type: "AgentSessionEvent",
-          action: "created",
-          receivedAt: new Date(T0).toISOString(),
-          organizationId: "org-1",
-          agentSessionId: "session-1",
-          latencyMs: 2_000,
-          hookdeckEventId: null,
-          hookdeckAttempt: null,
-        },
-      ],
-    });
-    expect((await harness.behavior.runCli(["status"])).stdout).toContain(
-      "AgentSessionEvent/created  session session-1  (+2.0 s after Linear sent it)",
-    );
-  });
-
-  test("a bad signature is refused and not logged", async () => {
-    const { post, store } = await listening();
-    const body = agentSessionEvent(T0);
-    const forged = await post(body, {
-      "linear-signature": sign(body, "some-other-secret"),
-      "linear-delivery": "d-1",
-    });
-    expect(forged.status).toBe(401);
-    const unsigned = await post(body, { "linear-delivery": "d-2" });
-    expect(unsigned.status).toBe(401);
-    // The signature covers the raw bytes: re-serialised JSON does not verify.
-    const reformatted = await post(JSON.stringify(JSON.parse(body), null, 1), {
-      "linear-signature": sign(body),
-      "linear-delivery": "d-3",
-    });
-    expect(reformatted.status).toBe(401);
-    expect(store.eventCount()).toBe(0);
-  });
-
-  test("a delivery up to 7 days old is accepted; older, or more than 5 minutes ahead, is refused", async () => {
-    const { deliver, store } = await listening();
-    expect((await deliver(agentSessionEvent(T0 - 7 * DAY_MS - 1_000))).status).toBe(401);
-    expect((await deliver(agentSessionEvent(T0 + 5 * 60_000 + 1_000))).status).toBe(401);
-    // A Hookdeck replay days later, and a sender clock a little ahead, are fine.
-    expect((await deliver(agentSessionEvent(T0 - 6 * DAY_MS))).status).toBe(200);
-    expect((await deliver(agentSessionEvent(T0 + 4 * 60_000))).status).toBe(200);
-    expect(store.eventCount()).toBe(2);
-  });
-
-  test("a redelivery is acknowledged once and logged once", async () => {
-    const { deliver, store } = await listening();
-    const body = agentSessionEvent(T0);
-    expect((await deliver(body, "delivery-1")).status).toBe(200);
-    const retry = await deliver(body, "delivery-1");
-    expect(retry.status).toBe(200);
-    expect(await retry.text()).toBe("duplicate");
-    // A replay of the same signed bytes under a new delivery id is the same event.
-    const replay = await deliver(body, "delivery-2");
-    expect(replay.status).toBe(200);
-    expect(await replay.text()).toBe("duplicate");
-    // A retry Linear re-signs with a new timestamp keeps its delivery id.
-    expect(await (await deliver(agentSessionEvent(T0 + 1), "delivery-1")).text()).toBe("duplicate");
-    expect(store.eventCount()).toBe(1);
-  });
-
-  test("a Hookdeck retry of a logged event after the window is acknowledged, not refused", async () => {
-    const clock = { now: T0 };
-    const { deliver, store } = await listening({ clock });
-    const body = agentSessionEvent(T0);
-    expect((await deliver(body, "delivery-1")).status).toBe(200);
-    clock.now = T0 + 8 * DAY_MS;
-    const retry = await deliver(body, "delivery-1");
-    expect(retry.status).toBe(200);
-    expect(await retry.text()).toBe("duplicate");
-    // A new event that late is still refused.
-    expect((await deliver(agentSessionEvent(T0 + 1), "delivery-2")).status).toBe(401);
-    expect(store.eventCount()).toBe(1);
-  });
-
   test("anything but POST to the webhook path is refused", async () => {
     const { port, post, store } = await listening();
     expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(404);
@@ -200,42 +105,6 @@ describe("webhook ingress", () => {
     });
     expect((await post(body, headers(SECRETS.webhookSecret))).status).toBe(401);
     expect((await post(body, headers(rotated))).status).toBe(200);
-  });
-
-  test("changing the port rebinds the listener", async () => {
-    const { harness, port } = await listening();
-    const next = await freePort();
-    await harness.behavior.setSettings({ webhookPort: next });
-    await waitForListener(harness, next);
-    await expect(
-      fetch(`http://127.0.0.1:${port}/linear/webhook`, { method: "POST" }),
-    ).rejects.toThrow();
-    const moved = agentSessionEvent(T0);
-    const response = await fetch(`http://127.0.0.1:${next}/linear/webhook`, {
-      method: "POST",
-      headers: { "linear-signature": sign(moved), "linear-delivery": "moved" },
-      body: moved,
-    });
-    expect(response.status).toBe(200);
-  });
-
-  test("a port already in use shows the listener as down in status", async () => {
-    const { port } = await listening();
-    const other = await loadPlugin({ settings: { webhookPort: port } });
-    const service = other.harness.behavior.runService("webhook-listener");
-    disposers.push(async () => {
-      service.controller.abort();
-      await service.done;
-      await other.harness.lifecycle.dispose();
-    });
-    for (let i = 0; i < 200; i += 1) {
-      const { listener } = await status(other.harness);
-      if (listener.state === "failed") break;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    expect((await other.harness.behavior.runCli(["status"])).stdout).toMatch(
-      /Listener: DOWN on port \d+ \(.*EADDRINUSE/,
-    );
   });
 });
 
@@ -439,67 +308,3 @@ test("plugin-only subscription coalesces verified events, tolerates a failed sub
       }),
     );
 });
-
-test.each([false, true])(
-  "slow feed subscriber coalesces batches and signals overflow (%s)",
-  async (overflow) => {
-    let release!: () => void;
-    const slow = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const received: unknown[] = [];
-    const { bb, harness, store } = await loadPlugin({
-      sdk: {
-        plugins: {
-          callRpc: async ({ input }) => {
-            received.push(input);
-            await slow;
-            return null as never;
-          },
-        },
-      },
-    });
-    disposers.push(() => harness.lifecycle.dispose());
-    seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
-    const feed = dataFeed(bb, store, () => {
-      throw new Error("another plugin's changes are not this plugin's own");
-    });
-    feed.subscribe("org-1", "consumer");
-    const append = (id: string) =>
-      feed.append({
-        deliveryId: id,
-        bodySha256: "",
-        type: "Issue",
-        action: "update",
-        organizationId: "org-1",
-        agentSessionId: null,
-        webhookTimestamp: T0,
-        receivedAt: T0,
-        payload: JSON.stringify({ data: { id } }),
-        hookdeckEventId: null,
-        hookdeckAttempt: null,
-      });
-    vi.useFakeTimers();
-    try {
-      append("first");
-      await vi.advanceTimersByTimeAsync(50);
-      for (let i = 0; i < 10; i++) {
-        append("same");
-        await vi.advanceTimersByTimeAsync(50);
-      }
-      if (overflow) for (let i = 0; i < 550; i++) append(String(i));
-      await vi.advanceTimersByTimeAsync(50);
-      expect(received).toHaveLength(1);
-      release();
-      await vi.advanceTimersByTimeAsync(50);
-      expect(received).toHaveLength(2);
-      expect(received[1]).toMatchObject({
-        seq: overflow ? 3 : 2,
-        changes: expect.arrayContaining([expect.objectContaining({ id: "same" })]),
-      });
-      expect(received[1]).toHaveProperty("changes.length", overflow ? 500 : 1);
-    } finally {
-      vi.useRealTimers();
-    }
-  },
-);

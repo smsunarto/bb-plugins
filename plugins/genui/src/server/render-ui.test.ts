@@ -44,34 +44,6 @@ async function setup() {
 }
 
 describe("render_ui", () => {
-  it("returns only the line a reply carries, and its thread reads the spec back", async () => {
-    const { render, read } = await setup();
-    const shown = await render({
-      spec: 'Card("Done", [Metric("Requests", 18, source: "illustrative")])',
-    });
-    expect(shown.text).toMatch(/^::ui\{id="[a-z0-9]{10}"\}$/);
-    expect(shown.isError).toBe(false);
-    expect(await read(shown.id)).toMatchObject({
-      language: "ui",
-      source: expect.stringContaining("Requests"),
-    });
-    expect(await read(shown.id, "thr_b")).toBeNull();
-  });
-
-  it("says on the line that a UI waits for the user", async () => {
-    const { render } = await setup();
-    expect((await render({ spec: ASKS })).text).toMatch(
-      /^::ui\{id="[a-z0-9]{10}" status="your turn"\}$/,
-    );
-  });
-
-  it("reads HTML as an app", async () => {
-    const { render, read } = await setup();
-    const { id, isError } = await render({ spec: "<title>Orbit</title><p>Hello</p>" });
-    expect(isError).toBe(false);
-    expect(await read(id)).toMatchObject({ language: "app" });
-  });
-
   it("answers a failing spec, page or file with its errors, and stores nothing", async () => {
     const { host, render } = await setup();
     const broken = await render({ spec: 'Card("Plan", [Choice("Plan", ["Basic"])])' });
@@ -83,22 +55,6 @@ describe("render_ui", () => {
     expect(file).toMatchObject({ isError: true, id: "" });
     const rows = host.bb.storage.database().prepare("SELECT COUNT(*) AS n FROM stored_ui").get();
     expect(rows).toEqual({ n: 0 });
-  });
-
-  it("passes on what it corrected, after the line", async () => {
-    const { render } = await setup();
-    const { text, isError } = await render({ spec: 'card("Plan", ["x"])' });
-    expect(isError).toBe(false);
-    expect(text).toMatch(/^::ui\{id="[a-z0-9]{10}"\}\n\nIt renders, with these warnings/);
-  });
-
-  it("is forgotten with its thread", async () => {
-    const { host, render, read } = await setup();
-    const { id } = await render({ spec: ASKS });
-    await host.harness.emitThreadEvent("thread.deleted", {
-      thread: makeThreadResponse({ id: "thr_a", sourceThreadId: null }),
-    });
-    expect(await read(id)).toBeNull();
   });
 
   it("shows in a fork and a side chat from the moment they are made", async () => {

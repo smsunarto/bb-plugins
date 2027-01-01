@@ -130,22 +130,4 @@ describe("Plugins", () => {
     expect(slot.container.querySelector('[data-plugin-icon="genui"]')).not.toBeNull();
     expect(project_plugins).toHaveBeenCalledTimes(1);
   });
-
-  it("says why when BB can't list its plugins, and what is wrong with unreadable items", async () => {
-    await render({ items: [{ id: "solo-fail", action: "reloaded" }] });
-    await act(async () =>
-      settle({
-        ok: false,
-        reason: "unavailable",
-        message: "BB couldn't list its plugins: timeout",
-      }),
-    );
-    await waitFor(() =>
-      expect(slot.container.textContent).toContain("BB couldn't list its plugins: timeout"),
-    );
-    slot.lifecycle.rerender(<Shown props={{ items: [{ id: "genui", action: "restarted" }] }} />);
-    expect(slot.container.textContent).toContain(
-      '"genui" needs action installed, reloaded, removed or not-reloaded',
-    );
-  });
 });

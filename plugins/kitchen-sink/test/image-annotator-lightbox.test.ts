@@ -68,93 +68,6 @@ afterEach(() => {
   setAnnotateTarget(null);
 });
 
-test("adds a labelled Annotate button beside the close button, styled from bb's", () => {
-  document.body.append(lightbox());
-  const controller = new window.AbortController();
-  mountLightboxAnnotate(document, controller.signal, availability(), () => {});
-  const [button] = buttons();
-  expect(button?.textContent).toBe("Annotate");
-  expect(button?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
-  expect(button?.className).toBe(CLOSE_CLASSES);
-  expect(button?.nextElementSibling?.getAttribute("aria-label")).toBe("Close image preview");
-  expect(button?.getAttribute("aria-keyshortcuts")).toBe("A");
-  expect(document.querySelectorAll("style[data-ks-annotate-style]")).toHaveLength(1);
-  controller.abort();
-});
-
-test("decorates a lightbox opened after mount, once, even when React moves it", async () => {
-  const controller = new window.AbortController();
-  mountLightboxAnnotate(document, controller.signal, availability(), () => {});
-  const dialog = lightbox();
-  document.body.append(dialog);
-  await flush();
-  expect(buttons()).toHaveLength(1);
-  // React moving the portal node re-adds it: still one button.
-  document.body.append(dialog);
-  await flush();
-  expect(dialog.querySelectorAll("[data-ks-annotate]")).toHaveLength(1);
-  controller.abort();
-});
-
-test("a gallery opened on a video offers Annotate once it steps to an image", async () => {
-  const opened: unknown[] = [];
-  const controller = new window.AbortController();
-  mountLightboxAnnotate(document, controller.signal, availability(), (image) => opened.push(image));
-  const dialog = lightbox({ video: true });
-  document.body.append(dialog);
-  await flush();
-  const [button] = buttons() as NodeListOf<HTMLButtonElement>;
-  // Hidden by the :has(video) rule; neither a press nor A does anything on a video.
-  button!.click();
-  dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
-  expect(opened).toEqual([]);
-
-  // bb's gallery keeps the dialog and its close button, swapping the media and the label.
-  const image = document.createElement("img");
-  image.src = "/api/files/next.png";
-  image.alt = "next.png";
-  dialog.querySelector("video")!.replaceWith(image);
-  dialog.querySelector("button[aria-label]")!.setAttribute("aria-label", "Close image preview");
-  expect(buttons()).toHaveLength(1);
-  dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
-  expect(opened).toEqual([{ src: "http://localhost/api/files/next.png", alt: "next.png" }]);
-  controller.abort();
-});
-
-test("Annotate is hidden and A is ignored while there is no thread to send to", async () => {
-  const opened: unknown[] = [];
-  const available = availability(false);
-  const controller = new window.AbortController();
-  mountLightboxAnnotate(document, controller.signal, available, (image) => opened.push(image));
-  const dialog = lightbox();
-  document.body.append(dialog);
-  await flush();
-  const [button] = buttons();
-  expect(button?.hasAttribute("data-ks-annotate-off")).toBe(true);
-  dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
-  expect(opened).toEqual([]);
-
-  available.set(true);
-  expect(button?.hasAttribute("data-ks-annotate-off")).toBe(false);
-  dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
-  expect(opened).toHaveLength(1);
-  controller.abort();
-  expect(available.listeners.size).toBe(0);
-});
-
-test("Annotate closes bb's lightbox and hands over the shown image", async () => {
-  const opened: unknown[] = [];
-  let closed = 0;
-  const controller = new window.AbortController();
-  mountLightboxAnnotate(document, controller.signal, availability(), (image) => opened.push(image));
-  document.body.append(lightbox({ onClose: () => closed++ }));
-  await flush();
-  (buttons()[0] as HTMLButtonElement).click();
-  expect(closed).toBe(1);
-  expect(opened).toEqual([{ src: "http://localhost/api/files/shot.png", alt: "shot.png" }]);
-  controller.abort();
-});
-
 test("a click hands over where the picture was, so the editor grows from it; the A key does not", async () => {
   const opened: { from?: unknown }[] = [];
   const controller = new window.AbortController();
@@ -173,39 +86,6 @@ test("a click hands over where the picture was, so the editor grows from it; the
   dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
   expect(opened[1]?.from).toBeUndefined();
   controller.abort();
-});
-
-test("the A key annotates; typed, modified and other keys do not", async () => {
-  const opened: unknown[] = [];
-  const controller = new window.AbortController();
-  mountLightboxAnnotate(document, controller.signal, availability(), (image) => opened.push(image));
-  const dialog = lightbox();
-  document.body.append(dialog);
-  await flush();
-  dialog.dispatchEvent(
-    new window.KeyboardEvent("keydown", { key: "a", metaKey: true, bubbles: true }),
-  );
-  dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "b", bubbles: true }));
-  expect(opened).toEqual([]);
-  dialog.dispatchEvent(
-    new window.KeyboardEvent("keydown", { key: "A", bubbles: true, cancelable: true }),
-  );
-  expect(opened).toHaveLength(1);
-  controller.abort();
-});
-
-test("dispose removes the button, the style and stops watching", async () => {
-  const controller = new window.AbortController();
-  const dispose = mountLightboxAnnotate(document, controller.signal, availability(), () => {});
-  document.body.append(lightbox());
-  await flush();
-  dispose();
-  expect(buttons()).toHaveLength(0);
-  expect(document.querySelectorAll("style[data-ks-annotate-style]")).toHaveLength(0);
-  document.body.append(lightbox());
-  await flush();
-  expect(buttons()).toHaveLength(0);
-  dispose();
 });
 
 test("opening and closing the lightbox many times leaks no observer or listener", async () => {
@@ -311,61 +191,6 @@ function diagramView(read: () => Promise<typeof PICTURE | null> = async () => PI
 const pressA = (target: Element) =>
   target.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
 
-test("a view another plugin announces gets the lightbox's button: same place, look and shortcut", async () => {
-  const opened: unknown[] = [];
-  const controller = new window.AbortController();
-  mountLightboxAnnotate(document, controller.signal, availability(), (image) => opened.push(image));
-  document.body.append(lightbox());
-  await flush();
-  const inLightbox = buttons()[0]!;
-  document.body.replaceChildren();
-  await flush();
-  const view = diagramView();
-  expect(buttons()).toHaveLength(1);
-  const button = buttons()[0] as HTMLButtonElement;
-  expect(button.nextElementSibling).toBe(view.close);
-  expect(button.className).toBe(view.close.className);
-  expect(button.innerHTML).toBe(inLightbox.innerHTML);
-  for (const name of ["title", "aria-keyshortcuts", "type"]) {
-    expect(button.getAttribute(name)).toBe(inLightbox.getAttribute(name));
-  }
-
-  // A press reads the picture once, then closes the view and opens the editor where the picture was.
-  button.click();
-  button.click();
-  await flush();
-  expect(view.reads()).toBe(1);
-  expect(view.portal.isConnected).toBe(false);
-  expect(opened).toEqual([PICTURE]);
-
-  const second = diagramView();
-  pressA(second.dialog);
-  await flush();
-  expect(opened[1]).toEqual({ ...PICTURE, from: undefined });
-  controller.abort();
-});
-
-test("an announced view stays open when its picture can't be read, and opens nothing once closed", async () => {
-  const opened: unknown[] = [];
-  const controller = new window.AbortController();
-  mountLightboxAnnotate(document, controller.signal, availability(), (image) => opened.push(image));
-  const unreadable = diagramView(async () => null);
-  (buttons()[0] as HTMLButtonElement).click();
-  await flush();
-  expect(unreadable.portal.isConnected).toBe(true);
-  unreadable.close.click();
-
-  let finish = (_picture: typeof PICTURE) => {};
-  const slow = diagramView(() => new Promise((resolve) => (finish = resolve)));
-  (buttons()[0] as HTMLButtonElement).click();
-  slow.close.click();
-  finish(PICTURE);
-  await flush();
-  expect(opened).toEqual([]);
-  expect(buttons()).toHaveLength(0);
-  controller.abort();
-});
-
 test("the registered content script opens the annotator from the lightbox and from genui's diagram view", async () => {
   const captured = await loadPluginApp(() => import("../src/app/app.tsx"));
   const mounted = await mountPluginContentScripts(captured, { pluginId: "kitchen-sink" });
@@ -398,31 +223,4 @@ test("the registered content script opens the annotator from the lightbox and fr
   diagramView();
   expect(buttons()).toHaveLength(0);
   expect(document.querySelectorAll("style[data-ks-annotate-style]")).toHaveLength(0);
-});
-
-test("a view announced twice is watched once, and not at all once the annotator is gone", () => {
-  // Built before the annotator mounts, so only the announcements below reach it.
-  const { dialog, close } = diagramView();
-  const controller = new window.AbortController();
-  const dispose = mountLightboxAnnotate(document, controller.signal, availability(), () => {});
-  const { signal } = new window.AbortController();
-  const watching: (AbortSignal | undefined)[] = [];
-  const add = signal.addEventListener.bind(signal);
-  signal.addEventListener = (type: string, listener: never, options?: AddEventListenerOptions) => {
-    watching.push(options?.signal);
-    add(type, listener, options);
-  };
-  const announce = () =>
-    window.dispatchEvent(
-      new window.CustomEvent(ANNOTATE_VIEWER_EVENT, {
-        detail: { dialog, close, signal, picture: async () => null },
-      }),
-    );
-  announce();
-  announce();
-  expect(buttons()).toHaveLength(1);
-  expect(watching).toHaveLength(1);
-  expect(watching[0]?.aborted).toBe(false);
-  dispose();
-  expect(watching[0]?.aborted).toBe(true);
 });

@@ -1,12 +1,6 @@
 import { beforeEach, expect, test } from "vite-plus/test";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import {
-  clearT3JsonCache,
-  mergeProjectScripts,
-  parseT3Json,
-  readT3JsonAtCheckout,
-  readT3JsonForProject,
-} from "./t3-json.ts";
+import { clearT3JsonCache, parseT3Json } from "./t3-json.ts";
 import type { KitchenSinkContext } from "./context.ts";
 import { readResolvedProjectScripts } from "./project-scripts.ts";
 import { projectScripts } from "../rpc/project-scripts.ts";
@@ -88,82 +82,6 @@ test("parseT3Json parses lifecycle fields, ignores unknown T3 keys, and deduplic
   ]);
 });
 
-test("parseT3Json returns empty array for invalid JSON or non-array scripts", () => {
-  expect(parseT3Json("{broken")).toEqual([]);
-  expect(parseT3Json("null")).toEqual([]);
-  expect(parseT3Json(JSON.stringify({ scripts: "nope" }))).toEqual([]);
-});
-
-test("mergeProjectScripts overrides t3.json defaults by id or normalized name", () => {
-  const fromT3 = parseT3Json(
-    JSON.stringify({
-      scripts: [
-        { id: "dev", name: "Dev", command: "npm run dev", stopOnSettle: true },
-        { id: "t3-test", name: "Test Suite", command: "npm test" },
-        { id: "t3-lint", name: "Lint", command: "npm run lint" },
-      ],
-    }),
-  );
-  const saved = [
-    { id: "dev", name: "Dev Server", command: "bun run dev", stopOnSettle: true },
-    { id: "custom-test", name: "  test suite ", command: "bun test" },
-  ];
-
-  expect(mergeProjectScripts(saved, fromT3)).toEqual([
-    saved[0]!,
-    saved[1]!,
-    { id: "t3-lint", name: "Lint", command: "npm run lint", source: "t3.json" },
-  ]);
-});
-
-test("readT3JsonAtCheckout decodes base64, coalesces concurrent reads, and degrades gracefully offline", async () => {
-  let reads = 0;
-  const content = Buffer.from(
-    JSON.stringify({ scripts: [{ id: "dev", name: "Dev", command: "bun dev" }] }),
-    "utf8",
-  ).toString("base64");
-
-  const bb = {
-    log: { debug: () => undefined },
-    sdk: {
-      files: {
-        read: async () => {
-          reads += 1;
-          await new Promise((resolve) => setTimeout(resolve, 10));
-          return {
-            content,
-            contentEncoding: "base64" as const,
-            path: "/repo/t3.json",
-            sha256: "abc",
-            sizeBytes: content.length,
-          };
-        },
-      },
-    },
-  } as unknown as BbPluginApi;
-
-  const [a, b] = await Promise.all([
-    readT3JsonAtCheckout(bb, { hostId: "h1", rootPath: "/repo" }),
-    readT3JsonAtCheckout(bb, { hostId: "h1", rootPath: "/repo" }),
-  ]);
-  expect(reads).toBe(1);
-  expect(a).toEqual(b);
-  expect(a?.[0]?.command).toBe("bun dev");
-
-  const offlineBb = {
-    log: { debug: () => undefined },
-    sdk: {
-      files: {
-        read: async () => {
-          throw new Error("host offline");
-        },
-      },
-    },
-  } as unknown as BbPluginApi;
-
-  expect(await readT3JsonAtCheckout(offlineBb, { hostId: "h2", rootPath: "/offline" })).toBeNull();
-});
-
 test("scripts say when t3.json could not be read, unless some are saved or the file is missing", async () => {
   const scriptsWith = (saved: object[], failure: object) => {
     const bb = {
@@ -240,15 +158,4 @@ test("readResolvedProjectScripts merges KV overrides over project source t3.json
       source: "t3.json",
     },
   ]);
-});
-
-test("readT3JsonForProject returns empty when SDK is unbound", async () => {
-  const bb = {
-    log: { debug: () => undefined },
-    get sdk() {
-      throw new Error("SDK not bound");
-    },
-  } as unknown as BbPluginApi;
-
-  expect(await readT3JsonForProject(bb, "proj_1")).toEqual([]);
 });

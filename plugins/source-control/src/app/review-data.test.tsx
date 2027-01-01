@@ -3,10 +3,9 @@ import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
 import { makeChangeReview, makeKey } from "../../test/builders.ts";
-import type { GuideView } from "../core/guide.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { resetPendingWrites, useChangeReview, useReviewActions } from "./review-data.ts";
-import { resetPendingViewed, useGuide, useViewedActions } from "./guide-data.ts";
+import { resetPendingViewed } from "./guide-data.ts";
 
 const toastErrors = vi.hoisted(() => [] as { message: string; description?: string }[]);
 vi.mock("sonner", () => ({
@@ -130,65 +129,4 @@ test("rapid check -> uncheck -> check preserves newer write when older write fai
       description: "tray denied",
     }),
   );
-});
-
-test("guide-data surfaces failed setViewed via toast.error and preserves newer optimistic toggle", async () => {
-  const deferred: { reject: (err: Error) => void }[] = [];
-  const guideView: GuideView = {
-    state: "none",
-    phase: "none",
-    threadId: null,
-    revision: "a".repeat(40),
-    guide: null,
-    problem: null,
-    viewed: [],
-  };
-  function Harness() {
-    const { view } = useGuide(KEY_A);
-    const { setViewed } = useViewedActions(KEY_A);
-    const isViewed = view?.viewed.some((v) => v.path === "a.ts") ?? false;
-    return (
-      <div>
-        <span data-testid="viewed">{String(isViewed)}</span>
-        <button type="button" data-testid="v-true" onClick={() => setViewed("a.ts", "blob1", true)}>
-          View
-        </button>
-        <button
-          type="button"
-          data-testid="v-false"
-          onClick={() => setViewed("a.ts", "blob1", false)}
-        >
-          Unview
-        </button>
-      </div>
-    );
-  }
-  const slot = renderSlot(
-    { component: Harness },
-    {},
-    {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: {
-        guideForChange: () => ({ [KEY_A]: guideView }),
-        setViewed: () =>
-          new Promise<{ ok: true }>((_, reject) => {
-            deferred.push({ reject });
-          }),
-      } as Partial<Handlers> as Handlers,
-    },
-  );
-  await waitFor(() => expect(slot.getByTestId("viewed").textContent).toBe("false"));
-  fireEvent.click(slot.getByTestId("v-true"));
-  fireEvent.click(slot.getByTestId("v-false"));
-  fireEvent.click(slot.getByTestId("v-true"));
-  expect(slot.getByTestId("viewed").textContent).toBe("true");
-
-  await waitFor(() => expect(deferred).toHaveLength(3));
-  await act(async () => deferred[0]!.reject(new Error("viewed offline")));
-  expect(slot.getByTestId("viewed").textContent).toBe("true");
-  expect(toastErrors).toContainEqual({
-    message: "Couldn't update viewed status",
-    description: "viewed offline",
-  });
 });

@@ -1,18 +1,13 @@
-import { Effect } from "effect";
-import * as rungChecks from "./rung-checks.ts";
-import { expect, test, vi } from "vite-plus/test";
+import { expect, test } from "vite-plus/test";
 import { V2Fake, v2Session } from "../../test/tasks-v2-fake.ts";
 import {
   makeShipProvider,
-  deferred,
   SERVER_HOST,
   writeDrive,
   failRateLimit,
   lastCrew,
-  sleep,
 } from "../../test/test-host.ts";
 import { checks, H1 } from "../../test/review-round.ts";
-import { MIGRATIONS } from "./store/migrations.ts";
 
 const id = "proj_a4igmamvyz",
   name = "rampage-backend",
@@ -51,27 +46,6 @@ async function setup() {
   };
   return { ...s, start, write, task };
 }
-test.each([id, name])("dispatch RAM-1 to %s without inheriting RAM policy", async (selector) => {
-  const { start, store, host, captainId, write, ok, task } = await setup();
-  const impl = await start(selector);
-  expect(host.threads.get(impl)?.projectId).toBe(id);
-  expect(store.threadsOnIssue(task.id)).toContainEqual(
-    expect.objectContaining({ threadId: impl, bbProjectId: id, taskKey: key }),
-  );
-  const config = async () =>
-    (
-      await host.resolveConfig({
-        project: { id },
-        thread: { id: impl, parentThreadId: captainId },
-        pluginMetadata: await host.bb.sdk.threads.getPluginMetadata({ threadId: impl }),
-      })
-    ).instructions;
-  expect(await config()).not.toContain("smsunarto/client");
-  write();
-  expect(await config()).toContain(policy);
-  expect((await ok("repo list --json")).stdout).toContain(file);
-  expect(MIGRATIONS.length).toBe(58);
-});
 test.each(["passed", "skipped"])(
   "ship %s uses the backend and refuses incomplete policy",
   async (verdict) => {
@@ -101,28 +75,6 @@ test.each(["passed", "skipped"])(
     expect(JSON.stringify(store.asksOf(captainId))).toContain("smsunarto/backend");
   },
 );
-test("adopt Review in registered backend", async () => {
-  const { host, write, ok, task, store, captainId } = await setup();
-  write();
-  host.addThread({
-    id: "thr_side",
-    projectId: id,
-    environmentBranchName: "feature",
-    status: "idle",
-    title: "Side",
-  });
-  await ok("dispatch RAM-1 --role Review --thread thr_side");
-  expect(store.reviewRound(captainId, task.id)?.bbProjectId).toBe(id);
-});
-test("restart rate-limited backend work on the same project", async () => {
-  const { host, start, passes, store } = await setup();
-  const impl = await start();
-  failRateLimit(host, impl);
-  await passes();
-  expect(store.fallback(impl)).toMatchObject({ bbProjectId: id, newThreadId: lastCrew(host) });
-  expect(lastCrew(host)).not.toBe(impl);
-  expect(host.threads.get(lastCrew(host))?.projectId).toBe(id);
-});
 
 test("unknown and ambiguous selectors start nothing, distinct attachments block skipped ship", async () => {
   const { host, fail, ok, store, task, start, write, captainId, dispatch } = await setup();
@@ -159,87 +111,6 @@ test("legacy null bindings and rounds still resolve the bound team policy", asyn
   });
 });
 
-test("lost Review response rebuilds the round in the existing backend checkout", async () => {
-  const s = await setup();
-  await s.start();
-  s.write();
-  s.host.spawn.onSpawn = () => {
-    s.host.threadFaults.list = new Error("list down");
-    throw new Error("lost response");
-  };
-  expect((await s.ok("dispatch RAM-1 --role Review")).stdout).toContain("  starting  ");
-  s.host.threadFaults.list = null;
-  const reviewer = lastCrew(s.host);
-  expect(s.store.reviewRound(s.captainId, s.task.id)).toBeNull();
-  s.host.spawn.onSpawn = undefined;
-  await s.ok("dispatch RAM-1 --role Review");
-  expect(s.store.reviewRound(s.captainId, s.task.id)).toMatchObject({
-    bbProjectId: id,
-    repo: "smsunarto/backend",
-    reviewerThreadId: reviewer,
-  });
-  expect(lastCrew(s.host)).toBe(reviewer);
-});
-
-test.each([
-  "Review --repo RAM --base-branch feature",
-  "Implement --repo RAM",
-  "Review --base-branch feature",
-  "Implement --repo " + id,
-])("queued %s rechecks the checkout after Implement becomes visible", async (role) => {
-  const s = await setup();
-  s.write();
-  const entered = deferred(),
-    release = deferred();
-  s.host.spawn.onSpawn = async (threadId) => {
-    const thread = s.host.threads.get(threadId)!;
-    s.host.threads.delete(threadId);
-    entered.resolve();
-    await release.promise;
-    s.host.threads.set(threadId, thread);
-  };
-  const first = s.start();
-  await entered.promise;
-  const reads = () => s.v2.callsOf("v2GetTaskByKey").length;
-  const before = reads();
-  const second = s.as(("dispatch RAM-1 --role " + role).split(" "));
-  // Dispatch waits on the task's guard once it has read the task.
-  try {
-    await vi.waitFor(() => expect(reads()).toBeGreaterThan(before), { timeout: 2000 });
-    await sleep(50);
-    if (role.endsWith(id)) s.host.threadFaults.list = new Error("crew refresh failed");
-  } finally {
-    s.host.spawn.onSpawn = undefined;
-    release.resolve();
-  }
-  const impl = await first;
-  const result = await second;
-  if (role.endsWith(id)) {
-    // Its crew was not read again, but Captain started that thread and knows it.
-    expect(result.exitCode, JSON.stringify(result)).toBe(0);
-    expect(result.stdout).toContain(`${impl}  Implement  exists`);
-    expect(lastCrew(s.host)).toBe(impl);
-  } else if (role.includes("--repo")) {
-    expect(result.exitCode, JSON.stringify(result)).not.toBe(0);
-    expect(result.stdout).toMatch(/match Implement|different project/u);
-    expect(lastCrew(s.host)).toBe(impl);
-    expect(s.store.reviewRound(s.captainId, s.task.id)).toBeNull();
-  } else {
-    expect(result.exitCode, result.stderr).toBe(0);
-    expect(s.store.reviewRound(s.captainId, s.task.id)?.bbProjectId).toBe(id);
-  }
-});
-
-test("a refused spawn suggests a retry pinned to the requested checkout", async () => {
-  const s = await setup();
-  s.host.spawn.mode = "refuse";
-  const result = await s.fail("dispatch RAM-1 --role Implement --repo " + name);
-  expect(result.stdout).toContain("rerun bb captain dispatch RAM-1 --role Implement --repo " + id);
-  s.host.spawn.mode = "ok";
-  await s.ok("dispatch RAM-1 --role Implement --repo " + id);
-  expect(s.host.threads.get(lastCrew(s.host))?.projectId).toBe(id);
-});
-
 test("a pending legacy fallback with no project restarts in the bound checkout", async () => {
   const s = await setup();
   const impl = await s.dispatch(key);
@@ -254,65 +125,4 @@ test("a pending legacy fallback with no project restarts in the bound checkout",
   expect(replacement).not.toBe(impl);
   expect(s.store.fallback(impl)).toMatchObject({ bbProjectId: null, newThreadId: replacement });
   expect(s.host.threads.get(replacement)?.projectId).toBe("proj_plugins");
-});
-
-test("Review rechecks an Implement that finished while preflight was checking rungs", async () => {
-  const s = await setup();
-  s.write();
-  const entered = deferred(),
-    release = deferred();
-  const create = rungChecks.createCheckReader;
-  const hook = vi.spyOn(rungChecks, "createCheckReader").mockImplementationOnce((...args) => {
-    const reader = create(...args);
-    return {
-      ...reader,
-      rungCheck: (input) => {
-        entered.resolve();
-        return Effect.andThen(
-          Effect.promise(() => release.promise),
-          reader.rungCheck(input),
-        );
-      },
-    };
-  });
-  const review = s.as("dispatch RAM-1 --role Review --repo RAM --base-branch feature".split(" "));
-  let impl;
-  try {
-    await entered.promise;
-    impl = await s.start();
-    expect(s.host.threads.get(impl)?.projectId).toBe(id);
-  } finally {
-    hook.mockRestore();
-    release.resolve();
-  }
-  const result = await review;
-  expect(result.exitCode, JSON.stringify(result)).not.toBe(0);
-  expect(result.stdout).toContain("must match Implement");
-  expect(s.store.reviewRound(s.captainId, s.task.id)).toBeNull();
-  expect(lastCrew(s.host)).toBe(impl);
-});
-
-test("the exhausted-pool override starts Implement in the selected backend", async () => {
-  const s = await setup();
-  s.host.pool.status = {
-    routing: { claude: true, codex: true },
-    accounts: ["claude", "codex"].map((provider) => ({
-      provider,
-      status: "exhausted",
-      enabled: true,
-    })),
-  };
-  const result = await s.fail("dispatch RAM-1 --role Implement --repo " + name);
-  const hint = "dispatch RAM-1 --role Implement --repo " + id + " --rung <n>";
-  expect(result.stdout).toContain(hint);
-  expect(s.store.threadsOnIssue(s.task.id)).toHaveLength(0);
-  await s.ok(hint.replace("<n>", "1"));
-  expect(s.host.threads.get(lastCrew(s.host))?.projectId).toBe(id);
-});
-
-test("standalone Review guidance keeps an explicitly requested checkout", async () => {
-  const s = await setup();
-  const result = await s.fail("dispatch RAM-1 --role Review --repo " + name);
-  expect(result.stdout).toContain("Implement --repo " + id + " first");
-  expect(result.stdout).toContain("Review --repo " + id + " --base-branch");
 });

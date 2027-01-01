@@ -7,7 +7,7 @@ const MINUTE = 60_000;
 export const NOW = Date.UTC(2026, 11, 29, 18, 0, 0);
 
 /** An hour that wanders around `base` the same way every time. */
-export function hour(base: number, swing: number, seed: number, from = 0): (number | null)[] {
+function hour(base: number, swing: number, seed: number, from = 0): (number | null)[] {
   return Array.from({ length: HISTORY_STEPS }, (_, step) => {
     if (step < from) return null;
     const wave =

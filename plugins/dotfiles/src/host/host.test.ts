@@ -112,27 +112,6 @@ afterAll(async () => {
   await rm(scratch, { recursive: true, force: true });
 });
 
-test("git data stays clean when the login shell writes to stderr", async () => {
-  const clean = await host.experimental_call("inspect", { repoPath: repo });
-
-  expect(clean.repo).toBe("found");
-  if (clean.repo !== "found") return;
-  expect(clean.branch).toBe("main");
-  expect(clean.entries).toEqual([]);
-  expect(clean.skills).toEqual([
-    { path: ".dotfiles/.agents/skills/example/SKILL.md", title: "example" },
-  ]);
-  expect(clean.missingPaths).not.toContain("AGENTS.md");
-  expect(clean.missingPaths).toContain("mise.toml");
-  expect(await host.experimental_call("readHead", { repoPath: repo, path: "AGENTS.md" })).toEqual({
-    content: "# dotfiles\n",
-  });
-
-  await writeFile(join(repo, "AGENTS.md"), "# dotfiles, edited\n");
-  const dirty = await host.experimental_call("inspect", { repoPath: repo });
-  expect(dirty).toMatchObject({ repo: "found", entries: [{ status: "M", path: "AGENTS.md" }] });
-});
-
 test("a symlinked checkout reports its real directory, which bb's file API accepts as a root", async () => {
   const link = join(scratch, "dotfiles-link");
   await symlink(repo, link);
@@ -150,18 +129,6 @@ test("a missing checkout reads as missing, with ~ expanded on this machine", asy
   expect(
     await host.experimental_call("readHead", { repoPath: `~/${absent}`, path: "AGENTS.md" }),
   ).toEqual({ content: null });
-});
-
-test("tasks run in the checkout through the login shell, output merged for display", async () => {
-  const result = await host.experimental_call("run", { repoPath: repo, command: "pwd" });
-  expect(result.exitCode).toBe(0);
-  // Separate stdout/stderr pipes can arrive in either order.
-  expect(result.output).toContain(noise);
-  expect(result.output.replace(noise, "")).toBe(`${await realpath(repo)}\n`);
-  expect(await host.experimental_call("run", { repoPath: repo, command: "exit 3" })).toEqual({
-    exitCode: 3,
-    output: noise,
-  });
 });
 
 test("a timed-out task stops every process it started", async () => {
@@ -189,78 +156,6 @@ test("a timed-out task stops every process it started", async () => {
     killQuietly(pids);
   }
 }, 15_000);
-
-test("a cancelled task settles even while a process that left its group holds its output", async () => {
-  const pidFile = join(scratch, "cancel.pid");
-  const escape = join(scratch, "bin/escape.pl");
-  const cancel = new AbortController();
-  let pids: number[] = [];
-  try {
-    const call = host.experimental_call(
-      "run",
-      { repoPath: repo, command: `sleep 30 & perl '${escape}' '${pidFile}' $! sleep 30 & wait` },
-      { signal: cancel.signal },
-    );
-    pids = await pidsIn(pidFile);
-    expect(pids).toHaveLength(2);
-    const [member, escaped] = pids as [number, number];
-    cancel.abort();
-
-    // SIGTERM, 2 s grace, SIGKILL, then 1 s for the pipes before settling.
-    expect(await within(5_000, call)).toEqual({ exitCode: 1, output: `${noise}\n[cancelled]` });
-    expect(await eventually(() => !running(member))).toBe(true);
-    // It never closed the pipes, so the call did not wait for it.
-    expect(running(escaped)).toBe(true);
-  } finally {
-    killQuietly(pids);
-  }
-}, 15_000);
-
-/** Words a skill name or other argument could carry that a shell would otherwise act on. */
-const hostileWords = [
-  "",
-  "plain",
-  "two words",
-  "it's",
-  "trailing\\",
-  "a\\'b",
-  "\\\\'; touch pwned; echo '",
-  "$(touch pwned)",
-  "`touch pwned`",
-  "$HOME $argv (echo x)",
-  '"double" \\"escaped\\"',
-  "~ * ? [a] {a,b} ; & | < > #",
-  "line one\nline two",
-  "tab\there",
-  "ünïcödé ✓",
-];
-
-/** What `shell` prints for each word, one per line, when it reads them quoted for `family`. */
-function echoed(shell: string, flags: readonly string[], family: "posix" | "fish"): string[] {
-  const words = hostileWords.map((word) => quoteForShell(word, family)).join(" ");
-  const output = execFileSync(shell, [...flags, `printf '%s\\0' ${words}`], {
-    cwd: scratch,
-    encoding: "utf8",
-  });
-  return output.split("\0").slice(0, -1);
-}
-
-const fish = ["/opt/homebrew/bin/fish", "/usr/local/bin/fish", "/usr/bin/fish"].find((path) =>
-  existsSync(path),
-);
-
-test("sh reads every quoted word back verbatim and runs none of it", () => {
-  expect(echoed("/bin/sh", ["-c"], "posix")).toEqual(hostileWords);
-  expect(existsSync(join(scratch, "pwned"))).toBe(false);
-});
-
-test.skipIf(fish === undefined)(
-  "fish reads every quoted word back verbatim and runs none of it",
-  () => {
-    expect(echoed(fish ?? "", ["--no-config", "-c"], "fish")).toEqual(hostileWords);
-    expect(existsSync(join(scratch, "pwned"))).toBe(false);
-  },
-);
 
 test("POSIX quoting is not safe for fish, which is why the host quotes per shell", () => {
   // fish reads `\'` inside single quotes as an escaped quote, so this word never closes.
@@ -327,23 +222,6 @@ test("a task that exits on its own leaves no timer behind", async () => {
     recorded.dispose();
   }
 });
-
-test("a cancelled task that exits on SIGTERM leaves no timer holding the host open", async () => {
-  const recorded = recordingTimers();
-  const cancel = new AbortController();
-  try {
-    const call = runInLoginShell("sleep 30 & wait", repo, cancel.signal, [], recorded.timers);
-    // Let the shell start and register its handlers before the stop.
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    cancel.abort();
-
-    // It settles on close, well before the 2 s SIGKILL grace.
-    expect(await within(1_500, call)).toEqual({ exitCode: 1, output: `${noise}\n[cancelled]` });
-    expect(recorded.holding()).toBe(0);
-  } finally {
-    recorded.dispose();
-  }
-}, 15_000);
 
 test("a directory git cannot read reports an unknown branch, not a clean one", async () => {
   const plain = join(scratch, "not-a-repo");

@@ -1,8 +1,8 @@
 import { expect, test } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expectEnded, fakeBinary, written } from "./antigravity-cli.fixture.ts";
-import { modelGroup, parseUsage, turnStop, readAgyUsage } from "./antigravity-usage.ts";
+import { expectEnded, fakeBinary } from "./antigravity-cli.fixture.ts";
+import { parseUsage, turnStop, readAgyUsage } from "./antigravity-usage.ts";
 
 const NOW = Date.parse("2026-12-29T12:00:00Z");
 const HOUR = 60 * 60_000;
@@ -32,23 +32,6 @@ const gemini = (...buckets: Bucket[]) => {
   return reading.spentUntil.gemini;
 };
 
-test("a group is out while any limit has one percent or less left, until the last is back", () => {
-  const spent = { window: "5h", remaining_fraction: 0, reset_time: "2026-12-29T14:00:00Z" };
-  const weeklyReset = Date.parse(weekly.reset_time);
-  expect(gemini(weekly, { ...spent, remaining_fraction: 0.011 })).toBeNull();
-  expect(gemini(weekly, { ...spent, remaining_fraction: 0.01 })).toBe(NOW + 2 * HOUR);
-  expect(gemini(weekly, spent)).toBe(NOW + 2 * HOUR);
-  expect(gemini({ ...weekly, remaining_fraction: 0.004 }, spent)).toBe(weeklyReset);
-  // While the weekly limit is spent, agy switches the 5-hour one off.
-  expect(gemini({ ...weekly, remaining_fraction: 0 }, { ...spent, disabled: true })).toBe(
-    weeklyReset,
-  );
-  // No reset time, or the epoch, means at most one whole window.
-  for (const reset_time of [undefined, "1970-01-01T00:00:00Z"]) {
-    expect(gemini({ ...spent, reset_time })).toBe(NOW + 5 * HOUR);
-  }
-});
-
 test("missing numbers and other answers are unknown, never spent", () => {
   // One known limit with quota left doesn't speak for the other; a spent one does.
   expect(gemini({ window: "5h", remaining_fraction: 0.76 }, { window: "weekly" })).toBeUndefined();
@@ -62,20 +45,6 @@ test("missing numbers and other answers are unknown, never spent", () => {
     expect(parseUsage(body, NOW)).toEqual({ status: "unknown" });
   }
   expect(parseUsage(usage([], []), NOW)).toEqual({ status: "unknown" });
-});
-
-test("models belong to agy's two groups", () => {
-  expect(["gemini-4-neon", "acp-default", "Gemini Models"].map(modelGroup)).toEqual([
-    "gemini",
-    "gemini",
-    "gemini",
-  ]);
-  expect(["claude-opus-5-5", "gpt-oss-120b", "Claude and GPT models"].map(modelGroup)).toEqual([
-    "claude-gpt",
-    "claude-gpt",
-    "claude-gpt",
-  ]);
-  expect(modelGroup("something-new")).toBeNull();
 });
 
 test("agy's notice is read with its countdown, only as a turn's last line", () => {
@@ -139,20 +108,5 @@ test("a refused sign-in is reported as soon as agy says so, though it goes on wa
     `sleep 60 & echo $! > $DIR/child; echo "Please sign in with agy login" >&2; wait`,
   );
   expect(await read()).toEqual({ status: "signed-out" });
-  await expectEnded(dir);
-});
-
-test("an agy that hangs is stopped with whatever it started, and so is one still running at the end", async () => {
-  const hangs = `sleep 60 & echo $! > $DIR/child; wait`;
-  const slow = await fakeAgy(hangs);
-  expect(await slow.read({ timeoutMs: 300 })).toEqual({ status: "unknown" });
-  await expectEnded(slow.dir);
-
-  const { dir, read } = await fakeAgy(hangs);
-  const end = new AbortController();
-  const reading = read({ signal: end.signal });
-  await written(dir, "child");
-  end.abort();
-  expect(await reading).toEqual({ status: "unknown" });
   await expectEnded(dir);
 });

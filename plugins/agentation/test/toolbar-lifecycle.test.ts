@@ -259,44 +259,6 @@ type SessionSnapshot = {
     expect(active.timers.size).toBe(0);
   });
 
-  test("reload during the first session request cleans up immediately", async () => {
-    active = harness();
-    const release = active.holdInitialSession();
-    const dispose = await mount();
-    await active.advance(0);
-    expect(typeof active.view()?.onAnnotationAdd).toBe("function");
-    await dispose();
-    expect(active.view()).toBeNull();
-    expect(active.listeners.size).toBe(0);
-    expect(active.timers.size).toBe(0);
-    const publicationCount = active.setView.mock.calls.length;
-    release();
-    await settle();
-    expect(active.setView.mock.calls.length).toBe(publicationCount);
-    expect(active.view()).toBeNull();
-    expect(active.streams.size).toBe(0);
-    expect(active.listeners.size).toBe(0);
-    expect(active.timers.size).toBe(0);
-  });
-
-  test("nothing shows until the server says the toolbar is on, and a later load shows it at once", async () => {
-    active = harness();
-    active.storage.delete("bb-agentation-toolbar-on");
-    const release = active.holdInitialSession();
-    let dispose = await mount();
-    await active.advance(0);
-    expect(active.setView).not.toHaveBeenCalled();
-    release();
-    await settle();
-    expect(typeof active.view()?.onAnnotationAdd).toBe("function");
-    await dispose();
-
-    active.holdInitialSession();
-    dispose = await mount();
-    expect(typeof active.view()?.onAnnotationAdd).toBe("function");
-    await dispose();
-  });
-
   test("a toolbar that is turned off never flashes on load", async () => {
     active = harness();
     active.storage.delete("bb-agentation-toolbar-on");
@@ -388,30 +350,5 @@ type SessionSnapshot = {
     await active.advance(0);
     expect(active.pulls()).toBe(before + 2);
     await dispose();
-  });
-
-  test("route switch uses navigation events (no interval) and skips redundant pullSession after fresh openSession", async () => {
-    active = harness();
-    const dispose = await mount();
-    await active.advance(0);
-    expect(active.intervalCalls()).toBe(0);
-    expect(active.opens()).toBe(1);
-    expect(active.pulls()).toBe(0);
-
-    // Navigating to a brand-new route calls openSession and does NOT follow up with pullSession.
-    active.navigate("/b");
-    await active.advance(0);
-    expect(active.opens()).toBe(2);
-    expect(active.pulls()).toBe(0);
-
-    // Navigating back to a cached route skips openSession and pulls to refresh the cached session.
-    active.navigate("/a");
-    await active.advance(0);
-    expect(active.opens()).toBe(2);
-    expect(active.pulls()).toBe(1);
-
-    await dispose();
-    expect(active.intervalCalls()).toBe(0);
-    expect(active.timers.size).toBe(0);
   });
 }

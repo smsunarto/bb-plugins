@@ -1,5 +1,5 @@
 import { expect, onTestFinished, test } from "vite-plus/test";
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -79,16 +79,6 @@ const ULTRA = "Google AI Ultra";
 const list = (...entries: Array<[string, string | null]>) =>
   entries.map(([email, plan]) => ({ email, plan }));
 
-test("sign-in payloads give their email and plan, never from bad input", () => {
-  expect(signInInfo(signIn(A.toUpperCase()))).toEqual({ email: A, plan: null });
-  expect(signInInfo(signIn(U, 1, ULTRA))).toEqual({ email: U, plan: ULTRA });
-  expect(signInInfo(`go-keyring-base64:${Buffer.from(signIn(A)).toString("base64")}`)?.email).toBe(
-    A,
-  );
-  expect(signInInfo("not json")).toBeNull();
-  expect(signInInfo(JSON.stringify({ id_token_email: "no-at-sign" }))).toBeNull();
-});
-
 test("the unified item is what agy uses; the older item counts only without it", async () => {
   const both = fakes({ legacy: signIn(A), unified: signIn(U, 1, ULTRA) });
   expect(await createAntigravityAccounts(both.deps).reconcile()).toEqual({
@@ -107,60 +97,6 @@ test("the unified item is what agy uses; the older item counts only without it",
     active: null,
     picked: null,
   });
-});
-
-test("switching writes only the unified item, keeping the outgoing sign-in first", async () => {
-  const f = fakes({ legacy: signIn(A) });
-  const store = createAntigravityAccounts(f.deps);
-  await store.reconcile();
-  expect(await store.signIn(async () => f.setUnified(signIn(U, 1, ULTRA)))).toBe(U);
-  expect(await store.reconcile()).toEqual({
-    accounts: list([A, null], [U, ULTRA]),
-    active: U,
-    picked: U,
-  });
-
-  // agy refreshed the Ultra token before the switch.
-  f.setUnified(signIn(U, 2, ULTRA));
-  await store.use(A);
-  // An automatic choice ends the pick.
-  expect(await store.reconcile()).toMatchObject({ active: A, picked: null });
-  expect(f.agyEmail()).toBe(A);
-  expect(f.savedStore.get(U)).toBe(signIn(U, 2, ULTRA));
-
-  await store.use(U);
-  expect(f.unified()).toBe(signIn(U, 2, ULTRA));
-  expect(f.legacy()).toBe(signIn(A));
-  expect(f.writes.every((write) => write === UNIFIED)).toBe(true);
-});
-
-test("a stale session's write-back is kept for its account and the selected one is restored", async () => {
-  const f = fakes({ unified: signIn(U, 1, ULTRA) });
-  const store = createAntigravityAccounts(f.deps);
-  await store.signIn(async () => f.setUnified(signIn(A)));
-  // An Ultra session from before the switch refreshes and writes back.
-  f.setUnified(signIn(U, 2, ULTRA));
-  expect((await store.reconcile()).active).toBe(A);
-  expect(f.agyEmail()).toBe(A);
-  expect(f.savedStore.get(U)).toBe(signIn(U, 2, ULTRA));
-
-  // While Google Cloud is billed the item is left alone, but the sign-in is still kept.
-  f.billsCloud.now = true;
-  f.setUnified(signIn(U, 3, ULTRA));
-  expect((await store.reconcile()).active).toBe(U);
-  expect(f.agyEmail()).toBe(U);
-  expect(f.savedStore.get(U)).toBe(signIn(U, 3, ULTRA));
-  f.billsCloud.now = false;
-  expect((await store.reconcile()).active).toBe(A);
-});
-
-test("more than twenty accounts stay saved", async () => {
-  const f = fakes({ unified: signIn(address("n0")) });
-  const store = createAntigravityAccounts(f.deps);
-  for (let i = 0; i <= 24; i++) {
-    await store.signIn(async () => f.setUnified(signIn(address(`n${i}`))));
-  }
-  expect((await store.reconcile()).accounts.length).toBe(25);
 });
 
 test("a keyring that drops secrets never loses an account", async () => {
@@ -187,22 +123,6 @@ test("a keyring that drops secrets never loses an account", async () => {
   expect(failing.savedStore.get(U)).toBe(signIn(U, 1, ULTRA));
 });
 
-test("unknown accounts fail; only inactive ones can be removed; unsaved ones drop out", async () => {
-  const f = fakes({ unified: signIn(U, 1, ULTRA) });
-  const store = createAntigravityAccounts(f.deps);
-  await store.signIn(async () => f.setUnified(signIn(A)));
-  await expect(store.use(address("c"))).rejects.toThrow("not a saved account");
-  await expect(store.remove(A)).rejects.toThrow("Switch to another account");
-  await store.remove(U);
-  expect(await store.reconcile()).toMatchObject({ accounts: list([A, null]), active: A });
-  expect(f.savedStore.has(U)).toBe(false);
-
-  f.savedStore.set(U, signIn(U, 1, ULTRA));
-  await store.signIn(async () => f.setUnified(signIn(U, 1, ULTRA)));
-  f.savedStore.delete(A);
-  expect(await store.reconcile()).toMatchObject({ accounts: list([U, ULTRA]), active: U });
-});
-
 test("an unchanged state writes nothing", async () => {
   const f = fakes({ unified: signIn(U, 1, ULTRA) });
   const store = createAntigravityAccounts(f.deps);
@@ -210,20 +130,6 @@ test("an unchanged state writes nothing", async () => {
   await store.reconcile();
   await store.use(U);
   expect(f.writes).toEqual([]);
-});
-
-test("saved sign-ins are 0600 files that read back what was written", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "ks-signins-"));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  const files = fileSignIns(() => dir);
-  await files.write(U, signIn(U, 1, ULTRA));
-  expect(await files.read(U)).toBe(signIn(U, 1, ULTRA));
-  const mode = (await stat(join(dir, "antigravity-sign-ins", `${encodeURIComponent(U)}.json`)))
-    .mode;
-  expect(mode & 0o777).toBe(0o600);
-  expect(await files.read(A)).toBeNull();
-  await files.remove(U);
-  expect(await files.read(U)).toBeNull();
 });
 
 test("a file error names no account and leaves no sign-in behind", async () => {

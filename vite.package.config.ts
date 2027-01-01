@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
@@ -21,7 +22,7 @@ export const tests = {
   isolate: true,
   testTimeout: 30_000,
   hookTimeout: 60_000,
-  maxWorkers: 4,
+  maxWorkers: Math.min(8, availableParallelism()),
   allowOnly: !process.env.CI,
 };
 

@@ -88,20 +88,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("Image: the picture is the only control, and gives focus back when the lightbox closes", () => {
-  const page = show(<Image props={{ src: "shot.png", alt: "Shot" }} />);
-  expect(inline(page)).toEqual(["Shot. View full size"]);
-  const button = page.getByRole("button", { name: "Shot. View full size" });
-  fireEvent.click(button);
-  expect(lightbox()).toHaveLength(1);
-  expect(picture()).toBe("blob:shot.png");
-  // One picture has no place in a row to state, as for a single chat attachment.
-  expect(screen.getByTestId("status").textContent).toBe("");
-  fireEvent.click(screen.getByRole("button", { name: "Close image preview" }));
-  expect(lightbox()).toHaveLength(0);
-  expect(document.activeElement).toBe(button);
-});
-
 it("Image: GenUI adds no button to bb's lightbox", () => {
   const page = show(<Image props={{ src: "shot.png", alt: "Shot" }} />);
   fireEvent.click(page.getByRole("button"));

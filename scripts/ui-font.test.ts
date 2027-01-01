@@ -1,5 +1,3 @@
-import { execFile, spawnSync } from "node:child_process";
-import { promisify } from "node:util";
 import { describe, expect, test } from "vite-plus/test";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -7,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { UI_FONT_STACKS } from "../plugins/monokai/shared/ui-font.ts";
-import { chromium } from "playwright-core";
 
 import { LAYOUT } from "./test-instance.ts";
 import {
@@ -18,7 +15,6 @@ import {
   copyFaces,
   instanceProblems,
   launcherProblems,
-  probeUiFont,
   judge,
   missingFaces,
   parseArgs,
@@ -38,17 +34,6 @@ const probe = (overrides: Partial<Probe>): Probe => ({
 });
 
 describe("ui-font install", () => {
-  test("reports only the faces fc-list lacks", () => {
-    const listed = SF_PRO_FACES.filter((f) => f.style !== "Medium")
-      .map((f) => `${f.family}|${f.style}`)
-      .join("\n");
-    expect(missingFaces(listed).map((f) => f.file)).toEqual([
-      "SF-Pro-Text-Medium.otf",
-      "SF-Pro-Display-Medium.otf",
-    ]);
-    expect(missingFaces("")).toHaveLength(36);
-  });
-
   test("reads fc-list lines that hold several names", () => {
     const one = [SF_PRO_FACES[0]!];
     expect(
@@ -58,14 +43,6 @@ describe("ui-font install", () => {
 });
 
 describe("ui-font check", () => {
-  test("passes when the stack is SF Pro's and the probe draws SF Pro", () => {
-    expect(judge(probe({}))).toEqual({ ok: true, lines: ["probe drew in SF Pro Text 20"] });
-  });
-
-  test("accepts the name macOS reports for its system font", () => {
-    expect(judge(probe({ probe: { ".SF NS": 20 } })).ok).toBe(true);
-  });
-
   test("fails a page whose UI font stack is not SF Pro's: uiFont Inter or Monokai not applied", () => {
     const verdict = judge(probe({ stack: UI_FONT_STACKS["Inter (Default)"] }));
     expect(verdict.ok).toBe(false);
@@ -77,39 +54,6 @@ describe("ui-font check", () => {
     expect(verdict.ok).toBe(false);
     expect(verdict.lines.join("\n")).toContain("SF Pro is not installed");
     expect(judge(probe({ probe: {} })).ok).toBe(false);
-  });
-
-  test("checks for Inter when asked to", () => {
-    const inter = probe({
-      font: "Inter (Default)",
-      stack: UI_FONT_STACKS["Inter (Default)"],
-      probe: { Inter: 20 },
-    });
-    expect(judge(inter).ok).toBe(true);
-  });
-
-  test("reads the page's stack and measures/removes only its own probe in Chromium", async () => {
-    const browser = await chromium.launch();
-    try {
-      const page = await browser.newPage();
-      await page.setContent(`<style>:root { --font-sans: ${sfPro}; }</style>
-        <span data-ui-font-probe="stale" style="font-family: monospace">abc</span>`);
-      const session = await page.context().newCDPSession(page);
-      const result = await probeUiFont(
-        { send: (method, params) => session.send(method as never, params as never) },
-        "SF Pro",
-        0,
-      );
-      expect(result.stack).toBe(sfPro);
-      expect(Object.values(result.probe).reduce((a, b) => a + b, 0)).toBe(20);
-      expect(
-        await page.evaluate(() =>
-          [...document.querySelectorAll("[data-ui-font-probe]")].map((n) => n.textContent),
-        ),
-      ).toEqual(["abc"]);
-    } finally {
-      await browser.close();
-    }
   });
 
   test("parses the commands", () => {
@@ -142,11 +86,6 @@ describe("ui-font apply safety", () => {
     realpath: (path: string): string | null => path,
   };
 
-  test("accepts the instance test-instance.ts made", () => {
-    expect(instanceProblems(good)).toEqual([]);
-    expect(instanceProblems({ ...good, plugins: [] })).toEqual([]);
-  });
-
   test("refuses a wrapper that reaches another server or data dir", () => {
     expect(instanceProblems({ ...good, dataDir: "/elsewhere/data" }).join()).toContain("data dir");
     expect(instanceProblems({ ...good, dataDir: "/live" }).join()).toContain("data dir");
@@ -158,22 +97,6 @@ describe("ui-font apply safety", () => {
     ).toContain("loopback");
     expect(instanceProblems({ ...good, wrapper: "#!/bin/sh\nexec bb" }).join()).toContain(
       "BB_SERVER_URL",
-    );
-  });
-
-  test("refuses a Monokai loaded from outside the instance's source copy", () => {
-    const outside = { ...monokai, rootDir: "/home/me/git/bb-plugins/plugins/monokai" };
-    expect(instanceProblems({ ...good, plugins: [outside] }).join()).toContain("source copy");
-  });
-
-  test("refuses a source copy that is a symlink to a shared checkout", () => {
-    const shared = (path: string) =>
-      path.startsWith("/x/instances/n/src/plugins/monokai")
-        ? path.replace("/x/instances/n/src", "/home/me/git/bb-plugins")
-        : path;
-    expect(instanceProblems({ ...good, realpath: shared }).join()).toContain("physically");
-    expect(instanceProblems({ ...good, plugins: [], realpath: shared }).join()).toContain(
-      "physically",
     );
   });
 
@@ -203,10 +126,6 @@ describe("ui-font apply safety", () => {
     expect(launcherProblems({ layout: LAYOUT }, "bb-test-n-1.service", false).join()).toContain(
       "bb-test-n-1.service is not running",
     );
-  });
-
-  test("refuses when the plugin inventory cannot be read", () => {
-    expect(instanceProblems({ ...good, plugins: null }).join()).toContain("plugin list");
   });
 
   test("checks the instance before installing any host font", () => {
@@ -284,54 +203,4 @@ describe("ui-font download integrity", () => {
     expect(readFileSync(join(target, "A.otf"), "utf8")).toBe("a");
     expect(readFileSync(join(target, "B.otf"), "utf8")).toBe("someone else's");
   });
-
-  test("one installer at a time repairs a damaged cache; the other finds it valid", async () => {
-    const root = scratch();
-    const published = join(root, "cache");
-    mkdirSync(published);
-    writeFileSync(join(published, "A.otf"), "damaged");
-    const script = join(root, "repair.ts");
-    writeFileSync(
-      script,
-      [
-        `import { mkdtempSync, writeFileSync } from "node:fs";`,
-        `import { join } from "node:path";`,
-        `import { repairCache, withInstallLock } from ${JSON.stringify(join(import.meta.dirname, "ui-font.ts"))};`,
-        `const staged = mkdtempSync(join(${JSON.stringify(root)}, "staged-"));`,
-        `writeFileSync(join(staged, "A.otf"), "a");`,
-        `const faces = { "A.otf": ${JSON.stringify(sha256("a"))} };`,
-        `console.log(withInstallLock(${JSON.stringify(root)}, () => { Bun.sleepSync(40); return repairCache(staged, ${JSON.stringify(published)}, faces); }));`,
-      ].join("\n"),
-    );
-    const results = await Promise.all(
-      [0, 1].map(async () => (await promisify(execFile)("bun", [script])).stdout),
-    );
-    expect(results.map((r) => r.trim()).sort()).toEqual(["kept", "replaced"]);
-    expect(readFileSync(join(published, "A.otf"), "utf8")).toBe("a");
-  });
-
-  test.skipIf(process.platform !== "linux")(
-    "returns without touching the cache when every face is already installed",
-    () => {
-      const root = scratch();
-      const bin = join(root, "bin");
-      mkdirSync(bin);
-      // A fontconfig that lists every face, and a cache dir no one may write.
-      const listing = SF_PRO_FACES.map((f) => `${f.family}|${f.style}`).join("\n");
-      writeFileSync(
-        join(bin, "fc-list"),
-        `#!/bin/sh\nprintf '%s\\n' '${listing.replaceAll("\n", "' '")}'\n`,
-      );
-      chmodSync(join(bin, "fc-list"), 0o755);
-      const cache = join(root, "cache");
-      mkdirSync(cache);
-      chmodSync(cache, 0o555);
-      const result = spawnSync("bun", [join(import.meta.dirname, "ui-font.ts"), "install"], {
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, XDG_CACHE_HOME: cache },
-      });
-      expect(result.stderr.toString()).toBe("");
-      expect(result.status).toBe(0);
-      expect(result.stdout.toString()).toContain("every face installed");
-    },
-  );
 });

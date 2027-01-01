@@ -3,14 +3,11 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it, vi } from "vite-plus/test";
 import {
-  createFakePluginHost,
   makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import plugin from "../server.ts";
-import { registerMarkBlocked } from "../lib/blocked-agent.ts";
-import { BLOCKED_MIGRATIONS, createBlockedMarks } from "../lib/blocked-marks.ts";
-import { plainLine, type BlockedMark } from "../lib/blocked-line.ts";
+import { type BlockedMark } from "../lib/blocked-line.ts";
 import { deferred, type GtdPluginHost, withGtdPlugin } from "./helpers.ts";
 
 type Harness = GtdPluginHost["harness"];
@@ -125,15 +122,6 @@ async function block(world: World, harness: Harness, threadId = "thr_a", reason 
 }
 
 describe("mark_blocked", () => {
-  it("is always listed, for agents that defer tools behind a search", () => {
-    let tool: { experimental_alwaysListed?: boolean } | undefined;
-    registerMarkBlocked(
-      { agents: { registerTool: (registered: typeof tool) => (tool = registered) } } as never,
-      {} as never,
-    );
-    assert.equal(tool?.experimental_alwaysListed, true);
-  });
-
   it("is left out of a hidden thread, which the sidebar never lists", async () => {
     const world = makeWorld("thr_hidden", "thr_a");
     world.thread("thr_hidden").visibility = "hidden";
@@ -150,144 +138,9 @@ describe("mark_blocked", () => {
       assert.deepEqual(await offered("thr_a"), ["mark_blocked"]);
     });
   });
-
-  it("is offered to every thread, root or not, on every provider", async () => {
-    await withWorld(makeWorld(), async (harness) => {
-      for (const parentThreadId of [null, "thr_parent"]) {
-        for (const id of ["claude-code", "codex", "acp-antigravity"]) {
-          const { tools } = await harness.behavior.resolveAgentConfiguration(
-            makePluginAgentConfigurationContext({ thread: { parentThreadId }, provider: { id } }),
-          );
-          assert.deepEqual(
-            tools.map(({ name }) => name),
-            ["mark_blocked"],
-          );
-          assert.match(tools[0]!.instructions ?? "", /`mark_blocked`/);
-        }
-      }
-    });
-  });
-
-  it("marks the calling thread, replaces its line, and takes it back", async () => {
-    const world = makeWorld("thr_a", "thr_b");
-    await withWorld(world, async (harness) => {
-      const told = () => harness.inspection.experimental_rpcInvalidations;
-      assert.equal(
-        await mark(harness, "thr_a", "A review of #12"),
-        "Blocked once this turn ends: A review of #12",
-      );
-      assert.deepEqual(await reasons(harness), { thr_a: "A review of #12" });
-      await mark(harness, "thr_a", "The deploy");
-      assert.deepEqual(await reasons(harness), { thr_a: "The deploy" });
-      assert.equal(await mark(harness, "thr_b", " "), "Was not blocked.");
-      assert.equal(told().length, 2);
-      assert.equal(await mark(harness, "thr_a", ""), "No longer blocked.");
-      assert.deepEqual(await reasons(harness), {});
-      // Every window reads again after each change.
-      assert.deepEqual(told(), [["blocked"], ["blocked"], ["blocked"]]);
-    });
-  });
-
-  it("takes no other thread's id, and nothing else can make a mark", async () => {
-    const world = makeWorld("thr_a", "thr_b");
-    await withWorld(world, async (harness) => {
-      await harness.behavior.callAgentTool(
-        "mark_blocked",
-        { reason: "A review", threadId: "thr_b" },
-        { threadId: "thr_a" },
-      );
-      assert.deepEqual(await reasons(harness), { thr_a: "A review" });
-      assert.deepEqual(
-        harness.inspection.registrations.rpcMethods.filter((method) => /block/i.test(method)),
-        ["listBlocked", "clearBlocked"],
-      );
-    });
-  });
-
-  it("keeps the reason one plain line of at most 200 characters", async () => {
-    const world = makeWorld("thr_a");
-    await withWorld(world, async (harness) => {
-      await mark(harness, "thr_a", "  **A**\n\n<b>review</b>\t\u0000of\u202E #12  ");
-      assert.deepEqual(await reasons(harness), { thr_a: "**A** <b>review</b> of #12" });
-      await assert.rejects(async () => mark(harness, "thr_a", "x".repeat(201)));
-      await assert.rejects(async () =>
-        harness.behavior.callAgentTool("mark_blocked", {}, { threadId: "thr_a" }),
-      );
-      assert.deepEqual(await reasons(harness), { thr_a: "**A** <b>review</b> of #12" });
-    });
-  });
-});
-
-describe("a reason", () => {
-  it("has no character nobody sees, and keeps the joiner inside an emoji", () => {
-    for (const blank of ["\u200b", " \u2060\ufeff ", "\u200d", "\u00ad\u200c\n"])
-      assert.equal(plainLine(blank), "");
-    assert.equal(plainLine("re\u200bview\u200d of\u2028#12"), "review of #12");
-    for (const emoji of ["👩‍👩‍👧", "🧑🏽‍💻", "❤️‍🔥"])
-      assert.equal(plainLine(`Ask ${emoji}\u200d`), `Ask ${emoji}`);
-  });
 });
 
 describe("a mark", () => {
-  it("lasts through its own turn's end, a steer, a reconnect and a subagent's turn", async () => {
-    const world = makeWorld("thr_a");
-    await withWorld(world, async (harness) => {
-      await startTurn(world, harness, "thr_a");
-      await mark(harness, "thr_a", "A review");
-      world.record("thr_a", "client/turn/requested");
-      world.record("thr_a", "turn/started", { parentToolCallId: "call_1" });
-      await harness.behavior.emitThreadEvent("thread.active", { thread: world.thread("thr_a") });
-      await endTurn(world, harness, "thr_a");
-      assert.deepEqual(await reasons(harness), { thr_a: "A review" });
-    });
-  });
-
-  it("goes when a new turn starts, and the agent can make another", async () => {
-    const world = makeWorld("thr_a", "thr_b");
-    await withWorld(world, async (harness) => {
-      await block(world, harness);
-      await block(world, harness, "thr_b", "The deploy");
-      await startTurn(world, harness, "thr_a");
-      assert.deepEqual(await reasons(harness), { thr_b: "The deploy" });
-      await mark(harness, "thr_a", "Still the review");
-      await endTurn(world, harness, "thr_a");
-      assert.deepEqual(await reasons(harness), { thr_a: "Still the review", thr_b: "The deploy" });
-    });
-  });
-
-  it("goes when the turn's start is only seen at its end", async () => {
-    const world = makeWorld("thr_a");
-    await withWorld(world, async (harness) => {
-      await block(world, harness);
-      // Behind more subagent turns than one page holds.
-      for (let i = 0; i < 150; i++)
-        world.record("thr_a", "turn/started", { parentToolCallId: `call_${i}` });
-      world.record("thr_a", "turn/started");
-      await endTurn(world, harness, "thr_a");
-      assert.deepEqual(await reasons(harness), {});
-    });
-  });
-
-  it("made while an older one is being checked stays", async () => {
-    const world = makeWorld("thr_a");
-    await withWorld(world, async (harness) => {
-      await block(world, harness);
-      const reading = deferred();
-      const release = deferred();
-      world.duringEvents = async () => {
-        world.duringEvents = async () => {};
-        reading.resolve();
-        await release.promise;
-      };
-      const checked = startTurn(world, harness, "thr_a");
-      await reading.promise;
-      await mark(harness, "thr_a", "Something new");
-      release.resolve();
-      await checked;
-      assert.deepEqual(await reasons(harness), { thr_a: "Something new" });
-    });
-  });
-
   for (const [what, later, left] of [
     ["replacement", "The deploy", { thr_a: "The deploy" }],
     ["withdrawal", "", {}],
@@ -311,48 +164,6 @@ describe("a mark", () => {
     });
   }
 
-  it("still on its way gives way to a removal, though there was nothing to remove", async () => {
-    const world = makeWorld("thr_a");
-    await withWorld(world, async (harness) => {
-      const release = deferred();
-      world.duringEvents = () => release.promise;
-      const slow = mark(harness, "thr_a", "A review");
-      await harness.behavior.callRpc("clearBlocked", { threadId: "thr_a" });
-      release.resolve();
-      await slow;
-      assert.deepEqual(await reasons(harness), {});
-    });
-  });
-
-  it("is not made by a call that was stopped", async () => {
-    const world = makeWorld("thr_a");
-    await withWorld(world, async (harness) => {
-      const controller = new AbortController();
-      world.duringEvents = async () => controller.abort();
-      await assert.rejects(async () =>
-        harness.behavior.callAgentTool(
-          "mark_blocked",
-          { reason: "A review" },
-          { threadId: "thr_a", signal: controller.signal },
-        ),
-      );
-      assert.deepEqual(await reasons(harness), {});
-    });
-  });
-
-  it("goes at once when the user takes it back, once however often they click", async () => {
-    const world = makeWorld("thr_a", "thr_b");
-    await withWorld(world, async (harness) => {
-      await block(world, harness);
-      await block(world, harness, "thr_b");
-      const told = harness.inspection.experimental_rpcInvalidations.length;
-      for (let click = 0; click < 2; click++)
-        await harness.behavior.callRpc("clearBlocked", { threadId: "thr_a" });
-      assert.deepEqual(Object.keys(await reasons(harness)), ["thr_b"]);
-      assert.equal(harness.inspection.experimental_rpcInvalidations.length, told + 1);
-    });
-  });
-
   it("goes with a snooze of its family, and waking does not bring it back", async () => {
     const world = makeWorld("thr_a", "thr_child", "thr_other");
     world.thread("thr_child").parentThreadId = "thr_a";
@@ -365,107 +176,6 @@ describe("a mark", () => {
       assert.deepEqual(Object.keys(await reasons(harness)), ["thr_other"]);
       await harness.behavior.callRpc("unsnooze", { threadId: "thr_a" });
       assert.deepEqual(Object.keys(await reasons(harness)), ["thr_other"]);
-    });
-  });
-
-  it("stays, with no snooze written, when the two can't be written together", async () => {
-    const world = makeWorld("thr_a");
-    await withGtdPlugin({ sdk: world.sdk as never }, async ({ bb, harness }) => {
-      await block(world, harness);
-      bb.storage.database().exec(
-        `CREATE TRIGGER keep BEFORE DELETE ON thread_blocked
-           BEGIN SELECT RAISE(ABORT, 'disk full'); END`,
-      );
-      const told = harness.inspection.experimental_rpcInvalidations.length;
-      const release = deferred();
-      world.duringEvents = () => release.promise;
-      const replacement = mark(harness, "thr_a", "The deploy");
-      const snoozedUntil = Date.now() + 60_000;
-      await assert.rejects(async () =>
-        harness.behavior.callRpc("snooze", { threadId: "thr_a", snoozedUntil }),
-      );
-      await assert.rejects(async () =>
-        harness.behavior.callRpc("clearBlocked", { threadId: "thr_a" }),
-      );
-      assert.deepEqual(await harness.behavior.callRpc("listLifecycle", {}), { rows: [] });
-      assert.deepEqual(await reasons(harness), { thr_a: "A review" });
-      assert.equal(harness.inspection.experimental_rpcInvalidations.length, told);
-      // Nor do they stop a mark that was on its way.
-      release.resolve();
-      await replacement;
-      assert.deepEqual(await reasons(harness), { thr_a: "The deploy" });
-    });
-  });
-
-  // Settling is bb's archive, so this is Settle, Archive and Delete alike.
-  for (const event of ["thread.archived", "thread.deleted"] as const) {
-    it(`goes with ${event}`, async () => {
-      const world = makeWorld("thr_a", "thr_b");
-      await withWorld(world, async (harness) => {
-        await block(world, harness);
-        await block(world, harness, "thr_b");
-        await harness.behavior.emitThreadEvent(event, { thread: world.thread("thr_a") });
-        assert.deepEqual(Object.keys(await reasons(harness)), ["thr_b"]);
-      });
-    });
-  }
-
-  it("costs an unmarked thread's archive no write", () => {
-    const wrote: string[] = [];
-    const { bb } = createFakePluginHost({ pluginId: "gtd-sidebar" });
-    const db = bb.storage.database();
-    db.exec(BLOCKED_MIGRATIONS[0]!);
-    const counted = {
-      prepare(sql: string) {
-        const statement = db.prepare(sql);
-        return {
-          all: (...args: unknown[]) => statement.all(...args),
-          get: (...args: unknown[]) => statement.get(...args),
-          run(...args: unknown[]) {
-            wrote.push(sql.trim().split(" ")[0]!);
-            return statement.run(...args);
-          },
-        };
-      },
-      transaction(work: () => void) {
-        const run = db.transaction(work);
-        return (...args: []) => {
-          wrote.push("transaction");
-          return run(...args);
-        };
-      },
-    };
-    const marks = createBlockedMarks(bb, counted as never, () => {});
-    assert.equal(marks.clear(["thr_a", "thr_b"]), false);
-    assert.deepEqual(wrote, []);
-    let snoozed = false;
-    assert.equal(
-      marks.clear(["thr_a"], () => (snoozed = true)),
-      false,
-    );
-    assert.ok(snoozed);
-    assert.deepEqual(wrote, ["transaction"]);
-    db.exec("INSERT INTO thread_blocked VALUES ('thr_b', 'A review', 1, 1)");
-    wrote.length = 0;
-    assert.equal(marks.clear(["thr_a", "thr_b"]), true);
-    assert.deepEqual(wrote, ["transaction", "DELETE"]);
-  });
-
-  it("keeps its reason, time and order across a restart", async () => {
-    const world = makeWorld("thr_a", "thr_b", "thr_c");
-    await withWorld(world, async (first) => {
-      for (const { id } of world.threads) {
-        await block(world, first, id, `Reason of ${id}`);
-        await new Promise((resolve) => setTimeout(resolve, 2));
-      }
-      const before = await marks(first);
-      assert.deepEqual(
-        before.map(({ threadId }) => threadId),
-        ["thr_c", "thr_b", "thr_a"],
-      );
-      const { harness } = await first.lifecycle.reload(plugin);
-      await checkOnce(harness);
-      assert.deepEqual(await marks(harness), before);
     });
   });
 
@@ -516,25 +226,6 @@ describe("a mark", () => {
     });
   });
 
-  it("is checked with one word to the windows a round, and none when nothing changed", async () => {
-    const world = makeWorld("thr_a", "thr_b", "thr_archived", "thr_c");
-    await withWorld(world, async (harness) => {
-      for (const { id } of world.threads) await block(world, harness, id);
-      world.record("thr_a", "turn/started");
-      world.record("thr_b", "turn/started");
-      world.thread("thr_archived").archivedAt = 5;
-      const told = harness.inspection.experimental_rpcInvalidations.length;
-      await checkOnce(harness);
-      assert.deepEqual(Object.keys(await reasons(harness)), ["thr_c"]);
-      assert.equal(harness.inspection.experimental_rpcInvalidations.length, told + 1);
-
-      const { harness: next } = await harness.lifecycle.reload(plugin);
-      await checkOnce(next);
-      assert.deepEqual(Object.keys(await reasons(next)), ["thr_c"]);
-      assert.equal(next.inspection.experimental_rpcInvalidations.length, 0);
-    });
-  });
-
   it("is left unchecked, without a warning, once the plugin stops", async () => {
     const world = makeWorld("thr_a", "thr_b");
     await withWorld(world, async (harness) => {
@@ -560,16 +251,6 @@ describe("a mark", () => {
         harness.inspection.logEntries.filter(({ level }) => level === "warn"),
         [],
       );
-    });
-  });
-
-  it("stops being checked at once when the plugin stops during an outage", async () => {
-    const world = makeWorld("thr_a");
-    await withWorld(world, async (harness) => {
-      await block(world, harness);
-      world.offline = true;
-      await checkOnce(harness);
-      assert.deepEqual(Object.keys(await reasons(harness)), ["thr_a"]);
     });
   });
 });

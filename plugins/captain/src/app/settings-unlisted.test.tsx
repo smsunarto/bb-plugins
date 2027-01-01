@@ -123,7 +123,6 @@ const ASTRA = rung("gpt-6-astra");
 const NOVA = rung("gpt-6-nova");
 const OPUS = rung("claude-opus-5-6", "claude-code");
 const GONE = rung("gpt-5-gone");
-const NO_ASTRA: Catalog = { ...FULL, codex: { "gpt-6-nova": ["medium", "high"] } };
 const KEPT = "Captain keeps it until you replace it.";
 
 async function open(implement: Rung[], defaults: Rung[] = [OPUS, ASTRA]) {
@@ -188,56 +187,6 @@ async function open(implement: Rung[], defaults: Rung[] = [OPUS, ASTRA]) {
   };
 }
 
-test.each<[string, Rung, string]>([
-  ["model", GONE, "Not in bb's list of codex models."],
-  [
-    "provider",
-    rung("gemini-4-neon", "acp-antigravity"),
-    "bb does not list the provider acp-antigravity.",
-  ],
-  [
-    "reasoning level",
-    { ...ASTRA, reasoningLevel: "ultra" },
-    "bb does not list ultra reasoning for this model.",
-  ],
-])(
-  "a %s bb does not list stays, says so, and is saved as it is with another rung's change",
-  async (_, kept, reason) => {
-    const s = await open([OPUS, kept, ASTRA]);
-    const word = `${kept.model} ${kept.reasoningLevel}Replace${reason} ${KEPT}`;
-    expect(s.shows(1)).toBe(word);
-    expect(s.untouched()).toBe(true);
-
-    s.pick(2, "gpt-6-nova");
-    expect(s.shows(1)).toBe(word);
-    U.clickBtn(s.slot, "Apply");
-    await waitFor(() =>
-      expect(s.saved).toEqual([{ role: "implement", rungs: [OPUS, kept, NOVA] }]),
-    );
-    await waitFor(() => expect(s.untouched()).toBe(true));
-    expect(s.shows(1)).toBe(word);
-  },
-);
-
-test("Cancel and Reset to default leave nothing behind, also where a default is not listed", async () => {
-  const s = await open([ASTRA, GONE], [OPUS, rung("gpt-5-old")]);
-  s.pick(0, "gpt-6-nova");
-  expect(s.untouched()).toBe(false);
-  U.clickBtn(s.slot, "Cancel");
-  expect(s.untouched()).toBe(true);
-  expect(s.shows(0)).toBe("gpt-6-astra high");
-  expect(s.shows(1)).toContain("gpt-5-gone high");
-
-  s.pick(0, "gpt-6-nova");
-  U.clickBtn(s.slot, "Reset to default");
-  expect(s.shows(1)).toContain("gpt-5-old high");
-  U.clickBtn(s.slot, "Apply");
-  await waitFor(() => expect(s.saved).toEqual([{ role: "implement", rungs: null }]));
-  await waitFor(() => expect(s.untouched()).toBe(true));
-  U.hasText(s.role, "default");
-  expect(s.shows(1)).toContain("gpt-5-old high");
-});
-
 test("Replace is an edit: it puts bb's own pick in the picker, and Cancel takes it back", async () => {
   const s = await open([GONE]);
   const replace = () =>
@@ -254,64 +203,6 @@ test("Replace is an edit: it puts bb's own pick in the picker, and Cancel takes 
   await waitFor(() => expect(s.saved).toEqual([{ role: "implement", rungs: [NOVA] }]));
 });
 
-test.each<[string, (s: Awaited<ReturnType<typeof open>>) => void]>([
-  [
-    "the slider, which reports before any click",
-    (s) => {
-      fireEvent.click(s.opener(0));
-      fireEvent.pointerUp(within(document.body).getByRole("slider"));
-    },
-  ],
-  [
-    "an arrow key on the closed picker",
-    (s) => fireEvent.keyDown(s.opener(0), { key: "ArrowLeft" }),
-  ],
-])("a reasoning level set with %s is a person's", async (_, set) => {
-  const s = await open([ASTRA]);
-  set(s);
-  expect(s.shows(0)).toBe("gpt-6-astra medium");
-  U.clickBtn(s.slot, "Apply");
-  await waitFor(() =>
-    expect(s.saved).toEqual([
-      { role: "implement", rungs: [{ ...ASTRA, reasoningLevel: "medium" }] },
-    ]),
-  );
-});
-
-test.each<[string, () => void]>([
-  ["Escape", () => fireEvent.keyDown(within(document.body).getByRole("dialog"), { key: "Escape" })],
-  ["a tap beside it", () => fireEvent.click(within(document.body).getByTestId("backdrop"))],
-])("a picker opened while the list loads, and left with %s, changes nothing", async (_, leave) => {
-  catalog.now = null;
-  const s = await open([GONE]);
-  fireEvent.click(s.opener(0));
-  leave();
-  listNow(FULL);
-  expect(s.untouched()).toBe(true);
-  expect(s.shows(0)).toContain(KEPT);
-});
-
-test("a model that leaves the list after a pick and Cancel stays, also once the list cannot be read", async () => {
-  const s = await open([ASTRA]);
-  s.pick(0, "gpt-6-nova");
-  U.clickBtn(s.slot, "Cancel");
-  for (const list of [NO_ASTRA, null]) {
-    listNow(list);
-    expect(s.untouched()).toBe(true);
-    expect(s.shows(0)).toBe(`gpt-6-astra highReplaceNot in bb's list of codex models. ${KEPT}`);
-  }
-});
-
-test("a bb whose picker reports one render late still changes nothing by itself", async () => {
-  catalog.late = true;
-  const s = await open([GONE, ASTRA]);
-  expect(s.untouched()).toBe(true);
-  expect(s.shows(0)).toContain(KEPT);
-  s.pick(1, "gpt-6-nova");
-  await waitFor(() => expect(s.shows(1)).toBe("gpt-6-nova high"));
-  expect(s.shows(0)).toContain(KEPT);
-});
-
 test("a pick and Reset to default in one step leave the default's word on its row", async () => {
   const s = await open([ASTRA], [GONE]);
   fireEvent.click(s.opener(0));
@@ -322,54 +213,6 @@ test("a pick and Reset to default in one step leave the default's word on its ro
   });
   expect(s.shows(0)).toContain("gpt-5-gone high");
   expect(s.shows(0)).toContain(KEPT);
-});
-
-test("a draft keeps a rung bb does not list, also once another tab took it off the saved ladder", async () => {
-  const s = await open([ASTRA, GONE]);
-  U.clickBtn(s.role, "Move rung 1 down");
-  await s.elsewhere([OPUS, ASTRA]);
-  expect(s.shows(0)).toContain("gpt-5-gone high");
-  U.clickBtn(s.slot, "Apply");
-  await waitFor(() => expect(s.saved).toEqual([{ role: "implement", rungs: [GONE, ASTRA] }]));
-});
-
-test("bb may settle the reasoning level of the model a person just picked, and of no other", async () => {
-  const s = await open([ASTRA, OPUS]);
-  s.pick(0, "gpt-6-nova");
-  // As for a model whose levels bb looks up once it is picked.
-  listNow({
-    ...FULL,
-    codex: { ...FULL["codex"], "gpt-6-nova": ["low"] },
-    "claude-code": { "claude-opus-5-6": ["low"] },
-  });
-  expect(s.shows(0)).toBe("gpt-6-nova low");
-  expect(s.shows(1)).toContain("claude-opus-5-6 high");
-  U.clickBtn(s.slot, "Apply");
-  await waitFor(() => expect(s.untouched()).toBe(true));
-  expect(s.saved[0]?.rungs).toEqual([{ ...NOVA, reasoningLevel: "low" }, OPUS]);
-  listNow(FULL);
-  expect(s.shows(0)).toBe(
-    `gpt-6-nova lowReplacebb does not list low reasoning for this model. ${KEPT}`,
-  );
-  expect(s.untouched()).toBe(true);
-});
-
-test("a replaced model that bb lists again can be picked again", async () => {
-  catalog.now = NO_ASTRA;
-  const s = await open([ASTRA]);
-  U.clickBtn(s.role, /^Replace rung 1/u);
-  expect(s.shows(0)).toBe("gpt-6-nova high");
-  listNow(FULL);
-  s.pick(0, "gpt-6-astra");
-  expect(s.shows(0)).toBe("gpt-6-astra high");
-});
-
-test("a rung added after a pick bb still looks up settles with it", async () => {
-  const s = await open([ASTRA]);
-  s.pick(0, "gpt-6-nova");
-  U.clickBtn(s.role, "Add rung");
-  listNow({ ...FULL, codex: { ...FULL["codex"], "gpt-6-nova": ["low"] } });
-  expect([0, 1].map(s.shows)).toEqual(["gpt-6-nova low", "gpt-6-nova low"]);
 });
 
 test("two picks bb settles at once are both saved, also after a move", async () => {

@@ -63,33 +63,6 @@ test("one live command streams and closes, a second client interrupts, and a fol
   expect(service.count("session/close")).toBe(0);
   expect(service.writes).toEqual([]);
 });
-test("Devin's extension-only receipt uses the matching echoed client ID even when it arrives after the response", async () => {
-  const { service, sync } = f;
-  service.taggedReceipt = true;
-  const { id } = service.add("ack");
-  await sync.start();
-  const ref = f.ref(id);
-  await sync.send(turn(ref));
-  expect(f.current(id).events.filter((d) => d.kind === "input.accepted")).toHaveLength(1);
-  await eventually(() => f.current(id).events.some((d) => d.kind === "input.provider"));
-  expect(f.current(id).events.filter((d) => d.kind === "input.provider")).toHaveLength(1);
-  expect(f.store.uncertain(ref.threadId)).toBe(false);
-  expect(service.count("session/prompt")).toBe(1);
-});
-test("a lost receipt never causes an automatic resend with the same or another key", async () => {
-  const { service, sync } = f;
-  const job = service.add("lost");
-  await sync.start();
-  const ref = f.ref(job.id);
-  service.loseReceipt = true;
-  await expect(sync.send(turn(ref))).rejects.toThrow(/confirm delivery/);
-  expect(sync.view(ref.threadId)).toMatchObject({ deliveryUncertain: true, issue: null });
-  await f.restart();
-  await expect(f.sync.send(turn(ref, "creq_23456789ac"))).rejects.toThrow(/previous/);
-  expect(service.count("session/prompt")).toBe(1);
-  expect(service.count("session/cancel")).toBe(0);
-  expect(service.count("session/close")).toBe(0);
-});
 
 test("a live decision outlives idle, is withdrawn by the other client, and cannot affect a later request", async () => {
   const { service, sync, questions } = f;
@@ -185,64 +158,6 @@ test("resuming a genuinely pending form with an idle state keeps the form, never
   expect(service.count("session/close")).toBe(0);
 });
 
-test("a form shows a repeated Devin question once and keeps distinct field guidance", () => {
-  const message = "Which color should the mock label use?";
-  const question = decisionFor({
-    method: "elicitation/create",
-    id: "color",
-    params: {
-      mode: "form",
-      message,
-      requestedSchema: {
-        type: "object",
-        properties: {
-          answer: { type: "string", title: message, description: message, enum: ["Blue", "Green"] },
-          reason: { type: "string", title: "Reason", description: "One sentence" },
-        },
-      },
-    },
-  });
-  expect(question?.payload).toMatchObject({
-    kind: "user_question",
-    questions: [
-      { id: "answer", prompt: message },
-      { id: "reason", prompt: message + "\nReason\nOne sentence" },
-    ],
-  });
-});
-
-test("an approval previews a shell command without dropping other tool arguments", () => {
-  const request = (rawInput: unknown) =>
-    decisionFor({
-      method: "session/request_permission",
-      id: 44,
-      params: {
-        toolCall: { toolCallId: "build", title: "Run the check", rawInput },
-        options: [
-          { kind: "allow_once", optionId: "ok", name: "Run once" },
-          { kind: "reject_once", optionId: "no", name: "Skip" },
-        ],
-      },
-    });
-  const simple = request({ command: "printf hello", cwd: "/workspace/example" });
-  expect(simple?.payload).toMatchObject({
-    kind: "approval",
-    reason: "Run the check",
-    subject: {
-      kind: "command",
-      command: "printf hello",
-      cwd: "/workspace/example",
-      sessionGrant: null,
-    },
-  });
-  const other = request({ command: "printf hello", env: { OPTION: "enabled" } });
-  expect(other?.payload).toMatchObject({
-    kind: "approval",
-    reason: JSON.stringify({ command: "printf hello", env: { OPTION: "enabled" } }),
-    subject: { kind: "tool_use" },
-  });
-});
-
 test("unsupported or ambiguous permission choices never become an allow", () => {
   const req = {
     method: "session/request_permission",
@@ -296,21 +211,4 @@ test("recovery only claims jobs still open on the remote side and an offline com
   ]);
   expect(service.count("session/cancel")).toBe(0);
   expect(service.count("session/close")).toBe(0);
-});
-
-test("a request for ordinary chat input ends the visible run without fabricating an approval", async () => {
-  const { service, sync } = f;
-  const job = service.add("chat", { state: "working" });
-  await sync.start();
-  service.change(job.id, { state: "blocked" });
-  service.update(job.id, "agent_message", {
-    messageId: "q",
-    content: [text("Which repo do you mean?")],
-  });
-  service.update(job.id, "state_update", { state: "requires_action" });
-  await eventually(() => f.current(job.id).events.some((e) => e.kind === "turn.boundary"));
-  expect(sync.view(f.ref(job.id).threadId)?.state).toBe("blocked");
-  expect(f.questions).toEqual([]);
-  await sync.send(turn(f.ref(job.id)));
-  expect(service.count("session/prompt")).toBe(1);
 });

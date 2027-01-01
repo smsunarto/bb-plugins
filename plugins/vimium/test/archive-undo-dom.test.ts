@@ -60,13 +60,6 @@ function press(target: EventTarget = window, extra: KeyboardEventInit = {}) {
   );
 }
 
-test("clicking Undo restores then opens that exact thread, even when its title is Undo", () => {
-  const archived = toast("Thread archived", "Undo");
-  mount();
-  archived.undo.click();
-  expect(archived.clicks).toEqual(["undo", "open"]);
-});
-
 test("Shift+E chooses the newest archive and skips consumed and removed toasts", () => {
   const older = toast();
   const newest = toast();
@@ -86,35 +79,6 @@ test("Shift+E chooses the newest archive and skips consumed and removed toasts",
   expect(removed.restore).not.toHaveBeenCalled();
 });
 
-test("Shift+E consumes the key but a cancelled click leaves navigation alone and allows retry", () => {
-  const archived = toast();
-  archived.undo.addEventListener("click", (event) => event.preventDefault(), { once: true });
-  mount();
-  expect(press()).toBe(false);
-  expect(archived.clicks).toEqual(["undo"]);
-  expect(press()).toBe(false);
-  expect(archived.clicks).toEqual(["undo", "undo", "open"]);
-});
-
-test("Shift+E still matches the older Thread Archived casing", () => {
-  const archived = toast("Thread Archived");
-  mount();
-  expect(press()).toBe(false);
-  expect(archived.clicks).toEqual(["undo", "open"]);
-});
-
-test("Shift+E leaves editable fields and modified keys alone", () => {
-  const archived = toast();
-  const editor = document.createElement("textarea");
-  document.body.append(editor);
-  mount();
-  expect(press(editor)).toBe(true);
-  for (const extra of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
-    expect(press(window, extra)).toBe(true);
-  }
-  expect(archived.restore).not.toHaveBeenCalled();
-});
-
 test("Shift+E ignores other Undo notifications and missing or disabled archive controls", () => {
   const unrelated = toast("File deleted");
   const missing = toast();
@@ -127,13 +91,4 @@ test("Shift+E ignores other Undo notifications and missing or disabled archive c
   press();
   expect(missing.restore).not.toHaveBeenCalled();
   expect(disabled.restore).not.toHaveBeenCalled();
-});
-
-test("aborting the content script removes both mouse and keyboard behavior", () => {
-  const archived = toast();
-  mount().abort();
-  expect(press()).toBe(true);
-  archived.undo.click();
-  expect(archived.restore).toHaveBeenCalledTimes(1);
-  expect(archived.navigate).not.toHaveBeenCalled();
 });

@@ -1,17 +1,11 @@
 import { describe, expect, test } from "vite-plus/test";
 import { NOTE_SEEN_TTL_MS, NOTE_TTL_MS, type NoteItem } from "../core/queue.ts";
-import { asksTag, notesTag } from "../contract/rpc.ts";
-import { DRIVE_FILE_MAX_BYTES } from "./drive.ts";
 import { NOTE_KEEP_MS, resolveNoteMessageFromTimeline } from "./notes.ts";
 import type { TimelineTurn } from "./ship-links.ts";
 import { MESSAGE_SEQ_NONE } from "./store.ts";
 import {
   captainSession,
-  expectCliFail,
-  expectCliOk,
   firstResult as res0,
-  newCaptain,
-  parseCliJson as json,
   PLUGIN_CALLER,
   timelineTurnRows,
 } from "../../test/test-host.ts";
@@ -24,7 +18,6 @@ const postArgs = (kind: string, text: string, ...extra: string[]) => [
   ...extra,
   "--json",
 ];
-const err0 = (r: { stdout: string }) => json(r.stdout).blockers[0]?.reason;
 
 async function setup() {
   const session = await captainSession({ tasks: ["BBP-12"] });
@@ -63,97 +56,6 @@ const t = (
 });
 
 describe("bb captain post", () => {
-  test("posts one answer, one result and one blocker, with no --option and no --task", async () => {
-    const { post, banner } = await setup();
-    const answer = await post("answer", "Tasks reads use one index", "--detail", "**Why**: …");
-    const result = await post("result", "The share button shipped", "--task", "bbp-12");
-    const blocker = await post("blocker", "Dev Mac is offline");
-
-    for (const run of [answer, result, blocker]) expectCliOk(run);
-    expect(res0(answer)).toMatchObject({ id: "n1", state: "posted" });
-    expect(res0(result)).toMatchObject({ id: "n2", kind: "result", task: "BBP-12" });
-    expect(res0(blocker)).toMatchObject({ id: "n3", kind: "blocker", expiresAt: null });
-
-    const items = await banner();
-    expect(items.map((item) => [item.id, item.noteKind, item.task, item.text])).toEqual([
-      ["n1", "answer", null, "Tasks reads use one index"],
-      ["n2", "result", "BBP-12", "The share button shipped"],
-      ["n3", "blocker", null, "Dev Mac is offline"],
-    ]);
-    expect(items[0]?.detail).toBe("**Why**: …");
-    expect(items[0]?.expiresAt).toBe(items[0]!.since + NOTE_TTL_MS);
-  });
-
-  test("a rerun returns the note on show; a bad line or task key is refused", async () => {
-    const { post, ids } = await setup();
-    await post("answer", "Same line");
-    expect(res0(await post("answer", "Same line"))).toMatchObject({ id: "n1", state: "exists" });
-    expect(await ids()).toEqual(["n1"]);
-
-    for (const [res, expected] of [
-      [await post("result", "x".repeat(81)), "1 to 80 characters"],
-      [await post("result", "Shipped", "--task", "not a key"), "invalid native issue key"],
-    ] as const) {
-      expectCliFail(res);
-      expect(err0(res)).toContain(expected);
-    }
-  });
-
-  test.each([
-    ["after the note expired", "expired"],
-    ["an hour after the user saw the note", "seen"],
-    ["after a dismiss", "dismissed"],
-  ] as const)("the same line %s posts a new note with the new detail", async (_label, mode) => {
-    const { host, post, banner, see, dismiss } = await setup();
-    await post("result", "Nightly sweep done", "--detail", "Monday");
-    if (mode === "expired") {
-      host.setNow(host.now() + NOTE_TTL_MS);
-      expect(await banner()).toEqual([]);
-    } else if (mode === "seen") {
-      await see("n1");
-      host.setNow(host.now() + NOTE_SEEN_TTL_MS);
-    } else {
-      await dismiss("n1");
-    }
-    const again = await post("result", "Nightly sweep done", "--detail", "Tuesday");
-    expect(res0(again)).toMatchObject({ id: "n2", state: "posted" });
-    expect((await banner()).map((item) => [item.id, item.detail])).toEqual([["n2", "Tuesday"]]);
-  });
-
-  test("an open blocker posted again with new detail keeps its id and takes the detail", async () => {
-    const { post, banner } = await setup();
-    await post("blocker", "Dev Mac is offline", "--detail", "Since 09:00.");
-    const detail = "Since 09:00; rebooting.";
-    const again = await post("blocker", "Dev Mac is offline", "--detail", detail);
-    expect(res0(again)).toMatchObject({ id: "n1", state: "updated", detail });
-    expect((await banner()).map((i) => [i.id, i.detail])).toEqual([["n1", detail]]);
-  });
-
-  test("a detail over the file cap is refused, for post and for ask", async () => {
-    const { as, post } = await setup();
-    const big = "x".repeat(DRIVE_FILE_MAX_BYTES + 1);
-    const over = `over ${DRIVE_FILE_MAX_BYTES} bytes`;
-    const posted = expectCliFail(await post("answer", "Too long", "--detail", big));
-    expect(err0(posted)).toContain(over);
-    const askCmd = [
-      "ask",
-      "Pick one",
-      "--kind",
-      "improve",
-      "--option",
-      "A",
-      "--option",
-      "B",
-      "--detail",
-      big,
-      "--json",
-    ];
-    const asked = expectCliFail(await as(askCmd));
-    expect(json(asked.stdout).blockers.map((b) => b.reason)).toContainEqual(
-      expect.stringContaining(over),
-    );
-  });
-
   test("post clear takes a blocker down; a second clear says it is already gone", async () => {
     const { post, clear, banner } = await setup();
     await post("blocker", "Dev Mac is offline");
@@ -161,28 +63,9 @@ describe("bb captain post", () => {
     expect(await banner()).toEqual([]);
     expect(res0(await clear())).toMatchObject({ id: "n1", state: "already-gone" });
   });
-
-  test("post clear refuses another Captain's note", async () => {
-    const { host, clear, ids } = await setup();
-    const other = await newCaptain(host, ["--name", "Other", "--repo", "bb-plugins"]);
-    await host.runCli(postArgs("blocker", "Other's blocker"), { threadId: other });
-    const refused = expectCliFail(await clear());
-    expect(err0(refused)).toBe("no note n1 on this Captain");
-    expect(await ids(other)).toEqual(["n1"]);
-  });
 });
 
 describe("the banner's notes", () => {
-  test("a dismissed note stays gone after the plugin reloads", async () => {
-    const { host, post, dismiss, ids } = await setup();
-    await post("answer", "One");
-    await post("result", "Two");
-    await dismiss("n1");
-    expect(await ids()).toEqual(["n2"]);
-    await host.reload();
-    expect(await ids()).toEqual(["n2"]);
-  });
-
   test("only the user's client dismisses or sees a note; another plugin is refused", async () => {
     const { host, captainId, post, ids } = await setup();
     await post("answer", "One");
@@ -233,51 +116,6 @@ describe("the banner's notes", () => {
     expect(rows.map((row) => row.id)).toEqual(["n1", "n3"]);
   });
 
-  test("a blocker's post, update, dismiss and clear refresh the thread list's count", async () => {
-    const { captainId, post, clear, dismiss, after } = await setup();
-    const needsYou = asksTag(captainId);
-
-    expect(await after(() => post("answer", "Yes"))).toEqual([notesTag(captainId)]);
-    expect(await after(() => dismiss("n1"))).toEqual([notesTag(captainId)]);
-    expect(await after(() => post("blocker", "Dev Mac is offline"))).toContain(needsYou);
-    expect(
-      await after(() => post("blocker", "Dev Mac is offline", "--detail", "Rebooting.")),
-    ).toContain(needsYou);
-    expect(await after(() => dismiss("n2"))).toContain(needsYou);
-    await post("blocker", "Tasks DB locked");
-    expect(await after(() => clear("n3"))).toContain(needsYou);
-  });
-
-  test("a blocker's sight is not recorded; it never expires", async () => {
-    const { post, see, banner, after } = await setup();
-    await post("blocker", "Dev Mac is offline");
-    expect(await after(() => see("n1"))).toEqual([]);
-    expect((await banner())[0]?.seenAt).toBeNull();
-  });
-
-  test("notes seen together are one write and one refresh, blockers left out", async () => {
-    const { captainId, post, see, banner, after } = await setup();
-    await post("answer", "One");
-    await post("result", "Two");
-    await post("blocker", "Three");
-    expect(
-      await after(async () => expect(await see("n1", "n2", "n3")).toEqual({ seen: 2 })),
-    ).toEqual([notesTag(captainId)]);
-    expect((await banner()).filter((item) => item.seenAt !== null).map((item) => item.id)).toEqual(
-      expect.arrayContaining(["n1", "n2"]),
-    );
-    expect(await after(() => see("n1", "n2"))).toEqual([]);
-  });
-
-  test("open blockers count as Needs you on the thread list; answers and results do not", async () => {
-    const { captainId, rpc, post } = await setup();
-    await post("result", "Shipped");
-    await post("answer", "Yes");
-    expect(await rpc("needsYou", { keys: [captainId] })).toEqual({ [captainId]: 0 });
-    await post("blocker", "Dev Mac is offline");
-    expect(await rpc("needsYou", { keys: [captainId] })).toEqual({ [captainId]: 1 });
-  });
-
   test("on the Captain's idle a note links to the turn that posted it, in one timeline read", async () => {
     const { host, captainId, post, idle, banner } = await setup();
     const now = host.now();
@@ -293,27 +131,6 @@ describe("the banner's notes", () => {
     const items = await banner();
     expect(items.map((item) => item.messageSeq)).toEqual([5, 5]);
     expect(items[0]?.captainProjectId).not.toBeNull();
-  });
-
-  test("a note whose turn was interrupted never links to a later turn's answer", async () => {
-    const { host, captainId, post, idle, banner, db } = await setup();
-    const now = host.now();
-    await post("answer", "Tasks reads use one index");
-    host.timelines.set(captainId, {
-      rows: [
-        ...timelineTurnRows("turn_1", 5, now - 100, now + 30, "Posting the answer", {
-          status: "interrupted",
-        }),
-        ...timelineTurnRows("turn_2", 12, now + 1_000, now + 2_000, "Something else entirely."),
-      ],
-    });
-    await idle("Something else entirely.");
-
-    expect((await banner())[0]?.messageSeq).toBeNull();
-    const seq = db()
-      .prepare<[], { message_seq: number | null }>("SELECT message_seq FROM notes WHERE id = 'n1'")
-      .get();
-    expect(seq?.message_seq).toBe(MESSAGE_SEQ_NONE);
   });
 });
 

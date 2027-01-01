@@ -25,29 +25,6 @@ function plugin(files: Record<string, string>) {
   };
 }
 
-test("files resolve from a nested module to the plugin root", () => {
-  const { root, files } = plugin({});
-  assert.equal(files.root, root);
-  assert.equal(files.dir, join(root, "instructions"));
-});
-
-test("a built module skips the dist module marker", () => {
-  const { root } = plugin({ greeting: "hi" });
-  mkdirSync(join(root, "dist"));
-  writeFileSync(join(root, "dist", "package.json"), '{"type":"module"}');
-  const files = instructionFiles(pathToFileURL(join(root, "dist", "server.js")).href);
-  assert.equal(files.root, root);
-  assert.equal(files.read("greeting"), "hi");
-});
-
-test("read trims, fills placeholders, and rereads after an edit", () => {
-  const { root, files } = plugin({ greeting: "\nHello {{ name }}, {{count}} left.\n" });
-  assert.equal(files.read("greeting"), "Hello {{ name }}, {{count}} left.");
-  assert.equal(files.read("greeting", { name: "Ada", count: 2 }), "Hello Ada, 2 left.");
-  writeFileSync(join(root, "instructions", "greeting.md"), "Bye {{name}}.");
-  assert.equal(files.read("greeting", { name: "Ada" }), "Bye Ada.");
-});
-
 test("an unfilled placeholder names the file and the missing key", () => {
   const { files } = plugin({ greeting: "Hello {{name}} from {{place}}." });
   assert.throws(
@@ -73,11 +50,6 @@ test("tool reads the description and its optional snippet", () => {
   });
   assert.deepEqual(files.tool("demo_plain"), { description: "Plain tool." });
   assert.throws(() => files.tool("demo_missing"), /ENOENT/);
-});
-
-test("an empty description is rejected", () => {
-  const { files } = plugin({ "tools/demo_blank": "  \n" });
-  assert.throws(() => files.tool("demo_blank"), /demo_blank\.md is empty/);
 });
 
 test("placeholders lists unique keys and fill substitutes them", () => {

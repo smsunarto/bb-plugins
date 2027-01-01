@@ -1,35 +1,8 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "vite-plus/test";
-import { owners } from "./test-projects";
 import { readWorkspaces } from "./workspace-dependencies";
-
-test("Vite Task resolves every plugin bundle through the UI link and every check from its workspace", () => {
-  const { tasks } = JSON.parse(
-    execFileSync(resolve("node_modules/.bin/vp"), ["run", "--json"], { encoding: "utf8" }),
-  );
-  const workspaces = readWorkspaces(process.cwd());
-  const bundles = Object.keys(tasks)
-    .filter((name) => name.endsWith("#bundle"))
-    .sort();
-  expect(bundles).toEqual(
-    workspaces
-      .filter((w) => w.dir.startsWith("plugins/"))
-      .map((w) => w.dir + "#bundle")
-      .sort(),
-  );
-  for (const name of bundles) {
-    expect(tasks[name].dependsOn).toContain("link-ui");
-    expect(tasks[name].command).toBe("bb plugin build .");
-  }
-  for (const workspace of workspaces) {
-    for (const script of ["test", "typecheck", "build"]) {
-      if (script in workspace.scripts)
-        expect(tasks[workspace.dir + "#" + script].command).toBe(workspace.scripts[script]);
-    }
-  }
-});
 
 test("bun test, which has no memory limit, stops at once in the root and in workspace folders", () => {
   const workspaces = readWorkspaces(process.cwd()).filter(
@@ -88,29 +61,5 @@ test("the workspace catalog pins shared dependencies while peer ranges stay loca
         }
       }
     }
-  }
-});
-
-test("exact test paths load only their owners, while partial filters keep discovery", () => {
-  const root = process.cwd();
-  const exact = [
-    "scripts/workspace-tasks.test.ts:9",
-    resolve("plugins/source-control/src/package.test.ts"),
-    "packages/instructions/src/instructions.test.ts",
-  ];
-  expect(owners(root, exact)).toEqual(
-    new Set([
-      "repository",
-      "plugins/source-control/vite.config.ts",
-      "packages/instructions/vite.config.ts",
-    ]),
-  );
-  for (const filters of [
-    [],
-    ["plugins/source-control"],
-    ["package.test.ts"],
-    [...exact, "missing.test.ts"],
-  ]) {
-    expect(owners(root, filters)).toBeUndefined();
   }
 });

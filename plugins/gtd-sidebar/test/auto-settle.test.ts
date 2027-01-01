@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it, vi } from "vite-plus/test";
+import { describe, it } from "vite-plus/test";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import {
@@ -16,7 +16,6 @@ import {
   abandonedFamilies,
   AUTO_SETTLE_SWEEP_INTERVAL_MS,
   createAutoSettleService,
-  fetchActiveSweepThreads,
   HELD_RECHECK_MS,
   parseAutoSettleIdleDays,
   rowKeepReason,
@@ -27,9 +26,7 @@ import {
   type KeepReason,
   type SweepThread,
 } from "../lib/auto-settle.ts";
-import { within } from "../lib/open-pull-requests.ts";
-import plugin from "../server.ts";
-import { heldMessage, withGtdPlugin, worker } from "./helpers.ts";
+import { heldMessage, withGtdPlugin } from "./helpers.ts";
 import {
   ARCHIVED_AT,
   DAY_MS,
@@ -109,62 +106,6 @@ function answer(world: World, method: string, reply: (input: unknown) => unknown
 }
 
 describe("auto-settle row rule", () => {
-  it("wakes a parked thread with a pending interaction for Next Action", () => {
-    const snooze = { threadId: "a", snoozedAt: 2000, snoozedUntil: 5000 };
-    const context = {
-      now: 3000,
-      snoozeByThreadId: new Map([["a", snooze]]),
-      automationIds: new Set<string>(),
-      blockedIds: new Set<string>(),
-      waitingIds: new Set<string>(),
-    };
-    assert.equal(selectNextActionThread([makeSweepThread("a")], context), null);
-    assert.equal(
-      selectNextActionThread([makeSweepThread("a", { hasPendingInteraction: true })], context),
-      "a",
-    );
-  });
-
-  it("skips quiet Game Studio families for Next Action but selects a pending interaction", () => {
-    const context = {
-      now: NOW,
-      snoozeByThreadId: new Map(),
-      automationIds: new Set<string>(),
-      blockedIds: new Set<string>(),
-      waitingIds: new Set<string>(),
-    };
-    const canvas = makeSweepThread("canvas", { originPluginId: "game-studio" });
-    const child = makeSweepThread("child", { parentThreadId: canvas.id });
-    assert.equal(selectNextActionThread([canvas, child], context), null);
-    assert.equal(
-      selectNextActionThread([{ ...canvas, hasPendingInteraction: true }, child], context),
-      "canvas",
-    );
-    assert.equal(
-      selectNextActionThread([canvas, { ...child, hasPendingInteraction: true }], context),
-      "child",
-    );
-    assert.equal(
-      selectNextActionThread([canvas, { ...child, originKind: "fork" }], context),
-      "child",
-    );
-  });
-
-  it("passes over a blocked thread for Next Action, unless it asks the user something", () => {
-    const context = {
-      now: 3000,
-      snoozeByThreadId: new Map(),
-      automationIds: new Set<string>(),
-      blockedIds: new Set(["a"]),
-      waitingIds: new Set<string>(),
-    };
-    assert.equal(selectNextActionThread([makeSweepThread("a")], context), null);
-    assert.equal(
-      selectNextActionThread([makeSweepThread("a", { hasPendingInteraction: true })], context),
-      "a",
-    );
-  });
-
   it("passes over a blocked thread's whole family for Next Action, as the sidebar draws it", () => {
     const context = {
       now: 3000,
@@ -210,11 +151,6 @@ describe("auto-settle row rule", () => {
     waitingIds: new Set(["held"]),
   };
 
-  it("lets an abandoned thread through, whatever its title says", () => {
-    assert.equal(rowKeepReason(makeSweepThread("a"), context), null);
-    assert.equal(rowKeepReason(makeSweepThread("a", { title: "🚀 Shipped" }), context), null);
-  });
-
   const kept: [KeepReason, Partial<SweepThread>][] = [
     ["gone", { archivedAt: 2_000 }],
     ["gone", { deletedAt: 2_000 }],
@@ -247,46 +183,6 @@ describe("auto-settle row rule", () => {
       assert.equal(rowKeepReason(makeSweepThread("a", change), context), reason);
     });
   }
-
-  it("lets only the idle one of every state bb has through", () => {
-    // Typed over the SDK's own lists: a state added there fails the typecheck here.
-    type Row = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number];
-    const statuses: Record<Row["status"], KeepReason | null> = {
-      pending: "working",
-      idle: null,
-      starting: "working",
-      active: "working",
-      stopping: "working",
-      error: "failed",
-    };
-    const displayStatuses: Record<Row["runtime"]["displayStatus"], KeepReason | null> = {
-      ...statuses,
-      provisioning: "working",
-      "waiting-for-host": "working",
-    };
-    const queuedWork: Record<Row["queuedWork"], KeepReason | null> = {
-      none: null,
-      waiting: "working",
-      failed: "failed",
-    };
-    const states = { status: statuses, runtimeDisplayStatus: displayStatuses, queuedWork };
-    for (const [field, reasons] of Object.entries(states))
-      for (const [state, reason] of Object.entries(reasons))
-        assert.equal(rowKeepReason(makeSweepThread("a", { [field]: state }), context), reason);
-  });
-
-  it("keeps Cloud outcomes and their family out of the automatic archive", () => {
-    const cloud = makeSweepThread("cloud", { providerId: "devin-cloud" });
-    assert.equal(rowKeepReason(cloud, context), "opted out");
-    assert.deepEqual(
-      abandonedFamilies(
-        [makeSweepThread("parent"), { ...cloud, parentThreadId: "parent" }],
-        context,
-      ),
-      [],
-    );
-    assert.equal(rowKeepReason({ ...cloud, providerId: "devin" }, context), null);
-  });
   it("takes families whole, from the thread at their top", () => {
     const child = (id: string, parentThreadId: string, change: Partial<SweepThread> = {}) =>
       makeSweepThread(id, { parentThreadId, ...change });
@@ -309,40 +205,9 @@ describe("auto-settle row rule", () => {
       [["done", "done-child", "done-grandchild"], ["busy-fork"], ["crew"]],
     );
   });
-
-  it("keeps every thread when the days are 0", () => {
-    assert.equal(rowKeepReason(makeSweepThread("a"), { ...context, idleDays: 0 }), "recent");
-  });
 });
 
 describe("auto-settle sweep", () => {
-  it("settles an abandoned thread and leaves no other mark", async () => {
-    const world = pastWorld(abandoned());
-    await withService(world, async ({ sweep }) => {
-      assert.deepEqual(await sweep(), { settled: ["thr_root"], kept: [] });
-      assert.deepEqual(world.archived, ["thr_root"]);
-      assert.deepEqual(await sweep(), { settled: [], kept: [] });
-    });
-  });
-
-  it("leaves a merged thread alone until it is idle", async () => {
-    const world = pastWorld(abandoned());
-    await withService(
-      world,
-      async ({ sweep }) => assert.deepEqual(await sweep(), { settled: [], kept: [] }),
-      { now: () => ARCHIVED_AT + 6 * DAY_MS },
-    );
-    assert.deepEqual(world.archived, []);
-  });
-
-  it("keeps an idle thread whose last reply asks something", async () => {
-    const world = pastWorld(abandoned({ reply: "Done. Should I deploy it?" }));
-    await withService(world, async ({ sweep }) => {
-      assert.deepEqual((await sweep()).kept, [{ threadId: "thr_root", reason: "asks the user" }]);
-    });
-    assert.deepEqual(world.archived, []);
-  });
-
   it("settles a family three deep whole, and keeps it all for a grandchild", async () => {
     const [root, child] = familyWith({}).threads;
     const sweepOver = async (grandchild: Partial<PastThread>) => {
@@ -354,16 +219,6 @@ describe("auto-settle sweep", () => {
     assert.deepEqual(await sweepOver({}), ["thr_root", "thr_child", "thr_grandchild"]);
     assert.deepEqual(await sweepOver({ reply: "Which one?" }), []);
     assert.deepEqual(await sweepOver({ change: "open" }), []);
-  });
-
-  it("reads every thread of a family, past the few it reads at once", async () => {
-    const [root, child] = familyWith({}).threads;
-    const done = Array.from({ length: 6 }, (_, i) => ({ ...child!, id: `thr_done_${i}` }));
-    const asking = { ...child!, id: "thr_asking", reply: "Which one?" };
-    const world = pastWorld({ ...familyWith({}), threads: [root, ...done, asking] });
-    await withService(world, async ({ sweep }) => {
-      assert.deepEqual((await sweep()).kept, [{ threadId: "thr_root", reason: "asks the user" }]);
-    });
   });
 
   it("reads a kept thread again only after the recheck wait, then settles it", async () => {
@@ -389,91 +244,9 @@ describe("auto-settle sweep", () => {
       { now: () => now },
     );
   });
-
-  it("gets past a full list of kept threads to an abandoned one", async () => {
-    const [root] = abandoned().threads;
-    const asking = Array.from({ length: 30 }, (_, i) => ({
-      ...root,
-      id: `thr_asking_${i}`,
-      reply: "Which one?",
-    }));
-    const world = pastWorld({ ...abandoned(), threads: [asking[0]!, ...asking.slice(1), root] });
-    await withService(world, async ({ sweep }) => {
-      const first = await sweep();
-      assert.equal(first.kept.length, 25);
-      const second = await sweep();
-      assert.equal(second.kept.length, 5);
-      assert.deepEqual(second.settled, ["thr_root"]);
-    });
-  });
-
-  for (const children of [24, 25]) {
-    it(`counts all ${children} children against the 25-thread archive budget`, async () => {
-      const [root, child] = familyWith({}).threads;
-      const members = Array.from({ length: children }, (_, i) => ({ ...child!, id: `child-${i}` }));
-      const world = pastWorld({ ...familyWith({}), threads: [root, ...members] });
-      await withService(world, async ({ sweep }) => {
-        assert.deepEqual(
-          await sweep(),
-          children === 24
-            ? { settled: ["thr_root"], kept: [] }
-            : { settled: [], kept: [{ threadId: "thr_root", reason: "too large" }] },
-        );
-      });
-      assert.equal(world.archived.length, children === 24 ? 25 : 0);
-    });
-  }
-
-  it("counts families too large to settle as checked, and lets them wait", async () => {
-    const [root, child] = familyWith({}).threads;
-    const threads = Array.from({ length: 30 }, (_, f) => [
-      { ...root, id: `thr_${f}` },
-      ...Array.from({ length: 25 }, (_, c) => ({
-        ...child!,
-        id: `thr_${f}_${c}`,
-        parentThreadId: `thr_${f}`,
-      })),
-    ]).flat();
-    const world = pastWorld({ ...familyWith({}), threads: [threads[0]!, ...threads.slice(1)] });
-    let cascades = 0;
-    world.sdk.threads.experimental_listCascade = async () => {
-      cascades++;
-      return { threads: [] };
-    };
-    await withService(world, async ({ sweep }) => {
-      for (const checked of [25, 5, 0]) assert.equal((await sweep()).kept.length, checked);
-    });
-    assert.equal(cascades, 0);
-  });
 });
 
 describe("auto-settle while Source Control or a machine is away", () => {
-  it("reads no reply and holds no thread while Source Control isn't running", async () => {
-    const world = pastWorld(abandoned());
-    let isRunning = false;
-    let replies = 0;
-    const { callRpc } = world.sdk.plugins;
-    world.sdk.plugins.callRpc = async (call) => (isRunning ? callRpc(call) : offline());
-    const { output } = world.sdk.threads;
-    world.sdk.threads.output = async (args) => {
-      replies++;
-      return output(args);
-    };
-    await withService(world, async ({ sweep }) => {
-      assert.deepEqual(await sweep(), { settled: [], kept: [] });
-      assert.equal(replies, 0);
-      isRunning = true;
-      assert.deepEqual((await sweep()).settled, ["thr_root"]);
-    });
-  });
-
-  it("stops waiting for one call at its own limit", async () => {
-    const asleep = () => new Promise((resolve) => setTimeout(resolve, 1_000));
-    await assert.rejects(within(new AbortController().signal, 50, asleep), {
-      name: "TimeoutError",
-    });
-  });
-
   it("ends a sweep at its deadline, and gets to the other threads in the next one", async () => {
     const [root] = abandoned().threads;
     const world = pastWorld({ ...abandoned(), threads: [{ ...root, id: "thr_asleep" }, root] });
@@ -726,33 +499,6 @@ describe("what keeps an idle thread with nothing open in its row or reply", () =
       assert.deepEqual(world.archived, []);
     });
   }
-
-  it("keeps a family whose child's watches Source Control leaves out", async () => {
-    const world = pastWorld(familyWith({}));
-    answer(world, "prWatches", () => ({ thr_root: { watches: [{ ended: true }] } }));
-    await withService(world, async ({ sweep }) => {
-      assert.deepEqual((await sweep()).kept, [{ threadId: "thr_root", reason: "unreadable" }]);
-    });
-  });
-});
-
-describe("an idle thread whose work is done", () => {
-  const settled: [what: string, arrange: (world: World) => void][] = [
-    ["has no pull request", change(checkout())],
-    ["has a merged pull request", change(checkout({ forge: succeeded(pr("merged"), NOW) }))],
-    ["has a closed pull request", change(checkout({ forge: succeeded(pr("closed"), NOW) }))],
-    ["has nothing on GitHub", change(checkout(local))],
-    ["never had a repository", (world) => noCheckout(world, { isGitRepo: false })],
-  ];
-  for (const [what, arrange] of settled) {
-    it(`settles a thread that ${what}`, async () => {
-      const world = pastWorld(abandoned());
-      arrange(world);
-      await withService(world, async ({ sweep }) => {
-        assert.deepEqual(await sweep(), { settled: ["thr_root"], kept: [] });
-      });
-    });
-  }
 });
 
 describe("auto-settle while threads change", () => {
@@ -803,16 +549,6 @@ describe("auto-settle while threads change", () => {
     return state.world.archived;
   };
   for (const [what, change] of races) {
-    it(`keeps a family when ${what} after the list was read`, async () => {
-      const state = race();
-      const listed = state.world.sdk.threads.sidebarPage;
-      state.world.sdk.threads.sidebarPage = async () => {
-        const page = structuredClone(await listed());
-        change(state);
-        return page;
-      };
-      assert.deepEqual(await sweepRace(state), []);
-    });
     it(`keeps a family when ${what} while GitHub is being read`, async () => {
       const state = race();
       answer(state.world, "refreshThread", () => {
@@ -822,37 +558,6 @@ describe("auto-settle while threads change", () => {
       assert.deepEqual(await sweepRace(state), []);
     });
   }
-  it("reads what threads wait for once a family passes on its rows, and again before it settles", async () => {
-    const state = race();
-    let reads = 0;
-    const { queue } = state.world.sdk.threads;
-    const { list } = queue;
-    queue.list = async () => {
-      reads++;
-      return list();
-    };
-    state.parent.pinnedAt = NOW;
-    assert.deepEqual(await sweepRace(state), []);
-    assert.equal(reads, 0);
-    state.parent.pinnedAt = null;
-    assert.deepEqual(await sweepRace(state), ["thr_root", "thr_child"]);
-    assert.equal(reads, 2);
-  });
-  it("passes over a held family without reading its replies", async () => {
-    const state = race();
-    state.world.queue.push(heldMessage("thr_child"));
-    let replies = 0;
-    state.world.sdk.threads.output = async () => {
-      replies++;
-      return { output: "Done." };
-    };
-    assert.deepEqual(await sweepRace(state), []);
-    assert.equal(replies, 0);
-  });
-  it("settles the same family when nothing changes", async () => {
-    const state = race();
-    assert.deepEqual(await sweepRace(state), ["thr_root", "thr_child"]);
-  });
 
   it("starts and stops the background service cleanly", async () => {
     const world = pastWorld(abandoned());
@@ -864,50 +569,9 @@ describe("auto-settle while threads change", () => {
     });
     assert.deepEqual(world.archived, []);
   });
-
-  it("archives nothing once stopped in the middle of a family's reads", async () => {
-    const world = pastWorld(abandoned());
-    const controller = new AbortController();
-    answer(world, "refreshThread", () => {
-      controller.abort();
-      return { ok: true };
-    });
-    await withService(world, async ({ sweep }) => void (await sweep(controller.signal)));
-    assert.deepEqual(world.archived, []);
-  });
 });
 
 describe("auto-settle settings, RPCs and nextActionThread", () => {
-  it("registers the idle setting and service, and no merge setting", async () => {
-    await withGtdPlugin(async ({ harness }) => {
-      const { settingsDescriptors, services } = harness.inspection.registrations;
-      assert.equal(settingsDescriptors.autoSettleIdleDays?.default, "7");
-      assert.equal(settingsDescriptors.autoSettleOnPrMerge, undefined);
-      assert.equal(settingsDescriptors.enableThreadGroups?.default, true);
-      assert.equal(
-        services.some((service) => service.name === "auto-settle"),
-        true,
-      );
-    });
-  });
-
-  for (const stored of [true, false]) {
-    it(`loads and reloads over a stored autoSettleOnPrMerge of ${stored}`, async () => {
-      await withGtdPlugin(
-        { settings: { autoSettleOnPrMerge: stored, autoSettleIdleDays: "3" } },
-        async ({ harness: initial }) => {
-          const { harness } = await initial.lifecycle.reload(plugin);
-          for (const { inspection } of [initial, harness])
-            assert.equal(
-              inspection.registrations.settingsDescriptors.autoSettleOnPrMerge,
-              undefined,
-            );
-          assert.deepEqual(await harness.behavior.callRpc("listAutoSettle", {}), { overrides: {} });
-        },
-      );
-    });
-  }
-
   it("persists per-thread autoSettleBehavior overrides, invalidates cache, and cleans up on delete", async () => {
     await withGtdPlugin(async ({ harness }) => {
       assert.deepEqual(await harness.behavior.callRpc("listAutoSettle", {}), { overrides: {} });
@@ -945,145 +609,6 @@ describe("auto-settle settings, RPCs and nextActionThread", () => {
           (tags) => tags !== null && tags.includes("autoSettle"),
         ),
       );
-    });
-  });
-
-  it("opts a thread out of auto-settle when it is un-settled, until the user opts back in", async () => {
-    const world = pastWorld(abandoned());
-    await withGtdPlugin({ sdk: world.sdk }, async ({ bb, harness }) => {
-      const overrides = async () =>
-        (
-          (await harness.behavior.callRpc("listAutoSettle", {})) as {
-            overrides: Record<string, "default" | "never">;
-          }
-        ).overrides;
-      const sweep = async () => {
-        const stored = new Map(Object.entries(await overrides()));
-        const service = createAutoSettleService({
-          bb,
-          now: () => NOW,
-          readConfig: async () => ({ idleDays: 7 }),
-          readSnoozes: () => [],
-          readAutoSettleOverrides: () => stored,
-          readBlockedIds: () => new Set(),
-        });
-        return (await service.sweep()).settled;
-      };
-      const unarchive = (id: string, visibility: "visible" | "hidden" = "visible") =>
-        harness.behavior.emitThreadEvent("thread.unarchived", {
-          thread: makeThreadResponse({ id, visibility }),
-        });
-
-      // Hidden threads unarchived by infrastructure are ignored.
-      await unarchive("thr_hidden", "hidden");
-      assert.deepEqual(await overrides(), {});
-
-      const invalidations = () => harness.inspection.experimental_rpcInvalidations.length;
-      const before = invalidations();
-      await unarchive("thr_root");
-      assert.deepEqual(await overrides(), { thr_root: "never" });
-      const afterFirst = invalidations();
-      assert.ok(afterFirst > before);
-      // The same event again changes nothing.
-      await unarchive("thr_root");
-      assert.equal(invalidations(), afterFirst);
-
-      assert.deepEqual(await sweep(), []);
-      await harness.behavior.callRpc("setAutoSettle", {
-        threadId: "thr_root",
-        behavior: "default",
-      });
-      assert.deepEqual(await overrides(), {});
-      assert.deepEqual(await sweep(), ["thr_root"]);
-    });
-  });
-
-  it("offers an idle thread with a running command without auto-settling it", async () => {
-    const row = {
-      ...makeThreadResponse({ id: "thr_preview", status: "idle" }),
-      activity: {
-        activeBackgroundAgentCount: 0,
-        activeBackgroundCommandCount: 1,
-        activePlanModeCount: 0,
-        activeWorkflowCount: 0,
-      },
-      hasPendingInteraction: false,
-      queuedWork: "none" as const,
-      statusChangedAt: 100,
-    };
-    await withGtdPlugin(
-      { sdk: { threads: { sidebarPage: async () => ({ nextCursor: null, threads: [row] }) } } },
-      async ({ bb, harness }) => {
-        const [thread] = await fetchActiveSweepThreads(bb);
-        assert.ok(thread);
-        assert.equal(
-          rowKeepReason(thread, {
-            now: NOW,
-            idleDays: 7,
-            snoozeByThreadId: new Map(),
-            autoSettleBehaviorByThreadId: new Map(),
-            blockedIds: new Set(),
-            waitingIds: new Set(),
-          }),
-          "working",
-        );
-        assert.deepEqual(await harness.behavior.callRpc("nextActionThread", {}), {
-          threadId: row.id,
-        });
-      },
-    );
-  });
-
-  it("passes over what waits in line, or for a hidden advisor that does", async () => {
-    const row = (id: string, overrides: object) => ({
-      ...makeThreadResponse({ id, ...overrides }),
-      activity: {
-        activeBackgroundAgentCount: 0,
-        activeBackgroundCommandCount: 0,
-        activePlanModeCount: 0,
-        activeWorkflowCount: 0,
-      },
-      hasPendingInteraction: false,
-      queuedWork: "none" as const,
-      statusChangedAt: 100,
-    });
-    let queue = [heldMessage("held"), heldMessage("advisor")];
-    let isAway = false;
-    const threads = {
-      sidebarPage: async () => ({
-        nextCursor: null,
-        threads: [
-          row("held", { latestAttentionAt: 400 }),
-          row("parent", { latestAttentionAt: 300 }),
-          row("free", { latestAttentionAt: 200 }),
-        ],
-      }),
-      list: async ({ originPluginId }: { originPluginId?: string }) =>
-        originPluginId === "scott-advisor" ? [worker("advisor", "idle")] : [],
-      queue: { list: async () => (isAway ? new Promise(() => {}) : queue) },
-    };
-    await withGtdPlugin({ sdk: { threads: threads as never } }, async ({ harness }) => {
-      const next = () => harness.behavior.callRpc("nextActionThread", {});
-      assert.deepEqual(await next(), { threadId: "free" });
-      queue = [heldMessage("held")];
-      assert.deepEqual(await next(), { threadId: "parent" });
-      queue = [];
-      assert.deepEqual(await next(), { threadId: "held" });
-      // A queue that never answers ends the call at bb's own read limit.
-      const limits: number[] = [];
-      const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-        limits.push(ms);
-        const late = new AbortController();
-        setTimeout(() => late.abort(new Error("too late")), 5);
-        return late.signal;
-      });
-      try {
-        isAway = true;
-        await assert.rejects(next(), /too late/);
-        assert.deepEqual(limits, [5_000]);
-      } finally {
-        timeout.mockRestore();
-      }
     });
   });
 

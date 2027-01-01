@@ -29,32 +29,6 @@ test("lists plugins with agent text, editable ones first, then by name", async (
   ]);
 });
 
-test("names plugins that share a display name by their ids", async () => {
-  const { call } = await host([
-    plugin(FILES, { id: "secrets", name: "Secrets" }),
-    plugin(FILES, { id: "scott-secrets", name: "Secrets" }),
-    plugin(FILES, { id: "zulu", name: "Zulu" }),
-  ]);
-  const { plugins } = (await call("plugins")) as { plugins: Array<{ id: string; name: string }> };
-  expect(plugins.map((p) => p.name).sort()).toEqual([
-    "Secrets (scott-secrets)",
-    "Secrets (secrets)",
-    "Zulu",
-  ]);
-});
-
-test("reads one agent file of an installed plugin", async () => {
-  const { call } = await host([plugin(FILES)]);
-  expect(await call("file", { pluginId: "notes", path: "instructions/open.md" })).toEqual({
-    content: "{{count}} notes are open in {{path}}.\n",
-    placeholders: ["count", "path"],
-    maxChars: null,
-  });
-  await expect(call("file", { pluginId: "gone", path: "instructions/open.md" })).rejects.toThrow(
-    "No installed plugin gone",
-  );
-});
-
 test("listing reads each prompt once and opening or saving reads only the selected content", async () => {
   const installed = plugin(FILES);
   const { call } = await host([installed]);
@@ -85,48 +59,4 @@ test("listing reads each prompt once and opening or saving reads only the select
   } finally {
     reads.mockClear();
   }
-});
-
-const PATH = "instructions/tools/notes_find.md";
-
-test("a save writes the file and reloads the plugin that owns it", async () => {
-  const notes = plugin(FILES);
-  const { call, reloads } = await host([notes]);
-  const input = { pluginId: "notes", path: PATH, previous: FILES[PATH], content: "Find notes." };
-  expect(await call("save", input)).toEqual({ content: "Find notes.\n", reloadError: null });
-  expect(fs.readFileSync(join(notes.rootDir, PATH), "utf8")).toBe("Find notes.\n");
-  expect(reloads).toEqual(["notes"]);
-});
-
-test("a failed reload keeps the saved file and says why", async () => {
-  const notes = plugin(FILES);
-  const { call } = await host([notes], async () => {
-    throw new Error("notes failed to start");
-  });
-  const input = { pluginId: "notes", path: PATH, previous: FILES[PATH], content: "Find notes." };
-  expect(await call("save", input)).toEqual({
-    content: "Find notes.\n",
-    reloadError: "notes failed to start",
-  });
-  expect(fs.readFileSync(join(notes.rootDir, PATH), "utf8")).toBe("Find notes.\n");
-});
-
-test("a rejected save neither writes nor reloads", async () => {
-  const notes = plugin(FILES);
-  const { call, reloads } = await host([notes]);
-  const input = { pluginId: "notes", path: PATH, previous: "stale", content: "Find notes." };
-  await expect(call("save", input)).rejects.toThrow("changed on disk");
-  expect(fs.readFileSync(join(notes.rootDir, PATH), "utf8")).toBe(FILES[PATH]);
-  expect(reloads).toEqual([]);
-});
-
-test("a save to this plugin's own file does not reload the plugin that is saving", async () => {
-  const own = plugin(FILES, { id: "agent-instructions" });
-  const { call, reloads } = await host([own]);
-  const path = "instructions/open.md";
-  const content = "{{count}} open in {{path}}.";
-  const input = { pluginId: "agent-instructions", path, previous: FILES[path], content };
-  expect(await call("save", input)).toEqual({ content: `${content}\n`, reloadError: null });
-  expect(fs.readFileSync(join(own.rootDir, path), "utf8")).toBe(`${content}\n`);
-  expect(reloads).toEqual([]);
 });

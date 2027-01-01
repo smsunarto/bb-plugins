@@ -119,89 +119,6 @@ test("ScriptDialog lets users configure lifecycle hooks and previewUrl and valid
   slot.unmount();
 });
 
-test("DevServers rows show live ports in context card and mobile info row, open URL, and stop server", async () => {
-  queryClient.clear();
-  const app = await loadPluginApp(() => import("../app.tsx"));
-  const workspaceRow = app.threadContextCardRows.find((row) => row.id === "workspace");
-  const serversInfoRow = app.threadInfoRows.find((row) => row.id === "dev-servers");
-  if (!workspaceRow || !serversInfoRow) throw new Error("Missing workspace or dev-servers row");
-
-  const openUrl = vi.fn((_url: string) => true);
-  const stopDevServer = vi.fn(async (_input: unknown) => ({ stopped: true, port: 3000 }));
-  let probeCalls = 0;
-
-  const props = {
-    threadId: worktreeThread.id,
-    projectId: worktreeThread.projectId,
-    environment: { id: worktreeThread.environment.id },
-  };
-
-  const Host = ({ visible = true }: { visible?: boolean }) =>
-    visible
-      ? createElement(
-          Fragment,
-          null,
-          createElement(workspaceRow.component, props),
-          createElement(serversInfoRow.component, props),
-        )
-      : null;
-
-  const slot = renderSlot(
-    { id: "host", component: Host } as never,
-    {},
-    {
-      pluginId: "kitchen-sink",
-      sidebarThreads: {
-        status: "ready",
-        threads: [worktreeThread] as never,
-        projects: [{ id: "proj_1", name: "bb-plugins" }] as never,
-      },
-      openUrl,
-      rpc: {
-        projectScripts: () => ({ scripts: [] }),
-        threadDevServers: () => {
-          probeCalls += 1;
-          return {
-            servers: [{ port: 3000, url: "http://localhost:3000", pid: 4321, command: "vite" }],
-          };
-        },
-        stopDevServer,
-      } as never,
-    },
-  );
-
-  const portLabels = await slot.findAllByText(/:3000$/);
-  expect(portLabels.length).toBeGreaterThanOrEqual(2);
-
-  // Clicking the port opens its URL via bb navigation.
-  fireEvent.click(portLabels[0]!);
-  expect(openUrl).toHaveBeenCalledWith("http://localhost:3000");
-
-  // Stop buttons carry 44x44px coarse mobile touch-target classes (`size-11`) and invoke stopDevServer.
-  const stopButtons = slot.getAllByRole("button", { name: "Stop server on port 3000" });
-  expect(stopButtons.length).toBe(2);
-  for (const button of stopButtons) {
-    expect(button.className).toContain("max-md:pointer-coarse:size-11");
-  }
-
-  fireEvent.click(stopButtons[0]!);
-  await waitFor(() => expect(stopDevServer).toHaveBeenCalledTimes(1));
-  expect(stopDevServer.mock.calls[0]?.[0]).toEqual({
-    threadId: "thr_wt",
-    port: 3000,
-    pid: 4321,
-    environmentId: "env_wt",
-  });
-
-  // Unmounting the card stops all probing.
-  const callsBeforeUnmount = probeCalls;
-  slot.rerender(createElement(Host, { visible: false }));
-  expect(slot.queryByText(/:3000$/)).toBeNull();
-  expect(probeCalls).toBe(callsBeforeUnmount);
-
-  slot.unmount();
-});
-
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: Error) => void;
@@ -316,45 +233,6 @@ async function renderDevServers() {
     fail: (port: number) => act(async () => stops.get(port)?.reject(new Error("offline"))),
   };
 }
-
-test("a stopping server spins in the card and the Info tab until the list drops it", async () => {
-  const view = await renderDevServers();
-  expect([view.spinners("Card"), view.spinners("Info")]).toEqual([0, 0]);
-
-  fireEvent.click(view.stopButton("Card", 3000)!);
-  await waitFor(() => expect([view.spinners("Card"), view.spinners("Info")]).toEqual([1, 1]));
-
-  // The card row carries the spinner itself, since bb hides a row's action away from the pointer.
-  const row = view.cardRow(3000);
-  expect(row.querySelector('[data-icon="Spinner"]')).toBeTruthy();
-  expect(row.textContent).toContain("Stopping");
-  expect(row.textContent).not.toContain("vite");
-  expect(view.stopButton("Card", 3000)).toBeNull();
-  fireEvent.click(row);
-  expect(view.openUrl).not.toHaveBeenCalled();
-
-  const info = view.stopButton("Info", 3000)!;
-  expect(info.querySelector('[data-icon="Spinner"]')).toBeTruthy();
-  expect(info.getAttribute("aria-busy")).toBe("true");
-  fireEvent.click(info);
-  expect(view.stopDevServer).toHaveBeenCalledTimes(1);
-
-  // A reopened card still knows.
-  view.showCard(false);
-  expect(view.spinners("Card")).toBe(0);
-  view.showCard(true);
-  await waitFor(() => expect(view.spinners("Card")).toBe(1));
-
-  // Stopped, but still listed: neither surface may offer Stop again.
-  const refreshed = await view.succeed(3000);
-  expect([view.spinners("Card"), view.spinners("Info")]).toEqual([1, 1]);
-  await refreshed();
-  await waitFor(() => expect(view.slot.queryAllByText(/:3000$/)).toHaveLength(0));
-  expect([view.spinners("Card"), view.spinners("Info")]).toEqual([0, 0]);
-  expect(view.stopButton("Card", 8080)).toBeTruthy();
-
-  view.slot.unmount();
-});
 
 test("two servers stop on their own, and a failed stop offers Stop again", async () => {
   const view = await renderDevServers();

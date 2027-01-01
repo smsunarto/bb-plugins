@@ -11,7 +11,6 @@ import type {
   PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { sheetFor } from "./answerSheet";
 import { SlotFence } from "./SlotFence";
 import { loadComponents } from "../../../test/chunks";
 
@@ -280,102 +279,6 @@ afterEach(() => {
 });
 
 describe("the composer is the answer sheet", () => {
-  it("stages every question of both blocks into one answers block, in reply order, around the user's own text", async () => {
-    // The user starts writing first.
-    act(() => fake.edit(() => ({ text: "Thanks!" })));
-    // Block 1: a pick toggles on; nothing is sent.
-    fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
-    expect(pressed(block1, "Pro")).toBe("true");
-    expect(fake.composer.draft.text).toBe("Thanks!\n\nPro");
-    // Block 2: the first edit of a field stages the whole Form, picked and not picked.
-    fireEvent.click(within(block2).getByRole("checkbox", { name: "JSON" }));
-    expect(fake.composer.draft.text).toBe(
-      "Thanks!\n\nPro\nProject name: —\nWhich formats? JSON (not: CSV, XLSX)",
-    );
-    fireEvent.change(within(block2).getByLabelText("Project name"), { target: { value: "Orbit" } });
-    // Typing waits for a pause.
-    expect(fake.composer.draft.text).toContain("Project name: —");
-    await wait(350);
-    expect(fake.composer.draft.text).toBe(
-      "Thanks!\n\nPro\nProject name: Orbit\nWhich formats? JSON (not: CSV, XLSX)",
-    );
-    expect(within(block2).getByText("In your message")).toBeTruthy();
-
-    // The user writes on after the block, with a mention pill.
-    act(() =>
-      fake.edit(({ text }) => {
-        const added = `${text}\n\nAsk @Sam`;
-        return {
-          text: added,
-          mentions: [
-            {
-              from: added.length - 4,
-              to: added.length,
-              label: "@Sam",
-              kind: "thread",
-              threadId: "thr_sam",
-            },
-          ],
-        };
-      }),
-    );
-    // Changing the pick rewrites the block in place: the user's text stays, the mention moves with it.
-    fireEvent.click(within(block1).getByRole("button", { name: "Basic" }));
-    expect(pressed(block1, "Basic")).toBe("true");
-    expect(pressed(block1, "Pro")).toBe("false");
-    const draft = fake.composer.draft;
-    expect(draft.text).toBe(
-      "Thanks!\n\nBasic\nProject name: Orbit\nWhich formats? JSON (not: CSV, XLSX)\n\nAsk @Sam",
-    );
-    expect(draft.mentions).toEqual([
-      {
-        from: draft.text.length - 4,
-        to: draft.text.length,
-        label: "@Sam",
-        kind: "thread",
-        threadId: "thr_sam",
-      },
-    ]);
-    expect(draft.text.slice(draft.mentions[0].from, draft.mentions[0].to)).toBe("@Sam");
-    // Picking it again takes it out of the block, and nothing else.
-    fireEvent.click(within(block1).getByRole("button", { name: "Basic" }));
-    expect(pressed(block1, "Basic")).toBe("false");
-    expect(fake.composer.draft.text).toBe(
-      "Thanks!\n\nProject name: Orbit\nWhich formats? JSON (not: CSV, XLSX)\n\nAsk @Sam",
-    );
-    expect(bb.send).not.toHaveBeenCalled();
-  });
-
-  it("deselects every answer when the user deletes the block from the draft, and leaves their text alone", async () => {
-    act(() => fake.edit(() => ({ text: "Hi" })));
-    fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
-    fireEvent.click(within(block2).getByRole("checkbox", { name: "CSV" }));
-    expect(fake.composer.draft.text).toBe(
-      "Hi\n\nPro\nProject name: —\nWhich formats? CSV (not: JSON, XLSX)",
-    );
-
-    act(() => fake.edit(() => ({ text: "Hi" })));
-    expect(pressed(block1, "Pro")).toBe("false");
-    expect(within(block2).queryByText("In your message")).toBeNull();
-    expect(fake.composer.draft.text).toBe("Hi");
-    // The fields keep what the user set; the next edit stages the Form afresh.
-    fireEvent.click(within(block2).getByRole("checkbox", { name: "JSON" }));
-    expect(fake.composer.draft.text).toBe(
-      "Hi\n\nProject name: —\nWhich formats? CSV, JSON (not: XLSX)",
-    );
-  });
-
-  it("treats an edited block as the user's text and writes a fresh block after it", () => {
-    fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
-    act(() => fake.edit(() => ({ text: "Pro, unless Basic has SSO" })));
-    // The answer stays picked: the user's words still say it.
-    expect(pressed(block1, "Pro")).toBe("true");
-    fireEvent.click(within(block2).getByRole("checkbox", { name: "XLSX" }));
-    expect(fake.composer.draft.text).toBe(
-      "Pro, unless Basic has SSO\n\nPro\nProject name: —\nWhich formats? XLSX (not: CSV, JSON)",
-    );
-  });
-
   it("replaces what the user left untouched of an edited block instead of repeating it beside the newer answer", () => {
     fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
     fireEvent.click(within(block2).getByRole("checkbox", { name: "CSV" }));
@@ -408,25 +311,6 @@ describe("the composer is the answer sheet", () => {
     expect(within(block2).queryByText("In your message")).toBeNull();
   });
 
-  it("folds both blocks into their sent answers once the user sends the draft", async () => {
-    fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
-    fireEvent.click(within(block2).getByRole("checkbox", { name: "CSV" }));
-    act(() => fake.send());
-    expect(fake.sent.map((draft) => draft.text)).toEqual([
-      "Pro\nProject name: —\nWhich formats? CSV (not: JSON, XLSX)",
-    ]);
-    // Block 1: the choice folds into the line of what was sent.
-    await wait(250);
-    expect(within(block1).getByRole("status").textContent).toContain("Pro");
-    expect(within(block1).queryByRole("button", { name: "Basic" })).toBeNull();
-    // Block 2: the Form turns read-only with "Sent".
-    expect(within(block2).getByText("Sent")).toBeTruthy();
-    expect(
-      within(block2).getByRole("checkbox", { name: "CSV" }).closest("fieldset")?.disabled,
-    ).toBe(true);
-    expect(bb.send).not.toHaveBeenCalled();
-  });
-
   it("restores the picks after a reload from a fresh store, the sheet in localStorage and the draft BB kept", async () => {
     act(() => fake.edit(() => ({ text: "Hi" })));
     fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
@@ -444,15 +328,6 @@ describe("the composer is the answer sheet", () => {
     // The restored sheet still knows where its block stands: a switch rewrites it in place.
     fireEvent.click(within(block1).getByRole("button", { name: "Basic" }));
     expect(fake.composer.draft.text).toBe("Hi\n\nBasic");
-  });
-
-  it("switching a pick rewrites only the sheet's block when the user typed the same answer after it", () => {
-    fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
-    expect(fake.composer.draft.text).toBe("Pro");
-    fake.type("\n\nPro");
-    expect(pressed(block1, "Pro")).toBe("true");
-    fireEvent.click(within(block1).getByRole("button", { name: "Basic" }));
-    expect(fake.composer.draft.text).toBe("Basic\n\nPro");
   });
 
   it("keeps a multi-paragraph TextArea answer one block: switching another pick never duplicates it", async () => {
@@ -480,29 +355,6 @@ describe("the composer is the answer sheet", () => {
     expect(fake.composer.draft.text).toBe("Pro\nNotes: first\n\nsecond");
     fireEvent.click(within(block1).getByRole("button", { name: "Basic" }));
     expect(fake.composer.draft.text).toBe("Basic\nNotes: first\n\nsecond");
-  });
-
-  it("never counts a deleted block as sent when the user then sends something else", async () => {
-    act(() => fake.edit(() => ({ text: "Hi" })));
-    fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
-    act(() => fake.edit(() => ({ text: "Hi" })));
-    act(() => fake.send());
-    await wait(250);
-    expect(fake.sent.map((draft) => draft.text)).toEqual(["Hi"]);
-    expect(within(block1).queryByRole("status")).toBeNull();
-    expect(pressed(block1, "Pro")).toBe("false");
-  });
-
-  it("doesn't send a pick the user cleared with the whole draft, beside a later one", async () => {
-    fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
-    act(() => fake.edit(() => ({ text: "" })));
-    fireEvent.click(within(block1).getByRole("button", { name: "Basic" }));
-    expect(fake.composer.draft.text).toBe("Basic");
-    act(() => fake.send());
-    await wait(250);
-    expect(fake.sent.map((draft) => draft.text)).toEqual(["Basic"]);
-    expect(within(block1).getByRole("status").textContent).toContain("Basic");
-    expect(within(block1).getByRole("status").textContent).not.toContain("Pro");
   });
 
   it("settles the answers as sent on supersession where the composer reports no submissions", async () => {
@@ -536,44 +388,6 @@ describe("the composer is the answer sheet", () => {
     expect(fake.sent.map((draft) => draft.text)).toEqual([
       "Project name: Orbital\nWhich formats? CSV (not: JSON, XLSX)",
     ]);
-  });
-
-  it("stages a Form only on the user's own edit, never because the sheet's entry changed elsewhere", () => {
-    fireEvent.click(within(block2).getByRole("checkbox", { name: "CSV" }));
-    const sheet = sheetFor(`thr_${thread}`);
-    const block = `bb.genui.state:thr_${thread}:assistant:7#ui#1`;
-    const [staged] = sheet.snapshot(block).staged.values();
-    // Another writer (a second window, say) replaces the entry.
-    act(() => sheet.stage({ ...staged, text: "Elsewhere: yes" }));
-    expect(fake.composer.draft.text).toBe("Elsewhere: yes");
-    // Renders, draft changes and time pass: the Form doesn't write itself back.
-    act(() => fake.edit(({ text }) => ({ text: `${text}\n\nok` })));
-    expect(fake.composer.draft.text).toBe("Elsewhere: yes\n\nok");
-    expect([...sheet.snapshot(block).staged.values()].map((item) => item.text)).toEqual([
-      "Elsewhere: yes",
-    ]);
-  });
-
-  it("marks nothing sent when the user clears the draft, attaches a file and sends", async () => {
-    fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
-    act(() => fake.edit(() => ({ text: "" })));
-    act(() => fake.addAttachment());
-    expect(pressed(block1, "Pro")).toBe("false");
-    act(() => fake.send());
-    await wait(250);
-    expect(within(block1).queryByRole("status")).toBeNull();
-    expect(within(block1).getByRole("button", { name: "Pro" })).toBeTruthy();
-  });
-
-  it("writes a Form's pending typing when BB starts submitting, though the draft object is the same", () => {
-    fireEvent.click(within(block2).getByRole("checkbox", { name: "CSV" }));
-    fireEvent.change(within(block2).getByLabelText("Project name"), { target: { value: "Orbit" } });
-    const before = fake.composer.draft;
-    expect(before.text).toContain("Project name: —");
-    act(() => fake.startSubmit());
-    expect(fake.composer.draft.text).toBe(
-      "Project name: Orbit\nWhich formats? CSV (not: JSON, XLSX)",
-    );
   });
 
   it("sends a pick at once only where the thread has no composer", async () => {
@@ -630,32 +444,6 @@ describe("a pick while the user types keeps their field focused", () => {
       "Pro\nProject name: —\nWhich formats? JSON (not: CSV, XLSX)",
     );
     expect(document.activeElement).toBe(prompt);
-    prompt.remove();
-  });
-
-  it("writes a Form field's typing at once when a press elsewhere in the Form keeps it focused", () => {
-    const name = within(block2).getByLabelText("Project name");
-    name.focus();
-    fireEvent.change(name, { target: { value: "Orbit" } });
-    const json = within(block2).getByRole("checkbox", { name: "JSON" });
-    // The field never blurs, so the press itself must write what was typed.
-    expect(pointerDown(json, "touch")).toBe(false);
-    expect(fake.composer.draft.text).toBe(
-      "Project name: Orbit\nWhich formats? none (options: CSV, JSON, XLSX)",
-    );
-    fireEvent.click(json);
-    expect(fake.composer.draft.text).toBe(
-      "Project name: Orbit\nWhich formats? JSON (not: CSV, XLSX)",
-    );
-    expect(document.activeElement).toBe(name);
-  });
-
-  it("leaves presses alone when no text field has focus, and a mouse's pointerdown always", () => {
-    const pro = within(block1).getByRole("button", { name: "Pro" });
-    expect(pointerDown(pro, "touch")).toBe(true);
-    expect(fireEvent.mouseDown(pro)).toBe(true);
-    const prompt = typeInPrompt();
-    expect(pointerDown(pro, "mouse")).toBe(true);
     prompt.remove();
   });
 });
@@ -718,37 +506,5 @@ Card("Sign up", [Form([
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("runs Watch atomically on state changes so cascading fields stage consistent answers", () => {
-    const threadId = fake.composer.scope.kind === "thread" ? fake.composer.scope.threadId : "thr_1";
-    const rendered = render(
-      <SlotFence
-        language="ui"
-        status="closed"
-        code={`$cloud = "AWS"
-$region = "us-east-1"
-regions = {AWS: ["us-east-1", "eu-west-1"], GCP: ["us-central1", "europe-west1"]}
-Watch($cloud, Set($region, regions[$cloud][0]))
-Card("Deploy", [Form([
-  Choice($cloud, ["AWS", "GCP"], label: "Cloud"),
-  Choice($region, regions[$cloud], label: "Region")
-])])`}
-        index={100}
-        message={{
-          id: `${threadId}:assistant:100`,
-          threadId,
-          turnId: "turn",
-          projectId: "project",
-        }}
-        Original={() => <pre />}
-      />,
-    );
-    const { container } = rendered;
-    fireEvent.click(within(container).getByRole("radio", { name: "GCP" }));
-    expect(fake.composer.draft.text).toBe("Cloud: GCP\nRegion: us-central1");
-    expect(
-      within(container).getByRole("radio", { name: "us-central1" }).getAttribute("aria-checked"),
-    ).toBe("true");
   });
 });

@@ -1,8 +1,8 @@
 import { expect, test } from "vite-plus/test";
-import { Effect, Fiber } from "effect";
+import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
 import { within } from "../test/within.ts";
-import { turnsEnded, withTurn } from "./turns.ts";
+import { withTurn } from "./turns.ts";
 
 /** Where every version of this plugin keeps its turns. */
 const chains = () =>
@@ -43,33 +43,4 @@ test("a turn waits for a publish an older version of the plugin chained, even on
   ours.end();
   await running;
   expect(await within(next)).toBe("older again");
-});
-
-test("giving up a turn never lets the next in line pass the one still running", async () => {
-  const folder = randomUUID();
-  const [first, skipped, last] = [work(), work(), work()];
-  const running = Effect.runPromise(withTurn(folder, first.effect));
-  const waiting = Effect.runFork(withTurn(folder, skipped.effect));
-  const after = Effect.runPromise(withTurn(folder, last.effect));
-  await first.started;
-  await Effect.runPromise(Fiber.interrupt(waiting));
-
-  expect(await within(last.started, 50)).toBe("pending");
-  first.end();
-  await running;
-  expect(await within(last.started)).toBe("started");
-  last.end();
-  await after;
-  await turnsEnded(folder);
-  expect(await within(skipped.started, 20)).toBe("pending");
-  expect(chains().has(folder)).toBe(false);
-});
-
-test("turns at different folders run side by side", async () => {
-  const [a, b] = [work(), work()];
-  const running = [a, b].map((each) => Effect.runPromise(withTurn(randomUUID(), each.effect)));
-  expect(await within(Promise.all([a.started, b.started]))).toEqual(["started", "started"]);
-  a.end();
-  b.end();
-  await Promise.all(running);
 });

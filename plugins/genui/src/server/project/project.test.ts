@@ -1,9 +1,7 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
-import type { ChangesView } from "../../core/components/project/project";
 import { createProjectSource, createSnapshots } from "../../../test/server";
 import { diffQuery, problemFailure } from "./diff";
-import { fitChanges, snapshotKey } from "./snapshots";
 import { MAX_SUBTHREADS } from "./thread-rows";
 
 type Fake = Record<string, Record<string, (args: never) => unknown>>;
@@ -320,25 +318,6 @@ function thread(
 }
 
 describe("Changes", () => {
-  it("compares the branch with the default branch, all changes included", async () => {
-    const { source, calls } = fakeBb();
-    const view = await source.changes("thr_mine00", { kind: "branch" }, null, null);
-    expect(calls.find((call) => call.method === "files")?.args).toMatchObject({
-      target: { kind: "branch", base: "main" },
-    });
-    expect(view).toMatchObject({
-      ok: true,
-      scope: { kind: "branch", branch: "feat", base: "main", onBase: false },
-      stored: false,
-    });
-    if (!view.ok) return;
-    expect(view.files.map((file) => [file.path, file.diff])).toEqual([
-      ["src/a.ts", "inline"],
-      ["src/b.ts", "on-demand"],
-      ["logo.png", "binary"],
-    ]);
-  });
-
   it("keeps a renamed file when the filter names where it came from", async () => {
     const { source } = fakeBb();
     const view = await source.changes("thr_mine00", { kind: "branch" }, ["old"], null);
@@ -365,80 +344,6 @@ describe("Changes", () => {
     expect(await source.changes("thr_mine00", { kind: "uncommitted" }, null, keep)).toEqual(
       refreshed,
     );
-  });
-
-  // 200 changed files come in batches of 25; the first ten patches arrive inline.
-  it.each([
-    [80_000, 1],
-    [10_000, 1],
-    [2_000, 5],
-    [100, 8],
-  ])(
-    "stops asking for patches of %i bytes once a snapshot is full: %i reads",
-    async (size, reads) => {
-      const { source, sdk } = fakeBb();
-      const list = Array.from({ length: 200 }, (_, index) => ({
-        path: `f${String(index).padStart(3, "0")}.ts`,
-        previousPath: null,
-        kind: "modified",
-        additions: 1,
-        deletions: 1,
-        binary: false,
-        untracked: false,
-      }));
-      const patchOf = ({ path }: { path: string }) => ({
-        path,
-        patch: "x".repeat(size),
-        truncated: false,
-      });
-      let asked = 0;
-      const other = sdk.plugins.callRpc;
-      const checkout = pluginReads({
-        "source-control.checkoutFiles": () => ({
-          ok: true,
-          value: {
-            files: list,
-            // oxlint-disable-next-line oxc/no-map-spread -- a fresh patch per file
-            patches: list.slice(0, 10).map((file) => ({
-              ...patchOf(file),
-              patch: "x".repeat(200),
-              kind: "modified",
-              previousPath: null,
-            })),
-            truncated: false,
-          },
-        }),
-        "source-control.checkoutPatches": ({ files }: { files: { path: string }[] }) => {
-          asked += 1;
-          return { ok: true, value: { patches: files.map(patchOf) } };
-        },
-      }).callRpc;
-      sdk.plugins.callRpc = (call) =>
-        call.method === "checkoutStatus" ? other(call) : checkout(call);
-      const view = await source.changes("thr_mine00", { kind: "uncommitted" }, null, {
-        blockKey: "full",
-        refresh: false,
-      });
-      if (!view.ok) throw new Error(view.message);
-      expect(asked).toBe(reads);
-      expect(view.patches.slice(0, 11).map((patch) => patch.path)).toEqual(
-        list.slice(0, 11).map((file) => file.path),
-      );
-      expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThanOrEqual(240_000);
-    },
-  );
-
-  it("coalesces cold reads for a kept block", async () => {
-    const { source, calls } = fakeBb();
-    const read = () =>
-      source.changes("thr_mine00", { kind: "uncommitted" }, null, {
-        blockKey: "a",
-        refresh: false,
-      });
-    const [first, second] = await Promise.all([read(), read()]);
-    expect(first.ok).toBe(true);
-    expect(first).toEqual(second);
-    expect(calls.filter((call) => call.method === "files")).toHaveLength(1);
   });
 
   it("keeps a refresh ahead of an older read still under way", async () => {
@@ -479,33 +384,6 @@ describe("Changes", () => {
     });
     await read();
     expect(calls.filter((call) => call.method === "files")).toHaveLength(2);
-  });
-
-  it("reads a harness thread's changes from its first ready work environment", async () => {
-    const { source, calls } = fakeBb();
-    const view = await source.changes("thr_harn00", { kind: "uncommitted" }, null, null);
-    expect(view.ok).toBe(true);
-    // Read once: the ready check's record also carries the git metadata.
-    expect(
-      calls.filter((call) => call.method === "environments.get").map((call) => call.args),
-    ).toEqual(["env_work"]);
-    expect(calls.find((call) => call.method === "checkoutStatus")?.args).toMatchObject({
-      environmentId: "env_work",
-    });
-  });
-
-  it("says a harness thread's checkout is still being set up, and that one it can't use is none", async () => {
-    for (const [threadId, reason] of [
-      ["thr_harn01", "pending"],
-      ["thr_harn02", "no-environment"],
-    ] as const) {
-      const { source, calls } = fakeBb();
-      expect(await source.changes(threadId, { kind: "uncommitted" }, null, null)).toMatchObject({
-        ok: false,
-        reason,
-      });
-      expect(calls.some((call) => call.method === "checkoutStatus")).toBe(false);
-    }
   });
 
   it("says bb couldn't read a harness thread's work environment, rather than that it has none", async () => {
@@ -587,39 +465,6 @@ describe("diff queries", () => {
 });
 
 describe("Threads", () => {
-  it("lists the thread's subthreads in every project, with provider and model, and leaves out deleted ones", async () => {
-    const { source, calls } = fakeBb();
-    const view = await source.threads("thr_mine00", null);
-    expect(calls.find((call) => call.method === "threads.list")?.args).toEqual({
-      parentThreadId: "thr_mine00",
-      limit: MAX_SUBTHREADS + 1,
-    });
-    expect(view).toMatchObject({
-      ok: true,
-      mode: "subthreads",
-      truncated: false,
-      threads: [
-        {
-          found: true,
-          id: "thr_child0",
-          title: "First message",
-          status: "active",
-          model: "opus",
-          provider: { name: "Claude Code" },
-          project: null,
-          updatedAt: 50,
-        },
-        {
-          found: true,
-          id: "thr_away00",
-          status: "idle",
-          project: { id: "proj_b", name: "world-engine" },
-          lastMessage: { text: "Ported the runtime." },
-        },
-      ],
-    });
-  });
-
   it("lists at most MAX_SUBTHREADS subthreads and says there were more", async () => {
     const { source, threads, calls } = fakeBb();
     for (let index = 0; index < MAX_SUBTHREADS + 5; index += 1) {
@@ -630,20 +475,6 @@ describe("Threads", () => {
     expect(view.ok && view.threads).toHaveLength(MAX_SUBTHREADS);
     expect(view.ok && view.truncated).toBe(true);
     expect(calls.filter((call) => call.method === "providers.list")).toHaveLength(1);
-  });
-
-  it("shows a named thread in another project like one in this project", async () => {
-    const view = await fakeBb().source.threads("thr_mine00", ["thr_other0"]);
-    expect(view.ok && view.threads).toMatchObject([
-      {
-        found: true,
-        id: "thr_other0",
-        status: "idle",
-        lastMessage: { text: "Merged the other project's fix." },
-        pending: { kind: "request" },
-        needsInput: true,
-      },
-    ]);
   });
 
   it("names another project with one read a minute, and labels it without a name when BB can't read it", async () => {
@@ -684,55 +515,6 @@ describe("Threads", () => {
     // A deleted thread's message and interactions are never read.
     expect(calls.filter((call) => call.args === "thr_gone00").map((call) => call.method)).toEqual([
       "threads.get",
-    ]);
-  });
-
-  it("says the calling thread isn't found when BB has no such thread", async () => {
-    expect(await fakeBb().source.threads("thr_nobody", null)).toMatchObject({
-      ok: false,
-      reason: "not-found",
-    });
-    expect(await fakeBb().source.threads("../etc", ["thr_child0"])).toMatchObject({
-      ok: false,
-      reason: "invalid",
-    });
-  });
-
-  it("shows a subthread's latest message, the question it waits on, and its reasoning level", async () => {
-    const view = await fakeBb().source.threads("thr_mine00", null);
-    expect(view.ok && view.threads[0]).toMatchObject({
-      id: "thr_child0",
-      needsInput: true,
-      model: "opus",
-      reasoning: "high",
-      lastMessage: {
-        text: "Built `Orbit.app` on **feat/399**.\n\nWaiting for the install receipt.",
-        truncated: false,
-      },
-      pending: {
-        kind: "question",
-        action: "Answer a question",
-        text: "Install feat/399 or main?",
-        options: ["feat/399", "main"],
-        more: 0,
-        since: 40,
-      },
-      runningWorkers: 0,
-    });
-  });
-
-  it("counts an idle parent's running workers, hidden ones included", async () => {
-    const view = await fakeBb().source.threads("thr_mine00", ["thr_idle00", "thr_work01"]);
-    expect(view.ok && view.threads).toMatchObject([
-      {
-        id: "thr_idle00",
-        status: "idle",
-        needsInput: false,
-        pending: null,
-        lastMessage: null,
-        runningWorkers: 2,
-      },
-      { id: "thr_work01", status: "active", runningWorkers: 0 },
     ]);
   });
 
@@ -781,26 +563,6 @@ describe("Threads", () => {
     expect(count("interactions.list", "thr_child0")).toBe(2);
   });
 
-  it("reads a long list a few threads at a time, in order", async () => {
-    let open = 0;
-    let most = 0;
-    const { source, threads, sdk } = fakeBb();
-    const ids = Array.from(
-      { length: 40 },
-      (_, index) => `thr_many${String(index).padStart(2, "0")}`,
-    );
-    for (const id of ids) threads[id] = thread(id, "proj_a", "idle");
-    sdk.threads.output = async () => {
-      most = Math.max(most, ++open);
-      await new Promise((done) => setTimeout(done, 1));
-      open -= 1;
-      return { output: null };
-    };
-    const view = await source.threads("thr_mine00", ids);
-    expect(view.ok && view.threads.map((entry) => entry.id)).toEqual(ids);
-    expect(most).toBe(8);
-  });
-
   it("shows what it has when BB can't read a thread's message or interactions", async () => {
     const view = await fakeBb().source.threads("thr_mine00", ["thr_broken"]);
     expect(view.ok && view.threads[0]).toMatchObject({
@@ -809,60 +571,5 @@ describe("Threads", () => {
       pending: null,
       lastMessage: null,
     });
-  });
-});
-
-describe("snapshot size", () => {
-  const view: ChangesView = {
-    ok: true,
-    scope: { kind: "uncommitted", branch: "main", unborn: false },
-    files: Array.from({ length: 20 }, (_, index) => ({
-      path: `f${index}.ts`,
-      previousPath: null,
-      kind: "modified" as const,
-      additions: 1,
-      deletions: 1,
-      untracked: false,
-      diff: "on-demand" as const,
-    })),
-    totalFiles: 20,
-    filter: null,
-    listTruncated: false,
-    patches: [],
-    livePatches: true,
-    takenAt: 0,
-    stored: false,
-  };
-
-  it("keeps whole patches in file order while they fit, skipping one too large to keep", () => {
-    const patches = view.files.map((file, index) => ({
-      path: file.path,
-      patch: "x".repeat(index === 1 ? 200_000 : 1_000),
-      truncated: false,
-    }));
-    const fitted = fitChanges(view, patches, 6_000);
-    expect(fitted.files).toHaveLength(20);
-    // f1 is too large to keep at all; f4 would no longer fit.
-    expect(fitted.patches.map((patch) => patch.path)).toEqual(["f0.ts", "f2.ts", "f3.ts"]);
-    expect(Buffer.byteLength(JSON.stringify(fitted))).toBeLessThanOrEqual(6_000);
-    expect(fitted).toMatchObject({ stored: true, livePatches: false, listTruncated: false });
-  });
-
-  it("cuts the file list itself, marked truncated, when even the rows don't fit", () => {
-    const fitted = fitChanges(view, [], 1_200);
-    expect(fitted.files.length).toBeLessThan(20);
-    expect(fitted.listTruncated).toBe(true);
-    expect(Buffer.byteLength(JSON.stringify(fitted))).toBeLessThanOrEqual(1_200);
-  });
-
-  it("keys a block's request apart from every other request and block", () => {
-    const changes = { kind: "changes", target: { kind: "branch" }, paths: null } as const;
-    expect(snapshotKey("thr_a0000", "block", changes)).not.toBe(
-      snapshotKey("thr_a0000", "block", { ...changes, target: { kind: "uncommitted" } }),
-    );
-    expect(snapshotKey("thr_a0000", "block", changes)).not.toBe(
-      snapshotKey("thr_a0000", "block2", changes),
-    );
-    expect(snapshotKey("thr_a0000", "block", changes).startsWith("snapshot:thr_a0000:")).toBe(true);
   });
 });

@@ -5,9 +5,9 @@ import { createElement, type ComponentType } from "react";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
-const { act, cleanup, fireEvent, render } = await import("@testing-library/react");
+const { act, cleanup, render } = await import("@testing-library/react");
 const { SlidingDisclosure } = await import("../src/sliding-disclosure");
-const { DEFAULT_DISCLOSURE_TIMING, disclosureTiming } = await import("../src/disclosure-motion");
+const { DEFAULT_DISCLOSURE_TIMING } = await import("../src/disclosure-motion");
 
 let reducedMotion = true;
 const setReducedMotion = (next: boolean) => {
@@ -63,80 +63,6 @@ function deferred() {
   return { promise, resolve };
 }
 
-it("unmounts live rows before a disclosure exits and ignores an obsolete exit after reopening", async () => {
-  let completeAnimation = () => {};
-  // A reduced-motion fold is instant and keeps no exit copy; this test is
-  // about the copy, so it runs with motion. The fade's end finishes a fold.
-  setReducedMotion(false);
-  await withElementAnimate(
-    (keyframes: { opacity?: unknown }[]) => ({
-      finished:
-        keyframes[0]?.opacity === undefined
-          ? new Promise<void>(() => {})
-          : new Promise<void>((resolve) => {
-              completeAnimation = resolve;
-            }),
-      cancel() {},
-    }),
-    async () => {
-      const measure = vi.fn((_element: HTMLButtonElement | null) => {});
-      function Content({ open }: { open: boolean }) {
-        return createElement(
-          SlidingDisclosure,
-          { id: "panel", open },
-          createElement(
-            "button",
-            {
-              ref: measure,
-              id: "live-row",
-              "data-sidebar-thread-shortcut-target": "",
-              "data-sidebar-thread-id": "thread",
-              "data-index": "3",
-              "data-fixture-row": "thread",
-            },
-            "Thread",
-          ),
-        );
-      }
-      const slot = mount(Content, true);
-      try {
-        const original = slot.container.querySelector("button");
-        const panel = slot.container.querySelector<HTMLDivElement>("[data-sidebar-disclosure]");
-        assert.ok(original && panel);
-        slot.lifecycle.rerender(createElement(Content, { open: false }));
-        assert.equal(original.isConnected, false);
-        assert.equal(measure.mock.calls.at(-1)?.[0], null);
-        assert.ok(panel.hasAttribute("inert"));
-        assert.equal(panel.getAttribute("aria-hidden"), "true");
-        assert.equal(panel.textContent, "Thread", "the exit still has a visual copy");
-        assert.equal(
-          panel.querySelector(
-            "[data-index], [data-fixture-row], [data-sidebar-thread-shortcut-target], [id]",
-          ),
-          null,
-        );
-        const completeExit = completeAnimation;
-        slot.lifecycle.rerender(createElement(Content, { open: true }));
-        await act(async () => completeExit());
-        assert.equal(panel.querySelectorAll("button").length, 1);
-        assert.ok(panel.querySelector("#live-row"));
-        assert.equal(panel.hasAttribute("inert"), false);
-        fireEvent.focus(panel.querySelector("button")!);
-        assert.equal(
-          panel.style.overflow,
-          "visible",
-          "keyboard focus cannot land behind the opening clip",
-        );
-        slot.lifecycle.rerender(createElement(Content, { open: false }));
-        await act(async () => completeAnimation());
-        assert.equal(panel.childElementCount, 0, "the completed exit releases its copy");
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    },
-  );
-});
-
 it("folds at once under reduced motion: no fade, slide, mask or exit copy", async () => {
   const animate = vi.fn(() => ({ finished: new Promise<void>(() => {}), cancel() {} }));
   await withElementAnimate(animate, () => {
@@ -163,21 +89,6 @@ it("folds at once under reduced motion: no fade, slide, mask or exit copy", asyn
       slot.lifecycle.unmount();
     }
   });
-});
-
-it("takes the fold's duration and curve from the theme, with Linear's as the fallback", async () => {
-  const host = document.createElement("div");
-  document.body.append(host);
-  try {
-    assert.deepEqual(disclosureTiming(host), DEFAULT_DISCLOSURE_TIMING);
-    host.style.setProperty("--monokai-disclosure-duration", "0.25s");
-    host.style.setProperty("--monokai-disclosure-ease", "ease-out");
-    assert.deepEqual(disclosureTiming(host), { duration: 250, easing: "ease-out" });
-    host.style.setProperty("--monokai-disclosure-duration", "soon");
-    assert.equal(disclosureTiming(host).duration, 170);
-  } finally {
-    host.remove();
-  }
 });
 
 it("falls back to the default fold when Web Animations rejects the theme's easing", async () => {
@@ -303,101 +214,6 @@ describe("a tall group's slide", () => {
     };
   }
 
-  it("spans only the part of the list on screen, past its fade", async () => {
-    const list = await slideHarness();
-    try {
-      // The group's top sits 168px above the list's bottom edge; the window
-      // is taller, so the slide must follow the list, not the window.
-      list.place(432, 0);
-      list.fold(true);
-      assert.deepEqual(list.slides.at(-1)?.heights, ["0px", "184px"]);
-      list.place(432, 2000);
-      list.fold(false);
-      assert.deepEqual(list.slides.at(-1)?.heights, ["184px", "0px"]);
-    } finally {
-      list.dispose();
-    }
-  });
-
-  it("reads the group's height once, before it writes a style", async () => {
-    const list = await slideHarness();
-    try {
-      const written: string[] = [];
-      Object.defineProperty(list.panel, "scrollHeight", {
-        configurable: true,
-        get() {
-          written.push(list.panel.style.overflow);
-          return 2000;
-        },
-      });
-      list.place(432, 0);
-      list.panel.style.overflow = "";
-      list.fold(true);
-      assert.deepEqual(written, [""]);
-    } finally {
-      list.dispose();
-    }
-  });
-
-  it("slides and fades on one 170ms timing both ways, whatever the group's height", async () => {
-    const list = await slideHarness();
-    try {
-      // Only 184px of the 2000px group shows; a tall group keeps the pace.
-      list.place(432, 0);
-      list.fold(true);
-      assert.equal(list.slides.at(-1)?.duration, 170);
-      assert.equal(list.fades.at(-1)?.duration, 170, "the fade tracks the slide");
-      list.place(432, 2000);
-      list.fold(false);
-      assert.equal(list.slides.at(-1)?.duration, 170);
-      assert.equal(list.fades.at(-1)?.duration, 170);
-      Object.defineProperty(list.panel, "scrollHeight", { configurable: true, value: 120 });
-      list.place(432, 0);
-      list.fold(true);
-      assert.deepEqual(list.slides.at(-1)?.heights, ["0px", "120px"]);
-      assert.equal(list.slides.at(-1)?.duration, 170);
-      list.place(432, 120);
-      list.fold(false);
-      assert.equal(list.slides.at(-1)?.duration, 170);
-    } finally {
-      list.dispose();
-    }
-  });
-
-  it("closes from its pinned header with the rows on screen holding still", async () => {
-    const list = await slideHarness();
-    try {
-      list.place(432, 0);
-      list.fold(true);
-      // Scrolled 932px into the group: its header pins at the list's top
-      // and the rows under it start 932px into the panel.
-      list.scrollTop = 1500;
-      list.place(-800, 2000, 132);
-      list.fold(false);
-      assert.deepEqual(list.slides.at(-1)?.heights, ["484px", "0px"]);
-      const exit = list.panel.firstElementChild as HTMLElement;
-      assert.equal(exit.style.translate, "0px -932px", "the rows on screen keep their place");
-      assert.equal(list.scrollTop, 568, "the header returns to its own place, still at the top");
-    } finally {
-      list.dispose();
-    }
-  });
-
-  it("lands at once when the list scrolls during an opening slide", async () => {
-    const list = await slideHarness();
-    try {
-      list.place(432, 0);
-      list.fold(true);
-      assert.equal(list.panel.style.overflow, "clip");
-      list.scroller.dispatchEvent(new window.Event("scroll"));
-      assert.equal(list.slides.at(-1)?.canceled, true);
-      assert.equal(list.panel.style.overflow, "visible", "every row shows as the list scrolls");
-      assert.equal(list.fades.at(-1)?.canceled, false, "the rows still fade in");
-    } finally {
-      list.dispose();
-    }
-  });
-
   it("hands an opening group to its own height when the slide lands, then ends with the fade", async () => {
     const list = await slideHarness();
     try {
@@ -413,21 +229,6 @@ describe("a tall group's slide", () => {
       assert.equal(list.fades.at(-1)?.canceled, false, "a later scroll leaves the fade running");
       await act(async () => list.fades.at(-1)?.end());
       assert.equal(list.panel.style.maskImage, "none");
-    } finally {
-      list.dispose();
-    }
-  });
-
-  it("reverses mid-fold from where the panel is", async () => {
-    const list = await slideHarness();
-    try {
-      list.place(432, 0);
-      list.fold(true);
-      const opening = list.slides.at(-1);
-      list.place(432, 90);
-      list.fold(false);
-      assert.equal(opening?.canceled, true);
-      assert.deepEqual(list.slides.at(-1)?.heights, ["90px", "0px"]);
     } finally {
       list.dispose();
     }

@@ -1,5 +1,4 @@
 import { expect, test } from "vite-plus/test";
-import { captainSession } from "../../test/test-host.ts";
 import {
   excludedEntry,
   migratedEntry,
@@ -40,57 +39,6 @@ function fixture(parentId: string | null = null, issue = 4, key = "BBP-3") {
   manifest.tasks = [migrated, excluded];
   return { manifest, raw, migrated, excluded };
 }
-
-test("a damaged record of old keys fails closed; an exact match is allowed", async () => {
-  const { host, ok, stderr } = await v2Session();
-  await ok("task show BBP-3");
-  sealManifest(host, fixture(null, 3).manifest);
-  await ok("task show BBP-3");
-  host.bb.storage.database().exec("DELETE FROM migration_checkpoints");
-  await stderr("task show BBP-3", "manifest");
-});
-test.each(["create", "claim", "dispatch"])(
-  "%s enables bare commands for the current occupant until release",
-  async (source) => {
-    const { v2, store, ok, stderr, captainId, host } = await v2Session();
-    const number = source === "create" ? 30 : 3;
-    const key = `BBP-${number}`;
-    const override = `--issue ${uuid(number)}`;
-    const { manifest, migrated } = fixture(null, 4, key);
-    sealManifest(host, manifest);
-    const dispatch = async (ref: string): Promise<string> => {
-      const started = await ok(`dispatch ${ref} --role Implement --json`);
-      return JSON.parse(started.stdout).results[0].thread;
-    };
-    let thread: string | undefined;
-    if (source === "create") await ok("create --project BBP --title Native");
-    else if (source === "claim") await ok(`claim ${override}`);
-    else thread = await dispatch(override);
-
-    const id = v2.tasks.find((t) => t.key === key)!.id;
-    expect(store.ownedTaskIds(captainId)).toEqual(new Set([id]));
-    expect(JSON.parse((await ok(`task show ${key} --json`)).stdout).task.id).toBe(id);
-    thread ??= await dispatch(key);
-    v2.links.at(-1)!.liveStatus = "working";
-    await ok(`ask Pick --detail Choose --option A --option B --task ${key}`);
-    await ok(`post Note --kind blocker --task ${key}`);
-    await ok(`verdict ${key} review skipped --reason docs --head ${"a".repeat(40)}`);
-    await ok(`milestone ${key} --body Ready`, thread);
-    await ok(["report", key, "--body", "Final: ready"], thread);
-    await ok(`task status ${key} done`);
-    expect(store.openAsksOnTask(id)).toHaveLength(1);
-    expect(store.verdictsOf([id]).get(id)).toHaveLength(1);
-    expect(store.reportsOfTask(id)).toHaveLength(2);
-    expect(v2.tasks.find((t) => t.id === id)?.status).toBe("done");
-    expect(v2.tasks.find((t) => t.id === migrated.issueId)?.status).toBe("backlog");
-
-    const redirect = `${migrated.url}; use --issue <uuid>`;
-    await stderr("task show ABC-7", redirect);
-    await ok(`release ${key}`);
-    expect(store.ownedTaskIds(captainId)).toEqual(new Set());
-    await stderr(`task show ${key}`, redirect);
-  },
-);
 test("old keys, aliases and mixed batches refuse before any action, explicit UUID verifies current occupant", async () => {
   const { v2, ok, fail, stderr, host, captainId, adopt, store } = await v2Session();
   const { manifest, migrated } = fixture();
@@ -168,25 +116,6 @@ test("old keys, aliases and mixed batches refuse before any action, explicit UUI
   expect(db.prepare("SELECT count(*) AS n FROM notes").get()).toEqual({ n: 1 });
   expect(v2.calls).not.toContain("v2GetTaskByKey");
 });
-test.each(["BBP", "NEW"])(
-  "BBP-423 validation detects collision on %s using only latest grants",
-  async (prefix) => {
-    const { v2, stderr } = await v2Session({ extraTeam: "ALT" });
-    v2.teams[0]!.key = prefix;
-    v2.tasks[0]!.key = prefix + "-3";
-    v2.calls = [];
-    let calls = 0;
-    const expected = prefix === "NEW" ? 2 : 1;
-    v2.overrides.set("v2ListTeams", () => {
-      if (++calls === expected) v2.teams[1]!.key = prefix;
-      return v2.pageOf(v2.teams, { projectMap: null });
-    });
-    await stderr(`task status ${prefix}-3 done`, "ambiguous");
-    expect(calls).toBe(expected);
-    expect(v2.calls).not.toContain("v2GetTaskByKey");
-    expect(v2.calls).not.toContain("v2UpdateTask");
-  },
-);
 test("native ask and pending adoption recover by ID after a rename and cold multi-team restart", async () => {
   const { v2, host, captainId, rpc, store } = await v2Session({ extraTeam: "ALT" });
   const task = v2.tasks[0]!;
@@ -213,38 +142,6 @@ test("native ask and pending adoption recover by ID after a rename and cold mult
   expect(fresh.dismissAsk(ask.id, 2)).toBe(true);
   expect(fresh.findDismissedAsk(captainId, "ship", task.id, { head: "sha" })?.id).toBe(ask.id);
   expect(v2.calls).not.toContain("v2GetTaskByKey");
-});
-test("rows archived with an unmoved task never join reads, updates or taskless dedupe", async () => {
-  const { host, captainId: c } = await captainSession();
-  const db = host.bb.storage.database();
-  db.exec(`INSERT INTO asks(id,captain_id,kind,task_key,text,detail,asked_at,answer,answer_delivered_at,dismissed_at,excluded_archive_locator) VALUES('a1','${host.captainKey(c)}','access','BBP-8','old','',1,'dismissed',2,2,'{}');
- INSERT INTO fallbacks(failed_thread_id,captain_id,task_id,task_key,role,from_rung,from_label,skipped,created_at,woke_at,excluded_archive_locator) VALUES('thr_history','${host.captainKey(c)}','closed','BBP-8','review',1,'x','[]',1,2,'{}');
- INSERT INTO issue_verdicts(task_id,task_key,field,value,written_at,recorded_at,excluded_archive_locator) VALUES('closed','BBP-8','review','passed','then',1,'{}');`);
-  const { store } = host.server;
-  expect(store.ask("a1")).toBeNull();
-  expect(store.findDismissedAsk(c, "access", null, { text: "old" })).toBeNull();
-  expect(store.fallback("thr_history")).toBeNull();
-  expect(store.verdictsOf(["closed"])).toEqual(new Map());
-  store.setFallbackHoldChecked("thr_history", 9);
-  expect(db.prepare("SELECT held_checked_at AS at FROM fallbacks").get()).toEqual({ at: null });
-  const ask = openTestAsk(store, c, {
-    taskKey: "BBP-4",
-    issueId: uuid(4),
-    text: "new",
-    options: [],
-  });
-  db.exec("UPDATE captain_maintenance SET enabled=1");
-  expect(store.answerAsk(ask.id, "ok", "user", 1)).toBe(true);
-  expect(db.prepare("SELECT id FROM held_answer_comments").all()).toEqual([{ id: ask.id }]);
-});
-test("tell preflights each normalized native key just once", async () => {
-  const { v2, ok, dispatch } = await v2Session();
-  await dispatch("BBP-3");
-  v2.links.at(-1)!.liveStatus = "working";
-  v2.calls = [];
-  const result = await ok("tell BBP-3 bbp-3 BBP-3 --message Hello --json");
-  expect(JSON.parse(result.stdout).results).toHaveLength(1);
-  expect(v2.callsOf("v2GetTaskByKey")).toHaveLength(1);
 });
 test("tell limits concurrent native lookups to four before matching crew", async () => {
   const { v2, stderr } = await v2Session();

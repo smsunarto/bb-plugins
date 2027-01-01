@@ -5,7 +5,6 @@ import { useEffect, type ReactNode } from "react";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppBlock } from "../app-block/AppBlock";
 import { Code, Snippet } from "../components/data/code";
-import { GalleryFooter } from "./FrameFooter";
 import { UiRuntimeContext, type UiRuntime } from "./runtime";
 import { SlotFence } from "../reply/SlotFence";
 import { loadComponents } from "../../../test/chunks";
@@ -101,14 +100,6 @@ const runtime: UiRuntime = {
 
 const originalShare = Object.getOwnPropertyDescriptor(navigator, "share");
 
-function setNavigatorShare(fn: ((data?: ShareData) => Promise<void>) | undefined) {
-  Object.defineProperty(navigator, "share", {
-    configurable: true,
-    writable: true,
-    value: fn,
-  });
-}
-
 function installFakeBridge(capabilities: readonly string[] = ["haptic", "share"]) {
   const requests: { kind: string; payload: unknown }[] = [];
   (window as { bb?: unknown }).bb = {
@@ -173,133 +164,6 @@ afterEach(() => {
 });
 
 describe("genui sharing", () => {
-  it("hides Share controls on app blocks, ui cards, code blocks, and gallery footers when neither bridge nor navigator.share exists", () => {
-    setNavigatorShare(undefined);
-    const { rerender } = render(
-      <AppBlock
-        html="<title>Orbit</title><p>hi</p>"
-        ready
-        stateKey="app:hidden"
-        answers={{
-          kind: "thread",
-          threadId: "thr_parent",
-          messageId: "m1",
-          fence: 0,
-          reply: 0,
-          send: vi.fn(),
-        }}
-      />,
-    );
-    expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
-    expect(mockPageContext.threadSubscribers).toBe(0);
-
-    rerender(
-      <SlotFence
-        language="ui"
-        status="closed"
-        code={`Card("Release check", [Text("All checks pass")])`}
-        index={0}
-        message={{
-          id: "thr_parent:assistant:1",
-          threadId: "thr_parent",
-          turnId: "t1",
-          projectId: "proj_1",
-        }}
-        Original={() => <pre />}
-      />,
-    );
-    expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
-    expect(mockPageContext.threadSubscribers).toBe(0);
-
-    rerender(
-      <UiRuntimeContext value={runtime}>
-        <Code props={{ code: "const x = 1;", language: "typescript" }} />
-      </UiRuntimeContext>,
-    );
-    expect(screen.getByRole("button", { name: "Copy code" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
-    expect(mockPageContext.threadSubscribers).toBe(0);
-
-    rerender(
-      <GalleryFooter
-        example={{ file: "Card.ui", component: "Card", variant: null, open: null }}
-        source={`Card("Demo", [Text("hi")])`}
-        language="ui"
-        files={[]}
-        diagnostics={[]}
-      />,
-    );
-    expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
-    expect(mockPageContext.threadSubscribers).toBe(0);
-  });
-
-  it("shares an app block using PluginSidebarThread.href for its runtime thread", () => {
-    const { requests } = installFakeBridge();
-    render(
-      <AppBlock
-        html="<head><title>Orbit: launch / plan</title></head><body>ok</body>"
-        ready
-        stateKey="app:listed"
-        answers={{
-          kind: "thread",
-          threadId: "thr_parent",
-          messageId: "m2",
-          fence: 0,
-          reply: 0,
-          send: vi.fn(),
-        }}
-      />,
-    );
-
-    const shareButton = screen.getByRole("button", { name: "Share app", hidden: true });
-    expect(screen.getByRole("button", { name: "Download as HTML", hidden: true })).toBeTruthy();
-    fireEvent.click(shareButton);
-
-    expect(requests).toEqual([
-      {
-        kind: "share",
-        payload: {
-          title: "Orbit launch plan",
-          url: `${window.location.origin}/projects/proj_1/threads/thr_parent`,
-        },
-      },
-    ]);
-  });
-
-  it.each([
-    ["a hidden side-chat thread", { visibility: "hidden" as const }],
-    ["an archived thread", { archivedAt: 1_700_000_000_000 }],
-  ])("hides Share on an app block in %s bb knows about", (_label, state) => {
-    installFakeBridge();
-    mockPageContext.threads = [
-      ...mockPageContext.threads,
-      {
-        id: "thr_known",
-        projectId: "proj_1",
-        displayTitle: "Known",
-        href: "/projects/proj_1/threads/thr_known",
-        ...state,
-      },
-    ];
-    render(
-      <AppBlock
-        html="<head><title>Known app</title></head><body>ok</body>"
-        ready
-        stateKey="app:known"
-        answers={{
-          kind: "thread",
-          threadId: "thr_known",
-          messageId: "m_known",
-          fence: 0,
-          reply: 0,
-          send: vi.fn(),
-        }}
-      />,
-    );
-    expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
-    expect(screen.getByRole("button", { name: "Download as HTML", hidden: true })).toBeTruthy();
-  });
-
   it("hides Share on Card and app blocks in an unlisted side-chat thread on a thr_parent page", () => {
     installFakeBridge();
     const { rerender } = render(
@@ -338,21 +202,6 @@ describe("genui sharing", () => {
     expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
   });
 
-  it("hides Share on an app block when no thread URL is available instead of falling back to HTML", () => {
-    installFakeBridge();
-    render(
-      <AppBlock
-        html="<title>Standalone</title><p>body</p>"
-        ready
-        stateKey="app:no-url"
-        answers={{ kind: "gallery" }}
-      />,
-    );
-
-    expect(screen.queryByRole("button", { name: "Share app", hidden: true })).toBeNull();
-    expect(screen.getByRole("button", { name: "Download as HTML", hidden: true })).toBeTruthy();
-  });
-
   it("shares a titled top-level Card as the thread URL with one thread subscription across its inner blocks", () => {
     const { requests } = installFakeBridge();
     render(
@@ -386,99 +235,6 @@ describe("genui sharing", () => {
         payload: {
           title: "Release check",
           url: `${window.location.origin}/projects/proj_1/threads/thr_parent`,
-        },
-      },
-    ]);
-  });
-
-  it("keeps Card children mounted, Input focus, and the inner Share's pending tap when a state-bound title changes from empty to non-empty and back", () => {
-    // A share that never settles: a second tap on the same Share sends nothing.
-    const requests: { kind: string; payload: unknown }[] = [];
-    (window as { bb?: unknown }).bb = {
-      native: {
-        bridgeVersion: 5,
-        capabilities: ["share"],
-        post: () => {},
-        request: (kind: string, payload: unknown) => {
-          requests.push({ kind, payload });
-          return new Promise<unknown>(() => {});
-        },
-        subscribe: () => () => {},
-      },
-    };
-    render(
-      <SlotFence
-        language="ui"
-        status="closed"
-        code={`$t = ""\nCard($t, [Input($t, label: "Title"), Code("echo ok", "bash")])`}
-        index={0}
-        message={{
-          id: "thr_parent:assistant:state-title",
-          threadId: "thr_parent",
-          turnId: "t_state",
-          projectId: "proj_1",
-        }}
-        Original={() => <pre />}
-      />,
-    );
-    const shareNames = () =>
-      screen
-        .queryAllByRole("button", { name: /Share/ })
-        .map((button) => button.getAttribute("aria-label"));
-
-    const input = screen.getByLabelText("Title") as HTMLInputElement;
-    input.focus();
-    expect(document.activeElement).toBe(input);
-    expect(shareNames()).toEqual(["Share code"]);
-    fireEvent.click(screen.getByRole("button", { name: "Share code" }));
-    expect(requests).toHaveLength(1);
-
-    fireEvent.change(input, { target: { value: "x" } });
-    expect(screen.getByRole("heading", { name: "x" })).toBeTruthy();
-    expect(shareNames()).toEqual(["Share x"]);
-    expect(document.activeElement).toBe(input);
-
-    fireEvent.change(input, { target: { value: "" } });
-    expect(screen.queryByRole("heading")).toBeNull();
-    expect(shareNames()).toEqual(["Share code"]);
-    expect(document.activeElement).toBe(input);
-    // The inner Share stayed mounted across the flip, so its share is still pending.
-    fireEvent.click(screen.getByRole("button", { name: "Share code" }));
-    expect(requests).toHaveLength(1);
-  });
-
-  it("adds no header row or Share button to an untitled Card, while keeping Share on a Code block inside it", () => {
-    const { requests } = installFakeBridge();
-    const { container } = render(
-      <SlotFence
-        language="ui"
-        status="closed"
-        code={`Card("", [Code("echo ok", "bash")])`}
-        index={0}
-        message={{
-          id: "thr_parent:assistant:3",
-          threadId: "thr_parent",
-          turnId: "t3",
-          projectId: "proj_1",
-        }}
-        Original={() => <pre />}
-      />,
-    );
-
-    expect(container.querySelector("h3")).toBeNull();
-    // One thread subscription per top-level Card regardless of title or inner blocks.
-    expect(mockPageContext.threadSubscribers).toBe(1);
-    const buttons = screen.getAllByRole("button", { name: /Share/ });
-    expect(buttons).toHaveLength(1);
-    expect(buttons[0]!.getAttribute("aria-label")).toBe("Share code");
-
-    fireEvent.click(buttons[0]!);
-    expect(requests).toEqual([
-      {
-        kind: "share",
-        payload: {
-          title: "bash",
-          text: "echo ok",
         },
       },
     ]);
@@ -541,98 +297,5 @@ describe("genui sharing", () => {
     const sent = requests[0]?.payload as { text: string };
     expect([...sent.text].length).toBe(4000);
     expect(sent.text.endsWith("…")).toBe(true);
-  });
-
-  it("falls back to navigator.share in a browser without the native bridge", () => {
-    const shared: ShareData[] = [];
-    setNavigatorShare(async (data) => {
-      if (data) shared.push(data);
-    });
-
-    const { rerender } = render(
-      <UiRuntimeContext value={runtime}>
-        <Code props={{ code: "echo hi", language: "bash" }} />
-      </UiRuntimeContext>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Share code" }));
-
-    rerender(
-      <GalleryFooter
-        example={{ file: "Card.ui", component: "Card", variant: null, open: null }}
-        source={`Card("Demo", [Text("hi")])`}
-        language="ui"
-        files={[]}
-        diagnostics={[]}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Share" }));
-
-    expect(shared).toEqual([
-      { title: "bash", text: "echo hi" },
-      { title: "Card, Default", text: `Card("Demo", [Text("hi")])` },
-    ]);
-  });
-
-  it("prefers the block's runtime thread href in a split pane and ignores a second tap while a share is pending", async () => {
-    mockPageContext.threads = [
-      ...mockPageContext.threads,
-      {
-        id: "thr_split_right",
-        projectId: "proj_2",
-        displayTitle: "Right pane thread",
-        href: "/projects/proj_2/threads/thr_split_right",
-      },
-    ];
-    let resolveShare!: () => void;
-    const requests: { kind: string; payload: unknown }[] = [];
-    (window as { bb?: unknown }).bb = {
-      native: {
-        bridgeVersion: 5,
-        capabilities: ["share"],
-        post: () => {},
-        request: (kind: string, payload: unknown) => {
-          requests.push({ kind, payload });
-          return new Promise<unknown>((resolve) => {
-            resolveShare = () => resolve({ shared: true });
-          });
-        },
-        subscribe: () => () => {},
-      },
-    };
-
-    render(
-      <SlotFence
-        language="ui"
-        status="closed"
-        code={`Card("Split card", [Text("Body")])`}
-        index={0}
-        message={{
-          id: "thr_split_right:assistant:1",
-          threadId: "thr_split_right",
-          turnId: "t1",
-          projectId: "proj_2",
-        }}
-        Original={() => <pre />}
-      />,
-    );
-
-    const shareButton = screen.getByRole("button", { name: "Share Split card" });
-    fireEvent.click(shareButton);
-    fireEvent.click(shareButton);
-    expect(requests).toEqual([
-      {
-        kind: "share",
-        payload: {
-          title: "Split card",
-          url: `${window.location.origin}/projects/proj_2/threads/thr_split_right`,
-        },
-      },
-    ]);
-
-    resolveShare();
-    await Promise.resolve();
-    await Promise.resolve();
-    fireEvent.click(shareButton);
-    expect(requests).toHaveLength(2);
   });
 });

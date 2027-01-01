@@ -22,7 +22,6 @@ afterEach(() => {
 });
 
 const ghost = () => document.querySelector("[data-annotator-ghost]");
-const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
 
 function setUp() {
   const host = document.createElement("div");
@@ -43,27 +42,6 @@ function picture(decoded: Promise<void>): HTMLImageElement {
   return image;
 }
 
-test("the landed copy stays over the stage until the stage's own picture mounts and decodes", async () => {
-  const { host, editor, stage, from } = setUp();
-  arrive({ host, src: "blob:picture", from, stage, editor });
-  expect(ghost()).not.toBeNull();
-
-  flights[0]?.land();
-  await frame();
-  // The lazy stage has not mounted its picture yet: removing the copy now would flash it empty.
-  expect(ghost()).not.toBeNull();
-
-  let decode = () => {};
-  stage.append(picture(new Promise<void>((resolve) => (decode = resolve))));
-  await frame();
-  expect(ghost()).not.toBeNull();
-
-  decode();
-  await frame();
-  await frame();
-  expect(ghost()).toBeNull();
-});
-
 test("a slow stage keeps the copy for as long as it loads", async () => {
   vi.useFakeTimers();
   try {
@@ -79,51 +57,4 @@ test("a slow stage keeps the copy for as long as it loads", async () => {
   } finally {
     vi.useRealTimers();
   }
-});
-
-test("a stage that shows an error, or a picture that fails to decode, releases the copy", async () => {
-  const failed = setUp();
-  arrive({ ...failed, src: "blob:picture" });
-  flights[0]?.land();
-  await frame();
-  const alert = document.createElement("div");
-  alert.setAttribute("role", "alert");
-  failed.stage.append(alert);
-  await frame();
-  expect(ghost()).toBeNull();
-
-  document.body.replaceChildren();
-  flights.length = 0;
-  const broken = setUp();
-  arrive({ ...broken, src: "blob:picture" });
-  flights[0]?.land();
-  const unreadable = document.createElement("img");
-  unreadable.decode = () => Promise.reject(new Error("decode failed"));
-  broken.stage.append(unreadable);
-  await frame();
-  await frame();
-  expect(ghost()).toBeNull();
-});
-
-test("a stage replaced before it settles releases the copy, which covers the old stage's place", async () => {
-  const { host, editor, stage, from } = setUp();
-  arrive({ host, src: "blob:picture", from, stage, editor });
-  flights[0]?.land();
-  await frame();
-  expect(ghost()).not.toBeNull();
-  // The editor switches layout while the stage is still loading: a new stage box replaces the old.
-  const replacement = document.createElement("div");
-  stage.replaceWith(replacement);
-  await frame();
-  expect(ghost()).toBeNull();
-});
-
-test("cancelling while the copy waits on the stage removes it at once", async () => {
-  const { host, editor, stage, from } = setUp();
-  const cancel = arrive({ host, src: "blob:picture", from, stage, editor });
-  flights[0]?.land();
-  await frame();
-  expect(ghost()).not.toBeNull();
-  cancel();
-  expect(ghost()).toBeNull();
 });

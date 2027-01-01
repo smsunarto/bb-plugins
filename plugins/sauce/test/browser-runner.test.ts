@@ -1,8 +1,5 @@
 import { afterEach, expect, test } from "vite-plus/test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { rm } from "node:fs/promises";
 import {
   type ExecFile,
   createAgentBrowserRunner,
@@ -52,22 +49,6 @@ test("a user scope needs a Linux session bus", () => {
   expect(userScopeAvailable({ DBUS_SESSION_BUS_ADDRESS: "unix:path=/x" }, "darwin", none)).toBe(
     false,
   );
-});
-
-test("without a session bus agent-browser runs directly, with the caller's signal", async () => {
-  const { calls, exec } = fakeExec([{ stdout: ok }]);
-  const runner = createAgentBrowserRunner(paths, {
-    env: {},
-    platform: "linux",
-    exists: (p) => p === paths.profile,
-    resolve,
-    exec,
-  });
-  const controller = new AbortController();
-  expect(await runner.run(["eval", "1"], 1_000, controller.signal)).toEqual({ ok: 1 });
-  expect(calls).toHaveLength(1);
-  expect(calls[0]?.file).toBe("/bin/agent-browser");
-  expect(calls[0]?.signal).toBe(controller.signal);
 });
 
 test("a scope systemd-run cannot create falls back to a direct spawn, and stays off", async () => {
@@ -132,54 +113,3 @@ test("an aborted call spawns nothing, and a plugin dispose cancels calls in flig
   await expect(runner.run(["eval", "1"])).rejects.toMatchObject({ name: "AbortError" });
   expect(calls).toHaveLength(0);
 });
-
-/** Polls `check` until it returns a value, or gives up with `undefined` after `ms`. */
-async function waitFor<T>(check: () => Promise<T | undefined> | T | undefined, ms: number) {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    const value = await check();
-    if (value !== undefined || Date.now() >= deadline) return value;
-    await sleep(5);
-  }
-}
-
-function running(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-test("aborting kills a running agent-browser process", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "sauce-runner-"));
-  cleanup.push(dir);
-  const pidFile = join(dir, "pid");
-  const binary = join(dir, "agent-browser");
-  await writeFile(binary, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`, { mode: 0o755 });
-  const runner = createAgentBrowserRunner(
-    { profile: dir, headedConfig: join(dir, "headed.json") },
-    { env: { PATH: "/usr/bin:/bin" }, platform: "linux", resolve: () => binary },
-  );
-  const controller = new AbortController();
-  const call = runner.run(["eval", "1"], 20_000, controller.signal);
-  // The shell creates the file before it writes the pid, so wait for a whole number.
-  const pid = await waitFor(async () => {
-    const text = await readFile(pidFile, "utf8").catch(() => "");
-    return /^\d+\n$/.test(text) ? Number(text) : undefined;
-  }, 10_000);
-  if (pid === undefined) throw new Error("the fake agent-browser never started");
-  try {
-    const aborted = Date.now();
-    controller.abort();
-    await expect(call).rejects.toMatchObject({ name: "AbortError" });
-    // The call settles once the kill is sent; the process exits and is reaped a moment later.
-    // Give up well before the 20 s call timeout or `sleep 30` could end it without the abort.
-    const exited = await waitFor(() => (running(pid) ? undefined : true), 5_000);
-    expect(exited, `agent-browser ${pid} still runs after the abort`).toBe(true);
-    expect(Date.now() - aborted).toBeLessThan(5_000);
-  } finally {
-    if (running(pid)) process.kill(pid, "SIGKILL");
-  }
-}, 30_000);

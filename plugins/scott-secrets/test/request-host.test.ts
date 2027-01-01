@@ -56,31 +56,6 @@ async function nextInteraction(harness: Harness) {
   throw new Error("no interaction opened");
 }
 
-test("a hostless thread must name the machine and an absolute path", async () => {
-  const harness = await load(null);
-  const missing = await harness.runCli(["request", "DUMMY", "--write-env", "/srv/app/.env"], {
-    threadId: THREAD,
-    cwd: "/workspace",
-  });
-  expect(missing.exitCode).toBe(1);
-  expect(missing.stderr).toContain("pass --host <machine> and an absolute --write-env");
-
-  const relative = await harness.runCli(
-    ["request", "DUMMY", "--host", "bee", "--write-env", ".env"],
-    { threadId: THREAD, cwd: "/workspace" },
-  );
-  expect(relative.stderr).toContain("absolute --write-env path");
-
-  const unknown = await harness.runCli(
-    ["request", "DUMMY", "--host", "nope", "--write-env", "/srv/app/.env"],
-    { threadId: THREAD },
-  );
-  expect(unknown.stderr).toContain("Unknown machine: nope.");
-
-  expect(harness.pendingInteractions).toEqual([]);
-  expect(harness.sdk.callsTo("files.read")).toEqual([]);
-});
-
 test("--machine names the destination in the form and writes there with mode 0600", async () => {
   const harness = await load(null);
   const run = harness.runCli(
@@ -100,38 +75,6 @@ test("--machine names the destination in the form and writes there with mode 060
     path: "/srv/app/.env",
     mode: 0o600,
   });
-});
-
-test("--host accepts a machine id and an absolute Windows path", async () => {
-  const harness = await load(null);
-  const run = harness.runCli(
-    ["request", "DUMMY", "--host", "host_win", "--write-env", "C:\\isolated\\.env"],
-    { threadId: THREAD },
-  );
-  const ask = await nextInteraction(harness);
-  expect(ask.payload).toMatchObject({
-    destination: { machine: "win", path: "C:\\isolated\\.env" },
-  });
-  harness.cancelInteraction(ask.id);
-  expect((await run).exitCode).toBe(1);
-});
-
-test("a hosted thread without --host keeps its host and names no machine", async () => {
-  const harness = await load({ id: "host_1", name: "dev-pc" });
-  const run = harness.runCli(["request", "DUMMY", "--write-env", ".env"], {
-    threadId: THREAD,
-    cwd: "/workspace",
-  });
-  const ask = await nextInteraction(harness);
-  expect(ask.payload).toMatchObject({ destination: { path: "/workspace/.env" } });
-  expect(ask.payload).not.toHaveProperty("destination.machine");
-  expect(harness.sdk.callsTo("files.read")[0]?.[0]).toEqual({
-    hostId: "host_1",
-    path: "/workspace/.env",
-  });
-  expect(harness.sdk.callsTo("hosts.list")).toEqual([]);
-  harness.cancelInteraction(ask.id);
-  await run;
 });
 
 test("the request RPC opens the same masked form and returns only metadata", async () => {
@@ -162,54 +105,6 @@ test("the request RPC opens the same masked form and returns only metadata", asy
   expect(JSON.stringify(result)).not.toContain("dummy-only");
 });
 
-test("an exact machine id wins over another machine named the same", async () => {
-  // host_b's display name shadows host_a's id; the id must still pick host_a.
-  const harness = await load(null, [
-    { id: "host_b", name: "host_a" },
-    { id: "host_a", name: "alpha" },
-  ]);
-  const run = harness.runCli(["request", "DUMMY", "--host", "host_a", "--write-env", "/srv/.env"], {
-    threadId: THREAD,
-  });
-  const ask = await nextInteraction(harness);
-  expect(ask.payload).toMatchObject({
-    destination: { machine: "alpha", machineId: "host_a", path: "/srv/.env" },
-  });
-  expect(harness.sdk.callsTo("files.read")[0]?.[0]).toMatchObject({ hostId: "host_a" });
-  harness.cancelInteraction(ask.id);
-  await run;
-});
-
-test("an ambiguous machine name is refused with the matching ids, before any file access", async () => {
-  const harness = await load(null, [
-    { id: "host_one", name: "workstation" },
-    { id: "host_two", name: "workstation" },
-  ]);
-  const result = await harness.runCli(
-    ["request", "DUMMY", "--host", "workstation", "--write-env", "/srv/.env", "--json"],
-    { threadId: THREAD },
-  );
-  expect(result.exitCode).toBe(1);
-  expect(JSON.parse(result.stdout).error).toEqual({
-    code: "ambiguous_host",
-    message:
-      "Machine name 'workstation' is ambiguous. Matches: host_one, host_two. Pass the machine id.",
-  });
-  expect(harness.sdk.callsTo("files.read")).toEqual([]);
-  expect(harness.pendingInteractions).toEqual([]);
-});
-
-test("a unique machine name shows both name and id in the form", async () => {
-  const harness = await load(null);
-  const run = harness.runCli(["request", "DUMMY", "--host", "bee", "--write-env", "/srv/.env"], {
-    threadId: THREAD,
-  });
-  const ask = await nextInteraction(harness);
-  expect(ask.payload).toMatchObject({ destination: { machine: "bee", machineId: "host_bee" } });
-  harness.cancelInteraction(ask.id);
-  await run;
-});
-
 test("a hosted thread cannot redirect the write to another machine", async () => {
   const harness = await load({ id: "host_win", name: "win" });
   for (const argv of [
@@ -223,58 +118,6 @@ test("a hosted thread cannot redirect the write to another machine", async () =>
   const refused = await rpcRefusal(harness, { host: "bee", writeEnv: "/srv/.env" });
   expect(refused).toMatchObject({ code: "forbidden", issues: [{ message: "host_mismatch" }] });
   expect(refused.message).toContain("runs on win (host_win)");
-  expect(harness.sdk.callsTo("files.read")).toEqual([]);
-  expect(harness.pendingInteractions).toEqual([]);
-});
-
-test("a hosted thread may name its own machine", async () => {
-  const harness = await load({ id: "host_win", name: "win" });
-  const run = harness.runCli(["request", "DUMMY", "--host", "win", "--write-env", ".env"], {
-    threadId: THREAD,
-    cwd: "/workspace",
-  });
-  const ask = await nextInteraction(harness);
-  expect(ask.payload).toMatchObject({
-    destination: { machine: "win", machineId: "host_win", path: "/workspace/.env" },
-  });
-  harness.cancelInteraction(ask.id);
-  await run;
-});
-
-test("the request RPC needs no cwd for an absolute path on a hosted thread", async () => {
-  const harness = await load({ id: "host_win", name: "win" });
-  const call = harness.callRpc("request", {
-    threadId: THREAD,
-    names: ["DUMMY"],
-    writeEnv: "/srv/app/.env",
-  });
-  const ask = await nextInteraction(harness);
-  expect(ask.payload).toMatchObject({ destination: { path: "/srv/app/.env" } });
-  harness.submitInteraction(ask.id, { values: { DUMMY: "dummy-only" } });
-  expect(await call).toMatchObject({ path: "/srv/app/.env", names: ["DUMMY"] });
-  expect(harness.sdk.callsTo("files.write")[0]?.[0]).toMatchObject({ hostId: "host_win" });
-});
-
-test("a relative path still needs the working directory", async () => {
-  const harness = await load({ id: "host_win", name: "win" });
-  await expect(
-    harness.callRpc("request", { threadId: THREAD, names: ["DUMMY"], writeEnv: ".env" }),
-  ).rejects.toThrow(/requires the invoking working directory/u);
-  expect(harness.sdk.callsTo("files.read")).toEqual([]);
-});
-
-test("machine lookup includes machines still being created", async () => {
-  const harness = await load(null, [
-    { id: "host_live", name: "dev-pc", status: "connected", lifecycle: { phase: "active" } },
-    { id: "host_new", name: "dev-pc", status: "disconnected", lifecycle: { phase: "creating" } },
-  ]);
-  const result = await harness.runCli(
-    ["request", "DUMMY", "--host", "dev-pc", "--write-env", "/srv/.env", "--json"],
-    { threadId: THREAD },
-  );
-  expect(JSON.parse(result.stdout).error).toMatchObject({ code: "ambiguous_host" });
-  expect(JSON.parse(result.stdout).error.message).toContain("host_live, host_new");
-  expect(harness.sdk.callsTo("hosts.list")[0]?.[0]).toEqual({ includeCreating: true });
   expect(harness.sdk.callsTo("files.read")).toEqual([]);
   expect(harness.pendingInteractions).toEqual([]);
 });

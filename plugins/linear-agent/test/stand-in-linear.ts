@@ -293,7 +293,7 @@ export function standInLinear() {
 }
 
 /** bb with an HTTPS app URL, which thread links need and a test instance lacks. */
-export function withAppUrl(
+function withAppUrl(
   bb: BbPluginApi,
   overrides: Partial<BbPluginApi> = {},
   experimental_appUrl = "https://bb.example.org",

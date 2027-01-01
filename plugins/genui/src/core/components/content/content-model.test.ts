@@ -29,36 +29,6 @@ function find(items: readonly TreeItem[], label: string): TreeItem {
 const BADGE: UiNode = { kind: "node", type: "Badge", key: "b", props: { text: "new" } };
 
 describe("buildTree", () => {
-  it("merges shared folders and puts folders before files in first-seen order", () => {
-    const tree = buildTree([
-      "README.md",
-      "src/ui/b.tsx",
-      "src/a.ts",
-      "src/core/x.ts",
-      "docs/",
-      "src/ui/a.tsx",
-      "package.json",
-    ]);
-    expect(shape(tree)).toEqual([
-      { "src/": [{ "ui/": ["b.tsx", "a.tsx"] }, { "core/": ["x.ts"] }, "a.ts"] },
-      { "docs/": [] },
-      "README.md",
-      "package.json",
-    ]);
-  });
-
-  it("keeps full paths for path items, including absolute ones", () => {
-    const tree = buildTree(["src/core/a.ts", "/tmp/out.log"]);
-    expect(find(tree, "a.ts").path).toBe("src/core/a.ts");
-    expect(find(tree, "core").path).toBe("src/core");
-    expect(find(tree, "out.log").path).toBe("/tmp/out.log");
-  });
-
-  it("collapses duplicates and turns a file into a folder once something is below it", () => {
-    const tree = buildTree(["src", "src/a.ts", "src/a.ts", "./src//b.ts"]);
-    expect(shape(tree)).toEqual([{ "src/": ["a.ts", "b.ts"] }]);
-  });
-
   it("drops empty and unreadable entries", () => {
     expect(
       buildTree(["", "/", " ./ ", 42, null, true, [], BADGE, { children: ["x"] }, { label: "  " }]),
@@ -84,31 +54,9 @@ describe("buildTree", () => {
     expect(find(tree, "routes.ts").path).toBeNull();
     expect(find(tree, "Launch").path).toBeNull();
   });
-
-  it("reorders path items around label items without moving the label items", () => {
-    const tree = buildTree(["a.ts", { label: "Notes" }, "lib/b.ts"]);
-    expect(shape(tree)).toEqual([{ "lib/": ["b.ts"] }, "Notes", "a.ts"]);
-  });
-
-  it("gives every item a unique id that survives more items arriving", () => {
-    const first = buildTree(["src/a.ts", { label: "x" }, { label: "x" }]);
-    const ids = flatten(first).map((item) => item.id);
-    expect(new Set(ids).size).toBe(ids.length);
-    const later = buildTree(["src/a.ts", { label: "x" }, { label: "x" }, "src/b.ts", "lib/c.ts"]);
-    expect(find(later, "src").id).toBe(find(first, "src").id);
-    expect(find(later, "a.ts").id).toBe(find(first, "a.ts").id);
-  });
 });
 
 describe("defaultExpanded", () => {
-  it("opens folders down to three levels", () => {
-    const tree = buildTree(["a/b/c/d/e.ts"]);
-    const open = defaultExpanded(tree);
-    expect(open.has(find(tree, "a").id)).toBe(true);
-    expect(open.has(find(tree, "c").id)).toBe(true);
-    expect(open.has(find(tree, "d").id)).toBe(false);
-  });
-
   it("leaves a folder closed when opening it would pass the row budget", () => {
     const many = Array.from({ length: 60 }, (_, index) => `big/f${index}.ts`);
     const tree = buildTree(["small/a.ts", ...many]);

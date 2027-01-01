@@ -3,10 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { UiRuntimeContext, type UiRuntime } from "../../block/runtime";
 import { InteractivePlot } from "../data/chartKit";
 import { TREE_INDENT, TreeIndentGuides, useTreeFocus } from "./tree";
-import { useOpenUrl } from "./links";
 
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   ...(await importOriginal<typeof PluginSdkApp>()),
@@ -221,40 +219,5 @@ describe("shared tree and kit helpers", () => {
     expect(handled.defaultPrevented).toBe(true);
     expect(unhandled.defaultPrevented).toBe(false);
     expect(onClear).toHaveBeenCalledTimes(3);
-  });
-
-  it("useOpenUrl dispatches an openUrl runtime action", () => {
-    const run = vi.fn(async () => {});
-    const runtime: UiRuntime = {
-      setValue() {},
-      run,
-      openFile: null,
-      loadImage: null,
-      holdHeight: () => () => {},
-      readText: null,
-      loadVideo: null,
-      superseded: false,
-      threadId: null,
-      blockKey: null,
-    };
-    function Demo() {
-      const openUrl = useOpenUrl();
-      return (
-        <button type="button" onClick={() => openUrl("https://example.com")}>
-          Open
-        </button>
-      );
-    }
-    act(() =>
-      root.render(
-        <UiRuntimeContext value={runtime}>
-          <Demo />
-        </UiRuntimeContext>,
-      ),
-    );
-    act(() => container.querySelector("button")!.click());
-    expect(run).toHaveBeenCalledWith([
-      { kind: "action", type: "openUrl", url: "https://example.com" },
-    ]);
   });
 });

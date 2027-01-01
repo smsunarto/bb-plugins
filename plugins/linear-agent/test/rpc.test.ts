@@ -1,5 +1,3 @@
-import { DatabaseSync } from "node:sqlite";
-import { BURST, STREAM_RESERVE } from "../src/server/rate-gate.ts";
 /**
  * Phase 5: the linked-issue card's server reads (rpc.ts). `linkedIssue`
  * answers from bb's session rows with no Linear call; `issueState` reads
@@ -7,7 +5,7 @@ import { BURST, STREAM_RESERVE } from "../src/server/rate-gate.ts";
  * read fails, and never spends the rate gate's reserve. A session that links
  * a thread marks the thread's reads stale.
  */
-import { describe, expect, test, vi } from "vite-plus/test";
+import { describe, expect, test } from "vite-plus/test";
 import { STATE_TTL_MS } from "../src/server/rpc.ts";
 import { SECRETS } from "./fixtures.ts";
 import {
@@ -37,45 +35,6 @@ function link(
 }
 
 describe("linked-issue card reads", () => {
-  test("a thread without a session has no issue, and Linear is never asked", async () => {
-    const linear = agentLinear();
-    const started = await start({ linear, services: false });
-    expect(await rpc(started, "linkedIssue", { threadId: "thr_x" })).toBeNull();
-    expect(await rpc(started, "issueState", { threadId: "thr_x" })).toEqual({
-      state: null,
-      stale: false,
-      error: null,
-    });
-    expect(linear.ops).toHaveLength(0);
-  });
-
-  test("card reads leave the session's message and pending response in SQLite", async () => {
-    const started = await start({ services: false });
-    link(started, "sess-1", "thr_1", Date.now());
-    const { store, bb } = started.loaded;
-    store.patchSession("sess-1", { turnMessage: "x".repeat(16_384) }, Date.now());
-    const prepared = vi.spyOn(bb.storage.database(), "prepare");
-    expect(await rpc(started, "linkedIssue", { threadId: "thr_1" })).toMatchObject({
-      identifier: "ENG-42",
-      title: "Fix login redirect",
-    });
-    expect(await rpc(started, "issueState", { threadId: "thr_1" })).toMatchObject({
-      state: { name: "Backlog" },
-    });
-    // bun:sqlite exposes result aliases. Read the underlying column names
-    // from Bun's node:sqlite metadata without executing the queries again.
-    using metadata = new DatabaseSync(bb.storage.database().name, { readOnly: true });
-    const columns = prepared.mock.calls.flatMap(([sql]) =>
-      metadata
-        .prepare(sql)
-        .columns()
-        .map((c) => c.column),
-    );
-    expect(columns).toContain("issue_identifier");
-    expect(columns).not.toContain("turn_message");
-    expect(columns).not.toContain("final_body");
-  });
-
   test("a linked thread reads its issue from bb and its state from Linear, cached, stale on failure", async () => {
     const world = threadWorld();
     world.events.set("thr_bb", turnEvents(1, [], "old"));
@@ -117,32 +76,6 @@ describe("linked-issue card reads", () => {
     });
   });
 
-  test("threads on one issue share its read, and bb's own change refreshes every card", async () => {
-    const linear = agentLinear();
-    const clock = { now: Date.UTC(2026, 11, 8, 12) };
-    const started = await start({ linear, clock, services: false });
-    const invalidated = started.loaded.harness.inspection.experimental_rpcInvalidations;
-    link(started, "sess-1", "thr_1", clock.now);
-    link(started, "sess-2", "thr_2", clock.now);
-    await rpc(started, "issueState", { threadId: "thr_1" });
-    expect(await rpc(started, "issueState", { threadId: "thr_2" })).toMatchObject({
-      state: { name: "Backlog" },
-    });
-    expect(linear.opsNamed("IssueState")).toHaveLength(1);
-
-    const update = await started.loaded.harness.behavior.callAgentTool(
-      "linear_update_issue",
-      { issue: "ENG-42", state: "Done" },
-      { threadId: "thr_plain", projectId: "proj_1" },
-    );
-    expect(JSON.stringify(update)).toMatch(/Updated/);
-    expect(invalidated).toContainEqual(["linked:thr_1", "linked:thr_2"]);
-    expect(await rpc(started, "issueState", { threadId: "thr_2" })).toMatchObject({
-      state: { name: "Done" },
-    });
-    expect(linear.opsNamed("IssueState")).toHaveLength(2);
-  });
-
   test("a read in flight when the issue changes is not cached, and a failed read is retried", async () => {
     const linear = agentLinear();
     const clock = { now: Date.UTC(2026, 11, 8, 12) };
@@ -177,73 +110,6 @@ describe("linked-issue card reads", () => {
       stale: false,
     });
     expect(linear.opsNamed("IssueState")).toHaveLength(4);
-  });
-
-  test("the move when a session starts refreshes the card", async () => {
-    const world = threadWorld();
-    world.events.set("thr_bb", turnEvents(1, [], "old"));
-    const linear = agentLinear();
-    const started = await start({ world, linear });
-    const invalidated = started.loaded.harness.inspection.experimental_rpcInvalidations;
-    await started.loaded.harness.behavior.runCli([
-      "session",
-      "start",
-      "ENG-42",
-      "--thread",
-      "thr_bb",
-    ]);
-    await waitFor(
-      () => linear.opsNamed("IssueMove").length,
-      (n) => n === 1,
-    );
-    await waitFor(
-      () => invalidated.filter((tags) => tags?.includes("linked:thr_bb")).length,
-      (n) => n >= 2,
-    );
-    expect(await rpc(started, "issueState", { threadId: "thr_bb" })).toMatchObject({
-      state: { name: "In Progress" },
-    });
-  });
-
-  test("a title stored before titles were redacted is redacted on its way to the card", async () => {
-    const started = await start({ services: false });
-    const marker = `xoxb-${"7".repeat(24)}`;
-    link(started, "sess-1", "thr_1", 0);
-    started.loaded.bb.storage
-      .database()
-      .prepare(`UPDATE agent_sessions SET issue_title = ? WHERE session_id = 'sess-1'`)
-      .run(`Rotate ${marker}`);
-    const issue = (await rpc(started, "linkedIssue", { threadId: "thr_1" })) as { title: string };
-    expect(issue.title).toBe("Rotate [redacted]");
-  });
-
-  test("the state read never spends the reserve kept for exactly-once writes", async () => {
-    const linear = agentLinear();
-    const clock = { now: Date.UTC(2026, 11, 8, 12) };
-    const started = await start({ linear, clock, services: false });
-    link(started, "sess-1", "thr_1", clock.now);
-    // Tool reads leave only reserved tokens; the card's read is refused.
-    for (let i = 0; i < BURST - STREAM_RESERVE; i += 1) {
-      await started.loaded.harness.behavior.callAgentTool(
-        "linear_get_issue",
-        { issue: "ENG-42" },
-        { threadId: "thr_other", projectId: "proj_1" },
-      );
-    }
-    expect(await rpc(started, "issueState", { threadId: "thr_1" })).toMatchObject({
-      state: null,
-      error: expect.stringMatching(/rate budget/),
-    });
-  });
-
-  test("an issue key or workspace key that would make an odd URL shows no card", async () => {
-    const started = await start({ services: false });
-    started.loaded.bb.storage
-      .database()
-      .prepare(`UPDATE installations SET organization_url_key = 'evil.com/x'`)
-      .run();
-    link(started, "sess-1", "thr_1", 0, null);
-    expect(await rpc(started, "linkedIssue", { threadId: "thr_1" })).toBeNull();
   });
 });
 

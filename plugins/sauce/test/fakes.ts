@@ -12,9 +12,9 @@ import {
   type SaucePage,
 } from "../src/server/live.ts";
 
-export const SESSION_URL = "https://app.saucelabs.com/live/mobile/x";
+const SESSION_URL = "https://app.saucelabs.com/live/mobile/x";
 
-export function memoryStore(): LeaseStore {
+function memoryStore(): LeaseStore {
   let lease: SauceLease | null = null;
   return { read: () => lease, write: (next) => void (lease = next) };
 }
@@ -28,10 +28,10 @@ export function memoryDefaults(): DefaultsStore {
 }
 
 /** The projects the fake bb knows, by id. */
-export const PROJECTS: Record<string, string> = { proj_game: "rampage", proj_app: "bb" };
+const PROJECTS: Record<string, string> = { proj_game: "rampage", proj_app: "bb" };
 
 /** A flat grayscale sample; two screens with different `gray` read as changed. */
-export function screen(gray: number): Uint8Array {
+function screen(gray: number): Uint8Array {
   return new Uint8Array(48 * 22).fill(gray);
 }
 

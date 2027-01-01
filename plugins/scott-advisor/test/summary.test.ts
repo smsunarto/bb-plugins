@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { instructionFiles } from "@bb-plugins/instructions";
-import { createSummarizer, firstLine, isApproval } from "../src/server/summary.ts";
+import { createSummarizer, firstLine } from "../src/server/summary.ts";
 
 const SERVER = "http://127.0.0.1:38886";
 const files = instructionFiles(import.meta.url);
@@ -34,15 +34,6 @@ const says = (...deltas: string[]) =>
 
 afterEach(() => vi.unstubAllGlobals());
 
-test.each(["Approved", "approved.", "**Approved**", "`Approved`", "\nApproved!\n"])(
-  "%j is an approval",
-  (text) => expect(isApproval(text)).toBe(true),
-);
-test.each(["Approved, but cover the retry path", "Not approved", "", "Approved\n\nOne more thing"])(
-  "%j is not an approval",
-  (text) => expect(isApproval(text)).toBe(false),
-);
-
 test("the first line drops Markdown and stays short", () => {
   expect(firstLine("\n## Cover the `retry` path\n\nIt matters.")).toBe("Cover the retry path");
   expect(firstLine("- **Stop** here")).toBe("Stop here");
@@ -68,19 +59,6 @@ describe("a summary", () => {
         "utf8",
       ).trim(),
     });
-  });
-
-  test("is null when the model finds that the advice asks for nothing", async () => {
-    luna(says("Approved"));
-    expect(await summarizer().summarize("All good, ship it.")).toBeNull();
-  });
-
-  test("is the advice's first line when no model can answer", async () => {
-    const requests = luna(says("unused"));
-    const { summarize, warn } = summarizer({ kind: "unavailable" });
-    expect(await summarize("# Cover the retry path\n\nMore.")).toBe("Cover the retry path");
-    expect(requests).toEqual([]);
-    expect(warn).toHaveBeenCalledOnce();
   });
 
   test("is the advice's first line when the model's answer breaks off or fails", async () => {

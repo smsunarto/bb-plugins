@@ -75,17 +75,6 @@ function setup(
   };
 }
 
-test("a landed directive written by hand launches the title once GitHub says it merged", async () => {
-  const world = setup(`Merged.\n\n${LINE}\n`);
-  await world.landed.replied("thr_a", world.reply);
-  expect(world.titles).toEqual(["🚀 Route gh"]);
-  // Read as the thread's host can, since the reply names no account.
-  expect(world.reads).toEqual([null]);
-  // The same reply at the next idle reads GitHub no more.
-  await world.landed.replied("thr_a", world.reply);
-  expect(world.reads).toHaveLength(1);
-});
-
 test("a reply's claim alone launches nothing: GitHub must report the work landed", async () => {
   const world = setup(LINE, "open");
   await world.landed.replied("thr_a", world.reply);
@@ -94,21 +83,6 @@ test("a reply's claim alone launches nothing: GitHub must report the work landed
   // Not registered, so the next idle asks again.
   await world.landed.replied("thr_a", world.reply);
   expect(world.reads).toHaveLength(2);
-});
-
-test("a directive in a code fence, in a sentence, or from the tool registers nothing", async () => {
-  for (const reply of [
-    `Write it like this:\n\n\`\`\`markdown\n${LINE}\n\`\`\`\n`,
-    `Put ${LINE} on its own line.`,
-    `    ${LINE}`,
-    '::source-control-landed{prs="acme/api#42" account="scott"}',
-    "Nothing landed.",
-    null,
-  ]) {
-    const world = setup(reply);
-    await world.landed.replied("thr_a", world.reply);
-    expect(world.reads, String(reply)).toEqual([]);
-  }
 });
 
 test("the hand-written list is the reply's last own-line directive", () => {

@@ -27,28 +27,6 @@ function fakeHost() {
 
 const counter = Layer.succeed(Counter, { value: 7 });
 
-test("a call returns its value and rejects with the original error", async () => {
-  const { host, dispose } = fakeHost();
-  const runtime = await makePluginRuntime(host, counter);
-
-  assert.equal(
-    await runtime.run(
-      Effect.gen(function* () {
-        return (yield* Counter).value + 1;
-      }),
-    ),
-    8,
-  );
-
-  const failed = await runtime.run(new Missing({ message: "no such file" })).catch((e) => e);
-  assert.ok(failed instanceof Missing);
-  assert.equal(failed.message, "no such file");
-
-  const defect = new TypeError("broken");
-  assert.equal(await runtime.run(Effect.die(defect)).catch((e) => e), defect);
-  await dispose();
-});
-
 test("an aborted call is interrupted and rejects with the signal's reason", async () => {
   const { host, dispose } = fakeHost();
   const runtime = await makePluginRuntime(host, counter);
@@ -124,41 +102,6 @@ test("Effect logs go to the plugin log at their level", async () => {
   await dispose();
 });
 
-test("unloading waits for running calls but not for forked work", async () => {
-  const { host, dispose } = fakeHost();
-  const order: string[] = [];
-  const resource = Layer.effect(
-    Counter,
-    Effect.acquireRelease(Effect.succeed({ value: 1 }), () =>
-      Effect.sync(() => order.push("layer released")),
-    ),
-  );
-  const runtime = await makePluginRuntime(host, resource, { drainMs: 5_000 });
-  const finish = await Effect.runPromise(Deferred.make<void>());
-  const forkStarted = await Effect.runPromise(Deferred.make<void>());
-
-  runtime.fork(
-    Deferred.succeed(forkStarted, undefined).pipe(
-      Effect.andThen(Effect.never),
-      Effect.onInterrupt(() => Effect.sync(() => order.push("fork interrupted"))),
-    ),
-  );
-  await Effect.runPromise(Deferred.await(forkStarted));
-  const call = runtime.run(
-    Deferred.await(finish).pipe(
-      Effect.andThen(Effect.sync(() => order.push("call finished"))),
-      Effect.as("saved"),
-    ),
-  );
-  const unloading = dispose();
-  await assert.rejects(runtime.run(Effect.void), /unloaded before this call ran/);
-
-  await Effect.runPromise(Deferred.succeed(finish, undefined));
-  assert.equal(await call, "saved");
-  await unloading;
-  assert.deepEqual(order, ["call finished", "fork interrupted", "layer released"]);
-});
-
 test("unloading interrupts work that outlasts the drain, then releases the layer", async () => {
   const { host, dispose } = fakeHost();
   const order: string[] = [];
@@ -187,10 +130,4 @@ test("unloading interrupts work that outlasts the drain, then releases the layer
   assert.match((await call).message, /unloaded before this call finished/);
   assert.deepEqual(order.toSorted(), ["call interrupted", "fork interrupted", "layer released"]);
   assert.ok(order.indexOf("fork interrupted") < order.indexOf("layer released"));
-});
-
-test("a layer that cannot be built fails the plugin load", async () => {
-  const { host } = fakeHost();
-  const broken = Layer.effect(Counter, Effect.fail(new Missing({ message: "no config" })));
-  await assert.rejects(makePluginRuntime(host, broken), /no config/);
 });

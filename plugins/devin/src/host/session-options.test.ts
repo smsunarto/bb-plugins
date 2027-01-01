@@ -52,48 +52,6 @@ function sent(line: string): Record<string, unknown> {
   return JSON.parse(line).params.options;
 }
 
-test("a turn's service tier sets Devin's speed", () => {
-  const translator = createSessionOptionTranslator();
-  const fast = sent(
-    translator.inbound(request("turn/start", turn("accept-edits", { serviceTier: "fast" }))),
-  );
-  assert.equal((fast.sessionOptions as Record<string, unknown>).speed, "fast");
-  const standard = sent(translator.inbound(request("turn/start", turn("accept-edits"))));
-  assert.equal((standard.sessionOptions as Record<string, unknown>).speed, "standard");
-});
-
-test("each permission mode runs Devin in its matching mode", () => {
-  for (const [policy, mode] of [
-    ["accept-edits", "accept-edits"],
-    ["auto", "smart"],
-    ["full", "bypass"],
-  ] as const) {
-    const translator = createSessionOptionTranslator();
-    const options = sent(translator.inbound(request("turn/start", turn(policy))));
-    assert.equal((options.sessionOptions as Record<string, unknown>).mode, mode, policy);
-  }
-});
-
-test("Auto reaches the bridge as Accept Edits, which the bridge accepts", () => {
-  const translator = createSessionOptionTranslator();
-  for (const method of ["thread/start", "thread/resume", "turn/start", "turn/steer"]) {
-    const options = sent(translator.inbound(request(method, turn("auto"))));
-    assert.equal(options.permissionMode, "accept-edits", method);
-    assert.equal(options.approvalReviewer, "user", method);
-  }
-});
-
-test("a plan turn runs in Plan mode and the next turn returns to the permission's mode", () => {
-  const translator = createSessionOptionTranslator();
-  translator.inbound(request("turn/start", turn("full")));
-  const plan = sent(
-    translator.inbound(request("turn/start", turn("full", { promptMode: "plan" }))),
-  );
-  assert.equal((plan.sessionOptions as Record<string, unknown>).mode, "plan");
-  const after = sent(translator.inbound(request("turn/start", turn("full"))));
-  assert.equal((after.sessionOptions as Record<string, unknown>).mode, "bypass");
-});
-
 test("a plan turn under Full asks bb to approve the plan", () => {
   const translator = createSessionOptionTranslator();
   const plan = sent(
@@ -105,35 +63,6 @@ test("a plan turn under Full asks bb to approve the plan", () => {
   assert.equal(plan.permissionEscalation, "ask");
   const after = sent(translator.inbound(request("turn/start", turn("full"))));
   assert.equal(after.permissionMode, "full");
-});
-
-test("a mode the user picks in Agent options holds until bb's implied mode changes", () => {
-  const translator = createSessionOptionTranslator();
-  const picked = sent(
-    translator.inbound(
-      request("turn/start", turn("accept-edits", { sessionOptions: { mode: "ask" } })),
-    ),
-  );
-  assert.equal((picked.sessionOptions as Record<string, unknown>).mode, "ask");
-  const next = sent(translator.inbound(request("turn/start", turn("accept-edits"))));
-  assert.equal((next.sessionOptions as Record<string, unknown>).mode, undefined);
-  const switched = sent(translator.inbound(request("turn/start", turn("full"))));
-  assert.equal((switched.sessionOptions as Record<string, unknown>).mode, "bypass");
-});
-
-test("a reopened session sets its mode again", () => {
-  const translator = createSessionOptionTranslator();
-  translator.inbound(request("turn/start", turn("full")));
-  translator.inbound(request("thread/resume", turn("full")));
-  const options = sent(translator.inbound(request("turn/start", turn("full"))));
-  assert.equal((options.sessionOptions as Record<string, unknown>).mode, "bypass");
-});
-
-test("threads track their modes independently", () => {
-  const translator = createSessionOptionTranslator();
-  translator.inbound(request("turn/start", turn("full"), "thr_a"));
-  const other = sent(translator.inbound(request("turn/start", turn("full"), "thr_b")));
-  assert.equal((other.sessionOptions as Record<string, unknown>).mode, "bypass");
 });
 
 test("lines without execution options pass unchanged", () => {

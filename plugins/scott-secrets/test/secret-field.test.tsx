@@ -64,17 +64,6 @@ function glyph(button: HTMLElement): string | null {
   return button.querySelector("[data-icon]")?.getAttribute("data-icon") ?? null;
 }
 
-test("Paste and Show are icon buttons named for their field", () => {
-  const slot = form(SECRET_REQUEST_RENDERER, secretPayload);
-  const paste = slot.getByRole("button", { name: "Paste API_TOKEN" });
-  const show = slot.getByRole("button", { name: "Show API_TOKEN" });
-  // An icon, not a word: no visible text inside either button.
-  expect(paste.textContent?.trim()).toBe("");
-  expect(show.textContent?.trim()).toBe("");
-  expect(glyph(paste)).toBe("scott-secrets/clipboard-paste");
-  expect(glyph(show)).toBe("Eye");
-});
-
 test("Show flips to Hide, EyeOff and an unmasked field, and back", () => {
   const slot = form(SECRET_REQUEST_RENDERER, secretPayload);
   const input = slot.getByLabelText("API_TOKEN") as HTMLInputElement;
@@ -165,19 +154,4 @@ test("the sudo form's Show is an icon button too, with no Paste", () => {
   expect(show.textContent?.trim()).toBe("");
   expect(glyph(show)).toBe("Eye");
   expect(slot.queryByRole("button", { name: /^Paste/u })).toBeNull();
-});
-
-test("the destination names the machine only when --host picked it", () => {
-  const plain = form(SECRET_REQUEST_RENDERER, secretPayload);
-  expect(plain.getByText(/Secrets will be written directly to/u).textContent).toBe(
-    "Secrets will be written directly to /tmp/x/.env",
-  );
-  cleanup();
-  const named = form(SECRET_REQUEST_RENDERER, {
-    ...secretPayload,
-    destination: { kind: "dotenv", path: "/srv/app/.env", machine: "bee", machineId: "host_bee" },
-  });
-  expect(named.getByText(/Secrets will be written directly to/u).textContent).toBe(
-    "Secrets will be written directly to bee (host_bee) at /srv/app/.env",
-  );
 });

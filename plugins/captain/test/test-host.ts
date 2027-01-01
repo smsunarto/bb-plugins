@@ -101,7 +101,7 @@ export type FakeTask = {
   parentTaskId?: string | null;
   formerKeys?: string[];
 };
-export type FakeTaskThread = {
+type FakeTaskThread = {
   id: string;
   taskId: string;
   threadId: string;
@@ -110,7 +110,7 @@ export type FakeTaskThread = {
   attachedAt: string;
   updatedAt: string;
 };
-export type FakeComment = {
+type FakeComment = {
   id: string;
   taskId: string;
   body: string;
@@ -177,13 +177,13 @@ const noopShipDataProvider = (prs: Map<string, FakePr[]>) =>
     },
   });
 
-export type FakeProvider = {
+type FakeProvider = {
   id: string;
   available: boolean;
   permissionModes: string[];
   reportsHealth?: boolean;
 };
-export type FakeProviderCatalogEntry = {
+type FakeProviderCatalogEntry = {
   id: string;
   enabled: boolean;
   pluginEnabled: boolean;
@@ -234,7 +234,7 @@ export const queuedRow = (
 });
 type QueuedRow = ReturnType<typeof queuedRow>;
 
-export type FakeAutomation = {
+type FakeAutomation = {
   id: string;
   projectId: string;
   name: string;
@@ -553,7 +553,7 @@ const liveStatus = (s: FakeHostState, r: FakeTaskThread) =>
 export const fakeUuid = (n: number, kind = 0) =>
   `${String(kind).padStart(8, "0")}-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const [TEAMS, STATES] = [1, 2];
-export const ORGANIZATION_ID = fakeUuid(1, TEAMS);
+const ORGANIZATION_ID = fakeUuid(1, TEAMS);
 const DEFAULT_TEAMS: Team[] = [
   { id: fakeUuid(2, TEAMS), name: "bb-plugins", prefix: "BBP", linkedBbProjectId: "proj_plugins" },
   { id: fakeUuid(3, TEAMS), name: "rampage", prefix: "RAMPAGE", linkedBbProjectId: "proj_rampage" },
@@ -1538,7 +1538,7 @@ export async function giveOwnProject(host: CaptainHost, captainId: string): Prom
   return id;
 }
 
-export function clearRoutines(host: CaptainHost, captainId: string): void {
+function clearRoutines(host: CaptainHost, captainId: string): void {
   for (const r of host.server.store.routinesOf(captainId)) {
     if (r.automationId !== null) host.automations.rows.delete(r.automationId);
     host.server.store.deleteRoutine(r.id);
@@ -1722,23 +1722,6 @@ export function attachPr(
   const list = host.tasks.pullRequests.get(taskId) ?? [];
   list.push({ title: `PR #${pr.number}`, state: "open", threadIds: [], ...pr });
   host.tasks.pullRequests.set(taskId, list);
-}
-export function addComment(
-  host: CaptainHost,
-  taskId: string,
-  body: string,
-  ov: Partial<FakeComment> = {},
-) {
-  const row: FakeComment = {
-    id: fakeUuid(900 + host.tasks.comments.length),
-    taskId,
-    body,
-    authorName: "agent",
-    createdAt: new Date(host.now()).toISOString(),
-    ...ov,
-  };
-  host.tasks.comments.push(row);
-  return row;
 }
 /** One pass of the background check. */
 export const runPass = (host: CaptainHost) => run(host.server.check.pass);

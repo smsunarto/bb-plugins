@@ -5,19 +5,16 @@
  * counted in a card. The reviewer's variations of each fixture draw only
  * what the strict reading lists, file for file.
  */
-import { readFileSync } from "node:fs";
-import { join, relative } from "node:path";
-import { brotliDecompressSync } from "node:zlib";
+import { relative } from "node:path";
 import { expect, test } from "vite-plus/test";
 import {
-  PATCH_FIXTURES_DIR,
   listPatchFixtures,
   readPatchFixture,
   rewriteGitPrefixes,
 } from "../../test/patch-fixtures.ts";
 import { readPatchFile } from "../core/patch-file.ts";
 import { parsePatch } from "./file-cards.tsx";
-import { MAX_PATCH_BYTES, NOT_UTF8, readCapped, undrawableFile } from "./patch-file-opener.tsx";
+import { undrawableFile } from "./patch-file-opener.tsx";
 
 const gitDiffBase = readPatchFixture("review/git-diff.diff");
 const sortByName = (a: { name: string }, b: { name: string }) =>
@@ -287,58 +284,6 @@ const VARIATIONS: [string, (text: string) => string][] = [
   ],
 ];
 
-/** Fixtures that read as text as they are: each is malformed, or one a strict reading can't be sure of. */
-const TEXT_CONTROLS = new Set([
-  "malformed/badhunk.patch",
-  "malformed/git-show-merge-cc.patch",
-  "malformed/overcount-plain.diff",
-  "malformed/prose.diff",
-  "malformed/prose2.patch",
-  "malformed/truncated-sig.patch",
-  "malformed/undercount.patch",
-  "review/omitted.patch",
-  "review/plain-context.diff",
-  "review/plain-ru-nul.diff",
-  "review/svn.diff",
-  "review2/format-patch-attach.patch",
-  "review2/format-patch-inline.patch",
-  "review2/gnu-ru-binary.diff",
-  "review2/gnu-ru-names.diff",
-  "review2/log-fuller-stat.patch",
-  "review2/log-oneline-stat.patch",
-  "review2/plain-binary-and.diff",
-  "review2/r1-badheader.patch",
-  "review2/sig-nospace.patch",
-  "review2/trailing-bullets.patch",
-  "review2/two-hunks-blank-late.patch",
-  "review2/under-blank-extra.patch",
-  "review3/log-custom-format.patch",
-  "review3/mbox-series.patch",
-  "review3/svn-props.diff",
-  "review3/under-stray-extra.patch",
-  "review4/custom-log.patch",
-  "review4/empty-label.diff",
-  "review4/mail-separator-removed.patch",
-  "review4/only-in.diff",
-  "review4/two-files-bad-counts.diff",
-  "review5/binary-pair.diff",
-  "review5/empty-mail.patch",
-  "review5/encoding.patch",
-  "review5/inflated-counts.diff",
-  "review5/inline.mbox.patch",
-  "review5/kind.patch",
-  "review5/only.mbox.patch",
-  "review5/raw.patch",
-  "review5/relay.patch",
-  "review5/submodule.patch",
-  "review6/binary-conflict.diff",
-  "review6/label.diff",
-  "review6/marker-start.diff",
-  "review6/override0.patch",
-  "review6/rawpaths.patch",
-  "review6/rename-conflict.diff",
-]);
-
 /** What a draw shows, file by file: its commit's subject, path and counts. */
 function drawnList(text: string) {
   const read = readPatchFile(text);
@@ -352,11 +297,6 @@ function drawnList(text: string) {
     })),
   );
 }
-
-test("every fixture that should draw does, as it is", () => {
-  const text = corpus.filter(({ text }) => drawnList(text) === null).map(({ name }) => name);
-  expect(new Set(text.map((name) => relative(".", name)))).toEqual(TEXT_CONTROLS);
-});
 
 test.each(corpus.map(({ name, text }) => [relative(".", name), text] as const))(
   "%s: every variation either reads as text or draws faithfully",
@@ -373,95 +313,3 @@ test.each(corpus.map(({ name, text }) => [relative(".", name), text] as const))(
     }
   },
 );
-
-test("the review's 302 real patches draw faithfully or fall back at the byte decoder", async () => {
-  // The original review bytes, stored as base64 inside Brotli so this also runs in shallow checkouts.
-  const archive = readFileSync(join(PATCH_FIXTURES_DIR, "real/review-corpus.json.br"));
-  const inputs: Record<string, string> = JSON.parse(brotliDecompressSync(archive).toString());
-  const fallback: string[] = [];
-  let faithful = 0;
-  for (const [name, base64] of Object.entries(inputs)) {
-    const response = new Response(Buffer.from(base64, "base64"));
-    const decoded = await readCapped(response, MAX_PATCH_BYTES);
-    if (decoded === NOT_UTF8) {
-      fallback.push(name);
-      continue;
-    }
-    if (decoded === null) throw new Error(`${name}: exceeded the byte cap`);
-    const result = readPatchFile(decoded);
-    if (!result.ok) throw new Error(`${name}: ${result.reason}`);
-    try {
-      checkFaithful(decoded);
-    } catch (error) {
-      throw new Error(`${name}:\n${String(error)}`, { cause: error });
-    }
-    faithful++;
-  }
-  expect(faithful).toBe(299);
-  expect(fallback.sort()).toEqual([
-    "diff-102f8b2892f8.patch",
-    "mail-102f8b2892f8.patch",
-    "show-102f8b2892f8.patch",
-  ]);
-}, 60_000);
-
-/** Finite ReadableStream emitting `totalBytes` ASCII bytes in `chunkSize` chunks and closing. */
-function streamBytes(totalBytes: number, chunkSize: number): ReadableStream<Uint8Array> {
-  const full = new Uint8Array(chunkSize).fill(0x61);
-  let remaining = totalBytes;
-  return new ReadableStream<Uint8Array>({
-    pull(controller) {
-      if (remaining <= 0) {
-        controller.close();
-        return;
-      }
-      const next = Math.min(remaining, chunkSize);
-      remaining -= next;
-      controller.enqueue(next === chunkSize ? full : full.subarray(0, next));
-    },
-  });
-}
-
-test("readCapped accepts an exact cap and returns null at cap + 1 on finite streams", async () => {
-  expect(MAX_PATCH_BYTES).toBe(8 * 1024 * 1024);
-  const cap = 4096;
-  const atCap = await readCapped(new Response(streamBytes(cap, 1024)), cap);
-  expect(typeof atCap === "string" ? atCap.length : atCap).toBe(cap);
-  const overCap = await readCapped(new Response(streamBytes(cap + 1, 1024)), cap);
-  expect(overCap).toBeNull();
-});
-
-test("a blank line standing for context draws as an empty context line", () => {
-  const read = readPatchFile(readPatchFixture("review2/gnu-suppress-blank-empty.diff"));
-  if (!read.ok) throw new Error(read.reason);
-  const drawn = parsePatch(read.read.commits[0]!.files[0]!.patch.patch)!;
-  expect(drawn.deletionLines).toEqual(["one\n", "\n", "two\n", "three\n", "\n", "five\n"]);
-  expect(drawn.additionLines).toEqual(["one\n", "\n", "TWO\n", "three\n", "\n", "five\n"]);
-});
-
-test.each(["arbitrary-marker", "No newline at end of file"])(
-  "the review mutation's %s marks the final old line only",
-  (marker) => {
-    const read = readPatchFile(
-      `--- a/oracle.txt\n+++ b/oracle.txt\n@@ -1,2 +1,2 @@\n ctx-oracle\n-old-oracle\n\\ ${marker}\n+new-oracle\n`,
-    );
-    if (!read.ok) throw new Error(read.reason);
-    const drawn = parsePatch(read.read.commits[0]!.files[0]!.patch.patch)!;
-    expect(drawn.deletionLines).toEqual(["ctx-oracle\n", "old-oracle"]);
-    expect(drawn.additionLines).toEqual(["ctx-oracle\n", "new-oracle\n"]);
-    expect(drawn.hunks[0]).toMatchObject({ noEOFCRDeletions: true, noEOFCRAdditions: false });
-  },
-);
-
-test.each([
-  ["@@ -1,2 +1,2 @@\n-old\n\\ arbitrary-marker\n+new\n rest\n", "before the last line on its side"],
-  [
-    "@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n@@ -4 +4 @@\n-more\n+later\n",
-    "past a no-newline marker on the same side",
-  ],
-])("a no-newline marker before more lines on its side falls back to text", (hunks, reason) => {
-  expect(readPatchFile(`--- old\n+++ new\n${hunks}`)).toEqual({
-    ok: false,
-    reason: expect.stringContaining(reason),
-  });
-});

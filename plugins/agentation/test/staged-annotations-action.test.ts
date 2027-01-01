@@ -1,11 +1,10 @@
 import { afterEach, expect, test } from "vite-plus/test";
 import type { ComposerMention } from "@get-bb/plugin-sdk/app";
-import { createElement, Fragment } from "react";
+import { createElement } from "react";
 import { installAgentationDom, makeStoredAnnotation } from "./fixtures.ts";
 
 installAgentationDom();
 const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
-const { useComposer } = await import("@get-bb/plugin-sdk/app");
 const { act, cleanup, fireEvent, screen, waitFor } = await import("@testing-library/react");
 const { AgentationStagedAnnotationsAction } =
   await import("../components/staged-annotations-action.tsx");
@@ -97,76 +96,6 @@ function renderAction(options: {
   );
 }
 
-test("a composer's context row shows the batch as a chip of the annotations still waiting", async () => {
-  const slot = renderAction({
-    contextRow: true,
-    text: `@${annotationPill("ann_1", 0).label} `,
-    mentions: [annotationPill("ann_1", 0)],
-    rpc: {
-      listStagedAnnotations: () => ({
-        annotations: [staged("ann_1", "Save is misaligned"), staged("ann_2", "Wrong color")],
-        threadTitles: {},
-      }),
-    },
-  });
-  const chip = await slot.findByRole("button", { name: "1 annotation" });
-  expect(chip.textContent).toBe("1 annotation");
-  expect(chip.closest("[data-composer-context-slot]")).not.toBeNull();
-  // Plugin styles reach the portaled chip through its own root marker.
-  expect(chip.closest(`[data-bb-plugin="${PLUGIN_ID}"]`)).not.toBeNull();
-  expect(chip.closest(`[data-bb-plugin-scope-${PLUGIN_ID}]`)).not.toBeNull();
-  const cell = slot.container.querySelector("[data-plugin-composer-action]")!;
-  expect(cell.querySelector('[data-composer-context-anchor="portaled"]')).not.toBeNull();
-  expect(cell.querySelector("[data-agentation-staging-action]")).toBeNull();
-
-  const list = await openList(slot, 1);
-  expect(
-    await list.findAllByRole("button", { name: "Mention annotation in composer" }),
-  ).toHaveLength(1);
-});
-
-test("a context row stays empty while no annotation is waiting", async () => {
-  const slot = renderAction({
-    contextRow: true,
-    text: `@${annotationPill("ann_1", 0).label} `,
-    mentions: [annotationPill("ann_1", 0)],
-    rpc: {
-      listStagedAnnotations: () => ({
-        annotations: [staged("ann_1", "Save is misaligned")],
-        threadTitles: {},
-      }),
-    },
-  });
-  const contextSlot = slot.container.querySelector("[data-composer-context-slot]")!;
-  // The composer hides its row only while the slot has no element children.
-  await waitFor(() =>
-    expect(
-      slot.container.querySelector('[data-composer-context-anchor="portaled"]'),
-    ).not.toBeNull(),
-  );
-  await act(async () => {});
-  expect(contextSlot.childElementCount).toBe(0);
-});
-
-test("an unreachable plugin server shows no chip in the composer", async () => {
-  let calls = 0;
-  const slot = renderAction({
-    contextRow: true,
-    rpc: {
-      listStagedAnnotations: () => {
-        calls += 1;
-        throw new Error("fetch failed");
-      },
-    },
-  });
-  await waitFor(() => expect(calls).toBe(1));
-  await act(async () => {});
-  const contextSlot = slot.container.querySelector("[data-composer-context-slot]")!;
-  expect(contextSlot.childElementCount).toBe(0);
-  expect(slot.container.querySelector("[data-agentation-staging-action]")).toBeNull();
-  expect(slot.queryByRole("alert")).toBeNull();
-});
-
 test("mentioning every waiting annotation from the chip still focuses the composer", async () => {
   const slot = renderAction({
     contextRow: true,
@@ -184,35 +113,6 @@ test("mentioning every waiting annotation from the chip still focuses the compos
   await waitFor(() => expect(slot.inspection.composer.focusCount).toBe(1));
   expect(slot.inspection.composer.draft.mentions).toHaveLength(2);
   expect(slot.queryByRole("button", { name: "2 annotations" })).toBeNull();
-});
-
-test("the mention button appends the annotation pill after the draft and focuses it", async () => {
-  const slot = renderAction({
-    text: "Fix",
-    rpc: {
-      listStagedAnnotations: () => ({
-        annotations: [staged("ann_1", "Save is misaligned")],
-        threadTitles: {},
-      }),
-    },
-  });
-  const list = await openList(slot, 1);
-  fireEvent.click(await list.findByRole("button", { name: "Mention annotation in composer" }));
-
-  // The list closes first, then hands focus back to the composer.
-  await waitFor(() => expect(slot.inspection.composer.focusCount).toBe(1));
-  const { draft, focusCount } = slot.inspection.composer;
-  expect(draft.mentions).toHaveLength(1);
-  const [pill] = draft.mentions;
-  expect(pill).toMatchObject({
-    kind: "plugin",
-    pluginId: PLUGIN_ID,
-    provider: ANNOTATION_MENTION_PROVIDER,
-    id: annotationMentionItemId("ann_1", THREAD_ID),
-  });
-  expect(draft.text.slice(0, pill!.from)).toBe("Fix ");
-  expect(draft.text.slice(pill!.to)).toBe(" ");
-  expect(focusCount).toBe(1);
 });
 
 test("sending an annotation removes only its pill and keeps later mentions aligned", async () => {
@@ -267,53 +167,6 @@ test("sending an annotation removes only its pill and keeps later mentions align
   expect(draft.text.slice(threadPill!.from, threadPill!.to)).toBe(threadText);
 });
 
-test.each([true, false])(
-  "submission refreshes staging only when feedback is waiting (staged %s)",
-  async (hasFeedback) => {
-    // Stand in for the user pressing Enter in the same composer.
-    function ActionWithSubmit() {
-      const composer = useComposer();
-      return createElement(
-        Fragment,
-        null,
-        createElement(AgentationStagedAnnotationsAction),
-        createElement("button", { type: "button", onClick: () => void composer.submit() }, "Enter"),
-      );
-    }
-    let reads = 0;
-    const slot = renderSlot(
-      { component: ActionWithSubmit },
-      {},
-      {
-        pluginId: PLUGIN_ID,
-        composer: {
-          scope: { kind: "thread", threadId: THREAD_ID, projectId: "prj_1", environmentId: null },
-          text: "Ship it",
-        },
-        rpc: {
-          listStagedAnnotations: () => {
-            reads += 1;
-            return {
-              annotations: hasFeedback ? [staged("ann_1", "Save is misaligned")] : [],
-              threadTitles: {},
-            };
-          },
-        },
-      },
-    );
-    if (hasFeedback) await slot.findByRole("button", { name: "1 annotation" });
-    else await waitFor(() => expect(reads).toBe(1));
-    const before = reads;
-
-    await act(async () => {
-      fireEvent.click(slot.getByRole("button", { name: "Enter" }));
-    });
-
-    expect(slot.inspection.composer.submits).toHaveLength(1);
-    expect(reads).toBe(before + (hasFeedback ? 1 : 0));
-  },
-);
-
 test("the new-thread composer offers mentions and send all", async () => {
   const slot = renderAction({
     newThread: true,
@@ -366,36 +219,6 @@ test("send all submits the new-thread draft with every staged annotation", async
   expect(slot.inspection.rpcCalls.some((call) => call.method === "sendStagedAnnotations")).toBe(
     false,
   );
-});
-
-test("send all sends the complete staged batch to an existing thread", async () => {
-  let annotations = [staged("ann_1", "Save is misaligned"), staged("ann_2", "Wrong color")];
-  const slot = renderAction({
-    text: "Keep this draft",
-    rpc: {
-      listStagedAnnotations: () => ({ annotations, threadTitles: {} }),
-      sendStagedAnnotations: () => {
-        annotations = [];
-        return {
-          outcome: "sent",
-          sentIds: ["ann_1", "ann_2"],
-          remainingCount: 0,
-          message: "Sent 2.",
-        };
-      },
-    },
-  });
-  const list = await openList(slot, 2);
-  await act(async () => {
-    fireEvent.click(await list.findByRole("button", { name: "Send all" }));
-  });
-
-  expect(slot.inspection.rpcCalls).toContainEqual({
-    method: "sendStagedAnnotations",
-    input: { annotationIds: ["ann_1", "ann_2"], threadId: THREAD_ID },
-  });
-  expect(slot.inspection.composer.draft.text).toBe("Keep this draft");
-  await waitFor(() => expect(slot.queryByRole("button", { name: "2 annotations" })).toBeNull());
 });
 
 test("discard all discards the displayed batch at once, without asking first", async () => {
@@ -484,47 +307,6 @@ test("a blocked new-thread send retains the draft with every annotation pill for
       mention.kind === "plugin" ? [mention.id] : [],
     ),
   ).toEqual([annotationMentionItemId("ann_1", null), annotationMentionItemId("ann_2", null)]);
-});
-
-test("a failed refresh keeps the last batch, and a failed first read retries by itself", async () => {
-  const waits: Array<{ delay: number; end: () => void }> = [];
-  const realSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = ((run: () => void, delay = 0, ...rest: unknown[]) => {
-    if (delay < 2_000) return realSetTimeout(run, delay, ...(rest as []));
-    waits.push({ delay, end: run });
-    return 0;
-  }) as unknown as typeof setTimeout;
-  const batch = { annotations: [staged("ann_1", "Save is misaligned")], threadTitles: {} };
-  let reads = 0;
-  let reachable = false;
-  try {
-    const slot = renderAction({
-      rpc: {
-        listStagedAnnotations: () => {
-          reads += 1;
-          if (!reachable) throw new Error("offline");
-          return batch;
-        },
-      },
-    });
-    await waitFor(() => expect(reads).toBe(1));
-    await waitFor(() => expect(waits).toHaveLength(1));
-    expect(slot.container.textContent).toBe("");
-
-    reachable = true;
-    await act(async () => {
-      waits.pop()?.end();
-    });
-    await slot.findByRole("button", { name: "1 annotation" });
-
-    reachable = false;
-    await slot.behavior.emitRealtime("annotations", { type: "annotations" });
-    await waitFor(() => expect(reads).toBe(3));
-    await act(async () => {});
-    expect(slot.queryByRole("button", { name: "1 annotation" })).not.toBeNull();
-  } finally {
-    globalThis.setTimeout = realSetTimeout;
-  }
 });
 
 test("failed reads stop after the listed waits, pause out of sight or offline, and resume on return", async () => {

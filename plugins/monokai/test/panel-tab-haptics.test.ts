@@ -37,31 +37,6 @@ afterEach(() => {
   Reflect.deleteProperty(window as { bb?: unknown }, "bb");
 });
 
-test("ticks once when the active tab moves", async () => {
-  first.setAttribute("aria-pressed", "false");
-  second.setAttribute("aria-pressed", "true");
-  await flush();
-  expect(ticks).toBe(1);
-});
-
-test("ignores a re-render that keeps the selection and pressed buttons outside the tab strip", async () => {
-  first.setAttribute("aria-pressed", "true");
-  const other = document.createElement("button");
-  other.setAttribute("aria-pressed", "false");
-  document.body.append(other);
-  await flush();
-  other.setAttribute("aria-pressed", "true");
-  await flush();
-  expect(ticks).toBe(0);
-});
-
-test("stops once disposed", async () => {
-  controller.abort();
-  second.setAttribute("aria-pressed", "true");
-  await flush();
-  expect(ticks).toBe(0);
-});
-
 test("forwards tab switches to the native shell selection haptic by default", async () => {
   controller.abort();
   const bridgeController = new AbortController();

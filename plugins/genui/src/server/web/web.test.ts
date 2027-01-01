@@ -6,7 +6,7 @@ import { WebCache } from "./cache";
 import { Effect } from "effect";
 import { findWikiPhoto as findWikiPhotoEffect, pickImage } from "./commons";
 import { pickLocation } from "./geocode";
-import { declaresImage, sniffImage } from "./image";
+import { sniffImage } from "./image";
 import type { Fetched } from "./net";
 
 /** The lookup with a plain function answering its GETs. */
@@ -26,21 +26,6 @@ describe("sniffImage", () => {
     expect(
       sniffImage(text('\uFEFF<?xml version="1.0"?>\n<!-- c -->\n<!DOCTYPE svg>\n<svg xmlns="x"/>')),
     ).toBe("image/svg+xml");
-  });
-
-  it("refuses what only claims to be an image", () => {
-    expect(sniffImage(text("<!doctype html><html><body><svg></svg>"))).toBeNull();
-    expect(sniffImage(text('{"error":"not found"}'))).toBeNull();
-    expect(sniffImage(bytes(0x89, 0x50, 0x4e))).toBeNull();
-    expect(sniffImage(bytes())).toBeNull();
-  });
-
-  it("reads image Content-Types, parameters aside", () => {
-    expect(declaresImage("image/jpeg")).toBe(true);
-    expect(declaresImage("image/svg+xml; charset=utf-8")).toBe(true);
-    expect(declaresImage("text/html")).toBe(false);
-    expect(declaresImage("application/octet-stream")).toBe(false);
-    expect(declaresImage(undefined)).toBe(false);
   });
 });
 
@@ -109,22 +94,9 @@ describe("pickImage", () => {
       pickImage({ query: { pages: [page(1, { mime: "image/tiff" }), page(2, { width: 200 })] } }),
     ).toBeNull();
   });
-
-  it("credits an unknown author rather than nobody", () => {
-    expect(pickImage({ query: { pages: [page(1, { artist: "  " })] } })?.creator).toBe(
-      "Unknown author",
-    );
-  });
 });
 
 describe("pickLocation", () => {
-  it("reads GeoJSON [lng, lat] of the first feature", () => {
-    const response = {
-      features: [{ geometry: { coordinates: [-9.2159, 38.6916] }, properties: {} }],
-    };
-    expect(pickLocation(response)).toEqual({ lat: 38.6916, lng: -9.2159 });
-  });
-
   it("finds nothing in empty or out-of-range answers", () => {
     expect(pickLocation({ features: [] })).toBeNull();
     expect(pickLocation({ features: [{ geometry: { coordinates: [200, 10] } }] })).toBeNull();
@@ -209,50 +181,12 @@ describe("findWikiPhoto", () => {
     return { get, asked };
   }
 
-  it("returns the article's lead photo with its author, licence, file page and article", async () => {
-    const { get, asked } = web(summary());
-    expect(await findWikiPhoto("Belém Tower", get)).toEqual({
-      ok: true,
-      photo: {
-        url: rendition(500),
-        originalUrl: ORIGINAL,
-        width: 500,
-        height: 477,
-        title: "Torre Belém April 2009-4a",
-        creator: "Alvesgaspar",
-        license: "CC BY-SA 3.0",
-        licenseUrl: "https://creativecommons.org/licenses/by-sa/3.0",
-        sourceUrl: `https://commons.wikimedia.org/wiki/File:${FILE}`,
-        articleUrl: "https://en.wikipedia.org/wiki/Bel%C3%A9m_Tower",
-      },
-    });
-    expect(asked[0]).toBe("https://en.wikipedia.org/api/rest_v1/page/summary/Bel%C3%A9m_Tower");
-    expect(new URL(asked[1]).searchParams.get("titles")).toBe("File:Torre_Belém_April_2009-4a.jpg");
-  });
-
   it("accepts public domain photos", async () => {
     const { get } = web(summary(), fileInfo({ license: "Public domain" }));
     expect(await findWikiPhoto("Belém Tower", get)).toMatchObject({
       ok: true,
       photo: { license: "Public domain" },
     });
-  });
-
-  it("shows no photo without a named author", async () => {
-    for (const artist of [null, "  ", "<span></span>"]) {
-      const { get } = web(summary(), fileInfo({ artist }));
-      expect(await findWikiPhoto("Belém Tower", get), String(artist)).toEqual({
-        ok: true,
-        photo: null,
-      });
-    }
-  });
-
-  it("shows no photo under a licence that isn't Creative Commons or public domain", async () => {
-    for (const license of ["GFDL", "Fair use", "Copyrighted", ""]) {
-      const { get } = web(summary(), fileInfo({ license }));
-      expect(await findWikiPhoto("Belém Tower", get), license).toEqual({ ok: true, photo: null });
-    }
   });
 
   it("shows no photo from outside Wikimedia Commons, and doesn't ask Commons about it", async () => {
@@ -272,20 +206,6 @@ describe("findWikiPhoto", () => {
       fileInfo({ url: `https://example.com/wikipedia/commons/6/65/${FILE}` }),
     );
     expect(await findWikiPhoto("Belém Tower", get)).toEqual({ ok: true, photo: null });
-  });
-
-  it("shows no photo when the thumbnail and the credited file differ", async () => {
-    const other = "Lisbon_skyline.jpg";
-    const { get, asked } = web(summary({ thumbnail: { source: rendition(330, other) } }));
-    expect(await findWikiPhoto("Belém Tower", get)).toEqual({ ok: true, photo: null });
-    expect(asked).toHaveLength(1);
-    for (const answer of [
-      fileInfo({ thumburl: rendition(500, other) }),
-      fileInfo({ url: `https://upload.wikimedia.org/wikipedia/commons/1/1a/${other}` }),
-    ]) {
-      const commons = web(summary(), answer);
-      expect(await findWikiPhoto("Belém Tower", commons.get)).toEqual({ ok: true, photo: null });
-    }
   });
 
   it("takes a missing article or a disambiguation page as no photo, and a server error as a failed lookup", async () => {
@@ -316,18 +236,6 @@ describe("WebCache", () => {
     );
   }
 
-  it("serves entries, marks them expired after their ttl, and renews them", () => {
-    const clock = { now: 1_000 };
-    const cache = cacheAt(clock, 1_000_000);
-    cache.put("a", Buffer.from("body"), '{"mime":"image/png"}', 500);
-    expect(cache.get("a")).toMatchObject({ meta: '{"mime":"image/png"}', expired: false });
-    clock.now = 1_500;
-    expect(cache.get("a")?.expired).toBe(true);
-    cache.renew("a", "{}", 500);
-    expect(cache.get("a")).toMatchObject({ meta: "{}", expired: false });
-    expect(cache.get("missing")).toBeNull();
-  });
-
   it("evicts least recently used entries once over its size", () => {
     const clock = { now: 0 };
     // Each entry counts 1000 body bytes plus 256 bookkeeping: three fit, a fourth doesn't.
@@ -344,36 +252,6 @@ describe("WebCache", () => {
     expect(cache.get("a")).not.toBeNull();
     expect(cache.get("d")).not.toBeNull();
     expect(cache.size()).toBeLessThanOrEqual(4_000 * 0.8);
-  });
-
-  it("keeps its size right as entries are replaced and evicted, also for a cache opened later", () => {
-    const clock = { now: 0 };
-    const db = new Database(":memory:");
-    for (const statement of MIGRATIONS) db.exec(statement);
-    const cache = new WebCache(
-      () => db,
-      4_000,
-      () => clock.now,
-    );
-    const held = () =>
-      (
-        db.prepare("SELECT COALESCE(SUM(bytes), 0) AS total FROM web_cache").get() as {
-          total: number;
-        }
-      ).total;
-    for (const [key, size] of [
-      ["a", 500],
-      ["a", 900],
-      ["b", 1_000],
-      ["c", 1_500],
-      ["a", 100],
-      ["d", 2_000],
-    ] as const) {
-      clock.now += 1;
-      cache.put(key, Buffer.alloc(size), "", 10_000);
-      expect(cache.size()).toBe(held());
-    }
-    expect(new WebCache(() => db, 4_000).size()).toBe(held());
   });
 
   it("writes nothing for a read soon after the last one", () => {

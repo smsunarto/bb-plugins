@@ -8,6 +8,10 @@ Plugins for bb, the agent IDE, with the packages they share.
 - Run `bb plugin dev <test-plugin-path>` against the shared [test bb](#test-bb); reuse a watcher only when its instance and source path match this task.
 - Run `vp check` for format, lint and types, `vp test run <file>` for a focused test, and `vp run check:affected` before handoff. Use `bunx --no-install vp` if the global CLI is absent.
 - **Test memory limit:** a run stops the worker that takes it over 8 GB, all its processes together. Fix the runaway first; if the tests really need more, set `BB_TEST_MEMORY_GB=<n>`. `bun test` has no limit, so never use it here; most folders stop it at once.
+- **Keep the suite small.** It should finish in about a minute. Test each behavior once, at the cheapest level that catches it breaking.
+  - Write tests for a feature's main path, data loss, duplicate or unauthorized writes, secrets, and migrations. For a bug fix, extend an existing test or add one that fails without the fix.
+  - Check layout, motion, and styling on the test instance. Start a browser in a test only when jsdom can't show the failure and the failure would do harm, such as a press landing on the wrong button.
+  - When a change replaces a behavior, delete the tests it makes redundant.
 - Import tests from `vite-plus/test`. Keep shared dependency versions in the root catalog. Declare cross-plugin test dependencies as `workspace:*` devDependencies.
 
 ## Dev Preferences

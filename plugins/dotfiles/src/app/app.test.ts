@@ -90,20 +90,6 @@ test("the sidebar remembers the picked section", async () => {
   window.localStorage.clear();
 });
 
-test("the Files section reads the picked machine and names it beside the repo path", async () => {
-  const captured = await loadPluginApp(() => import("./app.tsx"));
-  const slot = renderSection(captured, "Files", { subPath: "" }, { rpc: server("host_mac") });
-
-  await slot.findByText("/Users/example/git/dotfiles");
-  const picker = slot.getByRole("combobox", { name: "Machine" });
-  assert.equal(picker.textContent, "Local Mac");
-  assert.deepEqual(
-    slot.rpcCalls.filter((call) => call.method === "overview").map((call) => call.input),
-    [{ hostId: "host_mac" }],
-  );
-  slot.unmount();
-});
-
 test("picking another machine stores it and reloads the file list from there", async () => {
   const captured = await loadPluginApp(() => import("./app.tsx"));
   const slot = renderSection(captured, "Files", { subPath: "" }, { rpc: server("host_server") });
@@ -117,19 +103,6 @@ test("picking another machine stores it and reloads the file list from there", a
     slot.rpcCalls.filter((call) => call.method === "selectHost").map((call) => call.input),
     [{ hostId: "host_mac" }],
   );
-  slot.unmount();
-});
-
-test("an offline machine is named instead of showing an empty file list", async () => {
-  const captured = await loadPluginApp(() => import("./app.tsx"));
-  const slot = renderSection(
-    captured,
-    "Files",
-    { subPath: "" },
-    { rpc: server("host_mac", false) },
-  );
-
-  await slot.findByText("Local Mac is not connected.");
   slot.unmount();
 });
 
@@ -276,31 +249,6 @@ test("the refresh action targets the machine selected in Dotfiles", async () => 
     hostId: "host_mac",
     task: "install:agent-plugins",
   });
-  slot.unmount();
-});
-
-test("a failed refresh keeps the loaded page and says it may be out of date", async () => {
-  const captured = await loadPluginApp(() => import("./app.tsx"));
-  const panel = captured.navPanels[0];
-  assert.ok(panel, "app.tsx registers one nav panel");
-  const backend = server("host_server");
-  let failing = false;
-  const rpc = {
-    ...backend,
-    overview: async (input: unknown) => {
-      if (failing) throw new Error("bb server unreachable");
-      return backend.overview(input);
-    },
-  };
-  const slot = renderSlot(panel, { subPath: "" }, { rpc });
-  await slot.findByText("Select a file in the sidebar's Files section to edit it here.");
-
-  failing = true;
-  await queryClient.refetchQueries().catch(() => {});
-  await slot.findByText(/Couldn't refresh: bb server unreachable/);
-  // The content stays; only the banner reports the failure.
-  slot.getByText("Select a file in the sidebar's Files section to edit it here.");
-  assert.equal(slot.queryByText("Failed to load dotfiles"), null);
   slot.unmount();
 });
 

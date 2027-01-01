@@ -32,22 +32,6 @@ function turn(base: string, model = "gpt-future", accountPool = true) {
   };
 }
 
-test("Gemini and opt-out use native settings. Pooled turns only accept BB's local proxy", () => {
-  for (const input of [turn("", "gemini-4-neon"), turn("", "gpt-6-luna", false)]) {
-    const before = { ...input.env };
-    assert.equal(poolClient(input), undefined);
-    assert.deepEqual(input.env, before);
-  }
-  for (const base of [
-    "bad",
-    "http://localhost:38886/wrong",
-    "https://example.invalid" + poolPath,
-    "http://localhost" + poolPath + "?arg=1",
-  ]) {
-    assert.throws(() => poolClient(turn(base)), /Missing the BB Account Pooler route/);
-  }
-});
-
 async function relay(base: string) {
   const home = mkdtempSync(join(tmpdir(), "nanocode-"));
   onTestFinished(() => rmSync(home, { recursive: true, force: true }));

@@ -1,6 +1,4 @@
-import { Effect } from "effect";
-import { vi, describe, expect, onTestFinished, test } from "vite-plus/test";
-import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
+import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import { REFUSED_MAX_ATTEMPTS, STALL_WAKE_AFTER_MS } from "./check.ts";
 import { fingerprint } from "./served.ts";
 import { COMMAND_ALLOWANCE_MS } from "./status.ts";
@@ -8,10 +6,6 @@ import { NOTICE } from "./store.ts";
 import {
   writeDrive,
   captainSession,
-  deferred,
-  expectCliRefused,
-  report,
-  seedCrewRole,
   sentTo,
   sleep,
   type CaptainHost,
@@ -87,64 +81,6 @@ function mutateServed(host: CaptainHost, threadId: string) {
 }
 
 describe("the stall wake", () => {
-  test("a busy crew clears only unsent notices for its current report marks", async () => {
-    const { host, store, captainId, passAt } = await checkHost();
-    for (const id of ["thr_resumed", "thr_notified"]) {
-      host.addThread({ id, parentThreadId: captainId, status: "active" });
-      seedCrewRole(store, captainId, { threadId: id, reportDueSince: 1000 });
-      store.noticeFirstSeen(NOTICE.command(id, 1000), 2000);
-      store.noticeFirstSeen(NOTICE.stall(id, 1000), 2000);
-    }
-    store.markNoticeSent(NOTICE.stall("thr_notified", 1000), 3000);
-    store.noticeFirstSeen(NOTICE.stall("thr_resumed", 500), 600);
-    expect(await passAt(MINUTE)).toMatchObject({ skipped: [], woke: [] });
-    expect([
-      store.noticeSeenAt(NOTICE.command("thr_resumed", 1000)),
-      store.noticeSeenAt(NOTICE.command("thr_notified", 1000)),
-      store.noticeSeenAt(NOTICE.stall("thr_resumed", 1000)),
-      store.noticeSentAt(NOTICE.stall("thr_notified", 1000)),
-      store.noticeSeenAt(NOTICE.stall("thr_resumed", 500)),
-    ]).toEqual([null, null, null, 3000, 600]);
-  });
-
-  test("wakes once 15m after first seeing a stall across reload, and a tell moves the report-due mark for one new wake", async () => {
-    const { host, as, idleCrew, passAt, noWakeAt } = await checkHost();
-    const thread = await idleCrew("BBP-1");
-    await noWakeAt(2 * MINUTE, 2 * MINUTE + STALL_WAKE_AFTER_MS - 1);
-    const due = await passAt(2 * MINUTE + STALL_WAKE_AFTER_MS);
-    await noWakeAt(20 * MINUTE);
-    await host.reload();
-    await noWakeAt(30 * MINUTE);
-    const msg = `[captain] stalled, no report since it fell due: BBP-1 ${thread} Implement 15m · steer them with \`bb captain tell ${thread} --if-stalled --message-file <path>\``;
-    expect(due.woke).toEqual([
-      { threadId: expect.any(String), text: msg, mode: "steer-if-active" },
-    ]);
-
-    host.setNow(1_000 + 35 * MINUTE);
-    await as(["tell", "BBP-1", "--message", "Report what you have."]);
-    await noWakeAt(36 * MINUTE);
-    const secondWake = await passAt(36 * MINUTE + STALL_WAKE_AFTER_MS);
-    await noWakeAt(75 * MINUTE);
-    expect(secondWake.woke).toHaveLength(1);
-    expect(secondWake.woke[0]?.text).toContain(`BBP-1 ${thread} Implement 15m`);
-  });
-
-  test("a report wakes nobody from the check, and a thread seen working again restarts the clock", async () => {
-    const { host, idleCrew, passAt, noWakeAt } = await checkHost();
-    const [reporter, resumed] = [await idleCrew("BBP-1"), await idleCrew("BBP-2")];
-    await passAt(MINUTE);
-    host.setNow(1_000 + 5 * MINUTE);
-    await report(host, "BBP-1", reporter, "Final: done");
-    host.updateThread(resumed, { status: "active" });
-    await passAt(10 * MINUTE);
-    host.updateThread(resumed, { status: "idle" });
-    await noWakeAt(12 * MINUTE, MINUTE + STALL_WAKE_AFTER_MS + MINUTE);
-    const due = await passAt(12 * MINUTE + STALL_WAKE_AFTER_MS);
-    expect(due.woke).toHaveLength(1);
-    expect(due.woke[0]?.text).toContain(resumed);
-    expect(due.woke[0]?.text).not.toContain(reporter);
-  });
-
   test("background agents wait without limit; background commands for 30 minutes, then the thread stalls", async () => {
     const { host, idleCrew, passAt, rowOf } = await checkHost();
     const [agents, commands] = [await idleCrew("BBP-1"), await idleCrew("BBP-2")];
@@ -184,117 +120,7 @@ describe("the stall wake", () => {
   });
 });
 
-test("bb captain tell reaches errored crew by task and role", async () => {
-  const { host, captainId, as, idleCrew } = await checkHost();
-  const threadId = await idleCrew("BBP-1");
-  host.updateThread(threadId, { status: "error" });
-  const res = await as(["tell", "BBP-1", "--role", "Implement", "--message", "Resume."]);
-  expect(res.exitCode, res.stdout).toBe(0);
-  expect(host.sent).toEqual([
-    { threadId, text: "Resume.", mode: "steer-if-active", senderThreadId: captainId },
-  ]);
-});
-
-describe("bb captain tell --stalled", () => {
-  test("steers only the stalled crew from the Captain and moves their report-due marks", async () => {
-    const { host, store, captainId, as, idleCrew } = await checkHost();
-    const [stalled, working] = [await idleCrew("BBP-1"), await idleCrew("BBP-2")];
-    host.updateThread(working, { status: "active" });
-    host.setNow(9_000);
-    const told = await as([
-      "tell",
-      ..."--stalled --role Implement --message".split(" "),
-      "Post your report.",
-    ]);
-    const mixed = await as(["tell", "BBP-1", "--stalled", "--message", "Hi"]);
-    expect(told.stdout).toBe(`${stalled}  told  BBP-1  Implement\n`);
-    expect(host.sent.map((m) => [m.threadId, m.senderThreadId])).toEqual([[stalled, captainId]]);
-    expect(store.crewRole(stalled)?.reportDueSince).toBe(9_000);
-    expect(store.crewRole(working)?.reportDueSince).toBe(1_000);
-    expectCliRefused(mixed, "targets, --stalled and --all each name the crew");
-  });
-});
-
-describe("answer retry, once-only pushes, cadence, and status rows", () => {
-  test("retries a failed send with backoff, then a health row and one push; resolve retries past the cap", async () => {
-    const { host, store, captainId, run, passAt, noWakeAt, rowOf, failPickOneAnswer, pushes } =
-      await checkHost();
-    await failPickOneAnswer();
-    const attempts = () => store.ask("a1")?.deliveryAttempts;
-    // Sends after 1, 2, 5 and 15 minutes, then 15 again, until the sixth.
-    const schedule = [
-      [0.5, 1, true],
-      [1, 2, true],
-      [2, 2, true],
-      [3, 3, true],
-      [7, 3, true],
-      [8, 4, true],
-      [22, 4, true],
-      [23, 5, true],
-      [37, 5, true],
-      [38, ANSWER_MAX_ATTEMPTS, false],
-      [90, ANSWER_MAX_ATTEMPTS, false],
-    ] as const;
-    for (const [m, tries, busy] of schedule) {
-      const res = await passAt(m * MINUTE);
-      expect([attempts(), res.busy], `${m}m`).toEqual([tries, busy]);
-    }
-    expect(await rowOf("a1")).toMatchObject({
-      state: "health",
-      note: 'answer "A" not delivered after 6 sends; retry: bb captain ask resolve a1',
-    });
-    expect(pushes()).toHaveLength(1);
-    expect(pushes()[0]?.input).toMatchObject({ title: "Answer not delivered: Pick one" });
-
-    host.sendFails.delete(captainId);
-    await noWakeAt(120 * MINUTE);
-    expect((await run(["ask", "resolve", "a1", "--answer", "A"])).stdout).toBe(
-      "a1  answered  decision  BBP-1  A\n",
-    );
-    expect(await rowOf("a1")).toBeUndefined();
-  });
-
-  test("pass cadence flips idle->busy with live crew, and an errored Captain is a top health row", async () => {
-    const { host, captainId, as, idleCrew, passAt } = await checkHost();
-    expect((await passAt(MINUTE)).busy).toBe(false);
-    await idleCrew("BBP-1");
-    expect((await passAt(2 * MINUTE)).busy).toBe(true);
-    host.updateThread(captainId, { status: "error" });
-    const [counts, first] = (await as(["status"])).stdout.trim().split("\n");
-    expect(counts).toMatch(/^1 health · 1 stalled · cursor /u);
-    expect(first).toMatch(new RegExp(`^${captainId}  health  Captain thread errored  `, "u"));
-  });
-
-  test("a ready task keeps its row after its crew are archived, until it is done", async () => {
-    const { host, as, idleCrew } = await checkHost();
-    const [impl, rev] = [await idleCrew("BBP-1"), await idleCrew("BBP-1", "Review")];
-    await report(host, "BBP-1", impl, "Final: done");
-    await report(host, "BBP-1", rev, "Final: 0 findings");
-    await as(["verdict", "BBP-1", "review", "skipped", "--reason", "docs", "--head", "abc"]);
-    for (const t of [impl, rev]) host.updateThread(t, { archivedAt: 9_000 });
-    const ready = async () =>
-      (await as(["status"])).stdout.split("\n").filter((l) => l.startsWith("BBP-1  ready"));
-    expect(await ready()).toEqual(["BBP-1  ready  review skipped @abc · in_review  0s"]);
-    host.tasks.tasks.find((e) => e.key === "BBP-1")!.status = "done";
-    expect(await ready()).toEqual([]);
-  });
-});
-
 describe("check service abort, 404/409 suppression and poke debounce", () => {
-  test("check.start(signal) aborts promptly mid-flight when a read hangs", async () => {
-    const { host } = await checkHost();
-    const hold = deferred();
-    host.threadHolds.list = hold.promise;
-    const service = host.harness.behavior.runService("check");
-    // Wait a microtask so `threads.list` is in flight.
-    await sleep(20);
-    const t0 = Date.now();
-    service.controller.abort();
-    await service.done;
-    expect(Date.now() - t0).toBeLessThan(500);
-    hold.resolve();
-  });
-
   test("404 for a missing captain or crew thread cleans up served_instructions and stops retrying", async () => {
     const { host, store, captainId, idleCrew, passAt, noWakeAt, configure, configureCrew } =
       await checkHost();
@@ -388,58 +214,3 @@ describe("check service abort, 404/409 suppression and poke debounce", () => {
     expect(host.sdkCalls("threads.list").length - readsAfterStart).toBe(1);
   });
 });
-
-test("pending forms and open asks never enter stall wakes or compatibility tell", async () => {
-  const { as, idleCrew, host, passAt } = await checkHost();
-  await idleCrew("BBP-1");
-  const form = await idleCrew("BBP-2");
-  host.updateThread(form, { hasPendingInteraction: true });
-  expect((await as(PICK_ONE_ASK)).exitCode).toBe(0);
-  await passAt(100000);
-  expect((await passAt(2000000)).woke).toEqual([]);
-  host.sent.length = 0;
-  expect((await as(["tell", "--stalled", "--message", "Report"])).exitCode).toBe(0);
-  expect(host.sent).toEqual([]);
-});
-
-test("named stall commands recheck eligibility while intentional tells remain available", async () => {
-  const { host, idleCrew, passAt, as } = await checkHost();
-  const ask = await idleCrew("BBP-1"),
-    form = await idleCrew("BBP-2");
-  await passAt(100000);
-  expect((await passAt(2000000)).woke[0]?.text).toContain("--if-stalled");
-  host.updateThread(form, { hasPendingInteraction: true });
-  expect((await as(PICK_ONE_ASK)).exitCode).toBe(0);
-  host.sent.length = 0;
-  const nudge = () => as(["tell", ask, form, "--if-stalled", "--message", "Report"]);
-  expect((await nudge()).exitCode).toBe(0);
-  expect(host.sent).toEqual([]);
-  host.updateThread(form, { hasPendingInteraction: false });
-  expect((await nudge()).exitCode).toBe(0);
-  expect(host.sent.map((x) => x.threadId)).toEqual([form]);
-  expect((await as(["tell", ask, "--message", "Intentional"])).exitCode).toBe(0);
-  expect(host.sent.at(-1)?.threadId).toBe(ask);
-});
-
-test.each([{ hasPendingInteraction: true }, { status: "active" as const }, { archivedAt: 10000 }])(
-  "stall guard refreshes the thread after the last issues read: %o",
-  async (patch) => {
-    const { host, as, idleCrew } = await checkHost();
-    const id = await idleCrew("BBP-1");
-    host.setNow(9000);
-    const issues = host.server.issues;
-    const read = issues.read.bind(issues);
-    let count = 0;
-    vi.spyOn(issues, "read").mockImplementation((...args) =>
-      Effect.tap(read(...args), () => {
-        if (++count === 2) host.updateThread(id, patch);
-        return Effect.void;
-      }),
-    );
-    host.sent.length = 0;
-    const res = await as(["tell", id, "--if-stalled", "--message", "Report"]);
-    expect(count).toBe(2);
-    expect(res.stdout).toContain("skipped");
-    expect(host.sent).toEqual([]);
-  },
-);

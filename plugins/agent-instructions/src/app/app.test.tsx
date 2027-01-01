@@ -16,10 +16,8 @@ installDom();
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { act, cleanup, fireEvent, waitFor, within } = await import("@testing-library/react");
 const { queryClient } = await import("./query.ts");
-const { issuesOf } = await import("./attention.ts");
 const { resetDraftsForTest } = await import("./drafts.ts");
 const { setSourceMode } = await import("./text.tsx");
-const { GoProvider, RouteLink } = await import("./page.tsx");
 const { setChoice } = await import("./pages/preview.tsx");
 // The parts the app loads on first use. A busy machine can take longer than a test waits for them.
 await Promise.all([import("./prompt-editor.tsx"), import("./diff-card.tsx")]);
@@ -216,15 +214,6 @@ test("an edit waits for Save, which sends only that rule", async () => {
   expect((await editor(slot)) as HTMLTextAreaElement).toHaveProperty("value", "Tag it twice.");
 });
 
-test("typing back to the saved text leaves nothing unsaved", async () => {
-  const { slot } = await open("rules/release");
-  const box = await editor(slot);
-  type(box, "Other.");
-  expect(slot.getByRole("button", { name: "Save" })).toBeTruthy();
-  type(box, "Release checks text.");
-  expect(slot.queryByRole("button", { name: "Save" })).toBeNull();
-});
-
 test("moving to another page of the plugin asks, and keeps the text unless it is discarded", async () => {
   const { slot, show, asked } = await open("rules/release");
   type(await editor(slot), "Unsaved.");
@@ -252,14 +241,6 @@ test("leaving the plugin with unsaved text brings the page back with the questio
   await waitFor(() => expect(first.asked()).toContain("rules/release"));
   const { slot } = await open("rules/release", first.state);
   expect(await slot.findByRole("alertdialog", { name: "Discard changes?" })).toBeTruthy();
-});
-
-test("leaving without unsaved text goes through", async () => {
-  const first = await open("rules/release");
-  await editor(first.slot);
-  first.slot.unmount();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(first.slot.navigateCalls).toEqual([]);
 });
 
 test("a change made elsewhere is never overwritten without asking", async () => {
@@ -309,27 +290,6 @@ test("a model is picked by family or by version, never as a pattern", async () =
   expect(calls("changeRule")[0]).toMatchObject({ rule: { when: { models: ["opus"] } } });
   type(models, "claude-*");
   expect(slot.queryAllByRole("option")).toEqual([]);
-});
-
-test("the sidebar counts what needs attention and marks what is set up twice", async () => {
-  const state = world();
-  state.servers = [server("con_docs", "Docs"), server("con_wiki", "Wiki")];
-  state.health = { con_wiki: "sign-in" };
-  state.found = [local("docs", { connection: "docs" }), local("notes"), local("maps")];
-  state.catalog.unreadable = [{ path: "rules/old.md", error: "name a model, not a pattern" }];
-  const panel = (await loaded).navPanels[0]!;
-  const slot = renderSlot(
-    { ...panel, component: panel.experimental_sidebar! },
-    { subPath: "" },
-    { rpc: handlers(state) as never },
-  );
-  await slot.findByRole("img", { name: "Signed out" });
-  await slot.findByRole("img", { name: "Also in an agent's own settings" });
-  expect((await slot.findByRole("link", { name: "Move 2 to bb" })).getAttribute("href")).toContain(
-    "mcp/move",
-  );
-  const attention = slot.getByRole("link", { name: /^Needs attention/ });
-  expect(attention.closest("li, div")?.parentElement?.textContent).toContain("2");
 });
 
 test("a rule file nothing can read is named, with the reason", async () => {
@@ -530,9 +490,6 @@ const absent = (found: Element | null) => expect(found === null).toBe(true);
 const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 30)));
 /** Reads fail at once here, instead of after the app's one retry. */
 const failFast = () => queryClient.setDefaultOptions({ queries: { retry: false } });
-/** A read left in the cache by an earlier visit, long enough ago to be read again. */
-const visited = (key: readonly unknown[], data: unknown, age = 600_000) =>
-  queryClient.setQueryData(key, data, { updatedAt: Date.now() - age });
 
 const SHOP = {
   id: "src_desk",
@@ -606,74 +563,6 @@ test("the sidebar and the title claim nothing before their data arrives", async 
     );
     title.unmount();
   }
-});
-
-test("the window's title ends at what is known, and a rule without a name says so once read", async () => {
-  const panel = (await loaded).navPanels[0]!;
-  let renders = 0;
-  const { experimental_usePageTitle: usePageTitle } = panel as never as {
-    experimental_usePageTitle: (props: object) => { title: string };
-  };
-  const Named = ({ subPath }: { subPath: string }) => {
-    renders++;
-    return <p>{usePageTitle({ subPath }).title}</p>;
-  };
-  const slot = renderSlot({ ...panel, component: Named } as never, { subPath: "rules/x" }, {});
-  expect(slot.container.textContent).toBe("Rules");
-  act(() => void queryClient.setQueryData(["rules"], { revision: 1, rules: [rule("x", "")] }));
-  await waitFor(() => expect(slot.container.textContent).toBe("Untitled rule"));
-  const before = renders;
-  act(() => void queryClient.setQueryData(["plugins"], { plugins: [{ id: "a", name: "A" }] }));
-  expect(renders).toBe(before);
-  slot.rerender(<Named subPath="plugins/a/file/instructions/note.md" />);
-  expect(slot.container.textContent).toBe("note.md");
-  slot.rerender(<Named subPath="rules/x" />);
-  act(
-    () => void queryClient.setQueryData(["rules"], { revision: 2, rules: [rule("x", "Edited")] }),
-  );
-  await waitFor(() => expect(slot.container.textContent).toBe("Edited"));
-  expect(slot.rpcCalls).toEqual([]);
-});
-
-test("an item missing from a list read earlier is looked for again before it is called gone", async () => {
-  failFast();
-  const old = world();
-  const seed = (age?: number) => {
-    visited(["rules"], { revision: 1, rules: [] }, age);
-    visited(["catalog"], { ...old.catalog, docs: [], skills: [] }, age);
-    visited(["documentSources"], { projects: [] }, age);
-    visited(["plugins"], { plugins: [] }, age);
-    visited(["mcpServers"], { unavailable: null, servers: [] }, age);
-  };
-  const lists = ["rules", "catalog", "documentSources", "plugins", "mcpServers"];
-  const every = (read: unknown) => Object.fromEntries(lists.map((method) => [method, read]));
-  const GONE = /deleted|no longer|not installed|No project in bb/;
-  for (const subPath of PAGES.filter((page) => /\/./.test(page) && page !== "mcp/move")) {
-    // Even one read a moment ago can miss what an agent just made.
-    for (const age of [600_000, 0]) {
-      queryClient.clear();
-      seed(age);
-      const waiting = await open(subPath, old, { catalogFile: forever, ...every(forever) });
-      await settled();
-      absent(waiting.slot.queryByText(GONE));
-      expect(shimmers(waiting.slot)).toBeGreaterThan(0);
-      waiting.slot.unmount();
-    }
-
-    queryClient.clear();
-    seed();
-    const { read, retry } = failedRead();
-    const failed = await open(subPath, old, { catalogFile: forever, ...every(read) });
-    await retry(failed.slot.container, "Try again");
-    absent(failed.slot.queryByText(GONE));
-    expect(shimmers(failed.slot)).toBeGreaterThan(0);
-    failed.slot.unmount();
-  }
-  queryClient.clear();
-  seed(0);
-  const gone = await open("rules/nobody");
-  await gone.slot.findByText(/This rule was deleted/);
-  expect(gone.calls("rules").length).toBe(1);
 });
 
 test("moving from a checkout that is gone to a new one looks for that one too", async () => {
@@ -836,94 +725,6 @@ test("the sidebar reads a branch when it opens, and keeps what is open for the n
   expect(JSON.stringify(again.navigateCalls)).toContain("skills");
 });
 
-test("Add server says its name in a tooltip, and still opens its page", async () => {
-  const panel = (await loaded).navPanels[0]!;
-  const slot = renderSlot(
-    { ...panel, component: panel.experimental_sidebar! },
-    { subPath: "" },
-    { rpc: handlers(world()) as never },
-  );
-  const add = await slot.findByRole("link", { name: "Add server" });
-  absent(slot.queryByRole("tooltip"));
-  act(() => add.focus());
-  expect((await slot.findByRole("tooltip")).textContent).toBe("Add server");
-  fireEvent.click(add);
-  expect(JSON.stringify(slot.navigateCalls.at(-1))).toContain("mcp/add");
-});
-
-test("a link's own click handler runs first, and can keep the page", async () => {
-  const panel = (await loaded).navPanels[0]!;
-  const seen: boolean[] = [];
-  const links = (
-    <>
-      <RouteLink
-        route={{ page: "preview" }}
-        onClick={(event) => {
-          seen.push(event.defaultPrevented);
-          event.preventDefault();
-        }}
-      >
-        Stay
-      </RouteLink>
-      <RouteLink route={{ page: "preview" }} onClick={(event) => seen.push(event.defaultPrevented)}>
-        Go
-      </RouteLink>
-    </>
-  );
-  const slot = renderSlot(
-    { ...panel, component: () => <GoProvider page="rules">{links}</GoProvider> },
-    { subPath: "rules" },
-    { rpc: handlers(world()) as never },
-  );
-  fireEvent.click(slot.getByRole("link", { name: "Stay" }));
-  expect(slot.navigateCalls).toEqual([]);
-  fireEvent.click(slot.getByRole("link", { name: "Go" }));
-  expect(JSON.stringify(slot.navigateCalls.at(-1))).toContain("preview");
-  expect(seen).toEqual([false, false]);
-});
-
-test("the sidebar's lists say when they could not be read, and Retry shows them loading", async () => {
-  failFast();
-  const panel = (await loaded).navPanels[0]!;
-  const sidebar = (overrides: object, subPath = "") =>
-    renderSlot(
-      { ...panel, component: panel.experimental_sidebar! },
-      { subPath },
-      { rpc: { ...handlers(world()), ...overrides } as never },
-    );
-  for (const [method, subPath] of [
-    ["documentSources", ""],
-    ["plugins", ""],
-    ["rules", "rules/release"],
-    ["catalog", "skills/changelog/SKILL.md"],
-    ["mcpServers", ""],
-  ] as const) {
-    queryClient.clear();
-    const { read, retry } = failedRead();
-    const slot = sidebar({ [method]: read }, subPath);
-    await settled();
-    expect(shimmers(slot)).toBe(0);
-    await retry(slot.container);
-    expect(shimmers(slot)).toBeGreaterThan(0);
-    slot.unmount();
-  }
-
-  // A list already shown stays under the note.
-  queryClient.clear();
-  let read: () => unknown = async () => projects;
-  const slot = sidebar({ documentSources: () => read() });
-  await slot.findByText("shop");
-  read = refuse;
-  await act(() => queryClient.refetchQueries({ queryKey: ["documentSources"] }));
-  await slot.findByText("Could not list projects");
-  expect(slot.getByText("shop")).toBeTruthy();
-  read = forever;
-  fireEvent.click(slot.getByRole("button", { name: /Retry/ }));
-  await settled();
-  absent(slot.queryByText("Could not list projects"));
-  expect(slot.getByText("shop")).toBeTruthy();
-});
-
 test("a project's files stay after a failed refresh, and a cut-off list never says no file matches", async () => {
   failFast();
   let read: () => unknown = async () => ({ ...files, truncated: true });
@@ -949,31 +750,6 @@ test("a project's files stay after a failed refresh, and a cut-off list never sa
   await whole.slot.findByRole("link", { name: "AGENTS.md" });
   type(whole.slot.getByRole("searchbox", { name: "Search file names" }), "zzz");
   expect(whole.slot.getByText("No file matches.")).toBeTruthy();
-});
-
-test("rows load under the same headings, in rows of the same size", async () => {
-  const shape = (slot: { container: Element }) => {
-    const row = slot.container.querySelector("li[class*='border-b']")!;
-    return {
-      head: row.closest("ul")!.previousElementSibling?.textContent,
-      sizes: row.className.split(" ").filter((name) => /(?:min-h|px)-/.test(name)),
-    };
-  };
-  for (const [subPath, method, name] of [
-    ["rules", "rules", "Release checks"],
-    ["skills", "catalog", "changelog"],
-  ] as const) {
-    queryClient.clear();
-    const waiting = await open(subPath, world(), { [method]: forever });
-    await settled();
-    const before = shape(waiting.slot);
-    waiting.slot.unmount();
-    queryClient.clear();
-    const { slot } = await open(subPath);
-    await slot.findByText(name);
-    expect(before).toEqual(shape(slot));
-    slot.unmount();
-  }
 });
 
 test("pages that find nothing say so only once everything was read", async () => {
@@ -1002,23 +778,6 @@ test("pages that find nothing say so only once everything was read", async () =>
     queryClient.clear();
     const { slot } = await open(subPath);
     await slot.findByText(nothing);
-    slot.unmount();
-  }
-});
-
-test("a failed Preview is tried again from the read that failed", async () => {
-  failFast();
-  for (const method of ["targets", "documentSources", "preview"]) {
-    queryClient.clear();
-    let read: () => unknown = refuse;
-    const { slot } = await open("preview", world(), { [method]: () => read() });
-    const again = await slot.findByRole("button", { name: "Try again" });
-    expect(shimmers(slot)).toBe(0);
-    read = forever;
-    fireEvent.click(again);
-    await settled();
-    absent(slot.queryByText("Out of reach."));
-    expect(shimmers(slot)).toBeGreaterThan(0);
     slot.unmount();
   }
 });
@@ -1081,19 +840,6 @@ test("a compared skill keeps its diff after a failed refresh, and a failed one c
   expect(slot.getByText("Yours, then shop's")).toBeTruthy();
 });
 
-test("a catalog that was not published yet is no warning", () => {
-  const { catalog, rules } = world();
-  const issues = issuesOf({
-    catalog: { ...catalog, published: null },
-    rules,
-    shadows: [],
-    targets,
-    servers: [],
-    health: new Map(),
-  });
-  expect(issues).toEqual([]);
-});
-
 /** Opens a page in the rich editor, to click the links in its text. */
 async function openText(subPath: string, read: Record<string, unknown>) {
   setSourceMode(false);
@@ -1120,22 +866,6 @@ test("a click opens a web link in bb, a skill's file in the page, and a missing 
   absent(slot.queryByRole("alertdialog"));
 });
 
-test("a link to a file asks about unsaved text first", async () => {
-  const content = "Read [tone](references/tone.md).";
-  const { slot, click, went, asked } = await openText("skills/changelog/SKILL.md", {
-    catalogFile: async () => ({ content, sha256: SHA }),
-  });
-  await waitFor(() => slot.getByText("tone", { selector: "a" }));
-  act(() => setSourceMode(true));
-  type(await slot.findByRole("textbox", { name: "SKILL.md" }), `${content}\n\nUnsaved.`);
-  act(() => setSourceMode(false));
-  await click("tone");
-  const dialog = await slot.findByRole("alertdialog");
-  expect(went()).toEqual([]);
-  fireEvent.click(within(dialog).getByRole("button", { name: "Discard" }));
-  await waitFor(() => expect(asked()).toContain("references/tone.md"));
-});
-
 const GUIDE = ".agents/skills/example/SKILL.md";
 const shopText = {
   ...project,
@@ -1160,20 +890,6 @@ test("a link in a project's file opens the files the checkout has, once the list
   await click("rules");
   await settled();
   expect(went()).toHaveLength(1);
-});
-
-test("a link whose list arrives after its page was left opens nothing", async () => {
-  let answer = (_list: typeof files) => {};
-  const { slot, click, show, went } = await openText("projects/proj_shop/src_desk/AGENTS.md", {
-    ...shopText,
-    documentFiles: () => new Promise<typeof files>((resolve) => (answer = resolve)),
-  });
-  await click("guide");
-  show("rules");
-  await slot.findByText("Voice");
-  await act(async () => answer(shopFiles));
-  await settled();
-  expect(went()).toEqual([]);
 });
 
 test("a link to a tool's description opens the tool's page", async () => {

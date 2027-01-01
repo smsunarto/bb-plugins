@@ -27,11 +27,6 @@ test("reset credits keep available, unexpired credits, soonest first and undated
   });
 });
 
-test("no usable reset credits hides the section", () => {
-  expect(parseResetCredits({ credits: [] }, NOW)).toBeNull();
-  expect(parseResetCredits({ error: "nope" }, NOW)).toBeNull();
-});
-
 test("Codex balance reads numbers or numeric strings and defers to remaining_balance", () => {
   expect(
     parseCodexBalance({ credits: { has_credits: true, unlimited: false, balance: "62500" } }),
@@ -113,79 +108,6 @@ const resource = {
   scope: { kind: "shared" as const },
 };
 
-test("a built-in Claude measurement becomes a menu account with labeled windows, but no session", () => {
-  const measurement = measurementSchema.parse({
-    observedAt: 5,
-    usage: {
-      status: "ok",
-      accountEmail: "me@example.com",
-      planLabel: "Max 20x",
-      windows: [
-        {
-          kind: "five-hour",
-          label: "5h",
-          usedPercent: 40,
-          resetsAt: "2026-10-01T03:00:00Z",
-          model: null,
-        },
-        { kind: "weekly", label: "7d", usedPercent: 52.5, resetsAt: null, model: null },
-        { kind: "weekly", label: "Fable", usedPercent: 58, resetsAt: null, model: "fable" },
-      ],
-    },
-  });
-  expect(builtinAccount("k", resource, measurement, 1)).toEqual({
-    id: "k",
-    identity: "me@example.com",
-    plan: "Max 20x",
-    status: "ready",
-    current: true,
-    lastUsedAt: null,
-    observedAt: 5,
-    heldUntil: null,
-    error: null,
-    inFlight: 0,
-    windows: [
-      { label: "Weekly", usedPercent: 52.5, resetAt: null, windowMinutes: 10080, model: null },
-      {
-        label: "Fable weekly",
-        usedPercent: 58,
-        resetAt: null,
-        windowMinutes: 10080,
-        model: "fable",
-      },
-    ],
-  });
-});
-
-test("a built-in Codex measurement keeps its session window", () => {
-  const measurement = measurementSchema.parse({
-    observedAt: 5,
-    usage: {
-      status: "ok",
-      windows: [{ kind: "five-hour", label: "5h", usedPercent: 40, resetsAt: null, model: null }],
-    },
-  });
-  expect(
-    builtinAccount("k", { ...resource, providerId: "codex" }, measurement, 1)?.windows,
-  ).toEqual([
-    { label: "Session", usedPercent: 40, resetAt: null, windowMinutes: 300, model: null },
-  ]);
-});
-
-test("a signed-out CLI shows as an error card and a missing CLI is skipped", () => {
-  const signedOut = measurementSchema.parse({
-    observedAt: null,
-    usage: { status: "unauthenticated" },
-  });
-  expect(builtinAccount("k", resource, signedOut, 1)).toMatchObject({
-    identity: "Claude Code",
-    status: "error",
-    error: "Not signed in",
-  });
-  const missing = measurementSchema.parse({ observedAt: null, usage: { status: "not_installed" } });
-  expect(builtinAccount("k", resource, missing, 1)).toBeNull();
-});
-
 test("monthly included credit remainder is not labeled purchased extra usage", () => {
   expect(
     purchasedCodexBalance(
@@ -245,40 +167,6 @@ test("blank or inconsistent Claude grant bounds never become unbounded resets", 
       NOW,
     ),
   ).toEqual({ expiries: [null] });
-});
-
-test("provider extras requests obey service cancellation", async () => {
-  const { claudeExtras, codexExtras } = await import("../src/server/lib/extras.ts");
-  const original = globalThis.fetch;
-  const controller = new AbortController();
-  let captured: AbortSignal | undefined;
-  globalThis.fetch = async (_url, options) => {
-    captured = options?.signal ?? undefined;
-    return new Promise((_resolve, reject) => {
-      captured!.addEventListener("abort", () => reject(new DOMException("Stopped", "AbortError")), {
-        once: true,
-      });
-    });
-  };
-  try {
-    const pending = claudeExtras("fixture-token", controller.signal);
-    controller.abort();
-    expect(await pending).toStrictEqual({});
-    expect(captured?.aborted).toBe(true);
-    globalThis.fetch = async () => Response.json({ credits: { has_credits: true, balance: 7 } });
-    expect(await codexExtras("fixture-token", null)).toStrictEqual({
-      resetCredits: null,
-      extraUsage: { kind: "balance", balance: 7 },
-      resetNotice: null,
-      webResetCredits: null,
-    });
-    expect(await codexExtras("fixture-token", null, controller.signal)).toStrictEqual({
-      resetNotice: null,
-      webResetCredits: null,
-    });
-  } finally {
-    globalThis.fetch = original;
-  }
 });
 
 test("a transient request leaves only the fields it reports unknown, and a revoked token refuses them", async () => {

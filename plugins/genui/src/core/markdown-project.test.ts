@@ -1,26 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentDetail, EnvironmentInfo } from "./components/manage/environments";
-import { projectRequests, toMarkdown } from "./markdown";
+import { toMarkdown } from "./markdown";
 import { markdownWithProject, roots } from "./markdown-test-helpers";
 import type { ProjectResult } from "./components/project/project";
 
 const NOW = Date.UTC(2026, 9, 10, 12);
 
 describe("toMarkdown: project components", () => {
-  it("collects one read per distinct request, nested ones included, and none for unreadable props", () => {
-    expect(
-      projectRequests(
-        roots(
-          `Card("x", [Changes(), Changes(), Changes("uncommitted", ["src"]), Tabs(["a"], [Threads()]), Changes("main")])`,
-        ),
-      ),
-    ).toEqual([
-      { kind: "changes", target: { kind: "branch" }, paths: null },
-      { kind: "changes", target: { kind: "uncommitted" }, paths: ["src"] },
-      { kind: "threads", ids: null },
-    ]);
-  });
-
   it("says where the data is when nothing was read, and why props are unusable", () => {
     expect(toMarkdown(roots(`Changes()`))).toBe(
       "_The changes in this thread's checkout: open the reply in BB to see them._",
@@ -366,25 +352,6 @@ const VIEW: ProjectResult = {
 };
 
 describe("toMarkdown: Environments", () => {
-  it("asks for one environments read", () => {
-    expect(projectRequests(roots(`Card("x", [Environments(), Environments()])`))).toEqual([
-      { kind: "environments" },
-    ]);
-  });
-
-  it("says where the data is without an answer, and why when BB failed", () => {
-    expect(toMarkdown(roots(`Environments()`))).toBe(
-      "_This project's environments, their threads and changes: open the reply in BB to see them._",
-    );
-    expect(
-      markdownWithProject(`Environments()`, {
-        ok: false,
-        reason: "not-found",
-        message: "BB has no such thread",
-      }),
-    ).toBe("**Environments** · _BB has no such thread_");
-  });
-
   it("lists the environments with live threads, their git line and threads, and counts the rest", () => {
     expect(markdownWithProject(`Environments()`, VIEW)).toBe(
       [

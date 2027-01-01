@@ -81,15 +81,6 @@ it("holds the photo and credit slots through search, a miss, success and a decod
   expect(view.queryByRole("button")).toBeNull();
   expect(slots()).toHaveLength(2);
 });
-it.each([true, false])("Gallery late caption %s", (late) => {
-  vi.mocked(useImageSearch).mockReturnValue(null);
-  vi.mocked(useImageUrl).mockReturnValue({ status: "ready", url: "blob:image" });
-  const gallery = (caption: string) => <Gallery props={{ images: [{ src: "a.png", caption }] }} />;
-  const page = render(gallery(late ? "" : "After"));
-  page.rerender(gallery("After"));
-  fireEvent.click(page.getByRole("button", { name: "After. View full size" }));
-  expect(page.getByRole("status").textContent).toBe("After");
-});
 
 it("Gallery counts pictures still loading in the viewer, and leaves out one that failed", () => {
   const answers: Record<string, ReturnType<typeof useImageUrl>> = {

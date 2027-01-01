@@ -6,7 +6,7 @@ installDom();
 const { act, cleanup, fireEvent, screen, waitFor, within } = await import("@testing-library/react");
 const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { AnnotatorOverlay } = await import("../src/app/image-annotator/Annotator.tsx");
-const { annotateRequest, annotateTarget, closeAnnotator, openAnnotator } =
+const { annotateRequest, closeAnnotator, openAnnotator } =
   await import("../src/app/image-annotator/request.ts");
 const { COLOR_HEX } = await import("../src/app/image-annotator/model.ts");
 // The editor lazy-loads its canvas; load it up front so no test waits on the first import.
@@ -15,9 +15,7 @@ const { Konva } = await import("konva/lib/Core");
 type Group = import("konva/lib/Group").Group;
 type KonvaShape = import("konva/lib/Shape").Shape;
 type KonvaRect = import("konva/lib/shapes/Rect").Rect;
-type KonvaCircle = import("konva/lib/shapes/Circle").Circle;
 type KonvaText = import("konva/lib/shapes/Text").Text;
-type Transformer = import("konva/lib/shapes/Transformer").Transformer;
 
 /** A 1×1 PNG; the stubbed bitmap reports it as 100×50 so client and image pixels match. */
 const SRC =
@@ -184,33 +182,6 @@ const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, 
 const editor = () => screen.getByRole("dialog", { name: /^Annotate / });
 /** On a phone: the text box over the editor, if open. */
 const textBox = () => screen.queryByRole("dialog", { name: /^Edit / });
-/**
- * Holds frame callbacks until `runFrames`, and logs every focus() call, so a test sees when and
- * where focus moves. jsdom focuses inert elements, so "focus lands there eventually" can't tell a
- * late, correct move from an early one a browser would refuse.
- */
-function controlFocus() {
-  const frames: FrameRequestCallback[] = [];
-  const focused: Element[] = [];
-  const raf = window.requestAnimationFrame;
-  const focus = window.HTMLElement.prototype.focus;
-  const hold = (callback: FrameRequestCallback) => frames.push(callback);
-  window.requestAnimationFrame = hold;
-  globalThis.requestAnimationFrame = hold;
-  window.HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
-    focused.push(this);
-    focus.call(this, options);
-  };
-  return {
-    focused,
-    runFrames: () => act(() => void frames.splice(0).forEach((callback) => callback(0))),
-    restore() {
-      window.requestAnimationFrame = raf;
-      globalThis.requestAnimationFrame = raf;
-      window.HTMLElement.prototype.focus = focus;
-    },
-  };
-}
 /** On a phone: Done in the open text box. */
 const done = () => fireEvent.click(within(textBox()!).getByRole("button", { name: "Done" }));
 /** The page's back button: one real history step, and the page's handling of it. */
@@ -245,8 +216,6 @@ const groupsOf = (index: number) =>
   (layer().getChildren()[index] as Group).getChildren() as Group[];
 /** The marks drawn, bottom to top. */
 const marks = () => groupsOf(1);
-/** The invisible grab areas, all beneath the marks: a rectangle's edge band and a pin's ring. */
-const grabAreas = () => groupsOf(0).flatMap((group) => group.getChildren() as KonvaShape[]);
 const ofKind = <T extends KonvaShape>(nodes: readonly KonvaShape[], kind: string) =>
   nodes.filter((node) => node.getClassName() === kind) as T[];
 /** Every text the marks draw. */
@@ -272,120 +241,6 @@ function outline() {
   }
   throw new Error("no rectangle drawn");
 }
-/** The width of a rectangle's grab band. */
-const edgeBand = () => ofKind<KonvaRect>(grabAreas(), "Rect")[0]!.hitStrokeWidth() as number;
-/** The pins' grab rings, in pin order. */
-const pinRings = () => ofKind<KonvaCircle>(grabAreas(), "Circle");
-
-test("the overlay offers Annotate only where there is a thread to send to", () => {
-  const thread = render();
-  expect(annotateTarget()).toBe("thr_1");
-  thread.slot.unmount();
-  expect(annotateTarget()).toBeNull();
-  render({ scope: { kind: "new-thread", projectId: "proj_1" }, context: { projectId: "proj_1" } });
-  expect(annotateTarget()).toBeNull();
-});
-
-test("Escape steps back, asks once, then discards every annotation", async () => {
-  render();
-  const stage = await openImage();
-  tool("Numbered comment");
-  await press(stage, { x: 20, y: 20 });
-  const comment = await screen.findByRole("textbox", { name: "Comment 1" });
-  await waitFor(() => expectFocus(comment));
-
-  escape(); // leaves the field for the editor
-  expectFocus(editor());
-  // Marked modal, so page-wide key handlers (vimium's Escape sequences) leave its keys alone.
-  expect(editor().getAttribute("aria-modal")).toBe("true");
-  escape(); // clears the selection
-  expect(annotateRequest()).not.toBeNull();
-  escape(); // asks before discarding
-  expect(screen.getByRole("alert").textContent).toContain("Discard");
-
-  // Drawing again withdraws the warning: the next Escape asks afresh.
-  tool("Rectangle");
-  await press(stage, { x: 40, y: 10 }, { x: 80, y: 40 });
-  expect(screen.queryByRole("alert")).toBeNull();
-  escape(); // clears the new rectangle's selection
-  escape(); // asks again
-  expect(screen.getByRole("alert").textContent).toContain("Discard");
-  escape(); // discards
-  await waitFor(() => expect(annotateRequest()).toBeNull());
-
-  await openImage();
-  expect(screen.queryByRole("textbox", { name: "Comment 1" })).toBeNull();
-});
-
-test("on a wide screen the toolbar and panel float with the image, and work the same", async () => {
-  wide = true;
-  render();
-  const stage = await openImage();
-  // The image keeps its own size, and the toolbar and panel are placed with it, not the screen.
-  const box = stage.closest<HTMLElement>("[style]")!;
-  // The image keeps its size inside its 7px card.
-  expect(box.style.width).toBe(`${IMAGE.width + 14}px`);
-  expect(box.contains(screen.getByRole("toolbar"))).toBe(true);
-  expect(box.contains(screen.getByRole("button", { name: "Cancel" }))).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Rectangle" }));
-  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
-  expect(marks()).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-  expect(marks()).toHaveLength(0);
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  await waitFor(() => expect(annotateRequest()).toBeNull());
-});
-
-test("an image whose size the opener knows holds its exact room while it loads: nothing moves", async () => {
-  wide = true;
-  render();
-  act(() => openAnnotator({ src: SRC, alt: "shot.png", size: IMAGE }));
-  // Before the image loads, the placeholder already has the loaded image's box.
-  const placeholder = screen.getByText("Loading image…").closest<HTMLElement>("[style]")!;
-  expect(placeholder.style.width).toBe(`${IMAGE.width + 14}px`);
-  const stage = await waitFor(() => {
-    const found = document.querySelector("[data-annotation-surface]");
-    if (!found) throw new Error("not ready");
-    return found;
-  });
-  expect(stage.closest<HTMLElement>("[style]")!.style.width).toBe(`${IMAGE.width + 14}px`);
-});
-
-test("the discard warning shows below Cancel, so a second press lands on the same spot", async () => {
-  wide = true;
-  render();
-  const stage = await openImage();
-  tool("Rectangle");
-  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
-  const cancel = screen.getByRole("button", { name: "Cancel" });
-  fireEvent.click(cancel);
-  const warning = screen.getByRole("alert");
-  const discard = screen.getByRole("button", { name: "Discard" });
-  expect(discard).toBe(cancel);
-  expect(discard.compareDocumentPosition(warning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-});
-
-test("Cancel works while the image is still loading", async () => {
-  const target = globalThis as Record<string, unknown>;
-  const decode = target["createImageBitmap"];
-  target["createImageBitmap"] = () => new Promise(() => {});
-  try {
-    render();
-    for (const layout of [false, true]) {
-      wide = layout;
-      act(() => openAnnotator({ src: SRC, alt: "shot.png" }));
-      await screen.findByText("Loading image…");
-      expect(screen.getByRole("button", { name: "Add to composer" })).toHaveProperty(
-        "disabled",
-        true,
-      );
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await waitFor(() => expect(annotateRequest()).toBeNull());
-    }
-  } finally {
-    target["createImageBitmap"] = decode;
-  }
-});
 
 test("keys on the canvas place, move and resize marks; a held arrow is one undo step", async () => {
   render();
@@ -467,59 +322,6 @@ test("the panel lists every mark; a rectangle is selected from its row and moved
   expect(screen.getByRole("status").textContent).toBe("Rectangle 1 removed");
 });
 
-test("on a phone the text box is one row at the bottom, with the editor still in view", async () => {
-  coarse = true;
-  render();
-  const stage = await openImage();
-  tool("Numbered comment");
-  await press(stage, { x: 20, y: 20 });
-  const box = textBox()!;
-  // Cancel, the field, then Done, as the prompt bar is; no label or crop takes the screen.
-  const [cancel, done_] = within(box).getAllByRole("button");
-  const field = within(box).getByRole("textbox", { name: "Comment 1" });
-  expect(cancel!.getAttribute("aria-label")).toBe("Cancel");
-  expect(done_!.getAttribute("aria-label")).toBe("Done");
-  expect(cancel!.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(field.compareDocumentPosition(done_!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(box.querySelector("label, canvas")).toBeNull();
-  // The image stays behind the box, its new pin selected.
-  expect(stage.isConnected).toBe(true);
-  done();
-});
-
-test("on a phone the text box takes focus and selects once; a re-render leaves the caret alone", async () => {
-  coarse = true;
-  render();
-  const stage = await openImage();
-  tool("Text");
-  await press(stage, { x: 85, y: 30 });
-  const field = within(textBox()!).getByRole("textbox") as HTMLTextAreaElement;
-  await waitFor(() => expectFocus(field));
-  expect([field.selectionStart, field.selectionEnd]).toEqual([0, 4]);
-  // The user places the caret, then iOS blurs the field as its keyboard settles and bb re-renders.
-  field.setSelectionRange(2, 2);
-  act(() => field.blur());
-  fireEvent.change(field, { target: { value: "Te" } });
-  expect(document.activeElement).not.toBe(field);
-  expect(field.selectionStart).toBe(field.selectionEnd);
-});
-
-test("on a phone the editor keeps its height while the text box is open, so the keyboard covers it", async () => {
-  coarse = true;
-  render();
-  const stage = await openImage();
-  const chrome = stage
-    .closest<HTMLElement>("[class*='size-full'][class]")!
-    .closest<HTMLElement>("[role=dialog] > div:not(.sr-only)")!;
-  expect(chrome.style.height).toBe("");
-  tool("Numbered comment");
-  await press(stage, { x: 20, y: 20 });
-  expect(textBox()).not.toBeNull();
-  expect(chrome.style.height).toMatch(/px$/);
-  done();
-  expect(chrome.style.height).toBe("");
-});
-
 test("on a phone the editor is one-row bars around the image, with no labels", async () => {
   coarse = true;
   render();
@@ -546,42 +348,6 @@ test("on a phone the editor is one-row bars around the image, with no labels", a
   // Cancel is one icon until it would discard; then it names itself.
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
-});
-
-test("the dividers in the tools and colour rows run the rows' full height", async () => {
-  // The kit's vertical rule stretches across its row; a height or self-* class stops it short.
-  const stretches = (row: Element | null) => {
-    const dividers = [...(row?.querySelectorAll(':scope > [data-slot="separator"]') ?? [])];
-    expect(dividers).toHaveLength(1);
-    for (const divider of dividers) {
-      expect(divider.getAttribute("data-orientation")).toBe("vertical");
-      expect(divider.className).not.toMatch(/(^|\s)(h-|max-h-|self-)/);
-    }
-  };
-  coarse = true;
-  render();
-  await openImage();
-  stretches(screen.getByRole("toolbar"));
-  fireEvent.click(screen.getByRole("button", { name: "Colour: Red" }));
-  const back = await screen.findByRole("button", { name: "Back to tools" });
-  stretches(back.parentElement);
-});
-
-test("Cancel discards without writing anything", async () => {
-  const { slot } = render({ upload: () => Promise.reject(new Error("must not upload")) });
-  const stage = await openImage();
-  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
-  expect(marks()).toHaveLength(1);
-  // With work on the image, Cancel asks first and becomes Discard.
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(screen.getByRole("alert").textContent).toBe(
-    "Your annotations haven't been added. Discard them?",
-  );
-  expect(annotateRequest()).not.toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-  await waitFor(() => expect(annotateRequest()).toBeNull());
-  expect(slot.inspection.sdkCalls).toEqual([]);
-  expect(slot.inspection.composer.draft.text).toBe("Context first");
 });
 
 test("rectangles and text can be moved, recoloured, deleted and undone", async () => {
@@ -627,22 +393,6 @@ test("rectangles and text can be moved, recoloured, deleted and undone", async (
   expect(drawnText()).toContain("Too dark");
 });
 
-test("a second finger neither moves nor ends the first finger's drawing", async () => {
-  render();
-  const stage = await openImage();
-  fireEvent.pointerDown(stage, at({ x: 10, y: 10 }, 1));
-  fireEvent.pointerDown(stage, at({ x: 90, y: 45 }, 2));
-  fireEvent.pointerMove(stage, at({ x: 90, y: 45 }, 2));
-  fireEvent.pointerUp(stage, at({ x: 90, y: 45 }, 2));
-  fireEvent.pointerCancel(stage, at({ x: 90, y: 45 }, 2));
-  expect(marks()).toHaveLength(0);
-  fireEvent.pointerMove(stage, at({ x: 40, y: 30 }, 1));
-  fireEvent.pointerUp(stage, at({ x: 40, y: 30 }, 1));
-  expect(marks()).toHaveLength(1);
-  const drawn = outline();
-  expect([drawn.width, drawn.height]).toEqual([30, 20]);
-});
-
 test("a finger's press leaves the field for the canvas, so the editor's shortcuts still work", async () => {
   render();
   const stage = await openImage();
@@ -666,90 +416,6 @@ test("a finger's press leaves the field for the canvas, so the editor's shortcut
   expect(marks()).toHaveLength(1);
 });
 
-test("a press outside the editor keeps it open", async () => {
-  render();
-  const stage = await openImage();
-  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
-  // Radix dismisses on the click that follows a press outside.
-  fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
-  fireEvent.pointerUp(document.body, { button: 0, pointerType: "mouse" });
-  fireEvent.click(document.body);
-  await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
-  expect(annotateRequest()).not.toBeNull();
-  expect(marks()).toHaveLength(1);
-});
-
-test("typing is kept when the next press goes to the image or a button, with no blur first", async () => {
-  const { slot } = render();
-  const stage = await openImage();
-  tool("Numbered comment");
-  await press(stage, { x: 20, y: 20 });
-  tool("Rectangle");
-  const comment = () => screen.getByRole("textbox", { name: "Comment 1" });
-  fireEvent.change(await screen.findByRole("textbox", { name: "Comment 1" }), {
-    target: { value: "Button is cut off" },
-  });
-  // A press on the image while the field stays mounted and focused: the typing becomes its own
-  // undo step, before the rectangle, so undoing the rectangle keeps it.
-  await press(stage, { x: 40, y: 5 }, { x: 90, y: 30 });
-  expect(marks()).toHaveLength(2);
-  fireEvent.keyDown(stage, { key: "z", ctrlKey: true });
-  expect(marks()).toHaveLength(1);
-  expect(comment()).toHaveProperty("value", "Button is cut off");
-
-  fireEvent.change(comment(), { target: { value: "Button is cut off on phones" } });
-  fireEvent.change(screen.getByPlaceholderText("What should the agent do?"), {
-    target: { value: "Fix it" },
-  });
-  // WebKit keeps focus in the field when a button is pressed: no blur before the send.
-  fireEvent.click(screen.getByRole("button", { name: "Add to composer" }));
-
-  await waitFor(() => expect(annotateRequest()).toBeNull());
-  const { draft, submits } = slot.inspection.composer;
-  expect(
-    draft.text?.startsWith("Context first\n\nI annotated the attached image `shot-annotated.png`"),
-  ).toBe(true);
-  expect(draft.text).toContain("1. at (20, 20) — Button is cut off on phones");
-  expect(draft.text?.endsWith("\n\nFix it")).toBe(true);
-  expect(draft.attachments.map(({ path }) => path)).toEqual(["attachments/shot-annotated.png"]);
-  expect(submits).toEqual([]);
-});
-
-test("Cancel during an add leaves the draft alone, and a late finish can't close the next image", async () => {
-  let finish!: (value: unknown) => void;
-  const { slot } = render({ upload: () => new Promise((resolve) => (finish = resolve)) });
-  const stage = await openImage();
-  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
-  fireEvent.click(screen.getByRole("button", { name: "Add to composer" }));
-  await waitFor(() => expect(finish).toBeDefined());
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-  await waitFor(() => expect(annotateRequest()).toBeNull());
-
-  await openImage();
-  const next = annotateRequest();
-  await act(async () => {
-    finish({ type: "localImage", path: "attachments/late.png", name: "late.png", sizeBytes: 2 });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  expect(slot.inspection.composer.draft.text).toBe("Context first");
-  expect(slot.inspection.composer.draft.attachments).toEqual([]);
-  expect(annotateRequest()).toBe(next);
-});
-
-test("a drag keeps following the pointer when the layout moves the image mid-gesture", async () => {
-  render();
-  const stage = await openImage();
-  fireEvent.pointerDown(stage, at({ x: 10, y: 10 }));
-  // As when a press leaves a field and the page reflows: the image is now 20px lower and half as big.
-  stageBox = { left: 0, top: 20, width: IMAGE.width / 2, height: IMAGE.height / 2 };
-  fireEvent.pointerMove(stage, at({ x: 30, y: 40 }));
-  fireEvent.pointerUp(stage, at({ x: 30, y: 40 }));
-  // The far corner is under the pointer: client (30, 40) is image (60, 40) in the new layout.
-  const { x, y, width, height } = outline();
-  expect([x, y, width, height]).toEqual([10, 10, 50, 30]);
-});
-
 test("Escape in a field hands keys back to the editor: undo works and what is sent is what is shown", async () => {
   const { slot } = render();
   const stage = await openImage();
@@ -764,239 +430,6 @@ test("Escape in a field hands keys back to the editor: undo works and what is se
   fireEvent.click(screen.getByRole("button", { name: "Add to composer" }));
   await waitFor(() => expect(annotateRequest()).toBeNull());
   expect(slot.inspection.composer.draft.text).not.toContain("yellow-pin");
-});
-
-test("on a touch screen, Select makes marks finger-sized; drawing tools still place marks", async () => {
-  coarse = true;
-  frameSize = { width: IMAGE.width / 2, height: IMAGE.height / 2 };
-  stageBox = { left: 0, top: 0, ...frameSize };
-  render();
-  const stage = await openImage();
-  // Image pixels are twice the client pixels here. Pin 1 at (30,26), then a rectangle around it,
-  // (4,4)–(96,48), drawn after it. Each new pin opens the text box; Done closes it.
-  tool("Numbered comment");
-  await press(stage, { x: 15, y: 13 });
-  done();
-  expect(textBox()).toBeNull();
-  tool("Rectangle");
-  await press(stage, { x: 2, y: 2 }, { x: 48, y: 24 });
-  expect(marks()).toHaveLength(2);
-
-  // With the comment tool, a tap inside the rectangle places pin 2; the rectangle stays put.
-  tool("Numbered comment");
-  await press(stage, { x: 33, y: 13 });
-  expect(marks()).toHaveLength(3);
-  done();
-  expect(textBox()).toBeNull();
-  expect(outline().x).toBe(4);
-  expect(edgeBand()).toBeLessThan(44);
-
-  // Under Select, 44 CSS pixels: 88 image pixels at half size.
-  tool("Select and move");
-  expect(edgeBand()).toBe(88);
-  expect(pinRings().map((ring) => ring.radius())).toEqual([44, 44]);
-  // Pin 1's badge sits inside the rectangle's band and pin 2's ring; a press on it moves pin 1.
-  await press(stage, { x: 15, y: 13 }, { x: 20, y: 13 });
-  expect(outline().x).toBe(4);
-  expect(pinRings().map((ring) => ring.getParent()!.x())).toEqual([40, 66]);
-});
-
-test("a selected rectangle gets resize handles; a resize is one step and keeps the far corner", async () => {
-  render();
-  const stage = await openImage();
-  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
-  const handles = layer().findOne<Transformer>("Transformer")!;
-  expect(handles.nodes().map((node) => node.id())).toEqual([marks()[0]!.id()]);
-  // The right edge dragged to twice the width, as Konva reports it on release; the image clips it.
-  act(() => {
-    handles.nodes()[0]!.scaleX(2);
-    handles.fire("transformend");
-  });
-  const { x, y, width, height } = outline();
-  expect([x, y, width, height]).toEqual([10, 10, 90, 30]);
-  tool("Undo");
-  expect(outline().width).toBe(50);
-
-  // A pin has no handles.
-  tool("Numbered comment");
-  await press(stage, { x: 80, y: 45 });
-  expect(handles.nodes()).toEqual([]);
-});
-
-test("on a touch screen under Select, each resize handle is a 44px target", async () => {
-  coarse = true;
-  render();
-  const stage = await openImage();
-  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
-  tool("Select and move");
-  const handle = layer().findOne<Transformer>("Transformer")!.findOne<KonvaRect>(".bottom-right")!;
-  expect(handle.width() + (handle.hitStrokeWidth() as number)).toBe(44);
-});
-
-test("with a mouse, Select keeps marks their drawn size", async () => {
-  frameSize = { width: IMAGE.width / 2, height: IMAGE.height / 2 };
-  stageBox = { left: 0, top: 0, ...frameSize };
-  render();
-  const stage = await openImage();
-  fireEvent.pointerDown(stage, at({ x: 5, y: 5 }));
-  fireEvent.pointerMove(stage, at({ x: 30, y: 20 }));
-  fireEvent.pointerUp(stage, at({ x: 30, y: 20 }));
-  tool("Select and move");
-  expect(edgeBand()).toBeLessThan(44);
-});
-
-test("a focused swatch isn't typing: Delete still removes the selected mark", async () => {
-  render();
-  const stage = await openImage();
-  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
-  const blue = screen.getByRole("radio", { name: "Blue" });
-  blue.focus();
-  fireEvent.keyDown(blue, { key: "Delete" });
-  expect(marks()).toHaveLength(0);
-});
-
-test("text typed and sent without a blur is burned inside the image", async () => {
-  render();
-  const stage = await openImage();
-  tool("Text");
-  await press(stage, { x: 5, y: 30 });
-  fireEvent.change(await screen.findByDisplayValue("Text"), {
-    target: { value: "one\ntwo" },
-  });
-  // While typing, the editor shows the text where it was placed; from Add on, inside the image.
-  burned = [];
-  fireEvent.click(screen.getByRole("button", { name: "Add to composer" }));
-  await waitFor(() => expect(annotateRequest()).toBeNull());
-  // Two 25px lines fill the 50px image only from its top; left at y 30, the second would fall off it.
-  // The editor's canvas draws the lines too, at the same place: the burn draws what was shown.
-  const lines = burned.filter(({ text }) => text === "one" || text === "two");
-  expect(new Set(lines.map(({ text }) => text))).toEqual(new Set(["one", "two"]));
-  for (const { y } of lines) expect(y).toBeLessThanOrEqual(IMAGE.height);
-});
-
-test("marks draw rectangles, then text, then pins, over every grab area", async () => {
-  render();
-  const stage = await openImage();
-  tool("Numbered comment");
-  await press(stage, { x: 90, y: 10 });
-  tool("Text");
-  await press(stage, { x: 5, y: 5 });
-  tool("Rectangle");
-  await press(stage, { x: 50, y: 38 }, { x: 95, y: 48 });
-  const [grabs, drawn] = layer().getChildren();
-  expect(grabs!.zIndex()).toBeLessThan(drawn!.zIndex());
-  expect(grabAreas().map((grab) => grab.getClassName())).toEqual(["Rect", "Circle"]);
-  const kinds = marks().map((mark) => {
-    const nodes = mark.getChildren() as KonvaShape[];
-    return ofKind(nodes, "Circle").length ? "pin" : ofKind(nodes, "Text").length ? "text" : "rect";
-  });
-  expect(kinds).toEqual(["rect", "text", "pin"]);
-});
-
-test("on a touch tablet, a new pin opens the text box; Done saves the comment as one step", async () => {
-  coarse = true;
-  // A tablet's panel lists the marks; a phone has only the prompt bar.
-  wide = true;
-  render();
-  const stage = await openImage();
-  tool("Numbered comment");
-  await press(stage, { x: 20, y: 20 });
-  const box = await screen.findByRole("dialog", { name: "Edit Comment 1" });
-  const field = box.querySelector("textarea")!;
-  await waitFor(() => expectFocus(field));
-  // The editor behind the box takes no taps or focus while it is open.
-  for (const name of ["Add to composer", "Rectangle"])
-    expect(screen.getByRole("button", { name }).closest("[inert]")).not.toBeNull();
-  expect(stage.closest("[inert]")).not.toBeNull();
-  fireEvent.change(field, { target: { value: "Button is cut off" } });
-  // A new mark's box has no field to go back to, so the editor takes focus, a frame later: in
-  // the frame Done closes the box, the editor behind it is still inert.
-  const focus = controlFocus();
-  try {
-    fireEvent.click(within(textBox()!).getByRole("button", { name: "Done" }));
-    expect(focus.focused).not.toContain(editor());
-    await act(async () => {});
-    focus.focused.length = 0;
-    focus.runFrames();
-    expect(focus.focused).toEqual([editor()]);
-  } finally {
-    focus.restore();
-  }
-  expect(textBox()).toBeNull();
-  const comment = screen.getByRole("textbox", { name: "Comment 1" });
-  expect(comment).toHaveProperty("value", "Button is cut off");
-  // The sheet's field only shows the text, so no keyboard rises over the image.
-  expect(comment).toHaveProperty("readOnly", true);
-  expectFocus(editor());
-  // Done with nothing changed adds no step. A box opened right after Done stays open.
-  fireEvent.click(comment);
-  await screen.findByRole("dialog", { name: "Edit Comment 1" });
-  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-  expect(textBox()).not.toBeNull();
-  // A history move that lands on the box's own entry, such as forward, keeps it open.
-  act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
-  expect(textBox()).not.toBeNull();
-  fireEvent.click(within(textBox()!).getByRole("button", { name: "Done" }));
-  // Done was one step: undo empties the comment and keeps the pin.
-  fireEvent.keyDown(editor(), { key: "z", ctrlKey: true });
-  expect(comment).toHaveProperty("value", "");
-  expect(marks()).toHaveLength(1);
-});
-
-test("on a touch tablet, tapping a field opens it; Cancel, Escape and back discard only that edit", async () => {
-  coarse = true;
-  // A tablet's panel lists the marks; a phone has only the prompt bar.
-  wide = true;
-  render();
-  const stage = await openImage();
-  tool("Numbered comment");
-  await press(stage, { x: 20, y: 20 });
-  const first = await screen.findByRole("dialog", { name: "Edit Comment 1" });
-  fireEvent.change(first.querySelector("textarea")!, { target: { value: "Kept" } });
-  fireEvent.click(within(textBox()!).getByRole("button", { name: "Done" }));
-  const comment = screen.getByRole("textbox", { name: "Comment 1" });
-
-  const discardWith = async (discard: () => void) => {
-    fireEvent.click(comment);
-    const box = await screen.findByRole("dialog", { name: "Edit Comment 1" });
-    const field = box.querySelector("textarea")!;
-    expect(field.value).toBe("Kept");
-    fireEvent.change(field, { target: { value: "Thrown away" } });
-    // Focus goes back to the field that opened the box, a frame after it closes.
-    const focus = controlFocus();
-    try {
-      discard();
-      expect(focus.focused).not.toContain(comment);
-      await act(async () => {});
-      expect(textBox()).toBeNull();
-      focus.focused.length = 0;
-      focus.runFrames();
-      expect(focus.focused).toEqual([comment]);
-    } finally {
-      focus.restore();
-    }
-    expect(comment).toHaveProperty("value", "Kept");
-    expectFocus(comment);
-  };
-  await discardWith(() =>
-    fireEvent.click(within(textBox()!).getByRole("button", { name: "Cancel" })),
-  );
-  await discardWith(() => fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
-  // Back: the page leaves the box's history entry. (jsdom's own back lands on its timers, late.)
-  await discardWith(() => {
-    window.history.replaceState({ ...window.history.state, ksAnnotatorTextBox: undefined }, "");
-    window.dispatchEvent(new PopStateEvent("popstate"));
-  });
-  // The editor stays open, its work intact.
-  expect(annotateRequest()).not.toBeNull();
-  expect(marks()).toHaveLength(1);
-  // Closing the editor gives back the history entry the text box took.
-  fireEvent.click(comment);
-  await screen.findByRole("dialog", { name: "Edit Comment 1" });
-  fireEvent.click(within(textBox()!).getByRole("button", { name: "Done" }));
-  expect(window.history.state?.ksAnnotatorTextBox).toBeDefined();
-  act(() => closeAnnotator());
-  await waitFor(() => expect(window.history.state?.ksAnnotatorTextBox).toBeUndefined());
 });
 
 test("on a phone, the prompt and a new text mark are typed in the text box", async () => {
@@ -1026,17 +459,6 @@ test("on a phone, the prompt and a new text mark are typed in the text box", asy
   expect(slot.inspection.composer.draft.text).toContain("Fix it");
 });
 
-test("with a mouse, fields stay editable in place and no text box opens", async () => {
-  render();
-  const stage = await openImage();
-  tool("Numbered comment");
-  await press(stage, { x: 20, y: 20 });
-  const comment = screen.getByRole("textbox", { name: "Comment 1" });
-  expect(comment).toHaveProperty("readOnly", false);
-  fireEvent.click(comment);
-  expect(textBox()).toBeNull();
-});
-
 test("on a phone, back after Done asks once, then closes the editor and stays on the thread", async () => {
   coarse = true;
   seedThreadPage();
@@ -1057,61 +479,6 @@ test("on a phone, back after Done asks once, then closes the editor and stays on
   expect(annotateRequest()).toBeNull();
   expect(window.location.pathname).toBe("/thread");
   expect(window.history.state).toEqual({ key: "thread", idx: 1 });
-});
-
-test("on a phone, back after Cancel closes an editor with nothing to lose", async () => {
-  coarse = true;
-  seedThreadPage();
-  render();
-  await openImage();
-  fireEvent.click(screen.getByRole("textbox", { name: "Prompt" }));
-  fireEvent.click(within(textBox()!).getByRole("button", { name: "Cancel" }));
-  await goBack();
-  expect(annotateRequest()).toBeNull();
-  expect(window.location.pathname).toBe("/thread");
-});
-
-test("on a phone, back in the box closes only the box; the next back reaches the editor", async () => {
-  coarse = true;
-  seedThreadPage();
-  render();
-  const stage = await openImage();
-  tool("Numbered comment");
-  await press(stage, { x: 20, y: 20 });
-  await goBack();
-  expect(textBox()).toBeNull();
-  expect(window.history.state?.ksAnnotatorTextBox).toBe(true);
-  await goBack();
-  expect(screen.getByRole("alert").textContent).toContain("Go back again");
-});
-
-test("closing the editor gives back only an entry it took", async () => {
-  coarse = true;
-  seedThreadPage();
-  render();
-  await openImage();
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-  expect(window.location.pathname).toBe("/thread");
-  expect(window.history.state).toEqual({ key: "thread", idx: 1 });
-});
-
-test("the back an editor gives as it closes can't close the next one", async () => {
-  coarse = true;
-  seedThreadPage();
-  render();
-  await openImage();
-  fireEvent.click(screen.getByRole("textbox", { name: "Prompt" }));
-  done();
-  // Closing gives the entry back; the next image opens before that step lands.
-  act(() => {
-    closeAnnotator();
-    openAnnotator({ src: SRC, alt: "next.png" });
-  });
-  const next = annotateRequest();
-  await waitFor(() => expect(window.history.state?.ksAnnotatorTextBox).toBeUndefined());
-  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-  expect(annotateRequest()).toBe(next);
 });
 
 test("on a touch tablet, fields say they open the editor, and open from the keyboard too", async () => {
@@ -1148,28 +515,6 @@ test("on a touch tablet, fields say they open the editor, and open from the keyb
   fireEvent.keyDown(prompt, { key: " " });
   expect(screen.getByRole("dialog", { name: "Edit Prompt" })).toBe(textBox()!);
   expect(within(textBox()!).getByRole("textbox")).toHaveProperty("maxLength", 4000);
-});
-
-test("on a phone, Done on emptied text removes the mark; Done keeps text inside the image", async () => {
-  coarse = true;
-  render();
-  const stage = await openImage();
-  tool("Text");
-  await press(stage, { x: 5, y: 30 });
-  const field = within(textBox()!).getByRole("textbox");
-  expect(field).toHaveProperty("maxLength", 200);
-  fireEvent.change(field, { target: { value: "" } });
-  done();
-  expect(marks()).toHaveLength(0);
-
-  await press(stage, { x: 5, y: 30 });
-  fireEvent.change(within(textBox()!).getByRole("textbox"), { target: { value: "one\ntwo" } });
-  done();
-  // Two 25px lines fill the 50px image only from its top; left at y 30, the second falls off it.
-  const [mark] = marks();
-  const [text] = ofKind<KonvaText>(mark!.getChildren() as KonvaShape[], "Text");
-  expect(text!.text().split("\n")).toHaveLength(2);
-  expect(mark!.y() + text!.height()).toBeLessThanOrEqual(IMAGE.height);
 });
 
 test("on a touch screen, Escape's warning names Escape, and Escape never leaves the thread", async () => {

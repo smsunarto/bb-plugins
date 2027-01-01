@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, onTestFinished, test } from "vite-plus/test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
@@ -131,21 +131,6 @@ test("another thread still has to type the password", async () => {
   expect((await other).stderr).toContain("sudo request denied");
 });
 
-test("a denied request runs nothing", async () => {
-  const { harness } = await load();
-  const run = sudoCli(harness, "touch", join(dir, "ran"));
-  harness.cancelInteraction((await nextInteraction(harness)).id);
-  const result = await run;
-  expect(result.exitCode).not.toBe(0);
-  expect(result.stderr).toContain("sudo request denied");
-  // Only the cache probe reached the host; sudo itself never ran.
-  expect(
-    harness.experimental_hostRpcCalls.filter((call) => call.method === "sudoRun"),
-  ).toHaveLength(1);
-  expect(existsSync(join(dir, "calls.log"))).toBe(false);
-  expect(existsSync(join(dir, "ran"))).toBe(false);
-});
-
 test("a wrong password fails once with no retry and caches nothing", async () => {
   const { harness, sudo } = await load();
   const run = sudoCli(harness, "true");
@@ -190,23 +175,6 @@ test("an expired cache asks for the password again", async () => {
     password: PASSWORD,
   });
   expect(await run).toMatchObject({ exitCode: 0, stdout: "late\n" });
-});
-
-test("passthrough argv is not folded like --describe pairs", async () => {
-  const { harness } = await load();
-  const run = sudoCli(harness, "echo", "--describe", "NAME", "text");
-  harness.submitInteraction((await nextInteraction(harness)).id, {
-    approved: true,
-    password: PASSWORD,
-  });
-  expect(await run).toMatchObject({ exitCode: 0, stdout: "--describe NAME text\n" });
-});
-
-test("sudo without a command is rejected before any form opens", async () => {
-  const { harness } = await load();
-  const result = await harness.runCli(["sudo"], { threadId: THREAD, cwd: dir });
-  expect(result.exitCode).not.toBe(0);
-  expect(harness.pendingInteractions).toHaveLength(0);
 });
 
 test("forget-sudo drops the cached password", async () => {

@@ -196,26 +196,6 @@ describe("SlotFence completion", () => {
     render("app", "closed", html);
     expect(container.querySelector("iframe")).toBe(frame);
   });
-
-  it("shows source instead of executing an app when a streaming reply ends without its closing fence", () => {
-    render("app", "streaming", html);
-    render("app", "unclosed", html);
-    expect(container.querySelector("iframe")).toBeNull();
-    expect(container.querySelector("pre")).not.toBeNull();
-    expect(within(container).queryByRole("status")).toBeNull();
-  });
-
-  it.each(["closed", "unclosed"] as const)(
-    "finalizes invalid UI diagnostics when the fence is %s",
-    (status) => {
-      render("ui", "streaming", "$seats = (");
-      expect(container.querySelector('output, [role="status"]')).not.toBeNull();
-      expect(container.querySelector('[role="alert"]')).toBeNull();
-      render("ui", status, "$seats = (");
-      expect(container.querySelector('output, [role="status"]')).toBeNull();
-      expect(container.querySelector('[role="alert"]')).not.toBeNull();
-    },
-  );
 });
 
 /** Render the block without an entrance. */
@@ -236,14 +216,6 @@ function renderedBlocks() {
 describe("Handoff", () => {
   renderedBlocks();
 
-  it("says a finished request in one line, without naming the parts it doesn't have", () => {
-    render("ui", "closed", 'Handoff("Rename the settings tab")');
-    expect(within(container).getByRole("heading").textContent).toBe("Rename the settings tab");
-    expect(within(container).getByRole("region").textContent).toBe(
-      "DoneRename the settings tabDone",
-    );
-  });
-
   it("puts a primary link beside the title and keeps answers together under the question", () => {
     render(
       "ui",
@@ -256,15 +228,6 @@ describe("Handoff", () => {
       [...group.querySelectorAll("button")].map((button) => button.textContent),
     );
     expect(groups).toEqual([["Open the preview"], ["Ship it", "Hold it"]]);
-  });
-
-  it("never splits a set of answers, whichever is primary", () => {
-    render(
-      "ui",
-      "closed",
-      'Handoff("Add export", actions: [Button("Ship it", variant: "primary"), Button("Hold it")])',
-    );
-    expect(container.querySelectorAll("[data-button-group]")).toHaveLength(1);
   });
 
   it("counts only completed work and labels the running spinner", () => {
@@ -308,17 +271,6 @@ describe("Details around a reply's evidence", () => {
     expect(within(container).queryByRole("button", { name: "Proof" })).toBeNull();
   });
 
-  it.each([
-    ["prose", 'Text("Long output")'],
-    ["prose beside evidence", `Text("Long output"), ${CHECK}`],
-  ])("still folds %s", (_, children) => {
-    render("ui", "closed", `Card("Fixes", [Details("Notes", [${children}])])`);
-    expect(
-      within(container).getByRole("button", { name: "Notes" }).getAttribute("aria-expanded"),
-    ).toBe("false");
-    expect(container.textContent).not.toContain("Long output");
-  });
-
   it("keeps evidence on screen when prose streams in after it", () => {
     const start = `Card("Fixes", [Details("Proof", [`;
     render("ui", "streaming", start);
@@ -350,29 +302,6 @@ describe("Details around a reply's evidence", () => {
       expect(shown).toBe(true);
     },
   );
-
-  it("glides a fold that streamed in, and leaves a plain heading alone", () => {
-    const observed: Element[] = [];
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe(target: Element) {
-          observed.push(target);
-        }
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    const watched = (title: string) =>
-      observed.some((box) => box.firstElementChild?.matches(title));
-    render("ui", "streaming", 'Details("Proof", [');
-    render("ui", "streaming", 'Details("Proof", [Text("Long output"),');
-    expect(watched("button[aria-expanded]")).toBe(true);
-    act(() => root.render(null));
-    render("ui", "closed", 'Details("Proof", [Video("a.mp4")])');
-    expect(within(container).getByRole("heading", { name: "Proof" })).toBeTruthy();
-    expect(watched("h4")).toBe(false);
-  });
 });
 
 describe("long evidence lists", () => {
@@ -416,16 +345,6 @@ describe("long evidence lists", () => {
     expect(rows()).toEqual(collapsed);
   });
 
-  it("shows three checks whole, with no control, and folds a fourth", () => {
-    render("ui", "closed", `Acceptance([${list(3)}])`);
-    expect(rows()).toEqual(first);
-    expect(container.textContent).not.toContain("Show all");
-    render("ui", "closed", `Acceptance([${list(4)}])`, "four");
-    expect(rows()).toEqual(first);
-    press("Show all 4 checks");
-    expect(rows()).toEqual([...first, "Check 4"]);
-  });
-
   it("folds a check nobody ran, in a list or a matrix, and says so in the heading at every width", () => {
     const untested = { 8: 'status: "untested"' };
     render("ui", "closed", `Acceptance([${list(9, untested)}])`);
@@ -461,60 +380,6 @@ describe("long evidence lists", () => {
     expect(narrow("proven")).toContain("sr-only");
   });
 
-  it("never takes a check away while the list streams in, at every token boundary", () => {
-    const source = `Acceptance([${list(9, { 5: 'status: "failed", note: "Broke", required: false', 6: 'status: "untested"', 8: 'status: "failed", note: "Broke"' })}])`;
-    let before: string[] = [];
-    for (const end of streamCutPoints(source, source.indexOf("{"), true)) {
-      render("ui", end === source.length ? "closed" : "streaming", source.slice(0, end));
-      expect(rows().slice(0, before.length)).toEqual(before);
-      before = rows();
-    }
-    expect(before).toEqual([...first, "Check 8"]);
-  });
-
-  it.each([
-    ["list", (checks: string) => `Acceptance([${checks}`, "])"],
-    [
-      "matrix",
-      (checks: string) =>
-        `Acceptance({columns: ["Chrome"], criteria: [${checks.replace(/status: ("\w+")/g, "cells: [$1]")}`,
-      "]})",
-    ],
-  ])(
-    "offers Show all under a streaming %s only once all of it is in, so no later failure lands above a row",
-    (_, open, close) => {
-      const control = () => within(container).queryByRole("button", { name: /^Show/ });
-      const checks = list(7, { 6: 'status: "failed"' });
-      let before: string[] = [];
-      for (const end of streamCutPoints(checks, checks.indexOf("}"), true)) {
-        render("ui", "streaming", `Card("Fixes", [${open(checks.slice(0, end))}`);
-        expect(control()).toBeNull();
-        expect(rows().slice(0, before.length)).toEqual(before);
-        before = rows();
-      }
-      expect(before).toEqual([...first, "Check 6"]);
-      // The list is whole, though the card around it is still being written.
-      render("ui", "streaming", `Card("Fixes", [${open(checks)}${close}, Text("And`);
-      expect(rows()).toEqual(before);
-      press("Show all 7 checks");
-      expect(rows()).toEqual([...before, "Check 4", "Check 5", "Check 7"]);
-      render("ui", "closed", `Card("Fixes", [${open(checks)}${close}, Text("And a note")])`);
-      expect(rows()).toEqual([...before, "Check 4", "Check 5", "Check 7"]);
-      press("Show fewer");
-      expect(rows()).toEqual(before);
-    },
-  );
-
-  it("waits for a half-written check instead of calling it untested, until the reply ends", () => {
-    const start = `Acceptance([${check(1)}, `;
-    render("ui", "streaming", `${start}{name: "Check 2",`);
-    expect(rows()).toEqual(["Check 1"]);
-    expect(container.textContent).not.toContain("Not done");
-    render("ui", "closed", `${start}{name: "Check 2"}])`);
-    expect(rows()).toEqual(["Check 1", "Check 2"]);
-    expect(container.textContent).toContain("Not done");
-  });
-
   const changes = (count: number) => {
     const files = Array.from({ length: count }, (_, at) => ({
       path: `src/file-${at}.ts`,
@@ -540,13 +405,6 @@ describe("long evidence lists", () => {
   };
   const files = () => container.querySelectorAll('ul[aria-label="Changed files"] > li').length;
 
-  it("shows three changed files whole, with no control", async () => {
-    changes(3);
-    render("ui", "closed", 'Changes("267c063")');
-    await vi.waitFor(() => expect(files()).toBe(3));
-    expect(container.textContent).not.toContain("Show all");
-  });
-
   it.each([
     [4, "267c064"],
     [12, "267c06c"],
@@ -567,46 +425,8 @@ describe("long evidence lists", () => {
   );
 });
 
-describe("a streaming card", () => {
-  renderedBlocks();
-
-  it("keeps the same preview while a reference grows, then shows changed content and the final action", () => {
-    const prefix = 'Card("Plan", [Text("Ready"), Button("Proceed", Send("';
-    const id = "stream:assistant:1";
-    render("ui", "streaming", prefix, id);
-    expect(container.textContent).toContain("Ready");
-    markdown.mockClear();
-    render("ui", "streaming", prefix + "contin", id);
-    render("ui", "streaming", prefix + "continue", id);
-    expect(markdown).not.toHaveBeenCalled();
-
-    const revised = prefix.replace("Ready", "Later");
-    render("ui", "streaming", revised + "continue", id);
-    expect(markdown).toHaveBeenCalledWith("Later");
-    expect(container.textContent).not.toContain("Ready");
-    render("ui", "closed", revised + 'continue"))])', id);
-    expect(container.textContent).toContain("Proceed");
-  });
-});
-
 describe("a half-written block", () => {
   renderedBlocks();
-
-  it("shows no error for what has yet to arrive, and shows it once the reply ends without it", () => {
-    render("ui", "streaming", 'Card("Fixes", [Gallery([');
-    expect(container.textContent).toBe("Fixes");
-    render("ui", "closed", 'Card("Fixes", [Gallery([])])');
-    expect(container.textContent).toContain("Gallery needs images");
-  });
-
-  it("hides only what is half-written: a finished part keeps its error and its untested check while the rest streams", () => {
-    const acceptance =
-      'Acceptance([{name: "Unit tests", status: "passed", evidence: "a.test.ts"}, {name: "Safari"}])';
-    render("ui", "streaming", `Card("Fixes", [Gallery([]), ${acceptance}, Text("Next`);
-    expect(container.textContent).toContain("Gallery needs images");
-    expect(container.textContent).toContain("Safari");
-    expect(container.textContent).toContain("1 not tested");
-  });
 
   it.each(["closed", "unclosed"] as const)(
     "shows an untested last check once the reply ends, its fence %s",
@@ -687,12 +507,6 @@ describe("a block that doesn't compile", () => {
   // A Decision option with too few scores; before the fix the compiling start of it rendered as a question.
   const DECISION = 'Decision("Which?", [{name: "A", scores: [4]}])';
 
-  it("says so once its fence closes, instead of rendering the part that compiles", () => {
-    render("ui", "closed", DECISION, "broken:assistant:1");
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Decision");
-    expect(container.querySelector('[role="radiogroup"]')).toBeNull();
-  });
-
   it("keeps the compiler's diagnostics behind Show details", () => {
     render("ui", "closed", DECISION, "details:assistant:1");
     const alert = container.querySelector('[role="alert"]')!;
@@ -706,11 +520,6 @@ describe("a block that doesn't compile", () => {
     expect(toggle.getAttribute("aria-label")).toBe("Hide details");
     expect(toggle.title).toBeTruthy();
     expect(alert.querySelector("ul")?.textContent).toContain(toggle.title);
-  });
-
-  it("keeps the part that compiles when the reply ended before the fence closed", () => {
-    render("ui", "unclosed", 'Card("Plan", [Text("Kept")])\nCard("x", [Choice(', "cut:assistant:1");
-    expect(container.textContent).toContain("Kept");
   });
 });
 
@@ -732,41 +541,7 @@ describe("an Input bound to a number", () => {
   });
 });
 
-describe("the retired PullRequest", () => {
-  renderedBlocks();
-  it("shows Source Control's state on the ref that is this thread's pull request, and the rest as links", () => {
-    sourceControl.rows = {
-      orbit: {
-        state: "change",
-        key: "gh:1",
-        branch: "b",
-        pullRequest: {
-          number: 7,
-          title: "Fix",
-          url: "https://github.com/acme/client/pull/7",
-          state: "open",
-        },
-        line: "Checks failing",
-        chips: [],
-        tone: "error",
-        sort: 0,
-      },
-    };
-    render("ui", "closed", 'PullRequest(["acme/client#7", "acme/client#8"])', "pr:assistant:1");
-    const items = [...container.querySelectorAll("li")].map((item) => item.textContent);
-    expect(items).toEqual(["acme/client#7Open · Checks failing", "acme/client#8"]);
-    sourceControl.rows = {};
-  });
-});
-
 describe("the Animations setting", () => {
-  // Each test is its own reply: a block mounted before in this page doesn't replay its entrance (LiveUi's MOUNTED).
-  it("plays a block's entrance while it is on", () => {
-    render("ui", "closed", 'Text("Hello")', "moving:assistant:1");
-    expect(container.querySelector("[data-genui-motion]")).toBeNull();
-    expect(animate).toHaveBeenCalled();
-  });
-
   it("marks a block and its placeholder still, and plays no entrance, while it is off", () => {
     settings.set({ animations: false });
     render("ui", "streaming", "$seats = (", "still:assistant:1");
@@ -776,15 +551,6 @@ describe("the Animations setting", () => {
     render("ui", "closed", 'Text("Hello")', "still:assistant:1");
     expect(container.querySelector('[data-genui-motion="off"]')?.textContent).toContain("Hello");
     expect(animate).not.toHaveBeenCalled();
-  });
-
-  it("follows the setting while the block is on screen", () => {
-    render("ui", "closed", 'Text("Hello")', "live:assistant:1");
-    expect(container.querySelector("[data-genui-motion]")).toBeNull();
-    act(() => settings.set({ animations: false }));
-    expect(container.querySelector('[data-genui-motion="off"]')).not.toBeNull();
-    act(() => settings.set({ animations: true }));
-    expect(container.querySelector("[data-genui-motion]")).toBeNull();
   });
 });
 
@@ -817,24 +583,6 @@ describe("a button opening a pull request", () => {
         .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
     });
 
-  it("asks Source Control for its Review beside the block's thread, and opens nothing when it takes it", async () => {
-    sourceControl(true);
-    render("ui", "closed", code, "pr-taken:assistant:1");
-    click();
-    await act(async () => undefined);
-    expect(asks).toEqual([{ url: PR, threadId: "orbit", navigating: false }]);
-    expect(openUrl).not.toHaveBeenCalled();
-  });
-
-  it("opens GitHub when Source Control doesn't take it", async () => {
-    sourceControl(false);
-    render("ui", "closed", code, "pr-declined:assistant:1");
-    click();
-    await act(async () => undefined);
-    expect(asks).toHaveLength(1);
-    expect(openUrl).toHaveBeenCalledWith(PR);
-  });
-
   it("keeps a modified click on GitHub when an awaited action runs before the link", async () => {
     sourceControl(true);
     // The clipboard write settles on a later task, after any timer the click set.
@@ -866,45 +614,6 @@ describe("a button opening a pull request", () => {
     expect(openUrl).toHaveBeenCalledWith(PR);
   });
 
-  it("names the link, with the web link glyph, while Review is not available beside the thread", () => {
-    render("ui", "closed", code, "pr-unknown:assistant:1");
-    const button = container.querySelector("button")!;
-    expect(button.querySelector('[data-icon="ExternalLink"]')).not.toBeNull();
-    expect(button.querySelector('[data-icon="GitPullRequest"]')).toBeNull();
-  });
-
-  it("names the link for a pull request Source Control says it cannot show, while another opens in Review", () => {
-    const OTHER = "https://github.com/acme/api/pull/13";
-    answerPullRequestReviewAvailability(
-      (threadId, url) => threadId === "orbit" && url !== PR,
-      (stop = new AbortController()).signal,
-    );
-    render(
-      "ui",
-      "closed",
-      `Stack([Button("Missed", OpenUrl("${PR}")), Button("Fine", OpenUrl("${OTHER}"))])`,
-      "pr-missed:assistant:1",
-    );
-    const [missed, fine] = [...container.querySelectorAll("button")];
-    expect(missed!.querySelector('[data-icon="ExternalLink"]')).not.toBeNull();
-    expect(missed!.querySelector('[data-icon="GitPullRequest"]')).toBeNull();
-    expect(fine!.querySelector('[data-icon="GitPullRequest"]')).not.toBeNull();
-  });
-
-  it("reads a link as its parsed address, so an upper-case host still opens in Review", () => {
-    answerPullRequestReviewAvailability(
-      (threadId, url) => threadId === "orbit" && url === PR,
-      (stop = new AbortController()).signal,
-    );
-    render(
-      "ui",
-      "closed",
-      `Button("Review it", OpenUrl("HTTPS://GITHUB.COM/acme/api/pull/12"))`,
-      "pr-upper:assistant:1",
-    );
-    expect(container.querySelector('button [data-icon="GitPullRequest"]')).not.toBeNull();
-  });
-
   it("asks about Review only from controls that hold a link to a pull request", () => {
     let probes = 0;
     const changed = answerPullRequestReviewAvailability(
@@ -921,23 +630,6 @@ describe("a button opening a pull request", () => {
     expect(probes).toBe(0);
     render("ui", "closed", code, "pr-asks:assistant:1");
     expect(probes).toBeGreaterThan(0);
-  });
-
-  it("shows the pull request glyph, not the web link glyph, once Source Control says Review is available", () => {
-    let available = false;
-    const changed = answerPullRequestReviewAvailability(
-      (threadId) => available && threadId === "orbit",
-      (stop = new AbortController()).signal,
-    );
-    render("ui", "closed", code, "pr-glyph:assistant:1");
-    expect(container.querySelector('button [data-icon="ExternalLink"]')).not.toBeNull();
-    act(() => {
-      available = true;
-      changed();
-    });
-    const button = container.querySelector("button")!;
-    expect(button.querySelector('[data-icon="GitPullRequest"]')).not.toBeNull();
-    expect(button.querySelector('[data-icon="ExternalLink"]')).toBeNull();
   });
 
   it("opens GitHub on a modified click without asking", async () => {

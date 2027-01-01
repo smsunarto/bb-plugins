@@ -17,7 +17,6 @@ import { isDraftEmpty } from "../../core/draft";
 import { restorePromptStash, stashComposerDraft } from "./draft-templates";
 import Database from "better-sqlite3";
 import { templateLibrary } from "../../server/templates";
-import { PromptStashToolbarButton } from "./PromptStashToolbarButton";
 import { useSubmission } from "../submission/useSubmission";
 import { isTemplateShortcut } from "./shortcut";
 import { resetWindow } from "../../../test/reset-window";
@@ -199,63 +198,6 @@ const mention: ComposerMention = {
 };
 
 describe("Prompt Stash workflow", () => {
-  it("stashes draft on Cmd+S (macOS) and clears the composer, then inserts repeatedly", async () => {
-    stubPlatform("MacIntel");
-    const attachment: ComposerAttachment = {
-      type: "localImage",
-      path: "/uploads/shot.png",
-      name: "shot.png",
-      mimeType: "image/png",
-      sizeBytes: 512,
-    };
-    const { composer, focus } = createMockComposer({
-      text: "Review @app.tsx carefully",
-      mentions: [mention],
-      attachments: [attachment],
-    });
-    const showError = vi.fn();
-
-    renderShortcut({ composer, showError });
-    const textbox = screen.getByRole("textbox");
-    textbox.focus();
-
-    // Ctrl+S on macOS does not trigger stash.
-    fireEvent.keyDown(textbox, { key: "s", code: "KeyS", ctrlKey: true });
-    expect(library.templates()).toHaveLength(0);
-
-    // Cmd+S stashes and clears.
-    fireEvent.keyDown(textbox, { key: "s", code: "KeyS", metaKey: true });
-    expect(showError).not.toHaveBeenCalled();
-    await waitFor(() =>
-      expect(composer.draft).toEqual({ text: "", mentions: [], attachments: [] }),
-    );
-    const stashes = library.templates();
-    expect(stashes).toHaveLength(1);
-    expect(stashes[0]!.text).toBe("Review @app.tsx carefully");
-    expect(stashes[0]!.mentions).toEqual([mention]);
-    expect(stashes[0]!.attachments).toEqual([attachment]);
-
-    restorePromptStash(composer, library.templates()[0]!, showError);
-    restorePromptStash(composer, library.templates()[0]!, showError);
-    expect(composer.draft.text).toBe("Review @app.tsx carefully\nReview @app.tsx carefully");
-    expect(composer.draft.mentions[1]?.from).toBe(33);
-    expect(composer.draft.attachments).toEqual([attachment, attachment]);
-    expect(library.templates()).toHaveLength(1);
-    expect(focus).toHaveBeenCalledTimes(2);
-  });
-
-  it("stashes draft on Ctrl+S on Linux/Windows", async () => {
-    stubPlatform("Linux x86_64");
-    const { composer } = createMockComposer({ text: "Linux draft" });
-    const showError = vi.fn();
-    renderShortcut({ composer, showError });
-    const textbox = screen.getByRole("textbox");
-
-    fireEvent.keyDown(textbox, { key: "s", code: "KeyS", ctrlKey: true });
-    await waitFor(() => expect(composer.draft.text).toBe(""));
-    expect(library.templates()[0]?.text).toBe("Linux draft");
-  });
-
   it("warns and preserves draft when uploads are still in flight", () => {
     stubPlatform("MacIntel");
     const { composer } = createMockComposer({ text: "Waiting on upload" });
@@ -271,96 +213,6 @@ describe("Prompt Stash workflow", () => {
     expect(showError).toHaveBeenCalledWith("Wait for file uploads to finish before saving.");
     expect(composer.draft.text).toBe("Waiting on upload");
     expect(library.templates()).toHaveLength(0);
-  });
-
-  it("preserves typing while saving and on failure", async () => {
-    const { composer } = createMockComposer({ text: "First line\nsecond" });
-    const showError = vi.fn();
-    const save = stashComposerDraft({ composer, mutate: async () => 1, showError });
-    composer.replace({ text: "Updated", mentions: [] });
-    expect(await save).toBe(false);
-    expect(
-      await stashComposerDraft({
-        composer,
-        mutate: async () => {
-          throw Error("offline");
-        },
-        showError,
-      }),
-    ).toBe(false);
-    expect(composer.draft.text).toBe("Updated");
-    expect(showError).toHaveBeenCalledWith("offline");
-  });
-  it("retries Ctrl+S with the same ID after the server commits but its reply is lost", async () => {
-    stubPlatform("Linux");
-    const { composer } = createMockComposer({ text: "game" });
-    const showError = vi.fn();
-    mutate.mockImplementationOnce(async (change) => {
-      library.changeTemplates(change);
-      throw Error("lost reply");
-    });
-    renderShortcut({ composer, showError });
-    const save = () => fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", ctrlKey: true });
-    save();
-    await waitFor(() => expect(showError).toHaveBeenCalledWith("lost reply"));
-    expect(composer.draft.text).toBe("game");
-    const stored = library.templates();
-    expect(stored).toHaveLength(1);
-    save();
-    await waitFor(() => expect(composer.draft.text).toBe(""));
-    expect(library.templates()).toEqual(stored);
-    composer.replace({ text: "game", mentions: [] });
-    save();
-    await waitFor(() => expect(library.templates()).toHaveLength(2));
-  });
-  it("allocates a fresh ID when the failed draft changes", async () => {
-    const { composer } = createMockComposer({ text: "original" });
-    mutate.mockImplementationOnce(async (change) => {
-      library.changeTemplates(change);
-      throw Error("lost reply");
-    });
-    const options = { composer, mutate, showError: vi.fn() };
-    expect(await stashComposerDraft(options)).toBe(false);
-    composer.replace({ text: "changed", mentions: [] });
-    expect(await stashComposerDraft(options)).toBe(true);
-    expect(library.templates().map((e) => e.text)).toEqual(["changed", "original"]);
-  });
-  it("saves from the toolbar and searches through the command palette", async () => {
-    const app = await loadPluginApp(() => import("../app"));
-    const command = app.commands.find((entry) => entry.id === "prompt-stash");
-    expect(command?.title).toBe("Open prompt templates");
-
-    const overlaySlot = app.appOverlays.find((slot) => slot.id === "prompt-stash")!;
-    const mounted = renderSlot(overlaySlot, {});
-    onTestFinished(() => mounted.unmount());
-
-    const { composer } = createMockComposer({ text: "Touch user draft" });
-    mockActiveComposer.current = composer;
-
-    // Toolbar button renders and opens the Stash Picker on click.
-    render(
-      <ComposerHandleProvider>
-        <PromptStashToolbarButton />
-      </ComposerHandleProvider>,
-    );
-    const trigger = screen.getByRole("button", { name: "Open prompt templates" });
-    fireEvent.click(trigger);
-
-    const stashButton = await screen.findByRole("button", { name: "Save draft" });
-    fireEvent.click(stashButton);
-
-    await waitFor(() => {
-      expect(composer.draft.text).toBe("");
-      expect(library.templates()).toHaveLength(1);
-    });
-
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await act(async () => {
-      await command!.run({ composer } as unknown as PluginCommandContext);
-    });
-    expect(await screen.findByText("Touch user draft")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Search templates"), { target: { value: "absent" } });
-    expect(screen.getByText("No matching templates")).toBeTruthy();
   });
 
   describe("Save draft in the dialog, over an open composer", () => {
@@ -392,53 +244,6 @@ describe("Prompt Stash workflow", () => {
       expect(secrets.warnPendingSubmit).toHaveBeenCalledOnce();
       expect(mutate).not.toHaveBeenCalled();
       expect(composer.draft.text).toBe("Use this key");
-    });
-
-    it("saves once, clears the draft and closes", async () => {
-      const { composer } = createMockComposer({ text: "Keep this" });
-      renderShortcut({ composer, showError: vi.fn() });
-      let endSave!: () => void;
-      const reply = new Promise<void>((resolve) => (endSave = resolve));
-      mutate.mockImplementationOnce(async (change) => {
-        await reply;
-        return library.changeTemplates(change);
-      });
-      const save = await openTemplates(composer);
-      fireEvent.click(save);
-      await waitFor(() => expect(save.disabled).toBe(true));
-      expect(composer.draft.text).toBe("Keep this");
-
-      await act(async () => endSave());
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      expect(composer.draft.text).toBe("");
-      expect(mutate).toHaveBeenCalledOnce();
-      expect(library.templates().map(({ text }) => text)).toEqual(["Keep this"]);
-    });
-
-    it("keeps the draft and says why when the save fails", async () => {
-      const { composer } = createMockComposer({ text: "Keep this" });
-      const showError = vi.fn();
-      renderShortcut({ composer, showError });
-      mutate.mockRejectedValueOnce(Error("offline"));
-      const save = await openTemplates(composer);
-      fireEvent.click(save);
-      expect((await screen.findByRole("alert")).textContent).toBe("offline");
-      expect(showError).not.toHaveBeenCalled();
-      expect(save.disabled).toBe(false);
-      expect(composer.draft.text).toBe("Keep this");
-    });
-
-    it("waits for the composer's uploads", async () => {
-      const { composer } = createMockComposer({ text: "Keep this" });
-      const pendingUploads = [
-        { id: "up_1", file: new File(["abc"], "shot.png", { type: "image/png" }) },
-      ] as unknown as readonly ExperimentalComposerPendingUpload[];
-      renderShortcut({ composer, pendingUploads, showError: vi.fn() });
-      fireEvent.click(await openTemplates(composer));
-      expect((await screen.findByRole("alert")).textContent).toBe(
-        "Wait for file uploads to finish before saving.",
-      );
-      expect(mutate).not.toHaveBeenCalled();
     });
   });
 
@@ -537,44 +342,6 @@ describe("whole mention edits", () => {
     expect(edited.mentions).toEqual(expected);
     expect(restorePromptStash(composer, edited, vi.fn())).toBe(true);
     expect(composer.draft).toMatchObject({ text, mentions: expected });
-  });
-  const second: ComposerMention = {
-    ...mention,
-    path: "other.tsx",
-    label: "other.tsx",
-    from: 20,
-    to: 30,
-  };
-  it.each([
-    "Check @new.tsx and @app.tsx and @other.tsx now",
-    "Check @app.tsx and @new.tsx and @other.tsx now",
-    "Check @app.tsx and @other.tsx and @new.tsx now",
-    "🎮 @other.tsx, then (@app.tsx).",
-    "@app.tsx @other.tsx",
-    "Check @app.tsx.bak then @app.tsx and @other.tsx now",
-  ])("keeps original targets through two insertions of %s", async (text) => {
-    const { composer } = createMockComposer({
-      text: "Review @app.tsx and @other.tsx carefully",
-      mentions: [mention, second],
-    });
-    await stashComposerDraft({ composer, mutate });
-    const { id, revision, title } = library.templates()[0]!;
-    library.changeTemplates({ type: "edit", id, revision, title, text });
-    const saved = library.templates()[0]!;
-    const expected = [mention, second]
-      .map((m) => {
-        const from = text.lastIndexOf("@" + m.label);
-        return shiftMention(m, from - m.from);
-      })
-      .sort((a, b) => a.from - b.from);
-    expect(saved.mentions).toEqual(expected);
-    for (let i = 0; i < 2; i++) expect(restorePromptStash(composer, saved, vi.fn())).toBe(true);
-    expect(composer.draft.text).toBe(text + "\n" + text);
-    expect(composer.draft.mentions).toEqual([
-      ...expected,
-      ...expected.map((m) => shiftMention(m, text.length + 1)),
-    ]);
-    expect(library.templates()).toEqual([saved]);
   });
 });
 

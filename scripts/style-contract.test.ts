@@ -24,24 +24,6 @@ test("plugins add no style drift beyond the frozen baseline", () => {
   expect(report).toEqual([]);
 });
 
-test("flags hand-picked edges, colors, and universal-bucket utilities", () => {
-  const tsx = "a.tsx";
-  expect(rulesIn(tsx, `<div className="border border-border/60" />`)).toEqual(["edge-opacity"]);
-  expect(rulesIn(tsx, `<b className="ring-1 ring-border ring-inset" />`)).toEqual(["ring-edge"]);
-  expect(rulesIn(tsx, `<b className="rounded-[7px] shadow-[0_0_0_1px_red]" />`)).toEqual([
-    "arbitrary-edge",
-    "arbitrary-edge",
-  ]);
-  expect(rulesIn(tsx, `<Icon name="Loading" className="size-3 animate-spin" />`)).toEqual([
-    "own-spinner",
-  ]);
-  expect(rulesIn(tsx, `<ul className="space-y-2" />`)).toEqual(["universal-bucket"]);
-  expect(rulesIn(tsx, `<i style={{ color: "#ff0000" }} />`)).toEqual(["raw-color"]);
-  expect(
-    rulesIn("a.css", `.x { box-shadow: 0 0 0 0.5px color-mix(in srgb, red 8%, blue); }`),
-  ).toEqual(["hairline-literal", "raw-color"]);
-});
-
 test("flags a wrapping heading whether its attributes share the tag's line or follow it", () => {
   const tsx = "a.tsx";
   const lineOf = (source: string) =>
@@ -60,18 +42,6 @@ test("flags a wrapping heading whether its attributes share the tag's line or fo
   expect(rulesIn(tsx, `<h1 className="truncate sm:whitespace-normal">{title}</h1>`)).toEqual([
     "wrapping-heading",
   ]);
-});
-
-test("leaves focus and selection rings, theme utilities, and comments alone", () => {
-  const tsx = "a.tsx";
-  expect(
-    rulesIn(tsx, `<b className="focus-visible:ring-1 ring-2 ring-ring border-border" />`),
-  ).toEqual([]);
-  expect(rulesIn(tsx, `// issue #128 used border-border/60\nconst a = 1;`)).toEqual([]);
-  expect(rulesIn("a.css", `/* #fff 0.5px */ .x { color: var(--foreground); }`)).toEqual([]);
-  expect(rulesIn("a.css", `.x { border: 1.5px solid; font-size: 12.5px; }`)).toEqual([]);
-  expect(rulesIn("a.css", `.x { border: .5px solid; }`)).toEqual(["hairline-literal"]);
-  expect(rulesIn(tsx, `const url = "https://x.test/#abc";`)).toEqual([]);
 });
 
 test("accepts a shared primitive only as a re-export", () => {

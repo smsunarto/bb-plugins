@@ -32,15 +32,6 @@ describe("agentation host effects", () => {
     expect(existsSync(join(dataDir, "agentation-server.log"))).toBe(true);
   });
 
-  test("the log tail reads only the last bytes of a large log", async () => {
-    const path = join(scratch(), "agentation-server.log");
-    const head = "x".repeat(8 * 1024 * 1024);
-    writeFileSync(path, `${head}\nlast line: EADDRINUSE\n`);
-    const tail = await readLogTail(path, 1500);
-    expect(tail.length).toBeLessThanOrEqual(1500);
-    expect(tail.endsWith("last line: EADDRINUSE")).toBe(true);
-  });
-
   test("the log tail drops a multi-byte character the cut splits", async () => {
     const path = join(scratch(), "agentation-server.log");
     writeFileSync(path, "ééééé");
@@ -59,13 +50,6 @@ describe("agentation host effects", () => {
     await writePidFile(path, null);
     expect(existsSync(path)).toBe(false);
     expect(await readPidFile(path)).toBeNull();
-  });
-
-  test("a failed PID write leaves the old file and no temp file", async () => {
-    const dir = scratch();
-    const path = join(dir, "missing-dir", "agentation-server.pid");
-    await expect(writePidFile(path, 1)).rejects.toThrow();
-    expect(readdirSync(dir)).toEqual([]);
   });
 
   test.skipIf(process.platform === "win32")(

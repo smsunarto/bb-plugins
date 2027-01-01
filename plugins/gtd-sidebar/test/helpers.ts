@@ -29,7 +29,7 @@ export const SLOTS = "16 of 16 running on host Dev PC";
 type QueueEntry = ReturnType<typeof makeQueueEntry>;
 
 /** A message in bb's queue, simply next in line unless `overrides` say more, in the state bb gives it. */
-export const message = (threadId: string, overrides: Partial<QueueEntry> = {}): QueueEntry => {
+const message = (threadId: string, overrides: Partial<QueueEntry> = {}): QueueEntry => {
   const entry = makeQueueEntry({ id: `msg_${threadId}`, threadId, waitingOn: null, ...overrides });
   const state =
     entry.failureReason !== null

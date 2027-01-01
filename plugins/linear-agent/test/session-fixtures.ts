@@ -1334,18 +1334,6 @@ export function promptedEvent(
   });
 }
 
-export const idleEvent = (threadId: string, lastAssistantText: string | null = null) =>
-  ({
-    thread: makeThreadResponse({ id: threadId, status: "idle" }),
-    lastAssistantText,
-  }) as never;
-
-export const responses = (linear: ReturnType<typeof agentLinear>, sessionId = "session-1") =>
-  linear
-    .of(sessionId)
-    .filter((a) => a.content.type === "response")
-    .map((a) => a.content.body);
-
 /** Every activity text posted, for leak checks. */
 export const postedText = (linear: ReturnType<typeof agentLinear>) =>
   linear.activities.map((a) => JSON.stringify(a.content)).join("\n");

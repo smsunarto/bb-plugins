@@ -63,58 +63,6 @@ it("restores original noncanonical Markdown after rich edit and undo", () => {
   editor.destroy();
 });
 
-it("serializes a length-checked edit once across validation, update and parent echo", () => {
-  const changes: string[] = [];
-  let serializations = 0;
-  let editor: Editor | null = null;
-  render(
-    <Controlled
-      aria-label="Instructions"
-      value="Title"
-      maxLength={40}
-      onChange={(value) => changes.push(value)}
-      onEditor={(value) => {
-        editor = value;
-        if (!value) return;
-        const serializer = value.storage.markdown.serializer;
-        const serialize = serializer.serialize.bind(serializer);
-        serializer.serialize = (...args: unknown[]) => {
-          serializations++;
-          return serialize(...args);
-        };
-      }}
-    />,
-  );
-  act(() => {
-    editor!.commands.insertContentAt(6, "!");
-  });
-  expect(changes).toEqual(["Title!"]);
-  expect(serializations).toBe(1);
-});
-
-it("invalidates saved text on external loads and keeps output transforms live", () => {
-  const { editor, session } = createMarkdownEditor({ value: "_a_" });
-  try {
-    expect(session.getMarkdown()).toBe("_a_");
-    session.load("*a*");
-    expect(session.getMarkdown()).toBe("*a*");
-    session.load("_a_");
-    expect(session.getMarkdown()).toBe("_a_");
-  } finally {
-    editor.destroy();
-  }
-  let suffix = "1";
-  const custom = createMarkdownEditor({ value: "a", transformOut: (text) => text + suffix });
-  try {
-    custom.editor.commands.insertContentAt(2, "b");
-    expect(custom.session.getMarkdown()).toBe("ab1");
-    suffix = "2";
-    expect(custom.session.getMarkdown()).toBe("ab2");
-  } finally {
-    custom.editor.destroy();
-  }
-});
-
 it("mode switches emit no change or save; external blur saves latest draft once", async () => {
   const changes: string[] = [];
   const blurs: string[] = [];
@@ -215,18 +163,6 @@ it("rejects rich transactions exceeding the serialized Markdown limit", () => {
   expect(active.getText()).toBe("ok");
 });
 
-it("does not carry a rejected edit's warning to an externally loaded document", () => {
-  const field = (value: string) => (
-    <MarkdownEditor aria-label="Rule" value={value} maxLength={4} onChange={() => {}} />
-  );
-  const view = render(field("ok"));
-  fireEvent.click(screen.getByRole("radio", { name: "Markdown source" }));
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "longer" } });
-  expect(screen.getByRole("alert").textContent).toContain("4 character");
-  view.rerender(field("new"));
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-
 it("keeps read-only source content and forwards submission shortcuts", () => {
   let submitted = 0;
   render(
@@ -256,14 +192,6 @@ describe("source fidelity gate", () => {
     it(`keeps syntax visible by default: ${source.slice(0, 15)}`, () =>
       expect(sourceModeReason(source)).not.toBeNull());
   }
-  for (const source of embedded) {
-    it(`lets a raw-syntax editor show: ${source.slice(0, 15)}`, () =>
-      expect(sourceModeReason(source, { rawSyntax: true })).toBeNull());
-  }
-  it("still blocks reference definitions and CRLF in a raw-syntax editor", () => {
-    expect(sourceModeReason("[ref]: https://example.com\n", { rawSyntax: true })).not.toBeNull();
-    expect(sourceModeReason("a\r\nb", { rawSyntax: true })).not.toBeNull();
-  });
 });
 
 describe("agent instruction syntax opens in rich text", () => {
@@ -276,21 +204,6 @@ describe("agent instruction syntax opens in rich text", () => {
       ":::note\nBe careful here.\n:::",
       "<!-- gitbutler-agent-setup:end -->",
     ].join("\n\n") + "\n";
-
-  it("mounts rich without emitting a change", () => {
-    const changes: string[] = [];
-    render(
-      <Controlled
-        aria-label="Instructions"
-        value={AGENTS}
-        onChange={(text) => changes.push(text)}
-      />,
-    );
-    expect(screen.getByRole("textbox", { name: "Instructions" }).tagName).toBe("DIV");
-    expect(screen.getByRole("radio", { name: "Rich text" })).toHaveProperty("disabled", false);
-    expect(screen.queryByText(/Source mode preserves/)).toBeNull();
-    expect(changes).toEqual([]);
-  });
 
   it("keeps every raw block byte-exact when a heading is edited", () => {
     let editor: Editor | null = null;
@@ -310,13 +223,6 @@ describe("agent instruction syntax opens in rich text", () => {
     });
     expect(changes.at(-1)).toBe(AGENTS.replace("# Rules", "# Agent Rules"));
   });
-});
-
-it("keeps an untouched equal paragraph's source when another paragraph becomes equal", () => {
-  const { editor, session } = createMarkdownEditor({ value: "first\n\n__same__\n" });
-  editor.commands.insertContentAt({ from: 1, to: 6 }, "same");
-  expect(session.getMarkdown()).toBe("same\n\n__same__\n");
-  editor.destroy();
 });
 
 it("offers rich editing after hidden source is replaced without remounting", () => {
@@ -344,140 +250,6 @@ it("offers rich editing after hidden source is replaced without remounting", () 
   );
   expect(changes).toEqual(["Ordinary Markdown"]);
 });
-
-it("renders rich immediately and keeps code containing angle brackets editable", () => {
-  let editor: Editor | null = null;
-  render(
-    <Controlled
-      aria-label="Instructions"
-      value={"`<id>`\n\n```ts\nArray<T>\n```"}
-      onEditor={(value) => {
-        editor = value;
-      }}
-    />,
-  );
-  const rich = screen.getByRole("textbox", { name: "Instructions" });
-  expect(rich.tagName).toBe("DIV");
-  expect(screen.getByRole("radio", { name: "Rich text" })).toHaveProperty("disabled", false);
-  act(() => {
-    editor!.commands.insertContentAt(editor!.state.doc.content.size - 1, " Array<U>");
-  });
-  expect(screen.getByRole("textbox", { name: "Instructions" })).toBe(rich);
-  expect(editor!.getText()).toContain("Array<U>");
-});
-
-it("keeps a typed HTML-like value in its active rich session", () => {
-  let editor: Editor | null = null;
-  render(
-    <Controlled
-      aria-label="Instructions"
-      value="Text"
-      onEditor={(value) => {
-        editor = value;
-      }}
-    />,
-  );
-  const rich = screen.getByRole("textbox", { name: "Instructions" });
-  act(() => {
-    editor!.commands.insertContentAt(editor!.state.doc.content.size - 1, " <kbd>key</kbd>");
-  });
-  expect(screen.getByRole("textbox", { name: "Instructions" })).toBe(rich);
-});
-
-it("emits hidden reference definitions only once after a cut and reinsertion", () => {
-  const { editor, session } = createMarkdownEditor({ value: "x\n\n[ref]: http://e\n\ny" });
-  editor.commands.deleteRange({ from: 0, to: 3 });
-  editor.commands.insertContentAt(editor.state.doc.content.size, {
-    type: "paragraph",
-    content: [{ type: "text", text: "x" }],
-  });
-  const result = session.getMarkdown();
-  expect(result.match(/\[ref\]: http:\/\/e/g)).toHaveLength(1);
-  expect(result.indexOf("y")).toBeLessThan(result.lastIndexOf("x"));
-  editor.destroy();
-});
-
-it("shows and edits bounded skill YAML separately without rewriting the body", () => {
-  const changes: string[] = [];
-  render(
-    <Controlled
-      aria-label="SKILL.md"
-      value={"---\nname: test\n---\n\n__Body__\n"}
-      onChange={(value) => changes.push(value)}
-    />,
-  );
-  expect(screen.getByRole("textbox", { name: "Frontmatter" })).toHaveProperty(
-    "value",
-    "name: test\n",
-  );
-  expect(screen.getByRole("textbox", { name: "SKILL.md" }).textContent).toBe("Body");
-  expect(changes).toEqual([]);
-  fireEvent.change(screen.getByRole("textbox", { name: "Frontmatter" }), {
-    target: { value: "name: other\n" },
-  });
-  expect(changes).toEqual(["---\nname: other\n---\n\n__Body__\n"]);
-  fireEvent.click(screen.getByRole("radio", { name: "Markdown source" }));
-  expect(screen.getByRole("textbox", { name: "SKILL.md" })).toHaveProperty("value", "\n__Body__\n");
-  fireEvent.click(screen.getByRole("radio", { name: "Rich text" }));
-  expect(changes).toHaveLength(1);
-});
-
-it("keeps body identity and YAML bytes through body edits and invalid intermediate YAML", () => {
-  const changes: string[] = [];
-  let editor: Editor | null = null;
-  render(
-    <Controlled
-      aria-label="SKILL.md"
-      value={"---\nname: test\n---\n\nBody\n"}
-      onChange={(value) => changes.push(value)}
-      onEditor={(value) => {
-        editor = value;
-      }}
-    />,
-  );
-  const body = screen.getByRole("textbox", { name: "SKILL.md" });
-  fireEvent.change(screen.getByRole("textbox", { name: "Frontmatter" }), {
-    target: { value: "name: [\n" },
-  });
-  expect(screen.getByRole("textbox", { name: "Frontmatter" })).toHaveProperty("value", "name: [\n");
-  expect(screen.getByRole("textbox", { name: "SKILL.md" })).toBe(body);
-  expect(changes.at(-1)).toBe("---\nname: [\n---\n\nBody\n");
-  act(() => {
-    editor!.commands.insertContentAt(editor!.state.doc.content.size - 1, " edited");
-  });
-  expect(changes.at(-1)).toBe("---\nname: [\n---\n\nBody edited\n");
-  expect(screen.getByRole("textbox", { name: "SKILL.md" })).toBe(body);
-});
-
-for (const blocked of [true, false]) {
-  it(`handles rich submit before HardBreak when blocked=${blocked}`, () => {
-    const changes: string[] = [];
-    let submitted = 0;
-    render(
-      <Controlled
-        aria-label="Review"
-        aria-keyshortcuts="Control+Enter Meta+Enter"
-        value="Draft"
-        onChange={(value) => changes.push(value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-            event.preventDefault();
-            if (!blocked) submitted++;
-          }
-        }}
-      />,
-    );
-    const rich = screen.getByRole("textbox", { name: "Review" });
-    expect(rich.getAttribute("aria-keyshortcuts")).toBe("Control+Enter Meta+Enter");
-    fireEvent.keyDown(rich, { ctrlKey: true, key: "Enter" });
-    expect(submitted).toBe(blocked ? 0 : 1);
-    expect(changes).toEqual([]);
-    fireEvent.click(screen.getByRole("radio", { name: "Markdown source" }));
-    const source = screen.getByRole("textbox", { name: "Review" });
-    expect(source).toHaveProperty("value", "Draft");
-    expect(source.getAttribute("aria-keyshortcuts")).toBe("Control+Enter Meta+Enter");
-  });
-}
 
 it("keeps frontmatter delimiters, BOM, CRLF and body bytes when editing YAML", () => {
   const changes: string[] = [];

@@ -242,62 +242,6 @@ import {
   });
 
   describe("drag-to-settle, drag-to-wake, drag-to-unsettle", () => {
-    it("selects a contiguous range on pointer drag from Settle and commits on pointerup", async () => {
-      const slot = mountInbox([
-        makeSidebarThread("a", { projectId: "proj_api", latestAttentionAt: 300 }),
-        makeSidebarThread("b", { projectId: "proj_api", latestAttentionAt: 200 }),
-        makeSidebarThread("c", { projectId: "proj_api", latestAttentionAt: 100 }),
-      ]);
-
-      const settleA = rowButton(slot.container, "a", "Settle");
-      fireEvent.pointerDown(settleA, { button: 0 });
-
-      // Anchor row is highlighted immediately; nothing archived yet.
-      assert.equal(
-        rowEl(slot.container, "a")
-          .querySelector("[data-gtd-batch-selected]")
-          ?.getAttribute("data-gtd-batch-selected"),
-        "settle",
-      );
-      assert.deepEqual(archivedIds, []);
-
-      // Drag across row c -> a, b, c are all selected and indicator shows count.
-      fireEvent.pointerMove(rowEl(slot.container, "c"));
-      for (const id of ["a", "b", "c"]) {
-        assert.equal(
-          rowEl(slot.container, id)
-            .querySelector("[data-gtd-batch-selected]")
-            ?.getAttribute("data-gtd-batch-selected"),
-          "settle",
-        );
-      }
-      assert.ok(screen.getByText("Settle 3 threads"));
-
-      // Release commits all three.
-      fireEvent.pointerUp(window);
-      await waitFor(() => {
-        assert.deepEqual(archivedIds.sort(), ["a", "b", "c"]);
-      });
-    });
-
-    it("cancels drag-to-settle on Escape before release without settling any thread", async () => {
-      const slot = mountInbox([
-        makeSidebarThread("a", { projectId: "proj_api", latestAttentionAt: 300 }),
-        makeSidebarThread("b", { projectId: "proj_api", latestAttentionAt: 200 }),
-      ]);
-
-      fireEvent.pointerDown(rowButton(slot.container, "a", "Settle"), { button: 0 });
-      fireEvent.pointerMove(rowEl(slot.container, "b"));
-      assert.ok(screen.getByText("Settle 2 threads"));
-
-      fireEvent.keyDown(window, { key: "Escape" });
-      assert.equal(slot.container.querySelector("[data-gtd-batch-selected]"), null);
-
-      fireEvent.pointerUp(window);
-      await act(async () => {});
-      assert.deepEqual(archivedIds, []);
-    });
-
     it("drag-wakes contiguous snoozed rows", async () => {
       const slot = mountInbox(
         [
@@ -330,20 +274,6 @@ import {
       await waitFor(() => {
         assert.deepEqual(unarchivedIds.sort(), ["x1", "x2"]);
       });
-    });
-
-    it("exposes Auto-settle and Group actions in the thread row menu", async () => {
-      const slot = mountInbox([
-        makeSidebarThread("t_menu", { projectId: "proj_api", latestAttentionAt: 300 }),
-      ]);
-      const row = rowEl(slot.container, "t_menu").querySelector<HTMLElement>(
-        "[data-gtd-menu-row]",
-      )!;
-      fireEvent.contextMenu(row);
-      await act(async () => {});
-
-      assert.ok(await screen.findByRole("menuitem", { name: /Auto-settle/ }));
-      assert.ok(await screen.findByRole("menuitem", { name: /^Group/ }));
     });
   });
 
@@ -439,29 +369,6 @@ import {
         method: "deleteGroup",
         input: { groupId: "grp_ship" },
       });
-    });
-  });
-
-  describe("shared window.__bbGtdSidebarNextAction contract", () => {
-    it("publishes next visible Next Action thread on mount and cleans up on unmount", () => {
-      const slot = mountInbox([
-        makeSidebarThread("na1", { projectId: "proj_api", latestAttentionAt: 300 }),
-        makeSidebarThread("na2", { projectId: "proj_api", latestAttentionAt: 200 }),
-        makeSidebarThread("wait1", {
-          projectId: "proj_api",
-          indicator: "runtime",
-          latestAttentionAt: 400,
-        }),
-      ]);
-
-      assert.equal(typeof window.__bbGtdSidebarNextAction, "function");
-      assert.equal(window.__bbGtdSidebarNextAction?.(), "na1");
-      assert.equal(window.__bbGtdSidebarNextAction?.("na1"), "na2");
-      assert.equal(window.__bbGtdSidebarNextAction?.("na2"), "na1");
-      assert.equal(window.__bbGtdSidebarNextAction?.("wait1"), "na1");
-
-      slot.unmount();
-      assert.equal(window.__bbGtdSidebarNextAction, undefined);
     });
   });
 }

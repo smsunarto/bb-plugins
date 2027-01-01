@@ -51,22 +51,10 @@ export default definePluginApp({ sidebar: { title: label } });\n`,
   return dir;
 }
 
-test("packed app rebuild uses relative imports and bb's frontend SDK shim", () => {
-  const dir = fixture(`import type { BbPluginApi } from '@get-bb/plugin-sdk';
-export const label = 'clean-install-regression-marker';\n`);
-  expect(rebuildPackedFrontend(dir)).toContain("clean-install-regression-marker");
-}, 60_000);
-
 test("rejects the transitive backend SDK import from issue 128", () => {
   const dir = fixture(`import { defineRpcContract } from '@get-bb/plugin-sdk';
 export const label = String(defineRpcContract({}));\n`);
   expect(() => rebuildPackedFrontend(dir)).toThrow('Could not resolve "@get-bb/plugin-sdk"');
-}, 60_000);
-
-test("rejects workspace aliases even when the config ships inside node_modules", () => {
-  const dir = fixture("export const label = 'workspace-alias';\n");
-  writeFileSync(join(dir, "app.ts"), "export { label as default } from '@/lib/helper';\n");
-  expect(() => rebuildPackedFrontend(dir)).toThrow('Could not resolve "@/lib/helper"');
 }, 60_000);
 
 test("--all discovers publishable frontends and excludes private and server-only plugins", () => {

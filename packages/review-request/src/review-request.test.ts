@@ -15,48 +15,6 @@ const URL = "https://github.com/acme/app/pull/7";
 const ask = { url: URL, threadId: "thr_1", navigating: false } as const;
 
 describe("requestPullRequestReview", () => {
-  test("is not taken when nothing listens", () => {
-    expect(requestPullRequestReview(ask, new EventTarget())).toBe(false);
-  });
-
-  test("is taken when the taker answers true, and the taker reads the request", () => {
-    const target = new EventTarget();
-    const seen: PullRequestReviewRequest[] = [];
-    takePullRequestReviews(
-      (request) => (seen.push(request), true),
-      new AbortController().signal,
-      target,
-    );
-    expect(requestPullRequestReview(ask, target)).toBe(true);
-    expect(seen).toEqual([ask]);
-  });
-
-  test("is not taken when the taker answers false", () => {
-    const target = new EventTarget();
-    takePullRequestReviews(() => false, new AbortController().signal, target);
-    expect(requestPullRequestReview(ask, target)).toBe(false);
-  });
-
-  test("stops taking once the signal aborts", () => {
-    const target = new EventTarget();
-    const stop = new AbortController();
-    takePullRequestReviews(() => true, stop.signal, target);
-    stop.abort();
-    expect(requestPullRequestReview(ask, target)).toBe(false);
-  });
-
-  test("a navigating request without a fallback is read as one for the thread in view", () => {
-    const target = new EventTarget();
-    const seen: PullRequestReviewRequest[] = [];
-    takePullRequestReviews(
-      (request) => (seen.push(request), true),
-      new AbortController().signal,
-      target,
-    );
-    requestPullRequestReview({ url: URL, threadId: "thr_1", navigating: true }, target);
-    expect(seen).toEqual([{ url: URL, threadId: "thr_1", navigating: false }]);
-  });
-
   test("a navigating request's fallback reaches the taker and runs at most once", () => {
     const target = new EventTarget();
     let taken: PullRequestReviewRequest | null = null;

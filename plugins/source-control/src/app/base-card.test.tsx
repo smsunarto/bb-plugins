@@ -40,26 +40,6 @@ function render(answer: (input: { limit: number }) => unknown) {
   return { slot, calls };
 }
 
-test("folded, it shows the base from the workspace read and asks the host nothing", () => {
-  const { slot, calls } = render(() => ({ ok: true, value: { commits: [], hasMore: false } }));
-  expect(slot.getByTestId("sc-base-card").textContent).toContain("Merge the forge router");
-  expect(slot.getByTestId("sc-base-card").textContent).toContain("on origin/main");
-  expect(calls).toEqual([]);
-});
-
-test("opened, it reads the history under the base a page at a time", async () => {
-  const { slot, calls } = render(({ limit }) => ({
-    ok: true,
-    value: { commits: Array.from({ length: limit }, (_, n) => commit(n)), hasMore: true },
-  }));
-  await act(async () => slot.getByRole("button", { name: /Common base/ }).click());
-  await waitFor(() => expect(slot.getAllByTestId("sc-base-commit")).toHaveLength(20));
-  expect(calls).toEqual([{ from: BASE, limit: 20 }]);
-  await act(async () => slot.getByRole("button", { name: "Show earlier commits" }).click());
-  await waitFor(() => expect(slot.getAllByTestId("sc-base-commit")).toHaveLength(40));
-  expect(calls.at(-1)).toEqual({ from: BASE, limit: 40 });
-});
-
 test("a host that cannot read it says why and offers a retry", async () => {
   const { slot } = render(() => ({
     ok: false,

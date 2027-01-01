@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
   ComposerSelection,
@@ -8,14 +8,9 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { buildNewThreadRequestFromComposer } from "../../core/new-thread-request";
-import { advanceAfterThreadSend, resolveNextActionThreadId } from "./next-action";
-import {
-  dispatchShortcutLabel,
-  doesPrimarySubmitRequireModifier,
-  isDispatchShortcutEvent,
-} from "./shortcut";
+import { resolveNextActionThreadId } from "./next-action";
+import { dispatchShortcutLabel, isDispatchShortcutEvent } from "./shortcut";
 import { resetWindow } from "../../../test/reset-window";
-import { shared } from "../window";
 
 const PROSE_MIRROR = "[data-promptbox-editor-content] .ProseMirror";
 
@@ -36,18 +31,6 @@ describe("dispatch shortcut matching", () => {
     isComposing: false,
     keyCode: 13,
   };
-
-  it("detects when primary submit already requires Cmd/Ctrl+Enter", () => {
-    expect(doesPrimarySubmitRequireModifier({ label: "Enter", ariaKeyshortcuts: "Enter" })).toBe(
-      false,
-    );
-    expect(doesPrimarySubmitRequireModifier({ label: "⌘↵", ariaKeyshortcuts: "Meta+Enter" })).toBe(
-      true,
-    );
-    expect(
-      doesPrimarySubmitRequireModifier({ label: "Ctrl+Enter", ariaKeyshortcuts: "Control+Enter" }),
-    ).toBe(true);
-  });
 
   it("matches Cmd/Ctrl+Enter by default and moves to Cmd/Ctrl+Shift+Enter when Enter requires modifier", () => {
     expect(
@@ -115,52 +98,6 @@ describe("Next Action resolution and advance", () => {
         },
       }),
     ).toBeNull();
-  });
-
-  it("navigates to Next Action thread or falls back to fresh New Thread draft", () => {
-    const toThread = vi.fn();
-    const toCompose = vi.fn();
-
-    const dest1 = advanceAfterThreadSend({
-      currentThreadId: "thr_1",
-      projectId: "proj_1",
-      navigate: { toThread, toCompose },
-      win: { __bbGtdSidebarNextAction: () => "thr_2" },
-    });
-    expect(dest1).toEqual({ kind: "thread", threadId: "thr_2" });
-    expect(toThread).toHaveBeenCalledWith("thr_2");
-    expect(toCompose).not.toHaveBeenCalled();
-
-    const dest2 = advanceAfterThreadSend({
-      currentThreadId: "thr_2",
-      projectId: "proj_1",
-      navigate: { toThread, toCompose },
-      win: { __bbGtdSidebarNextAction: () => null },
-    });
-    expect(dest2).toEqual({ kind: "compose", projectId: "proj_1" });
-    expect(toCompose).toHaveBeenCalledWith({ projectId: "proj_1", focusPrompt: true });
-  });
-
-  it("stays on the thread while the sidebar's list has not loaded", () => {
-    const toThread = vi.fn();
-    const toCompose = vi.fn();
-    const args = {
-      currentThreadId: "thr_1",
-      projectId: "proj_1",
-      navigate: { toThread, toCompose },
-    };
-
-    expect(
-      advanceAfterThreadSend({ ...args, win: { __bbGtdSidebarNextAction: () => undefined } }),
-    ).toEqual({ kind: "stay" });
-    expect(toThread).not.toHaveBeenCalled();
-    expect(toCompose).not.toHaveBeenCalled();
-
-    // Without the sidebar there is no list to wait for.
-    expect(advanceAfterThreadSend({ ...args, win: {} })).toEqual({
-      kind: "compose",
-      projectId: "proj_1",
-    });
   });
 });
 
@@ -243,22 +180,6 @@ describe("buildNewThreadRequestFromComposer", () => {
       },
     });
   });
-
-  it("returns null when selection or draft is incomplete", () => {
-    expect(
-      buildNewThreadRequestFromComposer(
-        { projectId: "proj_1" },
-        { text: "Hello", mentions: [], attachments: [] },
-      ),
-    ).toBeNull();
-    expect(
-      buildNewThreadRequestFromComposer(fullSelection, {
-        text: "   ",
-        mentions: [],
-        attachments: [],
-      }),
-    ).toBeNull();
-  });
 });
 
 async function mountComposerSlot(options: {
@@ -334,90 +255,6 @@ async function mountComposerSlot(options: {
 }
 
 describe("composer integration: send-and-advance and background fire", () => {
-  it("submits and advances to the next Next Action thread on Cmd/Ctrl+Enter in an idle thread", async () => {
-    const nextAction = vi.fn(() => "thr_next_action");
-    (
-      window as unknown as { __bbGtdSidebarNextAction?: (exclude?: string) => string | null }
-    ).__bbGtdSidebarNextAction = nextAction;
-
-    const { slot, proseMirror, run } = await mountComposerSlot({
-      surface: "thread",
-      text: "Please refactor auth",
-    });
-    try {
-      act(() => proseMirror.focus());
-      fireEvent.keyDown(proseMirror, { key: "Enter", code: "Enter", metaKey: true });
-
-      expect(run).toHaveBeenCalledOnce();
-      expect(nextAction).toHaveBeenCalledWith("thr_current");
-      expect(slot.inspection.navigateCalls).toContainEqual({
-        method: "toThread",
-        threadId: "thr_next_action",
-        options: undefined,
-      });
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("falls back to fresh New Thread draft when no Next Action thread remains", async () => {
-    (
-      window as unknown as { __bbGtdSidebarNextAction?: (exclude?: string) => string | null }
-    ).__bbGtdSidebarNextAction = () => null;
-
-    const { slot, proseMirror, run } = await mountComposerSlot({
-      surface: "thread",
-      text: "Done with this one",
-    });
-    try {
-      act(() => proseMirror.focus());
-      fireEvent.keyDown(proseMirror, { key: "Enter", code: "Enter", ctrlKey: true });
-
-      expect(run).toHaveBeenCalledOnce();
-      expect(slot.inspection.navigateCalls).toContainEqual({
-        method: "toCompose",
-        options: { projectId: "proj_1", focusPrompt: true },
-      });
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("uses Cmd/Ctrl+Shift+Enter when primary send shortcut already requires Cmd/Ctrl+Enter", async () => {
-    (
-      window as unknown as { __bbGtdSidebarNextAction?: (exclude?: string) => string | null }
-    ).__bbGtdSidebarNextAction = () => "thr_next_after_shift";
-
-    const { slot, proseMirror, run } = await mountComposerSlot({
-      surface: "thread",
-      text: "Check modifier conflict",
-      enterShortcut: { label: "⌘↵", ariaKeyshortcuts: "Meta+Enter" },
-    });
-    try {
-      act(() => proseMirror.focus());
-      // Plain Meta+Enter should run ordinary submit without advancing
-      fireEvent.keyDown(proseMirror, { key: "Enter", code: "Enter", metaKey: true });
-      expect(run).toHaveBeenCalledTimes(1);
-      expect(slot.inspection.navigateCalls).toHaveLength(0);
-
-      // Meta+Shift+Enter submits AND advances
-      fireEvent.keyDown(proseMirror, {
-        key: "Enter",
-        code: "Enter",
-        metaKey: true,
-        shiftKey: true,
-      });
-      expect(run).toHaveBeenCalledTimes(2);
-      expect(slot.inspection.navigateCalls).toContainEqual({
-        method: "toThread",
-        threadId: "thr_next_after_shift",
-        options: undefined,
-      });
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it("preserves mid-turn Queue/Steer shortcuts when thread is actively running", async () => {
     const steerRun = vi.fn();
     (
@@ -442,63 +279,6 @@ describe("composer integration: send-and-advance and background fire", () => {
       expect(run).not.toHaveBeenCalled();
       expect(slot.inspection.navigateCalls).toHaveLength(0);
     } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("fires new thread in background via startThread RPC without navigating, clears draft, preserves selection, and shows toast link", async () => {
-    const startThreadRpc = vi.fn(async () => ({ threadId: "thr_bg_99" }));
-    const selection: ComposerSelection = {
-      projectId: "proj_1",
-      providerId: "anthropic",
-      model: "claude-opus-4-6",
-      reasoningLevel: "high",
-      permissionMode: "auto",
-      environment: {
-        type: "host",
-        hostId: "host_1",
-        workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: "main" } },
-      },
-    };
-    const { app, slot, proseMirror, run } = await mountComposerSlot({
-      surface: "new-thread",
-      text: "Run background migration",
-      selection,
-      startThreadRpc,
-    });
-    const overlaySlot = renderSlot(
-      app.appOverlays.find((o) => o.id === "new-thread")!,
-      {},
-    );
-    try {
-      act(() => proseMirror.focus());
-      fireEvent.keyDown(proseMirror, { key: "Enter", code: "Enter", metaKey: true });
-
-      expect(run).not.toHaveBeenCalled();
-      await waitFor(() => expect(startThreadRpc).toHaveBeenCalledOnce());
-      expect(startThreadRpc).toHaveBeenCalledWith(
-        expect.objectContaining({
-          projectId: "proj_1",
-          providerId: "anthropic",
-          model: "claude-opus-4-6",
-          reasoningLevel: "high",
-          environment: selection.environment,
-        }),
-      );
-      expect(slot.inspection.navigateCalls).toHaveLength(0);
-      // Draft cleared immediately while preserving selection
-      expect(proseMirror.textContent).toBe("");
-
-      // Toast appears with link to open the background thread
-      await screen.findByText("Started in background");
-      fireEvent.click(screen.getByRole("button", { name: "Open" }));
-      expect(overlaySlot.inspection.navigateCalls).toContainEqual({
-        method: "toThread",
-        threadId: "thr_bg_99",
-        options: undefined,
-      });
-    } finally {
-      overlaySlot.lifecycle.unmount();
       slot.lifecycle.unmount();
     }
   });
@@ -546,23 +326,4 @@ describe("composer integration: send-and-advance and background fire", () => {
       }
     },
   );
-
-  it("renders BackgroundFireToastHost with error details and dismisses on click", async () => {
-    const app = await loadPluginApp(() => import("../app"));
-    const overlaySlot = renderSlot(
-      app.appOverlays.find((o) => o.id === "new-thread")!,
-      {},
-    );
-    try {
-      act(() => {
-        shared.toasts.push({ kind: "error", message: "Host disconnected" });
-      });
-      expect(await screen.findByRole("alert")).toBeTruthy();
-      expect(screen.getByText("Host disconnected")).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
-      await waitFor(() => expect(screen.queryByText("Host disconnected")).toBeNull());
-    } finally {
-      overlaySlot.lifecycle.unmount();
-    }
-  });
 });

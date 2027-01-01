@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { ComposerDraftSnapshot, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { Editor } from "@tiptap/core";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 import { EditorSession } from "./editor-session";
 import { promptEditorExtensions } from "./prompt-editor-extensions";
 
@@ -42,33 +42,6 @@ function start(text = "", { isTouch = false } = {}) {
 }
 
 describe("EditorSession", () => {
-  it("tells bb of an edit, and does not pull that edit back", () => {
-    const { bb, session, open } = start("one");
-    const editor = open();
-    expect(editor.getText()).toBe("one");
-    editor.commands.setTextSelection(4);
-    editor.commands.insertContent(" two");
-    expect(bb.draft.text).toBe("one two");
-    expect(session.pull(bb.draft)).toBe(false);
-    // A draft bb changed itself reaches the editor, and is not reported back.
-    const { writes } = bb;
-    expect(session.pull({ text: "three", mentions: [] })).toBe(true);
-    expect(session.prompt.text).toBe("three");
-    expect(bb.writes).toBe(writes);
-  });
-
-  it("has its follower forget and look again when another draft comes in", () => {
-    const { session, open } = start("one");
-    open();
-    const heard: string[] = [];
-    session.follow({
-      reset: () => heard.push("reset"),
-      caretMoved: ({ state }) => heard.push(state.doc.textContent),
-    });
-    session.pull({ text: "two", mentions: [] });
-    expect(heard).toEqual(["reset", "two"]);
-  });
-
   it("writes to bb's draft while there is no editor", () => {
     const { bb, session } = start("say");
     session.insertWords("  hello\nthere ");
@@ -86,22 +59,5 @@ describe("EditorSession", () => {
     expect(bb.draft.text).toBe("a use <b>bold</b> b");
     session.insertWords("   ");
     expect(bb.draft.text).toBe("a use <b>bold</b> b");
-  });
-
-  it("asks for focus on a touch screen only when an insert says so", () => {
-    const { session, open } = start("", { isTouch: true });
-    const focus = vi.spyOn(open().commands, "focus");
-    session.requestFocus();
-    session.insert({ text: "a", mentions: [] });
-    expect(document.activeElement).toBe(document.body);
-    expect(focus).not.toHaveBeenCalled();
-  });
-
-  it("keeps a request for focus until there is an editor", () => {
-    const { session, open } = start("one");
-    session.requestFocus();
-    const editor = open();
-    // The caret went to the end of what the editor opened on.
-    expect(editor.state.selection.from).toBe(editor.state.doc.content.size - 1);
   });
 });

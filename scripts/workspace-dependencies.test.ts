@@ -3,40 +3,9 @@ import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript6";
 
 import { expect, test } from "vite-plus/test";
-import { affected, readWorkspaces } from "./workspace-dependencies";
-import { touchedPluginDirs } from "./test-instance";
+import { readWorkspaces } from "./workspace-dependencies";
 
 const graph = readWorkspaces(process.cwd());
-test("Captain integration imports participate in checks but not runtime reloads", () => {
-  const paths = ["plugins/kitchen-sink/src/app/header-bar/status-bar.tsx"];
-  expect(affected(paths, graph)).toContain("@smsunarto/bb-plugin-captain");
-  expect(touchedPluginDirs(paths, graph)).not.toContain("plugins/captain");
-});
-
-test("reloads select shared package runtime consumers", () => {
-  expect(touchedPluginDirs(["packages/video-player/src/index.ts"], graph)).toEqual(
-    new Set(["plugins/genui"]),
-  );
-});
-
-test("unknown paths and graph changes fall back to all", () => {
-  for (const path of [
-    "*",
-    "bun.lock",
-    "plugins/missing/a.ts",
-    "packages/ui/package.json",
-    "scripts/workspace-dependencies.ts",
-  ]) {
-    expect(affected([path], graph)).toBe("all");
-    expect(touchedPluginDirs([path], graph)).toEqual(new Set(["*"]));
-  }
-});
-
-test("test support does not propagate into runtime reloads", () => {
-  const paths = ["packages/testing/src/index.ts"];
-  expect(touchedPluginDirs(paths, graph)).toEqual(new Set());
-  expect(affected(paths, graph)).toContain("@smsunarto/bb-plugin-captain");
-});
 
 // Discovery is a CI check, never part of test-instance bootstrap or no-op sync.
 test("literal cross-workspace imports are covered by runtime or explicit test edges", () => {

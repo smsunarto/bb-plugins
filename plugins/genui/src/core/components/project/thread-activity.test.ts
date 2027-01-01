@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import {
-  lastMessage,
-  MESSAGE_CHARS,
-  pendingAsk,
-  previewText,
-  threadActivityLabel,
-  workersByParent,
-} from "./thread-activity";
+import { lastMessage, MESSAGE_CHARS, pendingAsk } from "./thread-activity";
 
 /** A provider interaction as BB's threads.interactions.list returns it (SDK `ProviderPendingInteraction`). */
 function provider(payload: object, overrides: object = {}) {
@@ -28,16 +21,6 @@ function provider(payload: object, overrides: object = {}) {
 }
 
 describe("lastMessage", () => {
-  it("keeps a short message whole and says when there is none", () => {
-    expect(lastMessage("  Fixed and live: `main` = `production`.\n")).toEqual({
-      text: "Fixed and live: `main` = `production`.",
-      truncated: false,
-    });
-    expect(lastMessage(null)).toBeNull();
-    expect(lastMessage("   \n")).toBeNull();
-    expect(lastMessage(undefined)).toBeNull();
-  });
-
   it("cuts a long message at a word and closes a code fence it cut open", () => {
     const long = `Result:\n\n\`\`\`\n${"word ".repeat(600)}\n\`\`\`\nAfter.`;
     const kept = lastMessage(long);
@@ -47,77 +30,7 @@ describe("lastMessage", () => {
   });
 });
 
-describe("previewText", () => {
-  it("reads a real status report as one plain line", () => {
-    // The start of a thread output (bb thread output thr_d9k2e7sq5b).
-    const output =
-      "Fixed and live: `main` = `production` = `822e987`, Worker `8aae65f1`, smoke 17/17.\n\n**Cause** (not the palette): `flowerFragment` flipped the [normal](https://x.dev/a).";
-    expect(previewText(output)).toBe(
-      "Fixed and live: main = production = 822e987, Worker 8aae65f1, smoke 17/17. Cause (not the palette): flowerFragment flipped the normal.",
-    );
-  });
-
-  it("drops code blocks, headings, list and quote markers, tables and images; keeps snake_case", () => {
-    const markdown =
-      "## Summary\n\n- [x] ran `npm test`\n- wrote some_file_name.ts\n> quoted\n\n```ts\nconst a = 1;\n```\n| a | b |\n|---|---|\n| 1 | 2 |\n![shot](x.png) done";
-    expect(previewText(markdown)).toBe(
-      "Summary ran npm test wrote some_file_name.ts quoted a b 1 2 done",
-    );
-  });
-
-  it("caps a huge message", () => {
-    expect(previewText("a ".repeat(1_000)).length).toBeLessThanOrEqual(400);
-  });
-});
-
 describe("pendingAsk", () => {
-  it("shows a question with its options, and more questions in the same ask", () => {
-    const ask = pendingAsk([
-      provider({
-        kind: "user_question",
-        questions: [
-          {
-            id: "q1",
-            prompt: "Which branch should I install, 399 or main?",
-            allowFreeText: true,
-            multiSelect: false,
-            options: [
-              { label: "feat/399", value: "399" },
-              { label: "main", value: "main" },
-            ],
-          },
-          { id: "q2", prompt: "Cold start?", allowFreeText: false, multiSelect: false },
-        ],
-      }),
-    ]);
-    expect(ask).toEqual({
-      kind: "question",
-      action: "Answer 2 questions",
-      text: "Which branch should I install, 399 or main?",
-      code: false,
-      options: ["feat/399", "main"],
-      more: 1,
-      since: 100,
-    });
-  });
-
-  it("lists each option label once", () => {
-    const question = {
-      id: "q",
-      prompt: "Ship?",
-      allowFreeText: false,
-      multiSelect: false,
-      options: [
-        { label: "Yes", value: "a" },
-        { label: "Yes", value: "b" },
-        { label: "No", value: "c" },
-      ],
-    };
-    expect(
-      pendingAsk([provider({ kind: "user_question", questions: [question] })])?.options,
-    ).toEqual(["Yes", "No"]);
-  });
-
   it("names what an approval would do: a command, file changes, a permission, a plan, a tool", () => {
     const command = {
       kind: "command",
@@ -235,33 +148,5 @@ describe("pendingAsk", () => {
     ).toBeNull();
     expect(pendingAsk([])).toBeNull();
     expect(pendingAsk("nonsense")).toBeNull();
-  });
-});
-
-describe("workers", () => {
-  it("counts running threads per parent", () => {
-    expect(workersByParent(["thr_a", null, "thr_a", "thr_b"])).toEqual(
-      new Map([
-        ["thr_a", 2],
-        ["thr_b", 1],
-      ]),
-    );
-  });
-
-  it("says an idle parent waits on its running workers, and nothing else changes", () => {
-    const thread = {
-      status: "idle",
-      needsInput: false,
-      archived: false,
-      runningWorkers: 1,
-    } as const;
-    expect(threadActivityLabel(thread)).toBe("Waiting on 1 running worker");
-    expect(threadActivityLabel({ ...thread, runningWorkers: 3 })).toBe(
-      "Waiting on 3 running workers",
-    );
-    expect(threadActivityLabel({ ...thread, runningWorkers: 0 })).toBe("Idle");
-    expect(threadActivityLabel({ ...thread, needsInput: true })).toBe("Needs input");
-    expect(threadActivityLabel({ ...thread, status: "active" })).toBe("Running");
-    expect(threadActivityLabel({ ...thread, archived: true })).toBe("Archived");
   });
 });

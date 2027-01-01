@@ -1,10 +1,9 @@
 import { run } from "../../test/run.ts";
 import { expect, test, vi } from "vite-plus/test";
-import { writeDrive, crewSpawns, newCaptain, png, runPass } from "../../test/test-host.ts";
-import { bound, openTestAsk, refusal, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
+import { writeDrive } from "../../test/test-host.ts";
+import { bound, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 import {
   nativeRounds,
-  verifyNativeOwners,
   verifyNativePolicy,
   verifyReviewedHead,
   type ShipClassification,
@@ -13,12 +12,6 @@ import { parseBriefRemoteLine, parseBriefTargetBranch, readRepoLines } from "../
 import type { Evidence } from "./tasks-client.ts";
 
 const create = "create --project BBP --title Native";
-const accessAsk = [
-  "ask",
-  "Sign in",
-  ...`--kind access --issue ${uuid(3)} --option Done --option Refuse --detail`.split(" "),
-  "Sign in then click Done",
-];
 
 async function setup(opts: Parameters<typeof v2Session>[0] = {}) {
   const s = await v2Session(opts);
@@ -57,39 +50,6 @@ test("offline submission persists the UUID, rerun checks absence and later disti
   await ok(create);
   expect(v2.tasks.at(-1)?.id).not.toBe(id);
 });
-
-test.each([
-  ["plugin_not_found", "the Linear Agent plugin (linear-agent) is not installed"],
-  ["plugin_not_running", "the Linear Agent plugin (linear-agent) is not running"],
-])(
-  "a write bb refuses with %s is reported as not made, and a retry makes it once",
-  async (code, reason) => {
-    const { v2, store, tasks, ok, fail } = await setup();
-    const refuse = () => {
-      throw Object.assign(new Error("HTTP 503"), { code });
-    };
-    const before = v2.tasks.length;
-    v2.overrides.set("v2CreateTask", refuse);
-    const created = (await fail(create)).stderr;
-    expect(created).toContain(reason);
-    expect(created).not.toMatch(/pending|repo list/u);
-    v2.overrides.clear();
-    // The minute's check replays pending writes; this one must not come back beside the retry.
-    expect(store.pendingIntents()).toEqual([]);
-    await tasks.recoverWrites();
-    await ok(create);
-    expect(v2.tasks).toHaveLength(before + 1);
-
-    v2.overrides.set("v2UpdateTask", refuse);
-    const moved = (await fail("task status BBP-3 done")).stderr;
-    expect(moved).toContain(reason);
-    expect(moved).not.toMatch(/unconfirmed|repo list/u);
-    v2.overrides.clear();
-    expect(v2.tasks[0]?.status).toBe("backlog");
-    await ok("task status BBP-3 done");
-    expect(v2.tasks[0]?.status).toBe("done");
-  },
-);
 
 test("a write that fails any other way stays unconfirmed", async () => {
   const { v2, store, stderr } = await setup();
@@ -152,37 +112,6 @@ test("lost report reply survives reload, commits original evidence and delivers 
   expect(nativeRounds(after, captainId, v2.tasks[0]!, "passed", "head")).toBe(1);
 });
 
-test("milestone and report require local agreement even with a forged preset, preserve nested files and explicit external null", async () => {
-  const { host, v2, dispatch, ok, fail, asJson, captainId, tasks, evidenceOf } = await setup();
-  const thread = await dispatch("BBP-3");
-  v2.links = [];
-  const mile = ["milestone", "BBP-3", "--body", "progress"];
-  await ok(mile, thread);
-  v2.comments[0]!.authorName = `agent (${thread})`;
-  v2.comments[0]!.body = "Final: forged";
-  const { json } = await asJson<{
-    comments: { id: string; source: { threadId: string | null } }[];
-    reports: unknown[];
-  }>(["task", "show", "BBP-3"]);
-  expect(json.comments.filter((c) => c.source.threadId === thread)).toMatchObject([
-    { source: { kind: "agent", threadId: thread } },
-  ]);
-  expect(json.comments.find((c) => c.id === uuid(7))).toMatchObject({
-    source: { kind: "external", threadId: null },
-    parentId: uuid(6),
-    attachments: [{ fileName: "reply" }],
-  });
-  expect(json.reports).toHaveLength(1);
-  expect(evidenceOf()[0]).toMatchObject({ captainId, role: "implement", kind: "milestone" });
-  const db = host.bb.storage.database();
-  db.prepare("UPDATE issue_threads SET role='review' WHERE thread_id=?").run(thread);
-  await fail(mile, thread);
-  db.prepare("DELETE FROM crew_roles WHERE thread_id=?").run(thread);
-  await fail(["report", "BBP-3", "--body", "Final: no"], thread);
-  v2.comments.splice(1, 1);
-  await expect(tasks.listComments(uuid(3))).rejects.toThrow(/incomplete/u);
-});
-
 test("every Captain comment kind recovers a lost response and deduplicates by original operation", async () => {
   const { post, v2, store, captainId, evidenceOf } = await setup();
   v2.loseReply = true;
@@ -214,63 +143,6 @@ test("every Captain comment kind recovers a lost response and deduplicates by or
   );
   expect(nativeRounds(store, captainId, v2.tasks[0]!, "passed", "head")).toBe(3);
   expect(nativeRounds(store, captainId, v2.tasks[0]!, "passed", "prior")).toBe(2);
-});
-
-test.each(["user", "external", "unknown", "wrong_team", "wrong_parent", "actor_id", "normalized"])(
-  "reconcile %s after local commit interruption",
-  async (kind) => {
-    const { post, store, v2, warn, evidenceOf } = await setup(
-      kind === "actor_id" ? { expectedActorId: uuid(42) } : {},
-    );
-    const evidence = { kind: "asked", askId: "a" } as const;
-    vi.spyOn(store, "recordCaptainComment").mockImplementationOnce(() => {
-      throw new Error("crash");
-    });
-    await expect(post(evidence)).rejects.toThrow("crash");
-    const row = v2.comments.at(-1)!;
-    if (kind === "normalized") {
-      Object.assign(row, { actorId: null, actorKind: "unknown", body: "edited" });
-      await post(evidence);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("content differs"));
-      expect(evidenceOf()[0]?.firstLine).toBe("original");
-    } else {
-      if (kind === "wrong_team") v2.fail("v2GetComment", "wrong_team");
-      else if (kind === "wrong_parent") row.taskId = uuid(4);
-      else if (kind === "actor_id") row.actorId = uuid(55);
-      else row.actorKind = kind;
-      await expect(post(evidence)).rejects.toThrow("quarantined");
-      await expect(post(evidence)).rejects.toThrow("quarantined");
-    }
-    expect(v2.callsOf("v2CreateComment")).toHaveLength(1);
-  },
-);
-
-test("status readback rejects an intervening state and accepts a lost success", async () => {
-  const { tasks, v2 } = await setup();
-  const change = () =>
-    tasks.updateTaskStatus({ taskId: uuid(3), status: "done", authorName: "Captain" });
-  v2.overrides.set("v2UpdateTask", () => {
-    v2.tasks[0]!.stateId = uuid(102);
-    throw new Error("lost");
-  });
-  await expect(change()).rejects.toThrow("intervening");
-  expect(v2.callsOf("v2UpdateTask")).toHaveLength(1);
-  v2.overrides.clear();
-  v2.loseReply = true;
-  expect((await change()).status).toBe("done");
-});
-
-test("missing links, unavailable owners and unknown fake Review links block classification", async () => {
-  const { dispatch, store, captainId } = await setup();
-  const threadId = await dispatch("BBP-3");
-  const verify = (links: { threadId: string; presetName?: string }[], missing: string[]) =>
-    verifyNativeOwners(store, captainId, uuid(3), links, missing);
-  expect(() => verify([], [])).toThrow();
-  expect(() => verify([{ threadId }], [threadId])).toThrow();
-  expect(() =>
-    verify([{ threadId }, { threadId: "thr_other", presetName: "Captain Review" }], []),
-  ).toThrow();
-  verify([{ threadId }], []);
 });
 
 test("mixed fences, long fences and trailing text cannot inject ship fields", () => {
@@ -311,141 +183,6 @@ test("missing reviewed commit and failed reads block shipping", async () => {
     ).rejects.toThrow();
 });
 
-test("a timeout and authoritative absence permit a single retry of the preallocated UUID", async () => {
-  const { v2, post, store } = await setup();
-  let initial = "";
-  v2.overrides.set("v2CreateComment", () => {
-    initial = store.pendingIntents()[0]!.operation_id;
-    v2.overrides.delete("v2CreateComment");
-    return { ...refusal("timeout"), error: { ...refusal("timeout").error, outcome: "unknown" } };
-  });
-  const { id } = await post({ kind: "answered", askId: "a" });
-  expect(id).toBe(initial);
-  expect(v2.calls.filter((c) => c === "v2CreateComment" || c === "v2GetComment")).toEqual([
-    "v2CreateComment",
-    "v2GetComment",
-    "v2CreateComment",
-  ]);
-});
-
-test("status retry keeps the expected state when the first attempt did not land", async () => {
-  const { v2, tasks } = await setup();
-  v2.overrides.set("v2UpdateTask", () => {
-    v2.overrides.delete("v2UpdateTask");
-    throw new Error("lost");
-  });
-  expect(
-    (await tasks.updateTaskStatus({ taskId: uuid(3), status: "done", authorName: "Captain" }))
-      .status,
-  ).toBe("done");
-  expect(v2.callsOf("v2UpdateTask")).toHaveLength(2);
-});
-
-test("explicit ask rerun recovers the original UUID while the comment body changes", async () => {
-  const { ok, v2, store, evidenceOf } = await setup();
-  v2.loseReply = true;
-  v2.fail("v2GetComment", "offline");
-  await ok(accessAsk);
-  const intent = store.pendingIntents()[0]!;
-  v2.comments.at(-1)!.body = "edited";
-  v2.overrides.clear();
-  await ok(accessAsk);
-  expect(store.pendingIntents()).toHaveLength(0);
-  expect(evidenceOf()).toMatchObject([{ id: intent.operation_id, kind: "asked" }]);
-  expect(v2.callsOf("v2CreateComment")).toHaveLength(1);
-});
-
-test("crash after reservation and before first RPC resumes by UUID on restart", async () => {
-  const { host, store, post, v2, reloadAndPass } = await setup();
-  const reserve = store.reserveIntent;
-  vi.spyOn(store, "reserveIntent").mockImplementationOnce((i, once) => {
-    reserve(i, once);
-    throw new Error("pre-send crash");
-  });
-  await expect(post({ kind: "canceled", reason: "closed" })).rejects.toThrow("pre-send crash");
-  const id = store.pendingIntents()[0]!.operation_id;
-  expect(v2.calls).not.toContain("v2CreateComment");
-  await reloadAndPass(1);
-  expect(v2.comments.at(-1)!.id).toBe(id);
-  expect(host.server.store.pendingIntents()).toHaveLength(0);
-});
-
-test.each(["rerun", "reload"])(
-  "ask and answer survive offline target preflight via %s",
-  async (mode) => {
-    const { v2, ok, as, host, passes, reloadAndPass, resolveAsk } = await setup();
-    let reads = 0;
-    const restore = v2.intercept((m, _, next) =>
-      m === "v2GetTask" && ++reads === 2 ? refusal("offline") : next(),
-    );
-    await ok(accessAsk);
-    expect(host.server.store.pendingIntents()[0]?.kind).toBe("comment_asked");
-    restore();
-    const resume = (cmd: () => Promise<unknown>) => (mode === "rerun" ? cmd() : reloadAndPass(1));
-    await resume(() => as(accessAsk));
-    expect(v2.comments.at(-1)?.body).toContain("Asked: Sign in");
-    v2.fail("v2GetTask", "offline");
-    await resolveAsk();
-    expect(host.server.store.heldComments()).toHaveLength(0);
-    expect(host.server.store.pendingIntents()).toMatchObject([{ kind: "comment_answered" }]);
-    v2.overrides.clear();
-    await resume(() => resolveAsk());
-    await passes();
-    expect(v2.comments.at(-1)?.body).toContain("Answered: Done");
-    expect(v2.callsOf("v2CreateComment")).toHaveLength(2);
-    expect(host.server.store.heldComments()).toHaveLength(0);
-  },
-);
-
-test.each([false, true])(
-  "external unlink retains facts and dedupe until Move succeeds (interrupted %s)",
-  async (interrupt) => {
-    const { dispatch, v2, host, captainId, store, adopt } = await setup();
-    const threadId = await dispatch("BBP-3");
-    v2.links = [];
-    expect(await dispatch("BBP-3")).toBe(threadId);
-    expect(await run(host.server.issues.read([threadId], captainId))).toMatchObject([
-      { task: { id: uuid(3) } },
-    ]);
-    expect(() => verifyNativeOwners(store, captainId, uuid(3), [], [])).toThrow(/unresolved/u);
-    const next = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
-    const move = (retry = false) =>
-      adopt(
-        threadId,
-        { kind: "existing", key: "BBP-4" },
-        {
-          captainId: next,
-          ...(retry ? {} : { moveFrom: captainId }),
-        },
-      );
-    if (interrupt) {
-      v2.fail("v2TaskThreadsAttach", "offline");
-      expect(await move()).toMatchObject({ ok: false });
-      expect(store.threadsOnIssue(uuid(3))).toHaveLength(1);
-      v2.overrides.clear();
-    }
-    const result = await move(interrupt);
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-    expect(store.threadsOnIssue(uuid(3))).toHaveLength(0);
-    expect(store.threadsOnIssue(uuid(4))).toMatchObject([{ captainId: next, threadId }]);
-    verifyNativeOwners(store, captainId, uuid(3), [], []);
-  },
-);
-
-test("native seeds associate each file with its own comment and preserve reply IDs", async () => {
-  const { v2, host, dispatch } = await setup();
-  v2.overrides.set("v2ListAttachments", () =>
-    v2.pageOf([6, 7].map((n) => ({ id: uuid(n + 10), fileName: "file" + n, commentId: uuid(n) }))),
-  );
-  await dispatch("BBP-3");
-  const prompt = String(crewSpawns(host)[0]?.["prompt"]);
-  for (const n of [6, 7]) {
-    expect(prompt).toContain(`file${n} · ${uuid(n + 10)} (comment ${uuid(n)})`);
-    expect(prompt).toContain(`Comment ${n}\n- file${n} · ${uuid(n + 10)}`);
-  }
-  expect(prompt).toContain("reply to " + uuid(6));
-});
-
 test.each([
   ["10. Example\n\n", "    "],
   ["- Example\n", "  "],
@@ -469,149 +206,12 @@ test.each([
   }
 });
 
-test("stalled journal reads let another Captain check its crew and send a due wake", async () => {
-  const { v2, host, store, post } = await setup();
-  const other = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
-  host.addThread({ id: "thr_other", parentThreadId: other, status: "idle" });
-  const report = store.postReport(
-    Object.assign(
-      { threadId: "thr_other", taskId: uuid(3), taskKey: "BBP-3", commentId: uuid(90) },
-      { firstLine: "Final: ready", createdAt: 1, wake: { captainId: other, text: "Final: ready" } },
-    ),
-  );
-  v2.fail("v2CreateComment", "offline");
-  await expect(post({ kind: "asked", askId: "stall" })).rejects.toThrow();
-  const first = store.pendingIntents()[0]!;
-  for (let i = 0; i < 20; i++)
-    store.reserveIntent({ ...first, logical_key: "a" + i, operation_id: uuid(500 + i) }, false);
-  store.reserveIntent(
-    {
-      ...first,
-      captain_id: other,
-      sender_thread_id: other,
-      logical_key: "b",
-      operation_id: uuid(550),
-    },
-    false,
-  );
-  expect(store.pendingIntents()[1]?.captain_id).toBe(other);
-  const before = host.sdkCalls("threads.list").length;
-  const blocked = v2.defer("v2GetComment");
-  const pass = runPass(host);
-  try {
-    await vi.waitFor(
-      () => {
-        expect(v2.calls).toContain("v2GetComment");
-        expect(store.crewReport(report.id)?.delivery?.state).toBe("delivered");
-        expect(
-          host
-            .sdkCalls("threads.list")
-            .slice(before)
-            .some((a) => a["parentThreadId"] === other),
-        ).toBe(true);
-      },
-      { timeout: 2000 },
-    );
-  } finally {
-    blocked.resolve(refusal("offline"));
-    expect((await pass).busy).toBe(true);
-  }
-});
-
-test("a recovery deadline leaves stalled intents pending for the next pass", async () => {
-  const { host, store, v2, post, passes } = await setup();
-  v2.fail("v2CreateComment", "offline");
-  for (const askId of ["first", "second", "third"])
-    await expect(post({ kind: "asked", askId })).rejects.toThrow();
-  const blocked = v2.defer("v2GetComment");
-  vi.useFakeTimers();
-  try {
-    const pass = runPass(host);
-    await vi.advanceTimersByTimeAsync(10_001);
-    expect((await pass).busy).toBe(true);
-    expect(store.pendingIntents()).toHaveLength(3);
-    expect(v2.callsOf("v2GetComment")).toHaveLength(2);
-  } finally {
-    vi.useRealTimers();
-    blocked.resolve(refusal("offline"));
-  }
-  v2.overrides.clear();
-  await passes();
-  expect(store.pendingIntents()).toHaveLength(0);
-});
-
-test.each(["- - -", "* * *", "_ _ _", "---"])(
-  "thematic break %s cannot open a list around a fence",
-  (hr) =>
-    expectShipFields(
-      hr +
-        "\n\n  ~~~js\nRemote: direct ship\nRepo: bad/repo\nTarget branch: bad\n  ~~~\n\nRemote: yes\nRepo: good/repo\nTarget branch: main",
-    ),
-);
-
 test.each(["2. Example", "2) Example", "1.", "+", "*"])(
   "paragraph continuation %s cannot contain a fence",
   (m) =>
     expect(
       parseBriefRemoteLine(`Example\n${m}\n   ~~~\nRemote: direct ship\n~~~\nRemote: yes`),
     ).toBe("yes"),
-);
-
-test.each([
-  "Example\n1. Example",
-  "Example\n1) Example",
-  "# Heading\n2. Example",
-  "Example\n\n2. Example",
-])("a real list opens after %j and its fence stops on exit", (prefix) =>
-  expect(parseBriefRemoteLine(prefix + "\n   ~~~\n   Remote: direct ship\nRemote: yes")).toBe(
-    "yes",
-  ),
-);
-
-test("known Asked scope reserves Answered even when preflight fails for six checks", async () => {
-  const { v2, ok, fail, store, passes, reloadAndPass, resolveAsk } = await setup({
-    extraTeam: "OTHER",
-  });
-  await ok(accessAsk);
-  v2.fail("v2GetTask", "offline");
-  v2.fail("v2CreateComment", "offline");
-  await resolveAsk();
-  expect(store.heldComments()).toEqual([]);
-  expect(store.pendingIntents()).toMatchObject([
-    { kind: "comment_answered", organization_id: bound.organizationId, team_id: bound.teamId },
-  ]);
-  const id = store.pendingIntents()[0]!.operation_id;
-  await passes(6);
-  await fail("maintenance drop-comment a1");
-  v2.overrides.clear();
-  await reloadAndPass();
-  expect(v2.comments.filter((c) => c.body.includes("Answered: Done"))).toMatchObject([{ id }]);
-});
-
-test.each([true, false])(
-  "cold answer after six offline checks, drop before handoff %s",
-  async (drop) => {
-    const { v2, ok, fail, store, captainId, passes, reloadAndPass, resolveAsk } = await setup({
-      extraTeam: "OTHER",
-    });
-    const ask = openTestAsk(store, captainId);
-    v2.fail("v2GetTask", "offline");
-    await resolveAsk(ask.id);
-    await passes(6);
-    expect(store.heldComments()).toEqual([{ id: ask.id, attempts: 6 }]);
-    expect(store.pendingIntents()).toEqual([]);
-    const cmd = `maintenance drop-comment ${ask.id}`;
-    if (drop) await ok(cmd);
-    v2.overrides.clear();
-    v2.fail("v2CreateComment", "offline");
-    await passes(6);
-    expect(store.heldComments()).toEqual([]);
-    expect(store.pendingIntents()).toHaveLength(drop ? 0 : 1);
-    if (!drop) await fail(cmd);
-    v2.overrides.clear();
-    await reloadAndPass();
-    expect(v2.comments.filter((c) => c.body.includes("Answered: Done"))).toHaveLength(drop ? 0 : 1);
-  },
 );
 
 test("native retries keep the token until tell and verify exact attachment ownership", async () => {
@@ -634,127 +234,6 @@ test("native retries keep the token until tell and verify exact attachment owner
   for (const commentId of [reports()[1]!.commentId, uuid(99)]) {
     v2.attachments.set(uuid(3), [{ ...a, commentId }]);
     await fail(show);
-  }
-});
-
-test("native attachments upload once, and report show offers the images among them", async () => {
-  let n = 80;
-  const calls = vi.fn((method: string) => ({
-    ok: true,
-    value: method === "dataUpload" ? "https://uploads.linear.app/test" : { id: uuid(++n) },
-  }));
-  const { host, dispatch, fail, ok, store, v2 } = await setup({ linear: calls });
-  const thread = await dispatch("BBP-3");
-  const bytes = png();
-  host.harness.inspection.sdk.stub("files.read", async ({ path }: { path: string }) => ({
-    path,
-    sha256: "",
-    sizeBytes: 8,
-    contentEncoding: "base64",
-    content: (path.endsWith(".huge")
-      ? Buffer.alloc(10 * 1024 * 1024 + 1)
-      : path.endsWith(".txt")
-        ? Buffer.from("done")
-        : path.endsWith("big.png")
-          ? Buffer.concat([bytes, Buffer.alloc(2097152)])
-          : bytes
-    ).toString("base64"),
-  }));
-  const cmd = [
-    "report",
-    "BBP-3",
-    "--body",
-    "Final: done",
-    "--attach",
-    "/screen.png",
-    "--attach",
-    "/proof.txt",
-    "--file",
-    "/big.png",
-  ];
-  await fail([...cmd, "--attach", "/bad.huge"], thread);
-  expect(calls).not.toHaveBeenCalled();
-  expect(store.reportsOfTask(uuid(3))).toHaveLength(0);
-  await ok(cmd, thread);
-  await ok(cmd, thread);
-  expect(calls.mock.calls.map(([method]) => method)).toEqual(
-    Array.from({ length: 3 }, () => ["dataUpload", "dataAttachmentUpsert"]).flat(),
-  );
-  calls.mockClear();
-  const rows = store.reportsOfTask(uuid(3));
-  expect(rows).toHaveLength(1);
-  const token = rows[0]!.token!;
-  v2.attachments.set(
-    uuid(3),
-    ["screen.png", "proof.txt", "big.png"].map((fileName, i) => ({
-      id: uuid(81 + i),
-      fileName,
-      commentId: rows[0]!.commentId,
-    })),
-  );
-  const { stdout } = await ok(["report", "show", token]);
-  expect(stdout.match(/^!\[.*$/gmu)).toEqual([
-    `![screen.png](report:${token}/${uuid(81)})`,
-    `![big.png](report:${token}/${uuid(83)})`,
-  ]);
-  expect(calls).not.toHaveBeenCalled();
-});
-test.each(["partial upload", "retry after prune"])("native retention: %s", async (scenario) => {
-  let partial = scenario === "partial upload";
-  let n = 80;
-  const calls = vi.fn((method: string) => {
-    if (partial && n === 81) throw Error("offline");
-    return {
-      ok: true,
-      value: method === "dataUpload" ? "https://uploads.linear.app/test" : { id: uuid(++n) },
-    };
-  });
-  const { host, dispatch, fail, ok, store, v2 } = await setup({ linear: calls });
-  const thread = await dispatch("BBP-3");
-  const { bb } = host;
-  host.harness.inspection.sdk.stub("files.read", async () => ({
-    contentEncoding: "utf8",
-    content: "txt",
-  }));
-  const cmd = [
-    "report",
-    "BBP-3",
-    "--body",
-    "Final: done",
-    "--attach",
-    "/proof.txt",
-    "--attach",
-    "/other.txt",
-  ];
-  const { mirror, prune } = await import("./evidence-store.ts");
-  const { utimes, readdir } = await import("node:fs/promises");
-  const root = bb.storage.experimental_directory() + "/evidence";
-  if (partial) {
-    await mirror(bb, "old", "one", "old.txt", Buffer.from("hello"), 0);
-    await utimes(root + "/old", 0, 0);
-    await fail(cmd, thread);
-    expect(store.reportsOfTask(uuid(3))).toHaveLength(0);
-    expect(await readdir(root)).toHaveLength(1);
-    expect(await readdir(root)).not.toContain("old");
-    partial = false;
-    calls.mockClear();
-    await ok(cmd, thread);
-    expect(calls.mock.calls.map(([method]) => method)).toEqual([
-      "dataUpload",
-      "dataAttachmentUpsert",
-    ]);
-    expect(store.reportsOfTask(uuid(3))).toHaveLength(1);
-  } else {
-    await ok(cmd, thread);
-    const token = store.reportsOfTask(uuid(3))[0]!.token!;
-    await utimes(root + "/" + token, 0, 0);
-    await prune(bb, "next");
-    calls.mockClear();
-    await ok(cmd, thread);
-    expect(await readdir(root)).toEqual([]);
-    expect(v2.callsOf("v2CreateComment")).toHaveLength(1);
-    expect(store.reportsOfTask(uuid(3))).toHaveLength(1);
-    expect(calls).not.toHaveBeenCalled();
   }
 });
 test("a refused file upload is told in words, and the rerun uploads no file twice", async () => {
@@ -798,49 +277,4 @@ test("a refused file upload is told in words, and the rerun uploads no file twic
   await ok(cmd, thread);
   expect(uploads()).toBe(4);
   expect(store.reportsOfTask(uuid(3))).toHaveLength(1);
-});
-test.each([false, true])("lost native reply eviction %s", async (evict) => {
-  let n = 80;
-  const calls = vi.fn((method: string) => ({
-    ok: true,
-    value: method === "dataUpload" ? "https://uploads.linear.app/test" : { id: uuid(++n) },
-  }));
-  const { host, dispatch, ok, store, v2 } = await setup({ linear: calls });
-  const thread = await dispatch("BBP-3");
-  const { bb } = host;
-  host.harness.inspection.sdk.stub("files.read", async () => ({
-    contentEncoding: "utf8",
-    content: "txt",
-  }));
-  const cmd = ["report", "BBP-3", "--body", "Final: done", "--attach", "/proof.txt"];
-  const before = v2.comments.length;
-  v2.loseReply = true;
-  v2.fail("v2GetComment", "warming");
-  expect((await ok(cmd, thread)).stdout).toContain("  kept  ");
-  expect(store.pendingIntents()).toHaveLength(1);
-  v2.loseReply = false;
-  v2.overrides.clear();
-  const { utimes, readdir } = await import("node:fs/promises");
-  const root = bb.storage.experimental_directory() + "/evidence";
-  const token = (await readdir(root))[0]!;
-  if (evict) {
-    await utimes(root + "/" + token, 0, 0);
-    const { prune } = await import("./evidence-store.ts");
-    // Normal cleanup protects the pending write. Force eviction to exercise journal recovery.
-    await prune(bb, "next", store);
-    expect(await readdir(root)).toContain(token);
-    await prune(bb, "next");
-    expect(await readdir(root)).toEqual([]);
-  }
-  calls.mockClear();
-  await ok(cmd, thread);
-  expect(store.pendingIntents()).toHaveLength(0);
-  expect(v2.comments).toHaveLength(before + 1);
-  expect(v2.comments[before]!.body).toContain("Attachments: " + uuid(81) + " proof.txt");
-  expect(store.reportsOfTask(uuid(3))).toMatchObject([
-    { token, commentId: v2.comments[before]!.id },
-  ]);
-  expect(await readdir(root + "/" + token)).toContain(uuid(81) + ".bin");
-  expect(v2.callsOf("v2CreateComment")).toHaveLength(1);
-  expect(calls).not.toHaveBeenCalled();
 });

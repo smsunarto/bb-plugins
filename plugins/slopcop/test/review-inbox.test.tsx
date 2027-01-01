@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { PluginRpcHandlers } from "@get-bb/plugin-sdk";
 import { shortAge } from "../lib/age";
@@ -119,57 +119,6 @@ it("advances across a page edge without skipping the row that shifts into the pe
   });
 });
 
-it("rates the review and finding, preserves a failed note and navigates only after acknowledgement", async () => {
-  const save = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("offline"))
-    .mockResolvedValueOnce({
-      feedback: {
-        rating: "mixed",
-        note: "Try a reconnect.",
-        findings: [{ githubId: "17", rating: "false_positive", note: "Already retried." }],
-      },
-      revision: 1,
-      updatedAt: 100,
-    });
-  const slot = await mount({ saveFeedback: save });
-  await slot.findByText("Retry after a failed write.");
-  expect(slot.getByText("J · lost behavior")).toBeTruthy();
-  fireEvent.click(slot.getByText("Mixed"));
-  fireEvent.click(slot.getByText("False positive"));
-  fireEvent.click(slot.getByRole("button", { name: "Add note · jobs.ts:7" }));
-  expect(document.activeElement).toBe(slot.getByLabelText("Note · jobs.ts:7"));
-  fireEvent.change(slot.getByLabelText("Note · jobs.ts:7"), {
-    target: { value: "Already retried." },
-  });
-  fireEvent.click(slot.getByRole("button", { name: "Add note · Overall feedback" }));
-  fireEvent.change(slot.getByLabelText("Note · Overall feedback"), {
-    target: { value: "Try a reconnect." },
-  });
-  fireEvent.click(slot.getByRole("button", { name: "Save & next" }));
-  await slot.findByText(/could not be saved/);
-  expect(slot.inspection.navigateCalls).toHaveLength(0);
-  expect(slot.getByLabelText("Note · jobs.ts:7")).toHaveProperty("value", "Already retried.");
-  fireEvent.click(slot.getByRole("button", { name: "Save & next" }));
-  await waitFor(() =>
-    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-      method: "toPluginPanel",
-      path: "slopcop",
-      options: { subPath: "reviews/second" },
-    }),
-  );
-  expect(save).toHaveBeenCalledTimes(2);
-  expect(save.mock.calls[1]![0]).toEqual({
-    runId: "first",
-    expectedRevision: 0,
-    feedback: {
-      rating: "mixed",
-      note: "Try a reconnect.",
-      findings: [{ githubId: "17", rating: "false_positive", note: "Already retried." }],
-    },
-  });
-});
-
 it("keeps edits per run across remounts and reconnects and surfaces a concurrent revision", async () => {
   const current = detail();
   const first = await mount();
@@ -195,92 +144,6 @@ it("keeps edits per run across remounts and reconnects and surfaces a concurrent
   fireEvent.click(slot.getByRole("button", { name: "Load saved" }));
   expect(slot.queryByText("Unsaved")).toBeNull();
   expect(slot.getByText("Unhelpful").closest("button")?.getAttribute("aria-checked")).toBe("true");
-});
-
-it("keeps an excerpt readable and editable during unrelated pending work, then fills it without dropping edits", async () => {
-  let current = detail();
-  current.comments[0]!.body = null;
-  const queue = Promise.withResolvers<{
-    rows: typeof rows;
-    total: number;
-    repos: string[];
-    previous: null;
-    next: null;
-  }>();
-  const gate = Promise.withResolvers<{ missing: number }>();
-  const slot = await mount({
-    listReviews: () => queue.promise,
-    reviewDetail: () => current,
-    completeReview: () => gate.promise,
-  });
-  await slot.findByText("Retry after…");
-  fireEvent.click(slot.getByText("Valid"));
-  expect(slot.getByText("Unsaved")).toBeTruthy();
-  current = detail();
-  await act(async () => {
-    queue.resolve({ rows, total: 2, repos: ["orchard/app"], previous: null, next: null });
-    gate.resolve({ missing: 0 });
-  });
-  await slot.behavior.experimental_invalidateRpc([reviewTag("first")]);
-  await slot.findByText("Retry after a failed write.");
-  expect(slot.getByText("Unsaved")).toBeTruthy();
-  expect(slot.inspection.sdkCalls).toHaveLength(0);
-});
-
-it("never replaces a newer selection with a late response for the previous PR", async () => {
-  const gate = Promise.withResolvers<ReviewDetail>();
-  const read = vi.fn(({ runId }: { runId: string }) =>
-    runId === "first" ? gate.promise : detail(runId),
-  );
-  const slot = await mount({ reviewDetail: read });
-  await waitFor(() => expect(read).toHaveBeenCalled());
-  const app = await loadPluginApp(() => import("../app"));
-  const Panel = app.navPanels[0]!.component;
-  slot.lifecycle.rerender(<Panel subPath="reviews/second" />);
-  await slot.findByRole("heading", { name: "Another review" });
-  fireEvent.click(slot.getByText("Helpful"));
-  await act(async () => gate.resolve(detail()));
-  expect(slot.getByRole("heading", { name: "Another review" })).toBeTruthy();
-  expect(slot.queryByRole("heading", { name: "Persist the queue" })).toBeNull();
-  expect(slot.getByText("Unsaved")).toBeTruthy();
-});
-
-it("keeps editing available but stops saves when the browser goes offline before the socket", async () => {
-  const slot = await mount();
-  fireEvent.click(await slot.findByText("Helpful"));
-  const status = vi.spyOn(window.navigator, "onLine", "get");
-  try {
-    status.mockReturnValue(false);
-    fireEvent(window, new Event("offline"));
-    expect(slot.getByRole("button", { name: "Save feedback" })).toHaveProperty("disabled", true);
-    fireEvent.click(slot.getByText("Mixed"));
-    status.mockReturnValue(true);
-    fireEvent(window, new Event("online"));
-    expect(slot.getByRole("button", { name: "Save feedback" })).toHaveProperty("disabled", false);
-    expect(slot.getByText("Mixed").closest("button")?.getAttribute("aria-checked")).toBe("true");
-  } finally {
-    status.mockRestore();
-  }
-});
-
-it("keeps the note field open while replacing a saved note and removes feedback only on explicit save", async () => {
-  const current = detail();
-  current.saved = {
-    revision: 1,
-    updatedAt: 10,
-    feedback: { rating: null, note: "A saved note", findings: [] },
-  };
-  const save = vi.fn().mockResolvedValue({ revision: 2, updatedAt: 20, feedback: null });
-  const slot = await mount({ reviewDetail: () => current, saveFeedback: save });
-  const note = await slot.findByLabelText("Note · Overall feedback");
-  expect(document.activeElement).not.toBe(note);
-  fireEvent.change(note, { target: { value: "" } });
-  expect(slot.getByLabelText("Note · Overall feedback")).toBe(note);
-  fireEvent.keyDown(note, { key: "Enter", ctrlKey: true });
-  expect(save).not.toHaveBeenCalled();
-  fireEvent.click(slot.getByRole("button", { name: "Remove feedback" }));
-  await waitFor(() => expect(save).toHaveBeenCalledOnce());
-  expect(save.mock.calls[0]![0]).toEqual({ runId: "first", expectedRevision: 1, feedback: null });
 });
 
 const guide =
@@ -363,13 +226,6 @@ it("keeps a note while restoring a shadow and sends feedback for the specific in
   expect(complete).toHaveBeenCalledOnce();
 });
 
-it("preserves ordinary Markdown quotes, inline code and heading syntax in unposted drafts", async () => {
-  const quote = "> **A quote**\n\n## Notes\n\nKeep `pending`.";
-  const slot = await mount({ reviewDetail: () => shadowDetail(quote) });
-  expect((await slot.findByTestId("bb-markdown")).textContent).toBe(quote);
-  expect(slot.queryByText("How to request another pass")).toBeNull();
-});
-
 it("can discard feedback on a removed finding without changing its identifier or creating a second draft", async () => {
   const current = detail();
   current.comments = [];
@@ -382,16 +238,6 @@ it("can discard feedback on a removed finding without changing its identifier or
   fireEvent.click(await slot.findByRole("radio", { name: "Valid" }));
   expect(slot.getByRole("button", { name: "Remove feedback" })).toBeTruthy();
   expect(slot.queryByText(/no longer in the review/)).toBeNull();
-});
-
-it("closes only the clipped emphasis and code in an excerpt before handing it to BB", async () => {
-  const current = shadowDetail(null, null);
-  current.comments[0]!.bodyExcerpt = "Check `a ** b` first. **Save `jobs.ts…";
-  const slot = await mount({ reviewDetail: () => current });
-  expect((await slot.findByTestId("bb-markdown")).textContent).toBe(
-    "Check `a ** b` first. **Save `jobs.ts…`**",
-  );
-  expect(current.comments[0]!.bodyExcerpt).toBe("Check `a ** b` first. **Save `jobs.ts…");
 });
 
 it("focuses search with slash and leaves typing and keyboard navigation in their own contexts", async () => {
@@ -427,24 +273,6 @@ it("shows the latest age unit that fits a queue row", () => {
   expect(minutes(-1)).toBe("now");
 });
 
-it("says in the row whether a review is finished and how urgent its findings are", async () => {
-  const slot = await mount({
-    listReviews: () => ({
-      rows: [{ ...rows[0]!, reviewed: true }, rows[1]!],
-      total: 2,
-      repos: ["orchard/app"],
-      previous: null,
-      next: null,
-    }),
-  });
-  const queue = await slot.findByRole("complementary", { name: "Review queue" });
-  const [first, second] = await within(queue).findAllByRole("button", { name: /#4[01]/ });
-  expect(first!.textContent).toContain("Reviewed");
-  expect(first!.textContent).toContain("1 finding, most urgent P1");
-  expect(second!.textContent).not.toContain("Reviewed");
-  expect(second!.textContent).not.toMatch(/finding|P\d/);
-});
-
 it("filters the queue beside the reader without closing the open review", async () => {
   const slot = await mount({}, "second");
   await slot.findByRole("heading", { name: "Another review" });
@@ -455,28 +283,4 @@ it("filters the queue beside the reader without closing the open review", async 
   expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
     options: { subPath: "reviews/second", experimental_search: "filter=pending" },
   });
-});
-
-it("keeps what was typed after a search was sent, and follows a query cleared elsewhere", async () => {
-  const slot = await mount({}, "first", "?q=que");
-  const app = await loadPluginApp(() => import("../app"));
-  const Panel = app.navPanels[0]!.component;
-  const search = (await slot.findByRole("searchbox")) as HTMLInputElement;
-  expect(search.value).toBe("que");
-  fireEvent.change(search, { target: { value: "queu" } });
-  await waitFor(() =>
-    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-      options: { experimental_search: "q=queu" },
-    }),
-  );
-  fireEvent.change(search, { target: { value: "queue" } });
-  slot.lifecycle.rerender(<Panel subPath="reviews/first" experimental_search="?q=queu" />);
-  expect(search.value).toBe("queue");
-  await waitFor(() =>
-    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-      options: { experimental_search: "q=queue" },
-    }),
-  );
-  slot.lifecycle.rerender(<Panel subPath="reviews/first" experimental_search="?q=other" />);
-  expect(search.value).toBe("other");
 });

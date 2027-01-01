@@ -4,14 +4,8 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { makeBranch as buildBranch, makeChangeFile } from "../../test/builders.ts";
 import type { Branch, Placement, WorkspaceValue } from "../core/change.ts";
 import { changeKeySchema, stackSummaryTag } from "../core/ids.ts";
-import { workspaceRows, type ChangeFile } from "../core/review.ts";
-import {
-  computeViewedCounts,
-  isBranchReviewed,
-  stackNeighborBranches,
-  summarizeRevisionFiles,
-  walkableStackBranches,
-} from "../core/stack-summary.ts";
+import { type ChangeFile } from "../core/review.ts";
+import { isBranchReviewed, summarizeRevisionFiles } from "../core/stack-summary.ts";
 import { changeDetail, localMatch } from "./review-change.ts";
 import { createStackSummary, withStackSummaryTags } from "./stack-summary.ts";
 import { openStore } from "./store.ts";
@@ -87,70 +81,6 @@ const WORKSPACE: WorkspaceValue = {
     lastFetched: null,
   },
 };
-
-describe("stack-summary core helpers", () => {
-  test("walkableStackBranches orders bottom-first and drops empty non-PR wrappers", () => {
-    const entries = [
-      { key: KEY_TOP, branch: "scott/stack-review", number: null, commits: 0, current: true },
-      { key: KEY_02, branch: "scott/02-wire", number: 102, commits: 5, current: false },
-      { key: KEY_01, branch: "scott/01-core", number: 101, commits: 4, current: false },
-    ];
-    expect(walkableStackBranches(entries).map((entry) => entry.branch)).toEqual([
-      "scott/01-core",
-      "scott/02-wire",
-    ]);
-
-    const navAt01 = stackNeighborBranches(entries, KEY_01);
-    expect(navAt01.index).toBe(0);
-    expect(navAt01.prev).toBeNull();
-    expect(navAt01.next?.branch).toBe("scott/02-wire");
-
-    const navAtTop = stackNeighborBranches(entries, KEY_TOP);
-    expect(navAtTop.index).toBe(-1);
-    expect(navAtTop.next?.branch).toBe("scott/01-core");
-  });
-
-  test("summarizeRevisionFiles and computeViewedCounts separate code, tests, noise, and pure renames", () => {
-    const files = [
-      makeFile("pkg/world.go", "1", 120, 10),
-      makeFile("pkg/moved.go", "2", 0, 0, "renamed"),
-      makeFile("pkg/world_test.go", "3", 200, 5),
-      makeFile("pkg/wire.gen.go", "4", 900, 0),
-      makeFile("pkg/testdata/sample.golden", "5", 500, 0),
-    ];
-    const summary = summarizeRevisionFiles(files);
-    expect(summary.files).toBe(5);
-    expect(summary.categories.code).toEqual({ files: 2, additions: 120, deletions: 10 });
-    expect(summary.categories.test).toEqual({ files: 1, additions: 200, deletions: 5 });
-    expect(summary.categories.generated).toEqual({ files: 1, additions: 900, deletions: 0 });
-    expect(summary.categories.testdata).toEqual({ files: 1, additions: 500, deletions: 0 });
-
-    const counts = computeViewedCounts(summary, [
-      { path: "pkg/world.go", blob: blob("1") },
-      { path: "pkg/world_test.go", blob: blob("3") },
-    ]);
-    expect(counts).toEqual({
-      viewedCode: 1,
-      totalCode: 1,
-      viewedReviewable: 2,
-      totalReviewable: 2,
-      viewedTotal: 2,
-    });
-  });
-
-  test("workspaceRows sets stacked baseRef to the branch directly below when no PR exists", () => {
-    const rows = workspaceRows({
-      hostId: "host-a",
-      workspace: WORKSPACE,
-      forgeOf: () => undefined,
-      listed: false,
-    });
-    const byBranch = new Map(rows.map((row) => [row.branch, row.baseRef]));
-    expect(byBranch.get("scott/stack-review")).toBe("scott/02-wire");
-    expect(byBranch.get("scott/02-wire")).toBe("scott/01-core");
-    expect(byBranch.get("scott/01-core")).toBe("origin/main");
-  });
-});
 
 describe("store + createStackSummary", () => {
   test("setViewedBatch, revisionSummary, stackOf real commits, and background stack fill", async () => {

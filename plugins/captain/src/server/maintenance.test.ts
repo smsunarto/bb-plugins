@@ -150,51 +150,6 @@ test("operator decisions bind the entire scope and survive reload without touchi
   expect(snapshot()).toEqual(before);
 });
 
-test("expiry and a running recovery fail closed", async () => {
-  const { host, run, as, rpc } = await captainSession();
-  await as(["maintenance", "on"]);
-  const expiresAt = host.now() + 1000;
-  const open = (action: string) =>
-    run([
-      "maintenance",
-      "decision",
-      "open",
-      "--action",
-      action,
-      "--incident",
-      "INC",
-      "--head",
-      "a".repeat(40),
-      "--expires",
-      String(expiresAt),
-      "--json",
-    ]);
-  const scope = async (action: string) => {
-    const { id, head, incident } = JSON.parse((await open(action)).stdout);
-    return { id, head, incident, action, expiresAt };
-  };
-  const rejected = await scope("resume-cutover");
-  const resume = await scope("resume-cutover");
-  await host.reload();
-  await rpc("answerMaintenance", { ...rejected, answer: "rejected" });
-  host.setNow(expiresAt + 1);
-  for (const answer of ["approved", "rejected"])
-    await expect(rpc("answerMaintenance", { ...resume, answer })).rejects.toThrow(/expired/);
-  expect(await rpc("maintenanceStatus")).toMatchObject({
-    decisions: [{ state: "expired" }, { state: "rejected" }],
-  });
-  const off = async () =>
-    expect((await as(["maintenance", "off"])).stderr).toContain("in progress");
-  await host.server.store.recovery.exclusive(off);
-  expect(host.server.store.maintenance().enabled).toBe(true);
-  expect(
-    host
-      .database()
-      .prepare("SELECT event FROM maintenance_decision_audit WHERE id=?")
-      .all(resume.id),
-  ).toEqual([{ event: "open" }]);
-});
-
 test("a second freeze cannot revive an interrupted operator decision", async () => {
   const { host, as, run, rpc } = await captainSession();
   await as(["maintenance", "on"]);
@@ -243,25 +198,4 @@ test("a second freeze cannot revive an interrupted operator decision", async () 
   expect(
     JSON.parse((await run(["maintenance", "decision", "list", "--json"])).stdout),
   ).toMatchObject([{ id, state: "cancelled" }]);
-});
-
-test("status selects active decisions and ten recent rows while list retains history", async () => {
-  const { host, as, run, rpc } = await captainSession();
-  await as(["maintenance", "on"]);
-  const insert = host.database().prepare("INSERT INTO maintenance_decisions VALUES(?,?,?,?,?,?)");
-  for (let i = 0; i < 16; i++)
-    insert.run(
-      String(i),
-      "INC",
-      "rollback",
-      "a".repeat(40),
-      host.now() + (i === 1 ? -1 : 1000),
-      i < 2 || i === 15 ? "open" : "rejected",
-    );
-  const ids = ["15", "14", "13", "12", "11", "10", "9", "8", "7", "6", "0"];
-  expect(host.server.store.decisions(host.now(), true).map((d) => d.id)).toEqual(ids);
-  expect(await rpc("maintenanceStatus")).toMatchObject({ decisions: ids.map((id) => ({ id })) });
-  expect(
-    JSON.parse((await run(["maintenance", "decision", "list", "--json"])).stdout),
-  ).toHaveLength(16);
 });

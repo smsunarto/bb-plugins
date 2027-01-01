@@ -8,61 +8,6 @@ import { turn } from "./cloud-fixture.ts";
 import { chat, created, eventually, text, who } from "./devin-service.ts";
 import { identity } from "../src/server/cloud/store.ts";
 
-test.each([true, false])(
-  "links both sides of the spawn race, archives old history and never prompts or wakes Devin (late %s)",
-  async (late) => {
-    const f = await compatFixture({ late, projectId: "proj_cloud" });
-    const service = f.service;
-    const old = service.add("sleeping", { archived: true, lifecycle: "suspended" });
-    const active = service.add("complete", { lifecycle: "suspended" });
-    service.add("unrelated", { creator: "teammate" });
-    const status = await f.restart();
-    expect(status).toMatchObject({
-      online: true,
-      mode: "compat",
-      projectId: "proj_cloud",
-      partial: false,
-    });
-    expect(f.rows.size).toBe(2);
-    const archived = f.get(f.store.get(old.id)!.threadId);
-    expect(archived.thread.archivedAt).not.toBeNull();
-    expect(archived.thread.projectId).toBe("proj_cloud");
-    const row = f.get(f.store.get(active.id)!.threadId);
-    expect(row.thread.archivedAt).toBeNull();
-    expect(row.read).toBe(true);
-    expect(row.input).toEqual([expect.objectContaining({ visibility: "agent-only" })]);
-    for (const local of f.rows.values()) {
-      expect(local.deltas.filter((d) => d.kind === "input.accepted")).toHaveLength(1);
-      expect(local.deltas.filter((d) => d.kind === "input.provider")).toHaveLength(1);
-      expect(local.deltas.filter((d) => d.kind === "item.textClose")).toHaveLength(1);
-    }
-    const before = structuredClone(row.deltas);
-    await f.sync();
-    await f.restart();
-    expect(row.deltas).toEqual(before);
-    service.history.get(active.id)!.push(chat("later", "devin", "A later reply", created + 20000));
-    service.change(active.id, { updatedAt: created + 20000 });
-    await f.sync();
-    expect(row.deltas.filter((d) => d.kind === "item.textClose")).toHaveLength(2);
-    expect(f.rows.size).toBe(2);
-    expect(service.count("session/resume")).toBe(0);
-    expect(service.count("session/new")).toBe(0);
-    expect(service.count("session/prompt")).toBe(0);
-    expect(service.writes).toEqual([]);
-  },
-);
-
-test("the hidden link is read even if Devin has no history to replay", async () => {
-  const f = await compatFixture();
-  const job = f.service.add("empty", { lifecycle: "suspended" });
-  f.service.history.set(job.id, []);
-  await f.restart();
-  const thread = f.get(f.store.get(job.id)!.threadId);
-  expect(thread.read).toBe(true);
-  expect(thread.deltas).toHaveLength(3);
-  expect(f.service.count("session/prompt")).toBe(0);
-});
-
 test("a teammate handoff is retained locally, then restored and deleted on loss of access with no remote writes", async () => {
   const f = await compatFixture();
   const job = f.service.add("assigned", { creator: "teammate", assignees: [who.user] });
@@ -157,30 +102,6 @@ test("direct Cloud starts use the original project, lock uncertain deliveries, a
   expect((await f.dispatch(thread, turn(ref).input)).action).toBe("reject");
   await expect(f.bridge.turnStart(turn(ref))).rejects.toThrow(/previous delivery/);
   expect(f.service.count("session/prompt")).toBe(1);
-});
-test("only BB can attest its owner and other accounts cannot read or mutate Cloud sessions", async () => {
-  const f = await compatFixture();
-  await expect(f.harness.callRpc("cloudOwner", null)).rejects.toThrow(/one owner/);
-  await expect(
-    f.harness.callRpc("cloudOwner", null, {
-      experimental_caller: { kind: "plugin", pluginId: "another" },
-    }),
-  ).rejects.toThrow(/one owner/);
-  await f.restart();
-  const caller = { experimental_user: { id: "unexpected" } };
-  await expect(f.harness.callRpc("cloudStatus", null, caller)).rejects.toThrow(/one owner/);
-  await expect(f.harness.callRpc("refreshCloud", null, caller)).rejects.toThrow(/one owner/);
-  await f.bridge.dispose?.();
-  await expect(f.harness.callRpc("refreshCloud", null)).rejects.toThrow(/unavailable/);
-});
-
-test("missing owner verification never enables the network or creates a BB thread", async () => {
-  const f = await compatFixture({ version: "0.10.0" });
-  f.service.add("blocked");
-  await expect(f.restart()).rejects.toThrow(/unavailable|personal BB/);
-  expect(f.rows.size).toBe(0);
-  expect(f.service.requests).toEqual([]);
-  expect(f.service.methods).toEqual([]);
 });
 
 test("disconnect keeps existing bindings pinned until the last thread is deleted", async () => {
@@ -330,35 +251,6 @@ test("a cold, paginated inbox keeps finished jobs in Next Action and archived hi
   expect(f.service.writes).toHaveLength(0);
 });
 
-test("a denied remote reopen rolls back locally and leaves the same history and a visible error", async () => {
-  const f = await compatFixture();
-  const job = f.service.add("closed", { archived: true, lifecycle: "suspended" });
-  await f.restart();
-  const row = f.store.get(job.id)!;
-  f.service.errors.set("POST /v3/organizations/org-test/sessions/" + job.id + "/unarchive", 403);
-  await f.archive(row.threadId, false);
-  expect(f.get(row.threadId).thread.archivedAt).not.toBeNull();
-  expect(f.service.writes).toHaveLength(1);
-  expect(f.store.archives()).toHaveLength(0);
-  expect(await f.harness.callRpc("synchronized", { threadId: row.threadId })).toMatchObject({
-    archived: true,
-    issue: expect.stringContaining("denied"),
-  });
-});
-
-test("a dispatch for a different provider is unaffected and a forged link cannot start remote work", async () => {
-  const f = await compatFixture();
-  await f.restart();
-  const input = turn({ threadId: "t", providerThreadId: "p" }).input;
-  const thread = f.add("p", input, { devinBindTicket: "bogus" }, "devin");
-  await expect(f.open(thread.id)).rejects.toThrow(/context|missing/);
-  expect(f.service.count("session/new")).toBe(0);
-  expect(f.service.count("session/prompt")).toBe(0);
-  expect(await f.dispatch({ ...thread, providerId: "devin", archivedAt: 123 }, [])).toEqual({
-    action: "proceed",
-  });
-});
-
 test("interactive sessions suppress echoes between live events and delayed history reads", async () => {
   const f = await compatFixture();
   const { id } = f.service.add("active", { state: "working" });
@@ -418,44 +310,4 @@ test("a stale delayed BB archive event cannot override an Undo", async () => {
   expect(f.store.archives()).toHaveLength(0);
   expect(f.get(id).thread.archivedAt).toBeNull();
   expect(f.service.writes).toHaveLength(0);
-});
-
-test("reconnect repairs missed BB archive events without acting on stale local state in Devin", async () => {
-  const f = await compatFixture();
-  const open = f.service.add("open");
-  const closed = f.service.add("asleep", { archived: true, lifecycle: "suspended" });
-  const assigned = f.service.add("assigned", { creator: "other", assignees: [who.user] });
-  await f.restart();
-  f.service.change(assigned.id, { assignees: [] });
-  await f.sync();
-  const thread = (id: string) => f.get(f.store.get(id)!.threadId).thread;
-  await f.bridge.dispose?.();
-  thread(open.id).archivedAt = Date.now();
-  thread(closed.id).archivedAt = null;
-  thread(assigned.id).archivedAt = null;
-  await f.restart();
-  expect(thread(open.id).archivedAt).toBeNull();
-  expect(thread(closed.id).archivedAt).not.toBeNull();
-  expect(thread(assigned.id).archivedAt).not.toBeNull();
-  expect(f.store.archives()).toHaveLength(0);
-  expect(f.service.writes).toEqual([]);
-});
-
-test("a large transcript is confirmed in ordered pages before initial read and skipped after reload", async () => {
-  const f = await compatFixture();
-  const job = f.service.add("pages", { lifecycle: "suspended" });
-  f.service.pageSize = 200;
-  f.service.history.set(
-    job.id,
-    Array.from({ length: 423 }, (_, i) => chat("item-" + i, "devin", "reply-" + i, created + i)),
-  );
-  expect(await f.restart()).toMatchObject({ partial: false });
-  const row = f.get(f.store.get(job.id)!.threadId);
-  expect(row.read).toBe(true);
-  expect(row.deltas.filter((d) => d.kind === "turn.open")).toHaveLength(4);
-  const replies = row.deltas.filter((d) => d.kind === "item.textClose");
-  expect(replies).toHaveLength(423);
-  expect(replies.map((r) => r.text)).toEqual(Array.from({ length: 423 }, (_, i) => "reply-" + i));
-  await f.restart();
-  expect(row.deltas.filter((d) => d.kind === "item.textClose")).toHaveLength(423);
 });

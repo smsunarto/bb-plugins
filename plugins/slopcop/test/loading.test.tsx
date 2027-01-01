@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
+import { mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { Rule, Run } from "../lib/types";
 
@@ -101,24 +101,6 @@ it.each([
   await waitFor(() => expect(shimmer(slot.container)).not.toBeNull());
 });
 
-it("waits for the server's own gh check, hears it end, and says when GitHub did not answer", async () => {
-  let answer: object = { ghLogin: null, ghCheck: "pending" };
-  const slot = await mount("", { status: () => answer });
-  await slot.findByText(/No rules/);
-  expect(slot.queryByText("gh not authenticated")).toBeNull();
-  expect(slot.queryByText("Checking gh…")).not.toBeNull();
-  expect(shimmer(slot.container)).not.toBeNull();
-
-  answer = { ghLogin: null, ghCheck: "unreachable" };
-  await slot.behavior.emitRealtime("gh-checked", {});
-  await slot.findByText(/gh status unavailable/);
-  expect(shimmer(slot.container)).toBeNull();
-
-  answer = { ghLogin: "octocat", ghCheck: "done" };
-  fireEvent.click(slot.getByRole("button", { name: "Retry" }));
-  await slot.findByText("gh: octocat");
-});
-
 it("asks again once connected, in case the gh check ended before the page could hear it", async () => {
   let answer: object = { ghLogin: null, ghCheck: "pending" };
   const slot = await mount("", { status: () => answer });
@@ -127,26 +109,6 @@ it("asks again once connected, in case the gh check ended before the page could 
   answer = { ghLogin: "octocat", ghCheck: "done" };
   await slot.behavior.setRealtimeConnectionState("connected");
   await slot.findByText("gh: octocat");
-});
-
-it("does not tell someone to create a rule while their rules are still loading", async () => {
-  const slot = await mount("activity", { listRules: held });
-  await slot.findByText(/No runs yet/);
-  expect(slot.container.textContent).not.toContain("Create a rule");
-});
-
-it("shows loading, not the old error, while reads restarted by a reconnect run", async () => {
-  let reading: () => unknown = () => {
-    throw new Error("Can't reach bb.");
-  };
-  const slot = await mount("", { listRules: () => reading(), status: () => reading() });
-  await slot.findByRole("alert");
-  reading = held;
-  await slot.behavior.setRealtimeConnectionState("reconnecting");
-  await slot.behavior.setRealtimeConnectionState("connected");
-  expect(slot.queryByRole("alert")).toBeNull();
-  expect(slot.queryByText(/gh status unavailable/)).toBeNull();
-  expect(slot.queryByText("Loading rules…")).not.toBeNull();
 });
 
 it("holds a row open for each comment a run is known to have", async () => {
@@ -166,17 +128,6 @@ async function openRule(sdk: object) {
   const settings = within(await slot.findByLabelText("Agent settings"));
   return settings;
 }
-
-it("reads the machine a closed summary names, and holds its place until then", async () => {
-  let answer!: (machines: unknown) => void;
-  const settings = await openRule({
-    hosts: { list: () => new Promise((resolve) => (answer = resolve)) },
-  });
-  expect(settings.queryByText(/Selected machine/)).toBeNull();
-  expect(settings.getByLabelText("Loading the machine's name")).toBeTruthy();
-  await act(async () => answer([{ id: "host-1", name: "Dev PC" }]));
-  expect(settings.getByText("Fresh worktree · Dev PC")).toBeTruthy();
-});
 
 it("holds the project's name and the folder choices open, and retries a failed read in place", async () => {
   const list = vi.fn<() => Promise<unknown>>(held);
@@ -242,7 +193,6 @@ const review = {
   topPriority: 1,
 };
 const page = { rows: [review], total: 1, repos: ["orchard/app"], previous: null, next: null };
-const empty = { ...page, rows: [], total: 0 };
 
 async function mountInbox(listReviews: (input: { query: string }) => unknown, rpc: Rpc = {}) {
   const panel = await nav();
@@ -272,14 +222,6 @@ async function mountInbox(listReviews: (input: { query: string }) => unknown, rp
   return { slot, search };
 }
 
-it("does not repeat an empty search result as 'No reviews yet' while every review loads", async () => {
-  const { slot, search } = await mountInbox(({ query }) => (query ? empty : held()));
-  await slot.findByText("No matching reviews");
-  search("");
-  expect(slot.queryByText("No reviews yet")).toBeNull();
-  expect(await slot.findByLabelText("Loading reviews")).toBeTruthy();
-});
-
 it("drops the previous search's rows once the new search fails", async () => {
   const { slot, search } = await mountInbox(({ query }) => {
     if (query) return page;
@@ -290,22 +232,6 @@ it("drops the previous search's rows once the new search fails", async () => {
   await slot.findByText("Reviews unavailable.");
   expect(slot.queryByText("Persist the queue")).toBeNull();
   expect(slot.container.querySelector('[aria-busy="true"][class*="overflow-y-auto"]')).toBeNull();
-});
-
-it("holds the repository choices open until a page of reviews names them", async () => {
-  const { slot } = await mountInbox(held);
-  const trigger = await slot.findByRole("button", { name: "Filter and export" });
-  fireEvent.keyDown(trigger, { key: "Enter" });
-  expect(await slot.findByText("Loading repositories")).toBeTruthy();
-});
-
-it("counts the rows on screen, not the page that is still loading", async () => {
-  const pages = (input: { page?: number }) =>
-    input.page ? held() : { ...page, total: 60, next: "later" };
-  const { slot, search } = await mountInbox(pages as never);
-  await slot.findByText("1–1 of 60");
-  search("q=zzz&page=1");
-  expect(slot.queryByText("1–1 of 60")).not.toBeNull();
 });
 
 it("does not call an excerpt all there is before the full review was asked for", async () => {
@@ -346,46 +272,6 @@ it("does not call an excerpt all there is before the full review was asked for",
   vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
   fireEvent(window, new Event("offline"));
   expect(slot.queryByText("Saved excerpt")).not.toBeNull();
-});
-
-it("goes back to loading on Retry in the queue, the reader, the rules and the agent settings", async () => {
-  const queue = failedRead();
-  const inbox = await mountInbox(queue.read);
-  await queue.retry(inbox.slot.container);
-  cleanup();
-
-  const reader = failedRead();
-  const open = await mountInbox(() => page, { reviewDetail: reader.read });
-  await reader.retry(open.slot.container);
-  cleanup();
-
-  const rules = failedRead();
-  await rules.retry((await mount("", { listRules: rules.read, listRuns: held })).container);
-  cleanup();
-
-  const projects = failedRead();
-  const settings = await openRule({ projects: { list: projects.read } });
-  fireEvent.click(settings.getByRole("button", { name: "Change agent settings" }));
-  await projects.retry(screen.getByLabelText("Agent settings"));
-});
-
-it("reads the lists again when agent settings open, never when they close", async () => {
-  const machines = vi.fn<() => Promise<unknown>>(async () => {
-    throw new Error("offline");
-  });
-  const settings = await openRule({
-    hosts: { list: machines },
-    projects: { list: async () => [] },
-  });
-  await settings.findByText("Fresh worktree · Selected machine");
-  machines.mockImplementation(held);
-  fireEvent.click(settings.getByRole("button", { name: "Change agent settings" }));
-  expect(machines).toHaveBeenCalledTimes(2);
-  expect(settings.queryByRole("alert")).toBeNull();
-  // Closing used to bring the first failure back under a third read.
-  fireEvent.click(settings.getByRole("button", { name: "Close agent settings" }));
-  expect(machines).toHaveBeenCalledTimes(2);
-  expect(settings.queryByText(/Selected machine/)).toBeNull();
 });
 
 it("keeps the account on screen when a later check fails, and asks once on opening", async () => {

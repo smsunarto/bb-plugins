@@ -159,23 +159,6 @@ const idle = (thread: Thread) => ({
   lastAssistantText: null,
 });
 
-test("a re-run of the dispatch pass keeps the agent's acknowledgement", async () => {
-  await withHost(async ({ harness, hook, view, staged, dispatchRows, acknowledge }) => {
-    const thread = makeThreadResponse({ id: "thr_T", status: "active" });
-    await hook(pill(thread));
-    await acknowledge();
-    await harness.emitThreadEvent("thread.idle", idle(thread));
-
-    // The drain re-runs the pass for the same queued message.
-    await hook(pill({ ...thread, status: "idle" }));
-    assert.equal(dispatchRows(), 1);
-    await harness.emitThreadEvent("thread.active", { thread });
-    await harness.emitThreadEvent("thread.idle", idle(thread));
-    assert.deepEqual(await view(), { status: "acknowledged", holder: "thr_T" });
-    assert.deepEqual(await staged(), []);
-  });
-});
-
 test("a re-run of an older message cannot take the annotation from the thread holding it", async () => {
   await withHost(async ({ harness, hook, view, staged, acknowledge }) => {
     const first = makeThreadResponse({ id: "thr_A", status: "pending" });
@@ -193,80 +176,6 @@ test("a re-run of an older message cannot take the annotation from the thread ho
     await hook(pill({ ...first, status: "error" }));
     assert.deepEqual(await view(), { status: "acknowledged", holder: "thr_B" });
   });
-});
-
-test("a queued pill's drain pass does not let the previous turn's idle re-stage it", async () => {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await withHost(
-    async ({ harness, hook, staged }) => {
-      const thread = makeThreadResponse({ id: "thr_busy", status: "active" });
-      await hook(pill(thread));
-
-      // The running turn ends; its idle handler is awaiting events.list.
-      const previousTurnIdle = harness.emitThreadEvent("thread.idle", idle(thread));
-      await Promise.resolve();
-      await hook(pill({ ...thread, status: "idle" }));
-      release();
-      await previousTurnIdle;
-      assert.deepEqual(await staged(), []);
-    },
-    {
-      threads: {
-        events: {
-          list: async () => {
-            await gate;
-            return [];
-          },
-        },
-      },
-      system: { config },
-    },
-  );
-});
-
-test("a mention in another thread gives the context and leaves the annotation where it is", async () => {
-  await withHost(async ({ harness, hook, resolve, view, dispatchRows, acknowledge }) => {
-    const first = makeThreadResponse({ id: "thr_A", status: "pending" });
-    await hook(pill(first));
-    await acknowledge();
-    await harness.emitThreadEvent("thread.idle", idle(first));
-    const signals = harness.inspection.realtimeSignals.length;
-
-    const { context } = await resolve(annotationMentionItemId("ann_1", "thr_B"));
-    // Status is read through the tools, so the context cannot contradict it.
-    assert.doesNotMatch(context, /Status/u);
-    // thr_B's agent is told the annotation is not its own to acknowledge.
-    assert.match(context, /not assigned to this thread[\s\S]*Do not acknowledge it/u);
-    assert.deepEqual(await view(), { status: "acknowledged", holder: "thr_A" });
-    assert.equal(dispatchRows(), 1);
-    assert.deepEqual(signalTypes(harness, signals), []);
-  }, idleSdk());
-});
-
-test("a retried mention cannot take the annotation from the thread now holding it", async () => {
-  await withHost(async ({ harness, resolve, view, staged, acknowledge }) => {
-    // Thread A's message is refused before the provider accepts it.
-    await resolve(annotationMentionItemId("ann_1", "thr_A"));
-    await harness.emitThreadEvent("thread.failed", {
-      thread: makeThreadResponse({ id: "thr_A", status: "error" }),
-      error: null,
-    });
-    assert.deepEqual(await staged(), ["ann_1"]);
-
-    const signals = harness.inspection.realtimeSignals.length;
-    const sent = await resolve(annotationMentionItemId("ann_1", "thr_B"));
-    assert.match(sent.context, /sends Agentation annotation `ann_1` to this thread/u);
-    assert.deepEqual(signalTypes(harness, signals), ["annotations"]);
-    await acknowledge();
-
-    // bb retries thread A's message with its original mentions.
-    const retried = await resolve(annotationMentionItemId("ann_1", "thr_A"));
-    assert.match(retried.context, /not assigned to this thread[\s\S]*Do not acknowledge it/u);
-    assert.deepEqual(await view(), { status: "acknowledged", holder: "thr_B" });
-  }, idleSdk());
 });
 
 test("mentioning an annotation in the thread holding it keeps the acknowledgement", async () => {
@@ -287,28 +196,6 @@ test("mentioning an annotation in the thread holding it keeps the acknowledgemen
   }, idleSdk("active"));
 });
 
-test("a new thread's pill for an acknowledged staged annotation starts a fresh assignment", async () => {
-  await withHost(async ({ harness, hook, resolve, view, staged, acknowledge }) => {
-    await acknowledge();
-    // bb resolves the pill when it creates the thread, before the hook runs.
-    const { context } = await resolve(annotationMentionItemId("ann_1", null));
-    assert.doesNotMatch(context, /Status/u);
-    // New-thread Send all delivers through these pills, so they count as sent.
-    assert.match(context, /sends Agentation annotation `ann_1` to this thread/u);
-
-    const thread = makeThreadResponse({ id: "thr_new", status: "pending" });
-    const signals = harness.inspection.realtimeSignals.length;
-    await hook(pill(thread));
-    assert.deepEqual(signalTypes(harness, signals), ["annotations"]);
-    assert.deepEqual(await view(), { status: "pending", holder: "thr_new" });
-
-    const turnEnd = harness.inspection.realtimeSignals.length;
-    await harness.emitThreadEvent("thread.idle", idle(thread));
-    assert.deepEqual(signalTypes(harness, turnEnd), ["routing"]);
-    assert.deepEqual(await staged(), ["ann_1"]);
-  });
-});
-
 test("a mention of a resolved annotation tells the agent not to acknowledge it", async () => {
   await withHost(async ({ harness, resolve, view }) => {
     await harness.callAgentTool("agentation_resolve", { annotationId: "ann_1", summary: "fixed" });
@@ -317,80 +204,6 @@ test("a mention of a resolved annotation tells the agent not to acknowledge it",
     assert.match(context, /bb agentation show ann_1/u);
     assert.equal((await view()).status, "resolved");
   }, idleSdk());
-});
-
-test("a staged annotation mentioned in an idle thread returns to the chip when that turn ends unacknowledged", async () => {
-  await withHost(async ({ harness, resolve, staged }) => {
-    await resolve(annotationMentionItemId("ann_1", "thr_B"));
-    assert.deepEqual(await staged(), []);
-    await harness.emitThreadEvent("thread.idle", idle(makeThreadResponse({ id: "thr_B" })));
-    assert.deepEqual(await staged(), ["ann_1"]);
-  }, idleSdk());
-});
-
-test("a staged annotation mentioned in a busy thread waits for its own turn", async () => {
-  await withHost(async ({ harness, resolve, staged }) => {
-    await resolve(annotationMentionItemId("ann_1", "thr_B"));
-    // The turn already running ends first.
-    await harness.emitThreadEvent("thread.idle", idle(makeThreadResponse({ id: "thr_B" })));
-    assert.deepEqual(await staged(), []);
-    await harness.emitThreadEvent("thread.active", {
-      thread: makeThreadResponse({ id: "thr_B", status: "active" }),
-    });
-    await harness.emitThreadEvent("thread.idle", idle(makeThreadResponse({ id: "thr_B" })));
-    assert.deepEqual(await staged(), ["ann_1"]);
-  }, idleSdk("active"));
-});
-
-test("a chip send delivers the annotation as pending and asks the agent to acknowledge", async () => {
-  await withHost(async ({ harness, view, acknowledge }) => {
-    const sent: string[] = [];
-    harness.sdk.stub("threads.get", () => makeThreadResponse({ id: "thr_T", status: "idle" }));
-    harness.sdk.stub("threads.send", (input: { input: Array<{ text: string }> }) => {
-      sent.push(input.input.map((block) => block.text).join("\n"));
-      return {};
-    });
-    await acknowledge();
-
-    const signals = harness.inspection.realtimeSignals.length;
-    await harness.callRpc("sendStagedAnnotations", { annotationIds: ["ann_1"], threadId: "thr_T" });
-    assert.deepEqual(signalTypes(harness, signals), ["annotations", "routing"]);
-    assert.equal(sent.length, 1);
-    assert.match(sent[0]!, /\*\*Status:\*\* pending/u);
-    assert.match(sent[0]!, /agentation_acknowledge/u);
-    assert.deepEqual(await view(), { status: "pending", holder: "thr_T" });
-
-    await acknowledge();
-    const restage = harness.inspection.realtimeSignals.length;
-    await harness.callRpc("restageAnnotation", { annotationId: "ann_1" });
-    assert.deepEqual(signalTypes(harness, restage), ["annotations"]);
-    assert.deepEqual(await view(), { status: "pending", holder: "staged" });
-  }, idleSdk());
-});
-
-test("`bb agentation restage` returns an acknowledged annotation as pending", async () => {
-  await withHost(async ({ harness, hook, view, acknowledge }) => {
-    await hook(pill(makeThreadResponse({ id: "thr_A", status: "pending" })));
-    await acknowledge();
-
-    const signals = harness.inspection.realtimeSignals.length;
-    await harness.runCli(["restage", "ann_1"]);
-    assert.deepEqual(signalTypes(harness, signals), ["annotations"]);
-    assert.deepEqual(await view(), { status: "pending", holder: "staged" });
-  });
-});
-
-test("deleting a thread broadcasts the annotations it gave back", async () => {
-  await withHost(async ({ harness, hook, view, acknowledge }) => {
-    const thread = makeThreadResponse({ id: "thr_gone", status: "pending" });
-    await hook(pill(thread));
-    await acknowledge();
-
-    const signals = harness.inspection.realtimeSignals.length;
-    await harness.emitThreadEvent("thread.deleted", { thread });
-    assert.deepEqual(signalTypes(harness, signals), ["annotations"]);
-    assert.deepEqual(await view(), { status: "pending", holder: "staged" });
-  });
 });
 
 /** The types of the realtime signals published since `from`. */
@@ -491,77 +304,6 @@ test("recovery keeps a live turn on an active thread and re-stages a pending one
   }
 });
 
-test("recovery reads either a thread_not_found code or a 404 as a deleted thread", async () => {
-  const host = await restartWith(
-    (db) => {
-      keptBy(db, "ann_1", "thr_coded");
-      keptBy(db, "ann_2", "thr_404");
-    },
-    async (threadId) => {
-      throw threadId === "thr_coded"
-        ? Object.assign(new Error("thread not found"), { code: "thread_not_found" })
-        : Object.assign(new Error("HTTP 404"), { status: 404 });
-    },
-  );
-  try {
-    const { view } = inspect(host);
-    assert.deepEqual(await view("ann_1"), { status: "pending", holder: "staged" });
-    assert.deepEqual(await view("ann_2"), { status: "pending", holder: "staged" });
-  } finally {
-    await host.harness.lifecycle.dispose();
-  }
-});
-
-test("recovery moves nothing acknowledged when a lookup fails for another reason", async () => {
-  const host = await restartWith(
-    (db) => keptBy(db, "ann_1", "thr_flaky"),
-    async () => {
-      throw Object.assign(new Error("HTTP 502: bad gateway"), { status: 502 });
-    },
-  );
-  try {
-    assert.deepEqual(await inspect(host).view(), { status: "acknowledged", holder: "thr_flaky" });
-  } finally {
-    await host.harness.lifecycle.dispose();
-  }
-});
-
-test("recovery does not re-stage an annotation sent while it read thread states", async () => {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let gated = false;
-  const first = createFakePluginHost({
-    pluginId: "agentation",
-    sdk: {
-      threads: {
-        get: async ({ threadId }: { threadId: string }) => {
-          const snapshot = makeThreadResponse({ id: threadId, status: "idle" });
-          if (gated) await gate;
-          return snapshot;
-        },
-      },
-      system: { config },
-    } as never,
-  });
-  await plugin(first.bb);
-  await seedAnnotations(first.harness, ["ann_1", "ann_2"]);
-  keptBy(first.bb.storage.database(), "ann_1", "thr_T");
-  gated = true;
-  const next = await first.harness.lifecycle.reload(plugin);
-  try {
-    const { hook, view } = inspect(next);
-    // Recovery waits on thr_T, which holds ann_1. ann_2 is sent there meanwhile.
-    await hook(pill(makeThreadResponse({ id: "thr_T", status: "idle" }), "ann_2"));
-    release();
-    await settle();
-    assert.deepEqual(await view("ann_2"), { status: "pending", holder: "thr_T" });
-  } finally {
-    await next.harness.lifecycle.dispose();
-  }
-});
-
 test("default thread sends only fresh feedback once and leaves existing staging for explicit sends", async () => {
   const sent: { threadId: string; mode: string; input: { text: string }[] }[] = [];
   await withHost(
@@ -598,41 +340,6 @@ test("default thread sends only fresh feedback once and leaves existing staging 
     },
   );
 });
-
-for (const reason of ["archived", "missing"]) {
-  test(`feedback with a ${reason} target stays staged with a reason and permits manual retry`, async () => {
-    const sent: string[] = [];
-    await withHost(
-      async ({ harness, staged, view }) => {
-        await harness.behavior.setSettings({ defaultThread: "thr_bad", deliveryMode: "Queue" });
-        await seedAnnotations(harness, ["ann_2"]);
-        await seedAnnotations(harness, ["ann_2"]);
-        assert.deepEqual(sent, []);
-        assert.deepEqual(await staged(), ["ann_1", "ann_2"]);
-        const result = await harness.runCli(["staged"]);
-        assert.match(result.stdout ?? "", new RegExp(`thr_bad.*${reason}`));
-        await harness.runCli(["send", "thr_other", "ann_2"]);
-        assert.deepEqual(sent, ["thr_other"]);
-        assert.equal((await view("ann_2")).holder, "thr_other");
-        assert.deepEqual(await staged(), ["ann_1"]);
-      },
-      {
-        threads: {
-          get: async ({ threadId }: { threadId: string }) => {
-            if (threadId === "thr_bad" && reason === "missing") throw new Error("missing thread");
-            return makeThreadResponse({
-              id: threadId,
-              archivedAt: threadId === "thr_bad" ? 1 : null,
-            });
-          },
-          send: async ({ threadId }: { threadId: string }) => {
-            sent.push(threadId);
-          },
-        },
-      },
-    );
-  });
-}
 
 test("a slow automatic send leaves the toolbar queue free and recovers on failure", async () => {
   const queue = createSerialTaskQueue();

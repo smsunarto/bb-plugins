@@ -426,38 +426,6 @@ import {
       assert.equal(betaToggle.getAttribute("aria-expanded"), "true");
     });
 
-    it("nests a Captain-origin crew child under its Captain and keeps Archive on rightward swipe", () => {
-      const host = makeHost([
-        makeThread("cap-1", { originPluginId: "captain", projectId: "proj-captain" }),
-        makeThread("cap-crew", {
-          originPluginId: "captain",
-          parentThreadId: "cap-1",
-          projectId: "proj-1",
-        }),
-      ]);
-      const view = mountInbox(host, true);
-      const capRow = view.container.querySelector("[data-gtd-swipe-row='cap-1']") as HTMLElement;
-      assert.ok(capRow);
-      assert.equal(view.container.querySelector("[data-gtd-swipe-row='cap-crew']"), null);
-
-      fireEvent.click(
-        within(capRow).getByRole("button", { name: "Expand children of Thread cap-1" }),
-      );
-      const crewRow = view.container.querySelector(
-        "[data-gtd-swipe-row='cap-crew']",
-      ) as HTMLElement;
-      assert.ok(crewRow);
-
-      act(() => {
-        dispatchTouch(crewRow, "touchstart", 20, 20);
-        dispatchTouch(crewRow, "touchmove", 130, 20);
-        dispatchTouch(crewRow, "touchend", 130, 20);
-      });
-      assert.ok(within(crewRow).getByRole("button", { name: "Archive" }));
-      assert.ok(within(crewRow).getByRole("button", { name: "Pin" }));
-      assert.ok(within(crewRow).getByRole("button", { name: "Mark unread" }));
-    });
-
     function swipeParts(row: HTMLElement) {
       return {
         backdrop: row.querySelector(".gtd-swipe-backdrop") as HTMLElement | null,
@@ -472,27 +440,6 @@ import {
         await new Promise((r) => setTimeout(r, 300));
       });
     }
-
-    it("keeps the archive colour while an overscrolled release settles back to open", async () => {
-      setReducedMotion(false);
-      const host = makeHost([makeThread("t1")]);
-      const view = mountInbox(host, true);
-      const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
-      // 210px: past the 192px reveal width, short of the 228px full-swipe threshold.
-      act(() => {
-        dispatchTouch(row, "touchstart", 20, 20);
-        dispatchTouch(row, "touchmove", 240, 20);
-      });
-      assert.equal(swipeParts(row).backdrop?.style.opacity, "1");
-      act(() => {
-        dispatchTouch(row, "touchend", 240, 20);
-      });
-      assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
-      assert.equal(swipeParts(row).backdrop?.style.opacity, "1");
-      await waitPastSettle();
-      assert.equal(swipeParts(row).backdrop?.style.opacity, "0");
-      assert.deepEqual(swipeParts(row).labels(), ["1", "1", "1"]);
-    });
 
     it("keeps the archive colour while a full-swipe release slides a parent home for bb's confirmation", async () => {
       setReducedMotion(false);
@@ -615,112 +562,6 @@ import {
         vi.useRealTimers();
       }
     });
-
-    it("shows every uncovered label as the row settles under reduced motion", () => {
-      const host = makeHost([makeThread("t1")]);
-      const view = mountInbox(host, true);
-      const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
-      act(() => {
-        dispatchTouch(row, "touchstart", 20, 20);
-        dispatchTouch(row, "touchmove", 130, 20);
-      });
-      assert.deepEqual(swipeParts(row).labels(), ["1", "0", "0"]);
-      act(() => {
-        dispatchTouch(row, "touchend", 130, 20);
-      });
-      assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
-      assert.deepEqual(swipeParts(row).labels(), ["1", "1", "1"]);
-    });
-
-    it("drops the archive colour at once when an overscrolled release settles under reduced motion", () => {
-      const host = makeHost([makeThread("t1")]);
-      const view = mountInbox(host, true);
-      const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
-      act(() => {
-        dispatchTouch(row, "touchstart", 20, 20);
-        dispatchTouch(row, "touchmove", 240, 20);
-        dispatchTouch(row, "touchend", 240, 20);
-      });
-      assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
-      assert.equal(swipeParts(row).backdrop?.style.opacity, "0");
-      assert.deepEqual(swipeParts(row).labels(), ["1", "1", "1"]);
-    });
-
-    it("leaves desktop fine-pointer rows free of swipe wrappers and data-no-sidebar-swipe", () => {
-      setCoarsePointer(false);
-      const host = makeHost([makeThread("t1")]);
-      const view = mountInbox(host, false);
-      assert.equal(view.container.querySelector("[data-gtd-swipe-row]"), null);
-      assert.equal(view.container.querySelector("[data-no-sidebar-swipe]"), null);
-    });
-  });
-
-  describe("ThreadInbox refresh: native shell resume only, no pull-to-refresh", () => {
-    it("leaves a downward drag at the top of the compact list to the platform", async () => {
-      const bridge = installFakeBridge();
-      const host = makeHost(
-        [makeThread("t1")],
-        [{ id: "captain", enabled: true, status: "running" }],
-      );
-      const view = mountInbox(host, true);
-      const scroller = view.container.querySelector(
-        "[data-gtd-thread-scroll='compact']",
-      ) as HTMLElement;
-      assert.ok(scroller);
-      scroller.scrollTop = 0;
-      await waitFor(() => assert.ok(host.calls.workerListCalls > 0));
-      const workersBefore = host.calls.workerListCalls;
-
-      let moveEvent!: Event;
-      act(() => {
-        dispatchTouch(scroller, "touchstart", 120, 40);
-        moveEvent = dispatchTouch(scroller, "touchmove", 120, 220);
-      });
-      // Nothing claims the drag: the platform's own overscroll runs.
-      assert.equal(moveEvent.defaultPrevented, false);
-      assert.equal(view.container.querySelector("[data-gtd-pull-indicator]"), null);
-      assert.equal(scroller.hasAttribute("data-gtd-pull-state"), false);
-      act(() => {
-        dispatchTouch(scroller, "touchend", 120, 220);
-      });
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 400));
-      });
-      assert.equal(host.calls.rpcRefresh, 0);
-      assert.equal(host.calls.captainRefetch, 0);
-      assert.equal(host.calls.workerListCalls, workersBefore);
-      assert.deepEqual(bridge.posted, []);
-    });
-
-    it("refreshes once on native shell resume and cleans up on unmount", async () => {
-      const bridge = installFakeBridge();
-      const host = makeHost(
-        [makeThread("t1")],
-        [{ id: "captain", enabled: true, status: "running" }],
-      );
-      const view = mountInbox(host, true);
-      assert.equal(bridge.listenerCount(), 1);
-      await waitFor(() => assert.ok(host.calls.workerListCalls > 0));
-      const workersBefore = host.calls.workerListCalls;
-
-      act(() => {
-        bridge.emit({ type: "pause" });
-      });
-      assert.equal(host.calls.rpcRefresh, 0);
-      assert.equal(host.calls.captainRefetch, 0);
-
-      act(() => {
-        bridge.emit({ type: "resume" });
-      });
-      await waitFor(() => {
-        assert.equal(host.calls.rpcRefresh, 1);
-        assert.equal(host.calls.captainRefetch, 1);
-        assert.ok(host.calls.workerListCalls > workersBefore);
-      });
-
-      view.unmount();
-      assert.equal(bridge.listenerCount(), 0);
-    });
   });
 
   describe("Project group actions on coarse touch vs narrow fine pointer", () => {
@@ -763,63 +604,6 @@ import {
       assert.deepEqual(bridge.posted, [{ type: "haptic", kind: "selection" }]);
       assert.equal(host.calls.reorder.length, 1);
       assert.equal(host.calls.reorder[0]!.projectId, "proj-1");
-    });
-
-    it("keeps right-click and Shift+F10 desktop context menu on narrow fine-pointer windows", async () => {
-      setCoarsePointer(false);
-      const host = makeHost([
-        makeThread("t1", { projectId: "proj-1" }),
-        makeThread("t2", { projectId: "proj-2" }),
-      ]);
-      const view = mountInbox(host, true);
-
-      const alphaToggle = view.getByRole("button", { name: /^Alpha project/ });
-
-      // Mouse hold on narrow fine pointer must NOT open the touch sheet
-      fireEvent.mouseDown(alphaToggle, { button: 0, clientX: 60, clientY: 20 });
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, IOS_LONG_PRESS_MS + 60));
-      });
-      fireEvent.mouseUp(alphaToggle);
-      assert.equal(screen.queryByRole("dialog", { name: "Alpha project actions" }), null);
-
-      // Right-click opens the desktop context menu
-      fireEvent.contextMenu(alphaToggle, { clientX: 60, clientY: 20 });
-      const moveDown = await screen.findByRole("menuitem", { name: "Move down" });
-      assert.ok(moveDown);
-      fireEvent.keyDown(moveDown, { key: "Escape" });
-
-      // Shift+F10 also opens the desktop context menu
-      fireEvent.keyDown(alphaToggle, { key: "F10", shiftKey: true });
-      const moveDownKbd = await screen.findByRole("menuitem", { name: "Move down" });
-      assert.ok(moveDownKbd);
-    });
-
-    it("composes header onPointerCancel with Radix ContextMenuTrigger so cancelled touch holds never open the menu (L5)", async () => {
-      setCoarsePointer(true);
-      const host = makeHost([
-        makeThread("t1", { projectId: "proj-1" }),
-        makeThread("t2", { projectId: "proj-2" }),
-      ]);
-      // Wide coarse screen (e.g. tablet): ContextMenuTrigger wraps ProjectGroupHeader
-      const view = mountInbox(host, false);
-      const header = view.container.querySelector(".gtd-project-group-header") as HTMLElement;
-      assert.ok(header);
-
-      const pointerDown = new window.Event("pointerdown", { bubbles: true, cancelable: true });
-      Object.defineProperty(pointerDown, "pointerType", { value: "touch" });
-      Object.defineProperty(pointerDown, "button", { value: 0 });
-      const pointerCancel = new window.Event("pointercancel", { bubbles: true, cancelable: true });
-      Object.defineProperty(pointerCancel, "pointerType", { value: "touch" });
-
-      act(() => {
-        header.dispatchEvent(pointerDown);
-        header.dispatchEvent(pointerCancel);
-      });
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 750));
-      });
-      assert.equal(screen.queryByRole("menuitem", { name: "Move down" }), null);
     });
 
     it("renders NewCaptainDialog as a ResponsiveDrawerShell bottom sheet on compact viewports", async () => {

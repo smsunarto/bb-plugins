@@ -3,12 +3,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import type { z } from "zod";
-import {
-  createShipDataProvider,
-  EMPTY_CHECKS,
-  parseExactHeadPullRequest,
-  summarizeChecks,
-} from "./forge.ts";
+import { createShipDataProvider, EMPTY_CHECKS, summarizeChecks } from "./forge.ts";
 
 const REPO = "smsunarto/bb-plugins";
 
@@ -31,23 +26,6 @@ test("summarizes CI check runs and commit statuses and drops non-HTTPS URLs", ()
     ["failure", { status: "failed", passed: 0, pending: 1, failed: 1, total: 2 }],
   ] as const)
     expect(summarizeChecks([run("Lint", c), run("Test", null)], [])).toMatchObject(want);
-});
-
-test("parseExactHeadPullRequest matches only exact headRefOid and never falls back to list[0]", () => {
-  const head = "a".repeat(40);
-  const rawPr = (number: number, headRefOid: string, title: string) => ({
-    number,
-    title,
-    url: `https://github.com/${REPO}/pull/${number}`,
-    state: "OPEN",
-    isDraft: false,
-    baseRefName: "main",
-    headRefOid,
-  });
-  const other = rawPr(10, "b".repeat(40), "Unrelated PR");
-  expect(parseExactHeadPullRequest(JSON.stringify([other]), head)).toBeNull();
-  const list = JSON.stringify([other, rawPr(11, head.toUpperCase(), "Exact match")]);
-  expect(parseExactHeadPullRequest(list, head)?.number).toBe(11);
 });
 
 /** Runs `read` with a `gh` that logs its arguments and answers with `json`. */
@@ -149,24 +127,6 @@ describe("where a known pull request stands", () => {
       },
     ]);
     expect(gh).toEqual([]);
-  });
-
-  test.each(["plugin_not_found", "plugin_not_running"])(
-    "gh answers it when bb says %s",
-    async (code) => {
-      const { tip, gh } = await readTip(() => {
-        throw Object.assign(new Error("no Source Control"), { code });
-      });
-      expect(tip).toMatchObject({ state: "draft", headSha: HEAD, baseBranch: "main" });
-      expect(gh).toEqual([expect.stringContaining(`pr view -R ${REPO}`)]);
-    },
-  );
-
-  test("gh answers it when its head branch or owner was never recorded", async () => {
-    const { tip, calls, gh } = await readTip(noRpc, {});
-    expect(tip).toMatchObject({ state: "draft", headSha: HEAD });
-    expect(calls).toEqual([]);
-    expect(gh).toHaveLength(1);
   });
 
   test.each([

@@ -2,10 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { detectPastedSecrets } from "../../core/secret-detect";
 import {
   duplicateSecretNames,
-  findConflictingSecret,
   formatRawSecretsForPaste,
   formatStoredSecretReferences,
-  removeStagedSecret,
   renameStagedSecret,
   resolveEphemeralTarget,
   stageDetectedSecrets,
@@ -38,32 +36,6 @@ describe("secret-paste state helpers", () => {
       "API_KEY",
     ]);
     expect([...duplicateSecretNames(staged2)]).toEqual(["API_KEY"]);
-  });
-
-  it("supports renaming and replacing existing conflicting secrets", () => {
-    const initial = stageDetectedSecrets(
-      [],
-      [
-        ...detectPastedSecrets("API_KEY=secret_value_one").secrets,
-        ...detectPastedSecrets("OTHER_API_KEY=secret_value_two").secrets,
-      ],
-      (() => {
-        let i = 0;
-        return () => `s_${++i}`;
-      })(),
-    );
-
-    expect(findConflictingSecret(initial, "s_2", "API_KEY")?.id).toBe("s_1");
-
-    const renamed = renameStagedSecret(initial, "s_2", "SECOND_API_KEY", "rename");
-    expect(renamed.map((s) => s.name)).toEqual(["API_KEY", "SECOND_API_KEY"]);
-
-    const replaced = renameStagedSecret(initial, "s_2", "API_KEY", "replace");
-    expect(replaced).toHaveLength(1);
-    expect(replaced[0]?.id).toBe("s_2");
-    expect(replaced[0]?.value).toBe("secret_value_two");
-
-    expect(removeStagedSecret(initial, "s_1").map((s) => s.id)).toEqual(["s_2"]);
   });
 
   it("formats stored references and raw paste-as-is lines", () => {

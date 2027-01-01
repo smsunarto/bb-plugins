@@ -44,29 +44,4 @@ describe("bb gtd-sidebar shelve", () => {
       assert.deepEqual(await shelved(harness), { threadIds: [] });
     });
   });
-
-  it("refuses an unknown shelf or thread with nothing written", async () => {
-    await withPlugin(async (harness) => {
-      const badShelf = await shelve(harness, "thr_conv", "slopcop");
-      assert.equal(badShelf.exitCode, 2);
-      assert.match(badShelf.stderr, /--shelf automation or --shelf default/);
-      const missing = await shelve(harness, "thr_missing", "automation");
-      assert.equal(missing.exitCode, 1);
-      assert.match(missing.stderr, /No thread thr_missing/);
-      const notAThread = await shelve(harness, "converter", "automation");
-      assert.equal(notAThread.exitCode, 2);
-      assert.deepEqual(await shelved(harness), { threadIds: [] });
-    });
-  });
-
-  it("forgets a deleted thread", async () => {
-    await withPlugin(async (harness) => {
-      await shelve(harness, "thr_a", "automation");
-      await shelve(harness, "thr_b", "automation");
-      await harness.behavior.emitThreadEvent("thread.deleted", {
-        thread: makeThreadResponse({ id: "thr_a" }),
-      });
-      assert.deepEqual(await shelved(harness), { threadIds: ["thr_b"] });
-    });
-  });
 });

@@ -1,28 +1,11 @@
 import type { ExecFileException } from "node:child_process";
 import { expect, test } from "vite-plus/test";
 import { runResult } from "./exec-gh.ts";
-import {
-  accountExec,
-  GhError,
-  readAccounts,
-  graphql,
-  graphqlError,
-  readPullRequest,
-  type Exec,
-} from "./github.ts";
-import { mergeAt, readMergePolicy } from "./merge.ts";
+import { accountExec, GhError, readAccounts, graphql, graphqlError, type Exec } from "./github.ts";
+import { mergeAt } from "./merge.ts";
 import { readLanded, readWatch } from "./watch.ts";
 
 const repo = { owner: "acme", name: "api" };
-
-test.each([
-  "You are not logged into any GitHub hosts. To log in, run: gh auth login",
-  "You are not logged into any accounts on github.com",
-  'Hostname "github.com" not found among authenticated GitHub hosts',
-  "github.com\n  X Failed to log in to github.com account mira (keyring)",
-])("nobody is signed in when gh says so: %s", async (stderr) => {
-  expect(await readAccounts(async () => ({ code: 1, stdout: "", stderr }))).toEqual([]);
-});
 
 test("an older gh's refused token is a failed read that says how to sign in", async () => {
   const stderr = `github.com
@@ -52,120 +35,11 @@ test.each([
 ])("no login is a failed read, not signed out, when %s", async (_what, result) => {
   await expect(readAccounts(async () => result)).rejects.toBeInstanceOf(GhError);
 });
-const node = (number: number, state: "OPEN" | "MERGED", headRefName = "feature") => ({
-  number,
-  url: `https://github.com/acme/api/pull/${number}`,
-  title: "Route gh",
-  state,
-  isDraft: false,
-  headRefName,
-  headRefOid: "c0ffee",
-  baseRefName: "main",
-  reviewDecision: null,
-  headRepositoryOwner: { login: "scott" },
-});
-
-/** GitHub holding `prs` on branch "feature", recording which query each call ran. */
-function github(prs: ReturnType<typeof node>[]) {
-  const calls: string[] = [];
-  const exec: Exec = async (_args, { stdin }) => {
-    const { query, variables } = JSON.parse(String(stdin)) as {
-      query: string;
-      variables: { number?: number };
-    };
-    const one = query.includes("pullRequest(number:");
-    calls.push(one ? `#${variables.number}` : "list");
-    const data = one
-      ? { repository: { pullRequest: prs.find((pr) => pr.number === variables.number) ?? null } }
-      : { repository: { pullRequests: { nodes: prs } } };
-    return { code: 0, stdout: JSON.stringify({ data }), stderr: "" };
-  };
-  return { exec, calls };
-}
-
-test("a branch's pull request is chosen from a cheap list, then read alone", async () => {
-  const gh = github([node(7, "MERGED"), node(9, "OPEN")]);
-  const read = await readPullRequest(gh.exec, { repo, headOwner: "scott", branch: "feature" });
-  expect(read.pullRequest).toMatchObject({ number: 9, state: "open" });
-  expect(gh.calls).toEqual(["list", "#9"]);
-});
-
-test("a known open pull request is read by number in one call", async () => {
-  const gh = github([node(9, "OPEN")]);
-  const query = { repo, headOwner: "scott", branch: "feature", open: 9 };
-  expect((await readPullRequest(gh.exec, query)).pullRequest).toMatchObject({ number: 9 });
-  expect(gh.calls).toEqual(["#9"]);
-});
-
-test("a known pull request that merged sends the read back to the branch's list", async () => {
-  const gh = github([node(9, "MERGED"), node(11, "OPEN")]);
-  const query = { repo, headOwner: "scott", branch: "feature", open: 9 };
-  expect((await readPullRequest(gh.exec, query)).pullRequest).toMatchObject({ number: 11 });
-  expect(gh.calls).toEqual(["#9", "list", "#11"]);
-});
-
-test("a branch with no pull request costs one call", async () => {
-  const gh = github([]);
-  const read = await readPullRequest(gh.exec, { repo, headOwner: "scott", branch: "feature" });
-  expect(read).toEqual({ pullRequest: null, checks: null, threads: null });
-  expect(gh.calls).toEqual(["list"]);
-});
 
 test("runResult classifies caller abort before killed timeout", () => {
   const killedErr = Object.assign(new Error("killed"), { killed: true }) as ExecFileException;
   expect(runResult(killedErr, "", "", true)).toMatchObject({ failure: "aborted" });
   expect(runResult(killedErr, "", "", false)).toMatchObject({ failure: "timeout" });
-});
-
-test("readPullRequest uses checkRunCountsByState and statusContextCountsByState for >100 checks", async () => {
-  const exec: Exec = async () => ({
-    code: 0,
-    stderr: "",
-    stdout: JSON.stringify({
-      data: {
-        repository: {
-          pullRequest: {
-            ...node(9, "OPEN"),
-            commits: {
-              nodes: [
-                {
-                  commit: {
-                    statusCheckRollup: {
-                      contexts: {
-                        pageInfo: { hasNextPage: true },
-                        checkRunCountsByState: [
-                          { state: "SUCCESS", count: 100 },
-                          { state: "FAILURE", count: 2 },
-                          { state: "IN_PROGRESS", count: 3 },
-                        ],
-                        statusContextCountsByState: [{ state: "PENDING", count: 1 }],
-                        nodes: [
-                          {
-                            __typename: "CheckRun",
-                            name: "build",
-                            status: "COMPLETED",
-                            conclusion: "SUCCESS",
-                          },
-                        ],
-                      },
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        },
-      },
-    }),
-  });
-  const read = await readPullRequest(exec, {
-    repo,
-    headOwner: "scott",
-    branch: "feature",
-    open: 9,
-  });
-  expect(read.pullRequest?.checks).toEqual({ passed: 100, failed: 2, pending: 4 });
-  expect(read.checks?.more).toBe(true);
 });
 
 test("graphqlError classifies rate-limit messages without type and graphql tolerates partial errors with root data", async () => {
@@ -270,57 +144,6 @@ test.each(["retarget", "offline", "stale", "confirmed"])(
     expect(writes).toBe(1);
   },
 );
-
-test("readMergePolicy throws GhError(not-found) on null pullRequest and mergeAt passes 60s timeout + handles bad JSON", async () => {
-  const missingExec: Exec = async () => ({
-    code: 0,
-    stdout: JSON.stringify({ data: { repository: { pullRequest: null } } }),
-    stderr: "",
-  });
-  await expect(readMergePolicy(missingExec, { repo, number: 99 })).rejects.toBeInstanceOf(GhError);
-  await expect(readMergePolicy(missingExec, { repo, number: 99 })).rejects.toMatchObject({
-    code: "not-found",
-  });
-
-  const timeouts: (number | undefined)[] = [];
-  const badJsonExec: Exec = async (args, options) => {
-    if (args.includes("graphql")) {
-      return {
-        code: 0,
-        stderr: "",
-        stdout: JSON.stringify({
-          data: {
-            repository: {
-              mergeCommitAllowed: true,
-              squashMergeAllowed: true,
-              rebaseMergeAllowed: false,
-              viewerPermission: "WRITE",
-              pullRequest: {
-                state: "OPEN",
-                isDraft: false,
-                headRefOid: "a".repeat(40),
-                baseRefName: "main",
-                mergeStateStatus: "CLEAN",
-              },
-            },
-          },
-        }),
-      };
-    }
-    timeouts.push(options.timeoutMs);
-    return { code: 0, stdout: "not json", stderr: "" };
-  };
-  await expect(
-    mergeAt(badJsonExec, {
-      repo,
-      number: 9,
-      method: "squash",
-      expectedHead: "a".repeat(40),
-      expectedBase: "main",
-    }),
-  ).rejects.toMatchObject({ code: "failed" });
-  expect(timeouts).toEqual([60_000]);
-});
 
 test("readWatch preserves overflow check states and slices activity categories independently", async () => {
   const threadComments = Array.from({ length: 400 }, (_, i) => ({

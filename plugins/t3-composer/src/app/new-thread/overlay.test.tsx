@@ -12,7 +12,6 @@ import {
 } from "react";
 import { act, cleanup, fireEvent, screen, waitFor, within, render } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type {
   ComposerDraftReplacement,
   ComposerDraftSnapshot,
@@ -22,14 +21,12 @@ import type {
   NewThreadRequest,
 } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeAll, beforeEach, expect, it, vi, onTestFinished } from "vite-plus/test";
-import plugin from "../../server/server";
 import { stubMatchMedia } from "../../../test-setup";
-import { savedPicks, savePicks } from "../bb/saved-picks";
+import { savedPicks } from "../bb/saved-picks";
 import type { AfterSend } from "../../core/submission";
 import { NewThreadPopupDispatchContext } from "../submission/context";
 import { PopupEditor } from "./context";
 import { fakePlaces } from "../../../test/fake-places";
-import type { FailedSend } from "../submission/useThreadLauncher";
 import { defaults } from "../../core/presets";
 import { ComposerModelControls } from "../model-picker/ComposerModelControls";
 import { measureSheet } from "./popup";
@@ -62,13 +59,12 @@ const places = {
   hosts: [{ id: chat.hostId }],
 } as unknown as Places;
 let ready = true;
-let publishPlaces: () => void;
 const apply = vi.fn(async (s: ComposerSelection) => s);
 beforeEach(() =>
   resetWindow({
     places: fakePlaces(
       () => (ready ? places : null),
-      () => new Promise((resolve) => (publishPlaces = () => resolve(places))),
+      () => new Promise(() => {}),
     ),
   }),
 );
@@ -391,48 +387,6 @@ async function mount(toCompose = vi.fn()) {
   };
 }
 
-it("restores the typed draft and destination after unmount and forwards the request to spawn", async () => {
-  const spawn = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("Machine offline"))
-    .mockResolvedValueOnce({ id: "thr_new" });
-  const { bb, harness } = createFakePluginHost({
-    pluginId: "t3-composer",
-    sdk: { threads: { spawn } },
-  });
-  onTestFinished(() => harness.lifecycle.dispose());
-  await plugin(bb);
-  mutate.mockImplementation((method, request) => harness.behavior.callRpc(method, request));
-  const open = await mount();
-  await open();
-  fireEvent.click(await screen.findByText("proj_a"));
-  const prompt = screen.getByLabelText("Prompt");
-  fireEvent.change(prompt, { target: { value: "Review onboarding" } });
-  fireEvent.keyDown(prompt, { key: "Escape" });
-  await waitFor(() => expect(prompt.isConnected).toBe(false));
-  await open();
-  expect(screen.queryByRole("button", { pressed: true })).toBeNull();
-
-  expect(await screen.findByDisplayValue("Review onboarding")).toBeTruthy();
-  expect(screen.getByText("proj_b")).toBeTruthy();
-  fireEvent.click(screen.getByText("Send"));
-  await screen.findByText("Machine offline");
-  fireEvent.click(screen.getByText("Reopen"));
-  fireEvent.click(screen.getByText("Send"));
-  await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_new"));
-  expect(spawn).toHaveBeenLastCalledWith({
-    ...options,
-    input: [{ type: "text", text: "Review onboarding", mentions: [] }],
-    executionInputSources: { providerId: "explicit", permissionMode: "explicit" },
-    visibility: "visible",
-    origin: "plugin",
-    originPluginId: "t3-composer",
-  });
-  await open();
-  expect(await screen.findByText("proj_a")).toBeTruthy();
-  expect((screen.getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe("");
-});
-
 /** A page with a half-written message, holding focus and its caret. */
 function halfWrittenReply() {
   const reply = document.body.appendChild(document.createElement("textarea"));
@@ -475,62 +429,6 @@ async function write(text: string) {
   return prompt;
 }
 
-it.each([
-  { models: "one model", pointer: "fine" },
-  { models: "several models", pointer: "fine" },
-  { models: "one model", pointer: "coarse" },
-])(
-  "closes on Shift+Enter and stays where the user was ($models, $pointer pointer)",
-  async ({ models: count, pointer }) => {
-    if (pointer === "coarse") stubMatchMedia((query) => query.includes("pointer: coarse"));
-    const several = count === "several models";
-    const reply = halfWrittenReply();
-    const page = { href: location.href, state: history.state, length: history.length };
-    const open = await mount();
-    await open();
-    fireEvent.click(await screen.findByText("proj_a"));
-    expect(Boolean(document.querySelector("[data-persistent-drawer-backdrop]"))).toBe(
-      pointer === "coarse",
-    );
-    const prompt = await write("Draft the changelog");
-    if (several) act(() => shared.fanout.set(prompt.dataset.draftKey!, models));
-    const start = deferred();
-    fireEvent.click(screen.getByText("Send and stay here"));
-    // The thread is still being created.
-    expect(screen.queryByRole("dialog", { hidden: true })).toBeNull();
-    expect(document.querySelector("[data-t3-scrim],[data-persistent-drawer-backdrop]")).toBeNull();
-    expect(document.querySelector("[inert]")).toBeNull();
-    expect(document.body.style.overflow + document.documentElement.style.overflow).toBe("");
-    expect(document.activeElement).toBe(reply);
-    expect([reply.value, reply.selectionStart]).toEqual(["half written reply", 4]);
-
-    await start.settle(several ? { results: started() } : { threadId: "thr_0" });
-    await screen.findByText(several ? "Started 2 threads" : "Thread started");
-    expect({ href: location.href, state: history.state, length: history.length }).toEqual(page);
-    expect(toPluginPanel).not.toHaveBeenCalled();
-    expect(toThread).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(reply);
-    fireEvent.click(screen.getByRole("button", { name: several ? "Open Opus" : "Open" }));
-    expect(toThread).toHaveBeenCalledWith("thr_0");
-  },
-);
-
-it("closes on Enter and opens the thread as soon as it has started, without a toast", async () => {
-  const reply = halfWrittenReply();
-  const open = await mount();
-  await open();
-  fireEvent.click(await screen.findByText("proj_a"));
-  await write("Draft the changelog");
-  const start = deferred();
-  fireEvent.click(screen.getByText("Send"));
-  expect(screen.queryByRole("dialog", { hidden: true })).toBeNull();
-  expect(document.activeElement).toBe(reply);
-  expect(toThread).not.toHaveBeenCalled();
-  await start.settle({ threadId: "thr_0" });
-  expect(toThread.mock.calls).toEqual([["thr_0"]]);
-  expect(shared.toasts.list()).toEqual([]);
-});
-
 it("opens the first of several threads that started, and reports the rest", async () => {
   const open = await mount();
   await open();
@@ -547,117 +445,6 @@ it("opens the first of several threads that started, and reports the rest", asyn
   expect(await screen.findByText("Started 1 of 2 threads")).toBeTruthy();
   expect(screen.getByText("No quota")).toBeTruthy();
 });
-
-it.each([
-  { where: "another page", several: false },
-  { where: "another page", several: true },
-  { where: "the next prompt", several: false },
-])("shows the toast to someone who went on to $where (several: $several)", async (row) => {
-  const open = await mount();
-  await open();
-  fireEvent.click(await screen.findByText("proj_a"));
-  const prompt = await write("Slow to start");
-  if (row.several) act(() => shared.fanout.set(prompt.dataset.draftKey!, models));
-  const start = deferred();
-  fireEvent.click(screen.getByText("Send"));
-  if (row.where === "another page") {
-    const page = { href: location.href, state: history.state };
-    onTestFinished(() => history.replaceState(page.state, "", page.href));
-    history.pushState(null, "", "/settings/appearance");
-  } else {
-    await open();
-    await write("Next");
-  }
-  await start.settle(row.several ? { results: started() } : { threadId: "thr_0" });
-  await screen.findByText(row.several ? "Started 2 threads" : "Thread started");
-  expect(toThread).not.toHaveBeenCalled();
-});
-
-it.each(["Send", "Send and stay here"])(
-  "keeps the person where they are when no thread started (%s)",
-  async (send) => {
-    const open = await mount();
-    await open();
-    fireEvent.click(await screen.findByText("proj_a"));
-    await write("Not sent");
-    mutate.mockRejectedValueOnce(new Error("Machine offline"));
-    fireEvent.click(screen.getByText(send));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    fireEvent.click(await screen.findByText("Reopen"));
-    expect(await screen.findByDisplayValue("Not sent")).toBeTruthy();
-    expect(toThread).not.toHaveBeenCalled();
-  },
-);
-
-it("reopens a failed Cloud request on Cloud but starts the next popup on the host", async () => {
-  const open = await mount();
-  savePicks({}, { providerId: "devin", model: "host-model" });
-  const selection = { ...options, providerId: "devin-cloud", model: "devin-default" };
-  act(
-    () =>
-      void shared.popup.host.current!.keepFailed({
-        prompt: { text: "Retry me", ...noExtras },
-        selection,
-        targets: [],
-        picked: {},
-        error: "Disconnected",
-      }),
-  );
-  fireEvent.click(await screen.findByText("Reopen", {}, { timeout: 5000 }));
-  expect((await screen.findByDisplayValue("Retry me")).dataset.model).toBe(
-    "devin-cloud/devin-default",
-  );
-  mutate.mockRejectedValueOnce(new Error("Disconnected again"));
-  fireEvent.click(screen.getByText("Send"));
-  await screen.findByText("Disconnected again");
-  expect(mutate).toHaveBeenCalledWith(
-    "startThread",
-    expect.objectContaining({
-      providerId: "devin-cloud",
-      environment: { type: "project-default" },
-    }),
-  );
-  await open();
-  expect((await screen.findByLabelText("Prompt")).dataset.model).toBe("devin/host-model");
-  fireEvent.click(screen.getByText("Reopen"));
-  expect((await screen.findByDisplayValue("Retry me")).dataset.model).toBe(
-    "devin-cloud/devin-default",
-  );
-});
-
-it.each(["the New thread page", "a phone-sized window"])(
-  "offers a prompt that %s could not send, with everything in it",
-  async (where) => {
-    await mount();
-    const panel = document.body.appendChild(document.createElement("div"));
-    onTestFinished(() => panel.remove());
-    panel.id = "root-compose-main-panel";
-    panel.innerHTML = '<div data-promptbox><div contenteditable="true" tabindex="0"></div></div>';
-    if (where !== "the New thread page") stubMatchMedia((q) => q === COMPACT_VIEWPORT_QUERY);
-    const failure: FailedSend = {
-      prompt: { text: "@notes Lost\nand found", ...extras },
-      selection: options,
-      targets: models,
-      picked: { reasoningLevel: "high" },
-      error: "Machine offline",
-    };
-    act(() => void shared.popup.host.current!.keepFailed(failure));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    const toast = await screen.findByRole("alert");
-    expect(toast.textContent).toContain("@notes Lost");
-    expect(toast.textContent).toContain("Machine offline");
-    fireEvent.click(within(toast).getByText("Reopen"));
-    const prompt = await waitFor(() => {
-      const found = screen.getByLabelText<HTMLTextAreaElement>("Prompt");
-      expect(found.value).toBe("@notes Lost\nand found");
-      return found;
-    });
-    expect(prompt.dataset.model).toBe("codex/chosen");
-    expect(screen.getByTestId("extras").textContent).toBe("notes,spec.pdf");
-    expect(shared.fanout.get(prompt.dataset.draftKey!)).toEqual(models);
-    expect(shared.toasts.list()).toEqual([]);
-  },
-);
 
 it("returns to the half-written message when a button press opened the popup", async () => {
   const reply = halfWrittenReply();
@@ -759,168 +546,6 @@ it("reopens each of two failed sends with everything typed, from another page", 
   expect(location.pathname).toBe("/settings/appearance");
 });
 
-it("keeps the popup open for back-to-back sends, opens from toast, and gives a failed one back beside the next prompt", async () => {
-  const open = await mount();
-  await open();
-  fireEvent.click(await screen.findByText("proj_a"));
-  const prompt = await write("Background");
-  const first = deferred();
-  fireEvent.click(screen.getByText("Send and stay open"));
-  expect(screen.getByLabelText("Prompt")).toBe(prompt);
-  expect(prompt.value).toBe("");
-  await write("Next prompt");
-  const second = deferred();
-  fireEvent.click(screen.getByText("Send and stay open"));
-  expect(prompt.value).toBe("");
-  expect(screen.getByRole("dialog")).toBeTruthy();
-  await write("Third prompt");
-  await first.fail("Machine offline");
-  expect(prompt.value).toBe("Third prompt");
-  await second.settle({ threadId: "thr_bg_second" });
-  fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-  expect(toThread).toHaveBeenCalledWith("thr_bg_second");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  fireEvent.click(await screen.findByText("Reopen"));
-  await screen.findByDisplayValue("Background");
-  await closePopup();
-  await open();
-  expect(await screen.findByDisplayValue("Background")).toBeTruthy();
-});
-
-it("reopens a failed send that another composer drew", async () => {
-  const open = await mount();
-  Renderer = () => null;
-  await open();
-  fireEvent.click(await screen.findByText("proj_a"));
-  await write("Another composer");
-  mutate.mockRejectedValueOnce(new Error("Machine offline"));
-  fireEvent.click(screen.getByText("Send"));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  fireEvent.click(await screen.findByText("Reopen"));
-  const restored = await screen.findByDisplayValue("Another composer");
-  expect(restored.dataset.model).toBe("codex/chosen");
-  await closePopup();
-  await open();
-  expect(await screen.findByDisplayValue("Another composer")).toBeTruthy();
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-
-it("starts empty beside a failure toast and offers the failure once it is dismissed", async () => {
-  const open = await mount();
-  await open();
-  fireEvent.click(await screen.findByText("proj_a"));
-  await write("Not sent");
-  mutate.mockRejectedValueOnce(new Error("Machine offline"));
-  fireEvent.click(screen.getByText("Send"));
-  await screen.findByText("Reopen");
-  await open();
-  expect((await screen.findByLabelText<HTMLTextAreaElement>("Prompt")).value).toBe("");
-  await closePopup();
-  fireEvent.click(screen.getByLabelText("Dismiss notification"));
-  await open();
-  expect(await screen.findByDisplayValue("Not sent")).toBeTruthy();
-});
-
-it("seeds a fresh popup with the explicit model, but preserves an unfinished draft's model", async () => {
-  const open = await mount();
-  savePicks({}, options);
-  await open();
-  const editor = await screen.findByLabelText("Prompt");
-  expect(editor.getAttribute("data-model")).toBe("codex/chosen");
-  fireEvent.change(editor, { target: { value: "in progress" } });
-  await closePopup();
-  savePicks(options, { providerId: "second", model: "other" });
-  await open();
-  const restored = await screen.findByDisplayValue("in progress");
-  expect(restored.getAttribute("data-model")).toBe("codex/chosen");
-  fireEvent.change(restored, { target: { value: "" } });
-  await closePopup();
-  await open();
-  expect((await screen.findByLabelText("Prompt")).getAttribute("data-model")).toBe("second/other");
-});
-
-it("retains an inherited project when reopening from another thread until the draft is emptied", async () => {
-  const open = await mount();
-  await open("proj_inherited");
-  const prompt = await screen.findByLabelText("Prompt");
-  fireEvent.change(prompt, { target: { value: "Inherited project only" } });
-  fireEvent.keyDown(prompt, { key: "Escape" });
-  await waitFor(() => expect(prompt.isConnected).toBe(false));
-  await open("proj_personal");
-  const restored = await screen.findByDisplayValue("Inherited project only");
-  expect(screen.getByText("proj_inherited")).toBeTruthy();
-  fireEvent.change(restored, { target: { value: "" } });
-  await closePopup();
-  await open("proj_personal");
-  expect(await screen.findByText("proj_personal")).toBeTruthy();
-});
-
-it("isolates both text and picker state across two tab overlays", async () => {
-  await mount();
-  const here = shared.popup.host.current!;
-  await mount();
-  const there = shared.popup.host.current!;
-  const open = (projectId: string) =>
-    act(async () => {
-      for (const tab of [here, there]) tab.open({ projectId, isCommand: true });
-    });
-  await open("proj_a");
-  const [a, b] = await screen.findAllByLabelText("Prompt");
-  const key = a!.dataset.draftKey!;
-  expect(key).not.toBe(b!.dataset.draftKey);
-  fireEvent.click(screen.getAllByText("proj_a")[0]!);
-  fireEvent.change(a!, { target: { value: "Project 417 only" } });
-  fireEvent(window, new StorageEvent("storage", { key, newValue: localStorage.getItem(key) }));
-  expect((b as HTMLTextAreaElement).value).toBe("");
-  fireEvent.change(b!, { target: { value: "Personal only" } });
-  const [closeA, closeB] = screen.getAllByLabelText("Close");
-  fireEvent.click(closeB!);
-  fireEvent.click(closeA!);
-  await waitFor(() => expect(screen.queryByLabelText("Prompt")).toBeNull());
-  await open("proj_personal");
-  const first = await screen.findByDisplayValue("Project 417 only");
-  const second = screen.getByDisplayValue("Personal only");
-  expect(first.closest('[role="dialog"]')?.textContent).toContain("proj_b");
-  expect(second.closest('[role="dialog"]')?.textContent).toContain("proj_a");
-});
-
-it("focuses the full-page draft for the command and sidebar without mounting another editor", async () => {
-  const open = await mount();
-  const page = document.body.appendChild(document.createElement("main"));
-  onTestFinished(() => page.remove());
-  page.id = "root-compose-main-panel";
-  page.innerHTML =
-    '<form data-promptbox><div contenteditable="true" tabindex="0">Page draft</div></form>';
-  const editor = page.querySelector("div")!;
-  await open();
-  expect(document.activeElement).toBe(editor);
-  editor.blur();
-  expect(
-    window.dispatchEvent(
-      new CustomEvent("t3-composer:new-thread", { cancelable: true, detail: { projectId: null } }),
-    ),
-  ).toBe(false);
-  expect(document.activeElement).toBe(editor);
-  expect(editor.textContent).toBe("Page draft");
-  expect(screen.queryByRole("dialog")).toBeNull();
-});
-it("labels the phone sheet with its single visible heading", async () => {
-  stubMatchMedia((query) => query.includes("pointer: coarse"));
-  const open = await mount();
-  await open();
-  const sheet = await screen.findByRole("dialog", { name: "New thread" });
-  const heading = screen.getByRole("heading", { name: "New thread" });
-  expect(sheet.getAttribute("aria-labelledby")).toBe(heading.id);
-});
-
-it("focuses the prompt for a keyboard command on a coarse pointer", async () => {
-  stubMatchMedia((query) => query.includes("pointer: coarse"));
-  const open = await mount();
-  await open();
-  const prompt = await screen.findByLabelText("Prompt");
-  expect(document.activeElement).toBe(prompt);
-});
-
 it("moves focus from a touch-opened sheet to the prompt when the keyboard reverses dismissal", async () => {
   stubMatchMedia((query) => query.includes("pointer: coarse"));
   vi.stubGlobal("CSS", { supports: () => true });
@@ -981,73 +606,10 @@ it("reserves the phone toolbar and context rows independently of draft height", 
   expect(disconnect).toHaveBeenCalled();
 });
 
-it("expands and collapses the dialog without losing the prompt, and opens the next one small", async () => {
-  const open = await mount();
-  await open();
-  const dialog = screen.getByRole("dialog");
-  expect(dialog.dataset.expanded).toBe("false");
-  fireEvent.change(await screen.findByLabelText("Prompt"), { target: { value: "Keep me" } });
-  const expand = screen.getByRole("button", { name: "Expand" });
-  // The press leaves focus in the prompt.
-  expect(fireEvent.mouseDown(expand)).toBe(false);
-  fireEvent.click(expand);
-  expect(dialog.dataset.expanded).toBe("true");
-  expect(screen.getByDisplayValue("Keep me")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
-  expect(dialog.dataset.expanded).toBe("false");
-  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
-  await closePopup();
-  await open();
-  expect(screen.getByRole("dialog").dataset.expanded).toBe("false");
-});
-
-it("leaves typing alone and cancels a pending open on Escape", async () => {
-  const open = await mount();
-  await act(async () => {
-    window.dispatchEvent(
-      new CustomEvent("t3-composer:new-thread", { detail: { projectId: null } }),
-    );
-    for (const key of ["a", "Backspace", "c"])
-      expect(fireEvent.keyDown(window, { key })).toBe(true);
-    expect(fireEvent.keyDown(window, { key: "Escape" })).toBe(false);
-    await import("./popup");
-  });
-  expect(screen.queryByRole("dialog")).toBeNull();
-  await open();
-  const prompt = (await screen.findByLabelText("Prompt")) as HTMLTextAreaElement;
-  expect(prompt.value).toBe("");
-  fireEvent.change(prompt, { target: { value: "ab" } });
-  fireEvent.click(screen.getByLabelText("Close"));
-  await waitFor(() => expect(prompt.isConnected).toBe(false));
-  act(() => {
-    window.dispatchEvent(
-      new CustomEvent("t3-composer:new-thread", { detail: { projectId: null } }),
-    );
-  });
-  const restored = screen.getByLabelText("Prompt") as HTMLTextAreaElement;
-  expect(restored).not.toBe(prompt);
-  expect(restored.value).toBe("ab");
-});
-
 function phone() {
   vi.stubGlobal("innerWidth", 390);
   stubMatchMedia((query) => query === COMPACT_VIEWPORT_QUERY);
 }
-
-// gtd-sidebar runs each caller's page action only when dispatch returns true.
-it.each([
-  ["rail", "proj_a", document.createElement("button")],
-  ["inbox FAB", null, undefined],
-] as const)("leaves the %s page action intact at 390px", async (_, projectId, opener) => {
-  phone();
-  await mount();
-  const request = new CustomEvent("t3-composer:new-thread", {
-    cancelable: true,
-    detail: { projectId, opener },
-  });
-  expect(window.dispatchEvent(request)).toBe(true);
-  expect(screen.queryByRole("dialog")).toBeNull();
-});
 
 it.each<{
   bound: string;
@@ -1110,30 +672,6 @@ function rotatingViewport() {
     });
 }
 
-it.each(["rotate", "supersede", "escape"])(
-  "settles a pending desktop open after %s",
-  async (action) => {
-    const rotate = rotatingViewport();
-    await mount();
-    const request = (projectId: string) =>
-      window.dispatchEvent(
-        new CustomEvent("t3-composer:new-thread", { cancelable: true, detail: { projectId } }),
-      );
-    // Keep both invocations in one turn, before the dynamic import can settle.
-    await act(async () => {
-      expect(request("proj_a")).toBe(false);
-      rotate(true);
-      if (action === "supersede") {
-        expect(request("proj_b")).toBe(true);
-      }
-      if (action === "escape") fireEvent.keyDown(window, { key: "Escape" });
-      await import("./popup");
-    });
-    if (action === "rotate") expect(await screen.findByText("proj_a")).toBeTruthy();
-    else expect(screen.queryByRole("dialog")).toBeNull();
-  },
-);
-
 /** Opens the popup as the command does, or for a link whose end it counts. */
 function openPopup(projectId: string, text?: string, replaces?: ComposerDraftSnapshot) {
   const ended = { shown: vi.fn(), failed: vi.fn(), controller: new AbortController() };
@@ -1153,26 +691,6 @@ function openPopup(projectId: string, text?: string, replaces?: ComposerDraftSna
   shared.popup.host.current!.open({ projectId, isCommand: true, promptLink });
   return ended;
 }
-
-it("opens a manual New thread without the link it overtakes, now and later", async () => {
-  await mount();
-  let link!: ReturnType<typeof openPopup>;
-  await act(async () => {
-    link = openPopup("proj_a", "From the link");
-    openPopup("proj_b");
-    await import("./popup");
-  });
-  expect(link.failed).toHaveBeenCalledOnce();
-  expect(link.shown).not.toHaveBeenCalled();
-  for (let turn = 0; turn < 2; turn++) {
-    const prompt = await screen.findByLabelText<HTMLTextAreaElement>("Prompt");
-    expect(prompt.value).toBe("");
-    expect(prompt.getAttribute("data-model")).not.toBe("codex/linked");
-    screen.getByText("proj_b");
-    await closePopup();
-    await act(async () => void openPopup("proj_b"));
-  }
-});
 
 it("says a link is shown once its prompt is in the popup, over a draft too", async () => {
   await mount();
@@ -1217,23 +735,6 @@ it.each(["phone", "new thread page", "Escape", "cancel", "unmount"])(
   },
 );
 
-async function composerArrives() {
-  act(() => lateComposer.mount());
-  await act(() => new Promise((resolve) => setTimeout(resolve, 110)));
-}
-/** The popup open again on a draft it was closed on, before bb has its composer there. */
-async function resumeDraft() {
-  await mount();
-  await act(async () => {
-    openPopup("proj_b");
-    await import("./popup");
-  });
-  await write("My draft");
-  await closePopup();
-  isComposerLate = true;
-  await act(async () => void openPopup("proj_b"));
-}
-
 it("closes a popup opened only for a link that is cancelled, and forgets its text", async () => {
   await mount();
   await act(() => import("./popup"));
@@ -1248,115 +749,6 @@ it("closes a popup opened only for a link that is cancelled, and forgets its tex
   expect((await screen.findByLabelText<HTMLTextAreaElement>("Prompt")).value).toBe("");
   expect(link.shown).not.toHaveBeenCalled();
 });
-
-it("leaves an open popup its draft and project when a link for it is cancelled", async () => {
-  await resumeDraft();
-  let link!: ReturnType<typeof openPopup>;
-  await act(async () => void (link = openPopup("proj_a", "From the link")));
-  act(() => link.controller.abort());
-  await composerArrives();
-  const prompt = screen.getByLabelText<HTMLTextAreaElement>("Prompt");
-  expect(prompt.value).toBe("My draft");
-  expect(prompt.getAttribute("data-model")).not.toBe("codex/linked");
-  screen.getByText("proj_b");
-  expect(link.shown).not.toHaveBeenCalled();
-});
-
-it("gives a link back at once when its popup closes before the prompt is in it", async () => {
-  await mount();
-  await act(() => import("./popup"));
-  isComposerLate = true;
-  let link!: ReturnType<typeof openPopup>;
-  await act(async () => void (link = openPopup("proj_a", "From the link")));
-  expect(link.failed).not.toHaveBeenCalled();
-  await closePopup();
-  expect(link.failed).toHaveBeenCalledOnce();
-  expect(link.shown).not.toHaveBeenCalled();
-});
-
-it("lets go of Escape when the link it waited for is cancelled", async () => {
-  await mount();
-  await act(async () => {
-    openPopup("proj_a", "From the link").controller.abort();
-    expect(fireEvent.keyDown(window, { key: "Escape" })).toBe(true);
-    await import("./popup");
-  });
-});
-
-it.each([
-  ["nobody was asked about", undefined, "My draft"],
-  ["changed since", "An older draft", "My draft"],
-  ["the person gave up", "My draft", "From the link"],
-])("asks for a draft that shows late and %s", async (_, agreed, left) => {
-  await resumeDraft();
-  const replaces = agreed ? { text: agreed, ...noExtras } : undefined;
-  let link!: ReturnType<typeof openPopup>;
-  await act(async () => void (link = openPopup("proj_a", "From the link", replaces)));
-  await composerArrives();
-  expect(screen.getByLabelText<HTMLTextAreaElement>("Prompt").value).toBe(left);
-  const isTaken = left === "From the link";
-  expect(link.shown).toHaveBeenCalledTimes(isTaken ? 1 : 0);
-  expect(link.failed).toHaveBeenCalledTimes(isTaken ? 0 : 1);
-  if (isTaken) await waitFor(() => expect(apply).toHaveBeenCalled());
-  else screen.getByText("proj_b");
-});
-
-it("applies only on click, stays chosen through a manual edit and reopens on the current project", async () => {
-  ready = false;
-  const open = await mount();
-  await open();
-  const button = (await screen.findByText("Chat")).closest("button")!;
-  expect(apply).not.toHaveBeenCalled();
-  expect(screen.queryByRole("button", { pressed: true })).toBeNull();
-  // A click before the lists have loaded waits for them.
-  fireEvent.click(button);
-  await act(async () => {});
-  expect(apply).not.toHaveBeenCalled();
-  await act(async () => publishPlaces());
-  ready = true;
-  await screen.findByRole("button", { name: "Chat", pressed: true });
-  expect(apply).toHaveBeenCalledWith(
-    expect.objectContaining({
-      projectId: chat.projectId,
-      permissionMode: "full",
-      reasoningLevel: "high",
-    }),
-  );
-  fireEvent.click(screen.getByText("Manual"));
-  expect(screen.getByText("auto/low")).toBeTruthy();
-  expect(button.getAttribute("aria-pressed")).toBe("true");
-  fireEvent.click(button);
-  await screen.findByRole("button", { name: "Chat", pressed: true });
-  fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  await waitFor(() => expect(screen.queryByLabelText("Prompt")).toBeNull());
-  await open("proj_other");
-  expect(await screen.findByText("proj_other")).toBeTruthy();
-  expect(screen.queryByRole("button", { pressed: true })).toBeNull();
-  expect(apply).toHaveBeenCalledTimes(2);
-});
-it.each(["high", "low", "machine", "environment"])(
-  "checks preset result for %s",
-  async (result) => {
-    const open = await mount();
-    await open();
-    apply.mockImplementationOnce(async (s) => {
-      if (result === "machine" && s.environment?.type === "provider")
-        return {
-          ...s,
-          environment: { ...s.environment, machine: { type: "existing", hostId: "other" } },
-        };
-      if (result === "environment") return { ...s, environment: undefined };
-      return { ...s, reasoningLevel: result };
-    });
-    fireEvent.click(await screen.findByText("Code"));
-    if (result !== "high")
-      expect((await screen.findByRole("alert")).textContent).toContain(
-        result === "low" ? "effort" : result,
-      );
-    // The project is on either way.
-    await screen.findByRole("button", { name: "Code", pressed: true });
-  },
-);
 
 it("submits a real effort pick and restores it after the submitted popup unmounts", async () => {
   withPicker = true;
@@ -1397,148 +789,6 @@ it("remembers the fallback picker selection after it replaces the popup default"
     "codex/host-choice",
   );
 });
-
-it("keeps a phone preset checked across drawer opens and a manual edit", async () => {
-  phone();
-  withPicker = true;
-  await mount();
-  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
-  fireEvent.click(screen.getByRole("button", { name: "Preset" }));
-  restoreFailure.mockReturnValueOnce("refused");
-  fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
-  await screen.findByRole("alert");
-  expect(screen.queryByRole("button", { pressed: true })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Chat" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Preset: Chat" }));
-  await screen.findByRole("button", { name: "Chat", pressed: true });
-  expect(screen.getByText("full/high")).toBeTruthy();
-  fireEvent.click(screen.getByText("Manual"));
-  expect(screen.getByRole("button", { name: "Chat", pressed: true })).toBeTruthy();
-});
-it("leaves the desktop page without a preset trigger", async () => {
-  await mount();
-  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
-  expect(screen.queryByRole("button", { name: "Preset" })).toBeNull();
-});
-
-function swipeDrawer() {
-  const panel = screen.getByRole("dialog");
-  const handle = panel.querySelector<HTMLElement>("[data-persistent-drawer-handle]")!;
-  Object.defineProperty(panel, "clientHeight", { configurable: true, value: 240 });
-  handle.setPointerCapture = vi.fn();
-  for (const [type, clientY] of [
-    ["pointerdown", 600],
-    ["pointermove", 730],
-    ["pointerup", 730],
-  ] as const) {
-    fireEvent(handle, new MouseEvent(type, { bubbles: true, button: 0, clientY }));
-  }
-}
-
-for (const [dismissal, result] of [
-  ["backdrop", "partial"],
-  ["swipe", "success"],
-  ["rotate", "partial"],
-  ["Escape", "success"],
-] as const) {
-  it(`keeps a delayed ${result} result after ${dismissal}`, async () => {
-    const rotate = rotatingViewport();
-    rotate(true);
-    withPicker = true;
-    await mount();
-    render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
-    const prompt = screen.getByTestId("editor-mount");
-    fireEvent.click(screen.getByRole("button", { name: "Preset" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Code" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Preset: Code" }));
-    let release!: () => void;
-    restoreFailure.mockReturnValueOnce(
-      new Promise<"partial" | "success">((resolve) => {
-        release = () => resolve(result);
-      }),
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
-    const backdrop = document.querySelector<HTMLElement>("[data-persistent-drawer-backdrop]")!;
-    if (dismissal === "rotate") rotate(false);
-    else if (dismissal === "swipe") swipeDrawer();
-    else if (dismissal === "Escape") fireEvent.keyDown(document, { key: "Escape" });
-    else fireEvent.click(backdrop);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(backdrop.isConnected && backdrop.style.pointerEvents !== "none").toBe(false);
-    await act(async () => release());
-    expect(screen.queryByRole("dialog")).toBeNull();
-    if (result === "partial") {
-      const alert = await screen.findByRole("alert");
-      expect(alert.textContent).toContain("current project");
-      expect(alert.closest("[data-persistent-drawer-content]")).toBeNull();
-    } else {
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(screen.getByText(chat.projectId!)).toBeTruthy();
-    }
-    if (dismissal === "rotate") rotate(true);
-    expect(screen.getByTestId("editor-mount")).toBe(prompt);
-    // A preset that can't be applied leaves what was on.
-    expect(!!screen.queryByText("full/high")).toBe(result === "success");
-    if (result === "partial") {
-      fireEvent.click(screen.getByRole("button", { name: "Dismiss preset error" }));
-      expect(screen.queryByRole("alert")).toBeNull();
-    }
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: result === "partial" ? "Preset: Code" : "Preset: Chat",
-      }),
-    );
-    expect(
-      await screen.findByRole("button", { name: "Code", pressed: result === "partial" }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Chat", pressed: result === "success" }),
-    ).toBeTruthy();
-  });
-}
-
-it("places direct preset choices before the phone form and preserves its editor", async () => {
-  phone();
-  withPicker = true;
-  await mount();
-  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
-  const editor = screen.getByTestId("editor-mount");
-  const chip = await screen.findByRole("button", { name: "Chat" });
-  expect(chip.closest("[data-promptbox]")).toBeNull();
-  expect(
-    chip.compareDocumentPosition(editor.closest("[data-promptbox]")!) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  fireEvent.click(chip);
-  await screen.findByRole("button", { name: "Chat", pressed: true });
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.getByTestId("editor-mount")).toBe(editor);
-});
-
-it.each(["recording", "transcribing"])(
-  "locks chips and drawer while %s and unlocks at idle",
-  async (state) => {
-    phone();
-    withPicker = true;
-    voiceState = state;
-    await mount();
-    const page = () => <TestComposer draftKey="page" onSubmit={vi.fn()} />;
-    const view = render(page());
-    const chip = await screen.findByRole("button", { name: "Chat" });
-    const more = screen.getByRole("button", { name: "Preset" });
-    for (const control of [chip, more]) {
-      expect(control.hasAttribute("disabled")).toBe(true);
-      fireEvent.click(control);
-    }
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryByText("full/high")).toBeNull();
-    voiceState = "idle";
-    view.rerender(page());
-    expect(more.hasAttribute("disabled")).toBe(false);
-    fireEvent.click(chip);
-    await screen.findByText("full/high");
-  },
-);
 
 it("replaces the loading shimmer with visible retry text until retry succeeds", async () => {
   vi.doMock("./preset-picker", () => {

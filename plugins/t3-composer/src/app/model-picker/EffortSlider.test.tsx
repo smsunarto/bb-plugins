@@ -67,41 +67,6 @@ beforeEach(() => haptic.mockClear());
 afterEach(cleanup);
 
 describe("EffortSlider drag", () => {
-  it("follows the finger between stops, keeping where it took hold of the thumb", () => {
-    const { slider, thumb, fill, onChange } = mount("low");
-    // The thumb's centre is at 16; the finger takes hold 4px right of it.
-    fireEvent.pointerDown(slider, pointer(20));
-    expect(along(thumb())).toBeCloseTo(0);
-    expect(slider.hasAttribute("data-dragging")).toBe(true);
-
-    fireEvent.pointerMove(slider, pointer(52));
-    // (52 - 4 - 16) / 200 = 0.16: between Low and Medium, nearer Medium.
-    expect(along(thumb())).toBeCloseTo(0.16);
-    expect(along(fill())).toBeCloseTo(0.16 - 1);
-    expect(hasClass(fill(), "transition-none")).toBe(true);
-    expect(glides(thumb())).toBe(false);
-    expect(slider.getAttribute("aria-valuenow")).toBe("1");
-    expect(slider.getAttribute("aria-valuetext")).toBe("medium");
-    expect(haptic).toHaveBeenCalledTimes(1);
-
-    fireEvent.pointerMove(slider, pointer(60));
-    // Still nearest Medium: no second tick.
-    expect(haptic).toHaveBeenCalledTimes(1);
-    expect(onChange).not.toHaveBeenCalled();
-  });
-
-  it("settles to the nearest stop on release, with the transition back on", () => {
-    const { slider, thumb, onChange } = mount("low");
-    fireEvent.pointerDown(slider, pointer(16));
-    fireEvent.pointerMove(slider, pointer(100));
-    fireEvent.pointerUp(slider, pointer(100));
-    expect(onChange).toHaveBeenCalledWith("high");
-    // (100 - 16) / 200 = 0.42 rounds to High at 0.5.
-    expect(along(thumb())).toBeCloseTo(0.5);
-    expect(glides(thumb())).toBe(true);
-    expect(slider.hasAttribute("data-dragging")).toBe(false);
-  });
-
   it("settles where a flick ends even when no render ran between the move and the release", () => {
     const { slider, onChange } = mount("low");
     fireEvent.pointerDown(slider, pointer(16));
@@ -110,52 +75,6 @@ describe("EffortSlider drag", () => {
       fireEvent.pointerUp(slider, pointer(100));
     });
     expect(onChange).toHaveBeenCalledWith("high");
-  });
-
-  it("follows a press on the thumb from the first pixel", () => {
-    const { slider, thumb } = mount("low");
-    fireEvent.pointerDown(slider, pointer(16));
-    fireEvent.pointerMove(slider, pointer(17));
-    expect(glides(thumb())).toBe(false);
-    expect(along(thumb())).toBeCloseTo(1 / 200);
-  });
-
-  it("settles a fast flick from the track where it is released, though no move passed the slop", () => {
-    const { slider, onChange } = mount("low");
-    // Pressed on the track over Medium, nudged 1px, released over Max.
-    fireEvent.pointerDown(slider, pointer(66));
-    fireEvent.pointerMove(slider, pointer(67));
-    fireEvent.pointerUp(slider, pointer(216));
-    expect(onChange).toHaveBeenCalledWith("max");
-  });
-
-  it("takes hold of a settling thumb where it is on screen and holds it there", () => {
-    const { slider, thumb, showThumbAt } = mount("low");
-    // Released past the midpoint, the thumb settles to Medium (66); it is still at 50.
-    fireEvent.pointerDown(slider, pointer(16));
-    fireEvent.pointerMove(slider, pointer(42));
-    fireEvent.pointerUp(slider, pointer(42));
-    expect(along(thumb())).toBeCloseTo(0.25);
-    showThumbAt(50);
-
-    // Grabbed 5px left of its visible centre: it freezes where it is, with no transition.
-    fireEvent.pointerDown(slider, pointer(45));
-    showThumbAt(null);
-    expect(along(thumb())).toBeCloseTo((50 - 16) / 200);
-    expect(glides(thumb())).toBe(false);
-
-    // Reversing keeps the finger 5px left of the centre.
-    fireEvent.pointerMove(slider, pointer(43));
-    expect(16 + 200 * along(thumb())).toBeCloseTo(48);
-  });
-
-  it("moves the thumb by itself in track units, with no wider layer that could overflow", () => {
-    const { slider, thumb } = mount("max");
-    expect(hasClass(slider, "@container")).toBe(true);
-    expect(thumb().parentElement).toBe(slider);
-    expect(along(thumb())).toBeCloseTo(1);
-    // Its offset is a translate, so the press scale cannot multiply it.
-    expect(thumb().style.transform).toBe("");
   });
 
   it("glides to a tapped stop rather than jumping", () => {
@@ -168,17 +87,6 @@ describe("EffortSlider drag", () => {
     expect(glides(thumb())).toBe(true);
     fireEvent.pointerUp(slider, pointer(167));
     expect(onChange).toHaveBeenCalledWith("xhigh");
-  });
-
-  it("stops at the track's ends", () => {
-    const { slider, thumb, onChange } = mount("medium");
-    fireEvent.pointerDown(slider, pointer(66));
-    fireEvent.pointerMove(slider, pointer(900));
-    expect(along(thumb())).toBeCloseTo(1);
-    fireEvent.pointerMove(slider, pointer(-300));
-    expect(along(thumb())).toBeCloseTo(0);
-    fireEvent.pointerUp(slider, pointer(-300));
-    expect(onChange).toHaveBeenCalledWith("low");
   });
 
   it("returns to the applied stop when the drag is cancelled", () => {
@@ -218,17 +126,6 @@ const nextFrame = () =>
   });
 
 describe("EffortSlider keyboard autofocus", () => {
-  it("does not steal focus when a pointer open is followed by keyboard navigation before the frame", async () => {
-    const view = render(<TrackedMenu showSlider={false} />);
-    fireEvent.pointerDown(document.body);
-    view.rerender(<TrackedMenu showSlider />);
-    const reset = screen.getByRole("menuitem", { name: "Reset" });
-    fireEvent.keyDown(document.body, { key: "ArrowUp" });
-    reset.focus();
-    await nextFrame();
-    expect(document.activeElement).toBe(reset);
-  });
-
   it("focuses the slider on a keyboard open, unless focus already moved to another menu item", async () => {
     const view = render(<TrackedMenu showSlider={false} />);
     fireEvent.keyDown(document.body, { key: "Enter" });

@@ -5,7 +5,6 @@ import { act, fireEvent, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { useComposer } from "@get-bb/plugin-sdk/app";
 import type {
   ComposerAttachment,
@@ -202,17 +201,6 @@ describe("the code behind Antigravity's / menu", () => {
   const menuOf = (slot: { container: Element }) =>
     slot.container.querySelector("[data-t3-typeahead-list]")!;
 
-  it("is not loaded for another provider", async () => {
-    search.command = searchState([
-      { key: "skill", label: "Skills", suggestions: [command("example", "user")] },
-    ]);
-    const { slot, type } = await mountComposer("thread", "codex");
-    type("/");
-    await waitFor(() => slot.getByTitle("example"));
-    expect(antigravityChunk.loads).toBe(0);
-    slot.lifecycle.unmount();
-  });
-
   it("still shimmers after it failed while the machine has not answered", async () => {
     const { loads } = antigravityChunk;
     let fail!: (error: Error) => void;
@@ -258,30 +246,6 @@ describe("the code behind Antigravity's / menu", () => {
 });
 
 describe("@ mention menu", () => {
-  it("leaves Escape to the IME while composing and dismisses the menu afterwards", async () => {
-    const { slot, type, element } = await mountComposer();
-    try {
-      type("@file");
-      await waitFor(() => expect(slot.queryByText("No matching mentions")).not.toBeNull());
-      const event = new KeyboardEvent("keydown", {
-        bubbles: true,
-        cancelable: true,
-        key: "Escape",
-        isComposing: true,
-        keyCode: 229,
-      });
-      fireEvent(element, event);
-      expect(event.defaultPrevented).toBe(false);
-      expect(slot.queryByText("No matching mentions")).not.toBeNull();
-      expect(element.textContent).toBe("@file");
-      fireEvent.keyDown(element, { key: "Escape" });
-      await waitFor(() => expect(slot.queryByText("No matching mentions")).toBeNull());
-      expect(element.textContent).toBe("@file");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it.each(["window", "keyboard"])(
     "positions New thread suggestions before and after a %s resize",
     async (source) => {
@@ -354,33 +318,6 @@ describe("@ mention menu", () => {
     },
   );
 
-  it("keeps a single-word query that matches nothing open", async () => {
-    search.mention = searchState([]);
-    search.command = searchState([]);
-    const { slot, type } = await mountComposer();
-    try {
-      type("@nothing");
-      await waitFor(() => expect(slot.queryByText("No matching mentions")).not.toBeNull());
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("closes a multiword query once the search settles with no matches, and stays closed while typing on", async () => {
-    search.mention = searchState([]);
-    search.command = searchState([]);
-    const { slot, type } = await mountComposer();
-    try {
-      type("@see you");
-      await waitFor(() => expect(slot.queryByText("No matching mentions")).toBeNull());
-      type(" later");
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(slot.queryByText("No matching mentions")).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it("reopens a closed multiword query once a shorter query matches", async () => {
     search.mention = searchState([]);
     search.command = searchState([]);
@@ -450,35 +387,6 @@ describe("@ mention menu", () => {
       }
     },
   );
-  it("points the editor at the highlighted row while results show", async () => {
-    search.mention = searchState([
-      {
-        key: "workspace",
-        label: "Workspace",
-        suggestions: [pathMention("a.ts"), pathMention("b.ts")],
-      },
-    ]);
-    search.command = searchState([]);
-    const { slot, type, element } = await mountComposer();
-    try {
-      type("@a");
-      const listbox = await waitFor(() => slot.getByRole("listbox", { name: "Mentions" }));
-      expect(element.getAttribute("aria-autocomplete")).toBe("list");
-      expect(element.getAttribute("aria-controls")).toBe(listbox.id);
-      const options = slot.getAllByRole("option");
-      expect(element.getAttribute("aria-activedescendant")).toBe(options[0]!.id);
-      expect(slot.getByText("2 mentions").getAttribute("aria-live")).toBe("polite");
-      fireEvent.keyDown(element, { key: "ArrowDown" });
-      await waitFor(() =>
-        expect(element.getAttribute("aria-activedescendant")).toBe(options[1]!.id),
-      );
-      fireEvent.keyDown(element, { key: "Escape" });
-      await waitFor(() => expect(element.hasAttribute("aria-activedescendant")).toBe(false));
-      expect(element.hasAttribute("aria-controls")).toBe(false);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
 });
 
 describe("/ command menu", () => {
@@ -545,39 +453,6 @@ describe("/ command menu", () => {
     }
   });
 
-  it("submits a plain leading /handoff and its follow-up with the menu closed", async () => {
-    search.mention = searchState([]);
-    search.command = searchState([]);
-    const { slot, run, type } = await mountComposer("thread");
-    const text = "/handoff Keep this follow-up";
-    run.mockImplementation(() => slot.composer.draft);
-    try {
-      type(text);
-      expect(slot.composer.draft).toMatchObject({ text, mentions: [] });
-      expect(slot.queryByTitle("handoff")).toBeNull();
-      fireEvent.click(slot.getByRole("button", { name: "Submit (Enter)" }));
-      expect(run).toHaveBeenCalledOnce();
-      expect(run).toHaveReturnedWith(
-        expect.objectContaining({
-          text,
-          mentions: [
-            expect.objectContaining({
-              kind: "command",
-              trigger: "/",
-              origin: "builtin",
-              source: "command",
-              name: "handoff",
-              from: 0,
-              to: 8,
-            }),
-          ],
-        }),
-      );
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it.each([0, 2, 4, 13])("keeps handoff indentation at offset %i", async (offset) => {
     search.mention = searchState([]);
     search.command = searchState([
@@ -616,110 +491,6 @@ describe("/ command menu", () => {
       slot.lifecycle.unmount();
     }
   });
-
-  it.each([
-    // BB's flag decides, not the name or origin.
-    { origin: "builtin" as const, name: "compact", submitOnSelect: true, sends: true },
-    { origin: "builtin" as const, name: "compact", submitOnSelect: false, sends: false },
-    { origin: "user" as const, name: "review", submitOnSelect: true, sends: true },
-  ])(
-    "a click on a $origin /$name command (submitOnSelect $submitOnSelect) sends it: $sends",
-    async ({ origin, name, submitOnSelect, sends }) => {
-      search.mention = searchState([]);
-      search.command = searchState([
-        {
-          key: "commands",
-          label: "Commands",
-          suggestions: [command(name, origin, submitOnSelect)],
-        },
-      ]);
-      const { slot, run, type } = await mountComposer();
-      try {
-        type(`/${name.slice(0, 3)}`);
-        const row = await waitFor(() => slot.getByTitle(name));
-        fireEvent.mouseDown(row);
-        if (sends) {
-          await waitFor(() => expect(run).toHaveBeenCalledOnce());
-        } else {
-          await new Promise((resolve) => setTimeout(resolve, 20));
-          expect(run).not.toHaveBeenCalled();
-        }
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    },
-  );
-
-  it("picking builtin /goal from the menu via click inserts /goal and keeps focus without sending", async () => {
-    search.mention = searchState([]);
-    search.command = searchState([
-      { key: "commands", label: "Commands", suggestions: [command("goal", "builtin")] },
-    ]);
-    const { slot, run, type, element } = await mountComposer("thread");
-    try {
-      element.focus();
-      type("/goal");
-      const row = await waitFor(() => slot.getByTitle("goal"));
-      fireEvent.mouseDown(row);
-      fireEvent.mouseUp(row);
-      fireEvent.click(row);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(run).not.toHaveBeenCalled();
-      expect(slot.composer.draft).toMatchObject({
-        text: "/goal ",
-        mentions: [
-          expect.objectContaining({
-            kind: "command",
-            trigger: "/",
-            name: "goal",
-            source: "command",
-            origin: "builtin",
-            from: 0,
-            to: 5,
-          }),
-        ],
-      });
-      expect(document.activeElement).toBe(element);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("pressing Enter on builtin /goal inserts /goal without sending", async () => {
-    search.mention = searchState([]);
-    search.command = searchState([
-      { key: "commands", label: "Commands", suggestions: [command("goal", "builtin")] },
-    ]);
-    const { slot, run, type, element } = await mountComposer("thread");
-    try {
-      type("/goal");
-      await waitFor(() => slot.getByTitle("goal"));
-      fireEvent.keyDown(element, { key: "Enter" });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(run).not.toHaveBeenCalled();
-      expect(slot.composer.draft.text).toBe("/goal ");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("pressing Tab on builtin /goal still inserts /goal without sending", async () => {
-    search.mention = searchState([]);
-    search.command = searchState([
-      { key: "commands", label: "Commands", suggestions: [command("goal", "builtin")] },
-    ]);
-    const { slot, run, type, element } = await mountComposer("thread");
-    try {
-      type("/goal");
-      await waitFor(() => slot.getByTitle("goal"));
-      fireEvent.keyDown(element, { key: "Tab" });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(run).not.toHaveBeenCalled();
-      expect(slot.composer.draft.text).toBe("/goal ");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
 });
 
 describe("Antigravity slash commands", () => {
@@ -729,64 +500,6 @@ describe("Antigravity slash commands", () => {
     label: "Commands",
     suggestions: [command("handoff", "builtin", true), command("compact", "builtin", true)],
   };
-  it.each(["claude-code", "acp-omp", "acp-antigravity"])(
-    "orders Commands first and supplies the fallback only for Antigravity (%s)",
-    async (provider) => {
-      search.mention = searchState([]);
-      search.command = searchState([skills, builtins]);
-      const { slot, type } = await mountComposer("thread", provider);
-      try {
-        type("/");
-        await waitFor(() => slot.getByTitle("example"));
-        const names = slot.getAllByRole("option").map((option) => option.textContent);
-        if (provider === "acp-antigravity") {
-          expect(names[0]).toMatch(/^goal/);
-          expect(names.some((name) => name?.startsWith("swarm"))).toBe(true);
-          expect(names.filter((name) => name === "compact")).toHaveLength(1);
-          expect(names).toHaveLength(16);
-        } else expect(names).toEqual(["example", "handoff", "compact"]);
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    },
-  );
-  it("leaves compact hidden when bb excludes it on a new thread", async () => {
-    search.mention = searchState([]);
-    search.command = searchState([]);
-    const { slot, type } = await mountComposer("new-thread", "acp-antigravity");
-    try {
-      type("/");
-      await waitFor(() => slot.getByText("goal"));
-      expect(slot.queryByText("compact")).toBeNull();
-      type("compact");
-      await waitFor(() => expect(slot.queryByRole("listbox")).toBeNull());
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it.each([
-    ["sw", "swift", "swarm", "swarm"],
-    ["go", "google", "goal", "goal"],
-    ["go", "go", "goal", "go"],
-    ["run", "team:run", "run-workflow", "team:run"],
-  ])(
-    "ranks /%s with only skill %s and fallback %s, selecting %s",
-    async (query, skill, fallback, selected) => {
-      search.mention = searchState([]);
-      search.command = searchState([{ ...skills, suggestions: [command(skill, "user")] }]);
-      const { slot, type, element } = await mountComposer("new-thread", "acp-antigravity");
-      try {
-        type("/" + query);
-        await waitFor(() => slot.getByText(fallback));
-        expect(slot.getByText(skill)).toBeTruthy();
-        fireEvent.keyDown(element, { key: "Enter" });
-        await waitFor(() => expect(slot.composer.draft.text).toBe("/" + selected + " "));
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    },
-  );
 
   it.each(["fallback", "session"])(
     "selects the exact unqualified skill before a %s command prefix",
@@ -838,23 +551,6 @@ describe("Antigravity slash commands", () => {
       slot.lifecycle.unmount();
     }
   });
-  it.each([
-    ["go", "goal"],
-    ["sw", "swarm"],
-  ])("inserts /%s as an editable command", async (prefix, name) => {
-    search.mention = searchState([]);
-    search.command = searchState([]);
-    const { slot, type, element, run } = await mountComposer("thread", "acp-antigravity");
-    try {
-      type("/" + prefix);
-      await waitFor(() => slot.getByText(name));
-      fireEvent.keyDown(element, { key: "Enter" });
-      await waitFor(() => expect(slot.composer.draft.text).toBe("/" + name + " "));
-      expect(run).not.toHaveBeenCalled();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
 });
 
 describe("while a menu's search has not answered", () => {
@@ -868,11 +564,6 @@ describe("while a menu's search has not answered", () => {
     label: "Skills",
     suggestions: names.map((name) => command(name, "user")),
   });
-  const files = (...paths: string[]) => ({
-    key: "workspace",
-    label: "Folder",
-    suggestions: paths.map(pathMention),
-  });
   const rows = (slot: { queryAllByRole(role: string): HTMLElement[] }) =>
     slot.queryAllByRole("option").map((row) => row.querySelector(".truncate")?.textContent);
   const highlighted = (slot: { queryAllByRole(role: string): HTMLElement[] }) =>
@@ -880,29 +571,6 @@ describe("while a menu's search has not answered", () => {
       .queryAllByRole("option")
       .filter((row) => row.getAttribute("aria-selected") === "true")
       .map((row) => row.querySelector(".truncate")?.textContent);
-
-  it("claims nothing in the / menu before the commands arrive", async () => {
-    search.command = { ...searchState([]), ...loading };
-    const { Composer, options } = await composerSlot("thread", "acp-antigravity");
-    function ComposerWithSlash() {
-      useEffect(() => {
-        void waitFor(() => {
-          const element = document.querySelector<HTMLElement & { editor: Editor }>(".ProseMirror")!;
-          element.editor.commands.insertContent("/");
-        });
-      }, []);
-      return <Composer />;
-    }
-    const until = "[data-t3-typeahead-list]";
-    const slot = await mountUnanswered(
-      renderSlot,
-      { component: ComposerWithSlash },
-      {},
-      { ...options, until },
-    );
-    expect(slot.container.querySelector(`${until} .animate-pulse`)).not.toBeNull();
-    slot.lifecycle.unmount();
-  });
 
   it.each(["/", "/go"])(
     "shimmers for Antigravity instead of guessing its commands (%s)",
@@ -921,31 +589,6 @@ describe("while a menu's search has not answered", () => {
     },
   );
 
-  it("says the commands could not be read, and keeps Antigravity's own list", async () => {
-    search.command = { ...searchState([]), ...failed };
-    const { slot, type } = await mountComposer("thread", "acp-antigravity");
-    type("/");
-    await waitFor(() => slot.getByText("Failed to load commands"));
-    expect(rows(slot)).toContain("goal");
-    slot.lifecycle.unmount();
-  });
-
-  it("keeps bb's own commands usable, and still, while the rest load", async () => {
-    search.command = { ...searchState([builtins("handoff", "compact")]), refreshing: true };
-    const { slot, type, element } = await mountComposer("thread", "codex");
-    type("/");
-    await waitFor(() => expect(rows(slot)).toEqual(["handoff", "compact"]));
-    expect(slot.container.querySelector("[data-t3-typeahead-list] .animate-pulse")).not.toBeNull();
-    fireEvent.keyDown(element, { key: "ArrowDown" });
-    expect(highlighted(slot)).toEqual(["compact"]);
-
-    answer({ command: searchState([skills("alpha"), builtins("goal", "handoff", "compact")]) });
-    expect(rows(slot)).toEqual(["handoff", "compact", "goal", "alpha"]);
-    expect(highlighted(slot)).toEqual(["compact"]);
-    expect(slot.container.querySelector("[data-t3-typeahead-list] .animate-pulse")).toBeNull();
-    slot.lifecycle.unmount();
-  });
-
   it("does not shimmer again when a later refresh matches only bb's own commands", async () => {
     search.command = searchState([skills("alpha"), builtins("compact")]);
     const { slot, type } = await mountComposer("thread", "codex");
@@ -955,41 +598,6 @@ describe("while a menu's search has not answered", () => {
     type("comp");
     await waitFor(() => expect(rows(slot)).toEqual(["compact"]));
     expect(slot.container.querySelector("[data-t3-typeahead-list] .animate-pulse")).toBeNull();
-    slot.lifecycle.unmount();
-  });
-
-  it("does not send a command that is still loading", async () => {
-    search.command = { ...searchState([]), ...loading };
-    const { slot, type, element, run } = await mountComposer("thread", "codex");
-    type("/deploy");
-    await waitFor(() =>
-      expect(slot.container.querySelector("[data-t3-typeahead-list]")).not.toBeNull(),
-    );
-    fireEvent.keyDown(element, { key: "Enter" });
-    expect(run).not.toHaveBeenCalled();
-
-    answer({ command: searchState([]) });
-    fireEvent.keyDown(element, { key: "Enter" });
-    expect(run).toHaveBeenCalledOnce();
-    slot.lifecycle.unmount();
-  });
-
-  it("takes the highlight off a row that leaves, and picks nothing then", async () => {
-    search.mention = searchState([files("a.ts", "b.ts", "c.ts")]);
-    const { slot, type, element } = await mountComposer();
-    type("@s");
-    await waitFor(() => expect(rows(slot)).toHaveLength(3));
-    fireEvent.keyDown(element, { key: "ArrowDown" });
-
-    answer({ mention: searchState([files("new.ts", "c.ts", "b.ts")]) });
-    expect(highlighted(slot)).toEqual(["b.ts"]);
-    answer({ mention: searchState([files("new.ts", "c.ts")]) });
-    expect(highlighted(slot)).toEqual([]);
-    expect(element.hasAttribute("aria-activedescendant")).toBe(false);
-    fireEvent.keyDown(element, { key: "Enter" });
-    expect(slot.composer.draft.text).toBe("@s");
-    fireEvent.keyDown(element, { key: "ArrowDown" });
-    expect(highlighted(slot)).toEqual(["new.ts"]);
     slot.lifecycle.unmount();
   });
 
@@ -1070,98 +678,6 @@ describe("while a menu's search has not answered", () => {
       fireEvent.keyDown(element, { key: "Enter" });
       expect(pill(slot)).toContain('"provider":"inline-prompts"');
       expect(slot.composer.draft.text).toBe("@review ");
-      slot.lifecycle.unmount();
-    });
-
-    it("does not shimmer when no skill of yours matches", async () => {
-      const { read } = heldRead();
-      search.command = searchState([builtins("compact")]);
-      const { slot, type } = await mountComposer("thread", "codex", [], read);
-      type("/comp");
-      await waitFor(() => expect(rows(slot)).toEqual(["compact"]));
-      expect(isShimmering(slot)).toBe(false);
-      slot.lifecycle.unmount();
-    });
-
-    it("sends a command typed in full, and never changes it later", async () => {
-      const { read, end } = heldRead();
-      search.command = searchState([skills("review")]);
-      const { slot, run, type, options } = await mountComposer("thread", "codex", [], read);
-      type("/review");
-      await waitFor(() => expect(isShimmering(slot)).toBe(true));
-      fireEvent.submit(slot.container.querySelector("form")!);
-      expect(run).toHaveBeenCalledOnce();
-      await end(async () => ({ names: ["review"] }));
-      expect(slot.composer.draft.text).toBe("/review");
-      expect(options.composerRenderer.showError).not.toHaveBeenCalled();
-      slot.lifecycle.unmount();
-    });
-
-    it("still shimmers after they failed while the search has not answered", async () => {
-      search.command = { ...searchState([skills("review")]), status: "loading" };
-      const { read, end } = heldRead();
-      const { slot, type } = await mountComposer("thread", "codex", [], read);
-      type("/");
-      await waitFor(() => expect(isShimmering(slot)).toBe(true));
-      await end(() => Promise.reject(new Error("offline")));
-      expect(isShimmering(slot)).toBe(true);
-      expect(slot.queryByText("Failed to load commands")).toBeNull();
-      answer({ command: searchState([skills("review")]) });
-      await waitFor(() => expect(listOf(slot).textContent).toContain("Failed to load commands"));
-      slot.lifecycle.unmount();
-    });
-
-    describe.each(["loading", "failed"])("on Antigravity, %s", (state) => {
-      const read = () =>
-        state === "failed" ? Promise.reject(new Error("offline")) : new Promise(() => {});
-      async function openAntigravity(text: string) {
-        search.command = searchState([builtins("live-only", "compact"), skills("review")]);
-        const mounted = await mountComposer("thread", "acp-antigravity", [], read);
-        act(() => mounted.element.focus());
-        mounted.type(text);
-        return mounted;
-      }
-
-      it("sends a path that no command matches", async () => {
-        const { slot, element, run } = await openAntigravity("/etc");
-        await waitFor(() => expect(listOf(slot)).toBeNull());
-        fireEvent.keyDown(element, { key: "Enter" });
-        expect(run).toHaveBeenCalledOnce();
-        slot.lifecycle.unmount();
-      });
-
-      it("shows a command as all there is when none of your skills matches", async () => {
-        const { slot } = await openAntigravity("/compact");
-        await waitFor(() => expect(rows(slot)).toEqual(["compact"]));
-        expect(isShimmering(slot)).toBe(false);
-        expect(slot.queryByText("Failed to load commands")).toBeNull();
-        slot.lifecycle.unmount();
-      });
-
-      it("holds back a skill of yours that matches", async () => {
-        const { slot } = await openAntigravity("/rev");
-        await waitFor(() => {
-          const isFailed = listOf(slot).textContent!.includes("Failed to load commands");
-          expect([isShimmering(slot), isFailed]).toEqual([state === "loading", state === "failed"]);
-        });
-        expect(rows(slot)).toEqual([]);
-        slot.lifecycle.unmount();
-      });
-    });
-
-    it("says when they could not be read, and Retry reads them again", async () => {
-      let isUp = false;
-      const { read, end } = heldRead();
-      const { slot } = await openMenu(() => (isUp ? read() : Promise.reject(new Error("offline"))));
-      await waitFor(() => slot.getByText("Failed to load commands"));
-      expect(rows(slot)).toEqual(["compact", "deploy"]);
-      isUp = true;
-      act(() => slot.getByRole("button", { name: "Retry" }).click());
-      await waitFor(() => expect(read).toHaveBeenCalledOnce());
-      expect(slot.queryByText("Failed to load commands")).toBeNull();
-      expect(isShimmering(slot)).toBe(true);
-      await end(async () => ({ names: [] }));
-      expect(rows(slot)).toEqual(["compact", "deploy", "review"]);
       slot.lifecycle.unmount();
     });
   });

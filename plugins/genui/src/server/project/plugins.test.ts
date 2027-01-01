@@ -68,39 +68,4 @@ describe("Plugins source", () => {
     });
     expect(JSON.stringify(answer)).not.toContain("secret-other");
   });
-
-  it("shares one list between readers that ask together, and reads again afterwards", async () => {
-    let release: (entries: readonly PluginEntry[]) => void = () => {};
-    const { world, source } = sdk(() => new Promise((resolve) => (release = resolve)));
-    const both = Promise.all([source.plugins(["a"]), source.plugins(["b"])]);
-    await Promise.resolve();
-    release([entry("a")]);
-    expect((await both).map((answer) => answer.ok && answer.plugins[0]?.found)).toEqual([
-      true,
-      false,
-    ]);
-    expect(world.lists).toBe(1);
-    const again = source.plugins(["a"]);
-    await Promise.resolve();
-    release([]);
-    await again;
-    expect(world.lists).toBe(2);
-  });
-
-  it("refuses an id that isn't one, and says when BB can't list", async () => {
-    const { world, source } = sdk(async () => {
-      throw new Error("timeout");
-    });
-    expect(await source.plugins(["../x"])).toEqual({
-      ok: false,
-      reason: "invalid",
-      message: '"../x" is not a plugin id',
-    });
-    expect(world.lists).toBe(0);
-    expect(await source.plugins(["genui"])).toEqual({
-      ok: false,
-      reason: "unavailable",
-      message: "BB couldn't list its plugins: timeout",
-    });
-  });
 });

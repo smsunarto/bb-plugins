@@ -21,27 +21,24 @@ import {
   queuedRow,
   runPasses,
   seedTaskOwner,
-  sleep,
   type CaptainHost,
   type FakeOptions,
 } from "./test-host.ts";
-export { runPasses, sleep };
 
-export const sha256 = (data: string | Uint8Array) =>
-  createHash("sha256").update(data).digest("hex");
+const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
 export const uuid = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 export const bound = { organizationId: uuid(1), teamId: uuid(2) };
 export const target = { ...bound, taskId: uuid(3) };
 export const fresh = { ...target, consistency: "fresh" } as const;
 const now = "2026-12-01T00:00:00Z";
-export const stamp = {
+const stamp = {
   generation: "one",
   revision: "rev1",
   asOf: now,
   freshness: "current",
   complete: true,
 };
-export const version = {
+const version = {
   ok: true,
   major: 2,
   minor: 0,
@@ -441,10 +438,6 @@ export class V2Fake {
 }
 
 const toArgs = (cmd: string | string[]) => (typeof cmd === "string" ? cmd.split(" ") : cmd);
-export async function otherScope(host: CaptainHost) {
-  const captainId = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
-  return { captainId, repo: host.server.store.captain(captainId)!.repos[0]! };
-}
 export const openTestAsk = (
   store: Store,
   captainId: string,

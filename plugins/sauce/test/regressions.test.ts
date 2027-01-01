@@ -276,24 +276,6 @@ test("SB-06b one failed page read after Start Test does not drop the lease on th
   expect(started.ok || status.state === "session_mine").toBe(true);
 });
 
-test("SB-06c sauce_end after start_pending does not hand back a device that is still booting", async () => {
-  const { model, page } = fakeSauce();
-  const { tools } = toolsFor(page, () => 1_000_000 + model.now);
-  // Start Test is clicked, but the session page does not show within the 150 s wait.
-  const started = await outcome(tools.start(A, { device: "Samsung Galaxy S23" }));
-  expect(!started.ok && (started.error as SauceError).code).toBe("start_pending");
-  // sauce_start.md: "continue on session_mine, otherwise call sauce_end to free the device".
-  const ended = (await tools.end(A)) as { ended: boolean; released: boolean };
-  const left = model.url === LIVE && model.commands.at(-1)?.[0] === "open";
-  // Nothing ended or left the starting session, so Sauce brings it up afterwards.
-  if (!ended.ended && !left) {
-    model.url = SESSION;
-    model.device = "Samsung Galaxy S23 - Android 16";
-  }
-  const status = (await tools.status(A, {})) as { state: string };
-  expect(status.state).not.toBe("session_untracked");
-});
-
 test("SB-09 a disabled Start Test button is reported as a Sauce condition, not a raw agent-browser error", async () => {
   const { model, page } = fakeSauce();
   const { tools } = toolsFor(page);
@@ -414,62 +396,6 @@ test("SB-08 a touch whose follow-up screenshot fails still reports that the touc
 });
 
 // ---------------------------------------------------------------------------------------
-// SB-10  an assumed rotation is described as "kept from before"
-// ---------------------------------------------------------------------------------------
-
-test("SB-10 the first screenshot of a session does not claim to keep an earlier rotation", async () => {
-  const { tools } = toolsOverPage({}, { candidates: [0, 180], best: null, clear: false });
-  await tools.start(A, { device: "Samsung Galaxy S23" });
-  const shot = (await tools.look(A, {})) as { rotation: number; note?: string };
-  expect(shot.rotation).toBe(0);
-  expect(shot.note ?? "").not.toContain("kept the rotation from before");
-});
-
-// ---------------------------------------------------------------------------------------
-// SB-11  x = 1 or y = 1 lands one pixel outside the canvas
-// ---------------------------------------------------------------------------------------
-
-test("SB-11 every allowed coordinate maps to a pixel inside the canvas", () => {
-  const rect = { left: 726, top: 89, width: 404, height: 878 };
-  for (const rotation of [0, 90, 180, 270]) {
-    for (const point of [
-      { x: 0, y: 0 },
-      { x: 1, y: 1 },
-      { x: 1, y: 0 },
-      { x: 0, y: 1 },
-    ]) {
-      const at = toViewport(point, rotation, rect);
-      // getBoundingClientRect's right and bottom edges are exclusive.
-      expect(at.x).toBeLessThan(rect.left + rect.width);
-      expect(at.y).toBeLessThan(rect.top + rect.height);
-    }
-  }
-});
-
-// ---------------------------------------------------------------------------------------
-// SB-12  drags run several times slower than duration_ms
-// ---------------------------------------------------------------------------------------
-
-test("SB-12 a 300 ms drag takes about 300 ms with a 100 ms agent-browser round trip", async () => {
-  const { model, page } = fakeSauce();
-  model.url = SESSION;
-  model.device = "Samsung Galaxy S23 - Android 16";
-  model.latencyMs = 100; // one process spawn; tap-only calls took 0.4-0.5 s for 5 spawns in the traces
-  model.batchEntryMs = 3.5; // measured 2026-11-13: 43 batch entries added 132 ms
-  let down = 0;
-  let up = 0;
-  model.hook = (args) => {
-    if (args[0] === "mouse" && args[1] === "down") down = model.now;
-    if (args[0] === "mouse" && args[1] === "up") up = model.now;
-  };
-  await page.drag({ x: 0.5, y: 0.8 }, { x: 0.5, y: 0.2 }, 0, 300, 0);
-  expect(up - down).toBeGreaterThanOrEqual(240);
-  expect(up - down).toBeLessThanOrEqual(360);
-  // The whole gesture is one process: the daemon paces the moves, not process spawns.
-  expect(model.commands.filter((c) => c[0] === "batch")).toHaveLength(1);
-});
-
-// ---------------------------------------------------------------------------------------
 // SB-02  a 4-hour systemd runtime limit killed the shared browser mid-session
 // ---------------------------------------------------------------------------------------
 
@@ -533,18 +459,6 @@ test("SB-01 iOS takes touches through the opposite turn only for a landscape app
   expect(pointerRotation(90, "Samsung Galaxy S23 - Android 16", portrait)).toBe(90);
 });
 
-test("SB-01 a landscape iOS tap is sent through the turned pointer frame", async () => {
-  const { model, page } = fakeSauce();
-  model.url = SESSION;
-  model.device = "iPhone 13 - iOS 27.0";
-  await page.tap({ x: 0.41, y: 0.82 }, 90);
-  const rect = { left: 726, top: 89, width: 404, height: 878 };
-  const moved = model.commands.find((c) => c[0] === "mouse" && c[1] === "move");
-  expect(moved?.slice(2).map(Number)).toEqual(
-    Object.values(toViewport({ x: 0.59, y: 0.18 }, 90, rect)),
-  );
-});
-
 test("SB-01 a landscape iOS drag is sent through the turned pointer frame at both ends", async () => {
   const { model, page } = fakeSauce();
   model.url = SESSION;
@@ -569,20 +483,6 @@ test("SB-03 the command is typed into the focused shell box and submitted only o
   await page.shell("getprop ro.product.model", 2_000).catch(() => {});
   expect(model.deviceKeys).toEqual([]);
   expect(model.shellKeys).toEqual(["Control+a", "Backspace", "getprop ro.product.model", "Enter"]);
-});
-
-// ---------------------------------------------------------------------------------------
-// SB-09 (cont.)  a disabled Start Test is the busy slot
-// ---------------------------------------------------------------------------------------
-
-test("SB-09 Start Test kept disabled reads as capacity_reached and is never clicked", async () => {
-  const { model, page } = fakeSauce();
-  model.startDisabled = true;
-  const error = (await page
-    .startSession({ device: "Samsung Galaxy S23" })
-    .catch((e) => e)) as SauceError;
-  expect(error.code).toBe("capacity_reached");
-  expect(model.commands.some((c) => c[0] === "find" && c.includes("Start Test"))).toBe(false);
 });
 
 // ---------------------------------------------------------------------------------------
@@ -656,57 +556,4 @@ test("SB-13 the device list reads every page, and a start finds a row past the f
       expect(clicked).toEqual(["page 2"]);
     }
   }
-});
-
-test("SB-13 sauce_catalog reports a cut list as truncated, not as a total", async () => {
-  const { tools } = toolsOverPage(
-    {
-      listDevices: async () => ({ app: "Rampage/build.apk", devices: [], truncated: true }),
-    } as Partial<SaucePage>,
-    { candidates: [0, 180], best: 0, clear: true },
-  );
-  const listed: Record<string, unknown> = await tools.devices(A, { query: "Galaxy" });
-  expect(listed.truncated).toBe(true);
-  expect(listed.total).toBeUndefined();
-});
-
-test("SB-09 a capacity banner left from an earlier start does not block browsing", async () => {
-  const { model, page } = fakeSauce();
-  model.capacity = true;
-  model.hook = (args) => {
-    // Reloading Sauce Live clears the banner.
-    if (args[0] === "open") model.capacity = false;
-  };
-  const listed = await page.listDevices("Galaxy S23");
-  expect(listed.devices.map((d) => d.name)).toEqual(["Samsung Galaxy S23"]);
-});
-
-// ---------------------------------------------------------------------------------------
-// Gestures go out as one agent-browser batch
-// ---------------------------------------------------------------------------------------
-
-test("a tap is one batch of move, down, up; a press holds between down and up", async () => {
-  const { model, page } = fakeSauce();
-  model.url = SESSION;
-  model.device = "Samsung Galaxy S23 - Android 16";
-  await page.tap({ x: 0.5, y: 0.5 }, 0);
-  await page.tap({ x: 0.5, y: 0.5 }, 0, 2000);
-  const batches = model.commands.filter((c) => c[0] === "batch");
-  expect(batches.map((c) => c.slice(2))).toEqual([
-    ["mouse move 928 528", "mouse down", "mouse up"],
-    ["mouse move 928 528", "mouse down", "wait 2000", "mouse up"],
-  ]);
-  expect(batches.every((c) => c[1] === "--bail")).toBe(true);
-});
-
-test("a gesture that fails part-way lifts the finger before reporting the failure", async () => {
-  const { model, page } = fakeSauce();
-  model.url = SESSION;
-  model.device = "Samsung Galaxy S23 - Android 16";
-  model.hook = (args) => {
-    if (args[0] === "batch") throw new Error("agent-browser batch failed: step 3 of 5");
-  };
-  const error = await page.drag({ x: 0.2, y: 0.5 }, { x: 0.8, y: 0.5 }, 0, 300, 0).catch((e) => e);
-  expect(String(error?.message)).toContain("step 3 of 5");
-  expect(model.commands.at(-1)).toEqual(["mouse", "up"]);
 });

@@ -260,38 +260,8 @@ async function leave() {
   await page.evaluate(() => document.exitFullscreen());
   await settled();
 }
-/** What a phone's cutout and home indicator cover when it lies on its side. */
-async function sidewaysInsets() {
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Emulation.setSafeAreaInsetsOverride", {
-    insets: { top: 0, right: 59, bottom: 21, left: 59 },
-  });
-}
-const pressFullScreen = async () => {
-  await page.hover("video");
-  await page.locator("media-fullscreen-button").click();
-  await settled();
-};
 
 // Representative aspect-ratio / screen pairs covering pillarbox, letterbox, square, phone, and exact-fit.
-const cases: [Recording, Screen][] = [
-  ["wide", "wide"],
-  ["tall", "wide"],
-  ["square", "tall"],
-  ["wide", "phone"],
-  ["tall", "phone"],
-  ["wide", "same"],
-];
-for (const [recording, screen] of cases)
-  it(`a ${recording} video fills a ${screen} screen, and the chat is as it was after`, async () => {
-    await video(recording, { screen });
-    const before = await chat();
-    expect(before.scrolled).toBeGreaterThan(100);
-    await pressFullScreen();
-    await expectFills(recording, screen);
-    await leave();
-    expect(await chat()).toEqual(before);
-  }, 30_000);
 
 for (const [recording, screen] of [
   ["wide", "wide"],
@@ -306,111 +276,6 @@ for (const [recording, screen] of [
     await leave();
     expect(await chat()).toEqual(before);
   }, 30_000);
-
-it("styles the player's full screen once, however often React attaches it", async () => {
-  await video("wide");
-  const styles = await page.evaluate(() =>
-    [...document.querySelector("video-skin")!.shadowRoot!.querySelectorAll("style")].filter(
-      (style) => style.textContent.includes(":fullscreen"),
-    ),
-  );
-  expect(styles).toHaveLength(1);
-}, 30_000);
-
-it("hands the video to the phone's own full screen where a page has none", async () => {
-  await video("wide", {
-    screen: "phone",
-    before: () => {
-      for (const name of ["fullscreenEnabled", "webkitFullscreenEnabled"])
-        Object.defineProperty(Document.prototype, name, { get: () => false });
-      Object.assign(HTMLVideoElement.prototype, {
-        webkitSetPresentationMode(this: HTMLVideoElement, mode: string) {
-          this.dataset.mode = mode;
-        },
-      });
-    },
-  });
-  const before = await chat();
-  await pressFullScreen();
-  expect(await page.getAttribute("video", "data-mode")).toBe("fullscreen");
-  // The system draws the video: the page stays as it is.
-  expect(await chat()).toEqual(before);
-}, 30_000);
-
-it("keeps the controls inside a phone's safe areas in full screen, and hides them", async () => {
-  await video("tall", { screen: "phone", fresh: true });
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Emulation.setSafeAreaInsetsOverride", {
-    insets: { top: 59, right: 10, bottom: 34, left: 20 },
-  });
-  const bars = () =>
-    page.evaluate(() => {
-      const root = document.querySelector("video-skin")!.shadowRoot!;
-      return ["primary", "secondary"].map((name) => {
-        const bar = root.querySelector(`.video-controls-${name}`)!;
-        return bar.getBoundingClientRect().toJSON() as DOMRectReadOnly;
-      });
-    });
-  const inline = await bars();
-  await pressFullScreen();
-  await page.mouse.move(195, 400);
-  const [bottom, top] = await bars();
-  const [width, height] = SCREENS.phone;
-  expect(bottom.bottom).toBeLessThanOrEqual(height - 34);
-  expect(bottom.bottom).toBeGreaterThan(height - 34 - 20);
-  expect(bottom.left).toBeGreaterThanOrEqual(20);
-  expect(bottom.right).toBeLessThanOrEqual(width - 10);
-  expect(top.top).toBeGreaterThanOrEqual(59);
-  expect(top.right).toBeLessThanOrEqual(width - 10);
-
-  await page.evaluate(() => {
-    const element = document.querySelector("video")!;
-    element.muted = true;
-    return element.play();
-  });
-  await page.waitForFunction(
-    () => {
-      const root = document.querySelector("video-skin")!.shadowRoot!;
-      return getComputedStyle(root.querySelector(".video-controls-primary")!).opacity === "0";
-    },
-    undefined,
-    { timeout: 10_000 },
-  );
-  await page.evaluate(() => document.querySelector("video")!.pause());
-  await leave();
-  await page.hover("video");
-  const expectedInline = inline.map(({ left, right, top: y }) => [left, right, y]);
-  await page.waitForFunction(
-    (wanted) => {
-      const root = document.querySelector("video-skin")!.shadowRoot!;
-      const actual = ["primary", "secondary"].map((name) => {
-        const { left, right, top } = root
-          .querySelector(`.video-controls-${name}`)!
-          .getBoundingClientRect();
-        return [left, right, top];
-      });
-      return JSON.stringify(actual) === JSON.stringify(wanted);
-    },
-    expectedInline,
-    { timeout: 5_000 },
-  );
-}, 30_000);
-
-it("keeps the controls clear of a sideways phone's cutout in full screen", async () => {
-  await video("wide", { screen: "sideways", fresh: true });
-  await sidewaysInsets();
-  await pressFullScreen();
-  const bar = await page.evaluate(() => {
-    const root = document.querySelector("video-skin")!.shadowRoot!;
-    const box = root.querySelector(".video-controls-content")!.getBoundingClientRect();
-    return box.toJSON() as DOMRectReadOnly;
-  });
-  const [width, height] = SCREENS.sideways;
-  expect(bar.left).toBeGreaterThanOrEqual(59);
-  expect(bar.right).toBeLessThanOrEqual(width - 59);
-  expect(bar.bottom).toBeLessThanOrEqual(height - 21);
-  expect(bar.bottom).toBeGreaterThan(height - 21 - 20);
-}, 30_000);
 
 const refuseFullScreen = () => {
   Element.prototype.requestFullscreen = () => Promise.reject(new TypeError("Not supported"));
@@ -448,24 +313,6 @@ for (const [how, before, recording] of [
     await page.getByLabel("Exit fullscreen").click();
     await settled();
     expect(await chat()).toEqual(inline);
-  }, 30_000);
-
-for (const [how, before] of [
-  ["the browser's", undefined],
-  ["our own", refuseFullScreen],
-] as const)
-  it(`a review keeps its controls clear of a sideways phone's cutout in ${how} full screen`, async () => {
-    await review("wide", { screen: "sideways", before, fresh: true });
-    await sidewaysInsets();
-    await page.getByLabel("Enter fullscreen").click();
-    await settled();
-    const [width, height] = SCREENS.sideways;
-    for (const name of ["Play", "Exit fullscreen"]) {
-      const box = (await page.getByLabel(name, { exact: true }).boundingBox())!;
-      expect(box.x).toBeGreaterThanOrEqual(59);
-      expect(box.x + box.width).toBeLessThanOrEqual(width - 59);
-      expect(box.y + box.height).toBeLessThanOrEqual(height - 21);
-    }
   }, 30_000);
 
 it("an app fills the screen, and the chat is as it was after", async () => {

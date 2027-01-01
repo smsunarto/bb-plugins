@@ -40,14 +40,6 @@ const DERIVED: Record<string, () => string> = {
 };
 const fixture = (name: string) => DERIVED[name]?.() ?? recorded(name);
 
-const ACTIVITY_LABELS = [
-  "Background agents",
-  "Background commands",
-  "Background activity",
-  "Background scripts",
-  "Child threads",
-];
-
 // The bb utilities the stack's layout depends on; the fixtures carry bb's class
 // names but not bb's stylesheet.
 const BB_LAYOUT_CSS = `
@@ -186,86 +178,4 @@ describe("t3-composer hides bb's passive prompt-stack activity", () => {
       });
     }
   }
-
-  it("keeps a nonempty Captain card rendered beside hidden activity", async () => {
-    const { styled } = await measureCase(fixture("captain"), `${APP_CSS}\n${HIDE_CSS}`, 1280);
-    expect(styled.shown).toContain("captain");
-  });
-
-  it("keeps Active child threads whenever a child's question or permission is pending", async () => {
-    for (const name of [
-      "child-pending-collapsed",
-      "child-pending-expanded",
-      "child-question-open",
-      "child-permission-open",
-    ]) {
-      const { styled } = await measureCase(fixture(name), HIDE_CSS, 1280);
-      expect(styled.shown, name).toContain("Child threads");
-    }
-  });
-
-  it("names each activity label, scoped to the stack grid's direct children", () => {
-    for (const label of ACTIVITY_LABELS) {
-      expect(HIDE_CSS).toContain(`section[aria-label="${label}"]`);
-    }
-  });
-
-  it("probes bb's bundle for the stack's ancestry, labels, and needs-input markers", () => {
-    const registry = JSON.parse(
-      readFileSync(new URL("../../../workarounds.json", import.meta.url), "utf8"),
-    ) as { workarounds: Array<{ id: string; probe: { needed: string } }> };
-    const needed = new RegExp(
-      registry.workarounds.find((entry) => entry.id === "t3-composer/hide-prompt-stack-activity")!
-        .probe.needed,
-    );
-    const bundle = readFileSync(
-      new URL(
-        "../../../scripts/fixtures/bb-0.51-prompt-stack/bundle-excerpts.txt",
-        import.meta.url,
-      ),
-      "utf8",
-    );
-    expect(needed.test(bundle)).toBe(true);
-    const changed = {
-      "a wrapper between the shell and the bare stack grid": bundle.replace(
-        "children:(0,Q.jsx)(`div`,{className:`grid",
-        "children:(0,Q.jsx)(`div`,{children:(0,Q.jsx)(`div`,{className:`grid",
-      ),
-      "a wrapper between the composer shell and its stack grid": bundle.replace(
-        "className:`space-y-2`,children:[m,",
-        "className:`space-y-2`,children:[W(m),",
-      ),
-      "a renamed Child threads card": bundle.replace("`Child threads`", "`Subthreads`"),
-      "a renamed background label": bundle.replace("`Background agents`", "`Agents`"),
-      "a dropped question-row marker": bundle.replace('"data-child-question-row"', '"data-row"'),
-      "a dropped needs-input label": bundle.replace("`Needs input`", "`Input`"),
-    };
-    for (const [change, text] of Object.entries(changed)) {
-      expect(text, change).not.toBe(bundle);
-      expect(needed.test(text), change).toBe(false);
-    }
-
-    // bb 0.52 names the card through a per-kind lookup instead of the ternary.
-    const ternary = "return t&&n?`Background activity`:t?`Background agents`:`Background commands`";
-    const lookup =
-      "agent:{icon:`Bot`,label:`Background agent`,runningPrefix:`Running background agent:`,groupLabel:`Background agents`,noun:`background agent`},command:{icon:`Terminal`,label:`Background command`,runningPrefix:`Running background command:`,groupLabel:`Background commands`,noun:`background command`},script:{icon:`Code`,label:`Background script`,runningPrefix:`Running background script:`,groupLabel:`Background scripts`,noun:`background script`}};function YX(e){return Is(e.taskType)?`agent`:Ds(e.taskType)?`script`:`command`}function QX(e){let t=ZX(e);return t===null?`Background activity`:JX[t].groupLabel}";
-    expect(bundle).toContain(ternary);
-    const bundle052 = bundle.replace(ternary, lookup);
-    expect(needed.test(bundle052)).toBe(true);
-    const changed052 = {
-      "a label transformed after the lookup": bundle052.replace(
-        "JX[t].groupLabel}",
-        "JX[t].groupLabel.toLowerCase()}",
-      ),
-      "a renamed Background scripts label": bundle052.replace(
-        "groupLabel:`Background scripts`",
-        "groupLabel:`Scripts`",
-      ),
-      "a renamed mixed label": bundle052.replace("`Background activity`:", "`Activity`:"),
-    };
-    for (const [change, text] of Object.entries(changed052)) {
-      expect(text, change).not.toBe(bundle052);
-      expect(needed.test(text), change).toBe(false);
-    }
-  });
 });

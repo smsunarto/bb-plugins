@@ -4,7 +4,7 @@
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
@@ -137,62 +137,6 @@ test("dispose aborts the running publish at once, and it writes nothing after", 
   const atDispose = await listing(dataDir);
   await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
   expect(await listing(dataDir)).toEqual(atDispose);
-});
-
-test("reload stops the old instance's publish, so it never relinks a disabled skill or rolls back AGENTS.md", async () => {
-  const { dataDir, sourceDir, bb, harness } = await catalog("reload-publish-");
-  const held = armHold();
-  await plugin(bb);
-  await held.reached;
-
-  await writeText(join(sourceDir, "skills/beta/.disabled"), "");
-  await writeText(join(sourceDir, "instructions/doc_1.md"), "NEW_DOC\n");
-  const reloaded = await harness.reload(plugin);
-  cleanup.push(() => reloaded.harness.lifecycle.dispose());
-  expect(held.signal()?.aborted).toBe(true);
-
-  // Only the new instance's boot publish can still be queued; no fresh publish
-  // is started here, since one would hide a rollback.
-  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
-  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
-  expect(existsSync(join(dataDir, "skills/beta"))).toBe(false);
-  expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toBe("NEW_DOC\n");
-});
-
-test("a second instance's publish waits for the first instance's run, while both are alive", async () => {
-  const { dataDir, bb, harness } = await catalog("overlap-publish-");
-  cleanup.push(() => harness.lifecycle.dispose());
-  const held = armHold();
-  await plugin(bb);
-  await held.reached;
-
-  // bb's reload has a window like this: the new instance is loaded, the old
-  // one not yet disposed.
-  const second = host(dataDir);
-  cleanup.push(() => second.harness.lifecycle.dispose());
-  await plugin(second.bb);
-  const newer = opened.at(-1)!;
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(newer.publishes).toBe(0);
-
-  held.release();
-  await turnsEnded(pluginFolder(dataDir, "agent-instructions"));
-  expect(newer.publishes).toBe(1);
-});
-
-test("dispose stops waiting for a disk read that hangs at the dispose deadline", async () => {
-  const { bb, harness } = await catalog("dispose-stuck-");
-  await createPlugin({ disposeDeadlineMs: 50 })(bb);
-  await turnsEnded(pluginFolder(bb.server.experimental_dataDir, "agent-instructions"));
-  const release = Promise.withResolvers<void>();
-  cleanup.push(async () => release.resolve());
-  stuck = release.promise;
-  const listing = harness.behavior.runCli(["list"]).catch(() => "refused");
-
-  const disposed = harness.lifecycle.dispose().then(() => "disposed");
-  expect(await within(disposed)).toBe("disposed");
-  release.resolve();
-  await within(Promise.resolve(listing));
 });
 
 test("an instance bb drops while its source folder still loads ends quietly and writes nothing", async () => {

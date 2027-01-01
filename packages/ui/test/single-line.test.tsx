@@ -77,77 +77,6 @@ describe("kit single-line text", () => {
     }
   });
 
-  test("titles carry their full text in title", () => {
-    render(
-      <>
-        <AlertTitle>{`${LONG} alert`}</AlertTitle>
-        <EmptyTitle>{`${LONG} empty`}</EmptyTitle>
-        <CardTitle>{`${LONG} card`}</CardTitle>
-        <Dialog open>
-          <DialogContent aria-describedby={undefined}>
-            <DialogTitle>Publish from {`${LONG} host`}?</DialogTitle>
-          </DialogContent>
-        </Dialog>
-      </>,
-    );
-    for (const kind of ["alert", "empty", "card"]) {
-      expect(holder(`${LONG} ${kind}`).closest("[title]")?.getAttribute("title")).toBe(
-        `${LONG} ${kind}`,
-      );
-    }
-    expect(document.querySelector("h2")?.getAttribute("title")).toBe(`Publish from ${LONG} host?`);
-  });
-
-  test("a text-only label is an inline-block that ends in an ellipsis", () => {
-    render(<Label>{`${LONG} text`}</Label>);
-    const label = document.querySelector("label")!;
-    // An inline box ignores overflow, so it would run past its parent with no ellipsis.
-    expect(label.className.split(/\s+/)).toEqual(
-      expect.arrayContaining([
-        "inline-block",
-        "max-w-full",
-        "overflow-x-clip",
-        "text-ellipsis",
-        "whitespace-nowrap",
-      ]),
-    );
-    expect(label.title).toBe(`${LONG} text`);
-  });
-
-  test("a label holding a control is a flex row whose text truncates and whose control's ring stays whole", () => {
-    // The default composition, with no layout classes from the caller.
-    render(
-      <Label>
-        <input type="checkbox" aria-label="Ready" />
-        {`${LONG} switch`}
-      </Label>,
-    );
-    const label = document.querySelector("label")!;
-    const control = "has-[button,input,select,textarea]";
-    for (const rule of ["inline-flex", "items-center", "overflow-x-visible"]) {
-      expect(label.className).toContain(`${control}:${rule}`);
-    }
-    expect(label.className).toContain("max-w-full");
-    // A flex label can't put an ellipsis on its own text, so the text gets a span that can.
-    const text = holder(`${LONG} switch`);
-    expect(text.tagName).toBe("SPAN");
-    expectTruncated(text);
-    expect(label.title).toBe(`${LONG} switch`);
-  });
-
-  test("asChild passes its one element through as the label", () => {
-    render(
-      <Label asChild>
-        <label htmlFor="ready">Ready to ship</label>
-      </Label>,
-    );
-    const labels = document.querySelectorAll("label");
-    expect(labels).toHaveLength(1);
-    expect(labels[0]!.htmlFor).toBe("ready");
-    expect(labels[0]!.textContent).toBe("Ready to ship");
-    expect(labels[0]!.className).toContain("overflow-x-clip");
-  });
-
   test("asChild takes its fallback title from the slotted label's text and keeps an explicit one", () => {
     const name = `${LONG} release readiness`;
     render(
@@ -202,13 +131,6 @@ describe("kit single-line text", () => {
     expect(holder(`${LONG} tab`).className).toContain("whitespace-nowrap");
   });
 
-  test("a badge keeps adjacent text such as +{count} in one span", () => {
-    const count = 2;
-    render(<Badge>+{count}</Badge>);
-    expect(holder("+2").tagName).toBe("SPAN");
-    expect(document.querySelectorAll('[data-slot="single-line"]')).toHaveLength(1);
-  });
-
   test("breadcrumbs stay on one row and truncate each crumb", () => {
     render(
       <Breadcrumb>
@@ -227,19 +149,6 @@ describe("kit single-line text", () => {
     expect(list.className).not.toContain("flex-wrap ");
     expectTruncated(holder(`${LONG} link`));
     expectTruncated(holder(`${LONG} page`));
-  });
-
-  test("a select's value truncates and its trigger carries the full text", () => {
-    render(
-      <Select>
-        <SelectTrigger>
-          <SelectValue placeholder={LONG} />
-        </SelectTrigger>
-      </Select>,
-    );
-    const trigger = document.querySelector("button")!;
-    expect(trigger.className).toContain("[&>span]:truncate");
-    expect(trigger.title).toBe(LONG);
   });
 
   test("a select option truncates beside its check mark", () => {

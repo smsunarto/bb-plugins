@@ -14,10 +14,6 @@ export const SYSCTL_CALM = `hw.memsize: 34359738368
 kern.memorystatus_level: 48
 kern.memorystatus_vm_pressure_level: 2
 `;
-export const SYSCTL_SHORT = `hw.memsize: 17179869184
-kern.memorystatus_level: 24
-kern.memorystatus_vm_pressure_level: 2
-`;
 
 export const IOREG = `+-o AGXAcceleratorG14X  <class AGXAcceleratorG14X, id 0x100000abc, registered, matched, active, busy 0 (0 ms), retain 80>
     {

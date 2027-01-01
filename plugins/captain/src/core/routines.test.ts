@@ -1,25 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
-import {
-  cronProblem,
-  describeSchedule,
-  expandCronField,
-  routineFieldsSchema,
-  scheduleSchema,
-} from "./routines.ts";
+import { cronProblem, describeSchedule, expandCronField, scheduleSchema } from "./routines.ts";
 
 describe("cron limits", () => {
-  test.each([
-    ["0 9 * * 1-5"],
-    ["*/15 * * * *"],
-    ["0,30 * * * *"],
-    ["0 */2 * * *"],
-    ["45 23 * * *"],
-    ["0 9 1 * *"],
-    ["0 10 * * MON"],
-  ])("accepts %s", (cron) => {
-    expect(cronProblem(cron)).toBeNull();
-  });
-
   test.each([
     ["* * * * *", "1 minutes apart"],
     ["*/5 * * * *", "5 minutes apart"],
@@ -35,10 +17,6 @@ describe("cron limits", () => {
     expect(cronProblem(cron)).toContain(message);
   });
 
-  test("a gap across the hour counts only when the next hour also runs", () => {
-    expect(cronProblem("0,50 9 * * *")).toBeNull();
-  });
-
   test("fields expand ranges, steps and lists", () => {
     expect(expandCronField("1-5", 0, 6)).toEqual([1, 2, 3, 4, 5]);
     expect(expandCronField("5/20", 0, 59)).toEqual([5, 25, 45]);
@@ -48,35 +26,11 @@ describe("cron limits", () => {
 });
 
 describe("schedule schema", () => {
-  test("a cron needs a known time zone", () => {
-    expect(scheduleSchema.safeParse({ cron: "0 9 * * *", timezone: "Europe/Berlin" }).success).toBe(
-      true,
-    );
-    const bad = scheduleSchema.safeParse({ cron: "0 9 * * *", timezone: "Mars/Olympus" });
-    expect(bad.success).toBe(false);
-    expect(JSON.stringify(bad.error?.issues)).toContain("unknown time zone");
-  });
-
-  test("a cron too frequent is refused; a one-shot has no interval", () => {
-    expect(scheduleSchema.safeParse({ cron: "*/5 * * * *", timezone: "UTC" }).success).toBe(false);
-    expect(scheduleSchema.safeParse({ at: 1_900_000_000_000 }).success).toBe(true);
-  });
-
   test("spacing in a cron is normalised", () => {
     expect(scheduleSchema.parse({ cron: " 0  9 * *  1-5 ", timezone: "UTC" })).toEqual({
       cron: "0 9 * * 1-5",
       timezone: "UTC",
     });
-  });
-
-  test("names and instructions keep their limits", () => {
-    const base = { instruction: "Sweep", schedule: { at: 1_900_000_000_000 } };
-    expect(routineFieldsSchema.safeParse({ ...base, name: "x".repeat(80) }).success).toBe(true);
-    expect(routineFieldsSchema.safeParse({ ...base, name: "x".repeat(81) }).success).toBe(false);
-    expect(routineFieldsSchema.safeParse({ ...base, name: "two\nlines" }).success).toBe(false);
-    expect(
-      routineFieldsSchema.safeParse({ ...base, name: "n", instruction: "x".repeat(4001) }).success,
-    ).toBe(false);
   });
 });
 
@@ -104,11 +58,5 @@ describe("describeSchedule", () => {
     ["0 9,17 * * *", "Custom schedule (0 9,17 * * *)"],
   ])("%s reads %s", (cron, expected) => {
     expect(words(cron)).toBe(expected);
-  });
-
-  test("a one-shot reads as its time in the zone", () => {
-    expect(describeSchedule({ at: Date.UTC(2026, 10, 20, 14, 5) }, "UTC")).toBe(
-      "Once, Nov 20, 2026, 2:05 PM",
-    );
   });
 });

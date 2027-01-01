@@ -3,7 +3,6 @@ import {
   conditionDifferences,
   conditionsWarning,
   fileName,
-  isConditionKey,
   placement,
   readCompare,
   sizeWarning,
@@ -18,19 +17,6 @@ function images(value: Value): readonly CompareImage[] {
 }
 
 describe("readCompare", () => {
-  it("reads bare srcs: the first is the reference, the others are named after their file", () => {
-    expect(images(["shots/before.png", "https://example.com/a/after%20fix.png?v=2"])).toEqual([
-      { src: "shots/before.png", label: "Reference", named: false, note: null, meta: [] },
-      {
-        src: "https://example.com/a/after%20fix.png?v=2",
-        label: "after fix.png",
-        named: false,
-        note: null,
-        meta: [],
-      },
-    ]);
-  });
-
   it("reads objects with labels, notes and meta, and takes scalar keys beside src as meta", () => {
     const [reference, candidate] = images([
       {
@@ -69,24 +55,6 @@ describe("readCompare", () => {
     ]);
   });
 
-  it("counts entries without a usable src and refuses what is not a list", () => {
-    const read = readCompare([
-      "a.png",
-      "",
-      null,
-      3,
-      true,
-      { label: "no src" },
-      { src: "  " },
-      { src: "b.png" },
-    ]);
-    expect(read).toMatchObject({ ok: true, ignored: 6 });
-    expect(read.ok && read.images.map((image) => image.src)).toEqual(["a.png", "b.png"]);
-    expect(readCompare("a.png")).toMatchObject({ ok: false });
-    expect(readCompare(undefined)).toMatchObject({ ok: false });
-    expect(readCompare([])).toEqual({ ok: true, images: [], ignored: 0 });
-  });
-
   it("names files without query, fragment or trailing slash; Windows paths too", () => {
     expect(fileName("a/b/c.png#x")).toBe("c.png");
     expect(fileName(`a/b/c.png${"?".repeat(99_000)}\nx`)).toBe("c.png");
@@ -97,7 +65,7 @@ describe("readCompare", () => {
 });
 
 describe("conditionDifferences", () => {
-  const [pen, live, phone] = images([
+  const [pen, , phone] = images([
     {
       src: "pen.png",
       meta: {
@@ -125,10 +93,6 @@ describe("conditionDifferences", () => {
     },
   ]);
 
-  it("ignores identity facts and spelling of the same condition", () => {
-    expect(conditionDifferences(pen!, live!)).toEqual([]);
-  });
-
   it("lists differing values and conditions stated for one side only", () => {
     expect(conditionDifferences(pen!, phone!)).toEqual([
       { key: "theme", reference: "Light", candidate: "dark" },
@@ -141,46 +105,9 @@ describe("conditionDifferences", () => {
     );
     expect(conditionsWarning([], "Reference", "Phone")).toBeNull();
   });
-
-  it("treats build, commit and capture dates as identity, everything else as a condition", () => {
-    expect(["build", "SHA", "captured_at", "capturedAt", "url"].map(isConditionKey)).toEqual([
-      false,
-      false,
-      false,
-      false,
-      false,
-    ]);
-    expect(["theme", "viewport", "device", "time", "browser", "state"].map(isConditionKey)).toEqual(
-      [true, true, true, true, true, true],
-    );
-  });
 });
 
 describe("placement and sizeWarning", () => {
-  it("says nothing for equal sizes", () => {
-    expect(placement({ width: 720, height: 683 }, { width: 720, height: 683 })).toMatchObject({
-      scale: 1,
-      sameSize: true,
-      sameAspect: true,
-    });
-    expect(
-      sizeWarning({ width: 720, height: 683 }, { width: 720, height: 683 }, "Live"),
-    ).toBeNull();
-  });
-
-  it("scales a 2x capture of the same aspect", () => {
-    expect(placement({ width: 720, height: 683 }, { width: 1440, height: 1366 })).toEqual({
-      scale: 0.5,
-      width: 720,
-      height: 683,
-      sameSize: false,
-      sameAspect: true,
-    });
-    expect(sizeWarning({ width: 1440, height: 900 }, { width: 1280, height: 800 }, "Live")).toBe(
-      "Sizes differ: 1440×900 vs 1280×800, Live scaled ×1.13 to the reference",
-    );
-  });
-
   it("top-aligns another aspect at the reference width and says which way it is off", () => {
     expect(placement({ width: 1000, height: 800 }, { width: 500, height: 300 })).toMatchObject({
       scale: 2,

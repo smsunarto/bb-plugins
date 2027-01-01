@@ -11,7 +11,7 @@
  * The same script runs through `agent-browser eval` on a bb test instance.
  */
 
-export type OnelineText = {
+type OnelineText = {
   /** The text, collapsed and cut to 80 characters. */
   text: string;
   /** Distinct lines the text occupies. */

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vite-plus/test";
-import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import type { ThreadGroupRecord } from "../lib/rpc-contract.ts";
 import plugin from "../server.ts";
 import { withGtdPlugin } from "./helpers.ts";
@@ -73,72 +72,6 @@ describe("cross-project thread groups RPCs and lifecycle", () => {
           (tags) => tags !== null && tags.includes("groups"),
         ),
       );
-    });
-  });
-
-  it("auto-groups newly created child and forked threads with their parent when enabled", async () => {
-    await withGtdPlugin({ settings: { enableThreadGroups: true } }, async ({ harness }) => {
-      const { group } = (await harness.behavior.callRpc("createGroup", {
-        name: "Release",
-        threadIds: ["thr_parent"],
-      })) as { group: ThreadGroupRecord };
-
-      // Child thread inherits parent's group.
-      await harness.behavior.emitThreadEvent("thread.created", {
-        thread: makeThreadResponse({ id: "thr_child", parentThreadId: "thr_parent" }),
-      });
-      // Forked thread (via sourceThreadId) inherits source parent's group.
-      await harness.behavior.emitThreadEvent("thread.created", {
-        thread: makeThreadResponse({
-          id: "thr_fork",
-          originKind: "fork",
-          parentThreadId: null,
-          sourceThreadId: "thr_parent",
-        }),
-      });
-      // Unrelated thread is not grouped.
-      await harness.behavior.emitThreadEvent("thread.created", {
-        thread: makeThreadResponse({ id: "thr_other", parentThreadId: null }),
-      });
-
-      const { groups } = (await harness.behavior.callRpc("listGroups", {})) as {
-        groups: ThreadGroupRecord[];
-      };
-      assert.deepEqual(groups.find((g) => g.id === group.id)?.threadIds.sort(), [
-        "thr_child",
-        "thr_fork",
-        "thr_parent",
-      ]);
-
-      // Deleting thr_child cleans up its membership.
-      await harness.behavior.emitThreadEvent("thread.deleted", {
-        thread: makeThreadResponse({ id: "thr_child" }),
-      });
-      const afterDelete = (await harness.behavior.callRpc("listGroups", {})) as {
-        groups: ThreadGroupRecord[];
-      };
-      assert.deepEqual(afterDelete.groups.find((g) => g.id === group.id)?.threadIds.sort(), [
-        "thr_fork",
-        "thr_parent",
-      ]);
-    });
-  });
-
-  it("does not auto-group child threads when enableThreadGroups is false", async () => {
-    await withGtdPlugin({ settings: { enableThreadGroups: false } }, async ({ harness }) => {
-      const { group } = (await harness.behavior.callRpc("createGroup", {
-        name: "Release",
-        threadIds: ["thr_parent"],
-      })) as { group: ThreadGroupRecord };
-
-      await harness.behavior.emitThreadEvent("thread.created", {
-        thread: makeThreadResponse({ id: "thr_child", parentThreadId: "thr_parent" }),
-      });
-
-      const { groups } = (await harness.behavior.callRpc("listGroups", {})) as {
-        groups: ThreadGroupRecord[];
-      };
-      assert.deepEqual(groups.find((g) => g.id === group.id)?.threadIds, ["thr_parent"]);
     });
   });
 

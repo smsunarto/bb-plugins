@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ProbeData } from "../src/server/data-probe.ts";
 import { status, type DataInput } from "../src/server/data-contract.ts";
 const ok = <T>(value: T) => ({ ok: true, value });
-export const fail = (code = "missing_grant") => ({
+const fail = (code = "missing_grant") => ({
   ok: false,
   code,
   retryable: false,

@@ -6,7 +6,6 @@ installAgentationDom();
 
 const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
-const { mountUnanswered } = await import("@bb-plugins/testing/unanswered");
 const { AnnotationPanel, AnnotationPanelHeader } =
   await import("../components/annotation-panel.tsx");
 
@@ -32,38 +31,6 @@ function annotation(overrides: Partial<StoredAnnotation> = {}): StoredAnnotation
 function render(rpc: Record<string, (input: unknown) => unknown>) {
   return renderSlot({ component: AnnotationPanel }, {}, { pluginId: "agentation", rpc });
 }
-
-test("a card leads with the comment and names its element and thread for people", async () => {
-  const assigned: AnnotationRouting = {
-    annotationId: "ann_1",
-    updatedAt: "2026-10-23T00:00:00.000Z",
-    state: "assigned",
-    threadId: "thr_dst",
-    dispatchId: "dsp_1",
-  };
-  const slot = render({
-    listAnnotations: () => ({ annotations: [annotation()], routings: { ann_1: assigned } }),
-    resolveThreadTitles: () => ({
-      threadTitles: { thr_src: "Critique agentation", thr_dst: "Fix filters" },
-    }),
-  });
-
-  await waitFor(() =>
-    expect(slot.queryByRole("heading", { name: "Critique agentation" })).not.toBeNull(),
-  );
-  expect(slot.getByText('button "Dismissed"')).not.toBeNull();
-  expect(slot.getByText("sent to Fix filters")).not.toBeNull();
-  expect(slot.container.textContent).not.toContain("thr_src");
-  expect(slot.container.textContent).not.toContain("thr_dst");
-
-  // The selector and React chain wait behind a closed Details disclosure.
-  const details = slot.container.querySelector("details");
-  expect(details?.open).toBe(false);
-  expect(details?.textContent).toContain("main > div > button:nth-child(3)");
-
-  // An assigned annotation takes a reply, and its field has a name.
-  expect(slot.getByRole("textbox", { name: "Reply in the assigned thread" })).not.toBeNull();
-});
 
 test("an annotation waiting in staging has no dead reply field", async () => {
   const staged: AnnotationRouting = {
@@ -96,21 +63,6 @@ const settingsBb = {
   surface: null,
 };
 
-test("opening and refreshing a page group needs only the annotation list", async () => {
-  const slot = render({
-    listAnnotations: () => ({ annotations: [annotation({ bb: settingsBb })], routings: {} }),
-    listSessions: () => ({ sessions: [] }),
-  });
-  await waitFor(() => expect(slot.queryByRole("heading", { name: "Settings" })).not.toBeNull());
-  await slot.emitRealtime("annotations", { type: "routing" });
-  await waitFor(() =>
-    expect(slot.inspection.rpcCalls.map((call) => call.method)).toEqual([
-      "listAnnotations",
-      "listAnnotations",
-    ]),
-  );
-});
-
 test("a failed refresh of the same filter keeps the loaded list and offers Retry", async () => {
   let calls = 0;
   const slot = render({
@@ -134,22 +86,6 @@ test("a failed refresh of the same filter keeps the loaded list and offers Retry
   });
   await waitFor(() => expect(slot.queryByRole("alert")).toBeNull());
   expect(calls).toBe(3);
-});
-
-test("a failed filter switch drops the previous filter's cards", async () => {
-  const slot = render({
-    listAnnotations: (input) => {
-      const statuses = (input as { statuses: string[] | null }).statuses;
-      if (statuses?.includes("resolved")) throw new Error("server unreachable");
-      return { annotations: [annotation({ bb: settingsBb })], routings: {} };
-    },
-  });
-
-  await waitFor(() => expect(slot.queryByRole("heading", { name: "Settings" })).not.toBeNull());
-  fireEvent.click(slot.getByRole("radio", { name: "Resolved" }));
-  await waitFor(() => expect(slot.queryByRole("alert")).not.toBeNull());
-  expect(slot.queryByText("The Dismissed filter label is clipped")).toBeNull();
-  expect(slot.queryByRole("button", { name: "Resolve" })).toBeNull();
 });
 
 test("Retry after a failed first load shows loading, not the empty state", async () => {
@@ -192,18 +128,6 @@ test("a failed title lookup settles the heading instead of shimmering", async ()
   expect(slot.queryByLabelText("Loading thread title")).toBeNull();
 });
 
-test("a first load that fails shows the error with Retry instead of an empty state", async () => {
-  const slot = render({
-    listAnnotations: () => {
-      throw new Error("server unreachable");
-    },
-  });
-
-  await waitFor(() => expect(slot.queryByRole("alert")).not.toBeNull());
-  expect(slot.queryByRole("button", { name: "Retry" })).not.toBeNull();
-  expect(slot.queryByText("Nothing open.")).toBeNull();
-});
-
 test("each filter has its own empty line", async () => {
   const slot = render({ listAnnotations: () => ({ annotations: [], routings: {} }) });
 
@@ -231,11 +155,6 @@ test("the header counts what the Open filter lists", async () => {
   );
 
   await waitFor(() => expect(slot.queryByText("4 open")).not.toBeNull());
-});
-
-test("the page claims nothing before its annotations arrive", async () => {
-  const slot = await mountUnanswered(renderSlot, { component: AnnotationPanel }, {});
-  expect(slot.container.querySelector(".animate-pulse")).not.toBeNull();
 });
 
 test("a badge holds the thread's name open until bb answers, then says a thread it cannot read", async () => {

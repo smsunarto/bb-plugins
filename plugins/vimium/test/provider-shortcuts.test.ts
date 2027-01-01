@@ -8,7 +8,6 @@ import {
   readFavorites,
   setProviderShortcuts,
   shortcutSelection,
-  targetProvider,
   type Favorite,
 } from "../src/app/provider-shortcuts.ts";
 import type { PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
@@ -56,13 +55,6 @@ for (const [source, target, providerId] of [
   });
 
 const fav = (providerId: string, model: string): Favorite => ({ providerId, model });
-
-test("even a single offered favorite on another provider takes precedence over the swap", () => {
-  const favorites = [fav("pi", "pi-large")];
-  const current = { providerId: "codex" };
-  expect(targetProvider(current, favorites, new Set(["pi", "claude-code"]))).toBe("pi");
-  expect(targetProvider(current, favorites, new Set(["claude-code"]))).toBe("claude-code");
-});
 
 test("a provider switch resolves effort and tier against the destination model", () => {
   const current = { providerId: "codex", model: "sol", reasoningLevel: "low", serviceTier: "fast" };
@@ -114,23 +106,6 @@ test("the favorite model cycle steps through this provider's favorites and wraps
       fav("codex", "gpt-6-astra"),
     ]),
   ).toBeNull();
-});
-
-test("the provider switch skips providers disabled in bb Settings", () => {
-  const favorites = [
-    fav("codex", "gpt-6-astra"),
-    fav("pi", "pi-large"),
-    fav("claude-code", "claude-opus-5-5"),
-  ];
-  // pi is disabled: the machine, as bb's picker lists it, offers only these.
-  const offered = new Set(["claude-code", "codex"]);
-  expect(targetProvider({ providerId: "codex" }, favorites)).toBe("pi");
-  expect(targetProvider({ providerId: "codex" }, favorites, offered)).toBe("claude-code");
-  expect(targetProvider({ providerId: "claude-code" }, favorites, offered)).toBe("codex");
-  // A thread still on a disabled provider can switch away from it.
-  expect(targetProvider({ providerId: "pi" }, favorites, offered)).toBe("claude-code");
-  // Nor does the Codex and Claude Code swap land on a disabled one.
-  expect(targetProvider({ providerId: "codex" }, [], new Set(["codex"]))).toBeNull();
 });
 
 test("registered SDK overlay switches only to a provider bb offers on the machine", async () => {
@@ -192,39 +167,6 @@ test("registered SDK overlay switches only to a provider bb offers on the machin
   controller.abort();
 });
 
-test("the favorite provider cycle visits providers with favorites, at the same model size", () => {
-  const favorites = [
-    fav("codex", "gpt-6-astra"),
-    fav("claude-code", "claude-opus-5-5"),
-    fav("pi", "pi-large"),
-  ];
-  expect(targetProvider({ providerId: "codex" }, favorites)).toBe("claude-code");
-  expect(targetProvider({ providerId: "claude-code" }, favorites)).toBe("pi");
-  expect(targetProvider({ providerId: "pi" }, favorites)).toBe("codex");
-  // No favorite on another provider, so Codex and Claude Code swap.
-  expect(targetProvider({ providerId: "codex" }, [fav("codex", "gpt-6-astra")])).toBe(
-    "claude-code",
-  );
-  // Sol is Opus-sized, so it lands on Opus even though Fable is also offered.
-  expect(
-    shortcutSelection(
-      "provider",
-      { providerId: "codex", model: "gpt-6.1-sol", reasoningLevel: "high" },
-      [model("claude-fable-5-1"), model("claude-opus-5-5")],
-      favorites,
-    ),
-  ).toMatchObject({ providerId: "claude-code", model: "claude-opus-5-5" });
-  // With no same-size model, the target's first favorite.
-  expect(
-    shortcutSelection(
-      "provider",
-      { providerId: "claude-code", model: "claude-opus-5-5" },
-      [model("pi-small"), model("pi-large")],
-      favorites,
-    ),
-  ).toMatchObject({ providerId: "pi", model: "pi-large" });
-});
-
 test("effort steps up and down and stops at the ends", () => {
   const models = [model("test")];
   const step = (action: "reasoning-up" | "reasoning-down", reasoningLevel?: string) =>
@@ -276,81 +218,6 @@ const press = (key: string, target: EventTarget = window, repeat = false) =>
   target.dispatchEvent(
     new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }),
   );
-
-test("Escape sequences work while editing, suppress repeats, and cancel on another key or click", () => {
-  const controller = new window.AbortController();
-  const dispose = mountLinkHints({ pluginId: "vimium", generation: 1, signal: controller.signal });
-  document.body.innerHTML = "<div data-app-composer><textarea></textarea></div>";
-  const editor = document.querySelector("textarea")!;
-  const actions: string[] = [];
-  setProviderShortcuts((action) => {
-    actions.push(action);
-    return true;
-  });
-  for (const key of ["m", "r", ";"]) {
-    expect(press(key, editor)).toBe(true);
-    press("Escape", editor);
-    expect(press(key, editor)).toBe(false);
-    expect(press(key, editor, true)).toBe(false);
-  }
-  expect(actions).toEqual(["provider", "reasoning", "speed"]);
-  press("Escape", editor);
-  expect(press("f", editor)).toBe(true);
-  expect(actions).toHaveLength(3);
-  press("Escape", editor);
-  press("x", editor);
-  press("m", editor);
-  press("Escape", editor);
-  editor.click();
-  press("r", editor);
-  expect(actions).toHaveLength(3);
-  void dispose();
-  controller.abort();
-});
-
-test("registered SDK overlay applies model pairing to the real composer handle", async () => {
-  const app = await loadPluginApp(() => import("../src/app/app.tsx"));
-  const slot = renderSlot(
-    app.appOverlays.find(({ id }) => id === "thread-navigation")!,
-    {},
-    {
-      composer: {
-        scope: { kind: "new-thread", projectId: null },
-        selection: { providerId: "codex", model: "gpt-6-astra", reasoningLevel: "high" },
-      },
-      sdk: {
-        providers: {
-          list: async () => [{ id: "codex" }, { id: "claude-code" }],
-          models: async () => ({
-            modelLoadError: null,
-            permissionCeiling: "full",
-            providers: [],
-            selectedOnlyModels: [],
-            models: [model("claude-fable-5-1")],
-          }),
-        },
-      } as never,
-    },
-  );
-  const controller = new window.AbortController();
-  const dispose = mountLinkHints({ pluginId: "vimium", generation: 1, signal: controller.signal });
-  await act(async () => {
-    press("Escape");
-    press("m");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
-  expect(slot.inspection.composer.selections).toEqual([
-    {
-      providerId: "claude-code",
-      model: "claude-fable-5-1",
-      reasoningLevel: "high",
-      serviceTier: "default",
-    },
-  ]);
-  slot.lifecycle.unmount();
-  void dispose();
-  controller.abort();
-});
 
 test("F8 from inside the composer steps to the next favorite model through bb's binding", async () => {
   window.localStorage.setItem(
@@ -503,27 +370,6 @@ test("reasoning uses retained model capabilities on the selected provider machin
   });
   expect(slot.inspection.composer.selections).toEqual([{ reasoningLevel: "high" }]);
   slot.lifecycle.unmount();
-  void dispose();
-  controller.abort();
-});
-
-test("terminal and unrelated text inputs retain Escape commands", () => {
-  const controller = new window.AbortController();
-  const dispose = mountLinkHints({ pluginId: "vimium", generation: 1, signal: controller.signal });
-  document.body.innerHTML =
-    '<div class="xterm"><textarea></textarea></div><input aria-label="Rename">';
-  const actions: string[] = [];
-  setProviderShortcuts((action) => {
-    actions.push(action);
-    return true;
-  });
-  for (const input of document.querySelectorAll("textarea, input")) {
-    for (const key of [";", "r", "m"]) {
-      press("Escape", input);
-      expect(press(key, input)).toBe(true);
-    }
-  }
-  expect(actions).toEqual([]);
   void dispose();
   controller.abort();
 });

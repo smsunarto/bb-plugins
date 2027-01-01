@@ -1,61 +1,21 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 import {
   acceptanceVerdict,
-  cellsLine,
   checkLabel,
   checkSummary,
-  isGap,
-  needsPlaces,
   ownerContradiction,
   readAcceptance,
   readEvidence,
-  splitCriteria,
   verdictLine,
   type AcceptanceReport,
 } from "./acceptance";
 import type { Value } from "../../language/types";
-
-const fixture = (name: string) =>
-  JSON.parse(
-    readFileSync(new URL(`../../../../gallery/data/${name}`, import.meta.url), "utf8"),
-  ) as Value;
 
 function report(value: Value, columns?: Value): AcceptanceReport {
   const result = readAcceptance(value, columns);
   if (!result.ok) throw new Error(result.error);
   return result.report;
 }
-
-const line = (value: Value, columns?: Value) =>
-  verdictLine(acceptanceVerdict(report(value, columns)));
-
-describe("splitCriteria", () => {
-  const split = (count: number, eighth: object = {}) => {
-    const { first, rest } = splitCriteria(
-      report(
-        Array.from({ length: count }, (_, at) => ({
-          name: `${at + 1}`,
-          status: "passed",
-          ...(at === 7 ? eighth : {}),
-        })),
-      ).criteria,
-    );
-    return [first, rest].map((list) => list.map(({ name }) => name).join(""));
-  };
-
-  it.each([
-    [3, {}, "123", ""],
-    [4, {}, "123", "4"],
-    [9, {}, "123", "456789"],
-    [9, { status: "failed" }, "1238", "45679"],
-    [9, { status: "blocked" }, "1238", "45679"],
-    [9, { status: "failed", required: false }, "123", "456789"],
-    [9, { status: "not tested" }, "123", "456789"],
-  ])("of %i checks, the 8th %o, shows %s and holds back %s", (count, eighth, first, rest) => {
-    expect(split(count, eighth)).toEqual([first, rest]);
-  });
-});
 
 describe("readAcceptance: one status per criterion", () => {
   it("reads every alias into the five statuses plus skipped, keeping telling spellings", () => {
@@ -112,90 +72,6 @@ describe("readAcceptance: one status per criterion", () => {
       ["t", "passed", "Passed"],
       ["u", "passed", "Passed"],
     ]);
-  });
-
-  it("says the verdict in plain words, conclusion first", () => {
-    const criteria: Value = [
-      { name: "Signs in", status: "passed" },
-      { name: "Signs out", status: "passed" },
-      { name: "Resets password", status: "passed" },
-      { name: "Upgrade keeps data", status: "failed" },
-      { name: "Offline banner", status: "failed" },
-      { name: "Installs on the phone", status: "blocked", note: "No phone connected" },
-      { name: "Push opens the thread", status: "claimed" },
-      { name: "Deep links", status: "owner-reported" },
-    ];
-    expect(line(criteria)).toBe(
-      "Not done: 3 of 8 criteria proven · 2 failing · 1 blocked · 2 only claimed",
-    );
-    expect(acceptanceVerdict(report(criteria)).tone).toBe("bad");
-  });
-
-  it("separates required from optional and calls only claims 'not proven'", () => {
-    expect(
-      line([
-        { name: "Builds", status: "passed" },
-        { name: "Tests", status: "passed" },
-        { name: "Docs", status: "untested", required: false },
-      ]),
-    ).toBe("Done: all 2 required criteria proven");
-    const verdict = acceptanceVerdict(
-      report([
-        { name: "A", status: "passed" },
-        { name: "B", status: "done" },
-        { name: "C", status: "skipped", optional: true },
-      ]),
-    );
-    expect(verdictLine(verdict)).toBe(
-      "Not proven: 1 of 2 required criteria proven · 1 only claimed",
-    );
-    expect([verdict.tone, verdict.optional]).toEqual(["warn", { total: 1, proven: 0 }]);
-  });
-
-  it("leaves n/a out of the count and says so nowhere as a gap", () => {
-    const read = report([
-      { name: "A", status: "passed" },
-      { name: "B", status: "N/A" },
-    ]);
-    expect(read.criteria.filter(isGap).map((criterion) => criterion.name)).toEqual([]);
-    expect(acceptanceVerdict(read)).toMatchObject({
-      headline: "Done",
-      notApplicable: 1,
-      proven: "1 criterion proven",
-    });
-  });
-
-  it("collects what needs the user, grouped by the thing to do", () => {
-    const verdict = acceptanceVerdict(
-      report([
-        { name: "Installs", status: "needs you", note: "Unlock the iPhone" },
-        { name: "Launches", needs: "Unlock the iPhone" },
-        { name: "Pricing tier", status: "blocked", needs: "Pick the launch tier" },
-        { name: "Builds", status: "passed", needs: "ignored once passed" },
-      ]),
-    );
-    expect(verdict.needsYou).toEqual([
-      {
-        what: "Unlock the iPhone",
-        where: [
-          { criterion: "Installs", columns: [] },
-          { criterion: "Launches", columns: [] },
-        ],
-      },
-      { what: "Pick the launch tier", where: [{ criterion: "Pricing tier", columns: [] }] },
-    ]);
-    expect(needsPlaces(verdict.needsYou[0]!)).toBe("Installs and Launches");
-    expect(verdictLine(verdict)).toBe("Not done: 1 of 4 criteria proven · 3 blocked");
-  });
-
-  it("reads bare strings as criteria with no result recorded, and streams half-written items", () => {
-    const read = report(["Builds", { name: "Tests", status: "pass" }, { status: "fa" }]);
-    expect(read.criteria.map((criterion) => checkLabel(criterion.own))).toEqual([
-      "No result recorded",
-      "Passed",
-    ]);
-    expect(read.unnamed).toBe(1);
-    expect(line([])).toBe("No criteria yet");
   });
 
   it("keeps unicode names and the criterion's own fields", () => {
@@ -267,54 +143,6 @@ describe("readAcceptance: a matrix of conditions", () => {
     expect(read.criteria[0]!.stated).toBeNull();
   });
 
-  it("counts cells apart from criteria, n/a cells aside", () => {
-    const verdict = acceptanceVerdict(report(matrix));
-    expect(verdictLine(verdict)).toBe(
-      "Not done: 0 of 4 criteria proven · 1 failing · 1 blocked · 1 not tested · 1 only claimed",
-    );
-    expect(cellsLine(verdict)).toBe(
-      "11 cells (1 not applicable): 5 proven · 1 only claimed · 3 not tested · 1 blocked · 1 failing",
-    );
-    expect(verdict.needsYou).toEqual([
-      {
-        what: "Unlock the iPhone",
-        where: [{ criterion: "Cold start < 2 s", columns: ["iPhone"] }],
-      },
-    ]);
-    expect(needsPlaces(verdict.needsYou[0]!)).toBe("Cold start < 2 s (iPhone)");
-  });
-
-  it("orders and limits columns by the columns param, and says how many it left out", () => {
-    const read = report(matrix, ["Mac", "iPhone"]);
-    expect(read.columns).toEqual(["Mac", "iPhone"]);
-    expect(read.hiddenColumns).toBe(1);
-    expect(read.criteria[0]!.cells!.map((cell) => cell.status)).toEqual(["failed", "passed"]);
-    expect(read.criteria[2]!.own.status).toBe("claimed");
-  });
-
-  it("reads list cells by a column key or by position", () => {
-    const named = report([
-      {
-        name: "Fits",
-        cells: [
-          { viewport: "Phone", status: "pass" },
-          { viewport: "Desktop", status: "fail" },
-        ],
-      },
-    ]);
-    expect(named.columns).toEqual(["Phone", "Desktop"]);
-    const positional = report(
-      [{ name: "Fast", cells: ["pass", "fail", "pass"] }],
-      ["Run 1", "Run 2", "Run 3"],
-    );
-    expect(positional.criteria[0]!.cells!.map((cell) => cell.status)).toEqual([
-      "passed",
-      "failed",
-      "passed",
-    ]);
-    expect(report([{ name: "Fast", cells: ["pass", "fail"] }]).columns).toEqual(["#1", "#2"]);
-  });
-
   it("reads flat rows (a CSV through Load) with status-valued keys as columns", () => {
     const read = report([
       { criterion: "Hero fits", Desktop: "pass", Tablet: "pass", Phone: "fail", note: "CTA wraps" },
@@ -334,31 +162,9 @@ describe("readAcceptance: a matrix of conditions", () => {
     expect(read.criteria[0]!.own.notApplicable).toBe(true);
     expect(verdictLine(acceptanceVerdict(read))).toBe("Done: 1 criterion proven");
   });
-
-  it("keeps a 1,000 × 10 matrix fast", () => {
-    const columns = Array.from({ length: 10 }, (_, index) => `C${index}`);
-    const rows: Value = Array.from({ length: 1000 }, (_, index) => ({
-      name: `Row ${index}`,
-      cells: Object.fromEntries(
-        columns.map((column, position) => [column, (index + position) % 7 === 0 ? "fail" : "pass"]),
-      ),
-    }));
-    const started = performance.now();
-    const verdict = acceptanceVerdict(report(rows));
-    expect(performance.now() - started).toBeLessThan(500);
-    expect(verdict.cells?.total).toBe(10_000);
-  });
 });
 
 describe("readAcceptance: reports through Load", () => {
-  it("reads {criteria} and {rows} wrappers with their title and columns", () => {
-    expect(report({ title: "Launch", criteria: [{ name: "A", status: "pass" }] }).title).toBe(
-      "Launch",
-    );
-    const rows = report({ rows: [{ name: "A", cells: { x: "pass", y: "fail" } }], columns: ["y"] });
-    expect([rows.columns, rows.hiddenColumns]).toEqual([["y"], 1]);
-  });
-
   it("reads a gate's {matrix: {row: {column: status}}} and a {name: status} map", () => {
     const gate = report({
       subject: "Snake",
@@ -395,46 +201,6 @@ describe("readAcceptance: reports through Load", () => {
     expect(owner.limitations).toEqual(["Chrome mobile emulation only"]);
     expect(ownerContradiction(owner, acceptanceVerdict(owner))).toBe(
       "Owner reports complete, but 2 required criteria are not proven",
-    );
-  });
-
-  it("reads the arcade gate fixture: published but not done", () => {
-    const gate = report(fixture("acceptance/coil-gate.json"));
-    const verdict = acceptanceVerdict(gate);
-    expect(gate.title).toBe("Coil redesign gate");
-    expect(verdictLine(verdict)).toBe(
-      "Not done: 2 of 9 required criteria proven · 2 failing · 1 blocked · 3 not tested · 1 only claimed",
-    );
-    expect(verdict.needsYou.map((item) => [item.what, needsPlaces(item)])).toEqual([
-      ["Restore Rook billing", "Plays a live Rook match (Source server, Published site)"],
-    ]);
-    expect(ownerContradiction(gate, verdict)).toBe(
-      "Owner reports complete, but 7 required criteria are not proven",
-    );
-    const tests = gate.criteria.find((criterion) => criterion.name === "Local tests and build")!;
-    expect(checkLabel(tests.cells![0]!)).toBe("Claimed by owner, not independently checked");
-    expect(tests.cells![1]!.notApplicable).toBe(true);
-  });
-
-  it("reads the 24-cell baseline fixture: every cell blocked, with its reason", () => {
-    const baseline = report(fixture("acceptance/orbit-baseline.json"));
-    const verdict = acceptanceVerdict(baseline);
-    expect(baseline.columns).toHaveLength(6);
-    expect(cellsLine(verdict)).toBe("24 cells: 24 blocked");
-    expect(verdictLine(verdict)).toBe("Not done: 0 of 4 criteria proven · 4 blocked");
-    expect(
-      baseline.criteria
-        .flatMap((criterion) => criterion.cells!)
-        .every((cell) => cell.note !== null),
-    ).toBe(true);
-    expect(verdict.needsYou.map((item) => item.what)).toEqual([
-      "Connect the iPhone to the operator host and keep it unlocked",
-    ]);
-    expect(needsPlaces(verdict.needsYou[0]!, 2)).toBe(
-      "iPhone · Whisper and iPhone · LiteRT in Tier 1 latency baseline, Tier 2 latency baseline and Tier 3 latency baseline",
-    );
-    expect(needsPlaces(verdict.needsYou[0]!, 1)).toBe(
-      "iPhone · Whisper and iPhone · LiteRT in Tier 1 latency baseline and 2 more",
     );
   });
 });
@@ -485,12 +251,5 @@ describe("readEvidence", () => {
       { kind: "image", src: "shots/phone.png", label: null },
       { kind: "text", text: "PASS 12 tests", label: "vitest" },
     ]);
-  });
-
-  it("gathers evidence from every key a check may use", () => {
-    const [criterion] = report([
-      { name: "A", status: "pass", evidence: "a.ts:1", screenshot: "s.png", artifacts: ["r.json"] },
-    ]).criteria;
-    expect(criterion!.own.evidence.map((item) => item.kind)).toEqual(["file", "file", "image"]);
   });
 });

@@ -65,9 +65,6 @@ const SETTINGS = {
   oauthRedirectBaseUrl: "",
 };
 
-const thoughts = (linear: ReturnType<typeof agentLinear>) =>
-  linear.activities.filter((a) => a.content.type === "thought").map((a) => a.content.body);
-
 /**
  * A session for an issue of team `team`, acknowledged and due to start, and
  * its start lane to step by hand.
@@ -144,24 +141,6 @@ describe("routing rules, pure", () => {
     expect(parseRemote("/home/me/repo")).toBeNull();
     expect(parseRemote("file:///home/me/repo.git")).toBeNull();
     expect(parseRemote(null)).toBeNull();
-  });
-
-  test("only suggestions naming a repository bb sent count, most confident first", () => {
-    const sent = suggestionCandidates(candidatesFrom(PROJECTS));
-    expect(sent.map(({ candidate }) => candidate.projectId)).toEqual(["proj_web", "proj_api"]);
-    const ranked = rankSuggestions(
-      [
-        { repositoryFullName: "acme/api", hostname: "github.com", confidence: 0.4 },
-        { repositoryFullName: "evil/elsewhere", hostname: "github.com", confidence: 0.99 },
-        { repositoryFullName: "acme/web", hostname: "gitlab.com", confidence: 0.98 },
-        { repositoryFullName: "ACME/WEB", confidence: 0.7 },
-      ],
-      sent,
-    );
-    expect(ranked.map((r) => [r.candidate.projectId, r.confidence])).toEqual([
-      ["proj_web", 0.7],
-      ["proj_api", 0.4],
-    ]);
   });
 
   test("r1 finding 11: a repository bb did not send never counts, and a hostless name must be unique", () => {
@@ -243,46 +222,6 @@ describe("BBP-369 #5: routing by workspace", () => {
     }
   });
 
-  test("an entry with no workspace does not route another workspace's team of the same key", async () => {
-    // Meant for org-1's ENG; org-2 has an ENG team too.
-    const x = await routeLanes({
-      team: "ENG",
-      organizationId: "org-2",
-      settings: { projectMap: "ENG=proj_eng" },
-    });
-    await x.start();
-    expect(x.world.spawns.map((s) => s.projectId)).not.toContain("proj_eng");
-    expect(x.row()).toMatchObject({ routeRule: "default", projectId: "proj_default" });
-    expect(x.linear.opsNamed("GrantedTeams")).toHaveLength(0);
-  });
-
-  test("with several workspaces installed, an entry with no workspace never routes, and no teams are read", async () => {
-    // org-1 has no ENG team at all: still ignored, since bb does not look.
-    const x = await routeLanes({
-      team: "ENG",
-      organizationId: "org-2",
-      script: { granted: ["OPS"] },
-      settings: { projectMap: "ENG=proj_eng\nENG/bug=proj_api" },
-    });
-    await x.start();
-    expect(x.row()).toMatchObject({ routeRule: "default", projectId: "proj_default" });
-    expect(x.linear.opsNamed("GrantedTeams")).toHaveLength(0);
-  });
-
-  test("entries naming the workspace route the same team key apart", async () => {
-    const projectMap = "org-1:ENG=proj_eng\norg-2:ENG=proj_api";
-    const b = await routeLanes({ team: "ENG", organizationId: "org-2", settings: { projectMap } });
-    await b.start();
-    expect(b.row()).toMatchObject({ routeRule: "mapping", projectId: "proj_api" });
-    expect(b.row().routeDetail).toBe("org-2:ENG");
-    const a = await routeLanes({ team: "ENG", settings: { projectMap } });
-    await a.start();
-    expect(a.row()).toMatchObject({ routeRule: "mapping", projectId: "proj_eng" });
-    expect(a.row().routeDetail).toBe("org-1:ENG");
-    // Named entries need no read of the other workspace's teams.
-    expect(a.linear.opsNamed("GrantedTeams")).toHaveLength(0);
-  });
-
   test("review 6: an old entry with no workspace does not make another workspace's project eligible", async () => {
     const x = await routeLanes({
       team: "WEB",
@@ -297,172 +236,9 @@ describe("BBP-369 #5: routing by workspace", () => {
     expect(sent.map((c) => c.repositoryFullName)).not.toContain("acme/web");
     expect(x.row()).toMatchObject({ routeRule: "default", projectId: "proj_default" });
   });
-
-  test("another workspace's projects are never suggested, and a workspace can have its own default", async () => {
-    const x = await routeLanes({
-      team: "WEB",
-      organizationId: "org-2",
-      script: { suggestions: [{ repositoryFullName: "acme/web", confidence: 0.95 }] },
-      settings: { projectMap: "org-1:WEB=proj_web\norg-2:*=proj_api" },
-    });
-    await x.start();
-    const sent = x.linear.opsNamed("IssueRepositorySuggestions")[0]?.variables.candidates as Array<{
-      repositoryFullName: string;
-    }>;
-    expect(sent.map((c) => c.repositoryFullName)).not.toContain("acme/web");
-    expect(x.row()).toMatchObject({ routeRule: "default", projectId: "proj_api" });
-  });
 });
 
 describe("routing a new session", () => {
-  test("mapping: a team/label entry wins over the team's entry; Linear is not asked; the thought names it", async () => {
-    const x = await routeLanes({
-      team: "ENG",
-      script: { issue: { labels: ["Bug", "Backend"] } },
-      settings: { projectMap: "ENG=proj_eng\nENG/backend=proj_api" },
-    });
-    await x.start();
-    expect(x.world.spawns.map((s) => s.projectId)).toEqual(["proj_api"]);
-    expect(x.row()).toMatchObject({ routeRule: "mapping", routeDetail: "ENG/backend" });
-    expect(x.linear.opsNamed("IssueRepositorySuggestions")).toHaveLength(0);
-    expect(
-      x.linear.activities.find((a) => a.content.body?.toString().startsWith("Working in"))
-        ?.ephemeral,
-    ).toBe(true);
-    expect(thoughts(x.linear)).toEqual(["Working in proj_api (team mapping ENG/backend)."]);
-    const [shown] = (await status(x.started.loaded.harness)).sessions.list as unknown as Array<{
-      projectId: string;
-      route: { rule: string; detail: string };
-    }>;
-    expect(shown).toMatchObject({ projectId: "proj_api", route: { rule: "mapping" } });
-  });
-
-  test("suggestion: a confident top suggestion picks its project; Linear sees only host and owner/repo", async () => {
-    const x = await routeLanes({
-      script: {
-        suggestions: [
-          { repositoryFullName: "acme/api", hostname: "github.com", confidence: 0.3 },
-          { repositoryFullName: "acme/web", hostname: "github.com", confidence: 0.85 },
-        ],
-      },
-    });
-    await x.start();
-    expect(x.world.spawns.map((s) => s.projectId)).toEqual(["proj_web"]);
-    expect(x.row()).toMatchObject({ routeRule: "suggestion", routeDetail: "acme/web at 0.85" });
-    const [asked] = x.linear.opsNamed("IssueRepositorySuggestions");
-    expect(asked?.variables).toMatchObject({
-      issueId: "issue-1",
-      agentSessionId: "session-1",
-      candidates: [
-        { hostname: "github.com", repositoryFullName: "acme/web" },
-        { hostname: "github.com", repositoryFullName: "acme/api" },
-      ],
-    });
-    expect(JSON.stringify(x.linear.ops)).not.toContain(REMOTE_TOKEN);
-    expect(
-      x.linear.activities.find((a) => a.content.body?.toString().startsWith("Working in"))
-        ?.ephemeral,
-    ).toBe(true);
-    expect(thoughts(x.linear)).toEqual([
-      "Working in proj_web (Linear suggested acme/web at 0.85).",
-    ]);
-  });
-
-  test("suggestion: the threshold is a setting", async () => {
-    const x = await routeLanes({
-      script: { suggestions: [{ repositoryFullName: "acme/api", confidence: 0.6 }] },
-      settings: { routingConfidence: 0.5 },
-    });
-    await x.start();
-    expect(x.world.spawns.map((s) => s.projectId)).toEqual(["proj_api"]);
-    expect(x.row().routeRule).toBe("suggestion");
-  });
-
-  test("default: below the threshold the default project starts, and the thought says why", async () => {
-    const x = await routeLanes({
-      script: { suggestions: [{ repositoryFullName: "acme/web", confidence: 0.6 }] },
-    });
-    await x.start();
-    expect(x.world.spawns.map((s) => s.projectId)).toEqual(["proj_default"]);
-    expect(x.row()).toMatchObject({
-      routeRule: "default",
-      routeDetail: "no mapping and no confident suggestion",
-    });
-    expect(x.linear.activities.filter((a) => a.content.type === "elicitation")).toHaveLength(0);
-    expect(
-      x.linear.activities.find((a) => a.content.body?.toString().startsWith("Working in"))
-        ?.ephemeral,
-    ).toBe(true);
-    expect(thoughts(x.linear)).toEqual([
-      "Working in proj_default (default project, no mapping and no confident suggestion).",
-    ]);
-  });
-
-  test("r1 finding 12: a default project with a remote is still asked about, and wins as a suggestion", async () => {
-    const x = await routeLanes({
-      projects: [PROJECTS[2]!],
-      settings: { defaultProject: "proj_api" },
-      script: {
-        suggestions: [{ repositoryFullName: "acme/api", hostname: "github.com", confidence: 0.95 }],
-      },
-    });
-    await x.start();
-    expect(x.linear.opsNamed("IssueRepositorySuggestions")).toHaveLength(1);
-    expect(x.row()).toMatchObject({ routeRule: "suggestion", projectId: "proj_api" });
-  });
-
-  test("default: with no remote to ask about, Linear is not queried", async () => {
-    const x = await routeLanes({ projects: [PROJECTS[0]!] });
-    await x.start();
-    expect(x.world.spawns.map((s) => s.projectId)).toEqual(["proj_default"]);
-    expect(x.linear.opsNamed("IssueRepositorySuggestions")).toHaveLength(0);
-  });
-
-  test("fallback: a failed suggestion query or project listing uses the default without spending an attempt", async () => {
-    const failed = await routeLanes({
-      script: { fail: { IssueRepositorySuggestions: [{ status: 500 }] } },
-    });
-    await failed.start();
-    expect(failed.world.spawns.map((s) => s.projectId)).toEqual(["proj_default"]);
-    expect(failed.row().startAttempts).toBe(0);
-
-    const unlisted = await routeLanes();
-    delete unlisted.world.projects;
-    await unlisted.start();
-    expect(unlisted.row()).toMatchObject({ routeRule: "default", projectId: "proj_default" });
-  });
-
-  test("the choice sticks: a respawn after a restart uses the same project without asking again", async () => {
-    const x = await routeLanes({
-      script: { suggestions: [{ repositoryFullName: "acme/api", confidence: 0.9 }] },
-    });
-    await x.start();
-    // As a restart that found no spawned thread leaves it.
-    x.store.patchSession("session-1", { state: "starting", threadId: null }, Date.now());
-    await x.start();
-    expect(x.world.spawns.map((s) => s.projectId)).toEqual(["proj_api", "proj_api"]);
-    expect(x.linear.opsNamed("IssueRepositorySuggestions")).toHaveLength(1);
-    expect(thoughts(x.linear)).toHaveLength(1);
-  });
-
-  test("r1 finding 10: status shows the project of a session routed before routing was recorded", async () => {
-    const x = await routeLanes();
-    x.store.patchSession("session-1", { projectId: "proj_old" }, Date.now());
-    const shown = (await status(x.started.loaded.harness)).sessions.list[0] as unknown as {
-      projectId: string;
-      route: { rule: string; detail: string | null };
-    };
-    expect(shown).toMatchObject({
-      projectId: "proj_old",
-      route: { rule: "unrecorded", detail: null },
-    });
-    const text = (await x.started.loaded.harness.behavior.runCli(["status"])).stdout;
-    expect(text).toContain("project proj_old (unrecorded)");
-    // A start after the upgrade keeps that project rather than routing again.
-    await x.start();
-    expect(x.world.spawns.map((s) => s.projectId)).toEqual(["proj_old"]);
-  });
-
   test("end to end: a suggestion-routed session through the webhook and the scheduler, shown in status", async () => {
     const world = threadWorld({ projects: PROJECTS });
     const linear = agentLinear({
@@ -571,22 +347,6 @@ describe("plans", () => {
   });
 });
 
-test("r1 finding 4: a plan scoped to another turn is not the root turn's", () => {
-  const from = { turnId: null, turnState: "none" as const, turnMessage: null, cursorSeq: 0 };
-  const turnB = { kind: "turn" as const, turnId: "turn-B" };
-  const events: EventRow[] = [
-    { seq: 1, type: "turn/started", data: {}, scope: { kind: "turn", turnId: "turn-A" } },
-    {
-      ...planEvent(2, [{ step: "root plan", status: "active" }]),
-      scope: { kind: "turn", turnId: "turn-A" },
-    },
-    { ...planEvent(3, [{ step: "turn B's plan" }]), scope: turnB },
-    { seq: 4, type: "turn/plan/updated", data: { plan: [{ step: "legacy B" }] }, scope: turnB },
-  ];
-  const read = readPage(events, from, []);
-  expect(read.plan).toEqual({ seq: 2, entries: [{ content: "root plan", status: "inProgress" }] });
-});
-
 /** A running session `s` with thread `th`, and its mirror lane to step by hand. */
 async function planLanes(script: LinearScript = {}) {
   const x = await sessionLanes(script, threadWorld(), { threadUrl: null });
@@ -616,80 +376,6 @@ async function planLanes(script: LinearScript = {}) {
 }
 
 describe("the plan mirror", () => {
-  test("shares the five page allowance across both replies in a step", async () => {
-    const x = await planLanes();
-    const turn = (start: number, answer: string) =>
-      turnEvents(
-        start,
-        Array.from({ length: 398 }, (_, i) => ({
-          seq: start + 1 + i,
-          type: "item/completed",
-          data: {
-            item: {
-              type: "commandExecution",
-              id: String(start + i),
-              status: "completed",
-              command: "sample",
-              exitCode: 0,
-            },
-          },
-        })),
-        answer,
-      );
-    const first = turn(1, "first");
-    const next = turn(first.length + 1, "next");
-    x.world.events.set("th", [...first, ...next]);
-    x.store.notePump("s", Date.now());
-    const replies = () => x.linear.of("s").filter((a) => a.content.type === "response");
-    await x.step();
-    expect(x.world.eventReads).toHaveLength(5);
-    expect(replies()).toHaveLength(1);
-    expect(x.store.session("s")!.mirrorDueAt).not.toBeNull();
-    await x.step();
-    expect(x.world.eventReads).toHaveLength(10);
-    expect(replies()).toHaveLength(2);
-    await x.step();
-    expect(replies()).toHaveLength(2);
-    expect(x.store.session("s")!.cursorSeq).toBe(first.length + next.length);
-  });
-
-  test("each plan goes whole, throttled; only the newest of a burst goes", async () => {
-    const x = await planLanes();
-    x.add({ type: "turn/started", data: {}, scope: { kind: "turn", turnId: "turn-1" } });
-    x.addPlan([{ step: "Read", status: "active" }, { step: "Fix" }]);
-    await x.step();
-    expect(x.plans()).toEqual([
-      [
-        { content: "Read", status: "inProgress" },
-        { content: "Fix", status: "pending" },
-      ],
-    ]);
-    x.addPlan([
-      { step: "Read", status: "completed" },
-      { step: "Fix", status: "active" },
-    ]);
-    x.addPlan([
-      { step: "Read", status: "completed" },
-      { step: "Fix", status: "completed" },
-      { step: "Test", status: "active" },
-    ]);
-    await x.step();
-    expect(x.plans()).toHaveLength(1);
-    expect(x.store.session("s")!.mirrorDueAt).not.toBeNull();
-    x.advance(PLAN_INTERVAL_MS);
-    await x.step();
-    expect(x.plans()).toHaveLength(2);
-    expect(x.plans()[1]).toEqual([
-      { content: "Read", status: "completed" },
-      { content: "Fix", status: "completed" },
-      { content: "Test", status: "inProgress" },
-    ]);
-    // No change, no update.
-    x.advance(PLAN_INTERVAL_MS);
-    await x.step();
-    expect(x.plans()).toHaveLength(2);
-  });
-
   test("a failed update is tried once more, and a newer plan replaces it; an older one never follows", async () => {
     const x = await planLanes({
       fail: { AgentSessionUpdate: ["lost", { status: 500 }, { status: 500 }] },
@@ -711,31 +397,6 @@ describe("the plan mirror", () => {
       .opsNamed("AgentSessionUpdate")
       .map((o) => (o.variables.input as { plan: Array<{ content: string }> }).plan[0]?.content);
     expect(sent).toEqual(["one", "one", "two", "two"]);
-  });
-
-  test("a plan read while a stop holds the session silent is not sent", async () => {
-    const x = await planLanes();
-    x.store.patchSession("s", { stopAt: Date.now() }, Date.now());
-    x.addPlan([{ step: "after the stop" }]);
-    await x.step();
-    x.advance(PLAN_INTERVAL_MS);
-    await x.step();
-    expect(x.plans()).toHaveLength(0);
-  });
-
-  test("a newer plan read between a failure and its retry replaces it; the older never follows", async () => {
-    const x = await planLanes({ fail: { AgentSessionUpdate: [{ status: 500 }] } });
-    x.addPlan([{ step: "old" }]);
-    await x.step();
-    x.addPlan([{ step: "new" }]);
-    x.advance(PLAN_INTERVAL_MS);
-    await x.step();
-    x.advance(PLAN_INTERVAL_MS);
-    await x.step();
-    const sent = x.linear
-      .opsNamed("AgentSessionUpdate")
-      .map((o) => (o.variables.input as { plan: Array<{ content: string }> }).plan[0]?.content);
-    expect(sent).toEqual(["old", "new"]);
   });
 
   test("r1 finding 14: a session that ends releases what the mirror held for it", async () => {

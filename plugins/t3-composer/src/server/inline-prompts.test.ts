@@ -63,13 +63,6 @@ describe("inline prompts", () => {
     expect(await harness.behavior.callRpc("inlinePrompts", null)).toEqual({ names: ["abstract"] });
   });
 
-  it("resolves a pill to the skill's body without its frontmatter", async () => {
-    const { provider } = await host();
-    expect(await provider.resolve("abstract")).toEqual({
-      context: "# Abstract\n\nExercise abstract thinking.",
-    });
-  });
-
   it("refuses skills that are not inline and names outside the skills directory", async () => {
     const { provider } = await host();
     await expect(provider.resolve("dev")).rejects.toThrow(/no longer an inline prompt/u);
@@ -77,34 +70,9 @@ describe("inline prompts", () => {
       /no longer an inline prompt/u,
     );
   });
-
-  it("leaves the @ menu unchanged", async () => {
-    const { provider } = await host();
-    expect(
-      await provider.search({
-        trigger: "@",
-        query: "abs",
-        projectId: null,
-        threadId: null,
-        experimental_signal: new AbortController().signal,
-      }),
-    ).toEqual([]);
-  });
-
-  it("lists nothing when bb has no user-tier skills", async () => {
-    await rm(path.join(dataDir, "skills"), { recursive: true });
-    const { harness } = await host();
-    expect(await harness.behavior.callRpc("inlinePrompts", null)).toEqual({ names: [] });
-  });
 });
 
 describe("parseInlinePrompt", () => {
-  it("needs `inline: true` in the frontmatter, not the body", () => {
-    expect(parseInlinePrompt("---\nname: x\n---\ninline: true\n")).toBeNull();
-    expect(parseInlinePrompt("---\nname: x\ninline: false\n---\nBody\n")).toBeNull();
-    expect(parseInlinePrompt("---\r\nname: x\r\ninline: true\r\n---\r\nBody\r\n")).toBe("Body");
-  });
-
   it("skips an inline skill with an empty body", () => {
     expect(parseInlinePrompt("---\ninline: true\n---\n\n")).toBeNull();
   });

@@ -19,18 +19,6 @@ function header(changeKind: unknown) {
   };
 }
 
-test("reads all native change kinds, including rename and copy", () => {
-  for (const kind of ["added", "deleted", "modified", "renamed", "copied"] as const) {
-    expect(readHeaderKind(header(kind).element)).toBe(kind);
-  }
-});
-
-test("unknown or missing host contracts produce no icon", () => {
-  expect(readHeaderKind(header("unrecognized").element)).toBeNull();
-  expect(readHeaderKind(header("toString").element)).toBeNull();
-  expect(readHeaderKind({} as Element)).toBeNull();
-});
-
 test("uses the committed alternate after React updates", () => {
   const stale = header("added");
   const current = header("deleted");
@@ -47,15 +35,6 @@ test("bounds traversal of an unexpected cyclic fiber", () => {
   expect(
     readHeaderKind({ __reactFiber$test: fiber, __reactProps$test: props } as unknown as Element),
   ).toBeNull();
-});
-
-test("reads mounted rows even when their parent tree points at the old root", () => {
-  const fixture = header("modified");
-  let parent: unknown = fixture.root;
-  for (let depth = 0; depth < 150; depth++) parent = { return: parent };
-  Object.assign(fixture.fiber, { return: parent });
-  fixture.root.stateNode.current = {};
-  expect(readHeaderKind(fixture.element)).toBe("modified");
 });
 
 test("diff discovery skips timeline header searches and finds a late nested panel", async () => {

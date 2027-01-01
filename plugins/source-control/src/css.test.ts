@@ -8,7 +8,6 @@
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -23,9 +22,6 @@ import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const REPO_ROOT = resolve(ROOT, "../..");
-/** Tailwind's fallback for browsers without `@property`: old Safari and old Firefox. */
-const FALLBACK_SUPPORTS =
-  "(((-webkit-hyphens:none)) and (not (margin-trim:inline))) or ((-moz-orient:inline) and (not (color:rgb(from red r g b))))";
 /**
  * What a subject needs so the rule is keyed, not universal. An attribute alone
  * does not count: the budget treats it as universal, since not every engine
@@ -80,7 +76,6 @@ function universal(selector: Selector): boolean {
 
 let found: Found[] = [];
 let builtCss = "";
-let builtApp = "";
 let tempDir: string | null = null;
 
 beforeAll(() => {
@@ -104,9 +99,6 @@ beforeAll(() => {
   execFileSync("bb", ["plugin", "build", "."], { cwd: pluginDir, stdio: "pipe", timeout: 120_000 });
   const code = readFileSync(join(pluginDir, "dist/app.css"));
   builtCss = code.toString("utf8");
-  builtApp = existsSync(join(pluginDir, "dist/app.js"))
-    ? readFileSync(join(pluginDir, "dist/app.js"), "utf8")
-    : "";
   const rules: Rule[] = [];
   transform({
     filename: "app.css",
@@ -141,31 +133,6 @@ afterAll(() => {
     rmSync(tempDir, { recursive: true, force: true });
     tempDir = null;
   }
-});
-
-test("the only universal rule is Tailwind's @property fallback, behind @supports Chrome rejects", () => {
-  expect(found.map((rule) => rule.within)).toEqual(
-    found.map(() => ["@layer properties", "@supports or"]),
-  );
-  expect(found.map((rule) => JSON.parse(rule.selector)[0])).toEqual([
-    { type: "universal" },
-    { type: "pseudo-element", kind: "before" },
-    { type: "pseudo-element", kind: "after" },
-    { type: "pseudo-element", kind: "backdrop", vendorPrefix: [] },
-  ]);
-  expect(builtCss.split("*,").length - 1).toBe(1);
-  expect(builtCss).toContain(`@supports ${FALLBACK_SUPPORTS}{*,:before,:after,::backdrop{`);
-});
-
-test("the built app has no unnamed plugin root, so bb serves it the narrow stylesheet", () => {
-  // bb 0.49 drops the `[data-bb-plugin-root]:not([data-bb-plugin])` arm only
-  // when every `data-bb-plugin-root` in app.js has a `data-bb-plugin` within
-  // 120 characters; one unnamed root keeps the whole plugin on the wide sheet.
-  const unnamed = [...builtApp.matchAll(/data-bb-plugin-root/g)].filter(({ index }) => {
-    const near = builtApp.slice(Math.max(0, index - 120), index + 140);
-    return !/data-bb-plugin(?!-)/.test(near);
-  });
-  expect(unnamed).toEqual([]);
 });
 
 test("built app.css leaks no test-fixture utility classes from other plugins", () => {

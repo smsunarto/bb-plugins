@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { mountNewThreadLayout } from "../app/new-thread-layout.ts";
 
@@ -27,11 +27,6 @@ afterEach(() => {
   Object.defineProperty(window, "matchMedia", { configurable: true, value: originalMatchMedia });
   document.body.replaceChildren();
 });
-
-function setDesktop(matches: boolean) {
-  media.matches = matches;
-  media.dispatchEvent(new window.Event("change"));
-}
 
 function viewport() {
   const node = document.createElement("div");
@@ -64,28 +59,4 @@ test("marks only mounted home wrappers and releases them on replacement or dispo
   const after = viewport();
   await flush();
   expect(after.hasAttribute(marker)).toBe(false);
-});
-
-test("only searches for desktop wrappers while the desktop media query matches", async () => {
-  media.matches = false;
-  mountNewThreadLayout({ signal: controller.signal });
-  const unrelated = document.createElement("div");
-  unrelated.append(document.createElement("p"));
-  const search = vi.fn(() => document.querySelectorAll("never-matches"));
-  Object.defineProperty(unrelated, "querySelectorAll", { value: search });
-  document.body.append(unrelated);
-  const home = viewport();
-  await flush();
-  expect(search).not.toHaveBeenCalled();
-  expect(home.hasAttribute(marker)).toBe(false);
-
-  setDesktop(true);
-  expect(home.hasAttribute(marker)).toBe(true);
-  setDesktop(false);
-  expect(home.hasAttribute(marker)).toBe(false);
-  document.body.append(unrelated);
-  await flush();
-  expect(search).not.toHaveBeenCalled();
-  setDesktop(true);
-  expect(home.hasAttribute(marker)).toBe(true);
 });

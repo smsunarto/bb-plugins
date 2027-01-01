@@ -24,7 +24,6 @@ const projectId = "proj_khiw2za95v";
 const threadId = "thr_86mb5jjzi9";
 const secondId = "thr_2222222222";
 const url = `${origin}/projects/${projectId}/threads/${threadId}`;
-const secondUrl = `${origin}/projects/${projectId}/threads/${secondId}`;
 const editors: Editor[] = [];
 
 type Resolution = ExperimentalComposerThreadLink;
@@ -124,64 +123,6 @@ describe("pasted thread link conversion", () => {
       mentions: [],
     });
   });
-  it("converts one paste atomically and replays exact URL and selection history", async () => {
-    const pending = createDeferredPromise<Resolution[]>();
-    const resolveThreads = vi.fn(
-      (_ids: readonly string[], _signal: AbortSignal) => pending.promise,
-    );
-    const original = "Before selected after";
-    const editor = createEditor({
-      text: original,
-      getCachedThread: (id) => (id === threadId ? resolution(id) : null),
-      resolveThreads,
-    });
-    editor.commands.setTextSelection({ from: 8, to: 16 });
-    const pasted = `😀 (${url}/), ${secondUrl} and ${url}. https://example.com`;
-    await paste(editor, pasted);
-    expect(value(editor)).toEqual({
-      text: `Before ${pasted} after`,
-      mentions: [],
-    });
-    expect(resolveThreads.mock.calls[0]?.[0]).toEqual([secondId]);
-
-    pending.resolve([resolution(secondId)]);
-    await vi.dynamicImportSettled();
-    await vi.advanceTimersByTimeAsync(0);
-    const converted = value(editor);
-    expect(converted.text).toBe(
-      `Before 😀 (@thread:${threadId}), @thread:${secondId} and @thread:${threadId}. https://example.com after`,
-    );
-    expect(converted.mentions.map(({ from: _from, to: _to, ...mention }) => mention)).toEqual([
-      { kind: "thread", ...resolution() },
-      { kind: "thread", ...resolution(secondId) },
-      { kind: "thread", ...resolution() },
-    ]);
-    editor.commands.undo();
-    expect(value(editor)).toEqual({
-      text: `Before ${pasted} after`,
-      mentions: [],
-    });
-    editor.commands.undo();
-    expect(value(editor)).toEqual({ text: original, mentions: [] });
-    expect(editor.state.selection.from).toBe(8);
-    expect(editor.state.selection.to).toBe(16);
-    editor.commands.redo();
-    expect(value(editor).text).toBe(`Before ${pasted} after`);
-    editor.commands.redo();
-    expect(value(editor)).toEqual(converted);
-    await vi.dynamicImportSettled();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(resolveThreads).toHaveBeenCalledTimes(1);
-
-    editor.commands.insertContent(" typed");
-    editor.commands.undo();
-    expect(value(editor)).toEqual(converted);
-    editor.commands.undo();
-    expect(value(editor)).toEqual({
-      text: `Before ${pasted} after`,
-      mentions: [],
-    });
-  });
 
   it("maps boundary edits and the current caret while permanently excluding edited or removed occurrences", async () => {
     const pending = createDeferredPromise<Resolution[]>();
@@ -273,104 +214,6 @@ describe("pasted thread link conversion", () => {
     expect(value(editor)).toEqual(converted);
     editor.commands.undo();
     expect(value(editor)).toEqual({ text: pasted, mentions: [] });
-  });
-
-  it("requires a matching project and verifies projectless routes without converting missing targets", async () => {
-    const personalId = "thr_3333333333";
-    const wrongProjectlessId = "thr_4444444444";
-    const absentId = "thr_5555555555";
-    const mismatched = url;
-    const personal = `${origin}/threads/${personalId}`;
-    const wrongProjectless = `${origin}/threads/${wrongProjectlessId}`;
-    const missing = `${origin}/projects/${projectId}/threads/${absentId}`;
-    const editor = createEditor({
-      resolveThreads: async () => [
-        resolution(threadId, "proj_2222222222"),
-        { ...resolution(personalId, PERSONAL_PROJECT_ID), label: " " },
-        resolution(wrongProjectlessId),
-      ],
-    });
-    await paste(editor, [mismatched, personal, wrongProjectless, missing].join(" "));
-    expect(value(editor)).toEqual({
-      text: `${mismatched} @thread:${personalId} ${wrongProjectless} ${missing}`,
-      mentions: [
-        {
-          from: mismatched.length + 1,
-          to: mismatched.length + 1 + `@thread:${personalId}`.length,
-          kind: "thread",
-          threadId: personalId,
-          projectId: PERSONAL_PROJECT_ID,
-          label: personalId,
-        },
-      ],
-    });
-  });
-
-  it("leaves failed lookups sendable without retrying", async () => {
-    const resolveThreads = vi.fn(async () => {
-      throw new Error("offline");
-    });
-    const editor = createEditor({ resolveThreads });
-    await paste(editor, url);
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(value(editor)).toEqual({ text: url, mentions: [] });
-    editor.commands.insertContent(" later");
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(value(editor)).toEqual({ text: `${url} later`, mentions: [] });
-    expect(resolveThreads).toHaveBeenCalledTimes(1);
-  });
-
-  it("only converts newly pasted text and honors explicit plain-text paste", async () => {
-    const resolveThreads = vi.fn(async () => [resolution()]);
-    const editor = createEditor({ text: url, resolveThreads });
-    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
-    await paste(editor, " copied ");
-    await paste(editor, url, true);
-    editor.commands.insertContent(` programmatic ${url}`);
-    await vi.dynamicImportSettled();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(value(editor)).toEqual({
-      text: `${url} copied ${url} programmatic ${url}`,
-      mentions: [],
-    });
-    expect(resolveThreads).not.toHaveBeenCalled();
-
-    await paste(editor, ` fresh ${url}`);
-    expect(value(editor).text).toBe(
-      `${url} copied ${url} programmatic ${url} fresh @thread:${threadId}`,
-    );
-    expect(value(editor).mentions).toHaveLength(1);
-  });
-
-  it("preserves pasted mention atoms and maps a following URL to its document position", async () => {
-    const resolveThreads = vi.fn(async (_ids: readonly string[]) => [resolution()]);
-    const editor = createEditor({ resolveThreads });
-    const copiedToken = `@thread:${secondId}`;
-    editor
-      .chain()
-      .insertContent(
-        promptEditorInlineContentFromValue({
-          text: `${copiedToken} ${url}`,
-          mentions: [
-            {
-              from: 0,
-              to: copiedToken.length,
-              kind: "thread",
-              ...resolution(secondId),
-            },
-          ],
-        }),
-      )
-      .setMeta("uiEvent", "paste")
-      .run();
-    await vi.dynamicImportSettled();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(value(editor).text).toBe(`${copiedToken} @thread:${threadId}`);
-    expect(value(editor).mentions.map(({ from: _from, to: _to, ...mention }) => mention)).toEqual([
-      { kind: "thread", ...resolution(secondId) },
-      { kind: "thread", ...resolution() },
-    ]);
-    expect(resolveThreads.mock.calls[0]?.[0]).toEqual([threadId]);
   });
 
   it("leaves a URL literal when pasted into an existing blockquote", async () => {

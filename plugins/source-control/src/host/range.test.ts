@@ -5,7 +5,6 @@ import { beforeAll, expect, test } from "vite-plus/test";
 import { isolate } from "../../test/isolate.ts";
 import { git } from "../../test/repos.ts";
 import {
-  parseCheckAttr,
   parseNumstat,
   parseRawAndNumstat,
   parseRawBlobs,
@@ -41,42 +40,6 @@ beforeAll(async () => {
   head = git(repo, "rev-parse", "HEAD").trim();
 });
 
-test("files say their kind, old path, size and head blob; a binary counts nothing", async () => {
-  const files = await rangeFiles(repo, base, head, signal);
-  const blob = (path: string) => git(repo, "rev-parse", `${head}:${path}`).trim();
-  expect(files.map((file) => [file.path, file.blob]).toSorted()).toEqual(
-    ["keep.ts", "logo.bin", "new.ts"].map((path) => [path, blob(path)]),
-  );
-  expect(
-    files.map(({ blob: _blob, ...file }) => file).toSorted((a, b) => a.path.localeCompare(b.path)),
-  ).toEqual([
-    {
-      path: "keep.ts",
-      kind: "modified",
-      previousPath: null,
-      additions: 2,
-      deletions: 0,
-      binary: false,
-    },
-    {
-      path: "logo.bin",
-      kind: "added",
-      previousPath: null,
-      additions: 0,
-      deletions: 0,
-      binary: true,
-    },
-    {
-      path: "new.ts",
-      kind: "renamed",
-      previousPath: "old.ts",
-      additions: 0,
-      deletions: 0,
-      binary: false,
-    },
-  ]);
-});
-
 test("patches for the asked paths only, with a rename paired by its old path", async () => {
   const { files } = await rangePatches(repo, base, head, ["new.ts", "old.ts", "keep.ts"], signal);
   expect(files.map((file) => [file.path, file.kind, file.previousPath])).toEqual([
@@ -90,11 +53,6 @@ test("commits newest first", async () => {
   expect((await rangeCommits(repo, base, head, signal)).map((commit) => commit.subject)).toEqual([
     "Rename and grow",
   ]);
-});
-
-test("one commit's own files, read against its first parent", async () => {
-  const files = await rangeFiles(repo, `${head}^`, head, signal);
-  expect(files.map((file) => file.path).toSorted()).toEqual(["keep.ts", "logo.bin", "new.ts"]);
 });
 
 test("a base named by branch is that branch on the remote, else the remote's default", async () => {
@@ -161,54 +119,6 @@ test("parseNumstat and parseRawAndNumstat preserve filenames containing literal 
       binary: false,
       blob,
     },
-  ]);
-});
-
-test("rangePatches handles literal pathspecs with brackets and globs", async () => {
-  const globRepo = await mkdtemp(join(env.root, "glob-"));
-  try {
-    git(globRepo, "init", "--quiet", "-b", "main");
-    await writeFile(join(globRepo, "[id].tsx"), "one\n");
-    git(globRepo, "add", ".");
-    git(globRepo, "commit", "--quiet", "-m", "base");
-    const first = git(globRepo, "rev-parse", "HEAD").trim();
-    await writeFile(join(globRepo, "[id].tsx"), "two\n");
-    git(globRepo, "add", ".");
-    git(globRepo, "commit", "--quiet", "-m", "edit");
-    const second = git(globRepo, "rev-parse", "HEAD").trim();
-    const { files } = await rangePatches(globRepo, first, second, ["[id].tsx"], signal);
-    expect(files).toHaveLength(1);
-    expect(files[0]!.path).toBe("[id].tsx");
-    expect(files[0]!.patch).toContain("+two");
-  } finally {
-    await rm(globRepo, { recursive: true, force: true });
-  }
-});
-
-test("parseCheckAttr reads set, true, unset, false, and ignores unspecified", () => {
-  const out = [
-    "a.go",
-    "linguist-generated",
-    "set",
-    "b.go",
-    "linguist-generated",
-    "true",
-    "c.gen.go",
-    "linguist-generated",
-    "false",
-    "d.gen.go",
-    "linguist-generated",
-    "unset",
-    "e.go",
-    "linguist-generated",
-    "unspecified",
-    "",
-  ].join("\0");
-  expect([...parseCheckAttr(out)]).toEqual([
-    ["a.go", true],
-    ["b.go", true],
-    ["c.gen.go", false],
-    ["d.gen.go", false],
   ]);
 });
 

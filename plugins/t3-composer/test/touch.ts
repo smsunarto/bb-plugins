@@ -4,7 +4,7 @@ import { act, fireEvent } from "@testing-library/react";
 import { vi } from "vite-plus/test";
 
 /** bb's CompactLongPressMenu hold. */
-export const LONG_PRESS_MS = 700;
+const LONG_PRESS_MS = 700;
 
 /** The drawer renders its content a frame or two after it opens. */
 function settle() {
@@ -14,7 +14,7 @@ function settle() {
 }
 
 /** Press `target` with a finger, `ms` long, then lift. */
-export function touchPress(target: Element, ms: number) {
+function touchPress(target: Element, ms: number) {
   fireEvent.pointerDown(target, {
     pointerId: 1,
     pointerType: "touch",
@@ -60,12 +60,4 @@ export function drawerHeader(drawer: HTMLElement): HTMLElement | null {
 
 export function drawerRows(drawer: HTMLElement): HTMLElement[] {
   return [...drawer.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-}
-
-/** The backdrop behind the topmost drawer. */
-export function drawerBackdrop(): HTMLElement | null {
-  const backdrops = document.querySelectorAll<HTMLElement>(
-    '[data-persistent-drawer-backdrop][data-state="open"]',
-  );
-  return backdrops[backdrops.length - 1] ?? null;
 }

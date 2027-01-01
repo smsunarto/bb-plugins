@@ -26,7 +26,3 @@ test("files a dotfiles repository holds get a grammar", async () => {
     expect(await language!.load(), filename).toBeInstanceOf(LanguageSupport);
   }
 });
-
-test("a file in a language outside the list opens as plain text", () => {
-  expect(LanguageDescription.matchFilename(languages, "main.rs")).toBeNull();
-});

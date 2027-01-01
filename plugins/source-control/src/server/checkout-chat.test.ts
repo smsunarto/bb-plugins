@@ -57,16 +57,6 @@ function setup(overrides: { host?: object; environment?: object; threads?: objec
   return createCheckoutChat({ bb, store });
 }
 
-test("a ready checkout opens in a visible thread on its environment", async () => {
-  expect(await setup()({ hostId: "host-b", path: "/home/scott/api" })).toEqual({
-    state: "ready",
-    projectId: "proj_1",
-    environmentId: "env_b",
-    hostId: "host-b",
-    threadId: "thr_b",
-  });
-});
-
 test("each reason there is nowhere to open is said, not guessed past", async () => {
   const at = { hostId: "host-b", path: "/home/scott/api" };
   expect(await setup()({ hostId: "host-b", path: "/elsewhere" })).toMatchObject({

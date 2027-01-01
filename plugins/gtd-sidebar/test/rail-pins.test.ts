@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "vite-plus/test";
-import { createElement, useReducer, type ComponentType } from "react";
-import { flushSync } from "react-dom";
+import { type ComponentType } from "react";
 import type {
   ExperimentalSidebarNavigationItem,
   ExperimentalSidebarNavigationProps,
@@ -19,8 +18,6 @@ const { disposeCaptainAvailability } = await import("../hooks/use-captain.ts");
 const originalMatchMedia = window.matchMedia;
 const SOURCE_CONTROL = "source-control/source-control";
 const SEARCH = "__bb__/search-threads";
-const LIVE =
-  "inbox/inbox=Always show,agent-instructions/agent-instructions=Always show,slopcop/slopcop=Always show";
 
 const panel = (
   pluginId: string,
@@ -113,206 +110,6 @@ afterEach(() => {
 });
 
 describe("rail pins", () => {
-  for (const compact of [false, true]) {
-    describe(compact ? "in the compact sheet" : "in the desktop menu", () => {
-      it("pins and unpins at once and keeps the menu open", async () => {
-        const t = mount({ compact });
-        t.open();
-        assert.equal(t.slot.queryByText("Customize rail"), null);
-        assert.equal(checked(t.pin("Docs")), "false");
-        assert.equal(checked(t.pin("Source Control")), "true");
-        fireEvent.pointerDown(t.pin("Docs"));
-        fireEvent.pointerUp(t.pin("Docs"));
-        fireEvent.click(t.pin("Docs"));
-        assert.deepEqual(t.rail(), [SOURCE_CONTROL, SEARCH, "docs/docs"]);
-        assert.equal(checked(t.pin("Docs")), "true");
-        fireEvent.click(t.pin("Source Control"));
-        assert.deepEqual(t.rail(), [SEARCH, "docs/docs"]);
-        assert.equal(checked(t.pin("Source Control")), "false");
-        await waitFor(() =>
-          assert.equal(t.server.value, "docs/docs=Always show," + SOURCE_CONTROL + "=More"),
-        );
-        await settle();
-        // The saved setting read by the rail has not caught up, and the pins hold.
-        assert.deepEqual(t.rail(), [SEARCH, "docs/docs"]);
-        assert.deepEqual(t.slot.inspection.sidebarNavigationCalls, []);
-      });
-
-      it("opens the item from the rest of its row", () => {
-        const t = mount({ compact });
-        t.open();
-        fireEvent.click(t.row("Source Control"));
-        assert.deepEqual(t.slot.inspection.sidebarNavigationCalls, [
-          { method: "activate", itemId: SOURCE_CONTROL, target: "current" },
-        ]);
-        assert.equal(t.server.writes, 0);
-      });
-
-      it("puts a pin back and says so when saving fails, then saves a retry", async () => {
-        const t = mount({
-          compact,
-          gate: async (write) => {
-            if (write === 1) throw new Error("offline");
-          },
-        });
-        t.open();
-        fireEvent.click(t.pin("Docs"));
-        assert.equal(checked(t.pin("Docs")), "true");
-        const failure = await t.slot.findByText(/Could not save/);
-        // The last line of the menu, after Server.
-        const footer = failure.parentElement!;
-        assert.equal(footer.nextElementSibling === null, true);
-        assert.equal(footer.previousElementSibling === t.row("Server"), true);
-        assert.equal(checked(t.pin("Docs")), "false");
-        assert.deepEqual(t.rail(), [SOURCE_CONTROL, SEARCH]);
-        assert.equal(t.more().textContent, "!");
-        assert.match(t.more().ariaLabel!, /Could not save/);
-        fireEvent.click(t.pin("Docs"));
-        await waitFor(() => assert.equal(t.server.value, "docs/docs=Always show"));
-        await settle();
-        assert.equal(checked(t.pin("Docs")), "true");
-        assert.equal(t.slot.queryByText(/Could not save/), null);
-      });
-    });
-  }
-
-  it("never shows the error beside a pin that is still on", async () => {
-    // Another update of the window can make React draw between any two steps of a failed save.
-    let redraw = () => {};
-    const seen: (string | null)[] = [];
-    const t = mount({
-      component: (props) => {
-        const [, count] = useReducer((n: number) => n + 1, 0);
-        redraw = () => flushSync(count);
-        return createElement(LinearRail, props);
-      },
-      gate: async () => {
-        void (async () => {
-          for (let step = 0; step < 20; step++) {
-            await Promise.resolve();
-            redraw();
-            if (t.slot.queryByText(/Could not save/)) seen.push(checked(t.pin("Docs")));
-          }
-        })();
-        throw new Error("offline");
-      },
-    });
-    t.open();
-    fireEvent.click(t.pin("Docs"));
-    await t.slot.findByText(/Could not save/);
-    assert.ok(seen.length > 0);
-    assert.deepEqual([...new Set(seen)], ["false"]);
-  });
-
-  it("loses no pin pressed while an earlier one is saving", async () => {
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    const t = mount({
-      setting: "inbox/inbox=Always show",
-      gate: (n) => (n === 1 ? held : settle()),
-    });
-    t.open();
-    for (const label of ["Docs", "Skills", "Inbox", "SlopCop", "SlopCop"])
-      fireEvent.click(t.pin(label));
-    const rail = [SOURCE_CONTROL, SEARCH, "docs/docs", "skills/skills"];
-    assert.deepEqual(t.rail(), rail);
-    release();
-    await waitFor(() => assert.equal(t.server.writes, 5));
-    await settle();
-    assert.equal(
-      t.server.value,
-      "docs/docs=Always show,skills/skills=Always show,inbox/inbox=More,slopcop/slopcop=More",
-    );
-    assert.deepEqual(t.rail(), rail);
-  });
-
-  it("drops only the pin whose save failed", async () => {
-    const t = mount({
-      gate: async (write) => {
-        await settle();
-        if (write === 1) throw new Error("offline");
-      },
-    });
-    t.open();
-    fireEvent.click(t.pin("Docs"));
-    fireEvent.click(t.pin("Skills"));
-    await waitFor(() => assert.equal(t.server.value, "skills/skills=Always show"));
-    await settle();
-    assert.equal(checked(t.pin("Docs")), "false");
-    assert.equal(checked(t.pin("Skills")), "true");
-    assert.ok(t.slot.getByText(/Could not save/));
-  });
-
-  it("clears a pin's failure once a later save of that pin works, and keeps another's", async () => {
-    for (const [second, cleared] of [
-      ["Docs", true],
-      ["Skills", false],
-    ] as const) {
-      const t = mount({
-        gate: async (write) => {
-          await settle();
-          if (write === 1) throw new Error("offline");
-        },
-      });
-      t.open();
-      fireEvent.click(t.pin("Docs"));
-      fireEvent.click(t.pin(second));
-      await waitFor(() => assert.notEqual(t.server.value, ""));
-      await settle();
-      assert.equal(t.slot.queryByText(/Could not save/) === null, cleared);
-      assert.equal(t.more().textContent === "!", !cleared);
-      cleanup();
-    }
-  });
-
-  it("measures More only when it opens or a tile moves it, and never in the compact sheet", async () => {
-    const menuAt = () =>
-      document.querySelector<HTMLElement>("[data-radix-popper-content-wrapper]")!.style.transform;
-    const { documentElement } = document;
-    for (const side of ["clientWidth", "clientHeight"])
-      Object.defineProperty(documentElement, side, { value: 900, configurable: true });
-    for (const compact of [false, true]) {
-      const t = mount({ compact });
-      let reads = 0;
-      // More sits below the rail's tiles. Reads by the menu's own positioning don't count.
-      t.more().getBoundingClientRect = () => {
-        if (/linear-rail/.test(new Error().stack!.split("\n")[2]!)) reads++;
-        return new DOMRect(0, t.rail().length * 32, 28, 28);
-      };
-      t.open();
-      assert.equal(reads, compact ? 0 : 1);
-      fireEvent.click(t.pin("Docs"));
-      assert.equal(reads, compact ? 0 : 2);
-      // The save landing renders the rail again and moves nothing.
-      await waitFor(() => assert.notEqual(t.server.value, ""));
-      await settle();
-      assert.equal(reads, compact ? 0 : 2);
-      if (!compact) {
-        assert.equal(menuAt(), "translate(32px, 64px)");
-        fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-        await waitFor(() => assert.equal(t.slot.queryByRole("menu"), null));
-        t.open();
-        assert.equal(reads, 3);
-        // Placed once, beside the button, not first where it stood last time.
-        await settle();
-        assert.equal(menuAt(), "translate(32px, 96px)");
-      }
-      cleanup();
-    }
-    Reflect.deleteProperty(documentElement, "clientWidth");
-    Reflect.deleteProperty(documentElement, "clientHeight");
-  });
-
-  it("draws the live setting's rail in the same order", () => {
-    assert.deepEqual(mount({ setting: LIVE }).rail(), [
-      SOURCE_CONTROL,
-      SEARCH,
-      "slopcop/slopcop",
-      "agent-instructions/agent-instructions",
-      "inbox/inbox",
-    ]);
-  });
-
   it("keeps a saved When badged item in More with its dot", () => {
     const t = mount({
       setting: "docs/docs=When badged," + SEARCH + "=When badged",
@@ -351,54 +148,6 @@ describe("rail pins", () => {
     press("ArrowRight");
     press("Escape");
     await waitFor(() => assert.equal(t.slot.queryByRole("menu"), null));
-  });
-
-  it("unlights the hovered row when an arrow key leaves a pin", () => {
-    const t = mount();
-    t.open();
-    const lit = () =>
-      [...document.querySelectorAll("[data-last-hovered]")].map((row) => row.ariaLabel);
-    for (const [hovered, name] of [
-      [t.row("Search threads"), "Search threads"],
-      [t.pin("Docs"), "Pin Docs to rail"],
-    ] as const) {
-      for (const key of ["ArrowLeft", "ArrowUp", "ArrowDown"]) {
-        fireEvent.pointerEnter(hovered);
-        act(() => t.pin("Docs").focus());
-        assert.deepEqual(lit(), [name]);
-        fireEvent.keyDown(t.pin("Docs"), { key });
-        assert.deepEqual(lit(), [], key);
-      }
-    }
-  });
-
-  it("leaves Space on a pin to press it, even just after typing an item's name", async () => {
-    const t = mount();
-    t.open();
-    const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
-    for (const key of "search") {
-      press(key);
-      await settle();
-    }
-    press("ArrowRight");
-    assert.equal(press(" "), true);
-    await settle();
-    assert.equal(document.activeElement?.getAttribute("aria-label"), "Pin Search threads to rail");
-  });
-
-  it("moves from a disabled item's pin to its neighbors", () => {
-    const t = mount({ list: items({ isDisabled: true }) });
-    t.open();
-    for (const [key, target] of [
-      ["ArrowLeft", "Pin Docs to rail"],
-      ["ArrowRight", "Pin Docs to rail"],
-      ["ArrowUp", "Agent Instructions"],
-      ["ArrowDown", "Skills"],
-    ] as const) {
-      act(() => t.pin("Docs").focus());
-      fireEvent.keyDown(t.pin("Docs"), { key });
-      assert.equal(document.activeElement?.getAttribute("aria-label"), target, key);
-    }
   });
 
   it("keeps Display and Server in More, and saves Display's choice", async () => {

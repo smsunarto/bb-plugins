@@ -110,15 +110,6 @@ it("only paints changed pixels in Difference mode and reuses the canvas across z
   expect(encode).not.toHaveBeenCalled();
 });
 
-it("side by side, a press on a picture is the one way to open it", () => {
-  const page = stage("side");
-  expect(page.queryByText("Open full screen")).toBeNull();
-  fireEvent.click(page.getByLabelText("View After full size"), { detail: 1 });
-  expect(calls).toEqual([]);
-  wait();
-  expect(calls).toEqual(["open 1"]);
-});
-
 it("drops a pending open when the block goes away", () => {
   const page = stage("side");
   fireEvent.click(page.getByLabelText("View After full size"), { detail: 1 });

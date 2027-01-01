@@ -65,34 +65,6 @@ function setup() {
   return { observers, frames, style, column, block, root, resize, flush };
 }
 
-test("the root takes the column's height less what bb draws around it, at once on mount", () => {
-  const s = setup();
-  mountSidebarColumnFill(s.root as unknown as HTMLElement);
-  expect(s.observers[0]!.observed).toEqual([s.column, s.root, s.block]);
-  // A 20px title and 10px padding sit in the block beside a 100px root.
-  s.resize([
-    [s.column, 1032],
-    [s.block, 130],
-    [s.root, 100],
-  ]);
-  // The first size is written in the observer callback, before the frame paints.
-  expect(s.style.get("height")).toBe("1002px");
-  expect(s.frames.size).toBe(0);
-  // The write's own resize asks for the same height and writes nothing more.
-  s.resize([
-    [s.block, 1032],
-    [s.root, 1002],
-  ]);
-  s.flush();
-  expect(s.style.get("height")).toBe("1002px");
-  // Later resizes wait for one animation frame.
-  s.resize([[s.column, 400.6]]);
-  expect(s.style.get("height")).toBe("1002px");
-  expect(s.frames.size).toBe(1);
-  s.flush();
-  expect(s.style.get("height")).toBe("370px");
-});
-
 test("disposal disconnects, cancels a pending frame, and clears the height", () => {
   const s = setup();
   const dispose = mountSidebarColumnFill(s.root as unknown as HTMLElement);

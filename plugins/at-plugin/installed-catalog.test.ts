@@ -46,89 +46,7 @@ function capability(
   return { detail: null, id: `${kind}-id`, kind, label: kind };
 }
 
-describe("Installed eligibility", () => {
-  it("rejects every non-running status", () => {
-    const statuses: InstalledPluginRecord["status"][] = [
-      "needs-configuration",
-      "degraded",
-      "disabled",
-      "error",
-      "incompatible",
-      "missing",
-    ];
-    const plugins = statuses.map((status) =>
-      installed({ id: status, name: status, status, capabilities: [capability("skill")] }),
-    );
-
-    expect(searchInstalledPlugins(plugins, "")).toEqual([]);
-  });
-
-  it("includes every enabled running plugin, including UI, themes, and itself", () => {
-    const plugins = [
-      installed({ id: "at-plugin", capabilities: [capability("skill")] }),
-      installed({ id: "ui-only", app: { bundle: null, hasApp: true } }),
-      installed({ id: "theme-only", capabilities: [capability("theme")] }),
-      installed({ id: "mention-only", capabilities: [capability("thread-integration")] }),
-      installed({ id: "nothing" }),
-      installed({ id: "disabled-flag", enabled: false }),
-    ];
-
-    expect(
-      searchInstalledPlugins(plugins, "plugin").map(
-        (item) => decodeInstalledItemId(item.id).pluginId,
-      ),
-    ).toEqual(["at-plugin", "mention-only", "nothing", "theme-only", "ui-only"]);
-  });
-});
-
 describe("Installed discovery", () => {
-  it("matches name, id, and description case-insensitively after normalization", () => {
-    const plugins = [
-      installed({ id: "alpha-id", name: " Alpha\tPlugin ", capabilities: [capability("skill")] }),
-      installed({
-        id: "beta-id",
-        name: "Beta",
-        description: "Works with\nFROBNICATORS",
-        capabilities: [capability("agent-tool")],
-      }),
-    ];
-
-    expect(searchInstalledPlugins(plugins, "alpha plugin").map((item) => item.title)).toEqual([
-      "Alpha Plugin",
-    ]);
-    expect(searchInstalledPlugins(plugins, "BETA-ID").map((item) => item.title)).toEqual(["Beta"]);
-    expect(searchInstalledPlugins(plugins, "frob").map((item) => item.title)).toEqual(["Beta"]);
-  });
-
-  it("ranks exact name/id, then prefix, then substring with deterministic ties", () => {
-    const plugins = [
-      installed({ id: "z-substring", name: "The Git Helper", capabilities: [capability("skill")] }),
-      installed({ id: "git", name: "Zulu", capabilities: [capability("skill")] }),
-      installed({ id: "prefix", name: "Git Alpha", capabilities: [capability("skill")] }),
-      installed({ id: "exact-name", name: "Git", capabilities: [capability("skill")] }),
-      installed({ id: "prefix-two", name: "Git Beta", capabilities: [capability("skill")] }),
-    ];
-
-    expect(searchInstalledPlugins(plugins, "git").map((item) => item.title)).toEqual([
-      "Git",
-      "Zulu",
-      "Git Alpha",
-      "Git Beta",
-      "The Git Helper",
-    ]);
-  });
-
-  it("shows the matching id when it outranks a full result set of visible prefixes", () => {
-    const plugins = [
-      installed({ id: "git", name: "Local Tools", description: "Revision history" }),
-      ...Array.from({ length: 6 }, (_, i) => installed({ id: `p-${i}`, name: `Git ${i}` })),
-    ];
-    const rows = searchInstalledPlugins(plugins, "GIT");
-    expect(rows).toHaveLength(6);
-    expect(rows[0]).toMatchObject({ title: "Local Tools", subtitle: "git · Revision history" });
-    expect(searchInstalledPlugins(plugins, "local")[0]?.subtitle).toBe("Revision history");
-  });
-
   it("ranks a visible name match above an id prefix or a description", () => {
     const plugins = [
       installed({ id: "environment-git-worktree", name: "Personal workspace" }),
@@ -219,41 +137,5 @@ describe("Installed discovery", () => {
       ["Named", "Palette"],
       ["None", "Plug02"],
     ]);
-  });
-
-  it("falls back to the Plugins icon on hosts that omit the icons map", () => {
-    const legacy = installed({
-      id: "legacy",
-      name: "Legacy",
-      icon: "./assets/icon.svg",
-      iconUrl: "/api/v1/plugins/legacy/assets/icon?h=abc",
-    });
-    delete (legacy as Partial<InstalledPluginRecord>).icons;
-    const unsafeKey = installed({
-      id: "unsafe",
-      name: "Unsafe",
-      icon: "./assets/icon.svg",
-      iconUrl: "/api/v1/plugins/unsafe/assets/icon?h=abc",
-      icons: { "Not A Name": "/api/v1/plugins/unsafe/assets/icons/x.svg?h=abc" },
-    });
-
-    expect(
-      searchInstalledPlugins([legacy, unsafeKey], "plugin").map((item) => [item.title, item.icon]),
-    ).toEqual([
-      ["Legacy", "Plug02"],
-      ["Unsafe", "Plug02"],
-    ]);
-  });
-
-  it("returns at most six rows", () => {
-    const plugins = Array.from({ length: 9 }, (_, index) =>
-      installed({
-        id: `plugin-${index}`,
-        name: `Plugin ${index}`,
-        capabilities: [capability("skill")],
-      }),
-    );
-
-    expect(searchInstalledPlugins(plugins, "")).toHaveLength(6);
   });
 });

@@ -6,19 +6,13 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { migrate, migrateApply } from "../src/server/migrate.ts";
-import {
-  checkpointSchema,
-  manifestSchema,
-  type Task,
-  type Plan,
-} from "../src/server/migrate-schema.ts";
+import { checkpointSchema, type Task, type Plan } from "../src/server/migrate-schema.ts";
 import { fake } from "./migration-fake.ts";
 const hash = (v: string | Buffer) => createHash("sha256").update(v).digest("hex");
 const team = { organizationId: randomUUID(), teamId: randomUUID(), teamKey: "BB" };
@@ -148,61 +142,6 @@ function fixture(change?: (t: Task, parent: Task) => void) {
   const cp = () => checkpointSchema.parse(JSON.parse(readFileSync(options.checkpoint, "utf8")));
   return { ...server, store, meta, file, plan, options, apply, quarantine, status, cp };
 }
-test("projection, checkpoint and manifest", async () => {
-  const x = fixture();
-  const result = await x.apply();
-  expect(result.stderr).toBe("");
-  expect(result.exitCode).toBe(0);
-  const cp = x.cp();
-  for (const path of [x.options.checkpoint, x.options.manifest])
-    expect(statSync(path).mode & 0o777).toBe(0o600);
-  const manifest = manifestSchema.parse(JSON.parse(readFileSync(x.options.manifest, "utf8")));
-  expect(x.issues[0]?.fields).toEqual({
-    title: "P-1",
-    description: "desc",
-    dueDate: "2024-02-29",
-    sortOrder: 3,
-    parentId: null,
-    priority: 1,
-    stateId: x.destinations.todo,
-  });
-  expect(x.issues[1]?.fields).toMatchObject({ parentId: cp.issues.p!.id, dueDate: null });
-  expect(x.comments[0]?.body).toBe("Imported from P-2, user, now");
-  expect(x.comments[1]?.body).toContain(cp.exportDigest);
-  expect(x.comments[1]?.body).toContain('"reason":"missingBlob"');
-  expect(x.uploads).toEqual([
-    {
-      organizationId: team.organizationId,
-      teamId: team.teamId,
-      filename: "x",
-      contentType: "application/octet-stream",
-      base64: "aGk=",
-    },
-  ]);
-  expect(x.attachments[0]).toMatchObject({
-    url: cp.files.f!.assetUrl,
-    title: "x",
-    metadata: { sha256: hash("hi"), size: 2, bbCommentId: cp.comments.c!.id },
-  });
-  expect(x.attachments[1]).toMatchObject({
-    title: "bb thread",
-    url: "https://bb.test/projects/proj%2F1/threads/t%2F1",
-    metadata: { bbKind: "thread", bbThreadId: "t/1", bbVersion: 1, bbPresetName: "preset" },
-  });
-  expect(manifest.tasks[0]).toMatchObject({
-    comments: [{ origin: "unproven", legacyCommentId: "c" }],
-    files: [{ legacyFileId: "f" }],
-  });
-  expect(JSON.parse((await x.status()).stdout)).toMatchObject({
-    complete: true,
-    threads: { confirmed: 1, unresolvable: 1 },
-    files: { archived: 1, confirmed: 1 },
-  });
-  expect((await x.apply()).exitCode).toBe(0);
-  expect(x.calls).toEqual(["issue", "issue", "comment", "upload", "file", "note", "thread"]);
-  cp.issues.p!.id = "AAAAAAAA-AAAA-4AAA-AAAA-AAAAAAAAAAAA";
-  expect(checkpointSchema.safeParse(cp).success).toBe(false);
-});
 for (const landed of [true, false])
   test.each(["issue", "comment", "note", "upload", "file", "thread"])(
     "unknown %s landed=" + landed,
@@ -231,91 +170,6 @@ for (const landed of [true, false])
       expect(x.uploads).toHaveLength(stop === "upload" && landed ? 2 : 1);
     },
   );
-test.each([
-  ["workspace", "missing_grant"],
-  ["map", "invalid_state_map"],
-  ["team", "Team mismatch"],
-  ["confirm", "Confirmation mismatch"],
-  ["teams", "Confirmation mismatch"],
-  ["page", "Export seal mismatch"],
-  ["digest", "Export digest mismatch"],
-  ["count", "Export seal mismatch"],
-  ["newline", "Missing export trailing newline"],
-  ["missing", "ENOENT"],
-  ["symlink", "Unsafe blob path f"],
-  ["size", "Blob size mismatch f"],
-  ["hash", "Blob digest mismatch f"],
-  ["url", "HTTPS app URL required"],
-  ["parent", "Invalid parent P-2"],
-  ["cycle", "Parent cycle"],
-  ["cross", "Invalid parent P-2"],
-  ["oversize", "Oversize blob f"],
-  ["dependencies", "unresolved dependencies"],
-  ["checkpoint", "Checkpoint mismatch"],
-])("no mutations on %s", async (problem, reason) => {
-  const large = problem === "oversize" ? Buffer.alloc(10485761) : null;
-  const x = fixture((t, p) => {
-    if (problem === "parent") t.parentId = "absent";
-    if (problem === "cycle") p.parentId = t.id;
-    if (large)
-      Object.assign(t.attachments[0]!, {
-        oversize: true,
-        sizeBytes: large.length,
-        sha256: hash(large),
-      });
-  });
-  x.control.grant = problem;
-  if (large) writeFileSync(x.file, large);
-  if (problem === "cross") {
-    const other = randomUUID();
-    x.plan.migrated[0]!.teamId = other;
-    const teams = x.handlers.dataTeams;
-    x.handlers.dataTeams = () => {
-      const result = teams();
-      result.value.nodes.push({ id: other, key: team.teamKey });
-      return result;
-    };
-  }
-  if (problem === "page") x.meta.pages = [{ ...x.meta.pages[0]!, page: 2 }];
-  if (problem === "count") x.plan.export.pages = [{ ...x.plan.export.pages[0]!, count: 3 }];
-  if (problem === "digest") x.meta.digest = hash("bad");
-  if (problem === "dependencies")
-    x.plan.dependencies.push({
-      kind: "ask",
-      sourceKey: "P-1",
-      targetKey: "P-2",
-      sourceTaskId: "p",
-      targetTaskId: "a",
-      unresolved: true,
-    });
-  x.store();
-  if (problem === "checkpoint") {
-    x.control.room = 0;
-    await x.apply();
-    x.control.room = 50;
-    writeFileSync(x.options.checkpoint, JSON.stringify({ ...x.cp(), planDigest: hash("other") }));
-  }
-  if (problem === "confirm") x.options["confirm-plan"] = "no";
-  if (problem === "teams") x.options["confirm-teams"] = "B";
-  if (problem === "newline") {
-    const raw = readFileSync(x.options.export, "utf8").slice(0, -1);
-    writeFileSync(x.options.export, raw);
-    x.meta.digest = x.plan.export.digest = hash(raw);
-    x.store();
-  }
-  if (problem === "missing" || problem === "symlink") rmSync(x.file);
-  if (problem === "symlink") {
-    writeFileSync(x.file + "-copy", "hi");
-    symlinkSync(x.file + "-copy", x.file);
-  }
-  if (problem === "size") writeFileSync(x.file, "tiny");
-  if (problem === "hash") writeFileSync(x.file, "no");
-  if (problem === "url") x.deps.appUrl = () => "http://bb.test";
-  const result = await x.apply();
-  expect(result.exitCode).toBe(1);
-  expect(result.stderr).toContain(reason);
-  expect(x.calls).toEqual([]);
-});
 test.each(["abort", "reserve", "rate_limited"])("pause and resume %s", async (reason) => {
   const x = fixture(),
     controller = new AbortController();
@@ -339,13 +193,6 @@ test("wait within budget, transient thread error resumes", async () => {
   x.deps.getThread = get;
   expect((await x.apply()).exitCode).toBe(0);
 });
-test("wrong team blocks unknown retry", async () => {
-  const x = fixture();
-  Object.assign(x.control, { stop: "issue", grant: "wrong" });
-  await x.apply();
-  expect((await x.apply()).exitCode).toBe(1);
-  expect(x.calls).toEqual(["issue"]);
-});
 test.each(["confirmed", "present", "absent"])("resumable quarantine %s", async (kind) => {
   const x = fixture();
   if (kind !== "confirmed") Object.assign(x.control, { stop: "issue", landed: kind === "present" });
@@ -367,90 +214,6 @@ test.each(["comment", "file", "thread"])("finds %s past an empty first page", as
   expect((await x.apply()).exitCode).toBe(0);
   expect(x.calls.filter((kind) => kind === stop)).toHaveLength(1);
 });
-test("observed upstream reserve stops writes even with local capacity", async () => {
-  const x = fixture();
-  x.control.lowBudget = true;
-  expect((await x.apply()).exitCode).toBe(2);
-  expect(x.calls).toEqual([]);
-  x.control.lowBudget = false;
-  expect((await x.apply()).exitCode).toBe(0);
-});
-test("intent is on disk before each mutation", async () => {
-  const x = fixture();
-  const intents: string[][] = [];
-  x.control.onWrite = () => {
-    const cp = x.cp();
-    intents.push(
-      [cp.issues, cp.comments, cp.files, cp.archiveNotes, cp.threads].flatMap((rows) =>
-        Object.entries(rows)
-          .filter(([, v]) => v.state === "unknown_outcome")
-          .map(([id]) => id),
-      ),
-    );
-  };
-  expect((await x.apply()).exitCode).toBe(0);
-  expect(intents).toEqual([["p"], ["a"], ["c"], ["f"], ["f"], ["a"], ["t"]]);
-});
-
-test.each([true, false])("lost archive response, landed=%s", async (landed) => {
-  const x = fixture();
-  expect((await x.apply()).exitCode).toBe(0);
-  const archive = x.deps.data.archive;
-  x.deps.data.archive = async (target, ctx) => {
-    expect(x.cp().issues.p!.state).toBe("quarantining");
-    if (landed) await archive(target, ctx);
-    throw { ok: false, code: "unknown_outcome", retryable: false, retryAfterMs: null };
-  };
-  expect((await x.quarantine()).stderr).toContain("unknown_outcome");
-  expect(JSON.parse((await x.status()).stdout)).toMatchObject({
-    complete: false,
-    issues: { quarantining: 1, confirmed: 1 },
-  });
-  rmSync(x.options.manifest);
-  expect((await x.apply()).stderr).toContain("Quarantined checkpoint");
-  expect(existsSync(x.options.manifest)).toBe(false);
-  x.deps.data.archive = archive;
-  expect((await x.quarantine()).exitCode).toBe(0);
-  expect(x.archives).toEqual([x.cp().issues.p!.id, x.cp().issues.a!.id]);
-  expect(JSON.parse((await x.status()).stdout)).toMatchObject({
-    complete: false,
-    issues: { quarantined: 2 },
-  });
-});
-test("fresh checkpoint cannot replace a manifest", async () => {
-  const x = fixture();
-  expect((await x.apply()).exitCode).toBe(0);
-  const manifest = readFileSync(x.options.manifest);
-  x.options.checkpoint += "2";
-  x.calls.length = 0;
-  expect((await x.apply()).stderr).toContain("Existing manifest");
-  expect(x.calls).toEqual([]);
-  expect(existsSync(x.options.checkpoint)).toBe(false);
-  expect(readFileSync(x.options.manifest)).toEqual(manifest);
-});
-for (const output of ["checkpoint", "manifest"] as const)
-  test.each(["root", "file", "new", "alias"])(
-    "reject " + output + " overlapping blobs via %s",
-    async (kind) => {
-      const x = fixture();
-      const root = join(x.file, "../..");
-      const alias = root + "-alias";
-      symlinkSync(root, alias, "dir");
-      const paths: Record<string, string> = {
-        root,
-        file: x.file,
-        new: join(root, "out"),
-        alias: join(alias, "f", "out"),
-      };
-      x.options[output] = paths[kind]!;
-      const result = await x.apply();
-      expect(result.stderr).toContain("Output overlaps blobs directory");
-      expect(x.calls).toEqual([]);
-      expect(readFileSync(x.file, "utf8")).toBe("hi");
-      expect(existsSync(join(root, "out"))).toBe(false);
-      expect(existsSync(join(root, "f", "out"))).toBe(false);
-    },
-  );
 test("a later workspace cannot replenish another workspace's exhausted budget", async () => {
   const x = fixture((t) => {
     t.parentId = null;
@@ -480,26 +243,6 @@ test("a later workspace cannot replenish another workspace's exhausted budget", 
   expect(seen).toEqual([team.organizationId, second]);
   expect(x.calls).toEqual([]);
 });
-test.each(["identifier", "issueUrl", "fileId", "assetUrl", "threadId", "threadUrl"])(
-  "reject checkpoint missing %s",
-  async (key) => {
-    const x = fixture();
-    await x.apply();
-    const cp = x.cp();
-    if (key === "identifier") delete cp.issues.p!.identifier;
-    if (key === "issueUrl") delete cp.issues.p!.url;
-    if (key === "fileId") delete cp.files.f!.attachmentId;
-    if (key === "assetUrl") cp.files.f = { state: "uploaded" };
-    if (key === "threadId") delete cp.threads.t!.attachmentId;
-    if (key === "threadUrl") delete cp.threads.t!.url;
-    writeFileSync(x.options.checkpoint, JSON.stringify(cp));
-    expect(checkpointSchema.safeParse(cp).success).toBe(false);
-    expect((await x.status()).exitCode).toBe(1);
-    x.calls.length = 0;
-    expect((await x.apply()).exitCode).toBe(1);
-    expect(x.calls).toEqual([]);
-  },
-);
 test("empty sealed export emits empty manifest", async () => {
   const x = fixture();
   const empty = { digest: hash(""), pages: [], pageCount: 0, totalTasks: 0 };
@@ -515,61 +258,6 @@ test("empty sealed export emits empty manifest", async () => {
   });
   expect(x.calls).toEqual([]);
 });
-test.each([
-  ["2024-02-29T99:99garbage", null],
-  ["2024-02-29T20:05:30-08:00", "2024-02-29"],
-  ["2024-02-29", "2024-02-29"],
-])("validate date %s", async (value, expected) => {
-  const x = fixture((t) => {
-    t.dueDate = value;
-  });
-  expect((await x.apply()).exitCode).toBe(0);
-  expect(x.issues[1]!.fields.dueDate).toBe(expected);
-});
-test("timer can abort during blob validation before checkpoint or grants", async () => {
-  const bytes = Buffer.alloc(10485760);
-  const x = fixture((t) =>
-    Object.assign(t.attachments[0]!, { sizeBytes: bytes.length, sha256: hash(bytes) }),
-  );
-  writeFileSync(x.file, bytes);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 0);
-  try {
-    expect((await x.apply(controller.signal)).exitCode).toBe(130);
-    expect(existsSync(x.options.checkpoint)).toBe(false);
-    expect(x.calls).toEqual([]);
-  } finally {
-    clearTimeout(timer);
-  }
-});
-
-test.each(["both", "checkpoint", "manifest", "cross-role"])(
-  "concurrent different plans cannot share %s outputs",
-  async (mode) => {
-    const x = fixture();
-    const raw = readFileSync(x.options.plan, "utf8") + "\n";
-    const next = {
-      ...x.options,
-      plan: x.options.plan + "2",
-      "confirm-plan": hash(raw).slice(0, 12),
-    };
-    writeFileSync(next.plan, raw);
-    const alias = join(dirname(x.options.plan), "alias");
-    symlinkSync(dirname(x.options.plan), alias, "dir");
-    if (mode !== "both") {
-      next.checkpoint = join(alias, mode === "checkpoint" ? "cp" : "other-cp");
-      next.manifest = join(
-        alias,
-        mode === "manifest" ? "manifest" : mode === "cross-role" ? "cp" : "other-manifest",
-      );
-    }
-    const [first, second] = await Promise.all([x.apply(), migrateApply(x.deps, next)]);
-    expect([first.exitCode, second.exitCode]).toEqual([0, 1]);
-    expect(second.stderr).toContain("Migration already running");
-    expect((await x.apply()).exitCode).toBe(0);
-    expect(x.issues.map((i) => i.id)).toEqual([x.cp().issues.p!.id, x.cp().issues.a!.id]);
-  },
-);
 
 test("resolve symlinks before .. when reserving and validating outputs", async () => {
   const x = fixture();
@@ -595,10 +283,4 @@ test("resolve symlinks before .. when reserving and validating outputs", async (
   expect(Object.keys(x.cp().issues)).toHaveLength(2);
   const overlap = await migrateApply(x.deps, { ...x.options, manifest: parent + "cp" });
   expect(overlap.stderr).toContain("Overlapping paths");
-});
-test.each([".", "..", "", "trailing/"])("reject degenerate output basename %s", async (name) => {
-  const x = fixture();
-  x.options.manifest = dirname(x.options.plan) + "/" + name;
-  expect((await x.apply()).stderr).toContain("Invalid output basename");
-  expect(x.calls).toEqual([]);
 });

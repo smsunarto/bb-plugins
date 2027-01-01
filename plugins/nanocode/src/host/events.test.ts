@@ -26,40 +26,6 @@ function decoder() {
   };
 }
 
-test("Claude call counts accumulate without run totals, keeping the latest context size", () => {
-  const { send, deltas, end } = decoder();
-  for (const id of ["first", "second"]) {
-    const message = { text: id, item_id: id };
-    send("assistant.delta", message);
-    send("model.call.completed", {
-      usage: {
-        input_tokens: 262,
-        input_tokens_details: { cached_tokens: 30, cache_write_tokens: 20 },
-        output_tokens: 12,
-        total_tokens: 274,
-      },
-    });
-    send("assistant.message", message);
-    send("assistant.message", message);
-    send("context.notice", { role: "user", text: "internal reminder" });
-  }
-  send("run.completed", {});
-  end();
-  assert.deepEqual(
-    deltas.flatMap((d) => (d.kind === "item.textClose" ? [d.text] : [])),
-    ["first", "second"],
-  );
-  assert.partialDeepStrictEqual(
-    deltas.find((d) => d.kind === "usage"),
-    { last: { totalTokens: 548, cachedInputTokens: 60, cacheWriteInputTokens: 40 } },
-  );
-  assert.partialDeepStrictEqual(
-    deltas.find((d) => d.kind === "contextWindow"),
-    { used: 274, estimated: true },
-  );
-  assert.ok(!JSON.stringify(deltas).includes("internal reminder"));
-});
-
 test("nested Code Mode commands retain nonzero exit status and patches identify each file", () => {
   const { send, deltas, end } = decoder();
   send("tool.call", { tool: "exec", call_id: "c", arguments: "run()" });

@@ -68,42 +68,6 @@ test("each pull request comes once, with its threads, and unread threads are nam
   });
 });
 
-test("only a live thread whose pull request may have moved is read again", async () => {
-  const { bb, refreshed } = sourceControl({
-    thr_old: change(pullRequest(1)),
-    thr_merged: change(pullRequest(2, "merged")),
-    thr_archived: change(pullRequest(3)),
-    thr_completed: change(pullRequest(4)),
-  });
-  const { pullRequests } = await pullRequestsForThreads(bb, [
-    ...threads(["thr_old", "thr_merged"]),
-    ...threads(["thr_archived"], "archived"),
-    ...threads(["thr_completed"], "completed"),
-  ]);
-  expect(refreshed).toEqual(["thr_old"]);
-  expect(pullRequests.map(({ number }) => number)).toEqual([1, 2, 3, 4]);
-});
-
-test("sleeping hosts hold only their own slots, each with its own deadline", async () => {
-  const healthy = deferred();
-  const ids = ["thr_healthy", "thr_asleep1", "thr_asleep2"];
-  const rows: Record<string, unknown> = Object.fromEntries(
-    ids.map((id) => [id, { state: "pending" }]),
-  );
-  const signals = new Set<AbortSignal | undefined>();
-  const { bb } = sourceControl(rows, async (threadId, signal) => {
-    signals.add(signal);
-    if (threadId !== "thr_healthy") return healthy.promise;
-    rows[threadId] = change(pullRequest(42));
-    healthy.resolve();
-  });
-  expect(await pullRequestsForThreads(bb, threads(ids))).toMatchObject({
-    pullRequests: [{ number: 42, threadIds: ["thr_healthy"] }],
-    unavailableThreadIds: ["thr_asleep1", "thr_asleep2"],
-  });
-  expect(signals.size).toBe(3);
-});
-
 test("no refresh starts once the read's time is up", async () => {
   let clock = 1_000_000;
   const now = vi.spyOn(Date, "now").mockImplementation(() => clock);

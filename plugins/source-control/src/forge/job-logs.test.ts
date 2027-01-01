@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { jobIdOf, logTail, readJobLogs } from "./job-logs.ts";
+import { logTail, readJobLogs } from "./job-logs.ts";
 
 test("logTail strips timestamps and colour, and ends at the last error", () => {
   const log = [
@@ -12,13 +12,6 @@ test("logTail strips timestamps and colour, and ends at the last error", () => {
     "Run bun test\nFAIL src/a.test.ts\n##[error]Process completed with exit code 1.",
   );
   expect(logTail("a\nb\nc", 2)).toBe("b\nc");
-});
-
-test("jobIdOf reads an Actions job's id from its URL, and nothing else", () => {
-  expect(jobIdOf("https://github.com/o/r/actions/runs/123/job/456")).toBe(456);
-  expect(jobIdOf("https://github.com/o/r/actions/runs/123/job/456?pr=7")).toBe(456);
-  expect(jobIdOf("https://github.com/o/r/runs/456")).toBeNull();
-  expect(jobIdOf(null)).toBeNull();
 });
 
 test("readJobLogs keeps one job's failure from failing the others", async () => {

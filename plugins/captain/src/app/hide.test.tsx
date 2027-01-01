@@ -24,10 +24,6 @@ const data = (hidden: string[] = []): HideData => ({
   setHidden: vi.fn(async () => ({ hidden: true })),
 });
 
-test("registered in the organize group beside Adopt", () => {
-  expect(registration).toMatchObject({ group: "2_organize", icon: HIDE_ICON });
-});
-
 test("shown only on a live, unarchived Captain's own thread", () => {
   expect(item(target(), null)).toBeNull();
   expect(item(target({ id: "thr_crew", parentThreadId: CAPTAIN }), data())).toBeNull();

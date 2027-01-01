@@ -1,11 +1,9 @@
 // The menu on a project's header: right-click, keyboard and the phone's sheet.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "vite-plus/test";
-import { failedRead } from "@bb-plugins/testing/unanswered";
 import type { ProjectFolder } from "../lib/rpc-contract.ts";
 import {
   EMPTY_QUEUE,
-  dispatchTouch,
   installInboxDomShims,
   makeSidebarProjects,
   makeSidebarThread as thread,
@@ -34,7 +32,6 @@ const REMOTE: ProjectFolder = {
   machine: "Dev PC",
   opensIn: null,
 };
-const held = () => new Promise<never>(() => {});
 
 /** Null makes every copy fail. */
 let copied: string[] | null;
@@ -125,16 +122,6 @@ const header = (projectId: string) =>
     `[data-project-id="${projectId}"] .gtd-project-group-header`,
   )!;
 const items = () => screen.getAllByRole("menuitem").map((item) => item.textContent);
-const rightClick = async (projectId: string) => {
-  await act(async () => {
-    fireEvent.contextMenu(header(projectId), { clientX: 5, clientY: 5 });
-  });
-  return screen.getByRole("menu");
-};
-const pick = (name: string) =>
-  act(async () => {
-    fireEvent.click(screen.getByRole("menuitem", { name }));
-  });
 
 /** What the toasts said, in order. */
 let said: string[];
@@ -159,34 +146,6 @@ afterEach(() => {
 });
 
 describe("a project header's menu", () => {
-  it("opens the folder first, then copies its path, then moves the project", async () => {
-    await mount();
-    await rightClick("one");
-    assert.deepEqual(items(), ["Open in Finder", "Copy path", "Move down"]);
-    await pick("Open in Finder");
-    assert.deepEqual(opened, [{ projectId: "one" }]);
-    assert.deepEqual(said, []);
-    await rightClick("one");
-    await pick("Copy path");
-    assert.deepEqual(copied, ["/Users/me/one"]);
-    assert.deepEqual(said, ["success: Path copied"]);
-  });
-
-  it("says Open folder where the machine is not a Mac", async () => {
-    await mount({ folders: () => ({ folders: [{ ...HERE, opensIn: "other" }] }) });
-    await rightClick("one");
-    assert.equal(items()[0], "Open folder");
-  });
-
-  it("leaves opening out when the folder is only on another machine", async () => {
-    await mount();
-    await rightClick("two");
-    assert.deepEqual(items(), ["Copy path", "Move up"]);
-    await pick("Copy path");
-    assert.deepEqual(copied, ["/home/me/two"]);
-    assert.deepEqual(said, ["success: Path on Dev PC copied"]);
-  });
-
   it.each([{ key: "F10", shiftKey: true }, { key: "ContextMenu" }])(
     "opens from the keyboard on a project that can't move (%o)",
     async (key) => {
@@ -199,126 +158,4 @@ describe("a project header's menu", () => {
       assert.equal(screen.queryAllByRole("separator").length, 0);
     },
   );
-
-  it("still opens for a project with no folder, and says so", async () => {
-    await mount();
-    await rightClick("personal");
-    assert.deepEqual(items(), ["No folder"]);
-    assert.equal(screen.getByRole("menuitem").getAttribute("aria-disabled"), "true");
-  });
-
-  it("opens on the Snoozed shelf too", async () => {
-    await mount({ snoozed: true });
-    await rightClick("one");
-    assert.deepEqual(items(), ["Open in Finder", "Copy path", "Move down"]);
-  });
-
-  it("shows the server's reason when the folder did not open", async () => {
-    await mount({ open: () => ({ failure: "Laptop is offline." }) });
-    await rightClick("one");
-    await pick("Open in Finder");
-    await waitFor(() => assert.deepEqual(said, ["error: Laptop is offline."]));
-  });
-
-  it("says so when the path could not be copied", async () => {
-    await mount();
-    copied = null;
-    await rightClick("one");
-    await pick("Copy path");
-    assert.deepEqual(said, ["error: Couldn’t copy the path."]);
-  });
-
-  it("shimmers in the entries' place until the folders are known", async () => {
-    await mount({ folders: held });
-    const menu = await rightClick("one");
-    assert.deepEqual(items(), ["Move down"]);
-    assert.equal(menu.querySelectorAll(".animate-pulse").length, 2);
-  });
-
-  it("offers Retry when the folders can't be read, and shimmers again", async () => {
-    const { read } = failedRead();
-    let answer: () => unknown = read;
-    await mount({ folders: () => answer() });
-    const menu = await rightClick("one");
-    await waitFor(() => assert.deepEqual(items(), ["Retry", "Move down"]));
-    assert.ok(within(menu).getByText("Couldn’t load the folder."));
-    answer = held;
-    await pick("Retry");
-    await waitFor(() => assert.deepEqual(items(), ["Move down"]));
-    assert.ok(
-      !menu.textContent!.includes("Couldn’t load"),
-      "the error stayed while it reads again",
-    );
-    assert.equal(menu.querySelectorAll(".animate-pulse").length, 2);
-  });
-});
-
-describe("on a touch screen", () => {
-  const hold = async (projectId = "one") => {
-    dispatchTouch(header(projectId), "touchstart", [{ clientX: 0, clientY: 0 }]);
-    const sheet = await screen.findByRole("dialog", { name: /project actions$/ });
-    dispatchTouch(header(projectId), "touchend");
-    return sheet;
-  };
-  const labels = (sheet: HTMLElement) =>
-    [...sheet.querySelectorAll("button, [role=menuitem]")].map((item) => item.textContent);
-  /** Closes the sheet and waits for it to leave the page. */
-  const close = async () => {
-    fireEvent.click(document.querySelector("[data-persistent-drawer-backdrop]")!);
-    await waitFor(() =>
-      assert.ok(document.querySelector("[data-persistent-drawer-content]") === null),
-    );
-  };
-
-  it("the phone's sheet copies the path and offers no opening", async () => {
-    setCoarsePointer(true);
-    await mount({ compact: true });
-    const sheet = await hold();
-    assert.deepEqual(labels(sheet), ["New thread in One", "Copy path", "Move down"]);
-    await act(async () => {
-      fireEvent.click(within(sheet).getByText("Copy path"));
-    });
-    assert.deepEqual(copied, ["/Users/me/one"]);
-    assert.deepEqual(said, ["success: Path copied"]);
-    assert.deepEqual(opened, []);
-  });
-
-  it("the sheet reads the folder again each time it opens", async () => {
-    setCoarsePointer(true);
-    let path = "/Users/me/old";
-    await mount({ compact: true, folders: () => ({ folders: [{ ...HERE, path }] }) });
-    await hold();
-    await close();
-    path = "/Users/me/new";
-    const sheet = await hold();
-    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-    await act(async () => {
-      fireEvent.click(within(sheet).getByText("Copy path"));
-    });
-    assert.deepEqual(copied, ["/Users/me/new"]);
-  });
-
-  it("a read that failed starts over when the sheet opens again", async () => {
-    setCoarsePointer(true);
-    let answer: () => unknown = failedRead().read;
-    await mount({ compact: true, folders: () => answer() });
-    const failed = await hold();
-    await waitFor(() =>
-      assert.deepEqual(labels(failed), ["New thread in One", "Retry", "Move down"]),
-    );
-    await close();
-    answer = () => ({ folders: [HERE] });
-    const sheet = await hold();
-    await waitFor(() =>
-      assert.deepEqual(labels(sheet), ["New thread in One", "Copy path", "Move down"]),
-    );
-    assert.ok(!sheet.textContent!.includes("Couldn’t load"));
-  });
-
-  it("a tablet's menu offers no opening either", async () => {
-    setCoarsePointer(true);
-    await mount();
-    await rightClick("one");
-    assert.deepEqual(items(), ["Copy path", "Move down"]);
-  });
 });

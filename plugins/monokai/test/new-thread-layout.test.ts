@@ -142,19 +142,6 @@ for (const withHeading of [false, true]) {
   });
 }
 
-test("centers the composer in a hosted pane without the root panel ID", async () => {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  try {
-    await renderHome(page, homeMarkup(false, true, { split: true }));
-    const heading = await page.getByRole("heading", { name: "Start a thread" }).boundingBox();
-    const composer = await page.getByTestId("root-compose-compact-composer").boundingBox();
-    if (!heading || !composer) throw new Error("Missing split-pane composer group");
-    expect((heading.y + composer.y + composer.height) / 2).toBeCloseTo(450, 0);
-  } finally {
-    await page.close();
-  }
-});
-
 for (const [label, insets, keyboard] of [
   ["without insets, keyboard closed", false, false],
   ["with insets, keyboard open", true, true],

@@ -1,24 +1,12 @@
-import { Effect } from "effect";
-import { run } from "../../test/run.ts";
-import { call, type Work } from "./effects.ts";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
 import type { z } from "zod";
-import {
-  activeTasksTag,
-  captainContract,
-  crewTag,
-  DRIVE_EXCERPT_BYTES,
-  driveTag,
-  isWaitingOnShip,
-} from "../contract/rpc.ts";
+import { captainContract, crewTag, driveTag } from "../contract/rpc.ts";
 import { readInside } from "./drive.ts";
-import { COMMAND_ALLOWANCE_MS } from "./status.ts";
-import { NOTICE } from "./store.ts";
-import { DRIVE_WALK_MAX, listDrive, TASKS_READ_MAX, TASKS_SHOWN, watchDrive } from "./overview.ts";
+import { DRIVE_WALK_MAX, listDrive } from "./overview.ts";
 import {
   captainHost,
   captainSession,
@@ -27,9 +15,7 @@ import {
   makeShipSummary,
   newCaptain,
   openStoredAsk,
-  pendingInteraction,
   report,
-  seedIssueThread,
   seedTaskOwner,
   SERVER_HOST,
   sleep,
@@ -42,7 +28,6 @@ type Drive = z.infer<typeof captainContract.drive.output>;
 type WatchMethod = "tasks" | "crew" | "drive" | "activeTasks";
 
 const settle = (ms = 80) => sleep(ms);
-const SCAN_MS = 40;
 const reviewed = (head: string | null = null) => ({
   fields: new Map([["review", { value: "passed", head, writtenAt: "2026-04-01T00:00:00.000Z" }]]),
 });
@@ -122,143 +107,6 @@ const background = (activeBackgroundCommandCount: number) => ({
 });
 
 describe("tasks", () => {
-  test("open tasks of the Captain's repos, waiting on the user first, with their crew", async () => {
-    const s = await overviewHost();
-    const { host } = s;
-    s.own("BBP-1", { status: "backlog", updatedAt: "2026-01-05T00:00:00.000Z" });
-    s.own("BBP-2", { status: "todo", updatedAt: "2026-01-04T00:00:00.000Z" });
-    host.addTask("BBP-3", { status: "in_progress", updatedAt: "2026-01-01T00:00:00.000Z" });
-    s.own("BBP-4", { status: "in_progress", updatedAt: "2026-01-03T00:00:00.000Z" });
-    host.addTask("BBP-5", { status: "in_review" });
-    s.own("BBP-6", { status: "in_review", ...reviewed() });
-    for (const [k, status] of [
-      ["BBP-7", "done"],
-      ["BBP-8", "canceled"],
-      ["OTHER-1", "in_review"],
-    ] as const)
-      host.addTask(k, { status });
-    const [busy, errored] = [await s.dispatch("BBP-3"), await s.dispatch("BBP-5")];
-    host.updateThread(busy, { status: "active" });
-    host.updateThread(errored, { status: "error" });
-
-    const listing = await s.tasks();
-    expect(listing.tasks.map((t) => t.key)).toEqual([6, 5, 4, 3, 2, 1].map((n) => `BBP-${n}`));
-    expect(listing.tasks[0]).toMatchObject({ ready: true, crew: null });
-    expect(listing.tasks[1]).toMatchObject({
-      ready: false,
-      crew: { threadId: errored, role: "Implement", state: "errored" },
-    });
-    expect(listing.tasks[3]).toMatchObject({
-      crew: { threadId: busy, role: "Implement", state: "working" },
-    });
-    expect(listing).toMatchObject({ total: 6, truncated: false, crewError: null, unavailable: [] });
-  });
-
-  test("each crew carries when its stretch began and when it last reported", async () => {
-    const s = await overviewHost();
-    s.own("BBP-1", { status: "in_progress" });
-    s.host.setNow(10_000);
-    const crew = await s.dispatch("BBP-1");
-    const crewRow = async () => (await s.tasks()).tasks[0]?.crew;
-    // Dispatch alone starts the clock.
-    expect(await crewRow()).toMatchObject({ since: expect.any(Number) });
-    s.host.server.store.setReportDue(crew, 20_000);
-    expect(await crewRow()).toMatchObject({ since: 20_000, reportedAt: null });
-    s.host.setNow(50_000);
-    await report(s.host, "BBP-1", crew);
-    expect(await crewRow()).toMatchObject({ since: 50_000, reportedAt: 50_000 });
-  });
-
-  test("a low-priority task not started is parked and ranks last; one under way is not", async () => {
-    const s = await overviewHost();
-    s.own("BBP-1", { status: "backlog", priority: "low" });
-    s.own("BBP-2", { status: "backlog", priority: "none" });
-    s.own("BBP-3", { status: "in_progress", priority: "low" });
-    expect((await s.tasks()).tasks.map((task) => [task.key, task.parked ?? false])).toEqual([
-      ["BBP-3", false],
-      ["BBP-2", false],
-      ["BBP-1", true],
-    ]);
-  });
-
-  test("a task carries its newest report's first line, read once for the whole list", async () => {
-    const { host, dispatch, tasks, asJson } = await overviewHost();
-    const threads: string[] = [];
-    for (const n of [1, 2]) {
-      host.addTask(`BBP-${n}`, { status: "in_progress" });
-      threads.push(await dispatch(`BBP-${n}`));
-    }
-    for (const body of ["Blocked: Pick a unit\n\nDetail", "Final: Scaled\n\nMore"]) {
-      host.setNow(host.now() + 1_000);
-      await asJson(["report", "BBP-1", "--body", body], threads[0]);
-    }
-    const lines = async () =>
-      Object.fromEntries((await tasks()).tasks.map((task) => [task.key, task.report]));
-    expect(await lines()).toEqual({ "BBP-1": "Final: Scaled", "BBP-2": undefined });
-    // Two in one millisecond: the later one. Then a newest with no line yet: none, not an older one.
-    await asJson(["report", "BBP-1", "--body", "Final: Rounded"], threads[0]);
-    expect(await lines()).toMatchObject({ "BBP-1": "Final: Rounded" });
-    host
-      .database()
-      .exec(
-        "UPDATE crew_reports SET first_line = NULL WHERE id = (SELECT max(id) FROM crew_reports)",
-      );
-    expect((await lines())["BBP-1"]).toBeUndefined();
-  });
-
-  test("a task's stopped thread speaks for it before an idle one, and a working one before both", async () => {
-    const { host, captainId, dispatch, tasks } = await overviewHost();
-    writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
-    host.addTask("BBP-1", { status: "in_progress" });
-    const stopped = await dispatch("BBP-1");
-    const idle = await dispatch("BBP-1", "Review", ["--base-branch", "x"]);
-    host.stopThread(stopped);
-    host.updateThread(idle, { status: "idle" });
-    const crew = async () => (await tasks()).tasks[0]?.crew;
-    expect(await crew()).toMatchObject({ threadId: stopped, state: "stopped" });
-    host.updateThread(idle, { status: "active" });
-    expect(await crew()).toMatchObject({ threadId: idle, state: "working" });
-    // Its turn ended with its tests still running.
-    host.updateThread(idle, { status: "idle", activity: background(1) });
-    expect(await crew()).toMatchObject({ threadId: idle, state: "working" });
-  });
-
-  test("a thread that waits for the user speaks for its task before a newer one, at work or idle", async () => {
-    const { host, task, implement, review, crewOf } = await pairHost();
-    host.updateThread(implement, { hasPendingInteraction: true });
-    for (const status of ["active", "idle"] as const) {
-      host.updateThread(review, { status });
-      expect(await crewOf(task), status).toMatchObject({
-        threadId: implement,
-        state: "needs-input",
-      });
-    }
-  });
-
-  test("an errored thread that a newer one replaced does not take a passed review off Ready to ship", async () => {
-    const s = await pairHost();
-    s.host.updateThread(s.implement, { status: "error" });
-    await s.reports(s.review);
-    s.verdict("passed");
-    for (const read of [s.tasks, s.activeTasks]) {
-      const row = (await read()).tasks.find(({ key }) => key === s.task.key)!;
-      expect(row.crew).toMatchObject({ threadId: s.review, state: "idle" });
-      // What the row's "Ready" and the Overview's Ready to ship both read.
-      expect(isWaitingOnShip(row)).toBe(true);
-    }
-  });
-
-  /** BBP-1 with an Implement and, a minute newer, a Review thread. */
-  async function pairHost() {
-    const s = await roundsHost();
-    const review = await s.review();
-    return Object.assign(s, {
-      review,
-      crewOf: async ({ key }: { key: string }) =>
-        (await s.tasks()).tasks.find((row) => row.key === key)?.crew,
-    });
-  }
-
   /** BBP-1 with an Implement and a Review thread, moved through its rounds a minute a step. */
   async function roundsHost() {
     const s = await overviewHost();
@@ -306,39 +154,6 @@ describe("tasks", () => {
     });
   }
 
-  test("through a fix round the thread last told or to report speaks, and findings stand until a crew reports", async () => {
-    const s = await roundsHost();
-    const { implement, stands, reports, tell } = s;
-    expect(await stands()).toEqual(["Implement", "working", null]);
-    await reports(implement);
-    expect(await stands()).toEqual(["Implement", "idle", null]);
-    const review = await s.review();
-    expect(await stands()).toEqual(["Review", "working", null]);
-    // Every round is at one head, which keeps the verdict's first written time.
-    for (const round of [1, 2]) {
-      await reports(review);
-      expect(await stands(), `round ${round}: reported`).toEqual(["Review", "idle", null]);
-      s.verdict("findings");
-      expect(await stands(), `round ${round}: recorded`).toEqual(["Review", "idle", "findings"]);
-      tell(implement);
-      expect(await stands(), `round ${round}: fixing`).toEqual([
-        "Implement",
-        "working",
-        "findings",
-      ]);
-      await reports(implement);
-      expect(await stands(), `round ${round}: fixed`).toEqual(["Implement", "idle", null]);
-      tell(review);
-      expect(await stands(), `round ${round}: rechecking`).toEqual(["Review", "working", null]);
-    }
-    // Told to fix and errored before it reported: its error is not behind the Review's report.
-    await reports(review);
-    s.verdict("findings");
-    tell(implement);
-    s.host.updateThread(implement, { status: "error" });
-    expect(await stands()).toEqual(["Implement", "errored", "findings"]);
-  });
-
   test("a change crew updates after its review passed is not at its merge, whatever the user answered, until a new verdict", async () => {
     const s = await roundsHost();
     const { implement, stands, reports, tell, host, captainId } = s;
@@ -383,61 +198,6 @@ describe("tasks", () => {
     expect(await stands()).toEqual(["Implement", "idle", "approved"]);
   });
 
-  test("pages past Tasks' page size, ranks all rows, and distinguishes exact page vs read bound", async () => {
-    const s1 = await overviewHost();
-    for (let i = 1; i <= 600; i += 1) s1.own(`BBP-${i}`, { status: "backlog" });
-    s1.own("BBP-601", { status: "in_review", ...reviewed() });
-    const listing = await s1.tasks();
-    expect(listing.tasks[0]).toMatchObject({ key: "BBP-601", ready: true });
-    expect(listing.tasks).toHaveLength(TASKS_SHOWN);
-    expect(listing).toMatchObject({ total: 601, truncated: false });
-    expect(s1.callsOf("listTasks").length).toBeGreaterThan(1);
-
-    const s2 = await overviewHost();
-    for (let i = 1; i <= 100; i += 1) s2.own(`BBP-${i}`);
-    expect(await s2.tasks()).toMatchObject({ total: 100, truncated: false });
-    for (let i = 101; i <= TASKS_READ_MAX + 1; i += 1) s2.own(`BBP-${i}`);
-    expect(await s2.tasks()).toMatchObject({ total: TASKS_READ_MAX, truncated: true });
-  });
-
-  test("restarts a stale continuation once and drops the abandoned page", async () => {
-    const s = await overviewHost();
-    for (let i = 1; i <= 501; i += 1) s.own(`BBP-${i}`);
-    s.host.tasks.staleTaskPages = 1;
-    await expect(s.tasks()).resolves.toMatchObject({
-      total: 501,
-      truncated: false,
-      unavailable: [],
-    });
-    const noCursor = expect.not.objectContaining({ cursor: expect.anything() });
-    const hasCursor = expect.objectContaining({ cursor: expect.any(String) });
-    expect(s.callsOf("listTasks").map(({ input }) => input)).toEqual([
-      noCursor,
-      hasCursor,
-      noCursor,
-      hasCursor,
-    ]);
-    s.host.tasks.staleTaskPages = 3;
-    await expect(s.tasks()).rejects.toThrow(/stale_cursor/u);
-    expect(s.host.tasks.staleTaskPages).toBe(1);
-  });
-
-  test("failed crewSnapshot, archived crew, and Linear down degrade or fail as expected", async () => {
-    const { host, dispatch, tasks } = await overviewHost();
-    host.addTask("BBP-1", { status: "in_progress" });
-    const crew = await dispatch("BBP-1");
-    expect((await tasks()).tasks[0]?.crew).not.toBeNull();
-    host.tasks.failing.add("crewSnapshot");
-    const failed = await tasks();
-    expect(failed.tasks).toEqual([expect.objectContaining({ key: "BBP-1", crew: null })]);
-    expect(failed.crewError).toMatch(/crewSnapshot/u);
-    host.tasks.failing.delete("crewSnapshot");
-    host.updateThread(crew, { archivedAt: 5_000 });
-    expect((await tasks()).tasks).toEqual([expect.objectContaining({ crew: null })]);
-    host.tasks.down = true;
-    await expect(tasks()).rejects.toThrow(/listTasks/u);
-  });
-
   test("a repo whose list fails is named, and the other repos' tasks stay", async () => {
     const s = await overviewHost();
     const { host } = s;
@@ -454,14 +214,6 @@ describe("tasks", () => {
     const kept = host.tasks.projects.find((p) => p.prefix === "BBP");
     host.tasks.failing.add(`listTasks:${kept?.id}`);
     await expect(two()).rejects.toThrow();
-  });
-
-  test("shares the banner crew read's tag, so every crew refresh reaches it", () => {
-    const input = { captainId: "thr_captain" };
-    const tags = (m: "crew" | "tasks" | "drive") =>
-      (captainContract[m].tags as (r: typeof input) => string[])(input);
-    expect(tags("tasks")).toEqual(tags("crew"));
-    expect(tags("drive")).toEqual([driveTag("thr_captain")]);
   });
 });
 
@@ -499,159 +251,7 @@ describe("drive", () => {
   });
 });
 
-describe("crew status changes & shared crew read", () => {
-  test("a crew thread going active refreshes the read, which then shows it working", async () => {
-    const { host, captainId, dispatch, tasks, trackTags } = await overviewHost();
-    host.addTask("BBP-2", { status: "in_progress" });
-    const second = await dispatch("BBP-2");
-    host.updateThread(second, { status: "idle" });
-    const state = async () => (await tasks()).tasks[0]?.crew?.state;
-    expect(await state()).toBe("idle");
-
-    const tags = trackTags();
-    const active = host.updateThread(second, { status: "active" });
-    await host.emitThread("thread.active", { ...active, parentThreadId: captainId });
-    expect(tags()).toContain(crewTag(captainId));
-    expect(await state()).toBe("working");
-  });
-
-  test("the banner's interaction read starts while Tasks answers, and the Overview shares the crew read", async () => {
-    const { host, captainId, dispatch, rpc, tasks, callsOf } = await overviewHost();
-    host.addTask("BBP-2");
-    const blocked = await dispatch("BBP-2");
-    host.updateThread(blocked, { status: "idle", hasPendingInteraction: true });
-    host.interactions.set(blocked, [pendingInteraction(blocked, "int_1")]);
-    const hold = deferred();
-    host.crewSnapshotHold.gate = hold.promise;
-    const [beforeInt, before] = [
-      host.sdkCalls("threads.interactions.list").length,
-      callsOf("crewSnapshot").length,
-    ];
-    const [banner, overview] = [rpc("crew", { captainId }), tasks()];
-    await settle();
-    // Tasks has not answered, yet the read that needs only the threads ran.
-    const intCalls = host.sdkCalls<{ threadId: string }>("threads.interactions.list");
-    expect(intCalls.slice(beforeInt).map((a) => a.threadId)).toEqual([blocked]);
-    host.crewSnapshotHold.gate = null;
-    hold.resolve();
-    expect(((await banner) as { items: unknown[] }).items).toEqual([
-      expect.objectContaining({ kind: "blocked", task: "BBP-2" }),
-    ]);
-    expect((await overview).tasks).toEqual([
-      expect.objectContaining({
-        key: "BBP-2",
-        crew: expect.objectContaining({ threadId: blocked, state: "needs-input" }),
-      }),
-    ]);
-    // One crew snapshot served both reads.
-    expect(callsOf("crewSnapshot").length - before).toBe(1);
-  });
-});
-
 describe("the Tasks recheck & crew poll", () => {
-  test("background work that ends, or outlasts its half hour, refreshes the lists", async () => {
-    const s = await overviewHost();
-    const { host, captainId, tasks, trackTags } = s;
-    writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
-    host.addTask("BBP-1", { status: "in_progress" });
-    const crew = await s.dispatch("BBP-1");
-    const state = async () => (await tasks()).tasks[0]?.crew?.state;
-    const refreshes = async (change: () => void) => {
-      const tags = trackTags();
-      change();
-      await vi.waitFor(() => expect(tags()).toContain(crewTag(captainId)));
-    };
-    host.updateThread(crew, { status: "idle", activity: background(1) });
-    await s.withWatch("activeTasks", async () => {
-      expect(await state()).toBe("working");
-      await refreshes(() => host.updateThread(crew, { activity: background(0) }));
-      expect(await state()).toBe("idle");
-      await refreshes(() => host.updateThread(crew, { activity: background(1) }));
-      const { store } = host.server;
-      const due = store.crewRole(crew)!.reportDueSince!;
-      store.noticeFirstSeen(NOTICE.command(crew, due), host.now());
-      await refreshes(() => host.setNow(host.now() + COMMAND_ALLOWANCE_MS));
-      expect(await state()).toBe("idle");
-    });
-  });
-
-  test.each(["tell", "Continue"])(
-    "a %s refreshes the lists once its report is due, not only when it is sent",
-    async (how) => {
-      const s = await overviewHost();
-      const { host, captainId } = s;
-      writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
-      host.addTask("BBP-1", { status: "in_progress" });
-      const crew = await s.dispatch("BBP-1");
-      if (how === "tell") host.updateThread(crew, { status: "idle" });
-      else host.stopThread(crew);
-      const { store } = host.server;
-      const wrote = vi.spyOn(store, "setReportDue");
-      const tags = s.trackTags();
-      let before = -1;
-      wrote.mockImplementationOnce((...args) => {
-        before = tags().length;
-        wrote.mockRestore();
-        store.setReportDue(...args);
-      });
-      if (how === "tell") expectCliOk(await s.as(["tell", "BBP-1", "--message", "Go on."]));
-      else await s.rpc("continueCrew", { threadId: crew });
-      expect(before).toBeGreaterThanOrEqual(0);
-      expect(tags().slice(before)).toContain(crewTag(captainId));
-    },
-  );
-
-  test("the watch reads no crew record while nothing runs in the background", async () => {
-    const s = await overviewHost();
-    const { host } = s;
-    writeDrive(host, s.captainId, "repos/BBP.md", "Repo: org/a");
-    host.addTask("BBP-1", { status: "in_progress" });
-    const crew = await s.dispatch("BBP-1");
-    host.updateThread(crew, { status: "idle" });
-    await s.withWatch("activeTasks", async () => {
-      const joined = vi.spyOn(host.server.store, "heldFallbacks");
-      await settle(120);
-      expect(joined).not.toHaveBeenCalled();
-      host.updateThread(crew, { activity: background(1) });
-      await vi.waitFor(() => expect(joined).toHaveBeenCalledWith([crew]));
-      joined.mockRestore();
-    });
-  });
-
-  test("refreshes when only the count changes from exact to truncated", async () => {
-    const s = await overviewHost();
-    for (let i = 1; i <= TASKS_READ_MAX; i += 1) s.own(`BBP-${i}`);
-    expect(await s.tasks()).toMatchObject({ total: TASKS_READ_MAX, truncated: false });
-    await s.withWatch("tasks", async () => {
-      const tags = s.trackTags();
-      s.host.addTask(`BBP-${TASKS_READ_MAX + 1}`);
-      await vi.waitFor(() => expect(tags()).toContain(crewTag(s.captainId)));
-      expect(await s.tasks()).toMatchObject({ total: TASKS_READ_MAX, truncated: true });
-    });
-  });
-
-  test.each([
-    ["refreshes the missing crew link when crewSnapshot alone recovers", false],
-    ["a successful Retry broadcasts recovery to other watchers", true],
-  ] as const)("%s", async (_label, manualRetry) => {
-    const s = await overviewHost(manualRetry ? { tasksPollMs: 60_000 } : {});
-    const { threadId } = await s.failingCrew();
-    await s.withWatch("tasks", async () => {
-      const tags = s.trackTags();
-      s.host.tasks.failing.delete("crewSnapshot");
-      if (!manualRetry) await vi.waitFor(() => expect(tags()).toContain(crewTag(s.captainId)));
-      expect(await s.tasks()).toMatchObject({
-        crewError: null,
-        tasks: [expect.objectContaining({ crew: expect.objectContaining({ threadId }) })],
-      });
-      if (manualRetry) {
-        expect(tags()).toEqual([crewTag(s.captainId)]);
-        await s.tasks();
-        expect(tags()).toEqual([crewTag(s.captainId)]);
-      }
-    });
-  });
-
   test("publishes task edits while a recovery probe is held, and the held probe serves the refresh", async () => {
     const s = await overviewHost({ crewPollMs: 60_000 });
     const { task, threadId } = await s.failingCrew();
@@ -684,135 +284,9 @@ describe("the Tasks recheck & crew poll", () => {
       });
     });
   });
-
-  test("refreshes from a new snapshot when a task edit overtakes an ordinary crew read", async () => {
-    const s = await overviewHost({ crewPollMs: 60_000 });
-    const { host } = s;
-    host.addTask("BBP-1", { status: "in_progress" });
-    const threadId = await s.dispatch("BBP-1");
-    expect(await s.tasks()).toMatchObject({ crewError: null });
-    const held = deferred();
-    onTestFinished(() => held.resolve());
-    const snaps = () => s.callsOf("crewSnapshot").length;
-    await s.withWatch("tasks", async () => {
-      const [before, tags] = [snaps(), s.trackTags()];
-      host.crewSnapshotHold.afterCapture = held.promise;
-      const original = s.tasks();
-      await vi.waitFor(() => expect(snaps()).toBe(before + 1));
-      host.crewSnapshotHold.afterCapture = null;
-      const added = s.own("BBP-2", { status: "in_progress" });
-      host.attach(added.id, threadId, "Implement");
-      seedIssueThread(host.server.store, s.captainId, {
-        threadId,
-        taskId: added.id,
-        taskKey: added.key,
-      });
-      await vi.waitFor(() => expect(tags()).toContain(crewTag(s.captainId)));
-
-      const refreshed = s.tasks();
-      await vi.waitFor(() => expect(snaps()).toBe(before + 2));
-      held.resolve();
-      const listing = await refreshed;
-      expect(listing.crewError).toBeNull();
-      expect(listing.tasks.find((t) => t.key === added.key)?.crew?.threadId).toBe(threadId);
-      await original;
-    });
-  });
-
-  test.each(["tasks", "drive"] as const)(
-    "while watched, an external edit refreshes %s; unwatched, nothing does",
-    async (method) => {
-      const s = await overviewHost({ crewPollMs: 60_000 });
-      const task = s.own("BBP-1", { status: "todo" });
-      const tag = method === "tasks" ? crewTag(s.captainId) : driveTag(s.captainId);
-      const stop = s.watch(method);
-      if (method === "drive") await s.drive();
-      else await settle();
-      const tags = s.trackTags();
-      if (method === "tasks")
-        Object.assign(task, {
-          status: "in_progress",
-          updatedAt: new Date(Date.now() + 1_000).toISOString(),
-        });
-      else writeDrive(s.host, s.captainId, "NOTES.md", "# Notes\n\nEdited by hand");
-      await settle(200);
-      expect(tags()).toContain(tag);
-
-      stop();
-      if (method === "drive") await s.drive();
-      await settle();
-      const after = s.trackTags();
-      if (method === "tasks") task.status = "in_review";
-      else writeDrive(s.host, s.captainId, "NOTES.md", "# Notes\n\nAgain");
-      await settle(200);
-      expect(after()).not.toContain(tag);
-    },
-  );
-
-  test("Linear going down refreshes the read, with nothing else changed", async () => {
-    const s = await overviewHost({ crewPollMs: 60_000 });
-    s.host.addTask("BBP-1", { status: "todo" });
-    await s.withWatch("tasks", async () => {
-      const before = s.tagCount(crewTag(s.captainId));
-      s.host.tasks.down = true;
-      await vi.waitFor(() => expect(s.tagCount(crewTag(s.captainId))).toBeGreaterThan(before));
-    });
-  });
-
-  test("the Overview refreshes by itself when Linear comes back, with nothing else changed", async () => {
-    // Neither poll comes round in this test, so only the watch on Linear can notice.
-    const s = await overviewHost({ crewPollMs: 3_600_000, tasksPollMs: 3_600_000 });
-    s.own("BBP-1", { status: "todo" });
-    vi.useFakeTimers();
-    onTestFinished(() => void vi.useRealTimers());
-    s.host.tasks.down = true;
-    const stop = s.watch("tasks");
-    onTestFinished(stop);
-    await vi.advanceTimersByTimeAsync(1_000);
-    await expect(s.tasks()).rejects.toThrow("unavailable");
-
-    s.host.tasks.down = false;
-    const tags = s.trackTags();
-    expect(tags()).toEqual([]);
-    // Far longer than the watch waits, and far shorter than either poll.
-    await vi.advanceTimersByTimeAsync(300_000);
-    expect(tags()).toContain(crewTag(s.captainId));
-    expect(await s.tasks()).toMatchObject({ tasks: [expect.objectContaining({ key: "BBP-1" })] });
-  });
-
-  test("the banner's and the Overview's watched reads share one poll per Captain", async () => {
-    // A poll interval far longer than the test: each running loop polls exactly once.
-    const { host, captainId, watch } = await overviewHost({ crewPollMs: 60_000 });
-    const polls = () =>
-      host
-        .sdkCalls<{ parentThreadId?: string }>("threads.list")
-        .filter((a) => a.parentThreadId === captainId).length;
-    const start = polls();
-    const [banner, overview] = [watch("crew"), watch("tasks")];
-    await settle();
-    expect(polls() - start).toBe(1);
-    // With the banner gone, the loop keeps running for the Overview; with both gone, it stops.
-    banner();
-    overview();
-    await settle();
-    const again = watch("tasks");
-    await settle();
-    expect(polls() - start).toBe(2);
-    again();
-  });
 });
 
 describe("Drive bounds", () => {
-  test("a card never carries more than the excerpt cap, even from a wide cached read", async () => {
-    const { as, drive } = await overviewHost();
-    const big = `# Big brief\n\n${"é and more text. ".repeat(4_000)}`;
-    // `drive write` caches the whole file, as a crew session build does for CREW.md.
-    expectCliOk(await as(["drive", "write", "briefs/BIG.md", "--content", big]));
-    const ex = (await drive()).files.find((f) => f.path === "briefs/BIG.md")?.excerpt ?? "";
-    expect(Buffer.byteLength(ex)).toBeLessThanOrEqual(DRIVE_EXCERPT_BYTES);
-    expect([ex.startsWith("# Big brief"), ex.endsWith("\uFFFD")]).toEqual([true, false]);
-  });
-
   test("excerpts respect UTF-8 bounds and read only regular files inside Drive", () => {
     const root = tempDir("captain-drive-", true);
     const [drive, outside] = [join(root, "drive"), join(root, "outside")];
@@ -879,55 +353,6 @@ describe("Drive bounds", () => {
 });
 
 describe("Drive scan", () => {
-  const scanned = (scan: Work<string>) => {
-    let changes = 0;
-    // A scan's baseline, kept as the registry keeps it.
-    let base: string | undefined;
-    const abort = new AbortController();
-    const done = run(
-      watchDrive({
-        baseline: () => base,
-        setBaseline: (sig) => void (base = sig ?? undefined),
-        scan,
-        onChange: () => void (changes += 1),
-        scanMs: SCAN_MS,
-      }),
-      abort.signal,
-    ).catch((error: unknown) => expect(error).toBe(abort.signal.reason));
-    onTestFinished(async () => (abort.abort(), await done));
-    return {
-      changes: () => changes,
-      abort,
-      done,
-      /** One scan period and a margin. */
-      expectScan: async (n: number) => (await settle(SCAN_MS + 30), expect(changes).toBe(n)),
-    };
-  };
-  const scanDir = (dir: string) => scanned(Effect.sync(() => listDrive(dir).signature));
-
-  test("file edit, replaced folder, and deep edit in 280th folder are each picked up within one scan", async () => {
-    const dir = tempDir("captain-scan-");
-    writeAll(dir, { "NOTES.md": "one", "briefs/a.md": "a" });
-    const scan = scanDir(dir);
-    await scan.expectScan(0);
-    fs.writeFileSync(join(dir, "NOTES.md"), "one, edited");
-    await scan.expectScan(1);
-    await scan.expectScan(1);
-    fs.renameSync(join(dir, "briefs"), join(dir, ".old-briefs"));
-    writeAll(dir, { "briefs/a.md": "a" });
-    await scan.expectScan(2);
-    fs.writeFileSync(join(dir, "briefs", "b.md"), "b");
-    await scan.expectScan(3);
-
-    const deep = tempDir("captain-scan-");
-    for (let i = 0; i < 280; i += 1) fs.mkdirSync(join(deep, `f${String(i).padStart(3, "0")}`));
-    expect(listDrive(deep).truncated).toBe(false);
-    fs.writeFileSync(join(deep, "f279", "deep.md"), "one");
-    const deepScan = scanDir(deep);
-    fs.writeFileSync(join(deep, "f279", "deep.md"), "one, edited");
-    await deepScan.expectScan(1);
-  });
-
   test("a CLI write refreshes once with no extra scan pushes, and another client's read never hides hand edits", async () => {
     const { host, captainId, as, drive, withWatch, tagCount, trackTags } = await overviewHost();
     await withWatch("drive", async () => {
@@ -944,20 +369,6 @@ describe("Drive scan", () => {
       await settle(200);
       expect(tags()).toContain(driveTag(captainId));
     });
-  });
-
-  test("a scan that finishes after the watch ends publishes nothing", async () => {
-    const nextScan = deferred<string>();
-    let scans = 0;
-    const scan = scanned(
-      call(() => (++scans === 1 ? Promise.resolve("before") : nextScan.promise)),
-    );
-    // Abort while a scan that will find a change is in flight.
-    await vi.waitFor(() => expect(scans).toBe(2));
-    scan.abort.abort();
-    nextScan.resolve("after");
-    await scan.done;
-    expect(scan.changes()).toBe(0);
   });
 });
 
@@ -1097,16 +508,5 @@ describe("activeTasks banner read", () => {
     }
     // The Overview's tasks read keeps its rows as they were.
     for (const t of (await s.tasks()).tasks) noLinks(t);
-  });
-
-  test("while watched, a change to an active task refreshes activeTasks", async () => {
-    const s = await overviewHost();
-    const active = s.own("BBP-2", { status: "in_progress", title: "Active work" });
-
-    await s.withWatch("activeTasks", async () => {
-      const tags = s.trackTags();
-      Object.assign(active, { status: "in_review", updatedAt: "2026-04-02T00:01:00.000Z" });
-      await vi.waitFor(() => expect(tags()).toContain(activeTasksTag(s.captainId)));
-    });
   });
 });

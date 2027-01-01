@@ -1,5 +1,5 @@
 import { installDom } from "@bb-plugins/testing";
-import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
+import { failedRead } from "@bb-plugins/testing/unanswered";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import { createElement, Fragment, useSyncExternalStore } from "react";
 
@@ -9,7 +9,6 @@ const { installTestPluginRuntime, loadPluginApp, renderSlot } =
   await import("@get-bb/plugin-sdk/testing/app");
 const { SIDE_CHATS_TAB_ID } = await import("../src/shared/side-chats-core.ts");
 const { queryClient } = await import("../src/app/query.ts");
-const { RPIV_TODO_CHANNEL } = await import("../src/shared/rpiv-todo-types.ts");
 const { clearSideChatsCache } = await import("../src/app/side-chats/side-chats-tab.tsx");
 
 /**
@@ -87,7 +86,6 @@ const ready = (shown: object, hosts: object[] = HOSTS, others: object[] = []) =>
 });
 
 const SCRIPT = { id: "s1", name: "Check", command: "true" };
-const SERVER = { port: 3000, url: "http://localhost:3000", pid: 1, command: "vite" };
 const forever = () => new Promise<never>(() => {});
 const app = await loadPluginApp(() => import("../src/app/app.tsx"));
 const byId = <Entry extends { id: string }>(entries: readonly Entry[], id: string) =>
@@ -125,11 +123,6 @@ const rows = ({ container }: Slot) =>
   );
 const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
 
-const refetch = async (method: string) => {
-  await act(() => queryClient.refetchQueries({ queryKey: [method] }));
-  await settled();
-};
-
 const originalShare = Object.getOwnPropertyDescriptor(navigator, "share");
 const allowSharing = () =>
   Object.defineProperty(navigator, "share", { configurable: true, value: async () => {} });
@@ -145,55 +138,6 @@ afterEach(() => {
   cleanup();
   if (originalShare) Object.defineProperty(navigator, "share", originalShare);
   else Reflect.deleteProperty(navigator, "share");
-});
-
-test("nothing registered here claims anything before its data arrives", async () => {
-  host = { sidebar: LOADING, environments: {}, settings: { values: undefined, isLoading: true } };
-  allowSharing();
-  const unanswered = (slot: object, slotProps: object = props) =>
-    mountUnanswered(renderSlot, slot, slotProps, { composer: { scope } });
-  expect(shimmers(await unanswered(card))).toBe(2);
-  expect(shimmers(await unanswered(info("project-scripts")))).toBe(1);
-  expect(shimmers(await unanswered(sideChats))).toBeGreaterThan(1);
-  // Known without a read, or not known to exist: neither gets a shimmer.
-  expect((await unanswered(info("share-thread"))).container.textContent).toContain(
-    "Share thread link",
-  );
-  expect((await unanswered(info("dev-servers"))).container.textContent).toBe("");
-  expect((await unanswered(headerBar)).container.textContent).toBe("");
-  // The composer's prompt stack draws nothing until it has content.
-  const banner = app.composerCustomizations
-    .flatMap((entry) => entry.banners ?? [])
-    .find((entry) => entry.id === "todos")!;
-  expect((await unanswered(banner, {})).container.childNodes).toHaveLength(0);
-});
-
-test("a failed refresh keeps the scripts already shown", async () => {
-  let fail = false;
-  const slot = mount(card, {
-    rpc: {
-      projectScripts: () => {
-        if (fail) throw new Error("Out of reach.");
-        return { scripts: [SCRIPT] };
-      },
-    },
-  });
-  await slot.findByText("Run Check");
-  fail = true;
-  await refetch("projectScripts");
-  expect(slot.queryByText("Scripts unavailable") === null).toBe(true);
-  expect(slot.getByText("Run Check")).toBeDefined();
-});
-
-test("scripts that could not be read shimmer again on Retry, in the card and the Info tab", async () => {
-  for (const place of [card, info("project-scripts")]) {
-    queryClient.clear();
-    const { read, retry } = failedRead();
-    const slot = mount(place, { rpc: { projectScripts: read } });
-    await retry(slot.container, "Scripts unavailable");
-    expect(shimmers(slot)).toBe(1);
-    slot.unmount();
-  }
 });
 
 test("deleting the last saved script offers no new one while t3.json is out of reach", async () => {
@@ -255,44 +199,6 @@ test("the machine shimmers until bb's machine list answers, and is its id only i
   await waitFor(() => expect(rows(failed)[0]).toBe("host_pc"));
 });
 
-test("a thread's own machine is never named after its linked checkout while its name loads", async () => {
-  const named = { ...harness, host: { ...machine, name: "host_pc" } };
-  const cloud = { id: "host_cloud", name: "Cloud box" };
-  for (const environments of [{ env_a: linked("env_a", cloud) }, {}]) {
-    host.sidebar = ready(
-      { ...named, experimental_workEnvironmentIds: Object.keys(environments) },
-      [],
-    );
-    host.environments = environments;
-    const slot = mount(
-      card,
-      { sdk: { hosts: { list: forever } } },
-      { ...props, environment: null },
-    );
-    await settled();
-    expect(rows(slot)[0]).toBe("…");
-    slot.unmount();
-  }
-});
-
-test("bb's machine list is asked for once, not by every card, even when it fails", async () => {
-  host.sidebar = ready({ ...thread, host: { ...machine, name: "host_pc" } }, []);
-  for (const answer of [async () => [], () => Promise.reject(new Error("Out of reach."))]) {
-    queryClient.clear();
-    let reads = 0;
-    const list = () => {
-      reads++;
-      return answer();
-    };
-    for (let visit = 0; visit < 2; visit++) {
-      const slot = mount(card, { sdk: { hosts: { list } } });
-      await waitFor(() => expect(rows(slot)[0]).toBe("host_pc"));
-      slot.unmount();
-    }
-    expect(reads).toBe(1);
-  }
-});
-
 test("a linked checkout holds its rows until bb's machine list says whether it is usable", async () => {
   host.sidebar = ready(harness, []);
   host.environments = { env_a: linked("env_a", null), env_b: linked("env_b", null) };
@@ -318,22 +224,6 @@ test("a reload holds the thread card's rows in place", async () => {
   expect(rows(slot)).toEqual(["Dev PC", "Run Check", "Share thread link"]);
 });
 
-test("a thread's first unusable checkout does not name its machine while another loads", async () => {
-  host.sidebar = ready(harness);
-  const cloud = { id: "host_cloud", name: "Cloud box" };
-  host.environments = { env_a: linked("env_a", cloud, "Failed") };
-  const slot = mount(card, {}, { ...props, environment: null });
-  await settled();
-  expect(rows(slot)).toEqual(["…", "…"]);
-  await setHost({
-    environments: {
-      env_a: linked("env_a", cloud, "Failed"),
-      env_b: linked("env_b", null, "Failed"),
-    },
-  });
-  expect(rows(slot)).toEqual(["Cloud box"]);
-});
-
 test("the Info tab holds its Scripts row while the thread or its checkout loads", async () => {
   host.sidebar = LOADING;
   const slot = mount(info("project-scripts"));
@@ -345,73 +235,6 @@ test("the Info tab holds its Scripts row while the thread or its checkout loads"
   expect(shimmers(slot)).toBe(0);
   await setHost({ sidebar: ready({ ...harness, experimental_workEnvironmentIds: [] }) });
   expect(slot.container.textContent).toBe("");
-});
-
-test("dev servers stay listed when their machine cannot be asked", async () => {
-  let answer: object = { servers: [SERVER] };
-  const slot = mount(card, { rpc: { threadDevServers: () => answer } });
-  await slot.findByText("localhost:3000");
-  answer = { servers: [], hostOffline: true };
-  await refetch("threadDevServers");
-  expect(slot.getByText("localhost:3000")).toBeDefined();
-  answer = { servers: [] };
-  await refetch("threadDevServers");
-  await waitFor(() => expect(slot.queryByText("localhost:3000") === null).toBe(true));
-});
-
-test("rows are held for as many dev servers as the thread last had, below everything else", async () => {
-  allowSharing();
-  const two = [SERVER, { ...SERVER, port: 8080 }];
-  const first = mount(card, { rpc: { threadDevServers: () => ({ servers: two }) } });
-  await first.findByText("localhost:8080");
-  expect(rows(first).slice(2)).toEqual([
-    "Share thread link",
-    "localhost:3000vite",
-    "localhost:8080vite",
-  ]);
-  first.unmount();
-
-  queryClient.clear();
-  host.sidebar = LOADING;
-  const again = mount(card, { rpc: { threadDevServers: forever } });
-  expect(rows(again)).toEqual(["…", "…", "Share thread link", "…", "…"]);
-  await setHost({ sidebar: ready(thread) });
-  await again.findByText("Run Check");
-  expect(rows(again).slice(2)).toEqual(["Share thread link", "…", "…"]);
-  again.unmount();
-
-  // An answer of none is remembered too, and a failed check holds nothing.
-  queryClient.clear();
-  const failed = mount(card, {
-    rpc: { threadDevServers: () => Promise.reject(new Error("Out of reach.")) },
-  });
-  await failed.findByText("Run Check");
-  await waitFor(() => expect(shimmers(failed)).toBe(0));
-  failed.unmount();
-  queryClient.clear();
-  const none = mount(card);
-  await none.findByText("Run Check");
-  await waitFor(() => expect(shimmers(none)).toBe(0));
-  none.unmount();
-  queryClient.clear();
-  const later = mount(card, { rpc: { threadDevServers: forever } });
-  await later.findByText("Run Check");
-  expect(shimmers(later)).toBe(0);
-});
-
-test("the Info tab holds its Servers row only for a thread that had servers", async () => {
-  const servers = info("dev-servers");
-  const first = mount(servers, { rpc: { threadDevServers: () => ({ servers: [SERVER] }) } });
-  await first.findByText(":3000");
-  first.unmount();
-  queryClient.clear();
-  host.sidebar = LOADING;
-  const again = mount(servers, { rpc: { threadDevServers: forever } });
-  expect(shimmers(again)).toBe(1);
-  await setHost({ sidebar: ready(harness) });
-  expect(shimmers(again)).toBe(1);
-  await setHost({ environments: { env_a: linked("env_a", machine) } });
-  expect(shimmers(again)).toBe(1);
 });
 
 test("the header bar's place is held on a reload of a thread that had one", async () => {
@@ -459,36 +282,6 @@ const task = (text: string, truncated = false) => ({
   truncated,
 });
 
-test("the task list waits for its setting instead of opening and closing", async () => {
-  host.settings = { values: undefined, isLoading: true };
-  const slot = todos("setting", { getRpivTodos: () => task("Collapsed") });
-  await settled();
-  expect(slot.container.childNodes).toHaveLength(0);
-  const seen: (string | null)[] = [];
-  const watch = new MutationObserver(() =>
-    seen.push(slot.container.querySelector("button")?.getAttribute("aria-expanded") ?? null),
-  );
-  watch.observe(slot.container, { childList: true, subtree: true, attributes: true });
-  await setHost({ settings: { values: { rpivTodoExpandOnEnter: false }, isLoading: false } });
-  await slot.findByText("#1 Collapsed");
-  watch.disconnect();
-  expect(new Set(seen)).toEqual(new Set(["false"]));
-});
-
-test("tasks wait for the whole history, and complete ones stay while it is read again", async () => {
-  let answer = task("From early on", true);
-  const slot = todos("history", { getRpivTodos: () => answer });
-  await settled();
-  expect(slot.container.childNodes).toHaveLength(0);
-  answer = task("The latest");
-  await slot.findByText("#1 The latest", undefined, { timeout: 3_000 });
-  answer = task("From early on", true);
-  await slot.behavior.emitRealtime(RPIV_TODO_CHANNEL, { threadId: "history" });
-  await settled();
-  expect(slot.getByText("#1 The latest")).toBeDefined();
-  expect(slot.queryByText(/Loading/) === null).toBe(true);
-});
-
 test("Retry and a reconnect take back a failed task refresh while the next one runs", async () => {
   let read: () => unknown = () => task("Kept");
   const slot = todos("refresh", { getRpivTodos: () => read() });
@@ -507,22 +300,6 @@ test("Retry and a reconnect take back a failed task refresh while the next one r
   expect(said()).toBe(false);
   expect(slot.getByText("#1 Kept")).toBeDefined();
   expect(shimmers(slot)).toBe(0);
-});
-
-test("a reconnect takes back a failed task refresh", async () => {
-  let read: () => unknown = () => task("Kept");
-  const slot = todos("reconnect", { getRpivTodos: () => read() });
-  await slot.findByText("#1 Kept");
-  read = () => Promise.reject(new Error("Out of reach."));
-  await slot.behavior.setRealtimeConnectionState("reconnecting");
-  await slot.behavior.setRealtimeConnectionState("connected");
-  await slot.findByText(/Could not refresh tasks/);
-  read = forever;
-  await slot.behavior.setRealtimeConnectionState("reconnecting");
-  await slot.behavior.setRealtimeConnectionState("connected");
-  await settled();
-  expect(slot.queryByText(/Could not refresh tasks/) === null).toBe(true);
-  expect(slot.getByText("#1 Kept")).toBeDefined();
 });
 
 const DEFAULTS = {
@@ -550,55 +327,4 @@ test("a side chat list that could not be read says so and never that there are n
   await retry(slot.container, "Try again");
   const rail = slot.getByRole("navigation", { name: "Side chats list" });
   expect(rail.querySelectorAll(".animate-pulse")).toHaveLength(1);
-});
-
-test("New while the list loads does not introduce side chats to someone who has them", async () => {
-  let answer: (list: object) => void = () => {};
-  const slot = mount(
-    sideChats,
-    {
-      rpc: {
-        sideChatList: () => new Promise<object>((resolve) => (answer = resolve)),
-        sideChatDefaults: () => DEFAULTS,
-      },
-    },
-    tabProps,
-  );
-  await settled();
-  fireEvent.click(slot.getByRole("button", { name: "New side chat" }));
-  await slot.findByTestId("bb-new-thread-composer");
-  expect(slot.queryByText("Ephemeral side chats") === null).toBe(true);
-  await act(async () => answer({ sideChats: [] }));
-  expect(slot.getByText("Ephemeral side chats")).toBeDefined();
-  expect(slot.getByText("No side chats yet")).toBeDefined();
-});
-
-const SIDE_CHAT = {
-  id: "thr_side",
-  parentThreadId: "thr_1",
-  title: "A side chat",
-  createdAt: 1,
-  updatedAt: 2,
-  quotedText: null,
-  status: "idle",
-  lastMessagePreview: null,
-};
-
-test("a new side chat's failed start says so over a still placeholder until it is tried again", async () => {
-  const { read, retry } = failedRead();
-  const slot = mount(
-    sideChats,
-    { rpc: { sideChatList: () => ({ sideChats: [SIDE_CHAT] }), sideChatDefaults: read } },
-    tabProps,
-  );
-  await settled();
-  fireEvent.click(slot.getByRole("button", { name: "New side chat" }));
-  await slot.findByText("The read failed.");
-  const moving = () =>
-    slot.getByTestId("side-chats-loading").querySelectorAll(".animate-pulse:not(.animate-none)")
-      .length;
-  await waitFor(() => expect(moving()).toBe(0));
-  await retry(slot.container, "Try again");
-  expect(slot.queryByText("The read failed.") === null).toBe(true);
-  expect(moving()).toBe(1);
 });

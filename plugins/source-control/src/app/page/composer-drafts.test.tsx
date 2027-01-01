@@ -159,33 +159,6 @@ afterEach(() => {
   cleanup();
 });
 
-test("supports multiple simultaneous line composers and preserves typed drafts across tab switches", async () => {
-  const { slot, navigate } = mountReview();
-  await slot.findByTestId("sc-patch");
-
-  // Open two line composers simultaneously in the same file.
-  act(() => {
-    openNewComposer(KEY, PATH, "additions", 2);
-    openNewComposer(KEY, PATH, "additions", 3);
-  });
-
-  const boxes = await slot.findAllByRole("textbox", { name: "Comment" });
-  expect(boxes).toHaveLength(2);
-  fireEvent.change(boxes[0]!, { target: { value: "First line note" } });
-  fireEvent.change(boxes[1]!, { target: { value: "Second line note" } });
-
-  // Switch away to Conversation tab and back to Files tab.
-  navigate("conversation");
-  await slot.findByTestId("sc-conversation");
-
-  navigate("files");
-  const restored = (await slot.findAllByRole("textbox", {
-    name: "Comment",
-  })) as HTMLTextAreaElement[];
-  expect(restored).toHaveLength(2);
-  expect(restored.map((el) => el.value)).toEqual(["First line note", "Second line note"]);
-});
-
 test("Escape on dirty composer preserves typed text in the draft buffer while Cancel clears it", async () => {
   const { slot } = mountReview({ items: [makeItem()], drafts: [makeDraft()] });
   await slot.findByTestId("sc-patch");

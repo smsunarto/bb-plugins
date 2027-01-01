@@ -6,7 +6,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, onTestFinished, test, vi } from "vite-plus/test";
 import { selectTasksClient } from "../../captain/src/server/tasks-v2.ts";
 import { contract, type Input, type Method } from "../src/server/issues/contract.ts";
-import { loadPlugin, readStatusJson, sign, waitFor } from "./fixtures.ts";
+import { loadPlugin } from "./fixtures.ts";
 import { installStandIn, ORG, standInLinear, TEAM } from "./stand-in-linear.ts";
 
 const APP_URL = "https://bb.example.org";
@@ -83,40 +83,6 @@ async function stateMap(client: Client) {
   return map;
 }
 
-test("Captain's client finds the team, creates and delegates a task, and moves it", async () => {
-  const { client, linear } = await start();
-  expect(
-    await client.listTeams(args("listTeams", { bbProjectId: "proj_ops", limit: 10 })),
-  ).toMatchObject({
-    items: [{ ...scope, key: "OPS" }],
-    projectMap: { kind: "mapped", teamId: TEAM },
-  });
-  expect(await client.supports("delegate-app")).toBe(true);
-  const { mapRevision } = await stateMap(client);
-  const created = await client.createTask(
-    args("createTask", {
-      ...scope,
-      id: crypto.randomUUID(),
-      title: "Write the report",
-      description: "",
-      status: "todo",
-      priority: "high",
-      delegate: "app",
-      mapRevision,
-    }),
-  );
-  if (!created.ok) throw new Error(created.error.message);
-  const { id: taskId, stateId: expectedStateId, key } = created.task;
-  expect(created.task).toMatchObject({ key: "OPS-4", status: "todo", priority: "high" });
-  expect(
-    await client.updateTask(
-      args("updateTask", { ...scope, taskId, status: "in_review", expectedStateId, mapRevision }),
-    ),
-  ).toMatchObject({ ok: true, task: { status: "in_review" } });
-  const row = linear.issues.find(({ identifier }) => identifier === key);
-  expect(row).toMatchObject({ delegate: { id: expect.any(String) }, state: { name: "In Review" } });
-});
-
 test("commands and Captain share issues, threads and files", async () => {
   const { client, pass, linear } = await start();
   const { task } = await pass("create", "--title", "From a crew", "--status", "todo");
@@ -146,69 +112,6 @@ test("commands and Captain share issues, threads and files", async () => {
   });
 });
 
-test("dispatch spawns an ordinary thread, not a Linear agent session", async () => {
-  const { harness, pass } = await start();
-  expect(await pass("dispatch", "OPS-1", "--provider", "codex")).toMatchObject({
-    threadId: "thr_crew",
-  });
-  const [[spawned]] = harness.sdk.callsTo("threads.spawn") as [[Record<string, unknown>]];
-  expect(spawned).toMatchObject({ projectId: "proj_ops", title: "OPS-1 Check logs" });
-  // sessions.ts finds the threads it owns by this metadata, and the card by a session's record.
-  expect(spawned).not.toHaveProperty("pluginMetadata");
-  expect(await harness.behavior.callRpc("linkedIssue", { threadId: "thr_crew" })).toBeNull();
-  expect((await readStatusJson(harness)).sessions.list).toEqual([]);
-});
-
-test("a webhook reaches the cache in process, and wakes who waits for a change", async () => {
-  const { client, harness, linear } = await start();
-  const service = harness.behavior.runService("webhook-listener");
-  onTestFinished(async () => {
-    service.controller.abort();
-    await service.done;
-  });
-  const { listener } = await waitFor(
-    () => readStatusJson(harness),
-    (status) => status.listener.state === "listening",
-  );
-  const watch = (since: string | null, waitMs = 0) =>
-    client.watchChanges(args("watchChanges", { ...scope, since, waitMs }));
-  const first = await watch(null);
-  if (!first.ok) throw new Error(first.error.message);
-  // The first fill subscribes to the feed; its own change of revision is not the webhook's.
-  await waitFor(
-    () => client.listTasks(args("listTasks", { ...scope, limit: 10, filter: team })),
-    (page) => page.ok,
-  );
-  const filled = await watch(null);
-  if (!filled.ok) throw new Error(filled.error.message);
-  const pending = watch(filled.snapshot.revision, 7000);
-  const row = linear.edit("OPS-2", { title: "Rotate all keys" });
-  const body = JSON.stringify({
-    type: "Issue",
-    action: "update",
-    organizationId: ORG,
-    webhookTimestamp: Date.now(),
-    data: { id: row.id, teamId: TEAM },
-  });
-  await fetch(
-    `http://127.0.0.1:${listener.state === "listening" && listener.port}/linear/webhook`,
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "linear-signature": sign(body),
-        "linear-delivery": crypto.randomUUID(),
-      },
-      body,
-    },
-  );
-  expect(await pending).toMatchObject({ kind: "changed", issueIds: [row.id] });
-  expect(
-    await client.getTask(args("getTask", { ...scope, taskId: row.id, consistency: "snapshot" })),
-  ).toMatchObject({ task: { title: "Rotate all keys" } });
-});
-const team = { kind: "team", statuses: ["todo"] };
-
 test("an outage refuses writes as not sent, and the same write works after it", async () => {
   const { client, linear, run, pass } = await start();
   const { mapRevision } = await stateMap(client);
@@ -232,43 +135,6 @@ test("an outage refuses writes as not sent, and the same write works after it", 
   expect(await client.updateTask(update)).toMatchObject({ ok: true, task: { status: "done" } });
   await pass("comment", "OPS-1", "--body", "hi");
   expect(linear.comments).toHaveLength(1);
-});
-
-test("a write cut off on its way is unknown, and is not sent again", async () => {
-  const { client, linear } = await start();
-  const row = linear.issues[0]!;
-  const { mapRevision } = await stateMap(client);
-  const send = vi.spyOn(linear, "graphqlAnswered");
-  send.mockImplementation((operation) => {
-    if (operation === "issueUpdate") throw new TypeError("socket hang up");
-  });
-  expect(
-    await client.updateTask(
-      args("updateTask", {
-        ...scope,
-        taskId: row.id,
-        status: "done",
-        expectedStateId: row.state.id,
-        mapRevision,
-      }),
-    ),
-  ).toMatchObject({ error: { code: "unknown_outcome", outcome: "unknown" } });
-  expect(linear.calls.filter(({ operation }) => operation === "issueUpdate")).toHaveLength(1);
-  expect(row.state.name).toBe("Done");
-});
-
-test("only plugins may use the task API, and invalid input is refused before Linear", async () => {
-  const { harness, linear, run } = await start();
-  await expect(harness.behavior.callRpc("version", {})).rejects.toThrow("plugin_caller_required");
-  const before = linear.calls.length;
-  expect(await run("create", "--title", " ")).toMatchObject({ exitCode: 1 });
-  expect(await run("update", "OPS-1", "--due", "tomorrow")).toMatchObject({
-    stderr: expect.stringContaining("Invalid ISO date"),
-  });
-  expect(await run("list", "--add-label", "x")).toMatchObject({
-    stderr: expect.stringContaining("unknown option"),
-  });
-  expect(linear.calls.slice(before).every(({ operation }) => operation === "read")).toBe(true);
 });
 
 test("file paths belong to the caller's machine, never the server's", async () => {

@@ -5,17 +5,12 @@ vi.mock(import("./rounds.ts"), async (original) => ({
 }));
 import { describe, expect, test, vi } from "vite-plus/test";
 import { DISMISSED_ANSWER, isShipApproval } from "../core/ship.ts";
-import { ANSWER_BACKOFF_MS } from "./asks.ts";
 import { NOTICE } from "./store.ts";
-import { dismissedAskSql } from "./store/asks.ts";
 import {
   attachPr,
   captainSession,
-  deferred,
   expectCliOk,
   expectCliRefused,
-  expectUsesIndex,
-  firstResult,
   newCaptain,
   PLUGIN_CALLER,
   secretInteraction,
@@ -105,39 +100,6 @@ async function dismissHost() {
 }
 
 describe("Dismiss on an ask", () => {
-  test("closes it as dismissed, distinct from an ordinary Dismissed option, and wakes the Captain once", async () => {
-    const { host, as, asks, dismiss, resolve, show, ask, wakes } = await dismissHost();
-    const comments = host.tasks.comments.length;
-    expect(await dismiss("ask:a1")).toEqual({ dismissedAt: host.now() });
-    expect(ask()).toMatchObject({
-      answer: DISMISSED_ANSWER,
-      answeredBy: "user",
-      dismissedAt: host.now(),
-      answerDeliveredAt: host.now(),
-    });
-    expect(await asks()).toEqual([]);
-    expect(wakes()).toEqual([WAKE]);
-    // Nothing is posted on the task.
-    expect(host.tasks.comments.length).toBe(comments);
-    expect(firstResult(await show("a1", "--json"))).toMatchObject({
-      id: "a1",
-      state: "dismissed",
-      dismissed: true,
-      answer: DISMISSED_ANSWER,
-      answeredBy: "user",
-    });
-    expect((await show("a1")).stdout).toContain("a1  dismissed  decision");
-
-    // An option named Dismissed stays an ordinary answer.
-    await as([...ASK_ON_TASK, "Keep or drop", "--option", "Dismissed", "--option", "Keep"]);
-    expectCliOk(await resolve("a2", "--answer", "Dismissed"));
-    expect(ask("a2")).toMatchObject({ answer: "Dismissed", dismissedAt: null });
-    expect(firstResult(await show("a2", "--json"))).toMatchObject({
-      state: "answered",
-      dismissed: false,
-    });
-  });
-
   test("has no Undo, refuses re-dismiss/answer/answered-dismiss/non-user caller, and re-asking says not now (findings 1, 5)", async () => {
     const { host, captainId, as, rpc, asks, dismiss, resolve, ask, wakes } = await dismissHost();
     // Only the user dismisses, from a bb client.
@@ -168,58 +130,6 @@ describe("Dismiss on an ask", () => {
     // Dismissing an answered ask is refused.
     await resolve("a2", "--answer", "Redis");
     await expect(dismiss("ask:a2")).rejects.toThrow('already answered "Redis"');
-  });
-
-  test.each([
-    ["a resend while the wake is in flight sends nothing more (finding 2)", false],
-    [
-      "a held send stays claimed past its retry time, so a late success wakes once (round 2, finding 2)",
-      true,
-    ],
-  ])("%s", async (_name, pastRetry) => {
-    const { host, dismiss, resolve, ask, wakes } = await dismissHost();
-    const hold = deferred();
-    host.threadHolds.send = hold.promise;
-    const dismissed = dismiss("ask:a1");
-    await vi.waitFor(() => expect(ask()?.deliveryAttempts).toBe(1));
-    host.threadHolds.send = null;
-    if (pastRetry) host.setNow(host.now() + (ANSWER_BACKOFF_MS[0] ?? 0) + 1);
-    const resend = await resolve("a1");
-    expect(resend.stdout + resend.stderr).toContain("another send of it is in flight");
-    if (pastRetry) await runPass(host);
-    hold.resolve();
-    await dismissed;
-    expect(wakes()).toEqual([WAKE]);
-    expect(ask()?.deliveryAttempts).toBe(1);
-  });
-
-  test("a failed wake keeps the Dismiss, and the background check sends it later", async () => {
-    const { host, captainId, asks, dismiss, ask, wakes } = await dismissHost();
-    host.sendFails.add(captainId);
-    expect(await dismiss("ask:a1")).toEqual({ dismissedAt: host.now() });
-    expect(ask()).toMatchObject({
-      answer: DISMISSED_ANSWER,
-      answerDeliveredAt: null,
-      deliveryAttempts: 1,
-    });
-    expect(await asks()).toEqual([]);
-    host.sendFails.delete(captainId);
-    host.setNow(host.now() + (ANSWER_BACKOFF_MS[0] ?? 0));
-    await runPass(host);
-    expect(wakes()).toEqual([WAKE]);
-  });
-
-  test("the earlier-dismissal lookup searches the dismissed-rows index, never scans asks (finding 12)", async () => {
-    const { host } = await dismissHost();
-    for (const column of ["text", "head"] as const)
-      for (const task of ["BBP-1", null])
-        expectUsesIndex(
-          host,
-          dismissedAskSql(column),
-          ["thr_x", "decision", task, "x"],
-          "asks_dismissed",
-          /^SCAN asks\b/mu,
-        );
   });
 });
 

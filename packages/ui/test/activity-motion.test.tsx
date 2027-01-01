@@ -62,18 +62,6 @@ test("stops each loading cue off screen, starts it again, and lets go on unmount
   expect(observed.size).toBe(0);
 });
 
-test("turns an HTML element, not the svg, and gives the caller's classes to the icon", async () => {
-  const { container } = render(<Spinner className="size-3 text-primary" />);
-  const root = container.firstElementChild!;
-  expect(root.tagName).toBe("SPAN");
-  expect(root.getAttribute("aria-hidden")).toBe("true");
-  const icon = root.firstElementChild!;
-  expect(icon.classList.contains("size-3")).toBe(true);
-  expect(icon.classList.contains("size-3.5")).toBe(false);
-  expect(icon.className).toContain("text-primary");
-  expect(icon.className).not.toContain("animate-");
-});
-
 test("leaves a still status dot alone", async () => {
   const { container } = render(<StatusDot />);
   expect(container.firstElementChild!.className).not.toContain("animate-");

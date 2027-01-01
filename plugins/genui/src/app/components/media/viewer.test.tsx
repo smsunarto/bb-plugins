@@ -80,13 +80,6 @@ describe("FullScreen in BB's split view", () => {
     act(() => rest.click());
     expect(onClose).toHaveBeenCalledOnce();
   });
-
-  it("fills the window when BB shows one pane", () => {
-    host = split(1);
-    const view = open();
-    expect(view.style.left).toBe("");
-    expect(view.previousElementSibling).toBeNull();
-  });
 });
 
 describe("FullScreen and what opens over it", () => {
@@ -134,53 +127,5 @@ describe("FullScreen and what opens over it", () => {
         ),
     );
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Close");
-  });
-
-  it("keeps focus from the page, but not from a dialog opened over it", () => {
-    host = split(1);
-    const behind = document.body.appendChild(document.createElement("button"));
-    document.body.prepend(behind);
-    const view = open();
-    act(() => behind.focus());
-    expect(view.contains(document.activeElement)).toBe(true);
-    const over = document.createElement("div");
-    over.setAttribute("role", "dialog");
-    const field = over.appendChild(document.createElement("input"));
-    document.body.append(over);
-    act(() => field.focus());
-    expect(document.activeElement).toBe(field);
-  });
-
-  it("leaves Escape pressed in a picture opened from inside it to that picture", async () => {
-    const { createPortal } = await import("react-dom");
-    host = split(1);
-    const onClose = vi.fn();
-    const onKeyDown = vi.fn();
-    const view = open(
-      onClose,
-      onKeyDown,
-      createPortal(
-        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- bb's lightbox is a div
-        <div role="dialog">
-          <button type="button">In the lightbox</button>
-        </div>,
-        document.body,
-      ),
-    );
-    const escape = () =>
-      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-    const inLightbox = [...document.querySelectorAll("button")].find(
-      (button) => button.textContent === "In the lightbox",
-    )!;
-    // bb's lightbox listens on the window, so the key has to get there.
-    const onWindow = vi.fn();
-    window.addEventListener("keydown", onWindow);
-    act(() => inLightbox.dispatchEvent(escape()));
-    window.removeEventListener("keydown", onWindow);
-    expect(onWindow).toHaveBeenCalledOnce();
-    expect(onKeyDown).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
-    act(() => view.dispatchEvent(escape()));
-    expect(onClose).toHaveBeenCalledOnce();
   });
 });

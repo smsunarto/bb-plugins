@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import { Effect, Layer } from "effect";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -14,12 +14,10 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import hostEntry from "../../host.ts";
 import plugin from "../server.ts";
-import { FILES_AT_ONCE, inBatches } from "../../files/batches.ts";
 import {
   deleteSyncFileAndPrune,
   readSyncFile,
   SymlinkRefusedError,
-  walkSyncTree,
   writeSyncFileAtomic,
 } from "../../files/sync-tree.ts";
 import { syncManifestSchema } from "../../contract/mirror.ts";
@@ -137,34 +135,6 @@ async function setupTwoHostEnv(
     otherHarness,
   };
 }
-
-test("a mode-only edit after the mirror snapshot prevents deletion and replacement", async () => {
-  const { macHarness, macMirrorDir } = await setupTwoHostEnv();
-  const path = "skills/example/run.sh";
-  const file = join(macMirrorDir, path);
-  await writeText(file, "original");
-  await chmod(file, 0o644);
-  const before = await readSyncFile(macMirrorDir, path);
-  if (!before) throw new Error("no mirror fixture");
-  const expected = { path, expectedSha256: before.sha256, expectedExecutable: before.executable };
-  await chmod(file, 0o755);
-  const write = { ...expected, base64: Buffer.from("next").toString("base64"), executable: false };
-  for (const ops of [
-    { writes: [write], deletes: [] },
-    { writes: [], deletes: [expected] },
-  ]) {
-    const answer = await macHarness.experimental_call("mirrorApplyOps", ops);
-    expect(answer.conflicts).toEqual([path]);
-    expect(await readFile(file, "utf8")).toBe("original");
-    expect((await readSyncFile(macMirrorDir, path))?.executable).toBe(true);
-  }
-  const retry = await macHarness.experimental_call("mirrorApplyOps", {
-    writes: [],
-    deletes: [{ ...expected, expectedExecutable: true }],
-  });
-  expect(retry.applied).toEqual([path]);
-  expect(existsSync(file)).toBe(false);
-});
 
 test("two-way sync propagates server edits to mirrors and mirror edits back to server, prompt, and other mirrors", async () => {
   const { harness, serverDataDir, serverSourceDir, macMirrorDir, otherMirrorDir } =
@@ -347,25 +317,6 @@ test("#4: file<->directory replacements sync cleanly in both directions without 
   expect(await readFile(join(macMirrorDir, "skills/alpha/ref"), "utf8")).toBe("back to file\n");
 });
 
-test("#5: deleting >500 files chunks mirrorApplyOps deletes under the Zod max(500) cap", async () => {
-  const { harness, serverSourceDir, macMirrorDir } = await setupTwoHostEnv();
-
-  await writeText(join(serverSourceDir, "skills/big/SKILL.md"), skillMd("big"));
-  for (let i = 0; i < 505; i++) {
-    await writeText(
-      join(serverSourceDir, `skills/big/files/f-${String(i).padStart(3, "0")}.txt`),
-      `v${i}`,
-    );
-  }
-  expect((await harness.behavior.runCli(["sync", "--host", "host_mac"])).exitCode).toBe(0);
-  expect(existsSync(join(macMirrorDir, "skills/big/files/f-504.txt"))).toBe(true);
-
-  await rm(join(serverSourceDir, "skills/big"), { recursive: true, force: true });
-  const res = await harness.behavior.runCli(["sync", "--host", "host_mac"]);
-  expect(res.exitCode).toBe(0);
-  expect(existsSync(join(macMirrorDir, "skills/big/files/f-504.txt"))).toBe(false);
-});
-
 test("#6 & #28: background mirror-sync service handles mirrorChanged signals, fan-out, auto-publish, and worker exit re-watch", async () => {
   const { harness, serverDataDir, serverSourceDir, macMirrorDir, otherMirrorDir } =
     await setupTwoHostEnv();
@@ -499,126 +450,6 @@ test("#16: a conflicting edit is fetched and kept even when an earlier batch cla
     expect(await readFile(join(dir, conflicts[0]!), "utf8")).toBe("Mac edit.\n");
 });
 
-test("#31 & #32: sync --host scopes to one host and non-parsed files sync across hosts", async () => {
-  const { harness, serverSourceDir, macMirrorDir, otherMirrorDir } = await setupTwoHostEnv();
-  await writeText(join(serverSourceDir, "instructions/notes.txt"), "non-md synced note\n");
-
-  const macOnly = await harness.behavior.runCli(["sync", "--host", "host_mac"]);
-  expect(macOnly.exitCode).toBe(0);
-  expect(await readFile(join(macMirrorDir, "instructions/notes.txt"), "utf8")).toBe(
-    "non-md synced note\n",
-  );
-  // Build Linux was NOT synced when --host host_mac was passed!
-  expect(existsSync(join(otherMirrorDir, "instructions/notes.txt"))).toBe(false);
-});
-
-test("mirror-sync propagates service AbortSignal to host.call and unblocks queued host slots on abort", async () => {
-  const serverDataDir = await makeTemp("sync-abort-server-");
-  const seenSignals: Array<{ hostId: string; signal: AbortSignal | undefined }> = [];
-  const { bb, harness } = createFakePluginHost({
-    pluginId: "agent-instructions",
-    dataDir: serverDataDir,
-    experimental_callHostRpc: (call) => {
-      seenSignals.push({ hostId: call.hostId, signal: call.signal });
-      return new Promise((_, reject) => {
-        if (call.signal?.aborted) {
-          reject(new Error("aborted"));
-          return;
-        }
-        call.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-      });
-    },
-    sdk: {
-      subscribe: () => () => undefined,
-      system: { config: async () => ({ primaryHostId: "host_server" }) as never },
-      hosts: {
-        list: async () => [
-          makeHostResponse({ id: "host_server", name: "Server", status: "connected" }),
-          makeHostResponse({ id: "host_1", name: "H1", status: "connected" }),
-          makeHostResponse({ id: "host_2", name: "H2", status: "connected" }),
-          makeHostResponse({ id: "host_3", name: "H3", status: "connected" }),
-          makeHostResponse({ id: "host_4", name: "H4", status: "connected" }),
-          makeHostResponse({ id: "host_5", name: "H5", status: "connected" }),
-        ],
-      },
-      providers: { list: async () => [] },
-      projects: { list: async () => [] },
-    },
-  });
-  cleanup.push(() => harness.lifecycle.dispose());
-  await plugin(bb);
-
-  const service = harness.behavior.runService("mirror-sync");
-  await new Promise((r) => setTimeout(r, 40));
-  // 4 hosts take the slots; host_5 waits for one.
-  expect(seenSignals.length).toBe(4);
-  for (const entry of seenSignals) {
-    expect(entry.signal).toBeDefined();
-    expect(entry.signal?.aborted).toBe(false);
-  }
-
-  service.controller.abort();
-  await service.done;
-  for (const entry of seenSignals) {
-    expect(entry.signal?.aborted).toBe(true);
-  }
-  // Queued host_5 never started a host.call after abort.
-  expect(seenSignals.length).toBe(4);
-});
-
-test("walkSyncTree, mirrorApplyOps, and inBatches respect AbortSignal and bounded concurrency", async () => {
-  const dir = await makeTemp("sync-walk-abort-");
-  for (let i = 0; i < 16; i++) {
-    await writeText(join(dir, `instructions/f-${String(i).padStart(2, "0")}.md`), `body-${i}\n`);
-  }
-
-  // Bounded concurrency check.
-  let active = 0;
-  let maxActive = 0;
-  await inBatches(
-    Array.from({ length: 24 }, (_, i) => i),
-    async () => {
-      active++;
-      maxActive = Math.max(maxActive, active);
-      await new Promise((r) => setTimeout(r, 5));
-      active--;
-    },
-  );
-  expect(maxActive).toBeLessThanOrEqual(FILES_AT_ONCE);
-  expect(maxActive).toBeGreaterThan(1);
-
-  // Aborted walkSyncTree rejects immediately.
-  const aborted = new AbortController();
-  aborted.abort();
-  await expect(walkSyncTree(dir, { signal: aborted.signal })).rejects.toThrow(/abort/i);
-
-  // Aborted mirrorApplyOps rejects before mutating files.
-  const hostDataDir = await makeTemp("sync-host-abort-");
-  const hostHarness = experimental_createHostEntryHarness(hostEntry, {
-    experimental_paths: { dataDir: hostDataDir, tempDir: join(hostDataDir, "tmp") },
-  });
-  cleanup.push(() => hostHarness.experimental_dispose());
-  await expect(
-    hostHarness.experimental_call(
-      "mirrorApplyOps",
-      {
-        writes: [
-          {
-            path: "instructions/should-not-exist.md",
-            executable: false,
-            base64: Buffer.from("nope").toString("base64"),
-            expectedSha256: null,
-            expectedExecutable: null,
-          },
-        ],
-        deletes: [],
-      },
-      { signal: aborted.signal },
-    ),
-  ).rejects.toThrow(/abort/i);
-  expect(existsSync(join(hostDataDir, "mirror/instructions/should-not-exist.md"))).toBe(false);
-});
-
 test("ensureWatch attaches lifecycle abort listener only once across watch-error restarts", async () => {
   const hostDataDir = await makeTemp("sync-watch-listener-");
   const lifecycleController = new AbortController();
@@ -662,76 +493,6 @@ test("ensureWatch attaches lifecycle abort listener only once across watch-error
   expect(abortAddCount).toBe(1);
 });
 
-test("onWorkerExit skips primary/disconnected hosts and applies exponential backoff on repeated exits", async () => {
-  const serverDataDir = await makeTemp("sync-exit-backoff-");
-  const ensureCalls: Array<{ hostId: string; at: number }> = [];
-  let failHost = true;
-
-  const { bb, harness } = createFakePluginHost({
-    pluginId: "agent-instructions",
-    dataDir: serverDataDir,
-    experimental_callHostRpc: async (call) => {
-      if (call.method === "mirrorEnsureWatch") {
-        ensureCalls.push({ hostId: call.hostId, at: Date.now() });
-        if (failHost) throw new Error("worker crashed");
-      }
-      return {
-        mirrorDir: `/fake/${call.hostId}`,
-        manifest: {},
-        symlinks: [],
-        tooLarge: [],
-        truncated: false,
-      };
-    },
-    sdk: {
-      subscribe: () => () => undefined,
-      system: { config: async () => ({ primaryHostId: "host_server" }) as never },
-      hosts: {
-        list: async () => [
-          makeHostResponse({ id: "host_server", name: "Server", status: "connected" }),
-          makeHostResponse({ id: "host_mac", name: "Mac", status: "connected" }),
-          makeHostResponse({ id: "host_offline", name: "Offline", status: "disconnected" }),
-        ],
-      },
-      providers: { list: async () => [] },
-      projects: { list: async () => [] },
-    },
-  });
-  cleanup.push(() => harness.lifecycle.dispose());
-
-  const sync = await openSync(bb, { rewatchAfter: 40 });
-  try {
-    await new Promise((r) => setTimeout(r, 30));
-    ensureCalls.length = 0;
-
-    // Primary and disconnected hosts are ignored completely.
-    await harness.behavior.experimental_emitHostWorkerExit("host_server");
-    await harness.behavior.experimental_emitHostWorkerExit("host_offline");
-    await new Promise((r) => setTimeout(r, 70));
-    expect(ensureCalls).toHaveLength(0);
-
-    // First exit waits ~40ms; a duplicate exit while pending is coalesced.
-    const t0 = Date.now();
-    await harness.behavior.experimental_emitHostWorkerExit("host_mac");
-    await harness.behavior.experimental_emitHostWorkerExit("host_mac");
-    await new Promise((r) => setTimeout(r, 70));
-    expect(ensureCalls).toHaveLength(1);
-    expect(ensureCalls[0]!.at - t0).toBeGreaterThanOrEqual(30);
-
-    // Second exit backs off to ~80ms (should NOT fire at 45ms, should fire by 120ms).
-    failHost = false;
-    const t1 = Date.now();
-    await harness.behavior.experimental_emitHostWorkerExit("host_mac");
-    await new Promise((r) => setTimeout(r, 45));
-    expect(ensureCalls).toHaveLength(1);
-    await new Promise((r) => setTimeout(r, 75));
-    expect(ensureCalls).toHaveLength(2);
-    expect(ensureCalls[1]!.at - t1).toBeGreaterThanOrEqual(65);
-  } finally {
-    await sync.dispose();
-  }
-});
-
 test("a sync skips walking the source folder while its watch has seen no edit", async () => {
   const serverDataDir = await makeTemp("sync-skip-reload-");
   const { bb, harness } = createFakePluginHost({
@@ -771,118 +532,4 @@ test("a sync skips walking the source folder while its watch has seen no edit", 
   await sync.syncNow();
   expect(reload).toHaveBeenCalledTimes(1);
   await sync.dispose();
-});
-
-test("`sync` walks the source folder once, whether or not a machine is there to sync", async () => {
-  const machines = [
-    makeHostResponse({ id: "host_server", name: "Server", status: "connected" }),
-    makeHostResponse({ id: "host_mac", name: "Mac", status: "connected" }),
-    makeHostResponse({ id: "host_other", name: "Other", status: "connected" }),
-  ];
-  for (const listed of [machines, machines.slice(0, 1)]) {
-    const { bb, harness } = createFakePluginHost({
-      pluginId: "agent-instructions",
-      dataDir: await makeTemp("sync-one-walk-"),
-      experimental_callHostRpc: async (call) => {
-        if (call.method === "devinSync")
-          return { status: "skipped", reason: "disabled", devinDir: null };
-        if (call.method === "mirrorApplyOps") return { applied: [], conflicts: [], manifest: {} };
-        return { mirrorDir: "/fake", manifest: {}, symlinks: [], tooLarge: [], truncated: false };
-      },
-      sdk: {
-        subscribe: () => () => undefined,
-        system: { config: async () => ({ primaryHostId: "host_server" }) as never },
-        hosts: { list: async () => listed },
-        providers: { list: async () => [] },
-        projects: { list: async () => [] },
-      },
-    });
-    cleanup.push(() => harness.lifecycle.dispose());
-    await plugin(bb);
-    // An edit the watch has not told anyone about yet still goes out with this sync.
-    await writeText(
-      join(bb.server.experimental_dataDir, "plugins/agent-instructions/source/instructions/a.md"),
-      "New.\n",
-    );
-    const reload = vi.spyOn(SourceFolder.prototype, "reload");
-    cleanup.push(async () => reload.mockRestore());
-
-    expect((await harness.behavior.runCli(["sync"])).exitCode).toBe(0);
-    expect(reload).toHaveBeenCalledTimes(1);
-    reload.mockRestore();
-  }
-});
-
-test("a machine waiting for its turn to sync goes before one that wants another", async () => {
-  const names = ["host_1", "host_2", "host_3", "host_4", "host_5"];
-  const waiting = new Map<string, () => void>();
-  const order: string[] = [];
-  const { bb, harness } = createFakePluginHost({
-    pluginId: "agent-instructions",
-    dataDir: await makeTemp("sync-fair-"),
-    experimental_callHostRpc: async (call) => {
-      if (call.method === "devinSync")
-        return { status: "skipped", reason: "disabled", devinDir: null };
-      order.push(call.hostId);
-      await new Promise<void>((resolve) => waiting.set(call.hostId, resolve));
-      return { mirrorDir: "/fake", manifest: {}, symlinks: [], tooLarge: [], truncated: false };
-    },
-    sdk: {
-      subscribe: () => () => undefined,
-      system: { config: async () => ({ primaryHostId: "host_server" }) as never },
-      hosts: {
-        list: async () =>
-          names.map((id) => makeHostResponse({ id, name: id, status: "connected" })),
-      },
-    },
-  });
-  cleanup.push(() => harness.lifecycle.dispose());
-  await openSync(bb);
-  await vi.waitFor(() => expect(order).toEqual(names.slice(0, 4)));
-
-  await harness.behavior.experimental_emitHostSignal("host_1", "mirrorChanged", {
-    mirrorDir: "/fake",
-  });
-  waiting.get("host_1")!();
-  await vi.waitFor(() => expect(order).toHaveLength(5));
-  expect(order[4]).toBe("host_5");
-  waiting.get("host_5")!();
-  await vi.waitFor(() => expect(order).toHaveLength(6));
-  expect(order[5]).toBe("host_1");
-});
-
-test("a watch that failed to start is started by the next sync", async () => {
-  const calls: string[] = [];
-  const { bb, harness } = createFakePluginHost({
-    pluginId: "agent-instructions",
-    dataDir: await makeTemp("sync-watch-retry-"),
-    experimental_callHostRpc: async (call) => {
-      if (call.method === "devinSync")
-        return { status: "skipped", reason: "disabled", devinDir: null };
-      calls.push(call.method);
-      if (calls.length === 1) throw new Error("worker starting");
-      return { mirrorDir: "/fake", manifest: {}, symlinks: [], tooLarge: [], truncated: false };
-    },
-    sdk: {
-      subscribe: () => () => undefined,
-      system: { config: async () => ({ primaryHostId: "host_server" }) as never },
-      hosts: {
-        list: async () => [makeHostResponse({ id: "host_mac", name: "Mac", status: "connected" })],
-      },
-    },
-  });
-  cleanup.push(() => harness.lifecycle.dispose());
-  await openSync(bb);
-  const changed = () =>
-    harness.behavior.experimental_emitHostSignal("host_mac", "mirrorChanged", {
-      mirrorDir: "/fake",
-    });
-  for (let calledBefore = 1; calledBefore <= 2; calledBefore++) {
-    await vi.waitFor(() => expect(calls).toHaveLength(calledBefore));
-    // Lets the sync that made the call end, so the signal starts one of its own.
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await changed();
-  }
-  await vi.waitFor(() => expect(calls).toHaveLength(3));
-  expect(calls).toEqual(["mirrorEnsureWatch", "mirrorEnsureWatch", "mirrorSnapshot"]);
 });

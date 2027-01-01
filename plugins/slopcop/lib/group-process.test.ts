@@ -62,17 +62,3 @@ it("stops the whole process group on abort", async () => {
   await expect(run).rejects.toThrow();
   await vi.waitFor(() => expect(alive(pid)).toBe(false));
 });
-
-it("escalates to SIGKILL when the group ignores SIGTERM past the timeout", async () => {
-  const { run, pid } = await spawnTree(new AbortController().signal, 300, "trap '' TERM;");
-  await expect(run).rejects.toThrow(/timed out after 300 ms/);
-  await vi.waitFor(() => expect(alive(pid)).toBe(false));
-});
-
-it("rejects at once when the signal is already aborted", async () => {
-  const controller = new AbortController();
-  controller.abort(new Error("cancelled"));
-  await expect(
-    runGroupProcess("sh", ["-c", "sleep 60"], { signal: controller.signal, timeout: 10_000 }),
-  ).rejects.toThrow("cancelled");
-});

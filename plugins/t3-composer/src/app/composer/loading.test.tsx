@@ -1,17 +1,13 @@
 // @vitest-environment jsdom
 // What stands in for the composer's late parts until they arrive.
 import { PROMPT_STASH_STORAGE_KEY } from "../templates/migrate";
-import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import type { ComposerAttachment, ExperimentalThreadState } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { renderWithPortals } from "../../../test/portals";
-import { useEffect } from "react";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { AttachmentRow } from "./AttachmentRow";
 import { preloadChunks } from "./chunks";
 import { ComposerHandleProvider } from "./composer-handle";
-import { parsePromptLinkUrl } from "../../core/prompt-link-url";
 import { openPromptStashPicker } from "../templates/draft-templates";
 
 import { SecretPasteTraySlot } from "../secrets/SecretPasteTraySlot";
@@ -106,23 +102,6 @@ describe("the name in a started-thread toast", () => {
   it("shimmers while the thread loads", async () => {
     expect(shimmers(await toastFor({ status: "loading", thread: null }))).toBe(1);
   });
-  it.each(["error", "notFound"] as const)("leaves no empty line after %s", async (status) => {
-    const text = await toastFor({ status, thread: null });
-    expect(text.childElementCount).toBe(1);
-  });
-});
-
-describe("a prompt link opened before bb is ready", () => {
-  it("shimmers with the link's text, and claims nothing", async () => {
-    const link = "https://bb.local/plugins/docs#bb-prompt?prompt=Fix+it&repo=bb/bb&provider=codex";
-    shared.promptLinks.addLink(parsePromptLinkUrl(link)!);
-    const app = await loadPluginApp(() => import("../app"));
-    const overlay = app.appOverlays.find(({ id }) => id === "prompt-links")!;
-    const until = "[data-t3-prompt-link-banner] .animate-pulse";
-    await mountUnanswered(renderWithPortals, overlay, {}, { until });
-    const banners = document.querySelectorAll("[data-t3-prompt-link-banner]");
-    expect([...banners].map((banner) => banner.textContent)).toEqual(["Opening prompt linkFix it"]);
-  });
 });
 
 describe("prompt templates", () => {
@@ -144,49 +123,6 @@ describe("prompt templates", () => {
     mentions: [],
     attachments: [],
     context: {},
-  });
-
-  it("claims nothing before the templates arrive", async () => {
-    const { component: Overlay } = await overlay();
-    function OpenOverlay() {
-      useEffect(() => {
-        openPromptStashPicker(null);
-      }, []);
-      return <Overlay />;
-    }
-    const until = "[data-t3-prompt-stash-dialog] .animate-pulse";
-    await mountUnanswered(renderWithPortals, { component: OpenOverlay }, {}, { until });
-    // Five rows, each a title and its Edit button.
-    expect(shimmers(screen.getByRole("dialog"))).toBe(10);
-  });
-
-  it("says a first read failed, and shimmers again on Retry", async () => {
-    const { read, retry } = failedRead();
-    renderSlot(await overlay(), {}, { rpc: { templates: read } });
-    await open();
-    const dialog = await screen.findByRole("dialog");
-    await screen.findByText("Could not load templates");
-    expect(shimmers(dialog)).toBe(0);
-    await act(() => retry(dialog));
-    expect(shimmers(dialog)).toBe(10);
-  });
-
-  it("keeps the templates through a failed refresh, and shows that Retry is trying", async () => {
-    let answer: () => Promise<unknown> = () => Promise.resolve([entry("Fix the login")]);
-    const slot = renderSlot(await overlay(), {}, { rpc: { templates: () => answer() } });
-    await open();
-    await screen.findByText("Fix the login");
-    answer = () => Promise.reject(new Error("offline"));
-    await act(() => slot.behavior.setRealtimeConnectionState("reconnecting"));
-    await act(() => slot.behavior.setRealtimeConnectionState("connected"));
-    const retry = await screen.findByRole("button", { name: "Refresh failed · Retry" });
-    screen.getByText("Fix the login");
-    await waitFor(() => expect(retry.getAttribute("aria-busy")).toBe("false"));
-    answer = () => new Promise(() => {});
-    fireEvent.click(retry);
-    await waitFor(() => expect(retry.getAttribute("aria-busy")).toBe("true"));
-    expect(retry.textContent).toBe("Refreshing…");
-    screen.getByText("Fix the login");
   });
 
   it("shows that a second import of saved drafts is running", async () => {

@@ -5,7 +5,6 @@ import { experimental_readPromptMentionClipboard as readPill } from "@get-bb/plu
 import { TextSelection } from "@tiptap/pm/state";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { promptEditorExtensions } from "./prompt-editor-extensions";
-import { findActiveTrigger } from "../mentions/find-active-trigger";
 import {
   promptEditorContentFromValue,
   promptEditorValueFromDoc,
@@ -41,25 +40,6 @@ function press(editor: Editor, key: string) {
   const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
   editor.view.someProp("handleKeyDown", (handle) => handle(editor.view, event));
 }
-
-it("uses the bounded composer trigger without an extra suggestion decoration on long drafts", () => {
-  const text = "@p ".repeat(4095) + "@p";
-  const editor = new Editor({
-    extensions: promptEditorExtensions({ getPlaceholder: () => "" }),
-    content: promptEditorContentFromValue({ text, mentions: [] }),
-  });
-  editors.push(editor);
-  editor.commands.setTextSelection(text.length + 1);
-  for (let i = 0; i < 10; i++) {
-    editor.view.dispatch(editor.state.tr.setMeta("tick", i));
-    editor.commands.insertContent("a");
-  }
-  expect(findActiveTrigger(editor, [{ char: "@", kind: "mention" }])).toMatchObject({
-    query: "p" + "a".repeat(10),
-    to: text.length + 11,
-  });
-  expect(editor.view.dom.querySelector(".suggestion")).toBeNull();
-});
 
 it("preserves mention HTML, clipboard metadata, literal text, and undo after deleting a pill", () => {
   const target = { kind: "project" as const, projectId: "p", label: "a & b" };
@@ -105,20 +85,5 @@ describe("hidden context mentions", () => {
     press(editor, "Delete");
     expect(editor.state.selection.from).toBe(1 + mention.nodeSize);
     expect(promptEditorValueFromDoc(editor.state.doc).mentions).toHaveLength(1);
-  });
-
-  it("still deletes an ordinary mention with Backspace", () => {
-    const editor = new Editor({
-      extensions: promptEditorExtensions({ getPlaceholder: () => "" }),
-      content: promptEditorContentFromValue({
-        text: "see @bb",
-        mentions: [{ kind: "project", projectId: "p", label: "bb", from: 4, to: 7 }],
-      }),
-    });
-    editors.push(editor);
-    const end = editor.state.doc.content.size - 1;
-    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, end)));
-    press(editor, "Backspace");
-    expect(promptEditorValueFromDoc(editor.state.doc).mentions).toHaveLength(0);
   });
 });

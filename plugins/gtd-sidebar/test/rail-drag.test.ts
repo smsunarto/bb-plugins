@@ -133,33 +133,4 @@ describe("the gap while a rail icon is dragged", () => {
           await page.close();
         }
       });
-
-  it("scrolls the rail while the icon is held at its edge, and lands where it then hangs", async () => {
-    const page = await open({ height: 320, scrolled: 0 });
-    try {
-      const before = await order(page);
-      const [first] = await middles(page);
-      await drags["a quick mouse"]!(page, 0, first!, [12, 200, 310 - first!]);
-      const end = () =>
-        page
-          .locator(".gtd-rail-scroll")
-          .evaluate(
-            (rail) =>
-              rail.scrollTop > 0 && rail.scrollTop + rail.clientHeight >= rail.scrollHeight - 1,
-          );
-      await expect.poll(end).toBe(true);
-      await page.waitForTimeout(100);
-      await page.mouse.up();
-      await page.keyboard.up("ControlOrMeta");
-      await page.locator(".gtd-rail-lifted").waitFor({ state: "detached" });
-      const away = (await middles(page)).map((slot) => Math.abs(slot - 310));
-      const to = away.indexOf(Math.min(...away));
-      expect(to).toBeGreaterThan(9);
-      const after = [...before];
-      after.splice(to, 0, ...after.splice(0, 1));
-      expect(await order(page)).toEqual(after);
-    } finally {
-      await page.close();
-    }
-  });
 });

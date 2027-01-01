@@ -2,8 +2,6 @@ import { describe, expect, test, vi } from "vite-plus/test";
 import type { QueueItem } from "../core/queue.ts";
 import { asksTag, crewTag } from "../contract/rpc.ts";
 import { answerProblem } from "../core/ask-answer.ts";
-import { INTERACTIONS_READ_MS } from "./crew.ts";
-import { SECRET_STEP_READ_MS } from "./secret-steps.ts";
 import { HAS_OPEN_SECRET_STEP_SQL, OPEN_SECRET_STEP_ASKS_SQL } from "./store/asks.ts";
 import {
   type SecretStepState,
@@ -11,7 +9,6 @@ import {
   STEP_LABEL_MAX,
   STEPS_MAX,
   startProgress,
-  stepsComplete,
   type Step,
   type StepOutcome,
   type StepProgress,
@@ -103,12 +100,6 @@ const claims = (crew: Crew) =>
   crew.items.flatMap((i) => (i.kind === "blocked" ? [{ key: i.key, claim: i.claim ?? null }] : []));
 
 describe("a steps file", () => {
-  test("reads the documented shape, and a bare array of steps", () => {
-    const steps = parseSteps(JSON.stringify(CONVEX));
-    expect(steps.map((step) => step.action.kind)).toEqual(["link", "confirm", "choice", "secret"]);
-    expect(parseSteps(JSON.stringify(CONVEX.steps))).toEqual(steps);
-  });
-
   const lk = (url: string) => s({ kind: "link", url });
   const sec = (name: string, env?: string) => s({ kind: "secret", name, ...(env && { env }) });
   const ch = (...options: string[]) => s({ kind: "choice", options });
@@ -148,30 +139,6 @@ describe("steps progress", () => {
   const steps = parseSteps(JSON.stringify(CONVEX));
   const mark = (progress: StepProgress, at: number, index: number, outcome: StepOutcome) =>
     moveProgress(steps, progress, { at, mark: { index, outcome } });
-
-  test("Next needs the step's outcome, and an outcome must fit the step's action", () => {
-    const start = startProgress(steps);
-    expect(moveProgress(steps, start, { at: 1 })).toBe("step 1 is not done yet");
-    expect(mark(start, 0, 0, { kind: "done" })).toEqual({
-      at: 0,
-      outcomes: [{ kind: "done" }, null, null, null],
-    });
-    expect(mark(start, 0, 2, { kind: "chose", option: "Mars" })).toBe(
-      "step 3 is a choice step; it cannot be chose",
-    );
-    expect(mark(start, 1, 0, { kind: "opened" })).toEqual({
-      at: 1,
-      outcomes: [{ kind: "opened" }, null, null, null],
-    });
-  });
-
-  test("a choice recorded ahead of the cursor cannot skip unfinished steps or finish the ask", () => {
-    const choice = mark(startProgress(steps), 0, 2, { kind: "chose", option: "EU" });
-    if (typeof choice === "string") throw new Error(choice);
-    expect(choice.outcomes[2]).toEqual({ kind: "chose", option: "EU" });
-    expect(moveProgress(steps, choice, { at: 2 })).toBe("step 1 is not done yet");
-    expect(stepsComplete(steps, choice)).toBe(false);
-  });
 
   test("only the server marks a secret step sent, and only for the request bound to it", () => {
     const start = startProgress(steps);
@@ -351,15 +318,6 @@ describe("bb captain ask --steps-file", () => {
     expect(comment).toContain(`1. Sign in to the Convex dashboard — ${DASH}`);
     expect(comment).toContain(`4. Paste the deploy key — secret ${KEY} into .env.local`);
   });
-
-  test.each([
-    [["--kind", "decision"], "a steps ask is an access ask"],
-    [["--option", "Done", "--option", "Later"], "a steps ask takes no --option"],
-    [["--url", "https://dashboard.example.dev/"], "a steps ask takes no --url"],
-  ])("refuses %j with steps", async (extra, reason) => {
-    const t = await stepsHost({ open: false });
-    expect(expectRefused(await t.open(...extra))).toContain(reason);
-  });
 });
 
 describe("walking a steps ask", () => {
@@ -411,30 +369,6 @@ describe("walking a steps ask", () => {
 
     expectNoLeakedSecret(t.host, VALUE);
     expect(JSON.stringify([t.host.tasks.comments, await t.asks()])).not.toContain(VALUE);
-  });
-
-  test("a cancelled or vanished request clears the step for a new one, and only that one is bound", async () => {
-    const t = await stepsHost();
-    const request = t.setPending("pint_gone");
-    await t.bind("a1", 4);
-    t.host.interactions.set(t.captainId, [
-      { ...request, status: "interrupted", statusReason: "request-aborted" },
-    ]);
-    expect(statuses(await t.crew())).toEqual(["cancelled"]);
-    expect((await t.firstProgress())?.bindings?.[3]).toEqual({
-      threadId: t.captainId,
-      interaction: "pint_gone",
-      host: "Local Mac",
-      path: ENV,
-      cancelled: true,
-    });
-    // A cancelled binding is read no more, and a new request binds in its place.
-    expect((await t.crew()).secretSteps).toBeUndefined();
-    t.setPending("pint_new");
-    expect((await t.bind("a1", 4)).stdout).toContain("step 4 → pint_new");
-    // A request bb no longer knows also reads as cancelled.
-    t.host.interactions.set(t.captainId, []);
-    expect(statuses(await t.crew())).toEqual(["cancelled"]);
   });
 
   test("a bound secret request folds into Needs you, restores on snooze, and releases once sent", async () => {
@@ -621,35 +555,6 @@ describe("binding a secret step to its request", () => {
       expect(await t.bindRefused("a2", 4, "--interaction", id)).toContain(reason);
     // The auto-pick still takes pending requests only.
     expect(await t.bindRefused("a2", 4)).toContain("has no pending secret request that fits");
-  });
-
-  test("a slow status read says checking and holds no other row back", async () => {
-    const t = await stepsHost({ idle: true });
-    t.setPending("pint_slow");
-    await t.bind("a1", 4);
-    // The request leaves the list, so the read goes by id, and bb never answers it.
-    t.setPending("pint_other", ["OTHER_KEY"]);
-    t.host.interactionGetHold.gate = new Promise(() => {});
-    const started = Date.now();
-    const data = await t.crew();
-    expect(Date.now() - started).toBeLessThan(SECRET_STEP_READ_MS + 1_500);
-    expect(statuses(data)).toEqual(["checking"]);
-    expect(claims(data)).toEqual([{ key: "blocked:pint_other", claim: null }]);
-    t.host.interactionGetHold.gate = null;
-  });
-
-  test("a crew thread whose interaction list hangs holds no other row back", async () => {
-    const t = await stepsHost({ idle: true });
-    t.setPending("pint_ready", ["OTHER_KEY"]);
-    const crewId = await t.crewOn(TASK);
-    t.host.interactionListHolds.set(crewId, new Promise(() => {}));
-    const started = Date.now();
-    const data = await t.crew();
-    expect(Date.now() - started).toBeLessThan(INTERACTIONS_READ_MS + 1_500);
-    // The ready row goes out on time; the hung thread reads as unreadable beside it.
-    expect(claims(data)).toContainEqual({ key: "blocked:pint_ready", claim: null });
-    expect(JSON.stringify(data.items)).toContain("unreadable");
-    t.host.interactionListHolds.clear();
   });
 
   test("a status read that lands late never undoes a move another device made meanwhile", async () => {

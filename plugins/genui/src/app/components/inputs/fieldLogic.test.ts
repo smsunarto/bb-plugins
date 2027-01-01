@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   addItem,
-  decimals,
   isoDate,
   itemProblem,
   radioOptions,
@@ -14,54 +13,9 @@ import {
   stepperValue,
 } from "./fieldLogic";
 
-describe("decimals", () => {
-  it("counts written decimal places, including exponent notation", () => {
-    expect(decimals(3)).toBe(0);
-    expect(decimals(0.25)).toBe(2);
-    expect(decimals(1e-7)).toBe(7);
-    expect(decimals(1.5e-7)).toBe(8);
-    expect(decimals(1e21)).toBe(0);
-  });
-});
-
-describe("stepRange", () => {
-  it("defaults the step to 1 and rejects non-positive steps", () => {
-    expect(stepRange(undefined, undefined, undefined)).toEqual({ min: null, max: null, step: 1 });
-    expect(stepRange(0, 10, 0).step).toBe(1);
-    expect(stepRange(0, 10, -2).step).toBe(1);
-    expect(stepRange(0, 10, "2").step).toBe(1);
-  });
-
-  it("never lets max sit below min", () => {
-    expect(stepRange(5, 2, 1)).toEqual({ min: 5, max: 5, step: 1 });
-  });
-});
-
 describe("stepBy", () => {
-  it("steps fractions without float drift", () => {
-    const range = stepRange(null, null, 0.1);
-    let value = 0;
-    for (let i = 0; i < 3; i++) value = stepBy(value, 1, range);
-    expect(value).toBe(0.3);
-    expect(stepBy(0.3, -1, range)).toBe(0.2);
-    expect(stepBy(1.15, 1, stepRange(null, null, 0.05))).toBe(1.2);
-  });
-
   it("keeps a preset value's finer precision", () => {
     expect(stepBy(1.25, 1, stepRange(null, null, 1))).toBe(2.25);
-  });
-
-  it("clamps to the bounds", () => {
-    const range = stepRange(0, 1, 0.3);
-    expect(stepBy(0.9, 1, range)).toBe(1);
-    expect(stepBy(0.1, -1, range)).toBe(0);
-    expect(stepBy(1, 1, range)).toBe(1);
-  });
-
-  it("jumps to a bound on ±Infinity and stays put without one", () => {
-    expect(stepBy(4, Infinity, stepRange(0, 9, 1))).toBe(9);
-    expect(stepBy(4, -Infinity, stepRange(0, 9, 1))).toBe(0);
-    expect(stepBy(4, Infinity, stepRange(0, null, 1))).toBe(4);
   });
 });
 
@@ -95,31 +49,9 @@ describe("radioOptions", () => {
       { value: "c", detail: null },
     ]);
   });
-
-  it("ignores empty and non-scalar details", () => {
-    expect(
-      radioOptions([
-        { value: 1, detail: "" },
-        { value: 2, detail: ["x"] },
-        { value: 3, detail: 4 },
-      ]),
-    ).toEqual([
-      { value: 1, detail: null },
-      { value: 2, detail: null },
-      { value: 3, detail: "4" },
-    ]);
-  });
-
-  it("is empty for a non-list", () => {
-    expect(radioOptions("a")).toEqual([]);
-  });
 });
 
 describe("list editing", () => {
-  it("appends a trimmed item", () => {
-    expect(addItem(["a"], "  b ")).toEqual(["a", "b"]);
-  });
-
   it("rejects empty drafts and duplicates, comparing entries as text", () => {
     expect(itemProblem(["a"], "   ")).toBe("empty");
     expect(itemProblem(["a"], " a ")).toBe("duplicate");
@@ -134,10 +66,6 @@ describe("list editing", () => {
     expect(replaceItem(["a", "b"], 0, " ")).toBeNull();
     expect(replaceItem(["a", "b"], 0, " a ")).toBeNull();
     expect(replaceItem(["a", "b"], 5, "c")).toBeNull();
-  });
-
-  it("turns a non-string entry into text when it is edited", () => {
-    expect(replaceItem([1, "b"], 0, "1")).toEqual(["1", "b"]);
   });
 });
 

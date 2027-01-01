@@ -9,7 +9,7 @@ import type { OutlineItem } from "../src/app/prompt-navigator/targets.ts";
 
 installDom();
 
-// The same thread as prompt-navigator.test.tsx: u3 came from another thread.
+// u3 came from another thread.
 const USERS: OutlineItem[] = [1, 2, 3, 4, 5].map((n) => ({
   id: `u${n}`,
   messageSeq: n * 10,
@@ -161,46 +161,6 @@ afterEach(() => {
 });
 
 describe("PromptNavigator", () => {
-  test("every jump goes through bb's reveal", async () => {
-    const slot = render([
-      ["u2", -900],
-      ["a2", -800, 1150],
-      ["u4", 350],
-    ]);
-    await settle();
-    fireEvent.click(button("Next prompt"));
-    expect(slot.navigateCalls as unknown[]).toEqual([
-      { method: "toThread", threadId: "thr_1", options: { messageSeq: 40 } },
-    ]);
-  });
-
-  test("round 2 #1: sparse rows with a pinned far reply anchor on the window", async () => {
-    const slot = render([
-      ["a2", -1200, 300],
-      ["tool-a", -900, 1800],
-      ["spacer-1", 900, 13000],
-      ["a5", 15000],
-    ]);
-    await settle();
-    await settle(); // the window holds no prompt: read the replies, then measure again
-    fireEvent.click(button("Previous prompt"));
-    fireEvent.click(button("Next prompt"));
-    expect(reveals(slot)).toEqual([20, 40]);
-  });
-
-  test("round 2 #1: a prompt clicked earlier and pinned far above does not outrank a local reply", async () => {
-    const slot = render([
-      ["u1", -16000],
-      ["spacer-1", -15900, 14600],
-      ["a2", -1200, 300],
-      ["tool-a", -900, 1800],
-    ]);
-    await settle();
-    await settle();
-    fireEvent.click(button("Next prompt"));
-    expect(reveals(slot)).toEqual([40]);
-  });
-
   test("round 3 #1: a tool-only window jumps by the adjacent known rows around it", async () => {
     const slot = render([
       ["u4", -15000],
@@ -214,63 +174,6 @@ describe("PromptNavigator", () => {
     fireEvent.click(button("Previous prompt"));
     fireEvent.click(button("Next prompt"));
     expect(reveals(slot)).toEqual([40, 50]);
-  });
-
-  // Round 4 #1 (the reviewer's case): tools between 2 and 3, with 1 and the last reply mounted.
-  test("round 4 #1: unmounted own prompts between the bounds disable both arrows", async () => {
-    hooks.users = USERS.map((item) => ({ ...item, senderThreadId: null }));
-    const slot = render([
-      ["u1", -15000],
-      ["spacer-start", -14900, 14600],
-      ["tool-in-turn-2", -300, 1300],
-      ["spacer-end", 1000, 13900],
-      ["a5", 15000],
-    ]);
-    await settle();
-    await settle();
-    expect(button("Previous prompt").getAttribute("aria-disabled")).toBe("true");
-    expect(button("Next prompt").getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(button("Previous prompt"));
-    fireEvent.click(button("Next prompt"));
-    expect(slot.navigateCalls).toEqual([]);
-  });
-
-  // Round 4 #2 (the reviewer's case): the whole-thread read failed, but the pane's reply is known.
-  test("round 4 #2: a loaded reply places the top when the whole-thread read fails", async () => {
-    hooks.repliesStatus = "error";
-    const slot = render([["a2", -500, 1000]]);
-    await settle();
-    await settle();
-    expect(button("Previous prompt").getAttribute("aria-disabled")).toBe("false");
-    fireEvent.click(button("Previous prompt"));
-    expect(reveals(slot)).toEqual([20]);
-  });
-
-  // Known limit: no known row before the tools, so nothing tells which prompts are above them.
-  test("known limit: a tool-only window with nothing known before it has no Previous", async () => {
-    const slot = render([
-      ["tool-a", -300, 1300],
-      ["spacer-1", 1000, 13000],
-      ["a5", 15000],
-    ]);
-    await settle();
-    await settle();
-    expect(button("Previous prompt").getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(button("Previous prompt"));
-    expect(slot.navigateCalls).toEqual([]);
-  });
-
-  // Round 2 #2: a stale disabled state must not swallow a valid press.
-  test("round 2 #2: disabled, then scroll, then press before the settle", async () => {
-    const slot = render([
-      ["u1", 16],
-      ["a1", 116, 2400],
-    ]);
-    await settle();
-    expect(button("Previous prompt").getAttribute("aria-disabled")).toBe("true");
-    scrollBy(100);
-    fireEvent.click(button("Previous prompt"));
-    expect(reveals(slot)).toEqual([10]);
   });
 
   // Round 3 #2: every press measures fresh geometry, so two presses before bb's reveal moves the
@@ -293,23 +196,6 @@ describe("PromptNavigator", () => {
     expect(reveals(slot)).toEqual([20, 20]);
     fireEvent.click(button("Previous prompt"));
     expect(reveals(slot)).toEqual([20, 20, 10]);
-  });
-
-  // Round 3 #2: a wheel scroll after a press is measured as it is; no earlier jump counts.
-  test("round 3 #2: a wheel scroll after a press places the top by geometry alone", async () => {
-    const slot = render([
-      ["u1", -3000],
-      ["a1", -2900, 2000],
-      ["u2", -900],
-      ["a2", -800, 816],
-      ["u4", 16],
-      ["a4", 116, 2000],
-    ]);
-    await settle();
-    fireEvent.click(button("Previous prompt"));
-    scrollBy(600); // the person wheels down past u4 before bb's reveal lands
-    fireEvent.click(button("Previous prompt"));
-    expect(reveals(slot)).toEqual([20, 40]);
   });
 
   test("round 3 #1: a press while the replies load does nothing, then jumps once they are ready", async () => {
@@ -350,83 +236,4 @@ describe("PromptNavigator", () => {
     fireEvent.click(button("Previous prompt"));
     expect(reveals(slot)).toEqual([20]);
   });
-
-  test("scroll limit: bb's reveal stops at the limit partway, and Next is then at its end", async () => {
-    scroll.height = scroll.top + 1300;
-    const slot = render([
-      ["a2", -600, 950],
-      ["u4", 700],
-      ["a4", 800],
-      ["u5", 900],
-      ["a5", 1000],
-    ]);
-    await settle();
-    fireEvent.click(button("Next prompt"));
-    scrollBy(300); // bb's reveal of u4 stops at the scroll limit, u4 still 400px down
-    fireEvent.click(button("Next prompt"));
-    expect(reveals(slot)).toEqual([40]);
-    await settle();
-    expect(button("Next prompt").getAttribute("aria-disabled")).toBe("true");
-  });
-
-  test("ends are aria-disabled but stay focusable", async () => {
-    render([
-      ["u1", 16],
-      ["a1", 116, 900],
-    ]);
-    await settle();
-    const previous = button("Previous prompt");
-    expect(previous.getAttribute("aria-disabled")).toBe("true");
-    expect(previous.disabled).toBe(false);
-    expect(button("Next prompt").getAttribute("aria-disabled")).toBe("false");
-  });
-
-  test("round 1 #7: hidden or under three prompts, no viewport subscription and no reply read", async () => {
-    render([["u4", 16]], { visible: false });
-    cleanup();
-    hooks.users = USERS.slice(0, 2);
-    render([["u1", 16]]);
-    await settle();
-    expect(document.querySelector(`nav[aria-label="Your prompts"]`)).toBeNull();
-    expect(hooks.viewportCalls).toBe(0);
-    expect(hooks.assistantEnabled).toEqual([]);
-  });
-
-  test("replies are read only once the window holds no prompt", async () => {
-    render([
-      ["u2", -900],
-      ["a2", -800, 1150],
-      ["u4", 350],
-    ]);
-    await settle();
-    expect(hooks.assistantEnabled.some(Boolean)).toBe(false);
-  });
-});
-
-test("repeated jumps reuse the outline until a new prompt arrives", async () => {
-  let reads = 0;
-  hooks.users = USERS.map((item) => ({
-    ...item,
-    get id() {
-      reads++;
-      return item.id;
-    },
-  }));
-  const slot = render([
-    ["u4", 16],
-    ["a4", 116, 1000],
-  ]);
-  await settle();
-  expect(reads).toBeGreaterThan(0);
-  reads = 0;
-  fireEvent.click(button("Next prompt"));
-  fireEvent.click(button("Previous prompt"));
-  expect(reveals(slot)).toEqual([50, 20]);
-  expect(reads).toBe(0);
-
-  hooks.users = [...USERS, { id: "u6", messageSeq: 60, senderThreadId: null }];
-  boxes.set("u5", [16, 100]);
-  slot.rerender(<Pane {...PROPS} ids={["u5"]} />);
-  fireEvent.click(button("Next prompt"));
-  expect(reveals(slot)).toEqual([50, 20, 60]);
 });

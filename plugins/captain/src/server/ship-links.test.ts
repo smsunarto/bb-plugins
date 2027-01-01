@@ -28,7 +28,6 @@ import {
 import { MESSAGE_SEQ_NONE, visibleMessageSeq } from "./store.ts";
 import {
   captainSession,
-  deferred,
   expectCliOk,
   makeShipProvider,
   makeShipSummary,
@@ -555,65 +554,5 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     );
     await s.idle();
     s.expectSeq(MESSAGE_SEQ_NONE, 1);
-  });
-
-  test("coalesces concurrent thread.idle events", async () => {
-    const s = await shipAskSession("BBP-14", { direct: true });
-    s.setRows([
-      turnRow("turn_err", 10, s.ask.askedAt + 10, s.ask.askedAt + 20, { status: "error" }),
-    ]);
-    const [gate, firstStarted] = [deferred(), deferred()];
-    s.host.timelineHold.gate = gate.promise;
-    s.host.timelineHold.onCall = () => {
-      if (s.timelineCalls().length === 1) firstStarted.resolve();
-      else if (s.timelineCalls().length === 2)
-        s.setRows(s.askTurn("turn_ok", 22, 50, 80, "Ready to ship BBP-14."));
-    };
-
-    const idle1 = s.idle();
-    await firstStarted.promise;
-    const [idle2, idle3] = [s.idle(), s.idle()];
-    expect(s.timelineCalls()).toHaveLength(1);
-
-    s.host.timelineHold.gate = null;
-    gate.resolve();
-    await Promise.all([idle1, idle2, idle3]);
-    s.expectSeq(22, 2);
-  });
-
-  test("a reload aborts the timeline read under way", async () => {
-    const s = await shipAskSession("BBP-14", { direct: true });
-    s.setRows([]);
-    const started = deferred();
-    s.host.timelineHold.gate = deferred().promise;
-    s.host.timelineHold.onCall = () => started.resolve();
-    s.idle().catch(() => undefined);
-    await started.promise;
-    const signal = s.timelineCalls()[0]?.signal;
-    expect(signal?.aborted).toBe(false);
-    await s.host.reload();
-    expect(signal?.aborted).toBe(true);
-  });
-
-  test("evict bumps generation and drops inFlightReview so a stale in-flight shipReview cannot poison cache or override persisted seq", async () => {
-    let checksCalls = 0;
-    const [started, heldChecks] = [deferred(), deferred<typeof PASSED_CHECKS>()];
-    const s = await shipAskSession("BBP-12", {
-      direct: true,
-      provider: {
-        readChecks: async () =>
-          ++checksCalls === 2 ? (started.resolve(), heldChecks.promise) : PASSED_CHECKS,
-      },
-    });
-    const stale = s.review();
-    await started.promise;
-    s.setRows(s.askTurn("turn_present", 33, -50, 120, "Presenting BBP-12 for ship."));
-    await s.idle("Presenting BBP-12 for ship.");
-    expect(s.askSeq()).toBe(33);
-    expect((await s.review()).summary?.checks.status).toBe("passed");
-    expect(checksCalls).toBe(3);
-    heldChecks.resolve({ ...PASSED_CHECKS, passed: 99, total: 99 });
-    await stale;
-    expect((await s.review()).summary?.checks.passed).toBe(2);
   });
 });

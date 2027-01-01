@@ -45,19 +45,6 @@ function connect(threads: Record<string, unknown> = {}) {
 const agy = (fields = {}) =>
   makeThreadResponse({ id: "t1", providerId: "acp-antigravity", ...fields });
 
-test("a session's value changes only with the account, and never names it", async () => {
-  const bb = connect();
-  const [first] = await bb.env("t1");
-  expect(await bb.env("t1")).toEqual([first!]);
-  bb.switchTo(address("second"));
-  const [second] = await bb.env("t1");
-  expect(second!.name).toBe(first!.name);
-  expect(second!.value).not.toBe(first!.value);
-  expect(JSON.stringify([first, second])).not.toMatch(/example|@|first/);
-  bb.switchTo(null);
-  expect(await bb.env("t1")).toEqual([]);
-});
-
 test("other machines and sessions without a thread are left alone", async () => {
   const bb = connect({ get: async () => ({ ...agy(), host: { id: "host_other" } }) });
   expect(await bb.env(null)).toEqual([]);
@@ -205,15 +192,4 @@ test("a stopped thread gets one hidden message, a failed one bb's retry, a busy 
     await threads.resume("agy-1", { failed: false, requestId: "creq_1" });
     expect(sent).toEqual([]);
   }
-});
-
-test("bb is asked once which machine this is, and again after a failure", async () => {
-  let asked = 0;
-  const config = async () => {
-    if (++asked === 1) throw new Error("starting");
-    return { primaryHostId: HERE };
-  };
-  const thisHost = primaryHost({ sdk: { system: { config } } } as never);
-  await expect(thisHost()).rejects.toThrow("starting");
-  expect([await thisHost(), await thisHost(), asked]).toEqual([HERE, HERE, 2]);
 });

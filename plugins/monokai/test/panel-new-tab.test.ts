@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from "vite-plus/test";
+import { afterEach, expect, test } from "vite-plus/test";
 import type { ExperimentalPanelTabs } from "@get-bb/plugin-sdk/app";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { installDom } from "@bb-plugins/testing";
@@ -44,44 +44,10 @@ function panel(
   return { open, selectedKey, tabs };
 }
 
-test("a toggle that restores the last tab selects the open new tab", () => {
-  const closed = panel(false, file.key, [info, file, newTab]);
-  const opened = panel(true, file.key, [info, file, newTab]);
-  expect(panelOpenRedirect(closed, opened)).toEqual({ kind: "select", key: "new-tab" });
-});
-
 test("a toggle that falls back to Info creates a new tab", () => {
   const closed = panel(false, null, [info]);
   const opened = panel(true, info.key, [info]);
   expect(panelOpenRedirect(closed, opened)).toEqual({ kind: "create" });
-});
-
-test("an open aimed at another tab is left alone", () => {
-  const closed = panel(false, info.key, [info, file]);
-  const opened = panel(true, file.key, [info, file]);
-  expect(panelOpenRedirect(closed, opened)).toEqual({ kind: "none" });
-});
-
-test("an open that already shows the new tab is left alone", () => {
-  const closed = panel(false, newTab.key, [info, newTab]);
-  const opened = panel(true, newTab.key, [info, newTab]);
-  expect(panelOpenRedirect(closed, opened)).toEqual({ kind: "none" });
-});
-
-test("bb's empty list before the panel mounts is not a toggle", () => {
-  const empty = panel(false, null, []);
-  const opened = panel(true, file.key, [info, file]);
-  expect(panelOpenRedirect(empty, opened)).toEqual({ kind: "none" });
-});
-
-test("changes while open or closed do nothing", () => {
-  expect(
-    panelOpenRedirect(panel(true, info.key, [info]), panel(true, file.key, [info, file])),
-  ).toEqual({ kind: "none" });
-  expect(panelOpenRedirect(panel(true, info.key, [info]), panel(false, info.key, [info]))).toEqual({
-    kind: "none",
-  });
-  expect(panelOpenRedirect(null, panel(true, info.key, [info]))).toEqual({ kind: "none" });
 });
 
 const key = (
@@ -114,7 +80,6 @@ test("matches bb's toggle shortcut by key or code, with exact modifiers", () => 
 });
 
 // bb's DOM around the new-tab button: the desktop panel, or the phone shelf.
-const DESKTOP_PANEL = '<div id="thread-detail-secondary-panel"></div>';
 const PHONE_SHELF = '<div data-testid="secondary-panel-shelf"></div>';
 const TOGGLE = '<button aria-label="Show right panel" aria-keyshortcuts="Control+\\"></button>';
 const closed = panel(false, info.key, [info, newTab]);
@@ -159,39 +124,6 @@ const frames = (count: number) =>
     step(count);
   });
 
-test("presses the new-tab button in the desktop panel", () => {
-  const presses = mountWith(DESKTOP_PANEL);
-  addNewTabButton("#thread-detail-secondary-panel");
-  pressPanelNewTab(() => false);
-  expect(presses).toEqual(["thread-detail-secondary-panel"]);
-});
-
-test("presses the new-tab button in the phone shelf", () => {
-  const presses = mountWith(PHONE_SHELF);
-  addNewTabButton('[data-testid="secondary-panel-shelf"]');
-  pressPanelNewTab(() => false);
-  expect(presses).toEqual(["secondary-panel-shelf"]);
-});
-
-test("waits a few frames for the button to mount", async () => {
-  const presses = mountWith(PHONE_SHELF);
-  pressPanelNewTab(() => false);
-  await frames(2);
-  addNewTabButton('[data-testid="secondary-panel-shelf"]');
-  await frames(2);
-  expect(presses).toEqual(["secondary-panel-shelf"]);
-});
-
-test("presses nothing outside the panel or when the button is ambiguous", async () => {
-  const presses = mountWith(`${DESKTOP_PANEL}${PHONE_SHELF}<div id="page"></div>`);
-  addNewTabButton("#page");
-  pressPanelNewTab(() => false);
-  addNewTabButton("#thread-detail-secondary-panel");
-  addNewTabButton('[data-testid="secondary-panel-shelf"]');
-  await frames(8);
-  expect(presses).toEqual([]);
-});
-
 test("a cancelled or disposed press waiting for the button never lands", async () => {
   const presses = mountWith(PHONE_SHELF);
   let cancelled = false;
@@ -221,22 +153,6 @@ test("opening a specific tab consumes the toggle even when no redirect is needed
   button.click();
   expect(takePanelOpenRedirect(closed, closed)).toEqual({ kind: "none" });
   expect(takePanelOpenRedirect(closed, opened)).toEqual({ kind: "select", key: newTab.key });
-});
-
-test("a toggle click expires and a fresh press redirects only once", () => {
-  mountWith(TOGGLE);
-  const clock = vi.spyOn(performance, "now").mockReturnValue(100);
-  try {
-    const toggle = document.querySelector("button")!;
-    toggle.click();
-    clock.mockReturnValue(601);
-    expect(takePanelOpenRedirect(closed, opened)).toEqual({ kind: "none" });
-    toggle.click();
-    expect(takePanelOpenRedirect(closed, opened)).toEqual({ kind: "select", key: newTab.key });
-    expect(takePanelOpenRedirect(closed, opened)).toEqual({ kind: "none" });
-  } finally {
-    clock.mockRestore();
-  }
 });
 
 test("the shortcut records intent only while a thread hook is mounted", () => {

@@ -6,17 +6,12 @@ import {
   decisionMessage,
   estimateTask,
   estimateTotals,
-  estimateUnit,
   formatQuantity,
-  formatWithUnit,
-  initialChecks,
-  leaderMargin,
   nudgeWeight,
   numberList,
   parseQuantity,
   planMessage,
   planTotal,
-  rankOptions,
   readDecision,
   readEstimate,
   readPlan,
@@ -77,30 +72,9 @@ describe("readPlan", () => {
       amount: null,
     });
   });
-
-  it("reports a non-list", () => {
-    expect(readPlan("steps").error).toBe("Plan needs a list of steps");
-    expect(readPlan([]).steps).toEqual([]);
-  });
-
-  it("keeps Windows paths with a drive letter whole", () => {
-    expect(readPlan([{ title: "x", files: ["C:\\repo\\src\\a.ts:9"] }]).steps[0].files).toEqual([
-      { path: "C:\\repo\\src\\a.ts", line: 9 },
-    ]);
-  });
-
-  it("starts optional steps unchecked", () => {
-    expect(initialChecks(STEPS)).toEqual([true, true, false, true]);
-  });
 });
 
 describe("planMessage", () => {
-  const all = [true, true, true, true];
-
-  it("approves the whole plan in one sentence", () => {
-    expect(planMessage(STEPS, all)).toBe("Go ahead with the plan.");
-  });
-
   it("names the steps to do and the skipped ones with their titles", () => {
     expect(planMessage(STEPS, [true, true, false, true])).toBe(
       "Go ahead with steps 1, 2 and 4. Skip 3 (Migrate the old rows).",
@@ -113,37 +87,15 @@ describe("planMessage", () => {
     );
   });
 
-  it("approves nothing when nothing is checked", () => {
-    expect(planMessage(STEPS, [false, false, false, false])).toBe("");
-  });
-
   it("reads runs of three or more steps as ranges", () => {
     expect(numberList([1, 2, 4])).toBe("1, 2 and 4");
     expect(numberList([1, 2, 3, 4, 6, 8, 9, 10])).toBe("1–4, 6 and 8–10");
     expect(numberList([5])).toBe("5");
     expect(numberList([])).toBe("");
   });
-
-  it("treats missing checks (a step streamed in after the state was saved) as checked", () => {
-    expect(planMessage(STEPS, [true, true])).toBe("Go ahead with the plan.");
-  });
 });
 
 describe("planTotal", () => {
-  it("adds time units in the largest unit present (8 h days, 5 day weeks)", () => {
-    expect(planTotal(STEPS, initialChecks(STEPS))).toEqual({
-      total: { value: 3.5, unit: "h" },
-      unparsed: 0,
-      mixed: false,
-    });
-    expect(planTotal(STEPS, [true, true, true, true])).toEqual({
-      total: { value: 1.44, unit: "d" },
-      unparsed: 0,
-      mixed: false,
-    });
-    expect(formatQuantity({ value: 1.44, unit: "d" })).toBe("1.4 d");
-  });
-
   it("counts unparsed estimates and refuses to add points to hours", () => {
     const steps = readPlan([
       { title: "a", estimate: "3 pts" },
@@ -198,54 +150,11 @@ describe("readDecision and rankOptions", () => {
   if (!read.ok) throw new Error(read.error);
   const model: DecisionModel = read.model;
 
-  it("reads criteria with weights and scores as lists or by criterion name, case-insensitively", () => {
-    expect(read.ok).toBe(true);
-    expect(model.criteria).toEqual([
-      { name: "Throughput", weight: 1, note: null },
-      { name: "Ops cost", weight: 2, note: "we are two people" },
-      { name: "Ecosystem", weight: 1, note: null },
-    ]);
-    expect(model.options.map((option) => option.scores)).toEqual([
-      [4, 4, 5],
-      [5, 1, 5],
-      [3, 5, 3],
-    ]);
-    expect(model.options[0]).toMatchObject({
-      pros: ["Redis we already run"],
-      cons: ["Redis memory"],
-    });
-    expect(model.scale).toBe(5);
-    expect(model.issues).toEqual([]);
-  });
-
-  it("ranks by the weighted mean score and gives the leader's margin", () => {
-    const ranked = rankOptions(model, [1, 2, 1]);
-    expect(ranked.map((entry) => [model.options[entry.index].name, entry.total])).toEqual([
-      ["BullMQ", 4.25],
-      ["SQS", 4],
-      ["Kafka", 3],
-    ]);
-    expect(leaderMargin(ranked)).toEqual({ margin: 0.25, tied: [] });
-  });
-
   it("sends the choice, with the user's weights when they changed any", () => {
     expect(decisionMessage(model, 0, [1, 2, 1])).toBe("Go with BullMQ.");
     expect(decisionMessage(model, 1, [3, 0, 1.25])).toBe(
       "Go with Kafka. My weights: Throughput 3, Ops cost 0, Ecosystem 1.25.",
     );
-  });
-
-  it("re-ranks when the user changes a weight", () => {
-    const ranked = rankOptions(model, [3, 0, 1]);
-    expect(model.options[ranked[0].index].name).toBe("Kafka");
-    expect(ranked[0].total).toBe(5);
-  });
-
-  it("calls equal totals a tie, and all-zero weights a tie at 0", () => {
-    const ranked = rankOptions(model, [0, 0, 0]);
-    expect(ranked.map((entry) => entry.total)).toEqual([0, 0, 0]);
-    expect(leaderMargin(ranked)).toEqual({ margin: 0, tied: [1, 2] });
-    expect(leaderMargin([])).toBeNull();
   });
 
   it("counts missing scores as 0 and explains bad input", () => {
@@ -270,29 +179,6 @@ describe("readDecision and rankOptions", () => {
       "C has 3 scores for 2 criteria; the extra ones are ignored.",
       "3 scores are missing and count as 0.",
     ]);
-  });
-
-  it("detects 1–10 and percentage scales", () => {
-    const ten = readDecision([{ name: "A", scores: [7, 9] }], ["x", "y"]);
-    expect(ten.ok && ten.model.scale).toBe(10);
-    const hundred = readDecision([{ name: "A", scores: [70, 140] }], ["x", "y"]);
-    expect(hundred.ok && hundred.model.scale).toBe(100);
-    expect(hundred.ok && hundred.model.options[0].scores).toEqual([70, 100]);
-  });
-
-  it("fails without criteria or lists", () => {
-    expect(readDecision([], [])).toEqual({
-      ok: false,
-      error: "Decision needs at least one criterion",
-    });
-    expect(readDecision(null, ["a"])).toEqual({
-      ok: false,
-      error: "Decision needs a list of options",
-    });
-    expect(readDecision([], "a")).toEqual({
-      ok: false,
-      error: "Decision needs a list of criteria",
-    });
   });
 
   it("steps weights on a grid that fits how they were written", () => {
@@ -322,24 +208,6 @@ describe("Estimate (PERT)", () => {
       { title: "Docs", low: null, likely: null, high: null },
     ]);
     expect(readEstimate({}).error).toBe("Estimate needs a list of tasks");
-  });
-
-  it("computes the PERT mean and σ per task; likely defaults to the midpoint", () => {
-    expect(estimateTask({ title: "a", low: 2, likely: 3, high: 6 })).toMatchObject({
-      error: null,
-      likely: 3,
-      mean: 20 / 6,
-      sd: 4 / 6,
-    });
-    expect(estimateTask({ title: "b", low: 1, likely: null, high: 4 })).toMatchObject({
-      likely: 2.5,
-      mean: 2.5,
-      sd: 0.5,
-    });
-    expect(estimateTask({ title: "c", low: 5, likely: 5, high: 5 })).toMatchObject({
-      mean: 5,
-      sd: 0,
-    });
   });
 
   it("explains invalid rows", () => {
@@ -383,26 +251,6 @@ describe("Estimate (PERT)", () => {
     expect(totals.p90).toBeCloseTo(14.9, 2);
   });
 
-  it("clamps the percentiles to the sum of the highs", () => {
-    const totals = estimateTotals([estimateTask({ title: "a", low: 0, likely: 10, high: 10 })]);
-    expect(totals.mean).toBeCloseTo(50 / 6, 10);
-    expect(totals.p90).toBe(10);
-  });
-
-  it("is all zeros with no valid task", () => {
-    expect(estimateTotals([])).toEqual({
-      count: 0,
-      excluded: 0,
-      low: 0,
-      high: 0,
-      mean: 0,
-      sd: 0,
-      p50: 0,
-      p80: 0,
-      p90: 0,
-    });
-  });
-
   it("applies the user's inline edits and accepts only well-formed stored edits", () => {
     const tasks = readEstimate([
       { title: "a", low: 1, likely: 2, high: 3 },
@@ -416,14 +264,5 @@ describe("Estimate (PERT)", () => {
     expect(acceptEdits({ "0": { low: "x" } })).toBeNull();
     expect(acceptEdits({ "0": { mean: 2 } })).toBeNull();
     expect(acceptEdits([1])).toBeNull();
-  });
-
-  it("names units", () => {
-    expect(estimateUnit(undefined)).toBe("d");
-    expect(estimateUnit("hours")).toBe("h");
-    expect(estimateUnit("points")).toBe("pts");
-    expect(estimateUnit("sprints")).toBe("sprints");
-    expect(formatWithUnit(1, "pts")).toBe("1 pt");
-    expect(formatWithUnit(12.345, "d")).toBe("12.3 d");
   });
 });

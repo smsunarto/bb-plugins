@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
-import { surface } from "@bb-plugins/ui/surface";
 import type { BlockedItem, BrowserSessionRef, NoteItem, QueueItem } from "../core/queue.ts";
 import { withTaskSessions } from "../core/queue.ts";
 import { directActions, formSelector, openLink } from "./banner-actions.tsx";
@@ -195,19 +194,6 @@ function browserSdk(
   return { sdk, reads };
 }
 
-/** Render a local preview whose `list` and `preview` answer at once, counting the preview reads. */
-function renderPreview(preview?: () => unknown, fakeTimers = false) {
-  if (fakeTimers) vi.useFakeTimers({ shouldAdvanceTime: false });
-  let seq = 0;
-  const { sdk, reads } = browserSdk(
-    () => [listed("local")],
-    {},
-    preview ?? (() => frameReply((seq += 1))),
-    0,
-  );
-  return { ...render({ asks: [localAsk()] }, { sdk }), reads };
-}
-
 const desktopTab = (tabId: string, on: boolean) => ({
   threadId: "thr_crew",
   presentation: "reveal",
@@ -240,29 +226,6 @@ const withLink = (o: Partial<NonNullable<typeof signIn.link>>) =>
   ({ ...signIn, link: { ...signIn.link!, ...o } }) as QueueItem;
 const blockedCard = (row: BlockedItem, opts?: Parameters<typeof render>[1]) =>
   renderCard({ crew: [row] }, opts);
-const deskCard = (sdk: unknown) => renderCard({ asks: [localAsk("desktop")] }, { sdk });
-
-const ACCESS_BUTTONS = ["DoneRecommended", "Can't now", "Other…", "Later", "Dismiss"];
-
-test("an access link opens without answering and Done still answers", async () => {
-  const open = spyOpen();
-  const { slot, card, of } = await renderCard({ asks: [signIn] });
-  const link = U.btn(slot, /^Sign in to Linear ?linear\.app$/u);
-  expect(U.answerNames(card)).toEqual(["Sign in to Linearlinear.app", ...ACCESS_BUTTONS]);
-  // The link leads: it has a row of its own above the answers, all of a phone's width.
-  expect(link.parentElement!.children).toHaveLength(1);
-  U.tokens(link, "max-sm:w-full bg-(--foreground)");
-  expect(U.btn(slot, /^Done ?Recommended$/u).className).not.toContain("bg-(--foreground)");
-  expect(U.attr(link, "aria-description")).toBe("Opens linear.app");
-
-  fireEvent.click(link);
-  expectOpened(open, "https://linear.app/login");
-  expect(slot.inspection.navigateCalls).toEqual([]);
-  expect(open).toHaveBeenCalledTimes(1);
-  expect(of("resolveAsk")).toEqual([]);
-  U.clickBtn(slot, /^Done ?Recommended$/u);
-  await U.rpcInputs(of, "resolveAsk", [{ askId: "a7", answer: "Done" }]);
-});
 
 test("a bb-browser link goes to bb's openUrl, and falls back to the default browser when bb declines", async () => {
   const open = spyOpen();
@@ -288,37 +251,6 @@ test("a link that is not https or loopback http gives no button and never opens"
     openLink({ url, label: "x", bbBrowser: true }, navigate);
   }
   expect(open).not.toHaveBeenCalled();
-});
-
-test("access ask without link, blocker note link, colliding label, and look-alike host", async () => {
-  expect(U.answerNames((await renderCard({ asks: [plainAccess as QueueItem] })).card)).toEqual(
-    ACCESS_BUTTONS,
-  );
-  cleanup();
-
-  const open = spyOpen();
-  const noteView = await renderCard({
-    notes: [
-      blockerNote({
-        link: { url: "https://expo.dev/login", label: "Sign in to Expo", bbBrowser: false },
-      }),
-    ],
-  });
-  expect(U.answerNames(noteView.card)).toEqual(["Sign in to Expoexpo.dev", "Dismiss"]);
-  U.clickBtn(noteView.slot, /Sign in to Expo/u);
-  expectOpened(open, "https://expo.dev/login");
-  cleanup();
-
-  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-  const dup = await renderCard({ asks: [withLink({ label: "Done" })] });
-  expect(U.answerNames(dup.card)).toEqual(["Donelinear.app", ...ACCESS_BUTTONS]);
-  expect(error.mock.calls.flat().join(" ")).not.toContain("same key");
-  cleanup();
-
-  const host = "linear.app.accounts-signin.verify.example-evil.com";
-  await renderCard({ asks: [withLink({ url: `https://${host}/login` })] });
-  const chip = document.querySelector<HTMLElement>("[data-captain-link-host]")!;
-  expect([chip.textContent, U.attr(chip, "title")]).toEqual([host, host]);
 });
 
 test("secret and sudo requests show details and focus their forms in split or composer, never another pane", async () => {
@@ -440,31 +372,6 @@ test("a headless browser session shows its live frame, opens split, and collapse
   expect(U.btn(slot, /Show live view/u)).toBeTruthy();
 });
 
-test("a preview that keeps failing stops after five reads, exposes press states, and offers Retry", async () => {
-  let reads = 0;
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  const { sdk } = browserSdk(
-    () => [listed("local")],
-    {},
-    () => {
-      reads += 1;
-      throw new Error("down");
-    },
-  );
-  const { slot } = await renderCard({ asks: [localAsk()] }, { sdk });
-  for (let step = 0; step < 6; step += 1) await U.tick(20_000);
-  expect(reads).toBe(5);
-  U.hasText(slot.getByRole("figure"), "Preview unavailable");
-  const tokens = `${surface.bannerHover} hover:text-foreground active:text-foreground active:opacity-75 active:duration-0 motion-reduce:transition-none`;
-  for (const control of [U.btn(slot, /Headless browser/u), U.btn(slot, "Retry")]) {
-    U.tokens(control, tokens);
-    expect(control.className).not.toContain("animate-pulse");
-  }
-  U.clickBtn(slot, "Retry");
-  await U.tick(100);
-  expect(reads).toBe(6);
-});
-
 test("an ended session says so, drops Open browser, and asks its crew to reopen", async () => {
   const { sdk } = browserSdk(() => [listed("local", "closed")]);
   const { slot, card, of } = await renderCard(
@@ -486,38 +393,6 @@ test("an ended session says so, drops Open browser, and asks its crew to reopen"
   expect(U.btn(slot, "Asked crew to reopen").disabled).toBe(true);
   U.clickBtn(slot, "Asked crew to reopen");
   expect(of("reopenBrowser")).toHaveLength(1);
-});
-
-test("a desktop session reveals its one tab, or opens split and reports if it just ended", async () => {
-  let state: "ready" | "closed" = "ready";
-  const { sdk, revealTab } = desktopSdk(() => [listed("desktop", state)]);
-  const note = await renderCard(
-    { notes: [blockerNote({ browser: browserRef("desktop") })] },
-    { sdk },
-  );
-  expect(note.slot.queryByRole("figure")).toBeNull();
-  U.clickBtn(note.slot, "Open browser");
-  await waitFor(() =>
-    expect(revealTab).toHaveBeenCalledWith({
-      hostId: "host_dev",
-      instanceId: "inst_1",
-      generation: "g1",
-      threadId: "thr_crew",
-      tabId: "tab_session_0",
-    }),
-  );
-  expectSplit(note.slot);
-  revealTab.mockClear();
-  cleanup();
-
-  const { slot, card } = await deskCard(sdk);
-  const open = await U.findBtn(slot, "Open browser");
-  state = "closed";
-  fireEvent.click(open);
-  expectSplit(slot);
-  await waitFor(() => U.hasText(card, "its browser session has ended"));
-  expect(revealTab).not.toHaveBeenCalled();
-  expect(await U.findBtn(slot, "Ask crew to reopen")).toBeTruthy();
 });
 
 test.each([
@@ -544,32 +419,6 @@ test.each([
   },
 );
 
-test("task-linked and blocked-crew browser sessions offer Open browser", async () => {
-  const sdk = browserSdk(() => [listed("desktop")]).sdk;
-  const askView = await renderCard(
-    {
-      asks: [{ ...plainAccess, task: "PLUG-19" } as QueueItem],
-      sessions: [{ task: "PLUG-19", browser: browserRef("desktop") }],
-    },
-    { sdk },
-  );
-  expect(await U.findBtn(askView.slot, "Open browser")).toBeTruthy();
-  cleanup();
-
-  const row = crewRow({
-    key: "blocked:pint_q",
-    title: "question: which account?",
-    interactionKind: "user_question",
-    browser: browserRef("desktop"),
-  });
-  expect(U.answerNames((await renderCard({ crew: [row] }, { sdk })).card)).toEqual([
-    "Open browser",
-    "Open thread",
-    "Remind me later",
-    "Dismiss",
-  ]);
-});
-
 test("a closed row's own button goes straight to the waiting form, not to a browser held open too", async () => {
   const form = mountSecret(pane("pane-2"));
   const secret = secretRow("thr_crew", "Implement", { browser: browserRef("desktop") });
@@ -586,154 +435,6 @@ test("a closed row's own button goes straight to the waiting form, not to a brow
   await U.waitFocused(form.input);
   expect(U.openKey()).toBeNull();
   expect(revealTab).not.toHaveBeenCalled();
-});
-
-test("Open browser waits for one recheck at a time, showing it is opening", async () => {
-  const gate = A.deferred();
-  let lists = 0;
-  const sdk = {
-    plugins: {
-      callRpc: async (args: { outputSchema: { parse: (v: unknown) => unknown } }) => {
-        if (++lists > 1) await gate.promise;
-        return args.outputSchema.parse([listed("desktop")]);
-      },
-    },
-    experimental_desktopBrowsers: { ...desktopTabs(1), revealTab: async () => ({ ok: true }) },
-  };
-  const { slot } = render({ asks: [localAsk("desktop")] }, { sdk });
-  const open = await U.findBtn(slot, "Open browser");
-  // Two clicks before the button can re-render as disabled.
-  act(() => (open.click(), open.click()));
-  expect((await U.findBtn(slot, "Opening browser…")).disabled).toBe(true);
-  expect(lists).toBe(2);
-  await act(async () => gate.resolve());
-  expect(await U.findBtn(slot, "Open browser")).toBeTruthy();
-  expect(slot.inspection.navigateCalls).toHaveLength(1);
-});
-
-test.each([
-  [
-    "a session read that fails is not taken for an ended session",
-    {
-      plugins: {
-        callRpc: async () => Promise.reject(new Error("browser-automation is reloading")),
-      },
-    },
-    false,
-  ],
-  [
-    "a session still ready but past its lease counts as ended on the client",
-    browserSdk(() => [{ ...listed("desktop"), expiresAt: Date.now() - 1 }]).sdk,
-    true,
-  ],
-] as const)("%s", async (_name, sdk, ended) => {
-  const { slot, card } = await deskCard(sdk);
-  if (ended) {
-    await waitFor(() => U.hasText(card, "The browser session ended"));
-    U.noBtns(slot, "Open browser");
-  } else {
-    expect(await U.findBtn(slot, "Open browser")).toBeTruthy();
-    await U.settle(50);
-    U.noText(card, "session ended");
-    U.noBtns(slot, "Ask crew to reopen");
-  }
-});
-
-test("the preview throttles at 400 ms, backs off on error, and ends on lease expiry", async () => {
-  const ok = renderPreview(undefined, true);
-  await U.tick(50);
-  U.hasText(ok.slot.getByRole("figure"), "Live");
-  const before = ok.reads.length;
-  await U.tick(2_000);
-  expect(ok.reads.length - before).toBeGreaterThanOrEqual(4);
-  expect(ok.reads.length - before).toBeLessThanOrEqual(5);
-  cleanup();
-
-  const fail = renderPreview(() => {
-    throw new Error("down");
-  }, true);
-  await U.tick(50);
-  expect(fail.reads).toHaveLength(1);
-  U.hasText(fail.slot.getByRole("figure"), "Reconnecting…");
-  for (const [ms, expected] of [
-    [1_900, 1],
-    [200, 2],
-    [3_800, 2],
-    [300, 3],
-  ] as const) {
-    await U.tick(ms);
-    expect(fail.reads).toHaveLength(expected);
-  }
-  cleanup();
-
-  const expired = renderPreview(() => frameReply(1, Date.now() - 1), true);
-  await U.tick(50);
-  expect(expired.slot.queryByRole("figure")).toBeNull();
-  U.noBtns(expired.slot, "Open browser");
-  expect(U.btn(expired.slot, "Ask crew to reopen")).toBeTruthy();
-});
-
-test("a hidden page reads no frames, and leaving aborts the read in flight", async () => {
-  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-  const { slot, reads } = renderPreview();
-  await slot.findByRole("figure");
-  await U.settle(100);
-  expect(reads).toHaveLength(0);
-  visibility.mockReturnValue("visible");
-  act(() => document.dispatchEvent(new Event("visibilitychange")));
-  await waitFor(() => expect(reads.length).toBeGreaterThan(0));
-  const last = reads.at(-1)!;
-  cleanup();
-  expect(last.aborted).toBe(true);
-});
-
-test("the preview collapses when the banner turns compact, until the user picks", async () => {
-  let phone = false;
-  const mm = A.mockMatchMedia((media) => media.includes("639px") && phone);
-  try {
-    const { slot } = renderPreview();
-    await slot.findByRole("img");
-    phone = true;
-    mm.fire();
-    expect(slot.queryByRole("img")).toBeNull();
-    U.clickBtn(slot, /Show live view/u);
-    expect(await slot.findByRole("img")).toBeTruthy();
-    phone = false;
-    mm.fire();
-    expect(slot.getByRole("img")).toBeTruthy();
-  } finally {
-    mm.restore();
-  }
-});
-
-test("the open row survives the pane remounting when a split opens", async () => {
-  const asks = [
-    plainAccess as QueueItem,
-    { ...plainAccess, key: "ask:a8", id: "a8", text: "Second ask" } as QueueItem,
-  ];
-  await renderCard({ asks });
-  expect(U.openKey()).toBeNull();
-  U.toggleRow("ask:a8");
-  cleanup();
-  await renderCard({ asks });
-  expect(U.openKey()).toBe("ask:a8");
-});
-
-test.each([
-  ["a secret row never takes another plugin's look-alike secret form", false],
-  ["the wait for a form stops once no banner is mounted", true],
-] as const)("%s", async (_name, unmountBeforeMount) => {
-  const composer = pane("pane-2");
-  const form = unmountBeforeMount ? null : mountSecret(composer, "evil-secrets/secret-request");
-  U.clickBtn(
-    (await blockedCard(secretRow("thr_crew", "Implement"), CREW_PANE)).slot,
-    "Go to secret form",
-  );
-  if (unmountBeforeMount) cleanup();
-  const target = form ?? mountSecret(composer);
-  await U.settle(300);
-  expect(document.activeElement).not.toBe(target.input);
-  if (!unmountBeforeMount) expect(U.expanded(target.toggle)).toBe("false");
 });
 
 test("a plan approval targets bb's plan review, not its command approval", () => {

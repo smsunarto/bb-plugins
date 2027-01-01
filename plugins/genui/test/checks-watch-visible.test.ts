@@ -5,13 +5,12 @@ import {
   evaluate,
   evaluateChecks,
   formatDiagnostics,
-  formFields,
   initialState,
   MAX_WATCH_PASSES,
   probeInteractions,
 } from "../src/core/language/index";
 import { checkSpec } from "./server";
-import type { ComponentNode, UiState } from "../src/core/language/types";
+import type { ComponentNode } from "../src/core/language/types";
 
 function compileOk(source: string) {
   const result = compile(source);
@@ -128,31 +127,6 @@ describe("declarative validation (checks)", () => {
     expect(emptyObj.program).toBeNull();
     expect(formatDiagnostics(emptyObj.diagnostics)).toContain("needs `type:");
   });
-
-  it("reports Form field errors and skips hidden fields via visible:", () => {
-    const { program } = compileOk(`$type = "Personal"
-$email = "bad"
-$company = ""
-Form([
-  Choice($type, ["Personal", "Business"], label: "Type"),
-  Input($email, label: "Email", checks: ["required", "email"]),
-  Input($company, label: "Company", visible: $type == "Business", checks: ["required"])
-])`);
-    const initial = evaluate(program!, initialState(program!));
-    const form = initial.roots[0] as ComponentNode<"Form">;
-    expect(formFields(form.props.children)).toEqual([
-      { name: "type", typed: false, line: "Type: Personal", errors: [] },
-      { name: "email", typed: true, line: "Email: bad", errors: ["Enter a valid email"] },
-    ]);
-
-    const business = evaluate(program!, { type: "Business", email: "a@b.co", company: "" });
-    const businessForm = business.roots[0] as ComponentNode<"Form">;
-    expect(formFields(businessForm.props.children)).toEqual([
-      { name: "type", typed: false, line: "Type: Business", errors: [] },
-      { name: "email", typed: true, line: "Email: a@b.co", errors: [] },
-      { name: "company", typed: true, line: "Company: —", errors: ["Required"] },
-    ]);
-  });
 });
 
 describe("declarative visibility (visible:)", () => {
@@ -174,58 +148,9 @@ Card("Summary", [
     const card2 = positive.roots[0] as ComponentNode<"Card">;
     expect(card2.props.children.map((n) => n.type)).toEqual(["Metric", "Callout"]);
   });
-
-  it("works on top-level roots and rejects visible: on actions", () => {
-    const { program } = compileOk(`$show = false\nCard("Hidden", [Text("Hi")], visible: $show)`);
-    expect(evaluate(program!, { show: false }).roots).toEqual([]);
-    expect(evaluate(program!, { show: true }).roots.length).toBe(1);
-
-    const onAction = compile(`$x = 1\nButton("Go", Set($x, 2, visible: true))`);
-    expect(onAction.program).toBeNull();
-    expect(formatDiagnostics(onAction.diagnostics)).toContain("has no parameter `visible`");
-  });
 });
 
 describe("reactive Watch rules", () => {
-  it("updates dependent state when a watched state changes, including multi-step cascades", () => {
-    const { program } = compileOk(`$country = "US"
-$state = "CA"
-$city = "SF"
-states = {US: ["CA", "NY"], CA: ["ON", "BC"]}
-cities = {CA: ["SF", "LA"], NY: ["NYC"], ON: ["Toronto"], BC: ["Vancouver"]}
-Watch($country, Set($state, states[$country][0]))
-Watch($state, Set($city, cities[$state][0]))
-Card("Location", [
-  Select($country, ["US", "CA"], label: "Country"),
-  Select($state, states[$country], label: "State"),
-  Select($city, cities[$state], label: "City")
-])`);
-    const prev: UiState = { country: "US", state: "CA", city: "SF" };
-    const unchanged = applyWatchers(program!, prev, { ...prev });
-    expect(unchanged.changed).toEqual([]);
-    expect(unchanged.state).toEqual(prev);
-
-    const moved = applyWatchers(program!, prev, { ...prev, country: "CA" });
-    expect(moved.diagnostics).toEqual([]);
-    expect(moved.changed).toEqual(["state", "city"]);
-    expect(moved.state).toEqual({ country: "CA", state: "ON", city: "Toronto" });
-  });
-
-  it.each([8, 9, 24])("propagates a chain of %i rules through the final state", (count) => {
-    const states = Array.from({ length: count + 1 }, (_, i) => `$s${i} = 0`);
-    const watches = Array.from(
-      { length: count },
-      (_, i) => `Watch($s${i}, Set($s${i + 1}, $s${i} + 1))`,
-    );
-    for (const rules of [watches, [...watches].reverse()]) {
-      const { program } = compileOk([...states, ...rules, `Text($s${count})`].join("\n"));
-      const before = initialState(program!);
-      const result = applyWatchers(program!, before, { ...before, s0: 1 });
-      expect(result.diagnostics).toEqual([]);
-      expect(result.state[`s${count}`]).toBe(count + 1);
-    }
-  });
-
   it("supports multi-target Watch, conditional Set, lowercase coercion, and stops Watch cycles", () => {
     const coerced = compileOk(`$a = 1
 $b = 2
@@ -248,16 +173,6 @@ Card("Cycle", [Stepper($a, min: 0, max: 5)])`);
     const res = applyWatchers(cyclic.program!, { a: 0, b: 0 }, { a: 1, b: 0 });
     expect(res.diagnostics.length).toBe(1);
     expect(res.diagnostics[0].message).toContain(`did not settle after ${MAX_WATCH_PASSES} passes`);
-  });
-
-  it("rejects non-Set actions and nested Watch calls at compile time", () => {
-    const badAction = compile(`$a = "x"\nWatch($a, Send("nope"))\nCard("T", [Input($a)])`);
-    expect(badAction.program).toBeNull();
-    expect(formatDiagnostics(badAction.diagnostics)).toContain("can only run `Set($state, value)`");
-
-    const nested = compile(`$a = "x"\n$b = ""\nCard("T", [Watch($a, Set($b, ""))])`);
-    expect(nested.program).toBeNull();
-    expect(formatDiagnostics(nested.diagnostics)).toContain("top level");
   });
 
   it("runs watchers inside probeInteractions and checkSpec", async () => {

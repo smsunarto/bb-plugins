@@ -8,7 +8,7 @@ import type { PluginCommandRegistration, PluginCommandShortcut } from "@get-bb/p
 import { loadPluginApp } from "@get-bb/plugin-sdk/testing/app";
 
 /** The README's single-key bindings, by command id. */
-export const README_BINDINGS: Readonly<Record<string, PluginCommandShortcut>> = {
+const README_BINDINGS: Readonly<Record<string, PluginCommandShortcut>> = {
   "show-hints": { key: "f" },
   "new-thread": { key: "n" },
   home: { key: "h" },
@@ -71,9 +71,6 @@ const app = (await loadPluginApp(() => import("../../src/app/app.tsx"))) as unkn
   commandPaletteActions: ReadonlyArray<PluginCommandRegistration & { target: string }>;
 };
 const commands = app.commandPaletteActions.filter((command) => command.target === "app");
-
-/** The vimium commands app.tsx registered, by id. */
-export const registeredCommandIds: readonly string[] = commands.map((command) => command.id);
 
 window.addEventListener("keydown", (event) => {
   if (event.defaultPrevented || event.isComposing || event.repeat) return;

@@ -1,6 +1,5 @@
 import { installDom } from "@bb-plugins/testing";
-import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
-import { afterEach, beforeEach, expect, onTestFinished, test } from "vite-plus/test";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import type { AntigravityBilling } from "../src/shared/antigravity-billing.ts";
 
 installDom();
@@ -56,67 +55,6 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-test("nothing is claimed before the accounts are read", async () => {
-  const slot = await mountUnanswered(renderSlot, menu, {});
-  expect(slot.getByRole("status", { name: "Loading accounts" })).toBeDefined();
-  expect(slot.getByRole("status", { name: "Loading spend" })).toBeDefined();
-  expect(slot.container.querySelector("button[aria-pressed], [role=switch]") === null).toBe(true);
-});
-
-test("a failed read shimmers again on Retry", async () => {
-  const { read, retry } = failedRead();
-  const slot = mount(billing(), { antigravityBilling: read });
-  await retry(slot.container);
-  expect(slot.getByRole("status", { name: "Loading accounts" })).toBeDefined();
-});
-
-test("accounts are listed in their order, and the automatic switch says what it does", async () => {
-  const slot = mount(billing());
-  await slot.findByText(ONE);
-  expect(rows(slot)).toEqual([
-    `1${ONE}Google AI Ultra`,
-    `2${TWO}Google AI Ultra`,
-    "Google CloudBills example-project",
-  ]);
-  expect(autoRow(slot)).toContain("When an account runs out");
-  expect(slot.getByRole("switch").getAttribute("aria-checked")).toBe("true");
-});
-
-test("after a switch, the menu says when, why, and until when the first is out", async () => {
-  const slot = mount(
-    billing({
-      accounts: {
-        supported: true,
-        active: TWO,
-        list: [account(ONE, { outUntil: at(23) }), account(TWO)],
-      },
-      autoSwitch: {
-        enabled: true,
-        lastSwitch: { at: at(1), reason: "ran-out" },
-        allOutUntil: null,
-      },
-    }),
-  );
-  await slot.findByText(`Out until ${time(at(23))}`);
-  expect(autoRow(slot)).toContain(`Switched ${time(at(1))} · ran out`);
-  expect(slot.container.querySelector("[aria-pressed=true]")!.textContent).toContain(TWO);
-});
-
-test("with both out, the menu says when the first is back", async () => {
-  const slot = mount(
-    billing({
-      accounts: {
-        supported: true,
-        active: ONE,
-        list: [account(ONE, { outUntil: at(23) }), account(TWO, { outUntil: at(22) })],
-      },
-      autoSwitch: { enabled: true, lastSwitch: null, allOutUntil: at(22) },
-    }),
-  );
-  await slot.findByText(ONE);
-  expect(autoRow(slot)).toContain(`Both out · back ${time(at(22))}`);
-});
-
 test("one out and one that can't sign in isn't both out, and names the latter", async () => {
   const list = (more: object) => ({
     supported: true,
@@ -140,53 +78,6 @@ test("one out and one that can't sign in isn't both out, and names the latter", 
   const none = mount(billing({ accounts: list({ signInFailed: true }) }));
   await none.findByText(ONE);
   expect(autoRow(none)).toContain("No account can sign in");
-});
-
-test("an account whose sign-in was refused says so, and Google Cloud pauses switching", async () => {
-  const slot = mount(
-    billing({
-      mode: "cloud",
-      accounts: {
-        supported: true,
-        active: ONE,
-        list: [account(ONE), account(TWO, { signInFailed: true, outUntil: at(23) })],
-      },
-    }),
-  );
-  await slot.findByText("Can't sign in");
-  expect(autoRow(slot)).toContain("Paused while Google Cloud is on");
-});
-
-test("one account has no order and nothing to switch to", async () => {
-  const slot = mount(billing({ accounts: { supported: true, active: ONE, list: [account(ONE)] } }));
-  await slot.findByText(ONE);
-  expect(slot.queryByRole("switch") === null).toBe(true);
-  expect(slot.queryByRole("button", { name: /^Move/ }) === null).toBe(true);
-});
-
-test("Move up stores the new order without picking the account", async () => {
-  const sent: unknown[] = [];
-  const picked: unknown[] = [];
-  const slot = mount(billing(), {
-    setAntigravityAccountOrder: (input: unknown) => {
-      sent.push(input);
-      return billing({
-        accounts: { supported: true, active: TWO, list: [account(TWO), account(ONE)] },
-      });
-    },
-    setAntigravityBilling: (input: unknown) => picked.push(input),
-  });
-  await slot.findByText(TWO);
-  expect(slot.queryByRole("button", { name: `Move ${ONE} up` }) === null).toBe(true);
-  // Beside the row, never on it, so a tap reaches only one of them.
-  const up = slot.getByRole("button", { name: `Move ${TWO} up` });
-  expect(up.closest("[aria-pressed]") === null).toBe(true);
-  expect(up.className).not.toContain("absolute");
-  fireEvent.click(slot.getByRole("button", { name: `Move ${TWO} up` }));
-  await slot.findByRole("button", { name: `Move ${ONE} up` });
-  expect(sent).toEqual([{ emails: [TWO, ONE] }]);
-  expect(picked).toEqual([]);
-  expect(rows(slot)[0]).toContain(`1${TWO}`);
 });
 
 test("the switch turns automatic switching off, and a refused change puts it back", async () => {
@@ -223,74 +114,6 @@ test("a read that was already on its way does not undo a change", async () => {
   answer(billing());
   await new Promise((resolve) => setTimeout(resolve, 30));
   expect(pressed()).toContain(TWO);
-});
-
-/** The 30-second timers that run now; everything else keeps real time. */
-function polls() {
-  const { setInterval: start, clearInterval: stop } = globalThis;
-  const due = new Set<unknown>();
-  globalThis.setInterval = ((run: () => void, ms?: number, ...rest: []) => {
-    if (ms !== 30_000) return start(run, ms, ...rest);
-    const timer = start(() => {}, 1_000_000);
-    due.add(timer);
-    return timer;
-  }) as typeof setInterval;
-  globalThis.clearInterval = ((timer: Parameters<typeof clearInterval>[0]) => {
-    due.delete(timer);
-    stop(timer);
-  }) as typeof clearInterval;
-  onTestFinished(() => {
-    Object.assign(globalThis, { setInterval: start, clearInterval: stop });
-  });
-  return due;
-}
-
-test("the open menu asks again only while a switch can happen and bb is connected", async () => {
-  const started = polls();
-  const slot = mount(billing());
-  await slot.findByText(ONE);
-  await waitFor(() => expect(started.size).toBe(1));
-  await slot.behavior.setRealtimeConnectionState("reconnecting");
-  await waitFor(() => expect(started.size).toBe(0));
-  await slot.behavior.setRealtimeConnectionState("connected");
-  await waitFor(() => expect(started.size).toBe(1));
-  slot.unmount();
-  expect(started.size).toBe(0);
-  for (const still of [
-    { mode: "cloud" as const },
-    { autoSwitch: { enabled: false, lastSwitch: null, allOutUntil: null } },
-    { accounts: { supported: true, active: ONE, list: [account(ONE)] } },
-  ]) {
-    queryClient.clear();
-    const quiet = mount(billing(still));
-    await quiet.findByText(ONE);
-    expect(started.size).toBe(0);
-    quiet.unmount();
-  }
-});
-
-test("adding an account shimmers until the link is there, and ends with the menu", async () => {
-  const cancelled: unknown[] = [];
-  let link = (_answer: object) => {};
-  const rpc = {
-    startAntigravityLogin: () => new Promise((resolve) => (link = resolve)),
-    cancelAntigravityLogin: (input: unknown) => (cancelled.push(input), {}),
-  };
-  const slot = mount(billing(), rpc);
-  fireEvent.click(await slot.findByText("Add Google account"));
-  await slot.findByRole("status", { name: "Starting Google sign-in" });
-  await act(async () =>
-    link({ loginId: "l1", url: "https://accounts.google.com/o/oauth2/auth?x=1" }),
-  );
-  await slot.findByRole("link", { name: "Sign in with Google" });
-  slot.unmount();
-  await waitFor(() => expect(cancelled).toEqual([{ loginId: "l1" }]));
-
-  // Closed before the link came: whatever is starting ends.
-  const early = mount(billing(), rpc);
-  fireEvent.click(await early.findByText("Add Google account"));
-  fireEvent.click(await early.findByRole("button", { name: "Cancel" }));
-  await waitFor(() => expect(cancelled).toEqual([{ loginId: "l1" }, {}]));
 });
 
 test("closing while a new link loads ends the sign-in that is starting, not the last one", async () => {

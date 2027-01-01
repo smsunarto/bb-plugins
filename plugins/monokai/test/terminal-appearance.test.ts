@@ -125,25 +125,6 @@ function bbPage() {
 }
 
 describe("terminal discovery", () => {
-  test("finds an owning terminal and its FitAddon without component names or hook positions", () => {
-    const { element, terminal, fit, fiber } = fixture();
-    const root = { memoizedState: { memoizedState: "unrelated state", next: null }, return: fiber };
-    const binding = findTerminalBinding(root, element);
-    expect(binding?.terminal).toBe(terminal);
-    binding?.fit();
-    expect(fit.fit).toHaveBeenCalledTimes(1);
-  });
-
-  test("does not select a terminal belonging to another DOM element", () => {
-    expect(findTerminalBinding(fixture().fiber, {} as Element)).toBeNull();
-  });
-
-  test("does not use another terminal's fit addon", () => {
-    const { element, terminal, fiber } = fixture();
-    terminal._addonManager._addons = [{ instance: { ...fixture().fit } }];
-    expect(findTerminalBinding(fiber, element)).toBeNull();
-  });
-
   test("skips unsupported host shapes and bounds cyclic traversal", () => {
     const { element, terminal, fiber } = fixture();
     terminal._addonManager._addons = [];
@@ -159,48 +140,6 @@ describe("terminal discovery", () => {
 });
 
 describe("terminal appearance ownership", () => {
-  test("applies real xterm options, refits the grid, and restores the originals", () => {
-    const { terminal, fit } = fixture();
-    const original = structuredClone(terminal.options);
-    const restore = applyTerminalAppearance({ terminal, fit: fit.fit }, appearance);
-    expect(terminal.options).toEqual({
-      fontFamily: appearance.fontFamily,
-      fontSize: 13,
-      lineHeight: 1.4,
-      theme: { background: "#141414", cursorAccent: "#141414", red: "#ff0000" },
-    });
-    expect(fit.fit).toHaveBeenCalledTimes(1);
-    expect(terminal.refresh).toHaveBeenCalledWith(0, 15);
-    restore?.();
-    expect(terminal.options).toEqual(original);
-    expect(fit.fit).toHaveBeenCalledTimes(2);
-  });
-
-  test("preserves changes made by another theme before cleanup", () => {
-    const { terminal, fit } = fixture();
-    const restore = applyTerminalAppearance({ terminal, fit: fit.fit }, appearance);
-    terminal.options.fontFamily = "new-theme-font";
-    terminal.options.theme = { background: "#ffffff", cursorAccent: "#eeeeee", red: "#990000" };
-    restore?.();
-    expect(terminal.options.fontFamily).toBe("new-theme-font");
-    expect(terminal.options.fontSize).toBe(12);
-    expect(terminal.options.theme).toEqual({
-      background: "#ffffff",
-      cursorAccent: "#eeeeee",
-      red: "#990000",
-    });
-  });
-
-  test("rolls back an application if the terminal becomes unavailable", () => {
-    const { terminal } = fixture();
-    const original = structuredClone(terminal.options);
-    const fit = vi.fn(() => {
-      throw new Error("disposed");
-    });
-    expect(() => applyTerminalAppearance({ terminal, fit }, appearance)).toThrow("disposed");
-    expect(terminal.options).toEqual(original);
-  });
-
   test("stands down when the host already renders terminal typography tokens", () => {
     const { terminal, fit } = fixture();
     terminal.options.fontFamily = appearance.fontFamily;

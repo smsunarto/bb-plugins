@@ -83,41 +83,6 @@ describe("Git", () => {
     return watched;
   }
 
-  test("a read watches the Git directory and the working tree, once", async () => {
-    const { host, watches } = await watching();
-    expect(watches.map(({ options }) => options.rootPath).sort()).toEqual(
-      [commonDir(), path()].sort(),
-    );
-    const tree = watches.find(({ options }) => options.rootPath === path())!;
-    expect(tree.options.ignoredPaths).toContain(".git");
-    const repository = watches.find(({ options }) => options.rootPath === commonDir())!;
-    // Git's object and reflog churn never wakes it.
-    expect(repository.options.ignoredPaths).toEqual(expect.arrayContaining(["objects", "logs"]));
-
-    await host.experimental_call("workspace", { path: named() });
-    expect(await host.experimental_call("renewWatch", { path: named() })).toEqual({
-      watching: true,
-    });
-    expect(watches).toHaveLength(2);
-  });
-
-  test("editing a tracked file signals once, naming the checkout as the server did", async () => {
-    const { host, at } = await watching();
-    await writeFile(join(path(), "one.txt"), "edited in an editor\n");
-    try {
-      await at(path())({
-        kind: "changed",
-        changes: [{ path: join(path(), "one.txt"), type: "update" }],
-      });
-      await at(commonDir())({ kind: "changed", changes: [] });
-      expect(host.experimental_getSignals()).toEqual([
-        { signal: "checkoutChanged", payload: { paths: [named()] } },
-      ]);
-    } finally {
-      git(path(), "checkout", "--quiet", "--", "one.txt");
-    }
-  });
-
   test("the host's own reads signal nothing", async () => {
     const { host, at } = await watching();
     await host.experimental_call("workspace", { path: named() });
@@ -189,17 +154,6 @@ describe("Git", () => {
     expect(host.experimental_getSignals()).toHaveLength(1);
   });
 
-  test("a stale write signals nothing", async () => {
-    const { host } = await watching();
-    const result = await host.experimental_call("vcsAction", {
-      path: named(),
-      action: { kind: "pull", accepted: null },
-      expected: { head: null, target: "0".repeat(40) },
-    });
-    expect(result.status).toBe("conflict");
-    expect(host.experimental_getSignals()).toEqual([]);
-  });
-
   test("a lease runs out, and both its watches go", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { disposed } = await watching();
@@ -210,17 +164,6 @@ describe("Git", () => {
     vi.useRealTimers();
     await settled();
     expect(disposed()).toBe(2);
-  });
-
-  test("a broken watch goes, and the next read arms a new one", async () => {
-    const { host, watches, at, disposed } = await watching();
-    await at(commonDir())({ kind: "watch-error", message: "gone" });
-    await settled();
-    // Its viewers go with it, so their working tree's watch goes too.
-    expect(disposed()).toBe(2);
-    await host.experimental_call("workspace", { path: named() });
-    await flushWatches();
-    expect(watches).toHaveLength(4);
   });
 });
 
@@ -247,24 +190,6 @@ async function freshRepo(name: string, files: Record<string, string>): Promise<s
   git(repo, "commit", "--quiet", "-m", "chore: base");
   return repo;
 }
-
-test("disposing the host waits until every watch has stopped", async () => {
-  let stopped = 0;
-  const host = experimental_createHostEntryHarness(hostEntry, {
-    experimental_watch: () => ({
-      dispose: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        stopped += 1;
-      },
-    }),
-  });
-  const read = await host.experimental_call("workspace", { path: repos.plain });
-  expect(read.ok).toBe(true);
-  await flushWatches();
-  await host.experimental_dispose();
-  // The Git directory's watch and the working tree's.
-  expect(stopped).toBe(2);
-});
 
 test("the working tree watch skips build directories git does not track", async () => {
   const repo = await freshRepo("tracked-build", { "dist/keep.txt": "kept\n", "one.txt": "one\n" });

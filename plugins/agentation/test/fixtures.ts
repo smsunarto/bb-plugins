@@ -1,6 +1,6 @@
 import { installDom } from "@bb-plugins/testing";
 
-import type { Annotation, StoredAnnotation } from "../lib/afs.ts";
+import type { StoredAnnotation } from "../lib/afs.ts";
 
 /** Install jsdom with Radix-compatible Event constructors and a matchMedia stub. */
 export function installAgentationDom(): void {
@@ -21,19 +21,6 @@ export function installAgentationDom(): void {
       removeListener() {},
       dispatchEvent: () => false,
     }) as MediaQueryList;
-}
-
-export function makeAnnotation(overrides: Partial<Annotation> = {}): Annotation {
-  return {
-    id: "ann_1",
-    comment: "The label wraps at 320px",
-    elementPath: "body > main > button.cta",
-    timestamp: 1_760_000_000_000,
-    x: 40,
-    y: 200,
-    element: "button",
-    ...overrides,
-  } as Annotation;
 }
 
 export function makeStoredAnnotation(

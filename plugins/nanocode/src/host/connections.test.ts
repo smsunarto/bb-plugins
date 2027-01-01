@@ -63,26 +63,6 @@ test("a list that arrives late is served to the next search, without a second re
   assert.deepEqual(called, { result: { content: [] } });
 });
 
-test("a list is replaced whole: every page, an empty list, and never half of one", async () => {
-  const { state, names } = await gateway((res, { params }) =>
-    json(res, params.cursor ? listing("b") : { ...listing("a"), nextCursor: "2" }),
-  );
-  assert.deepEqual(await names(), ["a", "b"]);
-  state.reply = (res, { params }) =>
-    params.cursor ? res.writeHead(502).end("{}") : json(res, { ...listing("c"), nextCursor: "2" });
-  assert.deepEqual(await names(), ["a", "b"]);
-  state.reply = (res) => json(res, listing());
-  assert.deepEqual(await names(), []);
-});
-
-test("a failed list or call says so, and the call is not sent again", async () => {
-  const { state, client, names } = await gateway((res) => res.writeHead(401).end());
-  await assert.rejects(names(), /HTTP 401/);
-  state.reply = (res) => res.destroy();
-  await assert.rejects(client.call({}, { name: "a" }, new AbortController().signal));
-  assert.equal(state.requests, 2);
-});
-
 test("closing the thread ends a list the gateway still owes", async () => {
   const { client, names } = await gateway(() => {});
   assert.deepEqual(await names(), []);

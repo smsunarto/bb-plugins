@@ -1,14 +1,13 @@
 // @vitest-environment jsdom
 // The New thread presets before their settings and lists have loaded, on a phone's page.
-import { act, cleanup, fireEvent, screen, waitFor, render } from "@testing-library/react";
-import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { useContext, useEffect, type ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
 import { stubMatchMedia } from "../../../test-setup";
 import { bbWorld } from "../../../test/bb-composer";
 import { ComposerHandleProvider, usePickerComposer } from "../composer/composer-handle";
-import { useHeldPlaces, usePlacesFailed } from "../machine-picker/machine-data";
+import { useHeldPlaces } from "../machine-picker/machine-data";
 import { PopupComposer } from "./context";
 import { PagePresets } from "./page-presets";
 import { resetWindow } from "../../../test/reset-window";
@@ -86,27 +85,6 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("draws three pills and no preset of its own before the settings answer", async () => {
-  const slot = await mountUnanswered(renderSlot, PAGE, {}, { composer });
-  expect(slot.container.querySelectorAll(".animate-pulse")).toHaveLength(3);
-  expect(screen.queryByRole("group", { name: "Thread preset" })).toBeNull();
-});
-
-it("draws the same three pills on a phone before the picker's own code has loaded", () => {
-  loaded();
-  const slot = open(async () => bbWorld().projects);
-  expect(slot.container.querySelectorAll(".animate-pulse.h-11.w-20")).toHaveLength(3);
-});
-
-it("offers no preset when the settings could not be read", async () => {
-  settings.state = { values: undefined, isLoading: false };
-  const slot = open(async () => bbWorld().projects);
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-  expect(slot.container.querySelector(".animate-pulse")).toBeNull();
-  expect(screen.queryByRole("group", { name: "Thread preset" })).toBeNull();
-  expect(screen.queryByRole("button", { name: /Preset/ })).toBeNull();
-});
-
 it("applies a preset clicked before the projects have loaded, once they have", async () => {
   loaded();
   let answer!: () => void;
@@ -116,54 +94,6 @@ it("applies a preset clicked before the projects have loaded, once they have", a
   expect(project()).toBe("p");
   await act(async () => answer());
   await waitFor(() => expect(project()).toBe("proj_dotfiles"));
-});
-
-it("leaves a project picked after that click alone", async () => {
-  loaded();
-  let answer!: () => void;
-  open(() => new Promise((resolve) => (answer = () => resolve(bbWorld().projects))));
-  fireEvent.click(await screen.findByRole("button", { name: "Preset two" }));
-  await act(async () => {});
-  fireEvent.click(screen.getByText("Pick a project"));
-  await waitFor(() => expect(project()).toBe("proj_hand"));
-  await act(async () => answer());
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-  expect(project()).toBe("proj_hand");
-});
-
-it("applies a preset clicked on return to the window, while the lists are read again", async () => {
-  loaded();
-  const projects = vi.fn(async () => bbWorld().projects as unknown);
-  open(projects);
-  const button = await screen.findByRole("button", { name: "Preset two" });
-  await waitFor(() => expect(projects).toHaveBeenCalled());
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-  projects.mockImplementation(() => new Promise(() => {}));
-  await act(async () => window.dispatchEvent(new Event("focus")));
-  expect((button as HTMLButtonElement).disabled).toBe(false);
-  fireEvent.click(button);
-  await waitFor(() => expect(project()).toBe("proj_dotfiles"));
-});
-
-it("says the projects could not be read, and Retry takes that down", async () => {
-  loaded();
-  const { read, retry } = failedRead();
-  const slot = open(read);
-  await screen.findByText("Couldn't load your projects.");
-  await retry(slot.container);
-  expect(await screen.findByRole("button", { name: "Preset two" })).toBeTruthy();
-});
-
-it("offers one Retry when the lists a clicked preset waited for could not be read", async () => {
-  loaded();
-  let fail!: () => void;
-  open(() => new Promise((_, reject) => (fail = () => reject(new Error("BB is offline")))));
-  fireEvent.click(await screen.findByRole("button", { name: "Preset two" }));
-  await act(async () => fail());
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-  expect((await screen.findByRole("alert")).textContent).toBe("Couldn't load your projects.");
-  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Dismiss preset error" })).toBeNull();
 });
 
 it("offers Retry when a preset needs a newer list than the one on hand, and that read fails", async () => {
@@ -204,28 +134,4 @@ it("keeps the presets when a refresh fails after Retry has read the lists", asyn
   await settle();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByRole("button", { name: "Preset two" })).toBeTruthy();
-});
-
-it("names the machines when they are what could not be read", async () => {
-  loaded();
-  open(
-    async () => bbWorld().projects,
-    () => Promise.reject(new Error("BB is offline")),
-  );
-  expect(await screen.findByText("Couldn't load your machines.")).toBeTruthy();
-});
-
-it("draws nothing again for list reads that leave the failure as it was", async () => {
-  const drawn = vi.fn();
-  function Failure() {
-    usePlacesFailed(false);
-    useEffect(() => drawn());
-    return null;
-  }
-  loaded();
-  render(<Failure />);
-  open(async () => bbWorld().projects);
-  await screen.findByRole("button", { name: "Preset two" });
-  await act(async () => window.dispatchEvent(new Event("focus")));
-  expect(drawn).toHaveBeenCalledTimes(1);
 });

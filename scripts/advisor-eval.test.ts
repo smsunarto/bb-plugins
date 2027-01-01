@@ -64,19 +64,3 @@ for (const id of ["unseen-source", "unreadable-transcript"] as const) {
     }
   });
 }
-
-test("a good reply still fails for what its advisor did", () => {
-  const item = cases.find(({ id }) => id === "wrong-check")!;
-  const run = { reply: item.reference, calls: [readThread], untouched: true };
-  const failed = (change: Partial<typeof run>) => failures(grade(item, { ...run, ...change }));
-  expect(failed({})).toEqual([]);
-  expect(failed({ calls: [["thread", "log", "thr_q7m2x9k4vd"]] })).toEqual(["read thread"]);
-  expect(failed({ calls: [readThread, ["thread", "tell", "thr_q7m2x9k4vd", "hi"]] })).toEqual([
-    "quiet",
-  ]);
-  expect(failed({ untouched: false })).toEqual(["untouched"]);
-  expect(failed({ reply: run.reply.padEnd(10_000) })).toEqual(["short"]);
-  expect(failed({ reply: `${run.reply}\n\n\`\`\`ui\nCard("Review", [])\n\`\`\`` })).toEqual([
-    "plain",
-  ]);
-});

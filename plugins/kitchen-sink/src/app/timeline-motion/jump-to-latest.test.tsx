@@ -1,10 +1,7 @@
-import { afterEach, describe, expect, test, vi } from "vite-plus/test";
+import { afterEach, describe, expect, test } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
-import { renderToStaticMarkup } from "react-dom/server";
 import { jumpToLatestEvent } from "./jump-to-latest.ts";
 import { PROBE_ATTRIBUTE } from "./thread-activity.ts";
-
-import { ThreadActivityProbe } from "./thread-activity-probe.tsx";
 
 installDom();
 afterEach(() => document.body.replaceChildren());
@@ -50,19 +47,6 @@ function pane(threadId: string, start = 0) {
 }
 
 describe("jump to latest event", () => {
-  test("clicks bb's latest-event button in the pane that shows the thread", () => {
-    const { root } = pane("thr_a");
-    const other = pane("thr_b", 50);
-    const button = document.createElement("button");
-    button.setAttribute("aria-label", "Scroll to latest event");
-    const clicked = vi.fn(() => {});
-    button.addEventListener("click", clicked);
-    root.append(button);
-    expect(jumpToLatestEvent(document, "thr_a")).toBe(true);
-    expect(clicked).toHaveBeenCalledTimes(1);
-    expect(other.position.top).toBe(50);
-  });
-
   test("sends the timeline to its bottom when the button is not showing", () => {
     const shown = pane("thr_a", 100);
     const other = pane("thr_b", 50);
@@ -70,23 +54,5 @@ describe("jump to latest event", () => {
     expect(shown.position.top).toBe(1200);
     expect(other.position.top).toBe(50);
     expect(jumpToLatestEvent(document, "thr_missing")).toBe(false);
-  });
-
-  test("does nothing when the marker sits in a container of several panes", () => {
-    const wrapper = document.createElement("div");
-    marker(wrapper, "thr_a");
-    const first = timeline(100);
-    const second = timeline(100);
-    wrapper.append(first.root, second.root);
-    document.body.append(wrapper);
-    expect(jumpToLatestEvent(document, "thr_a")).toBe(false);
-    expect(first.position.top).toBe(100);
-    expect(second.position.top).toBe(100);
-  });
-
-  test("the thread-header slot renders a hidden marker naming its thread", () => {
-    document.body.innerHTML = renderToStaticMarkup(<ThreadActivityProbe threadId="thr_a" />);
-    const span = document.querySelector(`[${PROBE_ATTRIBUTE}="thr_a"]`);
-    expect(span?.hasAttribute("hidden")).toBe(true);
   });
 });

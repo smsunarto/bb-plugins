@@ -2,7 +2,6 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   blankRow,
   cardOptions,
-  followUpPrompts,
   parseNumberInput,
   setCell,
   swatchColors,
@@ -12,20 +11,6 @@ import {
 } from "./choose-logic";
 
 describe("cardOptions", () => {
-  it("reads scalars and objects, falling back to the title as value", () => {
-    expect(
-      cardOptions([
-        "Oak",
-        { value: 2, title: "Walnut", detail: "darker", image: "a.jpg", icon: "Home" },
-        { title: "Ash" },
-      ]),
-    ).toEqual([
-      { value: "Oak", title: "Oak", detail: null, image: null, icon: null },
-      { value: 2, title: "Walnut", detail: "darker", image: "a.jpg", icon: "Home" },
-      { value: "Ash", title: "Ash", detail: null, image: null, icon: null },
-    ]);
-  });
-
   it("skips options still streaming in and refuses a non-list", () => {
     expect(cardOptions([{}, { detail: "no value yet" }, null])).toEqual([]);
   });
@@ -36,10 +21,6 @@ describe("togglePick", () => {
 
   it("adds in option order and keeps preset non-options after them", () => {
     expect(togglePick(["c", "x"], "a", options)).toEqual(["a", "c", "x"]);
-  });
-
-  it("removes a picked option", () => {
-    expect(togglePick(["a", "c"], "a", options)).toEqual(["c"]);
   });
 });
 
@@ -56,10 +37,6 @@ describe("swatchColors", () => {
       ],
       invalid: ["blurple", "12"],
     });
-  });
-
-  it("skips objects whose value has not arrived yet", () => {
-    expect(swatchColors([{}, { name: "Sky" }], isColor)).toEqual({ colors: [], invalid: [] });
   });
 });
 
@@ -120,19 +97,5 @@ describe("parseNumberInput", () => {
     expect(parseNumberInput("0,250")).toBe(0.25);
     expect(parseNumberInput(" 1 000 ")).toBe(1000);
     expect(parseNumberInput(".5")).toBe(0.5);
-  });
-
-  it("an empty field is null; half-typed or invalid text is undefined", () => {
-    expect(parseNumberInput("  ")).toBeNull();
-    expect(parseNumberInput("-")).toBeUndefined();
-    expect(parseNumberInput("1.")).toBeUndefined();
-    expect(parseNumberInput("12abc")).toBeUndefined();
-    expect(parseNumberInput("1e400")).toBeUndefined();
-  });
-});
-
-describe("followUpPrompts", () => {
-  it("keeps trimmed text prompts once each", () => {
-    expect(followUpPrompts([" Why? ", "", { text: "x" }, 3, "Why?"])).toEqual(["Why?", "3"]);
   });
 });

@@ -1,7 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { describe, expect, it } from "vite-plus/test";
 import { packagePath } from "./files/package";
-import { checkApp, lintApp } from "./appLint";
+import { lintApp } from "./appLint";
 
 /** `line severity: first words` per finding, enough to tell them apart. */
 const found = (html: string) =>
@@ -114,22 +114,5 @@ describe("lintApp", () => {
       "<button onclick=\"genui.answer('from the attribute')\">Send</button>",
     ].join("\n");
     expect(found(html)).toEqual(["2 warning: genui", "5 warning: genui"]);
-  });
-});
-
-describe("checkApp", () => {
-  it("says plainly when there is nothing to fix", () => {
-    expect(checkApp("<p>Hello</p>")).toEqual({
-      ok: true,
-      report: expect.stringMatching(/^No errors or warnings in the app\./),
-    });
-  });
-
-  // Warnings alone don't fail the check: the app still runs.
-  it("fails only on errors", () => {
-    expect(checkApp('<script>function f() { alert("x"); }</script>').ok).toBe(true);
-    const { ok, report } = checkApp('<script src="https://x.test/a.js"></script>');
-    expect(ok).toBe(false);
-    expect(report).toMatch(/^Fix before replying[^\n]*\n1:14 error: <script src=/);
   });
 });

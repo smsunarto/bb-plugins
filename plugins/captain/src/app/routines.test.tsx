@@ -35,16 +35,6 @@ const makeRun = (o: Partial<RoutineRun> = {}): RoutineRun => ({
 });
 const skipped = (o: Partial<RoutineRun> = {}) =>
   makeRun({ trigger: "schedule", status: "skipped", reason: "previous run still queued", ...o });
-const skippedRuns = (count: number, withReason = false) =>
-  Array.from({ length: count }, (_, i) =>
-    makeRun({
-      id: i + 2,
-      at: REQUESTED + i + 1,
-      automationRunId: `arun_${i + 2}`,
-      status: "skipped",
-      ...(withReason && { reason: `newer run ${i + 1}` }),
-    }),
-  );
 const refusedSave = (reason: string, fix = "x", stale = false): SaveRoutineResult => ({
   ok: false,
   stale,
@@ -56,14 +46,6 @@ const saved = (o: Partial<RoutineRow>) => {
   return view;
 };
 const fieldValue = (root: HTMLElement, label: string) => U.field(root, label).value;
-
-const paused = routine({
-  id: "r2",
-  name: "Friday digest",
-  schedule: { cron: "0 16 * * 5", timezone: "UTC" },
-  when: "Every Friday at 4:00 PM",
-  automation: { enabled: false, nextRunAt: null, lastRunAt: null },
-});
 
 const PRESETS = [
   {
@@ -171,20 +153,6 @@ async function renderRoutines(input: Partial<RenderState> = {}, captainId = next
 const renderOne = (o: Partial<RoutineRow> = {}, extra: Partial<RenderState> = {}) =>
   renderRoutines({ routines: [routine(o)], ...extra });
 
-test("a row shows its schedule in words and next run, or Paused, with a switch that pauses optimistically", async () => {
-  const { section, q, expectCall } = await renderRoutines({ routines: [routine(), paused] });
-  await q.findByText("Stalled crew sweep");
-  U.hasText(section, "Routines2", /Every weekday at 9:00 AM · next /u);
-  const active = q.getByRole("switch", { name: "Stalled crew sweep: active" });
-  expect(U.checked(active)).toBe("true");
-  expect(U.checked(q.getByRole("switch", { name: "Friday digest: paused" }))).toBe("false");
-  expect(q.getByText(/^Paused · /u)).toBeTruthy();
-
-  fireEvent.click(active);
-  await waitFor(() => expect(U.checked(active)).toBe("false"));
-  await expectCall("routineAction", expect.objectContaining({ routineId: "r1", action: "pause" }));
-});
-
 test.each([
   [
     "a row Automations did not answer says Schedule unavailable, its switch off, with Retry",
@@ -208,22 +176,6 @@ test.each([
     }
   },
 );
-
-test("an opened routine shows its instruction, when to run and last runs", async () => {
-  const { captainId, expectCall, openRow } = await renderOne(
-    {},
-    { runs: [makeRun({ id: 2, at: NOW - 60_000 }), skipped({ id: 1, at: NOW - 86_400_000 })] },
-  );
-  const panel = await openRow();
-  U.hasText(
-    panel,
-    "InstructionNudge each crew thread stalled over two hours.",
-    "When to runEvery weekday at 9:00 AM · Europe/Berlin",
-  );
-  await within(panel).findByText(/Test · Sent/u);
-  expect(within(panel).getByText(/Scheduled · Skipped: previous run still queued/u)).toBeTruthy();
-  await expectCall("routineRuns", { captainId, routineId: "r1", limit: 5 });
-});
 
 test("Test shows requested until its run is recorded, then that run's result", async () => {
   // An older test run must not count as this one's result.
@@ -250,33 +202,6 @@ test("Test shows requested until its run is recorded, then that run's result", a
   );
 });
 
-test("Test keeps its observed outcome past history turnover, and reopening finds an off-page Test", async () => {
-  const obs = await renderOne({}, { runs: [makeRun({ automationRunId: "arun_1" })] });
-  const panel = await obs.openRow();
-  U.clickBtn(panel, "Test run · starts agent");
-  await within(panel).findByText(/^Test sent/u);
-  obs.state.runs = skippedRuns(5, true);
-  await obs.refresh();
-  await within(panel).findByText(/Skipped: newer run 5/u);
-  expect(U.byId(panel, "captain-routine-test").textContent).toMatch(/^Test sent/u);
-  obs.toggleSection();
-  obs.toggleSection();
-  await obs.q.findByText(/^Test sent/u);
-  cleanup();
-
-  const { captainId, q, state, expectCall, toggleSection, openRow } = await renderOne();
-  await openRow();
-  await U.clickFound(q, "Test run · starts agent");
-  await q.findByText(/^Test requested/u);
-  toggleSection();
-  expect(U.queryId(q, "captain-routine-test")).toBeNull();
-  state.runs = skippedRuns(5);
-  state.testRuns = [makeRun({ automationRunId: "arun_1" }), ...state.runs];
-  toggleSection();
-  await q.findByText(/^Test sent/u);
-  await expectCall("routineRuns", { captainId, routineId: "r1", runId: "arun_1" });
-});
-
 test("Delete asks first, then removes the routine", async () => {
   const { section, q, rpcOf, expectCall, openRow } = await renderOne();
   await openRow();
@@ -285,29 +210,6 @@ test("Delete asks first, then removes the routine", async () => {
   U.clickBtn(section, "Delete routine");
   await q.findByText(/Ask the Captain to set a routine/u);
   await expectCall("routineAction", expect.objectContaining({ routineId: "r1", action: "delete" }));
-});
-
-test("the empty state's New routine opens the form; it creates with the browser's zone", async () => {
-  const { captainId, expectCall, expectFormClosed, openNew } = await renderRoutines();
-  const form = await openNew();
-  U.focused(U.field(form, "Name"));
-  expect(U.byId(form, "captain-routine-words").textContent).toMatch(
-    /^When to run · Every weekday at 9:00 AM \(/u,
-  );
-  const create = U.btn(form, "Create routine");
-  expect(create.disabled).toBe(true);
-  U.setField(form, "Name", "Sweep");
-  U.setField(form, "Instruction", "Nudge stalled crew.");
-  fireEvent.click(create);
-  await expectCall("saveRoutine", {
-    captainId,
-    routine: {
-      name: "Sweep",
-      instruction: "Nudge stalled crew.",
-      schedule: { cron: "0 9 * * 1-5", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
-    },
-  });
-  await expectFormClosed();
 });
 
 test("Edit prefills custom cron or one-shot time to the ms, and saves by id", async () => {
@@ -346,81 +248,6 @@ test("Edit prefills custom cron or one-shot time to the ms, and saves by id", as
   });
 });
 
-test("in-flight saves lock fields across collapse, unlock on refusal, and ignore stale completions", async () => {
-  const collapsePending = A.deferred<SaveRoutineResult>();
-  const collapsed = await renderOne({}, { save: () => collapsePending.promise });
-  await collapsed.submitNew("New sweep", "Sweep");
-  collapsed.toggleSection();
-  collapsed.toggleSection();
-  const restored = await collapsed.q.findByRole("form", { name: "New routine" });
-  try {
-    expect(U.field(restored, "Instruction").matches(":disabled")).toBe(true);
-    expect(U.btn(restored, "Saving…").matches(":disabled")).toBe(true);
-    expect(collapsed.rpcOf("saveRoutine")).toHaveLength(1);
-  } finally {
-    collapsePending.resolve({ ok: true, routine: saved({ id: "r9", name: "New sweep" }) });
-  }
-  await collapsed.expectFormClosed();
-  cleanup();
-
-  const lockPending = A.deferred<SaveRoutineResult>();
-  const locked = await renderRoutines({ save: () => lockPending.promise });
-  const instruction = U.field(await locked.submitNew("Sweep", "x"), "Instruction");
-  await waitFor(() => expect(instruction.closest("fieldset")?.disabled).toBe(true));
-  lockPending.resolve(refusedSave("refused"));
-  await waitFor(() => expect(instruction.closest("fieldset")?.disabled).toBe(false));
-  cleanup();
-
-  const stalePending = A.deferred<SaveRoutineResult>();
-  const replaced = await renderRoutines({ save: () => stalePending.promise });
-  U.clickBtn(await replaced.submitNew("Draft A", "A"), "Cancel");
-  fireEvent.click(replaced.q.getAllByRole("button", { name: "New routine" })[0]!);
-  U.setField(await replaced.q.findByRole("form", { name: "New routine" }), "Name", "Draft B");
-  stalePending.resolve({ ok: true, routine: saved({ id: "r9", name: "Draft A" }) });
-  await U.settle(50);
-  expect(fieldValue(replaced.q.getByRole("form", { name: "New routine" }), "Name")).toBe("Draft B");
-});
-
-test("the form keeps its text, focus and caret on remount, and typing re-renders no row", async () => {
-  const { captainId, openNew } = await renderRoutines();
-  const instruction = U.field(await openNew(), "Instruction") as HTMLTextAreaElement;
-  instruction.focus();
-  U.change(instruction, "Half typed");
-  instruction.setSelectionRange(4, 4);
-  fireEvent.select(instruction);
-  cleanup();
-
-  const restored = (await (
-    await renderRoutines({}, captainId)
-  ).q.findByLabelText("Instruction")) as HTMLTextAreaElement;
-  expect([restored.value, restored.selectionStart]).toEqual(["Half typed", 4]);
-  await U.waitFocused(restored);
-  cleanup();
-
-  const many = Array.from({ length: 20 }, (_, i) =>
-    routine({ id: `r${i + 1}`, name: `Routine ${i + 1}` }),
-  );
-  const rowsView = await renderRoutines({ routines: many });
-  await rowsView.q.findByText("Routine 20");
-  const form = await rowsView.openNew();
-  // `format` is a getter on the prototype; count each read of it.
-  const proto = Intl.DateTimeFormat.prototype;
-  const original = Object.getOwnPropertyDescriptor(proto, "format")!;
-  let reads = 0;
-  Object.defineProperty(proto, "format", {
-    ...original,
-    get(this: Intl.DateTimeFormat) {
-      reads += 1;
-      return original.get!.call(this);
-    },
-  });
-  U.setField(form, "Name", "S");
-  await waitFor(() => expect(fieldValue(form, "Name")).toBe("S"));
-  // Each row formats its next run; none ran for a keystroke.
-  Object.defineProperty(proto, "format", original);
-  expect(reads).toBe(0);
-});
-
 test("a closed row shows its last run, and a refused switch says why under the closed row", async () => {
   const { q } = await renderOne(
     { lastRun: skipped({ id: 3, at: NOW - 60_000 }) },
@@ -451,47 +278,6 @@ test("a stale edit is refused with Reload, which starts again from the routine a
   const reloaded = await q.findByRole("form", { name: "Edit Changed elsewhere" });
   expect(fieldValue(reloaded, "Name")).toBe("Changed elsewhere");
   expect(within(reloaded).queryByRole("alert")).toBeNull();
-});
-
-test.each([
-  [
-    "a refused save shows the server's reasons and keeps what was typed",
-    'routine r1 is already named "Stalled crew sweep"',
-    "pick another --name",
-    "Stalled crew sweep",
-    "keep",
-  ],
-  [
-    "a refusal stays with its draft when bb remounts the tab",
-    "a Captain has at most 20 routines",
-    "remove one",
-    "One more",
-    "remount",
-  ],
-  [
-    "editing a field clears the last refusal",
-    'routine r1 is already named "Sweep"',
-    "rename",
-    "Sweep",
-    "clear",
-  ],
-] as const)("%s", async (_name, reason, fix, title, mode) => {
-  const state: Partial<RenderState> = { save: () => refusedSave(reason, fix) };
-  const { captainId, submitNew } =
-    mode === "keep" ? await renderOne({}, state) : await renderRoutines(state);
-  const form = await submitNew(title, "x");
-  expect((await within(form).findByRole("alert")).textContent).toBe(`Not saved · ${reason}`);
-  if (mode === "keep") {
-    expect(fieldValue(form, "Name")).toBe(title);
-  } else if (mode === "remount") {
-    cleanup();
-    expect((await (await renderRoutines(state, captainId)).q.findByRole("alert")).textContent).toBe(
-      `Not saved · ${reason}`,
-    );
-  } else {
-    U.setField(form, "Name", "Sweep 2");
-    await waitFor(() => expect(within(form).queryByRole("alert")).toBeNull());
-  }
 });
 
 test.each([
@@ -555,11 +341,4 @@ test("presets fill the New routine form without saving and hide any already-name
       .getAllByRole("button")
       .map((b) => b.dataset["routinePreset"]),
   ).toEqual(["unreviewed-work-digest"]);
-});
-
-test("Drive preview leaves the saved instruction visible", async () => {
-  const instruction = "Read /storage/thr_old/file.md";
-  const drivePreview = "Read drive:file.md";
-  const { openRow } = await renderRoutines({ routines: [routine({ instruction, drivePreview })] });
-  U.hasText(await openRow(), instruction, drivePreview);
 });

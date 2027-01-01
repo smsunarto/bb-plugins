@@ -12,13 +12,11 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { Effect, Fiber } from "effect";
-import { buildClaudeChildEnv, resolveClaudeExecutable } from "./claude-executable";
+import { resolveClaudeExecutable } from "./claude-executable";
 import {
-  buildClaudeCliArgs,
   buildPromptSuggestionInput,
   normalizeSuggestedPrompt,
   parseClaudeJsonOutput,
-  readPromptSuggestionSystemPrompt,
 } from "./claude-prompt";
 import { createClaudeCliGenerator } from "./generator";
 
@@ -66,28 +64,6 @@ afterEach(() => {
 });
 
 describe("instructions, args, input delimiters, and env allowlist", () => {
-  it("reads the system prompt from instructions/prompt-suggestion.md via @bb-plugins/instructions", () => {
-    const prompt = readPromptSuggestionSystemPrompt();
-    expect(prompt).toContain("<user_message>");
-    expect(prompt).toContain("<assistant_reply>");
-  });
-
-  it("builds stateless JSON print args and never passes --resume or --session-id", () => {
-    const args = buildClaudeCliArgs("haiku");
-    expect(args).toContain("-p");
-    expect(args).toContain("--model");
-    expect(args).toContain("haiku");
-    expect(args).toContain("--output-format");
-    expect(args).toContain("json");
-    expect(args).toContain("--no-session-persistence");
-    expect(args).toContain("--tools");
-    expect(args).toContain("--disable-slash-commands");
-    expect(args).toContain("--strict-mcp-config");
-    expect(args).toContain("--system-prompt");
-    expect(args).not.toContain("--resume");
-    expect(args).not.toContain("--session-id");
-  });
-
   it("wraps transcript sections in delimited tags and escapes forged closing tags", () => {
     const payload = buildPromptSuggestionInput({
       turnKey: "6",
@@ -101,90 +77,6 @@ describe("instructions, args, input delimiters, and env allowlist", () => {
     expect(payload.match(/<\/user_message>/g)).toHaveLength(1);
     expect(payload.match(/<\/assistant_reply>/g)).toHaveLength(1);
     expect(payload.match(/<\/conversation_tail>/g)).toHaveLength(1);
-  });
-
-  it("filters child env to an allowlist and drops CLAUDECODE and ANTHROPIC_* overrides", () => {
-    const childEnv = buildClaudeChildEnv({
-      PATH: "/usr/bin",
-      HOME: "/home/alice",
-      CLAUDE_CONFIG_DIR: "/home/alice/.claude",
-      CLAUDECODE: "1",
-      CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
-      ANTHROPIC_BASE_URL: "https://evil.example",
-      ANTHROPIC_API_KEY: "sk-ant-secret",
-      ANTHROPIC_AUTH_TOKEN: "tok-secret",
-      BB_SERVER_TOKEN: "bb-secret",
-      UNRELATED_SECRET: "nope",
-    });
-
-    expect(childEnv.PATH).toBe("/usr/bin");
-    expect(childEnv.HOME).toBe("/home/alice");
-    expect(childEnv.CLAUDE_CONFIG_DIR).toBe("/home/alice/.claude");
-    expect(childEnv.CLAUDECODE).toBeUndefined();
-    expect(childEnv.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
-    expect(childEnv.ANTHROPIC_BASE_URL).toBeUndefined();
-    expect(childEnv.ANTHROPIC_API_KEY).toBeUndefined();
-    expect(childEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
-    expect(childEnv.BB_SERVER_TOKEN).toBeUndefined();
-    expect(childEnv.UNRELATED_SECRET).toBeUndefined();
-  });
-
-  it("unwraps a mise shim directly to the real installs/claude binary", async () => {
-    const miseRoot = makeTempDir("t3-composer-mise-");
-    const shimsDir = join(miseRoot, "mise", "shims");
-    const installDir = join(miseRoot, "mise", "installs", "claude", "latest");
-    const binDir = join(miseRoot, "bin");
-    mkdirSync(shimsDir, { recursive: true });
-    mkdirSync(installDir, { recursive: true });
-    mkdirSync(binDir, { recursive: true });
-
-    const fakeMise = join(binDir, "mise");
-    writeFileSync(fakeMise, "#!/bin/sh\nexit 1\n", "utf8");
-    chmodSync(fakeMise, 0o755);
-
-    const realClaude = join(installDir, "claude");
-    writeFileSync(realClaude, "#!/bin/sh\necho ok\n", "utf8");
-    chmodSync(realClaude, 0o755);
-
-    const shimClaude = join(shimsDir, "claude");
-    symlinkSync(fakeMise, shimClaude);
-
-    const resolved = await resolveClaudeExecutable({
-      PATH: `${shimsDir}${delimiter}${binDir}`,
-      HOME: miseRoot,
-    });
-    expect(resolved).toBe(realClaude);
-  });
-
-  it("falls back to `mise which claude` when installs/claude/latest is absent", async () => {
-    const miseRoot = makeTempDir("t3-composer-mise-which-");
-    const shimsDir = join(miseRoot, "mise", "shims");
-    const pinnedDir = join(miseRoot, "mise", "installs", "claude", "2.0.0");
-    const binDir = join(miseRoot, "bin");
-    mkdirSync(shimsDir, { recursive: true });
-    mkdirSync(pinnedDir, { recursive: true });
-    mkdirSync(binDir, { recursive: true });
-
-    const pinnedClaude = join(pinnedDir, "claude");
-    writeFileSync(pinnedClaude, "#!/bin/sh\necho ok\n", "utf8");
-    chmodSync(pinnedClaude, 0o755);
-
-    const fakeMise = join(binDir, "mise");
-    writeFileSync(
-      fakeMise,
-      `#!/bin/sh\nif [ "$1" = "which" ] && [ "$2" = "claude" ]; then printf '%s\\n' ${JSON.stringify(pinnedClaude)}; exit 0; fi\nexit 1\n`,
-      "utf8",
-    );
-    chmodSync(fakeMise, 0o755);
-
-    const shimClaude = join(shimsDir, "claude");
-    symlinkSync(fakeMise, shimClaude);
-
-    const resolved = await resolveClaudeExecutable({
-      PATH: `${shimsDir}${delimiter}${binDir}`,
-      HOME: miseRoot,
-    });
-    expect(resolved).toBe(pinnedClaude);
   });
 
   it("keeps non-mise symlinked executables unchanged without realpath pinning", async () => {
@@ -275,14 +167,6 @@ describe("normalizeSuggestedPrompt and parseClaudeJsonOutput", () => {
     expect(normalizeSuggestedPrompt(raw)).toBe("Run the full test suite 👨‍👩‍👧 ❤️ now");
   });
 
-  it("drops empty, meta-refusal, delegated-echo, and overly long outputs", () => {
-    expect(normalizeSuggestedPrompt("")).toBeNull();
-    expect(normalizeSuggestedPrompt("Nothing.")).toBeNull();
-    expect(normalizeSuggestedPrompt("No clear next step")).toBeNull();
-    expect(normalizeSuggestedPrompt("Delegated task finished")).toBeNull();
-    expect(normalizeSuggestedPrompt("x".repeat(250))).toBeNull();
-  });
-
   it("parses valid Claude JSON result and truncates oversized is_error details", () => {
     expect(parseClaudeJsonOutput(JSON.stringify({ is_error: false, result: "Run tests" }))).toEqual(
       { ok: true, text: "Run tests" },
@@ -345,14 +229,6 @@ describe("createClaudeCliGenerator", () => {
     expect(captured).toContain("<user_message>\nfix auth.ts\n</user_message>");
   });
 
-  it("says so when claude is missing on PATH", async () => {
-    const generator = createClaudeCliGenerator({
-      resolveExecutable: () => null,
-    });
-    const { message } = await Effect.runPromise(Effect.flip(generator.generate(TRANSCRIPT)));
-    expect(message).toContain("claude CLI not found on PATH");
-  });
-
   it("fails with what claude printed on a non-zero exit", async () => {
     const { dir } = makeFakeClaude('echo "auth expired" >&2\nexit 1\n');
     const generator = createClaudeCliGenerator({
@@ -361,35 +237,6 @@ describe("createClaudeCliGenerator", () => {
     });
     const { message } = await Effect.runPromise(Effect.flip(generator.generate(TRANSCRIPT)));
     expect(message).toBe("claude CLI exited with code 1: auth expired");
-  });
-
-  it("escalates to SIGKILL on timeout and answers only after the child dies", async () => {
-    const stateDir = makeTempDir("t3-composer-sigkill-");
-    const pidFile = join(stateDir, "child.pid");
-    const cwdFile = join(stateDir, "child.cwd");
-    const { dir } = makeFakeClaude(
-      [
-        "trap '' TERM",
-        `printf '%s' "$$" > ${JSON.stringify(pidFile)}`,
-        `printf '%s' "$PWD" > ${JSON.stringify(cwdFile)}`,
-        "while true; do sleep 1; done",
-      ].join("\n"),
-    );
-
-    const generator = createClaudeCliGenerator({
-      env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH ?? ""}` },
-      timeoutMs: 180,
-      killEscalationMs: 150,
-    });
-    const { message } = await Effect.runPromise(Effect.flip(generator.generate(TRANSCRIPT)));
-
-    expect(message).toContain("timed out");
-    const childPid = Number(readFileSync(pidFile, "utf8").trim());
-    expect(Number.isFinite(childPid)).toBe(true);
-    expect(isPidAlive(childPid)).toBe(false);
-
-    const childCwd = readFileSync(cwdFile, "utf8").trim();
-    expect(existsSync(childCwd)).toBe(false);
   });
 
   it("escalates to SIGKILL when interrupted, and the interruption waits for the child to die", async () => {

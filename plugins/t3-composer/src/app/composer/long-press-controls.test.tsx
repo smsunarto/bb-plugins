@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The composer's touch controls whose tooltip never shows on a phone open bb's long-press
 // drawer: the context chip and the file tile, mounted in the real composer.
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
@@ -161,62 +161,6 @@ describe("long-press on composer controls", () => {
     } finally {
       slot.lifecycle.unmount();
     }
-  });
-
-  it("offers no Open for a file tile bb cannot open", async () => {
-    stubMatchMedia(PHONE_MEDIA);
-    const attachment: ComposerAttachment = {
-      type: "localFile",
-      path: "/uploads/a.txt",
-      name: "a.txt",
-    };
-    const slot = await mountComposer(
-      { text: "see file" },
-      { items: [attachment], onUpdate: vi.fn() },
-    );
-    try {
-      vi.useFakeTimers();
-      touchHold(slot.container.querySelector("[data-t3-attachment-file]")!);
-      expect(drawerRows(openDrawer()!).map((row) => row.textContent)).toEqual(["Remove"]);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("explains the agent switch row, whose description was only its title", () => {
-    vi.useFakeTimers();
-    stubMatchMedia(PHONE_MEDIA);
-    const onToggle = vi.fn();
-    const { container } = render(
-      <AgentSwitchRow
-        failed={false}
-        onRetry={() => {}}
-        option={{ id: "daybreak", label: "Daybreak", description: "Plans before it edits." }}
-        on={false}
-        pending={false}
-        large
-        onToggle={onToggle}
-      />,
-    );
-    const row = container.querySelector("[data-t3-agent-switch-row]")!;
-    expect(row.classList.contains("select-none")).toBe(true);
-    touchHold(row);
-    // The click that ends the hold must not also flip the switch.
-    fireEvent.click(row);
-
-    const drawer = openDrawer()!;
-    const header = drawerHeader(drawer)!;
-    expect([...header.children].map((line) => line.textContent)).toEqual([
-      "Daybreak",
-      "Plans before it edits.",
-    ]);
-    // Its name is the title its header shows.
-    expect(screen.getByRole("dialog", { name: "Daybreak" })).toBe(drawer);
-    expect(drawerRows(drawer).map((item) => item.textContent)).toEqual(["Turn on Daybreak"]);
-    expect(onToggle).not.toHaveBeenCalled();
-
-    touchTap(drawerRows(drawer)[0]!);
-    expect(onToggle).toHaveBeenCalledOnce();
   });
 
   it("says why a fixed agent switch cannot change", () => {

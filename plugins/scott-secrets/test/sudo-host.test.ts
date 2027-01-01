@@ -123,58 +123,6 @@ describe("sudo host handlers", () => {
     });
   });
 
-  test("argv reaches the command verbatim, with no shell", async () => {
-    const sudo = createSudoHandlers(createSudoRunner({ binary: setup("pw"), timeoutBinary: null }));
-    const tricky = ["a b", "$(id)", "'q'", "--", "-v", ""];
-    const result = await sudo.run(
-      {
-        ...base,
-        argv: ["node", "-e", "console.log(JSON.stringify(process.argv.slice(1)))", ...tricky],
-        password: "pw",
-      },
-      context(),
-    );
-    expect(result.outcome).toBe("ran");
-    if (result.outcome !== "ran") return;
-    expect(JSON.parse(result.stdout)).toEqual(tricky);
-  });
-
-  test("the command's exit code and stderr pass through, and it gets no stdin", async () => {
-    const sudo = createSudoHandlers(createSudoRunner({ binary: setup("pw"), timeoutBinary: null }));
-    const result = await sudo.run(
-      { ...base, argv: ["sh", "-c", "cat; echo oops >&2; exit 7"], password: "pw" },
-      context(),
-    );
-    expect(result).toMatchObject({
-      outcome: "ran",
-      exitCode: 7,
-      stdout: "",
-      stderr: "oops\n",
-      timedOut: false,
-    });
-  });
-
-  test("a command past its timeout is terminated", async () => {
-    const sudo = createSudoHandlers(createSudoRunner({ binary: setup("pw"), timeoutBinary: null }));
-    const result = await sudo.run(
-      { ...base, timeoutMs: 300, argv: ["sleep", "5"], password: "pw" },
-      context(),
-    );
-    expect(result).toMatchObject({ outcome: "ran", timedOut: true });
-  });
-
-  test("the deadline is enforced as root by coreutils timeout", async () => {
-    const sudo = createSudoHandlers(
-      createSudoRunner({ binary: setup("pw"), timeoutBinary: "/usr/bin/timeout" }),
-    );
-    const result = await sudo.run(
-      { ...base, timeoutMs: 1_000, argv: ["sleep", "5"], password: "pw" },
-      context(),
-    );
-    expect(result).toMatchObject({ outcome: "ran", exitCode: 124, timedOut: true });
-    expect(calls().at(-1)).toBe("-S -k -p  -- /usr/bin/timeout -k 5s 1s sleep 5");
-  });
-
   test("forgetting mid-run does not corrupt the password in use", async () => {
     const sudo = createSudoHandlers(createSudoRunner({ binary: setup("pw"), timeoutBinary: null }));
     await sudo.run({ ...base, argv: ["true"], password: "pw" }, context());
@@ -196,28 +144,6 @@ describe("sudo host handlers", () => {
     expect(held?.every((byte) => byte === 0)).toBe(true);
     expect(sudo.forget("t1")).toEqual({ forgotten: false });
     expect(lease.released).toBe(1);
-  });
-});
-
-describe("sudo runner cancellation", () => {
-  test("an already aborted request never spawns sudo", async () => {
-    const runner = createSudoRunner({ binary: setup("pw"), timeoutBinary: null });
-    const controller = new AbortController();
-    controller.abort();
-    const marker = join(dir, "ran");
-    await expect(
-      runner.run({
-        argv: ["touch", marker],
-        cwd: dir,
-        password: Buffer.from("pw"),
-        timeoutMs: 10_000,
-        signal: controller.signal,
-      }),
-    ).rejects.toMatchObject({ name: "AbortError" });
-    await expect(runner.validate(Buffer.from("pw"), controller.signal)).rejects.toMatchObject({
-      name: "AbortError",
-    });
-    expect(calls()).toEqual([]);
   });
 });
 

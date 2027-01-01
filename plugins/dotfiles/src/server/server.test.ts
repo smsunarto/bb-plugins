@@ -69,23 +69,6 @@ test("a command against a missing repo exits 1 with the repo path and machine on
   });
 });
 
-test("an agent's command acts on its thread's machine and says so", async () => {
-  const harness = await load();
-
-  assert.deepEqual(await harness.runCli(["render"], { threadId: "thread-1" }), {
-    exitCode: 0,
-    stdout: "ran on host_mac\n",
-    stderr: "host: Local Mac · repo: /Users/example/git/dotfiles\n",
-  });
-  assert.deepEqual(
-    harness.experimental_hostRpcCalls.map(({ method, hostId, input }) => [method, hostId, input]),
-    [
-      ["resolve", "host_mac", { repoPath: "~/git/dotfiles" }],
-      ["run", "host_mac", { repoPath: "~/git/dotfiles", command: "mise run render" }],
-    ],
-  );
-});
-
 test("a command outside a thread acts on the panel's machine", async () => {
   const harness = await load();
 

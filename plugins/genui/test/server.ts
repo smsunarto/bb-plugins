@@ -29,11 +29,8 @@ import { ProjectPlugins } from "../src/server/project/plugins";
 import { Snapshots, type KeptView } from "../src/server/project/snapshots";
 import { ProjectThreads } from "../src/server/project/thread-rows";
 import { checkSpec as checkSpecEffect } from "../src/server/replies/check";
-import { replyMarkdown } from "../src/server/replies/markdown";
-import { brokenBlocks as brokenBlocksEffect } from "../src/server/replies/repair";
 import type { BlockChecks, MediaCheck } from "../src/server/replies/readers";
 import { StoredUis } from "../src/server/replies/stored-uis";
-import { UsageCounts } from "../src/server/replies/usage";
 import { Settings } from "../src/server/settings";
 import { SharedWork } from "../src/server/shared";
 import { WebLookups } from "../src/server/web/lookups";
@@ -95,7 +92,6 @@ export const readGallery = (scope?: string) => Effect.runPromise(gallery.readGal
 export const readGallerySpec = (name: string) => Effect.runPromise(gallery.readGallerySpec(name));
 export const loadGalleryFile = (path: string, options?: { raw?: boolean }) =>
   Effect.runPromise(gallery.loadGalleryFile(path, options));
-export const loadGalleryImage = (path: string) => Effect.runPromise(gallery.loadGalleryImage(path));
 export const loadGalleryVideo = (path: string) => Effect.runPromise(gallery.loadGalleryVideo(path));
 
 // ── Web lookups ─────────────────────────────────────────────────────────────
@@ -208,17 +204,6 @@ export function createStoredUis(
   };
 }
 
-export function createUsage(bb: FakeBb, database: () => Sqlite.Database) {
-  const run = serve(bb, UsageCounts.layer.pipe(Layer.provide(storedUis(database))));
-  const call = <A, E>(use: (usage: UsageCounts["Service"]) => Effect.Effect<A, E>) =>
-    run(Effect.flatMap(UsageCounts, use));
-  return {
-    read: (options: { refresh: boolean }) => call((usage) => usage.read(options)),
-    count: (options: { force: boolean }) => call((usage) => usage.count(options)),
-    forget: (threadId: string) => call((usage) => usage.forget(threadId)),
-  };
-}
-
 type Media = (path: string) => Promise<{ ok: true } | { ok: false; error: string }>;
 
 /** What a block reads, answered by a test's own functions. */
@@ -253,22 +238,3 @@ export const checkSpec = (
   load: FakeReaders["load"],
   rest: Omit<FakeReaders, "load"> = {},
 ) => Effect.runPromise(checkSpecEffect(spec, readers({ load, ...rest })));
-
-export const renderReplyMarkdown = (
-  text: string,
-  load: FakeReaders["load"],
-  {
-    findUi,
-    ...rest
-  }: Pick<FakeReaders, "find" | "project"> & {
-    findUi?: (id: string) => Promise<StoredUi | null>;
-  } = {},
-) =>
-  Effect.runPromise(
-    replyMarkdown(text, readers({ load, ...rest }), (id) =>
-      findUi === undefined ? Effect.succeed(null) : Effect.promise(() => findUi(id)),
-    ),
-  );
-
-export const brokenBlocks = (text: string, hasUi: (id: string) => Promise<boolean>) =>
-  Effect.runPromise(brokenBlocksEffect(text, (id) => Effect.promise(() => hasUi(id))));

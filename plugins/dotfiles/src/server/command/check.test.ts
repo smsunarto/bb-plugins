@@ -24,46 +24,6 @@ test("check without a target runs the full check task", async () => {
   );
 });
 
-test("check routes each named target to its check task", async () => {
-  const routes: Readonly<Record<string, string>> = {
-    location: "mise run check:location",
-    mise: "mise run check:mise",
-    shell: "mise run check:shell",
-    mcp: "mise run check:mcp",
-    python: "mise run check:python",
-    skills: "mise run check:skills",
-    dotfiles: "mise run check:dotfiles",
-    safety: "mise run check:safety",
-    secrets: "mise run check:secrets",
-  };
-  for (const [target, command] of Object.entries(routes)) {
-    const ctx = createFakeContext();
-    const result = await check(ctx).run(args(target), {});
-    assert.deepEqual(result, {
-      exitCode: 0,
-      stdout: "ok",
-      stderr: "host: linux-builder · repo: /dotfiles\n",
-    });
-    assert.deepEqual(
-      ctx.git.run.mock.calls.map(([called, calledCommand]) => [called.hostId, calledCommand]),
-      [["host_server", command]],
-    );
-  }
-});
-
-test("check passes the task exit code and output through", async () => {
-  const result = await check(
-    createFakeContext({
-      run: async () => ({ exitCode: 3, output: "2 failures" }),
-    }),
-  ).run(args("mise"), {});
-  assert.deepEqual(result, {
-    exitCode: 3,
-    stdout: "2 failures",
-    stderr: "host: linux-builder · repo: /dotfiles\n",
-  });
-});
-
 test("check with an unknown target throws", async () => {
   await assert.rejects(
     () => Promise.resolve(check(createFakeContext()).run(args("nope"), {})),

@@ -21,7 +21,7 @@ interface Checkout {
 /** How a turn ends. `stopped` is the user's Stop, `interrupted` bb's own, such as a restart. */
 type End = { text: string } | { error: string } | "stopped" | "interrupted";
 
-export const CODEX = "codex";
+const CODEX = "codex";
 
 export async function start(sdk: Record<string, unknown> = {}) {
   const threads = new Map<string, Thread>();

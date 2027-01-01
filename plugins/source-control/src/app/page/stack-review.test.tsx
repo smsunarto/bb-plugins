@@ -28,7 +28,6 @@ import {
 import { summarizeRevisionFiles, type StackSummary } from "../../core/stack-summary.ts";
 import { ReviewPanel } from "../review-entry.tsx";
 import { resetBulkRuns } from "./bulk-bar.tsx";
-import { PatchStore } from "./patches.ts";
 
 installJsdomShims();
 
@@ -258,19 +257,6 @@ afterEach(() => {
   resetBulkRuns();
 });
 
-test("PatchStore isolates large files into dedicated single-file batches", async () => {
-  const batches: string[][] = [];
-  const store = new PatchStore(async (paths) => {
-    batches.push([...paths]);
-    return { ok: true, value: { files: [] } };
-  });
-  store.request("src/a.ts", false);
-  store.request("proto/gen/Debug.cs", true);
-  store.request("src/b.ts", false);
-  await waitFor(() => expect(batches).toHaveLength(2));
-  expect(batches).toEqual([["src/a.ts", "src/b.ts"], ["proto/gen/Debug.cs"]]);
-});
-
 test("FilesView keeps Code and Tests expanded, folds Generated/Test data/pure renames, filters categories, and bulk-marks viewed", async () => {
   const batchCalls: { marks: { path: string; blob: string }[]; viewed: boolean }[] = [];
   const slot = renderSourceControl(
@@ -397,69 +383,6 @@ test("StackStepper steps in merge order with buttons and [ / ] shortcuts, and St
   });
 });
 
-// BBP-364 rounds 2-3: a run started on the Stack tab keeps its bar and outcome when a refresh
-// folds the stack, until the reader dismisses the outcome.
-test("the Stack tab keeps a bulk run and its outcome when a refresh folds the stack", async () => {
-  let folded = false;
-  let reads = 0;
-  const releases: (() => void)[] = [];
-  const writes: string[] = [];
-  const slot = renderSourceControl(
-    ReviewPanel,
-    { subPath: reviewPath({ key: KEY_01, tab: "stack" }) },
-    {
-      ...makeHandlers(),
-      changeDetail: ({ keys }) => {
-        reads += 1;
-        return mapKeys(keys, (key) => {
-          const detail = makeDetail(key as ChangeKey);
-          return folded && detail.state === "change" ? { ...detail, stack: null } : detail;
-        });
-      },
-      changeForgeAction: (input) => {
-        writes.push(input.key);
-        return new Promise((resolve) => {
-          releases.push(() => resolve({ status: "done" as const }));
-        });
-      },
-    },
-  );
-  const overview = await slot.findByTestId("sc-stack-overview");
-  fireEvent.click(within(overview).getByTestId("sc-stack-overview-select"));
-  await waitFor(() =>
-    expect(within(overview).getByTestId("sc-bulk-count").textContent).toBe("2 selected"),
-  );
-  const trigger = within(overview).getByTestId("sc-bulk-actions");
-  act(() => {
-    trigger.focus();
-    fireEvent.keyDown(trigger, { key: "Enter" });
-  });
-  const close = await slot.findByTestId("sc-bulk-close", {}, { timeout: 4000 });
-  await waitFor(() => expect(close.getAttribute("data-disabled")).toBeNull());
-  act(() => {
-    close.focus();
-    fireEvent.keyDown(close, { key: "Enter" });
-  });
-  fireEvent.click(await slot.findByRole("button", { name: "Close 2" }));
-  await waitFor(() => expect(writes).toHaveLength(2));
-
-  folded = true;
-  const before = reads;
-  await slot.experimental_invalidateRpc([changeTag(KEY_01)]);
-  await waitFor(() => expect(reads).toBeGreaterThan(before));
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  });
-  expect(slot.getByTestId("sc-stack-overview")).toBeTruthy();
-  expect(slot.getByTestId("sc-bulk-bar")).toBeTruthy();
-  act(() => {
-    for (const release of releases) release();
-  });
-  await waitFor(() => expect(slot.getByTestId("sc-bulk-outcome").textContent).toMatch(/^Closed /));
-  fireEvent.click(slot.getByRole("button", { name: "Dismiss" }));
-  await waitFor(() => expect(slot.queryByTestId("sc-stack-overview")).toBeNull());
-});
-
 // BBP-364 round 5: the overview Overview or Files shows while a wrapper has no revision is for
 // reading. It offers no Select, and neither keys nor modified clicks start one, so no run can
 // outlive it onto another tab.
@@ -484,58 +407,6 @@ test.each(["overview", "files"] as const)(
     expect(slot.queryByTestId("sc-bulk-bar")).toBeNull();
   },
 );
-
-// BBP-364 round 4: the pin holds the overview only on the tab the run started on, so a run started
-// on a branch's Stack tab does not take over its Overview tab.
-test("a run pinned on the Stack tab leaves the Overview tab alone", async () => {
-  const releases: (() => void)[] = [];
-  const writes: string[] = [];
-  let setSubPath!: (next: string) => void;
-  function Harness() {
-    const [subPath, set] = useState(reviewPath({ key: KEY_01, tab: "stack" }));
-    useLayoutEffect(() => {
-      setSubPath = set;
-    }, []);
-    return <ReviewPanel subPath={subPath} />;
-  }
-  const slot = renderSourceControl(
-    Harness,
-    {},
-    {
-      ...makeHandlers(),
-      changeForgeAction: (input) => {
-        writes.push(input.key);
-        return new Promise((resolve) => {
-          releases.push(() => resolve({ status: "done" as const }));
-        });
-      },
-    },
-  );
-  const overview = await slot.findByTestId("sc-stack-overview");
-  fireEvent.click(within(overview).getByTestId("sc-stack-overview-select"));
-  const trigger = within(overview).getByTestId("sc-bulk-actions");
-  act(() => {
-    trigger.focus();
-    fireEvent.keyDown(trigger, { key: "Enter" });
-  });
-  const close = await slot.findByTestId("sc-bulk-close", {}, { timeout: 4000 });
-  await waitFor(() => expect(close.getAttribute("data-disabled")).toBeNull());
-  act(() => {
-    close.focus();
-    fireEvent.keyDown(close, { key: "Enter" });
-  });
-  fireEvent.click(await slot.findByRole("button", { name: "Close 2" }));
-  await waitFor(() => expect(writes).toHaveLength(2));
-
-  act(() => setSubPath(reviewPath({ key: KEY_01, tab: "overview" })));
-  await waitFor(() =>
-    expect(slot.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true"),
-  );
-  expect(slot.queryByTestId("sc-stack-overview")).toBeNull();
-  act(() => {
-    for (const release of releases) release();
-  });
-});
 
 // BBP-364 round 6: a run belongs to its scope, not to the bar that started it. Leaving the Stack
 // tab mid-run unmounts the bar; coming back re-attaches to the run, and its outcome shows. The

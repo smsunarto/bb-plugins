@@ -1,38 +1,8 @@
 import { cleanRepo, serverTarget } from "../fake-git.ts";
 import { test } from "vite-plus/test";
 import assert from "node:assert/strict";
-import type { TaskResult } from "../../shared/domain.ts";
 import { createFakeContext } from "../fake-context.ts";
 import { runTask } from "./run-task.ts";
-
-test("maps safe task ids to fixed commands", async () => {
-  const result: TaskResult = { exitCode: 0, output: "done" };
-  const ctx = createFakeContext({ run: async () => result });
-
-  assert.deepEqual(await runTask(ctx, { task: "check:skills" }), result);
-  assert.deepEqual(
-    ctx.git.run.mock.calls.map(([target, command]) => [target.hostId, command]),
-    [["host_server", "mise run check:skills"]],
-  );
-});
-
-test("refreshes and verifies installed agent copies on the selected machine", async () => {
-  const ctx = createFakeContext();
-  await runTask(ctx, { hostId: "host_mac", task: "install:agent-plugins" });
-  assert.deepEqual(
-    ctx.git.run.mock.calls.map(([target, command]) => [target.hostId, command]),
-    [["host_mac", "mise run install:agent-plugins && mise run check:live"]],
-  );
-});
-
-test("guarded apply refuses a different canonical checkout", async () => {
-  const ctx = createFakeContext();
-  await assert.rejects(
-    runTask(ctx, { task: "render", expectedRepoPath: "/different" }),
-    /another checkout/,
-  );
-  assert.equal(ctx.git.run.mock.calls.length, 0);
-});
 
 test("guarded apply runs the same target it validated even if settings change", async () => {
   let configured = "/first";

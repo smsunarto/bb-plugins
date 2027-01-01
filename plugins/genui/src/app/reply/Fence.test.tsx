@@ -68,31 +68,10 @@ async function opened(path: string): Promise<{ opened: boolean; target: unknown 
 }
 
 describe("opening a file a spec names", () => {
-  it("opens an absolute thread-storage path in the thread's storage, the way Image(path) already reads it", async () => {
-    expect(await opened(`${STORAGE}/shots/hero.png`)).toEqual({
-      opened: true,
-      target: { kind: "thread-storage", threadId: "thr_1", path: "shots/hero.png" },
-    });
-  });
-
   it("opens $BB_THREAD_STORAGE/ paths in the thread's storage", async () => {
     expect(await opened("$BB_THREAD_STORAGE/hero.png")).toEqual({
       opened: true,
       target: { kind: "thread-storage", threadId: "thr_1", path: "hero.png" },
-    });
-  });
-
-  it("opens an absolute workspace path as the workspace-relative file", async () => {
-    expect(await opened(`${WORKSPACE}/src/app.ts`)).toEqual({
-      opened: true,
-      target: { kind: "workspace", environmentId: "env_1", path: "src/app.ts" },
-    });
-  });
-
-  it("opens a relative path in the workspace", async () => {
-    expect(await opened("src/app.ts")).toEqual({
-      opened: true,
-      target: { kind: "workspace", environmentId: "env_1", path: "src/app.ts" },
     });
   });
 

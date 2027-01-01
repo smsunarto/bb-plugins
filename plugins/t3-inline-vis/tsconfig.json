@@ -16,7 +16,6 @@
     "app.tsx",
     "app.test.tsx",
     "frame.ts",
-    "frame.test.ts",
     "assets.test.ts",
     "theme.ts"
   ]

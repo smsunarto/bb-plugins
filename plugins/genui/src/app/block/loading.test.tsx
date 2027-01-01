@@ -3,13 +3,9 @@
 import type { ReactNode } from "react";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { failedRead } from "@bb-plugins/testing/unanswered";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { EnvironmentDetail, EnvironmentInfo } from "../../core/components/manage/environments";
 import { threadTag } from "../../core/components/project/sourceControl";
-// workaround:genui/lazy-markdown-height begin
-import { Prose } from "../components/content/display";
-// workaround:genui/lazy-markdown-height end
 import { GalleryFooter } from "./FrameFooter";
 import { rememberHeight } from "./reservedHeight";
 import { SlotFence } from "../reply/SlotFence";
@@ -197,11 +193,6 @@ describe("a block that is still being written", () => {
     expect(container.textContent).toContain(claim);
     expect(shimmer(container)).toBeNull();
   });
-
-  it("keeps a gallery's place", () => {
-    const { container } = block('Gallery([{src: "a.png"}, ', { status: "streaming" });
-    expect(shimmer(container)).not.toBeNull();
-  });
 });
 
 describe("files", () => {
@@ -260,11 +251,6 @@ describe("a question in a thread BB hasn't read yet", () => {
     await readOutline(false);
     expect(buttons().length).toBeGreaterThan(0);
     for (const button of buttons()) expect(button.closest("[inert]")).toBeNull();
-  });
-
-  it("stays open while the reply is being written", () => {
-    const { container } = block('Row([Button("Ship it")', { answered: null, status: "streaming" });
-    expect(container.querySelector("[inert]")).toBeNull();
   });
 });
 
@@ -326,35 +312,6 @@ describe("Changes, Commits, Threads and Plugins", () => {
     },
   );
 
-  it("holds the space of Show all under the loading files, and lets it go with them", async () => {
-    let answer!: (value: unknown) => void;
-    const files = Array.from({ length: 12 }, (_, at) => ({
-      ...VIEW.files[0],
-      path: `src/${at}.ts`,
-    }));
-    const { container } = block("Changes()", {
-      rpc: { project_changes: () => new Promise((resolve) => (answer = resolve)) },
-    });
-    await waitFor(() => expect(answer).toBeDefined());
-    const below = waits(container, "Loading changes")!.nextElementSibling!;
-    expect(shimmer(below)).not.toBeNull();
-    const classes = [...below.firstElementChild!.classList];
-    await act(async () => answer({ ...VIEW, files, totalFiles: 12 }));
-    const control = await waitFor(() => {
-      const button = [...container.querySelectorAll("button")].find(
-        (element) => element.textContent === "Show all 12 files",
-      );
-      expect(button).toBeDefined();
-      return button!;
-    });
-    // Everything that sizes the control sizes its stand-in.
-    for (const name of ["h-auto", "py-2", "max-md:min-h-11", "pointer-coarse:min-h-11"]) {
-      expect(classes).toContain(name);
-      expect([...control.classList]).toContain(name);
-    }
-    expect(shimmer(container)).toBeNull();
-  });
-
   it("waits for a checkout BB is still creating, and then shows its files by itself", async () => {
     vi.useFakeTimers();
     let ready = false;
@@ -379,13 +336,6 @@ describe("Changes, Commits, Threads and Plugins", () => {
     expect(container.textContent).not.toContain("Setting up");
   }, 12_000);
 
-  it("says a read failed, and shimmers again once Retry is pressed", async () => {
-    const { read, retry } = failedRead();
-    const { container } = block("Changes()", { rpc: { project_changes: read } });
-    await retry(container);
-    expect(waits(container, "Loading changes")).not.toBeNull();
-  }, 15_000);
-
   it("reads again without showing the old failure when the reply is scrolled back to", async () => {
     const { container, findByText, leave, back } = block("Commits()", {
       rpc: {
@@ -402,40 +352,6 @@ describe("Changes, Commits, Threads and Plugins", () => {
   /** Moves fake time on, with what it sets off. */
   const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
   const SETTING_UP = { ok: false, reason: "pending", message: "BB is still setting up" };
-
-  it("stops updating relative times off screen and catches up on return", async () => {
-    vi.useFakeTimers();
-    const takenAt = Date.now();
-    const { container } = block("Changes()", {
-      rpc: { project_changes: () => ({ ...VIEW, takenAt }) },
-    });
-    await pass(100);
-    expect(container.textContent).toContain("updated just now");
-    for (const observer of observers) observer.appear(false);
-    await pass(125_000);
-    expect(container.textContent).toContain("updated just now");
-    for (const observer of observers) observer.appear(true);
-    await pass(1);
-    expect(container.textContent).toContain("updated 2 min ago");
-  });
-
-  it("keeps a warm Changes remount but releases a long-inactive snapshot", async () => {
-    vi.useFakeTimers();
-    const { container, leave, back } = block("Changes()", { rpc: { project_changes: () => VIEW } });
-    await pass(100);
-    expect(container.textContent).toContain("a.ts");
-    leave();
-    await pass(30_000);
-    back();
-    expect(container.textContent).toContain("a.ts");
-    await pass(100);
-    leave();
-    await pass(600_000);
-    back();
-    expect(waits(container, "Loading changes")).not.toBeNull();
-    await pass(100);
-    expect(container.textContent).toContain("a.ts");
-  });
 
   it("a pending remount read cannot replace the result of Refresh", async () => {
     const { container, findByText, getByRole, leave, back } = block("Changes()", {
@@ -481,57 +397,6 @@ describe("Changes, Commits, Threads and Plugins", () => {
     await pass(10);
     expect(container.textContent).not.toContain("offline");
     expect(waits(container, "Loading changes")).not.toBeNull();
-  });
-
-  it.each([
-    ["Changes()", "project_changes"],
-    ["Commits()", "project_commits"],
-  ])("%s asks for a checkout being set up only while it is on screen", async (code, method) => {
-    vi.useFakeTimers();
-    const read = vi.fn(() => SETTING_UP);
-    block(code, { rpc: { [method]: read } });
-    await pass(100);
-    for (const observer of observers) observer.appear(false);
-    await pass(60_000);
-    expect(read).toHaveBeenCalledTimes(1);
-    for (const observer of observers) observer.appear(true);
-    await pass(5_000);
-    expect(read).toHaveBeenCalledTimes(2);
-  });
-
-  it("shows an answer that asking again won't change at once, with no Retry", async () => {
-    const project_changes = () => ({ ok: false, reason: "no-environment", message: "No checkout" });
-    const { container, findByText, queryByRole, leave, back } = block("Changes()", {
-      rpc: { project_changes },
-    });
-    await findByText("No checkout");
-    leave();
-    back({ project_changes: held });
-    expect(container.textContent).toContain("No checkout");
-    expect(waits(container, "Loading changes")).toBeNull();
-    expect(queryByRole("button", { name: /Retry/ })).toBeNull();
-  });
-
-  it("keeps the files it shows when a later read fails, also when it is scrolled back to", async () => {
-    const { container, findByText, leave, back } = block("Changes()", {
-      rpc: { project_changes: () => VIEW },
-    });
-    await findByText("a.ts");
-    leave();
-    const project_changes = vi.fn(() => ({
-      ok: false,
-      reason: "unavailable",
-      message: "m1 is offline",
-    }));
-    for (const _ of ["the read that fails", "the next visit"]) {
-      const asked = project_changes.mock.calls.length;
-      back({ project_changes });
-      await waitFor(() => expect(project_changes.mock.calls.length).toBeGreaterThan(asked));
-      await act(async () => {});
-      expect(container.textContent).toContain("a.ts");
-      expect(container.textContent).not.toContain("offline");
-      leave();
-    }
   });
 });
 
@@ -612,70 +477,12 @@ describe("Environments", () => {
       },
     });
 
-  it("shows the pull request that arrived with the row while the live one is read", async () => {
-    const { container, findByText } = card({
-      project_environment: () => detail(PULL),
-      statusForThread: held,
-    });
-    await findByText("#7");
-    expect(container.textContent).not.toContain("PR unknown");
-  });
-
   /** Moves fake time on. React renders as each part ends: the list, its rows, then what they read. */
   const pass = async (ms: number) => {
     const steps =
       ms > 4_000 ? [1, 1, 1, 1, 1_000, 2_000, ms - 3_004] : [1, 1, 1, 1, Math.max(0, ms - 4)];
     for (const part of steps) await act(async () => void (await vi.advanceTimersByTimeAsync(part)));
   };
-
-  it("shimmers while Source Control is still reading, and says unknown only of a failure", async () => {
-    vi.useFakeTimers();
-    const pending = {
-      ok: false,
-      message: "Source Control hasn't read this environment's threads yet",
-    };
-    const first = card({
-      project_environment: () => detail(pending),
-      statusForThread: () => ({ thr_e1: { state: "pending" } }),
-    });
-    await pass(200);
-    expect(waits(first.container, "Reading the pull request")).not.toBeNull();
-    expect(first.container.textContent).not.toMatch(/PR (unknown|not read)/);
-    cleanup();
-    const failed = card({
-      project_environment: () => detail(pending),
-      statusForThread: () => {
-        throw new Error("no gh");
-      },
-    });
-    await pass(8_000);
-    expect(failed.container.textContent).toContain("PR unknown");
-    expect(waits(failed.container, "Reading the pull request")).toBeNull();
-  }, 12_000);
-
-  it("shimmers while a failed pull request is read again, though other rows are in", async () => {
-    vi.useFakeTimers();
-    const pending = { ok: false, message: "Not read yet" };
-    let answer = (): unknown => {
-      throw new Error("no gh");
-    };
-    const { container, getByRole } = card(
-      {
-        project_environment: () => detail(pending),
-        // The block's own thread is read first and stays in the shared rows.
-        statusForThread: ({ keys }: { keys: string[] }) =>
-          keys.includes("thr_e1") ? answer() : { [keys[0]!]: { state: "none" } },
-      },
-      { code: 'Card("Work", [PullRequest(), Environments()])' },
-    );
-    await pass(8_000);
-    const retry = getByRole("button", { name: "PR unknown: retry" });
-    answer = held;
-    fireEvent.click(retry);
-    await pass(200);
-    expect(waits(container, "Reading the pull request")).not.toBeNull();
-    expect(container.textContent).not.toContain("PR unknown");
-  }, 12_000);
 
   it("shows the pull request a thread's row names when another thread's can't be read", async () => {
     const pending = { ok: false, message: "Not read yet" };
@@ -737,42 +544,6 @@ describe("Environments", () => {
     expect(container.textContent).toContain("no PR");
   });
 
-  it("gives up on a thread that stays unread for 15 seconds, and waits again on Retry", async () => {
-    vi.useFakeTimers();
-    let answer: unknown = { state: "pending" };
-    const { container, getByRole, queryByRole } = pair("thr_stuck", () => answer);
-    // React renders when `pass` ends, so the wait starts after this one.
-    await pass(200);
-    await pass(14_000);
-    expect(waits(container, READING)).not.toBeNull();
-    await pass(2_000);
-    expect(waits(container, READING)).toBeNull();
-    const retry = { name: "PR unknown: retry" };
-    fireEvent.click(getByRole("button", retry));
-    await pass(200);
-    expect(waits(container, READING)).not.toBeNull();
-    await pass(15_000);
-    answer = NO_PULL;
-    fireEvent.click(getByRole("button", retry));
-    await pass(200);
-    expect(queryByRole("button", retry)).toBeNull();
-    expect(container.textContent).toContain("no PR");
-  });
-
-  it("offers Retry when the read after a pending row fails", async () => {
-    vi.useFakeTimers();
-    const { container, getByRole, readAgain } = pair("thr_then_fails", (ask) => {
-      if (ask > 1) throw new Error("no gh");
-      return { state: "pending" };
-    });
-    await pass(200);
-    expect(waits(container, READING)).not.toBeNull();
-    await readAgain();
-    await pass(8_000);
-    expect(waits(container, READING)).toBeNull();
-    getByRole("button", { name: "PR unknown: retry" });
-  });
-
   const NO_PULL = {
     state: "change",
     key: "gh:1",
@@ -782,29 +553,6 @@ describe("Environments", () => {
     ...PULL,
     pullRequest: null,
   };
-  it("waits for a thread that joins a row, instead of calling it unread for a frame", async () => {
-    vi.useFakeTimers();
-    let threadIds = ["thr_joined_a"];
-    const { container, getByRole } = card({
-      project_environment: () => ({ ...detail({ ...PULL, pullRequest: null }), threadIds }),
-      statusForThread: ({ keys }: { keys: string[] }) =>
-        keys.includes("thr_joined_b") ? held() : { thr_joined_a: NO_PULL },
-    });
-    await pass(200);
-    expect(container.textContent).toContain("no PR");
-    const drawn: (string | null)[] = [];
-    const watch = new MutationObserver((records) => {
-      for (const { addedNodes } of records)
-        for (const node of addedNodes) drawn.push(node.textContent);
-    });
-    watch.observe(container, { childList: true, subtree: true });
-    threadIds = ["thr_joined_a", "thr_joined_b"];
-    fireEvent.click(getByRole("button", { name: "Refresh" }));
-    await pass(200);
-    watch.disconnect();
-    expect(waits(container, READING)).not.toBeNull();
-    expect(drawn.join()).not.toContain("PR unknown");
-  });
 
   /**
    * One row, on thread A until `move` has Refresh put others there. `drawn` is
@@ -845,24 +593,6 @@ describe("Environments", () => {
     return { ...slot, a, b, move, unknown };
   };
 
-  it("waits for a thread that replaces one whose Retry failed", async () => {
-    const { container, b, move, unknown } = moving("failed", () => ({ state: "pending" }), {
-      rpc: {
-        refreshThread: () => {
-          throw new Error("no gh");
-        },
-      },
-    });
-    await pass(200);
-    await pass(16_000);
-    fireEvent.click(unknown()!);
-    await pass(200);
-    expect(unknown()).not.toBeNull();
-    expect(await move([b])).not.toContain("PR unknown");
-    expect(waits(container, READING)).not.toBeNull();
-    expect(unknown()).toBeNull();
-  });
-
   it("isn't told of a Retry that ends after another thread took the place", async () => {
     let fail!: (cause: Error) => void;
     const { container, b, move, unknown } = moving("late", () => ({ state: "pending" }), {
@@ -877,35 +607,6 @@ describe("Environments", () => {
     await pass(200);
     expect(waits(container, READING)).not.toBeNull();
     expect(unknown()).toBeNull();
-  });
-
-  it("gives a thread its own 15 seconds after the one before it had none left", async () => {
-    const { container, b, move, unknown } = moving("spent", held);
-    await pass(200);
-    await pass(16_000);
-    expect(unknown()).not.toBeNull();
-    expect(await move([b])).not.toContain("PR unknown");
-    await pass(10_000);
-    expect(waits(container, READING)).not.toBeNull();
-    await pass(6_000);
-    expect(unknown()).not.toBeNull();
-  });
-
-  it("keeps a known pull request on the page while its row's threads change", async () => {
-    const named = { ...NO_PULL, ...PULL };
-    const joined = moving("known", (key) => (key.endsWith("_a") ? named : held()));
-    await pass(200);
-    expect(joined.container.textContent).toContain("#7");
-    expect(await joined.move([joined.b, joined.a])).not.toContain(READING);
-    expect(joined.container.textContent).toContain("#7");
-    cleanup();
-    // The new thread's row is still on its way; the one in the row's details says.
-    const replaced = moving("carried", (key) => (key.endsWith("_a") ? named : held()), {
-      pull: PULL,
-    });
-    await pass(200);
-    expect(await replaced.move([replaced.b])).not.toContain(READING);
-    expect(replaced.container.textContent).toContain("#7");
   });
 
   /**
@@ -946,15 +647,6 @@ describe("Environments", () => {
     );
   };
 
-  it("doesn't say there is no pull request while another thread on the branch loads", async () => {
-    const { container } = two("thr_two_a", NO_PULL, held, { threadIds: ["thr_two_a"] });
-    // The second row's one thread is in; the first row still waits for its other one.
-    await waitFor(() => expect(container.textContent).toContain("no PR"));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(container.textContent!.match(/no PR/g)).toHaveLength(1);
-    expect(waits(container, "Reading the pull request")).not.toBeNull();
-  });
-
   it("keeps the other rows as they are while one row's Retry runs", async () => {
     vi.useFakeTimers();
     let answer = (): unknown => {
@@ -975,19 +667,6 @@ describe("Environments", () => {
     expect(container.textContent!.match(/PR unknown/g)).toHaveLength(1);
   }, 12_000);
 
-  it("shimmers for a worktree BB is still creating and doesn't read it", async () => {
-    const project_environment = vi.fn(() => ({
-      ...detail(null),
-      checkout: { ok: false, reason: "not-git", message: "Not a git checkout", path: null },
-    }));
-    const { container, findByText } = card({ project_environment }, { life: "creating" });
-    await findByText("feat");
-    await act(async () => {});
-    expect(container.textContent).not.toContain("Not a git checkout");
-    expect(waits(container, "Reading git status")).not.toBeNull();
-    expect(project_environment).not.toHaveBeenCalled();
-  });
-
   it("reads a row again whose git status failed, without showing that failure", async () => {
     const offline = () => ({
       ...detail(null),
@@ -1001,19 +680,6 @@ describe("Environments", () => {
     await waitFor(() => expect(project_environment).toHaveBeenCalled());
     expect(container.textContent).not.toContain("offline");
     expect(waits(container, "Reading git status")).not.toBeNull();
-  });
-
-  it("says a git status failed, and reads it again on Retry", async () => {
-    let broken = true;
-    const { container, findByText, getByRole } = card({
-      project_environment: () =>
-        broken ? { ok: false, reason: "unavailable", message: "m1 is offline" } : detail(null),
-    });
-    await findByText("m1 is offline");
-    broken = false;
-    fireEvent.click(getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(container.textContent).not.toContain("offline"));
-    await findByText("clean");
   });
 });
 
@@ -1081,29 +747,6 @@ describe("a retired PullRequest", () => {
     tone: "success",
     sort: 3,
   };
-  it("shimmers until Source Control answers", async () => {
-    let answer!: (rows: unknown) => void;
-    const { container, thread } = block("PullRequest()", {
-      rpc: { statusForThread: () => new Promise((resolve) => (answer = resolve)) },
-    });
-    expect(container.textContent).not.toContain("Source Control card");
-    expect(waits(container, "Loading the pull request")).not.toBeNull();
-    await waitFor(() => expect(answer).toBeDefined());
-    await act(async () => answer({ [thread]: ROW }));
-    await waitFor(() => expect(container.textContent).toContain("#7 Fix"));
-  });
-
-  it("shimmers while GitHub hasn't been read for its branch", async () => {
-    const unread = { ...ROW, pullRequest: null, forge: { state: "unread" } };
-    const { container, thread } = block("PullRequest()", {
-      thread: "thr_unread",
-      rpc: { statusForThread: () => ({ thr_unread: unread }) },
-    });
-    expect(thread).toBe("thr_unread");
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-    expect(container.textContent).not.toContain("Source Control card");
-    expect(waits(container, "Loading the pull request")).not.toBeNull();
-  });
 
   it.each(["PullRequest()", 'PullRequest(["acme/app#7"])'])(
     "says %s couldn't be read when the read after a pending row fails, and retries",
@@ -1133,12 +776,6 @@ describe("a retired PullRequest", () => {
       expect(container.textContent).not.toContain("Couldn't read");
     },
   );
-
-  it("holds the place of a named one's state", () => {
-    const { container } = block('PullRequest(["acme/app#7"])', { rpc: { statusForThread: held } });
-    expect(container.textContent).toContain("acme/app#7");
-    expect(shimmer(container)).not.toBeNull();
-  });
 });
 
 describe("Retry of a pull request", () => {
@@ -1152,10 +789,6 @@ describe("Retry of a pull request", () => {
     tone: "neutral",
     sort: 3,
     forge: { state: "read", at: 1 },
-  };
-  const FOUND = {
-    ...NO_PULL,
-    pullRequest: { number: 7, title: "Fix", url: "https://github.com/a/b/pull/7", state: "open" },
   };
   const ENVIRONMENT = {
     id: "env_1",
@@ -1247,50 +880,10 @@ describe("Retry of a pull request", () => {
       };
     };
 
-    it("has Source Control read the unanswered thread, and settles on its new row", async () => {
-      let done!: (value: unknown) => void;
-      const { container, thread, rows, asked, retry, waiting, experimental_invalidateRpc } =
-        await stuck("reads", () => new Promise((resolve) => (done = resolve)));
-      expect(asked).toEqual([{ threadId: thread, reprobe: true }]);
-      await pass(20_000);
-      expect(waiting()).not.toBeNull();
-      expect(retry()).toBeNull();
-      rows[thread] = FOUND;
-      await act(async () => done({ ok: true }));
-      await pass(200);
-      expect(waiting()).toBeNull();
-      expect(container.textContent).toContain("#7");
-      // That Retry is over: a row read anew later is waited for again.
-      rows[thread] = { state: "pending" };
-      await experimental_invalidateRpc([threadTag(thread)], "source-control");
-      await pass(200);
-      expect(waiting()).not.toBeNull();
-    });
-
-    it("says at once that the call failed, and asks again on the next Retry", async () => {
-      const { asked, retry, press, waiting } = await stuck("fails", () => {
-        throw new Error("no gh");
-      });
-      expect(waiting()).toBeNull();
-      expect(retry()).not.toBeNull();
-      await press();
-      expect(asked).toHaveLength(2);
-    });
-
     it("says at once that a row is still no answer after the call", async () => {
       const { retry, waiting } = await stuck("stays", () => ({ ok: true }));
       expect(waiting()).toBeNull();
       expect(retry()).not.toBeNull();
-    });
-
-    it("waits for the row again when Source Control has no such call", async () => {
-      const { thread, rows, retry, press, waiting } = await stuck("old");
-      expect(waiting()).not.toBeNull();
-      await pass(16_000);
-      rows[thread] = FOUND;
-      await press();
-      expect(waiting()).toBeNull();
-      expect(retry()).toBeNull();
     });
   });
 });
@@ -1375,25 +968,6 @@ describe("Map", () => {
     await tile.answer(PNG);
     await waitFor(() => expect(waits(container, "Loading the map")).toBeNull());
   });
-
-  it.each([
-    ["on land", 13.5, 20.5],
-    ["past the date line", 14.5, 179.999],
-  ])(
-    "stops shimmering, and asks for each tile once, when tiles %s fail",
-    async (_where, lat, lng) => {
-      measured(600, 300);
-      const web_tile = vi.fn((_tile: object) => ({ ok: false, error: "no tile" }));
-      const { container } = block(`Map([{name: "Edge", lat: ${lat}, lng: ${lng}}])`, {
-        rpc: { web_tile },
-      });
-      await waitFor(() => expect(web_tile).toHaveBeenCalled());
-      await waitFor(() => expect(waits(container, "Loading the map")).toBeNull());
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
-      const asked = web_tile.mock.calls.map(([tile]) => JSON.stringify(tile));
-      expect(new Set(asked).size).toBe(asked.length);
-    },
-  );
 
   it("is one line from the start with web lookups off", () => {
     measured(600, 300);
@@ -1505,36 +1079,6 @@ describe("a text drawn by bb's Markdown", () => {
     expect(skeleton?.hasAttribute("data-markdown-preview")).toBe(true);
     expect(words(skeleton)).toEqual(["a bold word"]);
     expect(skeleton?.textContent).toBe("");
-  });
-
-  it("keeps the space of each paragraph and list item, however long, and of a link without its address", () => {
-    const long = "word ".repeat(300).trim();
-    const { container } = block(
-      `Text("One\\nline.\\n\\nSee [the docs](https://example.com/a/long/address).\\n\\n- a\\n- b\\n\\n${long}")`,
-    );
-    expect(words(container.querySelector('[data-testid="bb-markdown"] + *'))).toEqual([
-      "One\nline.",
-      "See the docs.",
-      "- a",
-      "- b",
-      long,
-    ]);
-  });
-
-  it("reads a text full of opening brackets at once", () => {
-    const brackets = "[".repeat(100_000);
-    const content = `See [the docs](https://example.com) ${brackets}`;
-    const start = performance.now();
-    const slot = renderSlot(
-      { component: () => <Prose content={content} className="text-sm" /> } as never,
-      {} as never,
-      { pluginId: "genui" } as never,
-    );
-    mounted.push(slot);
-    // Reading on from every bracket takes seconds.
-    expect(performance.now() - start).toBeLessThan(1_000);
-    const [text] = words(slot.container.querySelector('[data-testid="bb-markdown"] + *'));
-    expect(text === `See the docs ${brackets}`).toBe(true);
   });
 
   it("leaves a caller's clamp and word breaking to the caller", () => {

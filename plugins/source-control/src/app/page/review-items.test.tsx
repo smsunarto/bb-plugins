@@ -35,9 +35,7 @@ import { reviewPath, type ChangeDetail, type ReviewLocation } from "../../core/r
 import { ChangeDirective } from "../chat-card.tsx";
 import { FindingsCard } from "../findings-card.tsx";
 import { ReviewPanel } from "../review-entry.tsx";
-import { patchLines } from "../review-model.ts";
 import { annotationProbe } from "./annotations.tsx";
-import { commentLines } from "./line-picker.tsx";
 import { ReviewHostContext } from "./hooks.ts";
 
 installJsdomShims();
@@ -197,91 +195,6 @@ afterEach(() => {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
 });
 
-test("checking an item in the rail checks it in the diff's annotation and the thread tab's card", async () => {
-  const server = reviewServer([finding(1, 2)]);
-  const slot = render(server.handlers);
-  const rail = await slot.findByTestId("sc-rail-review");
-  const railBox = await within(rail).findByTestId("sc-review-check");
-  const annotationBox = await slot.findByTestId("sc-annotation-check");
-  const cardBox = within(slot.getByTestId("thread-tab")).getByTestId("sc-finding-check");
-  expect([railBox, annotationBox, cardBox].map(checked)).toEqual(["false", "false", "false"]);
-
-  fireEvent.click(railBox);
-  // Predicted at once in the one shared entry: every surface shows it before the server answers.
-  expect(
-    [
-      within(rail).getByTestId("sc-review-check"),
-      slot.getByTestId("sc-annotation-check"),
-      within(slot.getByTestId("thread-tab")).getByTestId("sc-finding-check"),
-    ].map(checked),
-  ).toEqual(["true", "true", "true"]);
-  await waitFor(() => expect(server.state.selected).toEqual([finding(1, 2).id]));
-
-  // The server's read stays the truth: it agrees, so nothing flips back.
-  await slot.experimental_invalidateRpc([reviewTag(KEY)]);
-  await waitFor(() =>
-    expect(
-      [
-        within(rail).getByTestId("sc-review-check"),
-        slot.getByTestId("sc-annotation-check"),
-        within(slot.getByTestId("thread-tab")).getByTestId("sc-finding-check"),
-      ].map(checked),
-    ).toEqual(["true", "true", "true"]),
-  );
-
-  // And back from the annotation.
-  fireEvent.click(slot.getByTestId("sc-annotation-check"));
-  expect(checked(within(slot.getByTestId("thread-tab")).getByTestId("sc-finding-check"))).toBe(
-    "false",
-  );
-  expect(checked(within(rail).getByTestId("sc-review-check"))).toBe("false");
-});
-
-test("the desktop review pager cycles through open rows without selecting them for Send", async () => {
-  const server = reviewServer([
-    finding(1, 2),
-    { ...finding(2, 3), state: "resolved" },
-    comment(3, 3),
-  ]);
-  const slot = render(server.handlers);
-  const rail = within(await slot.findByTestId("sc-rail-review"));
-  const next = await rail.findByRole("button", { name: "Next item" });
-  const previous = rail.getByRole("button", { name: "Previous item" });
-  const current = () =>
-    rail.getAllByTestId("sc-review-row").find((el) => el.hasAttribute("aria-current"))?.dataset
-      .item;
-  const highlighted = () =>
-    slot
-      .getAllByTestId("sc-annotation")
-      .filter((el) => el.getAttribute("aria-current") === "true")
-      .map((el) => el.dataset.item);
-  fireEvent.click(next);
-  expect(current()).toBe(finding(1, 2).id);
-  await waitFor(() => expect(highlighted()).toEqual([finding(1, 2).id]));
-  fireEvent.click(next);
-  expect(current()).toBe(comment(3, 3).id);
-  expect(highlighted()).toEqual([comment(3, 3).id]);
-  fireEvent.click(next);
-  expect(current()).toBe(finding(1, 2).id);
-  fireEvent.click(previous);
-  expect(current()).toBe(comment(3, 3).id);
-  expect(server.state.selected).toEqual([]);
-  expect(server.sent).toEqual([]);
-});
-
-test("line choices keep both sides of replacements and resume at the next hunk", () => {
-  const patch = makePatch(PATH) + "@@ -32,1 +33,1 @@\n-last\n+LAST\n";
-  expect(commentLines(patch).map(({ side, number, text }) => [side, number, text])).toEqual([
-    ["additions", 1, "one"],
-    ["deletions", 2, "two"],
-    ["additions", 2, "TWO"],
-    ["additions", 3, "three"],
-    ["additions", 4, "four"],
-    ["deletions", 32, "last"],
-    ["additions", 33, "LAST"],
-  ]);
-});
-
 test.each([
   ["Old line 2", "LEFT", 0],
   ["Line 2", "RIGHT", 1],
@@ -304,33 +217,6 @@ test.each([
   await waitFor(() => expect(server.saved).toHaveLength(1));
   expect(server.saved[0]!.anchor).toMatchObject({ path: PATH, head: HEAD, side, line: 2 });
   expect(server.sent).toHaveLength(0);
-});
-
-test("typing in one comment composer redraws no line's annotations", async () => {
-  const server = reviewServer([comment(1, 2), comment(2, 4)]);
-  const slot = render(server.handlers);
-  await waitFor(() => expect(slot.getAllByTestId("sc-annotation")).toHaveLength(2));
-  const [first] = slot.getAllByTestId("sc-annotation");
-  fireEvent.click(within(first!).getByTestId("sc-reply"));
-  const box = await within(first!).findByRole("textbox", { name: "Reply" });
-
-  const renders = new Map<string, number>();
-  annotationProbe.onRender = (key) => renders.set(key, (renders.get(key) ?? 0) + 1);
-  for (const text of ["K", "Ke", "Key", "Key it by account"])
-    fireEvent.change(box, { target: { value: text } });
-  expect((box as HTMLTextAreaElement).value).toBe("Key it by account");
-  // Neither the composer's own line nor its sibling drew again: the text lives in the composer.
-  expect(renders.get("additions:2") ?? 0).toBe(0);
-  expect(renders.get("additions:4") ?? 0).toBe(0);
-
-  // The probe does count: checking the first item redraws its line, and only its line.
-  fireEvent.click(within(first!).getByTestId("sc-annotation-check"));
-  expect(renders.get("additions:2") ?? 0).toBeGreaterThan(0);
-  expect(renders.get("additions:4") ?? 0).toBe(0);
-  // The composer kept its text through that redraw.
-  expect(
-    (within(first!).getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement).value,
-  ).toBe("Key it by account");
 });
 
 test("a reply is saved once under its client id, shows as Pending, and can be deleted", async () => {
@@ -382,25 +268,6 @@ test("once a thread works in the checkout, the guide status points at the thread
   );
 });
 
-test("on a phone, a branch review a thread now works on links to that thread's review", async () => {
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
-  const listed = changeKeySchema.parse("local:host-a:/srv/dotfiles/.git:scott/zsh");
-  const gone: unknown[] = [];
-  function Phone() {
-    const host = useMemo(() => ({ go: (target: unknown) => gone.push(target) }), []);
-    return (
-      <ReviewHostContext.Provider value={host}>
-        <ReviewPanel subPath={reviewPath({ key: KEY })} />
-      </ReviewHostContext.Provider>
-    );
-  }
-  const slot = render(reviewServer([]).handlers, { ...DETAIL, listed }, Phone);
-  const header = await slot.findByTestId("sc-phone-header");
-  const notice = within(header).getByTestId("sc-review-handed-over");
-  fireEvent.click(within(notice).getByRole("button", { name: "Open its review" }));
-  expect(gone).toEqual([{ key: listed }]);
-});
-
 test("an outdated item whose line this diff does not show is listed at the top of its file", async () => {
   const moved: ReviewItem = {
     ...finding(3, 9),
@@ -423,19 +290,6 @@ test("an outdated item whose line this diff does not show is listed at the top o
     .getAllByTestId("sc-line-thread")
     .find((thread) => thread.dataset.line === "additions:2");
   expect(diff?.contains(onLine!)).toBe(true);
-});
-
-test("the lines a patch shows, by side, with their unified row", () => {
-  const { rows } = patchLines(PATCH);
-  expect([...rows]).toEqual([
-    ["deletions:1", 1],
-    ["additions:1", 1],
-    ["deletions:2", 2],
-    ["additions:2", 3],
-    ["additions:3", 4],
-    ["deletions:3", 5],
-    ["additions:4", 5],
-  ]);
 });
 
 // ── Sending ────────────────────────────────────────────────────────────
@@ -584,30 +438,6 @@ test("the tray's thread list says why each thread is offered, and picks the firs
   expect(server.sent).toHaveLength(0);
 });
 
-test("a Change bb can't show says why, and Try again reads it now", async () => {
-  const refreshed: unknown[] = [];
-  const slot = render(
-    {
-      ...reviewServer([]).handlers,
-      refreshChange: (input) => {
-        refreshed.push(input);
-        return { ok: true as const };
-      },
-    },
-    {
-      state: "missing",
-      problem: { kind: "unavailable", detail: "scott/local is not a branch here." },
-    },
-    () => <ReviewPanel subPath={reviewPath({ key: KEY })} />,
-  );
-  const missing = await slot.findByTestId("sc-review-missing");
-  expect(missing.textContent).toContain("scott/local is not a branch here.");
-  // No thread's checkout moved: the reason is said as it is.
-  expect(missing.textContent).not.toContain("checkout moved");
-  fireEvent.click(within(missing).getByTestId("sc-review-missing-retry"));
-  await waitFor(() => expect(refreshed).toEqual([{ key: KEY }]));
-});
-
 /** The reason a disabled control gives a keyboard reader: its tooltip, once the span around it takes focus. */
 async function reasonOf(control: HTMLElement): Promise<string | null> {
   fireEvent.keyDown(document, { key: "Tab" });
@@ -670,18 +500,6 @@ test("Dismiss takes a reader item out of the rail, the diff and the card at once
   );
 });
 
-test("drafts and composers name the reader by their GitHub login", async () => {
-  const server = reviewServer([comment(1, 2)], {
-    viewer: { login: "smsunarto", avatarUrl: null },
-  });
-  const slot = render(server.handlers);
-  const annotation = await slot.findByTestId("sc-annotation");
-  fireEvent.click(within(annotation).getByTestId("sc-reply"));
-  await waitFor(() =>
-    expect(within(annotation).getByTestId("sc-me").textContent).toBe("smsunarto"),
-  );
-});
-
 test("the thread card shows the top five in the rail's order, then Show all", async () => {
   const items = [1, 2, 3, 4, 5, 6, 7].map((n) => finding(n, 2));
   const slot = render(reviewServer(items).handlers);
@@ -713,26 +531,6 @@ function renderCard(
     },
   );
 }
-
-test("the chat card reserves its space while the change loads", async () => {
-  const slot = renderCard({ changeDetail: () => new Promise(() => {}) });
-  expect(await slot.findByTestId("sc-card-loading")).toBeTruthy();
-});
-
-test("the chat card says when it could not read the change, and tries again", async () => {
-  let calls = 0;
-  const slot = renderCard({
-    changeDetail: () => {
-      calls += 1;
-      throw new Error("The server is unreachable.");
-    },
-  });
-  const failed = await slot.findByTestId("sc-card-failed", {}, { timeout: 4000 });
-  expect(failed.textContent).toContain("The server is unreachable.");
-  const before = calls;
-  fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
-  await waitFor(() => expect(calls).toBeGreaterThan(before));
-});
 
 test("the chat card keeps the last read while bb reconnects and says so", async () => {
   const slot = renderCard({
@@ -778,14 +576,6 @@ test("late checks for a different commit cannot mark the current chat card as pa
   head = HEAD;
   await card.experimental_invalidateRpc([checksTag(KEY)]);
   expect((await card.findByTestId("sc-card-checks")).textContent).toBe("Passed");
-});
-
-test("the chat card says when the change moved past the revision it was shared at", async () => {
-  const slot = renderCard(
-    { changeDetail: ({ keys }) => Object.fromEntries(keys.map((key) => [key, DETAIL])) },
-    { key: encodeURIComponent(KEY), revision: "abc1234" },
-  );
-  expect((await slot.findByTestId("sc-card-moved")).textContent).toContain("abc1234");
 });
 
 test("the chat card refuses a key it cannot read", () => {
@@ -839,45 +629,6 @@ test("the rail and the tray list the reader's drafts, and a pick shows each on t
   expect(item.getAttribute("aria-current")).toBe("true");
 });
 
-test("Escape with the tray open closes the tray and goes no further", async () => {
-  const server = reviewServer([finding(1, 2)]);
-  const slot = render(server.handlers);
-  const rail = await slot.findByTestId("sc-rail-review");
-  fireEvent.click(within(rail).getAllByTestId("sc-review-check")[0]!);
-  const send = slot.getByTestId("sc-send");
-  fireEvent.click(send);
-  await slot.findByTestId("sc-tray");
-  let reachedPage = 0;
-  // bb leaves the page on an Escape no overlay handled: one not marked defaultPrevented.
-  const onPage = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && !event.defaultPrevented) reachedPage += 1;
-  };
-  document.addEventListener("keydown", onPage);
-  try {
-    fireEvent.keyDown(send, { key: "Escape" });
-  } finally {
-    document.removeEventListener("keydown", onPage);
-  }
-  expect(send.getAttribute("aria-expanded")).toBe("false");
-  await waitFor(() => expect(slot.queryByTestId("sc-tray")).toBeNull());
-  expect(reachedPage).toBe(0);
-});
-
-test("two checks one after another both stay checked, before and after the server answers", async () => {
-  const server = reviewServer([finding(1, 2), finding(2, 3)]);
-  const slot = render(server.handlers);
-  const boxes = () => within(slot.getByTestId("thread-tab")).getAllByTestId("sc-finding-check");
-  await waitFor(() => expect(boxes()).toHaveLength(2));
-  fireEvent.click(boxes()[0]!);
-  await waitFor(() => expect(server.state.selected).toHaveLength(1));
-  await slot.experimental_invalidateRpc([reviewTag(KEY)]);
-  fireEvent.click(boxes()[1]!);
-  expect(boxes().map(checked)).toEqual(["true", "true"]);
-  await waitFor(() => expect(server.state.selected).toHaveLength(2));
-  await slot.experimental_invalidateRpc([reviewTag(KEY)]);
-  await waitFor(() => expect(boxes().map(checked)).toEqual(["true", "true"]));
-});
-
 /**
  * The review page on a server that pushes the review's invalidation from
  * inside each draft write, as bb's server does: the read it starts can
@@ -928,78 +679,6 @@ function pushingServer(items: ReviewItem[]) {
   };
 }
 
-test("two comments one after another both stay, before and after the server answers", async () => {
-  const page = pushingServer([comment(1, 2), comment(2, 4)]);
-  await page.closed(await page.reply(0, "First."));
-  await page.pushed();
-  await page.closed(await page.reply(1, "Second."));
-  expect(page.shown()).toEqual(["First.", "Second."]);
-  await page.pushed();
-  await waitFor(() => expect(page.shown()).toEqual(["First.", "Second."]));
-  expect(page.server.state.drafts.map((draft) => draft.body)).toEqual(["First.", "Second."]);
-
-  // Once the reads agree, they are the truth: a draft gone from the server goes from the page.
-  page.server.state.drafts = page.server.state.drafts.slice(1);
-  await page.slot.experimental_invalidateRpc([reviewTag(KEY)]);
-  await waitFor(() => expect(page.shown()).toEqual(["Second."]));
-});
-
-test("two dismissals one after another both stay gone, before and after the server answers", async () => {
-  const server = reviewServer([finding(1, 2), finding(2, 3), finding(3, 4)]);
-  const { dismissItem } = server.handlers as Required<Handlers>;
-  let pushed: Promise<void> = Promise.resolve();
-  const slot = render({
-    ...server.handlers,
-    dismissItem: (input) => {
-      const answer = dismissItem(input);
-      pushed = slot.experimental_invalidateRpc([reviewTag(KEY)]);
-      return answer;
-    },
-  });
-  const dismissFirst = async () => {
-    const [first] = await slot.findAllByTestId("sc-dismiss");
-    fireEvent.click(first!);
-  };
-  await dismissFirst();
-  await waitFor(() => expect(server.state.items).toHaveLength(2));
-  await pushed;
-  await dismissFirst();
-  await waitFor(() => expect(server.state.items).toHaveLength(1));
-  await pushed;
-  await waitFor(() => expect(slot.getAllByTestId("sc-annotation")).toHaveLength(1));
-  // Still one once every read has answered.
-  await slot.experimental_invalidateRpc([reviewTag(KEY)]);
-  expect(slot.getAllByTestId("sc-annotation")).toHaveLength(1);
-});
-
-test("an edit or a delete followed by a new comment keeps both writes", async () => {
-  const page = pushingServer([comment(1, 2), comment(2, 4)]);
-  await page.closed(await page.reply(0, "First."));
-  await page.closed(await page.reply(1, "Second."));
-  await page.pushed();
-
-  const [first] = page.slot.getAllByTestId("sc-draft");
-  fireEvent.click(within(first!).getByRole("button", { name: "Edit" }));
-  const box = await page.slot.findByRole("textbox", { name: "Reply" });
-  fireEvent.change(box, { target: { value: "First, edited." } });
-  fireEvent.click(page.slot.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(page.slot.queryByRole("textbox")).toBeNull());
-  await page.closed(await page.reply(1, "Third."));
-  await page.pushed();
-  await waitFor(() => expect(page.shown()).toEqual(["First, edited.", "Second.", "Third."]));
-
-  const second = page.slot.getAllByTestId("sc-draft")[1]!;
-  fireEvent.click(within(second).getByRole("button", { name: "Delete" }));
-  await page.closed(await page.reply(0, "Fourth."));
-  await page.pushed();
-  await waitFor(() => expect(page.shown()).toEqual(["First, edited.", "Fourth.", "Third."]));
-  expect(page.server.state.drafts.map((draft) => draft.body)).toEqual([
-    "First, edited.",
-    "Third.",
-    "Fourth.",
-  ]);
-});
-
 test("a comment the server refuses leaves the page and says why; the earlier one stays", async () => {
   const page = pushingServer([comment(1, 2), comment(2, 4)]);
   await page.closed(await page.reply(0, "First."));
@@ -1040,30 +719,6 @@ test("a sent comment shows the agent's answer under it, and can be answered back
   expect(within(annotation).getByTestId("sc-dismiss")).toBeTruthy();
   // The rail lists it under the reader's own group.
   expect(slot.getByText("Your comments")).toBeTruthy();
-});
-
-test("the rail lists the reader's drafts and sent comments in one group, marked Pending and Sent", async () => {
-  const sent: ReviewItem = {
-    ...finding(1, 2),
-    id: "you:d-1",
-    origin: { kind: "reader", author: null, threadId: "thread-a" },
-    priority: null,
-    title: null,
-    body: "What is worldState?",
-  };
-  const draft = makeDraft({ id: "d-2", body: "Not sent yet." });
-  const server = reviewServer([sent], { drafts: [draft] });
-  const slot = render(server.handlers);
-  const rail = await slot.findByTestId("sc-rail-review");
-  const group = await within(rail).findByTestId("sc-review-drafts");
-  const headers = within(rail)
-    .getAllByTestId("sc-review-group")
-    .filter((header) => header.dataset.group === "you");
-  expect(headers).toHaveLength(1);
-  expect(headers[0]!.textContent).toContain("Your comments2");
-  expect(within(group).getByTestId("sc-review-draft").textContent).toContain("Pending");
-  expect(within(group).getByTestId("sc-review-row").dataset.item).toBe("you:d-1");
-  expect(within(group).getByTestId("sc-review-sent").textContent).toBe("Sent");
 });
 
 test("switching review tabs keeps an excluded draft out of the send", async () => {

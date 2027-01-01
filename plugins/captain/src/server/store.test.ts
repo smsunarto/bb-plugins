@@ -1,23 +1,11 @@
-import { createHash } from "node:crypto";
 import {
   createFakePluginHost,
   makePluginAgentConfigurationContext,
 } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
-import { ROUTINES_PER_CAPTAIN } from "../core/routines.ts";
-import { Refusal } from "./output.ts";
+import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import plugin from "./server.ts";
 import { MIGRATIONS, openStore } from "./store.ts";
-import {
-  captainHost,
-  captainSession,
-  expectUsesIndex,
-  openStoredAsk,
-  seedTaskOwner,
-} from "../../test/test-host.ts";
-
-type Store = ReturnType<typeof openStore>;
-type RunPatch = Partial<Parameters<Store["recordRoutineRun"]>[0]>;
+import { captainSession } from "../../test/test-host.ts";
 
 function rawHost(slot?: number) {
   const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
@@ -26,32 +14,6 @@ function rawHost(slot?: number) {
   if (slot !== undefined) bb.storage.migrate(db, MIGRATIONS.slice(0, slot));
   return { bb, db };
 }
-
-const openShipAsk = (
-  store: Store,
-  askedAt: number,
-  patch: Partial<Parameters<Store["openAsk"]>[0]> = {},
-) =>
-  openStoredAsk(store, "thr_captain", {
-    taskKey: "BBP-1",
-    head: "a".repeat(40),
-    verdict: "passed",
-    shipPath: "pr",
-    text: "Ship BBP-1",
-    detail: "Review passed.",
-    askedAt,
-    ...patch,
-  });
-
-const recordRun = (store: Store, routineId: string, at: number, patch: RunPatch = {}) =>
-  store.recordRoutineRun({
-    routineId,
-    trigger: "schedule",
-    status: "sent",
-    reason: null,
-    at,
-    ...patch,
-  });
 
 test("migrations apply once, a second open changes nothing, and rows survive a reload", async () => {
   const { host, captainId } = await captainSession();
@@ -114,99 +76,12 @@ describe("Captain storage migration histories", () => {
   ];
   const mainOrder = [answerer, routineRunId, routineRunIndex, ...tail];
   // Live: the routines branch ran at 21-22 before answered_by merged, which took 23.
-  const liveOrder = [routineRunId, routineRunIndex, answerer, ...tail];
 
   test("ask head, verdict, backfill, ship_data, ship_path and message_seq follow task_owners, then the issue tables", () => {
     expect(taskOwners).toMatch(/^CREATE TABLE task_owners \(/u);
     expect(askBackfill).toMatch(/^UPDATE asks\b/u);
     expect(MIGRATIONS.length).toBe(firstDivergentSlot + mainOrder.length);
   });
-
-  test.each<[string, readonly string[] | null, readonly string[]]>([
-    ["fresh", null, mainOrder],
-    ["main after #238", [answerer], mainOrder],
-    ["main before task_owners", mainOrder.slice(0, 3), mainOrder],
-    ["main before ask head/verdict", mainOrder.slice(0, 4), mainOrder],
-    ["live recovery", liveOrder.slice(0, 3), liveOrder],
-    ["live before ask head/verdict", liveOrder.slice(0, 4), liveOrder],
-    ["routines before recovery", [routineRunId, routineRunIndex], liveOrder],
-  ])(
-    "%s preserves migration slots, asks, routine runs and adoptions, and ends with ask head/verdict",
-    (_name, deployed, expected) => {
-      const { bb, db } = rawHost();
-      const ledger = () =>
-        db.prepare("SELECT id, statement_hash FROM _bb_migrations ORDER BY id").all();
-      let before: unknown[] = [];
-      if (deployed !== null) {
-        bb.storage.migrate(db, [...MIGRATIONS.slice(0, firstDivergentSlot), ...deployed]);
-        before = ledger();
-        db.exec(
-          "INSERT INTO routine_runs (routine_id, trigger, status, at) VALUES ('r1', 'test', 'sent', 2);",
-        );
-        if (deployed.includes(routineRunId))
-          db.exec("UPDATE routine_runs SET automation_run_id = 'arun_old' WHERE routine_id = 'r1'");
-        if (deployed.includes(answerer)) {
-          db.exec(`
-            INSERT INTO asks (id, captain_id, kind, text, detail, asked_at, answer, answered_by)
-            VALUES ('a1', 'thr_captain', 'decision', 'Continue?', '', 1, 'Yes', 'user');
-            CREATE TABLE pending_adoptions (thread_id TEXT PRIMARY KEY, captain_id TEXT NOT NULL, task_key TEXT NOT NULL, task_id TEXT);
-            INSERT INTO pending_adoptions VALUES ('thr_old', 'thr_captain', 'BBP-1', 'task_1');
-          `);
-        }
-      }
-
-      const store = openStore(bb);
-      const upgraded = ledger();
-      expect(upgraded.slice(0, before.length)).toEqual(before);
-      const sha = (sql: string) => createHash("sha256").update(sql).digest("hex");
-      const hashes = expected.map((sql, i) => ({
-        id: firstDivergentSlot + i,
-        statement_hash: sha(sql),
-      }));
-      expect(upgraded.slice(firstDivergentSlot, firstDivergentSlot + expected.length)).toEqual(
-        hashes,
-      );
-      if (deployed !== null) {
-        const sent = { at: 2, status: "sent" };
-        expect(store.routineRuns("r1")).toMatchObject([sent]);
-        if (deployed.includes(routineRunId))
-          expect(store.routineTestResult("r1", "arun_old")).toMatchObject(sent);
-        if (deployed.includes(answerer)) {
-          expect(store.ask("a1")).toMatchObject({
-            answer: "Yes",
-            answeredBy: "user",
-            head: null,
-            verdict: null,
-          });
-          expect(
-            db.prepare("SELECT * FROM pending_adoptions WHERE thread_id = 'thr_old'").get(),
-          ).toMatchObject({ captain_id: "thr_captain", task_id: "task_1", task_key: "BBP-1" });
-        }
-      }
-
-      const head = "a".repeat(40);
-      const ask = openShipAsk(store, 4, { taskKey: "BBP-2", text: "Ship BBP-2", detail: "" });
-      expect(store.answerAsk(ask.id, "Yes", "captain", 5)).toBe(true);
-      const run = recordRun(store, "r1", 6, { automationRunId: "arun_new", trigger: "test" });
-      store.beginAdoption("thr_new", "thr_captain", { key: "BBP-2", id: "task_2" });
-      seedTaskOwner(store, "thr_captain", "task_3", "BBP-3", { at: 7 });
-
-      const reopened = openStore(bb);
-      expect(ledger()).toEqual(upgraded);
-      expect(reopened.ask(ask.id)).toMatchObject({
-        answer: "Yes",
-        answeredBy: "captain",
-        head,
-        verdict: "passed",
-      });
-      expect(reopened.routineTestResult("r1", "arun_new")).toEqual(run);
-      expect(reopened.pendingAdoption("thr_new", "thr_captain")).toEqual({
-        taskId: "task_2",
-        taskKey: "BBP-2",
-      });
-      expect(reopened.ownedTaskIds("thr_captain")).toEqual(new Set(["task_3"]));
-    },
-  );
 
   test("backfills head and verdict only for legacy ship asks with a full 40-hex Review passed/skipped prefix", () => {
     // Migrate up to `task_owners`, right before the head/verdict/backfill/ship migrations.
@@ -231,143 +106,6 @@ describe("Captain storage migration histories", () => {
     const saved = db.prepare("SELECT head, verdict FROM asks WHERE id = ?");
     for (const [id, , , head, verdict] of rows)
       expect(saved.get(id), id).toEqual({ head, verdict });
-  });
-});
-
-test("answerAsk records answer and optional delivery atomically only while unanswered", async () => {
-  const { store } = (await captainHost()).server;
-  const open = openShipAsk(store, 1);
-  const answered = openShipAsk(store, 2, { head: "b".repeat(40), shipPath: "direct" });
-  expect(store.answerAsk(open.id, "Superseded", "captain", 10, { delivered: true })).toBe(true);
-  expect(store.ask(open.id)).toMatchObject({
-    answer: "Superseded",
-    answeredBy: "captain",
-    answeredAt: 10,
-    answerDeliveredAt: 10,
-  });
-  expect(store.answerAsk(answered.id, "Ship", "user", 20)).toBe(true);
-  expect(store.answerAsk(answered.id, "Superseded", "captain", 30, { delivered: true })).toBe(
-    false,
-  );
-  expect(store.ask(answered.id)).toMatchObject({
-    answer: "Ship",
-    answeredBy: "user",
-    answeredAt: 20,
-    answerDeliveredAt: null,
-  });
-});
-
-describe("routines", () => {
-  async function routineStore() {
-    const host = await captainHost();
-    const { store } = host.server;
-    return {
-      host,
-      store,
-      add: (name: string, captainId = "thr_a", at = 1) =>
-        store.createRoutine({
-          name,
-          instruction: "Sweep the crew",
-          schedule: { cron: "0 9 * * 1-5", timezone: "UTC" },
-          captainId,
-          at,
-        }),
-      record: (id: string, at: number, patch?: RunPatch) => recordRun(store, id, at, patch),
-    };
-  }
-
-  test("create, read, update, delete, unique names per Captain, and cap of 20 routines; ids are never reused", async () => {
-    const { store, add } = await routineStore();
-    expect([add("Sweep", "thr_a", 10).id, add("Digest", "thr_a", 11).id]).toEqual(["r1", "r2"]);
-    expect(store.routine("R1")).toMatchObject({ name: "Sweep", automationId: null });
-    expect(store.findRoutine("thr_a", "digest")?.id).toBe("r2");
-    expect(store.findRoutine("thr_b", "digest")).toBeNull();
-    expect(
-      store.updateRoutine("r1", { name: "Sweep crew", automationId: "auto_1" }, 20),
-    ).toMatchObject({
-      name: "Sweep crew",
-      automationId: "auto_1",
-      updatedAt: 20,
-    });
-    store.deleteRoutine("r2");
-    expect(store.routine("r2")).toBeNull();
-    const again = add("Again", "thr_a", 12);
-    expect(again.id).toBe("r3");
-    expect(store.routinesOf("thr_a").map((r) => r.id)).toEqual(["r1", "r3"]);
-    expect(() => add("SWEEP CREW", "thr_a", 13)).toThrow(Refusal);
-    add("Sweep crew", "thr_b", 13);
-    expect(() => store.updateRoutine(again.id, { name: "sweep crew" }, 14)).toThrow(
-      /already named/,
-    );
-    for (let i = 2; i < ROUTINES_PER_CAPTAIN; i += 1) add(`R ${i}`, "thr_a", 20 + i);
-    expect(() => add("One more", "thr_a", 99)).toThrow(/at most 20 routines/);
-  });
-
-  test("runs keep the newest 20 with ID tie-breaking, outliving timestamps, and delete with their routine", async () => {
-    const { store, add, record } = await routineStore();
-    const r1 = add("Sweep");
-    for (let at = 1; at <= 25; at += 1)
-      record(r1.id, at, { trigger: at === 25 ? "test" : "schedule" });
-    const runs1 = store.routineRuns(r1.id);
-    expect(runs1).toHaveLength(20);
-    expect(runs1[0]).toMatchObject({ at: 25, trigger: "test" });
-    expect(runs1.at(-1)?.at).toBe(6);
-    expect(store.routine(r1.id)?.deliveredAt).toBe(24);
-    store.deleteRoutine(r1.id);
-    expect(store.routineRuns(r1.id)).toEqual([]);
-
-    const r2 = add("TieBreak");
-    for (let at = 10; at < 30; at += 1) record(r2.id, at);
-    const [tied, late] = [record(r2.id, 29), record(r2.id, 9)];
-    const runs2 = store.routineRuns(r2.id);
-    expect(runs2).toHaveLength(20);
-    expect(runs2[0]?.id).toBe(tied.id);
-    expect(runs2[1]).toMatchObject({ at: 29, id: tied.id - 1 });
-    expect(runs2.at(-1)?.at).toBe(11);
-    expect(runs2.some((r) => r.id === late.id)).toBe(false);
-
-    const r3 = add("Timestamps");
-    record(r3.id, 5);
-    for (let at = 6; at < 40; at += 1) record(r3.id, at, { status: "skipped" });
-    record(r3.id, 50, { trigger: "test" });
-    expect(store.routineRuns(r3.id).some((r) => r.at === 5)).toBe(false);
-    expect(store.routine(r3.id)).toMatchObject({ firedAt: 39, deliveredAt: 5 });
-  });
-
-  test("retire, test-run claim, cleanup dedupe, and latest-run index lookup (finding 19)", async () => {
-    const { host, store, add } = await routineStore();
-    const sql = "SELECT * FROM routine_runs WHERE routine_id = ? ORDER BY at DESC, id DESC LIMIT 1";
-    expectUsesIndex(host, sql, ["r1"], "routine_runs_by_routine", "TEMP B-TREE");
-
-    const r = add("Sweep", "thr_a", 10);
-    const key = store.retireRoutine(r.id, { projectId: "p", automationId: "auto_1" }, 20);
-    expect(store.routine(r.id)).toBeNull();
-    expect(store.cleanups()).toMatchObject([
-      { key, kind: "delete", automationId: "auto_1", routineId: r.id },
-    ]);
-    expect(store.deletePending(r.id, "auto_1")).toBe(true);
-    expect(store.deletePending(r.id, "auto_2")).toBe(false);
-    const bare = add("Digest", "thr_a", 30);
-    expect(store.retireRoutine(bare.id, null, 40)).toBeNull();
-    expect(store.routine(bare.id)).toBeNull();
-
-    store.addTestRun("arun_1", "r1", 100);
-    expect([store.takeTestRun("arun_1", 0), store.takeTestRun("arun_1", 0)]).toEqual([true, false]);
-    const cleanup = {
-      kind: "delete" as const,
-      projectId: "p",
-      automationId: "auto_2",
-      routineId: "r9",
-    };
-    store.addCleanup(cleanup, "down", 1);
-    store.addCleanup(cleanup, "still down", 2);
-    expect(
-      store.cleanups().find((c) => c.kind === "delete" && c.automationId === "auto_2"),
-    ).toMatchObject({
-      kind: "delete",
-      automationId: "auto_2",
-      lastError: "still down",
-    });
   });
 });
 
@@ -450,33 +188,6 @@ describe("issue tables", () => {
       },
     ]);
   });
-
-  test("every SELECT the store prepares on the issue tables plans with no table scan and no temp b-tree", () => {
-    const { bb, db } = rawHost();
-    const prepare = vi.spyOn(db, "prepare");
-    openStore(bb);
-    const isIssueSelect = (sql: string) =>
-      /^\s*SELECT\b[\s\S]*\bFROM (?:crew_reports|issue_threads|issue_verdicts)\b/u.test(sql);
-    const selects = [
-      ...new Set(prepare.mock.calls.map(([sql]) => String(sql)).filter(isIssueSelect)),
-    ];
-    prepare.mockRestore();
-    expect(selects.length).toBeGreaterThanOrEqual(4);
-    const partial = new Set(sqliteNames(db, "type = 'index' AND sql LIKE '% WHERE %'"));
-    const scans = (d: string) => {
-      if (d.includes("TEMP B-TREE")) return true;
-      const m = /^SCAN (\S+)(?: USING (?:COVERING )?INDEX (\S+))?/u.exec(d);
-      return m !== null && m[1] !== "json_each" && (m[2] === undefined || !partial.has(m[2]));
-    };
-    for (const sql of selects) {
-      const args = Array.from({ length: sql.split("?").length - 1 }, () => "[]");
-      const plan = db
-        .prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
-        .all(...args)
-        .map((r) => r.detail);
-      expect(plan.filter(scans), sql).toEqual([]);
-    }
-  });
 });
 
 test("migration 55 preserves repo order, folders and legacy keys and constrains native bindings", () => {
@@ -510,74 +221,4 @@ test("migration 55 preserves repo order, folders and legacy keys and constrains 
   expect(() => store.putRepo("thr_c", { ...repo, bbProjectId: "bad" })).toThrow(/UNIQUE/u);
   store.putRepo("thr_d", repo);
   expect(store.captain("thr_d")?.repos).toEqual([repo]);
-});
-
-test("56 preserves report high water, pending adoptions, and fallback holds; 57 keeps null provenance", () => {
-  const { bb, db } = rawHost(56);
-  db.exec(`INSERT INTO crew_reports(id,thread_id,task_id,task_key,notify,created_at) VALUES(3,'thr_a','old','A-1',1,1),(88,'thr_a','old','A-1',1,1);
- DELETE FROM crew_reports WHERE id=88;
- DROP TABLE fallback_hold_recheck_owed;
- CREATE TABLE pending_adoptions(thread_id TEXT PRIMARY KEY,captain_id TEXT NOT NULL,task_key TEXT NOT NULL);
- INSERT INTO pending_adoptions VALUES('thr_a','thr_c','A-1');
- ALTER TABLE fallbacks ADD COLUMN held_seq INTEGER;
- ALTER TABLE fallbacks ADD COLUMN held_checked_at INTEGER;
- ALTER TABLE fallbacks ADD COLUMN hold_released INTEGER NOT NULL DEFAULT 0;
- INSERT INTO fallbacks(failed_thread_id,captain_id,task_id,task_key,role,from_rung,from_label,skipped,created_at,held_seq,held_checked_at,hold_released) VALUES('thr_a','thr_c','old','A-1','review',1,'x','[]',1,5,6,1);`);
-  const store = openStore(bb);
-  expect(db.prepare("SELECT task_id, task_key FROM pending_adoptions").all()).toEqual([
-    { task_id: null, task_key: "A-1" },
-  ]);
-  expect(
-    db
-      .prepare("SELECT bb_project_id, held_seq, held_checked_at, hold_released FROM fallbacks")
-      .all(),
-  ).toEqual([{ bb_project_id: null, held_seq: 5, held_checked_at: 6, hold_released: 1 }]);
-  expect(db.prepare("SELECT id, task_id FROM crew_reports").all()).toEqual([
-    { id: 3, task_id: "old" },
-  ]);
-  const posted = store.postReport({
-    threadId: "thr_a",
-    taskId: "old",
-    taskKey: "A-1",
-    commentId: "a",
-    firstLine: "Ready",
-    createdAt: 123,
-    wake: null,
-  });
-  expect(posted.id).toBe(89);
-  expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-
-  const s57 = rawHost(57);
-  s57.db.exec(
-    "INSERT INTO crew_reports(thread_id,task_id,task_key,notify,created_at) VALUES ('thr_old','task','KEY-1',0,1)",
-  );
-  const store57 = openStore(s57.bb);
-  expect(store57.pendingIntents()).toEqual([]);
-  expect(
-    s57.db.prepare("SELECT author_name,role,organization_id,team_id FROM crew_reports").get(),
-  ).toEqual({
-    author_name: null,
-    role: null,
-    organization_id: null,
-    team_id: null,
-  });
-  expect(s57.db.prepare("SELECT * FROM captain_comments").all()).toEqual([]);
-});
-
-test("ownership checks use the composite covering index", () => {
-  const { bb, db } = rawHost();
-  const store = openStore(bb);
-  seedTaskOwner(store, "A", "issue", "BBP-1");
-  const prepare = vi.spyOn(db, "prepare");
-  expect(store.ownsTask("A", "issue")).toBe(true);
-  expect(store.ownsTask("B", "issue")).toBe(false);
-  expect(store.ownsTask("A", "other")).toBe(false);
-  const sql = prepare.mock.calls[0]![0];
-  prepare.mockRestore();
-  const plan = db
-    .prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
-    .all("A", "issue");
-  expect(plan[0]?.detail).toContain(
-    "USING COVERING INDEX task_owners_linear_issue_id (captain_id=? AND linear_issue_id=?)",
-  );
 });

@@ -72,25 +72,6 @@ function setup(answers: (string | Problem)[]) {
   };
 }
 
-test("a fresh conversation answers again without asking GitHub", async () => {
-  const change = setup(["First"]);
-  expect(await change.read()).toMatchObject({
-    ok: true,
-    stale: null,
-    description: { body: "First" },
-  });
-  change.advance(CONVERSATION_FRESH_MS - 1);
-  expect(await change.read()).toMatchObject({ ok: true, description: { body: "First" } });
-  expect(change.reads()).toBe(1);
-});
-
-test("a new head reads the conversation again", async () => {
-  const change = setup(["First", "Second"]);
-  await change.read();
-  change.store.setForge(KEY, succeeded({ ...PR, headRefOid: "beef" }, 1));
-  expect(await change.read()).toMatchObject({ description: { body: "Second" } });
-});
-
 test("a refused read keeps the last description, marked stale", async () => {
   const change = setup(["First", RATE_LIMITED]);
   await change.read();

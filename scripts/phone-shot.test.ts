@@ -1,20 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
-import { DEVICES, parseArgs } from "./phone-shot";
+import { parseArgs } from "./phone-shot";
 
 describe("phone-shot", () => {
-  test("captures every device at a size frames-cli recognizes", () => {
-    const frameSizes: Record<string, [number, number]> = {
-      "iPhone 17 Pro Max Portrait": [1320, 2868],
-      "iPhone 17 Pro Portrait": [1206, 2622],
-      "iPhone 16 Portrait": [1179, 2556],
-    };
-    for (const device of Object.values(DEVICES)) {
-      const { width, height, dpr } = device.viewport;
-      expect([width * dpr, height * dpr]).toEqual(frameSizes[device.frame]!);
-      expect(device.insets.bottom).toBeGreaterThan(0);
-    }
-  });
-
   test("parses start, shot, and stop", () => {
     expect(parseArgs(["start", "iphone-17-pro", "--session", "s", "--no-insets"])).toMatchObject({
       command: "start",

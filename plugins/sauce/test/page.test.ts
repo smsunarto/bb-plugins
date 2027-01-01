@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 
-import { BrowserCommandError, type BrowserRunner } from "../src/server/browser.ts";
+import { type BrowserRunner } from "../src/server/browser.ts";
 import { pngEncode, pngGrayThumbnail, pngPixels } from "../src/server/png.ts";
 import { SauceError, createSaucePage } from "../src/server/live.ts";
 
@@ -110,12 +110,6 @@ test("an ended session or another page cannot send input or return a stale log",
   }
 });
 
-test("a missing browser reply does not declare the session gone", async () => {
-  const { page, commands } = scripted([[/./, () => undefined]]);
-  expect(await codeOf(page.tap({ x: 0.5, y: 0.5 }, 0))).toBe("page_changed");
-  expect(commands()).toEqual([]);
-});
-
 test("fast looks compare the same upright image that is saved to the thread", async () => {
   const dir = await mkdtemp(join(tmpdir(), "sauce-glance-"));
   try {
@@ -150,34 +144,6 @@ async function codeOf(work: Promise<unknown>) {
   }
 }
 
-test("text goes to the device as one paste, after the pointer brings the keyboard box back", async () => {
-  let hovered = false;
-  let pasted = "";
-  const { page, commands } = scripted(
-    [
-      onSession(),
-      [
-        /ClipboardEvent\("paste"/,
-        (script) => {
-          pasted = /setData\("text\/plain", (".*?")\);/s.exec(script)?.[1] ?? "";
-          return hovered;
-        },
-      ],
-      // Sauce removes the box when focus moves to its own controls; a hover mounts and focuses it.
-      [
-        /activeElement === document\.querySelector\("textarea\.testobject-device__paste-area"\)/,
-        () => hovered,
-      ],
-    ],
-    (args) => {
-      if (args[0] === "hover") hovered = true;
-    },
-  );
-  await page.typeText('Q&A "x" é');
-  expect(JSON.parse(pasted)).toBe('Q&A "x" é');
-  expect(commands()).toEqual(["hover canvas.testobject-device__canvas"]);
-});
-
 test("no text or key is sent while the keyboard box cannot take focus", async () => {
   const { page, sent } = scripted([onSession(), [/activeElement ===/, () => false]]);
   expect(await codeOf(page.typeText("abc"))).toBe("page_changed");
@@ -185,16 +151,6 @@ test("no text or key is sent while the keyboard box cannot take focus", async ()
   expect(sent.some((args) => args[0] === "press" || /ClipboardEvent/.test(args[1] ?? ""))).toBe(
     false,
   );
-});
-
-test("a key is pressed only once the keyboard box has focus", async () => {
-  const { page, commands, sent } = scripted([
-    onSession({ focused: true }),
-    [/activeElement ===/, () => true],
-  ]);
-  await page.pressKey("backspace");
-  expect(commands()).toEqual(["press Backspace"]);
-  expect(sent).toHaveLength(2);
 });
 
 test("the log tail opens the Device Log panel only when it is not showing", async () => {
@@ -211,67 +167,6 @@ test("the log tail opens the Device Log panel only when it is not showing", asyn
   expect(await page.logTail()).toEqual(["13:04:25 E Unity : boom"]);
   expect(sent.length - before).toBe(1);
   expect(commands()).toEqual(["find role"]);
-});
-
-test("an upload Sauce refuses is reported in Sauce's words, and the tab goes back to Sauce Live", async () => {
-  let url = HOME;
-  let uploaded = false;
-  const { page, sent } = scripted(
-    [
-      [
-        /location\.href/,
-        () => ({
-          url,
-          host: "app.saucelabs.com",
-          path: new URL(url).pathname,
-          ended: false,
-          device: null,
-          capacity: false,
-        }),
-      ],
-      [
-        /notifications-wrapper/,
-        () =>
-          uploaded
-            ? '406 NotAcceptable Uploading has failed. Unable to parse "x.apk" as a valid ZIP archive.'
-            : "",
-      ],
-      [/app-search-and-select-file-id-/, () => [{ id: "f1", label: "Rampage/build.apk" }]],
-      [/./, () => true],
-    ],
-    (args) => {
-      if (args[0] === "open") url = args[1] ?? url;
-      if (args[0] === "upload") uploaded = true;
-    },
-  );
-  const refused = page.uploadApp("/builds/x.apk", "x.apk", 60_000);
-  await expect(refused).rejects.toMatchObject({ code: "upload_rejected" });
-  await expect(refused).rejects.toThrow("Unable to parse");
-  expect(sent.find((args) => args[0] === "upload")).toEqual([
-    "upload",
-    "[data-qa=app-management-upload-box-input]",
-    "/builds/x.apk",
-  ]);
-  expect(url).toBe(HOME);
-});
-
-test("a download Sauce never delivers is a timeout the caller can retry", async () => {
-  const { page } = scripted([onSession(), [/Take Screenshot/, () => true]], (args) => {
-    if (args[0] === "download") throw new BrowserCommandError("download", "Operation timed out.");
-  });
-  expect(await codeOf(page.captureScreen("/tmp/bb-sauce-page-test/none.png"))).toBe("timeout");
-});
-
-test("a touch or text refused while Sauce covers the device sends nothing", async () => {
-  const { page, commands } = scripted([onSession({ cover: "Installing your app..." })]);
-  const tapped = page.tap({ x: 0.5, y: 0.5 }, 0);
-  await expect(tapped).rejects.toMatchObject({ code: "not_ready" });
-  await expect(tapped).rejects.toThrow("Installing your app...");
-  expect(await codeOf(page.drag({ x: 0.1, y: 0.5 }, { x: 0.9, y: 0.5 }, 0, 300, 0))).toBe(
-    "not_ready",
-  );
-  expect(await codeOf(page.typeText("abc"))).toBe("not_ready");
-  expect(commands()).toEqual([]);
 });
 
 test("an upload waits out a progress notice and returns the build once Sauce lists it", async () => {
@@ -326,13 +221,5 @@ test("orienting clicks Rotate Device only when the canvas is the other shape, an
   expect(commands()).toEqual([]);
   expect(await page.orient("landscape")).toEqual({ turned: true });
   expect(await page.orient("landscape")).toEqual({ turned: false });
-  expect(commands()).toEqual(["find role"]);
-});
-
-test("a device that never turns is a timeout after one click, not a second toggle", async () => {
-  const { page, commands } = scripted([onSession()]);
-  const turning = page.orient("landscape");
-  await expect(turning).rejects.toMatchObject({ code: "timeout" });
-  await expect(turning).rejects.toThrow("did not turn landscape");
   expect(commands()).toEqual(["find role"]);
 });

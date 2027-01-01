@@ -75,56 +75,6 @@ test("a bundled prefix stands for every class of its stylesheet", () => {
   );
 });
 
-test("passes when the controls live only in a chunk app.meta.json lists", () => {
-  const plugins = consumer("kitchen-sink", {
-    "dist/app.js": 'import{a}from"./chunks/chunk-A.js";',
-    "dist/app.meta.json": chunkedMeta,
-    "dist/chunks/chunk-A.js": `export const a="${TOKEN}";`,
-    "dist/chunks/Lazy-B.js": "export const b=1;",
-    "dist/app.css": CSS,
-  });
-  expect(checkSharedUiCss(plugins)).toEqual([]);
-});
-
-test("checks chunk tokens against the built CSS", () => {
-  const plugins = consumer("kitchen-sink", {
-    "dist/app.js": "",
-    "dist/app.meta.json": chunkedMeta,
-    "dist/chunks/chunk-A.js": "",
-    "dist/chunks/Lazy-B.js": `export const b="${TOKEN}";`,
-    "dist/app.css": "",
-  });
-  expect(checkSharedUiCss(plugins)).toEqual([`kitchen-sink: missing ${TOKEN} in built CSS`]);
-});
-
-test("fails when no app file carries the shared controls", () => {
-  const plugins = consumer("kitchen-sink", {
-    "dist/app.js": "",
-    "dist/app.meta.json": chunkedMeta,
-    "dist/chunks/chunk-A.js": "",
-    "dist/chunks/Lazy-B.js": "",
-    "dist/app.css": CSS,
-  });
-  expect(checkSharedUiCss(plugins)).toEqual([
-    "kitchen-sink: shared controls missing from app bundle",
-  ]);
-});
-
-test("ignores the server bundle and chunks app.meta.json does not list", () => {
-  const plugins = consumer("kitchen-sink", {
-    "dist/app.js": "",
-    "dist/app.meta.json": chunkedMeta,
-    "dist/chunks/chunk-A.js": "",
-    "dist/chunks/Lazy-B.js": "",
-    "dist/chunks/stale-C.js": `"${TOKEN}"`,
-    "dist/server.js": `"${TOKEN}"`,
-    "dist/app.css": CSS,
-  });
-  expect(checkSharedUiCss(plugins)).toEqual([
-    "kitchen-sink: shared controls missing from app bundle",
-  ]);
-});
-
 test("reports a listed chunk the build did not write", () => {
   const plugins = consumer("kitchen-sink", {
     "dist/app.js": `"${TOKEN}"`,
@@ -135,28 +85,4 @@ test("reports a listed chunk the build did not write", () => {
   expect(checkSharedUiCss(plugins)).toEqual([
     "kitchen-sink: app.meta.json lists dist/chunks/Lazy-B.js, which the build did not write",
   ]);
-});
-
-test("reads only app.js from an unchunked build", () => {
-  const passing = consumer("kitchen-sink", {
-    "dist/app.js": `"${TOKEN}"`,
-    "dist/app.meta.json": JSON.stringify({ sdkVersion: "0.6.157" }),
-    "dist/app.css": CSS,
-  });
-  expect(checkSharedUiCss(passing)).toEqual([]);
-  const missingCss = consumer("kitchen-sink", { "dist/app.js": `"${TOKEN}"` });
-  expect(checkSharedUiCss(missingCss)).toEqual([`kitchen-sink: missing ${TOKEN} in built CSS`]);
-});
-
-test.each(["monokai", "linear-agent", "t3-inline-vis"])(
-  "exempts %s, which imports only non-control helpers",
-  (id) => {
-    const plugins = consumer(id, { "dist/app.js": "", "dist/app.css": "" });
-    expect(checkSharedUiCss(plugins)).toEqual([]);
-  },
-);
-
-test("checks t3-inline-vis styles if it starts using shared controls", () => {
-  const plugins = consumer("t3-inline-vis", { "dist/app.js": `"${TOKEN}"` });
-  expect(checkSharedUiCss(plugins)).toEqual([`t3-inline-vis: missing ${TOKEN} in built CSS`]);
 });

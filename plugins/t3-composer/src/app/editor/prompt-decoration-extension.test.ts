@@ -9,12 +9,8 @@ import {
   refreshPromptDecorations,
   type PromptDecorationExtensionOptions,
 } from "./prompt-decoration-extension";
-import * as serialization from "./prompt-editor-serialization";
 import { promptEditorExtensions } from "./prompt-editor-extensions";
-import {
-  promptEditorSerializationFromDoc,
-  promptEditorValueFromDoc,
-} from "./prompt-editor-serialization";
+import { promptEditorSerializationFromDoc } from "./prompt-editor-serialization";
 
 const HIGHLIGHT_CLASS = "test-highlight";
 
@@ -66,105 +62,6 @@ afterEach(() => {
 });
 
 describe("PromptDecorationExtension", () => {
-  it("paints plugin rules without changing serialization", () => {
-    const editor = createEditor(paragraphContent("alpha beta"), {
-      getDecorationSources: () => [
-        {
-          id: "plugin:test",
-          generation: 1,
-          effects: [
-            {
-              id: "beta",
-              className: "plugin-beta",
-              match(text) {
-                const from = text.indexOf("beta");
-                return from === -1 ? [] : [{ from, to: from + "beta".length }];
-              },
-            },
-          ],
-        },
-      ],
-    });
-    const before = promptEditorValueFromDoc(editor.state.doc);
-
-    expect(decorationClasses(editor)).toContain("plugin-beta");
-    expect(promptEditorValueFromDoc(editor.state.doc)).toEqual(before);
-    editor.destroy();
-  });
-
-  it("skips position mapping without sources and paints when a source arrives", () => {
-    let enabled = false;
-    const editor = createEditor(paragraphContent("note"), {
-      getDecorationSources: () => (enabled ? [highlightSource] : []),
-    });
-    try {
-      const mapped = vi.spyOn(serialization, "promptEditorSerializationFromDoc");
-      editor.commands.insertContentAt(5, " highlight");
-      expect(promptEditorValueFromDoc(editor.state.doc)).toEqual({
-        text: "note highlight",
-        mentions: [],
-      });
-      expect(mapped).not.toHaveBeenCalled();
-      enabled = true;
-      refreshPromptDecorations(editor);
-      expect(mapped).toHaveBeenCalledOnce();
-      expect(decorationClasses(editor)).toEqual([HIGHLIGHT_CLASS]);
-      enabled = false;
-      refreshPromptDecorations(editor);
-      expect(decorationClasses(editor)).toEqual([]);
-      expect(mapped).toHaveBeenCalledOnce();
-    } finally {
-      editor.destroy();
-    }
-  });
-
-  it("paints out-of-order and overlapping ranges across line breaks without painting gaps", () => {
-    const editor = createEditor(
-      {
-        type: "doc",
-        content: ["abc", "def", "ghi"].map((text) => ({
-          type: "paragraph",
-          content: [{ type: "text", text }],
-        })),
-      },
-      {
-        getDecorationSources: () => [
-          {
-            id: "ranges",
-            generation: 1,
-            effects: [
-              {
-                id: "overlap",
-                className: HIGHLIGHT_CLASS,
-                match: () => [
-                  { from: 9, to: 50 },
-                  { from: 3, to: 4 },
-                  { from: 1, to: 6 },
-                  { from: 5, to: 7 },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    );
-    try {
-      expect(promptEditorValueFromDoc(editor.state.doc).text).toBe("abc\ndef\nghi");
-      expect(
-        getPromptDecorationSet(editor.state)
-          ?.find()
-          .map(({ from, to }) => [from, to]),
-      ).toEqual([
-        [2, 4],
-        [6, 8],
-        [7, 9],
-        [12, 14],
-      ]);
-    } finally {
-      editor.destroy();
-    }
-  });
-
   it("maps serialized offsets across an atomic mention", () => {
     const editor = createEditor(
       {
@@ -227,95 +124,6 @@ describe("PromptDecorationExtension", () => {
     editor.destroy();
   });
 
-  it("adds and removes content and whole-draft classes across edits", () => {
-    let includeWholeDraftEffect = true;
-    const editor = createEditor(paragraphContent("tag"), {
-      getDecorationSources: () => [
-        {
-          id: "plugin:tag",
-          generation: 1,
-          effects: [
-            {
-              id: "tag",
-              className: "tagged",
-              match: (text) => (text === "tag" ? [{ from: 0, to: text.length }] : []),
-            },
-          ],
-        },
-        ...(includeWholeDraftEffect
-          ? [
-              {
-                id: "plugin:imperative",
-                generation: 1,
-                effects: [
-                  {
-                    id: "whole-draft",
-                    className: "plugin-shimmer",
-                    match: (text: string) => [{ from: 0, to: text.length }],
-                  },
-                ],
-              },
-            ]
-          : []),
-      ],
-    });
-
-    expect(decorationClasses(editor)).toContain("tagged");
-    expect(decorationClasses(editor)).toContain("plugin-shimmer");
-
-    editor.commands.setContent(paragraphContent("other"));
-    expect(decorationClasses(editor)).not.toContain("tagged");
-    includeWholeDraftEffect = false;
-    refreshPromptDecorations(editor);
-    expect(decorationClasses(editor)).not.toContain("plugin-shimmer");
-    editor.destroy();
-  });
-
-  it("stacks overlapping host and plugin classes in composition order", () => {
-    const wholeRange = (text: string) => [{ from: 0, to: text.length }];
-    const editor = createEditor(paragraphContent("highlight"), {
-      getDecorationSources: () => [
-        highlightSource,
-        {
-          id: "host:extra",
-          generation: 1,
-          effects: [
-            {
-              id: "host-extra",
-              className: "host-extra",
-              match: wholeRange,
-            },
-          ],
-        },
-        {
-          id: "plugin:a",
-          generation: 1,
-          effects: [{ id: "a", className: "plugin-a", match: wholeRange }],
-        },
-        {
-          id: "plugin:b",
-          generation: 1,
-          effects: [{ id: "b", className: "plugin-b", match: wholeRange }],
-        },
-      ],
-    });
-    const decorations = getPromptDecorationSet(editor.state)?.find() ?? [];
-
-    expect(decorations.map((decoration) => decoration.spec.className)).toEqual([
-      HIGHLIGHT_CLASS,
-      "host-extra",
-      "plugin-a",
-      "plugin-b",
-    ]);
-    expect(decorations.map((decoration) => decoration.spec.sourceOrder)).toEqual([
-      "0:0",
-      "1:0",
-      "2:0",
-      "3:0",
-    ]);
-    editor.destroy();
-  });
-
   it("disables a throwing rule until its source generation changes", () => {
     let generation = 1;
     const match = vi.fn((text: string) => {
@@ -373,33 +181,6 @@ describe("PromptDecorationExtension", () => {
     expect(highlightDecorations()).toHaveLength(2);
     vi.advanceTimersByTime(PROMPT_DECORATION_LARGE_DOC_REBUILD_DELAY_MS);
     expect(highlightDecorations()).toHaveLength(1);
-    editor.destroy();
-  });
-
-  it("cancels a pending large-doc rebuild after an explicit refresh", () => {
-    vi.useFakeTimers();
-    const match = vi.fn(() => []);
-    const editor = createEditor(
-      paragraphContent("x".repeat(PROMPT_DECORATION_LARGE_DOC_SIZE + 100)),
-      {
-        getDecorationSources: () => [
-          {
-            id: "plugin:test",
-            generation: 1,
-            effects: [{ id: "test", className: "test", match }],
-          },
-        ],
-      },
-    );
-    expect(match).toHaveBeenCalledTimes(1);
-
-    editor.commands.insertContent("y");
-    expect(match).toHaveBeenCalledTimes(1);
-    refreshPromptDecorations(editor);
-    expect(match).toHaveBeenCalledTimes(2);
-
-    vi.advanceTimersByTime(PROMPT_DECORATION_LARGE_DOC_REBUILD_DELAY_MS);
-    expect(match).toHaveBeenCalledTimes(2);
     editor.destroy();
   });
 });

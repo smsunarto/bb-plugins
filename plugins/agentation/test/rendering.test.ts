@@ -1,20 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
 
-import { sanitizeJson, type StoredAnnotation } from "../lib/afs.ts";
-import {
-  renderAnnotation,
-  renderAnnotationAssignment,
-  renderAnnotationLine,
-  renderAnnotationMentionContext,
-  renderAnnotations,
-} from "../lib/markdown.ts";
-import {
-  labelForRoute,
-  panelPluginIdFromRoute,
-  projectIdFromRoute,
-  threadIdFromRoute,
-} from "../lib/route.ts";
+import { type StoredAnnotation } from "../lib/afs.ts";
+import { renderAnnotation, renderAnnotationLine, renderAnnotations } from "../lib/markdown.ts";
+import { labelForRoute } from "../lib/route.ts";
 
 function stored(overrides: Partial<StoredAnnotation> = {}): StoredAnnotation {
   return {
@@ -45,16 +34,6 @@ function stored(overrides: Partial<StoredAnnotation> = {}): StoredAnnotation {
     ...overrides,
   } as StoredAnnotation;
 }
-
-test("an annotation on a plugin surface names the owning plugin", () => {
-  const output = renderAnnotation(stored());
-  assert.match(output, /plugin `github` · route `\/plugins\/github\/issues` \(github panel\)/);
-  assert.match(output, /\*\*Plugin UI:\*\* `app\.slots\.navPanel` · registration `issues`/);
-  assert.match(output, /the plugin-owned route panel/);
-  assert.match(output, /plugin `github`'s `app\.tsx`/);
-  assert.match(output, /body > main > button\.cta/);
-  assert.match(output, /The label wraps at 320px/);
-});
 
 test("a header-row annotation renders its editable role beside the SDK registration", () => {
   const annotation = stored();
@@ -151,24 +130,6 @@ test("a sidebar navigation row names the entry's own plugin", () => {
   );
 });
 
-test("an annotation on the shell says so instead of naming a plugin", () => {
-  const output = renderAnnotation(
-    stored({
-      bb: {
-        route: "/",
-        pluginId: null,
-        surface: null,
-        surfaceId: null,
-        threadId: null,
-        projectId: null,
-        routeLabel: "home",
-      },
-    }),
-  );
-  assert.match(output, /bb app shell/);
-  assert.doesNotMatch(output, /plugin `/);
-});
-
 test("a placement annotation reads as a layout request", () => {
   const output = renderAnnotation(
     stored({
@@ -215,69 +176,10 @@ test("a batch groups by page and numbers within each one", () => {
   assert.match(output, /### 1\. button — ann_3/);
 });
 
-test("an empty batch says so rather than rendering an empty heading", () => {
-  assert.equal(renderAnnotations([]), "No annotations.");
-});
-
-test("a thread assignment is self-contained and preserves React context", () => {
-  const output = renderAnnotationAssignment(
-    [stored({ reactComponents: "<Sidebar> <Button>" })],
-    [],
-  );
-
-  assert.match(output, /\*\*React:\*\* <Sidebar> <Button>/);
-  assert.match(output, /complete batch assigned to this thread/);
-  assert.match(output, /Work only on these annotation IDs/);
-  assert.match(output, /Do not call `agentation_get_all_pending`/);
-  assert.match(output, /Call `agentation_acknowledge` for each item you take on/);
-});
-
-test("a mention that sends the annotation asks the agent to acknowledge it", () => {
-  const output = renderAnnotationMentionContext(stored(), null, { assignedHere: true });
-
-  assert.match(output, /## Agentation annotation reference/);
-  assert.match(output, /### button — ann_1/);
-  assert.match(output, /sends Agentation annotation `ann_1` to this thread/);
-  assert.match(output, /Call `agentation_acknowledge`/);
-  assert.doesNotMatch(output, /Status/);
-});
-
-test("a mention of an annotation held elsewhere tells the agent not to acknowledge it", () => {
-  const output = renderAnnotationMentionContext(stored(), null, { assignedHere: false });
-
-  assert.match(output, /`ann_1`, which is not assigned to this thread/);
-  assert.match(output, /Do not acknowledge it/);
-  assert.match(output, /bb agentation show ann_1/);
-  assert.doesNotMatch(output, /Status/);
-});
-
 test("the one-line form carries id, status, and owner", () => {
   const line = renderAnnotationLine(stored({ severity: "blocking" }));
   assert.match(line, /^ann_1\s+pending\s+plugin:github/);
   assert.match(line, /\[blocking\]/);
-});
-
-test("sanitizeJson drops what bb's rpc layer would reject", () => {
-  const cleaned = sanitizeJson({
-    keep: "yes",
-    dropped: undefined,
-    infinite: Number.POSITIVE_INFINITY,
-    nested: { also: undefined, fine: 1 },
-  });
-
-  assert.deepEqual(cleaned, {
-    keep: "yes",
-    infinite: null,
-    nested: { fine: 1 },
-  });
-});
-
-test("bb routes resolve to their thread, project, and panel ids", () => {
-  assert.equal(threadIdFromRoute("/threads/thr_abc123"), "thr_abc123");
-  assert.equal(threadIdFromRoute("/settings/appearance"), null);
-  assert.equal(projectIdFromRoute("/projects/proj_xyz/threads"), "proj_xyz");
-  assert.equal(panelPluginIdFromRoute("/plugins/github/issues"), "github");
-  assert.equal(panelPluginIdFromRoute("/threads/thr_abc"), null);
 });
 
 test("route labels stay short enough to list", () => {

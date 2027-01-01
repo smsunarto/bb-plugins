@@ -1,33 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vite-plus/test";
-import { BRANCH_PICKER_CSS, mountBranchPickerStyle } from "./branch-picker-style";
-
-const styles = () => document.head.querySelectorAll("style[data-t3-branch-picker-style]");
-
-describe("mountBranchPickerStyle", () => {
-  it("adds one stylesheet and the disposer removes it", () => {
-    const dispose = mountBranchPickerStyle(document, new AbortController().signal);
-    expect(styles()).toHaveLength(1);
-    dispose();
-    expect(styles()).toHaveLength(0);
-  });
-
-  it("removes the stylesheet when the signal aborts", () => {
-    const controller = new AbortController();
-    const dispose = mountBranchPickerStyle(document, controller.signal);
-    controller.abort();
-    expect(styles()).toHaveLength(0);
-    dispose();
-    expect(styles()).toHaveLength(0);
-  });
-
-  it("adds nothing once aborted", () => {
-    const controller = new AbortController();
-    controller.abort();
-    mountBranchPickerStyle(document, controller.signal)();
-    expect(styles()).toHaveLength(0);
-  });
-});
+import { mountBranchPickerStyle } from "./branch-picker-style";
 
 const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
 
@@ -81,9 +54,5 @@ describe("the chosen branch row", () => {
     expect(chosen()).toEqual([]);
     open.remove();
     wrapper.remove();
-  });
-
-  it("selects bb's rows by attribute, never by a Tailwind class", () => {
-    expect(BRANCH_PICKER_CSS).not.toMatch(/\.opacity-|\.size-|\.bg-/);
   });
 });

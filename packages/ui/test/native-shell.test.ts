@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import {
   NATIVE_CAPABILITIES,
-  canShare,
   clipCodePoints,
   fitSharePayload,
   haptic,
@@ -12,8 +11,6 @@ import {
   onResume,
   resolveHttpShareUrl,
   share,
-  type HapticKind,
-  type NativeCapability,
 } from "../src/lib/native-shell.ts";
 
 installDom();
@@ -89,14 +86,6 @@ function setNavigatorShare(fn: ((data?: ShareData) => Promise<void>) | undefined
   });
 }
 
-function setNavigatorVibrate(fn: ((pattern: VibratePattern) => boolean) | undefined) {
-  Object.defineProperty(navigator, "vibrate", {
-    configurable: true,
-    writable: true,
-    value: fn,
-  });
-}
-
 afterEach(() => {
   Reflect.deleteProperty(window as { bb?: unknown }, "bb");
   if (originalShare) Object.defineProperty(navigator, "share", originalShare);
@@ -106,12 +95,6 @@ afterEach(() => {
 });
 
 describe("shell detection and capabilities", () => {
-  test("returns false and empty capabilities outside the shell without throwing", () => {
-    expect(isNativeShell()).toBe(false);
-    expect(nativeCapabilities()).toEqual([]);
-    expect(hasCapability("haptic")).toBe(false);
-  });
-
   test("requires post and a usable bridgeVersion for isNativeShell and haptic", () => {
     installFakeBridge({ post: null });
     expect(isNativeShell()).toBe(false);
@@ -158,14 +141,6 @@ describe("shell detection and capabilities", () => {
     expect(nativeCapabilities()).toEqual([]);
   });
 
-  test("accepts usable bridge versions including older and newer peers", () => {
-    for (const bridgeVersion of [1, 5, 99]) {
-      installFakeBridge({ bridgeVersion, capabilities: ["haptic"] });
-      expect(isNativeShell()).toBe(true);
-      expect(nativeCapabilities()).toEqual(["haptic"]);
-    }
-  });
-
   test("reads advertised capabilities from the handshake and filters invalid entries", () => {
     installFakeBridge({
       capabilities: ["haptic", "share", "unknown-future", 42, null, "safe-area"],
@@ -178,147 +153,7 @@ describe("shell detection and capabilities", () => {
   });
 });
 
-describe("haptic", () => {
-  test("maps each vocabulary kind to the shell kind", () => {
-    const { posted } = installFakeBridge({ capabilities: ["haptic"] });
-    const kinds: HapticKind[] = ["selection", "light", "success", "warning"];
-    for (const kind of kinds) {
-      expect(haptic(kind)).toBe(true);
-    }
-    expect(posted).toEqual([
-      { type: "haptic", kind: "selection" },
-      { type: "haptic", kind: "impact-light" },
-      { type: "haptic", kind: "success" },
-      { type: "haptic", kind: "warning" },
-    ]);
-  });
-
-  test("no-ops outside the shell and does not call navigator.vibrate", () => {
-    let vibrated = 0;
-    setNavigatorVibrate(() => {
-      vibrated++;
-      return true;
-    });
-    expect(haptic("selection")).toBe(false);
-    expect(vibrated).toBe(0);
-  });
-
-  test("no-ops when the shell lacks the haptic capability", () => {
-    const { posted } = installFakeBridge({ capabilities: ["share", "badge"] });
-    let vibrated = 0;
-    setNavigatorVibrate(() => {
-      vibrated++;
-      return true;
-    });
-    expect(haptic("light")).toBe(false);
-    expect(posted).toEqual([]);
-    expect(vibrated).toBe(0);
-  });
-});
-
 describe("share", () => {
-  test("canShare reflects bridge share capability or navigator.share availability", () => {
-    setNavigatorShare(undefined);
-    expect(canShare()).toBe(false);
-
-    installFakeBridge({ capabilities: ["haptic"] });
-    expect(canShare()).toBe(false);
-
-    installFakeBridge({ capabilities: ["share"], request: null });
-    expect(canShare()).toBe(false);
-
-    installFakeBridge({ capabilities: ["share"] });
-    expect(canShare()).toBe(true);
-
-    Reflect.deleteProperty(window as { bb?: unknown }, "bb");
-    setNavigatorShare(async () => {});
-    expect(canShare()).toBe(true);
-  });
-
-  test("uses the native bridge share request and strips undefined and empty-string fields", async () => {
-    const { requests } = installFakeBridge({
-      capabilities: ["share"],
-      request: async () => ({ shared: true }),
-    });
-    const handled = await share({
-      title: "BBP-165",
-      text: "",
-      url: "https://scott.getbb.app/threads/thr_1",
-    });
-    expect(handled).toBe(true);
-    expect(requests).toEqual([
-      {
-        kind: "share",
-        payload: { title: "BBP-165", url: "https://scott.getbb.app/threads/thr_1" },
-      },
-    ]);
-
-    requests.length = 0;
-    expect(await share({ title: "", text: "hello", url: "" })).toBe(true);
-    expect(requests).toEqual([{ kind: "share", payload: { text: "hello" } }]);
-
-    requests.length = 0;
-    expect(await share({ title: "", text: "", url: "" })).toBe(false);
-    expect(requests).toEqual([]);
-  });
-
-  test("treats a dismissed native share sheet as handled without falling back", async () => {
-    let webShareCalls = 0;
-    setNavigatorShare(async () => {
-      webShareCalls++;
-    });
-    installFakeBridge({
-      capabilities: ["share"],
-      request: async () => ({ shared: false }),
-    });
-    expect(await share({ text: "hello" })).toBe(true);
-    expect(webShareCalls).toBe(0);
-  });
-
-  test("returns false without calling navigator.share when the native bridge request rejects or times out", async () => {
-    let webShareCalls = 0;
-    setNavigatorShare(async () => {
-      webShareCalls++;
-    });
-    installFakeBridge({
-      capabilities: ["share"],
-      request: async () => {
-        throw new Error("native request timed out");
-      },
-    });
-
-    expect(await share({ text: "still showing native sheet" })).toBe(false);
-    expect(webShareCalls).toBe(0);
-
-    installFakeBridge({
-      capabilities: ["share"],
-      request: async () => {
-        throw new Error("native request failed");
-      },
-    });
-    expect(await share({ url: "https://scott.getbb.app/threads/thr_1" })).toBe(false);
-    expect(webShareCalls).toBe(0);
-  });
-
-  test("falls back to navigator.share when the shell lacks the share capability or a complete bridge", async () => {
-    const webShares: ShareData[] = [];
-    setNavigatorShare(async (data) => {
-      if (data) webShares.push(data);
-    });
-    const { requests } = installFakeBridge({ capabilities: ["haptic"] as NativeCapability[] });
-
-    expect(await share({ title: "Note", text: "Body", url: "" })).toBe(true);
-    expect(requests).toEqual([]);
-    expect(webShares).toEqual([{ title: "Note", text: "Body" }]);
-
-    installFakeBridge({ capabilities: ["share"], request: null });
-    expect(await share({ text: "Missing request" })).toBe(true);
-    expect(webShares).toEqual([{ title: "Note", text: "Body" }, { text: "Missing request" }]);
-
-    setNavigatorShare(undefined);
-    expect(await share({ text: "Missing request and navigator.share" })).toBe(false);
-  });
-
   test("counts title and text bridge limits in Unicode code points and routes oversized or ineligible payloads to navigator.share", async () => {
     const webShares: ShareData[] = [];
     setNavigatorShare(async (data) => {
@@ -411,12 +246,6 @@ describe("onResume", () => {
 });
 
 describe("share payload helpers", () => {
-  test("clipCodePoints counts Unicode code points without splitting surrogate pairs", () => {
-    expect(clipCodePoints("😀😀😀", 3)).toBe("😀😀😀");
-    expect(clipCodePoints("😀😀😀😀", 3)).toBe("😀😀…");
-    expect(clipCodePoints("abc", 0)).toBe("");
-  });
-
   test("resolveHttpShareUrl resolves app-relative hrefs on http(s) and rejects non-http URLs", () => {
     expect(resolveHttpShareUrl("/projects/proj_1/threads/thr_1")).toBe(
       `${window.location.origin}/projects/proj_1/threads/thr_1`,

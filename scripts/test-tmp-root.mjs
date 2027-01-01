@@ -10,6 +10,7 @@
 // and process temp paths inside one owned directory. If a run dies before
 // teardown, reclaim that directory after STALE_MS when its owner no longer runs.
 import { experimental_sandboxTempDir } from "@get-bb/plugin-sdk/testing/vitest-global-setup";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -18,6 +19,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  statfsSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,19 +33,49 @@ const OWNER_FILE = ".bbt-owner";
 /** No test run lasts this long, so an older root belongs to a run that never cleaned up. */
 const STALE_MS = 6 * 60 * 60 * 1000;
 
+/** Free space a memory-backed temp dir needs. A full run writes far less. */
+const MEMORY_DIR_FREE_BYTES = 4 * 1024 ** 3;
+
 /**
- * Points TMPDIR at a new root under the current temp dir. Returns the function
- * that removes the root and restores the environment, or undefined when an
- * outer process already owns a live root.
+ * Linux's memory-backed temp dir, when it has room and runs programs. Most of the
+ * suite's time on a disk goes to SQLite waiting for each commit to reach it.
  */
-export function claimTestTmpRoot() {
+function memoryDir() {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const { bavail, bsize } = statfsSync("/dev/shm");
+    return bavail * bsize >= MEMORY_DIR_FREE_BYTES && runsPrograms("/dev/shm")
+      ? "/dev/shm"
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Tests put stand-in programs in the temp dir. On a `noexec` mount PATH would find the real ones. */
+export function runsPrograms(dir) {
+  const probe = mkdtempSync(join(dir, PREFIX));
+  try {
+    writeFileSync(join(probe, "probe"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    return spawnSync(join(probe, "probe")).status === 0;
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Points TMPDIR at a new root under `parent`. Returns the function that removes
+ * the root and restores the environment, or undefined when an outer process
+ * already owns a live root.
+ */
+export function claimTestTmpRoot(parent = tmpdir()) {
   const inherited = process.env[MARKER];
   const previousTmpdir = process.env.TMPDIR;
   // An empty value counts as unset; dirname("") would put the root in the cwd.
   const marked = inherited || undefined;
   if (marked !== undefined && existsSync(marked)) return undefined;
   // A marker whose root is gone usually came with a TMPDIR that points at it.
-  const base = marked !== undefined && previousTmpdir === marked ? dirname(marked) : tmpdir();
+  const base = marked !== undefined && previousTmpdir === marked ? dirname(marked) : parent;
   sweepStaleRoots(base);
   const root = mkdtempSync(join(base, PREFIX));
   writeFileSync(join(root, OWNER_FILE), `${process.pid}\n`);
@@ -125,7 +157,7 @@ function restoreEnv(name, value) {
   else process.env[name] = value;
 }
 
-/** A full run with 4 workers peaks at 2.5 GB. GitHub's test machine has 16 GB. */
+/** A full run with 8 workers peaks under 5 GB. CI's test machine has 16 GB. */
 const MEMORY_GB = 8;
 
 function readMemoryLimit() {
@@ -155,7 +187,7 @@ const RUN = Symbol.for("bb-plugins.test-run");
 export default function setup() {
   if (!globalThis[RUN]) {
     const limitGb = readMemoryLimit(); // Before the claim, which a throw would leave behind.
-    const release = claimTestTmpRoot();
+    const release = claimTestTmpRoot(memoryDir());
     globalThis[RUN] = {
       projects: 0,
       release,

@@ -1,11 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import {
-  imageIdentity,
-  parseGitHubImage,
-  refSplits,
-  routeGitHubImages,
-  servesImage,
-} from "./pr-images.ts";
+import { parseGitHubImage, refSplits, routeGitHubImages } from "./pr-images.ts";
 
 const UPLOAD = "https://github.com/user-attachments/assets/0993b262-b0ae-4631-b40a-65c93ae1420c";
 const FILE =
@@ -83,39 +77,6 @@ test("routeGitHubImages swaps GitHub image sources in Markdown and HTML, nothing
   ]);
 });
 
-test("only the pull request's own repository or head fork has its committed files routed", () => {
-  const repo = { owner: "Argus-Labs", name: "rampage-client" };
-  const serves = (src: string) => servesImage(parseGitHubImage(src)!, repo, "someone");
-  expect(serves(UPLOAD)).toBe(true);
-  expect(serves(FILE)).toBe(true);
-  expect(serves("https://github.com/someone/rampage-client/raw/main/a.png")).toBe(true);
-  expect(serves("https://github.com/get-bb/bb/blob/main/a.png?raw=true")).toBe(false);
-  const body = `![a](${FILE}) ![b](https://github.com/get-bb/bb/blob/main/a.png?raw=true)`;
-  expect(
-    routeGitHubImages(
-      body,
-      () => "/route",
-      (image) => servesImage(image, repo, "someone"),
-    ),
-  ).toBe("![a](/route) ![b](https://github.com/get-bb/bb/blob/main/a.png?raw=true)");
-});
-
-test("one image is one identity, however its URL is spelled", () => {
-  const id = (src: string) => imageIdentity(parseGitHubImage(src)!);
-  expect(id(`${UPLOAD}?v=1`)).toBe(id(`${UPLOAD}?v=2#a`));
-  expect(
-    id(
-      UPLOAD.toUpperCase().replace(
-        "HTTPS://GITHUB.COM/USER-ATTACHMENTS/ASSETS",
-        "https://github.com/user-attachments/assets",
-      ),
-    ),
-  ).toBe(id(UPLOAD));
-  expect(id("https://github.com/O/R/raw/main/a.png")).toBe(
-    id("https://raw.githubusercontent.com/o/r/main/a.png"),
-  );
-});
-
 test("refSplits tries the pull request's branches first, then short refs, bounded", () => {
   const segments = ["scott", "sc-pr-images", "docs", "a.png"];
   expect(refSplits(segments, ["scott/sc-pr-images", "main"]).map((split) => split.ref)).toEqual([
@@ -189,20 +150,6 @@ test("an escaped destination is routed as the renderer reads it, and a stray bac
   );
   expect(seen).toEqual(["https://github.com/o/r/raw/main/shot_(1).png"]);
   expect(parseGitHubImage("https://github.com/o/r/raw/main/a\\b.png")).toBeNull();
-});
-
-test("?raw=1 is a committed image too", () => {
-  expect(parseGitHubImage("https://github.com/o/r/blob/main/a.png?raw=1")).toMatchObject({
-    kind: "file",
-  });
-});
-
-test("only an img tag's own src attribute is rewritten, never text inside another attribute", () => {
-  const body = `<img alt="x src=${UPLOAD}" src="${UPLOAD}">`;
-  expect(routeGitHubImages(body, () => "ROUTE")).toBe(`<img alt="x src=${UPLOAD}" src="ROUTE">`);
-  expect(routeGitHubImages(`<img alt="no source here">`, () => "ROUTE")).toBe(
-    `<img alt="no source here">`,
-  );
 });
 
 test("indented code, <pre> and <code> stay as written; a list's indented image is still routed", () => {

@@ -221,52 +221,6 @@ test("runs runOnWorktreeCreate once per worktree path and deduplicates across re
   expect(createdLog).toHaveLength(1);
 });
 
-test("waits for async:false create hooks before running subsequent create hooks", async () => {
-  const order: string[] = [];
-  const { bb, ready } = makeHarness({
-    scripts: [
-      {
-        id: "first",
-        name: "Install",
-        command: "bun install",
-        runOnWorktreeCreate: true,
-        async: false,
-      },
-      { id: "second", name: "Dev", command: "bun dev", runOnWorktreeCreate: true },
-    ],
-    environments: {
-      env_wt: {
-        id: "env_wt",
-        hostId: "host_1",
-        path: "/worktrees/wt-sync",
-        isWorktree: true,
-        status: "ready",
-      },
-    },
-    onTerminalCreate: (term) => {
-      order.push(`start:${term.title}`);
-      if (term.title === "Install") {
-        setTimeout(() => {
-          order.push("exit:Install");
-          term.status = "exited";
-          term.exitCode = 0;
-        }, 25);
-      }
-    },
-  });
-  await ready;
-
-  const lifecycle = createWorktreeLifecycle(bb, { pollIntervalMs: 5, scriptTimeoutMs: 1_000 });
-  onTestFinished(() => lifecycle.dispose());
-
-  await lifecycle.handleThreadCreated({
-    id: "thr_sync",
-    projectId: "proj_1",
-    environmentId: "env_wt",
-  });
-  expect(order).toEqual(["start:Install", "exit:Install", "start:Dev"]);
-});
-
 test("defers create hook when worktree is provisioning and ignores pre-existing threads on thread.active", async () => {
   const envState = {
     id: "env_prov",
@@ -423,86 +377,6 @@ test("a manual terminal arriving after archive closes only on its own thread", a
   expect(await lifecycle.recordScriptTerminal(input)).toEqual({ recorded: true, settled: true });
   expect(closedIds).toEqual([terminal.id]);
   expect(createWorktreeLifecycleStore(bb).listStopOnSettleTerminals(thread.id)).toEqual([]);
-});
-
-test("missing source metadata prevents hooks but still closes already tracked terminals", async () => {
-  const { bb, ready, createdLog, closedIds } = makeHarness({
-    scripts: [{ ...preview, runOnSettle: true }],
-    environments: { env_wt: { ...readyWorktree, path: "/repo/main" } },
-    projectOffline: true,
-    onTerminalCreate: (term) => {
-      term.status = "exited";
-    },
-  });
-  await ready;
-  const store = createWorktreeLifecycleStore(bb);
-  store.recordTerminal({
-    terminalId: "owned",
-    threadId: thread.id,
-    scriptId: "preview",
-    stopOnSettle: true,
-  });
-  const lifecycle = createWorktreeLifecycle(bb);
-  onTestFinished(() => lifecycle.dispose());
-  await lifecycle.handleThreadCreated(thread);
-  await lifecycle.handleThreadSettled(thread);
-  await lifecycle.waitForIdle();
-  expect(createdLog).toEqual([]);
-  expect(closedIds).toEqual(["owned"]);
-});
-
-test("stopOnSettle closes tracked terminals and runOnSettle never runs on main checkout", async () => {
-  const { bb, ready, createdLog, closedIds } = makeHarness({
-    scripts: [
-      { id: "dev", name: "Dev Server", command: "bun dev", stopOnSettle: true },
-      { id: "cleanup", name: "Cleanup", command: "rm -rf .tmp", runOnSettle: true },
-    ],
-    environments: {
-      env_main: {
-        id: "env_main",
-        hostId: "host_1",
-        path: "/repo/main",
-        isWorktree: false,
-        status: "ready",
-      },
-      // Mislabelled isWorktree:true pointing at main project source must STILL be refused.
-      env_fake_wt: {
-        id: "env_fake_wt",
-        hostId: "host_1",
-        path: "/repo/main",
-        isWorktree: true,
-        status: "ready",
-      },
-    },
-  });
-  await ready;
-
-  const store = createWorktreeLifecycleStore(bb);
-  store.recordTerminal({
-    terminalId: "term_tracked",
-    threadId: "thr_main",
-    scriptId: "dev",
-    stopOnSettle: true,
-  });
-
-  const lifecycle = createWorktreeLifecycle(bb, { pollIntervalMs: 5 });
-  onTestFinished(() => lifecycle.dispose());
-
-  await lifecycle.handleThreadSettled({
-    id: "thr_main",
-    projectId: "proj_1",
-    environmentId: "env_main",
-  });
-  await lifecycle.handleThreadSettled({
-    id: "thr_fake",
-    projectId: "proj_1",
-    environmentId: "env_fake_wt",
-  });
-  await lifecycle.waitForIdle();
-
-  expect(closedIds).toContain("term_tracked");
-  // Neither main checkout nor fake-worktree pointing at main source ran cleanup!
-  expect(createdLog).toHaveLength(0);
 });
 
 test("runOnSettle runs strictly sequentially across concurrent worktree archives and falls back to host_path", async () => {

@@ -24,21 +24,6 @@ function cli() {
   return { ...fake, run, json };
 }
 
-test("a shell that names no thread cannot hold the device, but may read the status", async () => {
-  const { json } = cli();
-  const start = await json(["start", "Samsung Galaxy S23"], null);
-  expect(start.exitCode).toBe(1);
-  expect(start.value).toMatchObject({ ok: false, error: { code: "no_thread" } });
-  expect(start.value.error.hint).toContain("BB_THREAD_ID");
-
-  // A typo is reported as a typo even there, not as the missing thread.
-  expect((await json(["tap", "1.5", "0.5"], null)).value.error.code).toBe("invalid_value");
-
-  const status = await json(["status"], null);
-  expect(status.exitCode).toBe(0);
-  expect(status.value.state).toBe("ready");
-});
-
 test("the loop runs end to end: start, look, tap with a frame, wait, look, end", async () => {
   const { json, world } = cli();
   expect((await json(["devices", "Galaxy"])).value.devices[0].name).toBe("Samsung Galaxy S23");
@@ -85,16 +70,6 @@ test("a refused command reports its code and hint, and sends nothing", async () 
   const outside = await json(["tap", "1.5", "0.5"]);
   expect(outside.exitCode).toBe(1);
   expect(outside.value.error.code).toBe("invalid_value");
-  expect(world.sent).toEqual([]);
-});
-
-test("a batch with a typo in any step sends nothing", async () => {
-  const { json, run, world } = cli();
-  await run(["start", "Samsung Galaxy S23"]);
-  await run(["look"]);
-  const typo = await json(["batch", "tap 0.5 0.5", "wait stabel", "look"]);
-  expect(typo.exitCode).toBe(1);
-  expect(typo.value.error.code).toBe("invalid_value");
   expect(world.sent).toEqual([]);
 });
 

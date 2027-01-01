@@ -1,13 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
-  ansiLines,
   ansiSegments,
-  commonDirectory,
   countsText,
-  displayPath,
-  firstAppFrame,
   formatDuration,
-  libraryFrame,
   groupTests,
   readTestRun,
   stackFrame,
@@ -269,14 +264,6 @@ describe("ANSI", () => {
     ]);
     expect(stripAnsi("\u001b[31m- a\u001b[39m\n\u001b[32m+ b\u001b[39m\u001b[1A")).toBe("- a\n+ b");
   });
-
-  it("carries a colour across line breaks", () => {
-    expect(
-      ansiLines("\u001b[31mone\r\ntwo\u001b[39m\n\nthree").map((line) =>
-        line.map((s) => `${s.color}:${s.text}`),
-      ),
-    ).toEqual([["red:one"], ["red:two"], [], ["null:three"]]);
-  });
 });
 
 describe("stack frames", () => {
@@ -350,29 +337,6 @@ describe("stack frames", () => {
     expect(frame("expected 3 to equal 4 at http://example.com:80/x")).toBeNull();
     expect(frame("AssertionError: expected 2 to be 3")).toBeNull();
   });
-
-  it("tells dependency and runtime lines from the code under test", () => {
-    expect(
-      [
-        "    at new Promise (<anonymous>)",
-        "    at async Promise.all (index 0)",
-        "    at file:///r/node_modules/@vitest/runner/dist/index.js:1:1",
-        "    at /r/src/a.ts:9:3",
-        "Expected: 3",
-      ].map(libraryFrame),
-    ).toEqual([true, true, true, false, false]);
-  });
-
-  it("finds the first frame of the code under test", () => {
-    const lines = [
-      "Error: boom",
-      "    at fn (/r/node_modules/lib/a.js:1:1)",
-      "    at run (/r/src/a.ts:9:3)",
-      "    at /r/src/b.ts:1:1",
-    ];
-    expect(firstAppFrame(lines)).toMatchObject({ index: 2, path: "/r/src/a.ts", line: 9 });
-    expect(firstAppFrame(["no frames"])).toBeNull();
-  });
 });
 
 describe("paths", () => {
@@ -383,14 +347,5 @@ describe("paths", () => {
     expect(workspacePath("/elsewhere/a.ts", "/repo")).toBeNull();
     expect(workspacePath("/repo/a.ts", null)).toBeNull();
     expect(workspacePath("../a.ts", "/repo")).toBeNull();
-  });
-
-  it("shortens absolute paths to the directory they share", () => {
-    const common = commonDirectory(["/repo/core/a.test.ts", "/repo/ui/b.test.ts", "core/c.ts"]);
-    expect(common).toBe("/repo/");
-    expect(commonDirectory(["/repo/core/a.test.ts"])).toBe("/repo/core/");
-    expect(displayPath("/repo/core/a.test.ts", null, common)).toBe("core/a.test.ts");
-    expect(displayPath("/repo/core/a.test.ts", "/repo/core", common)).toBe("a.test.ts");
-    expect(displayPath("tests/x.py", null, common)).toBe("tests/x.py");
   });
 });

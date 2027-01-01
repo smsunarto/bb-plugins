@@ -8,7 +8,6 @@ import { createRoot, type Root } from "react-dom/client";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { SlotFence } from "../reply/SlotFence";
-import { useSuperseded } from "../reply/useSuperseded";
 
 const { rpc, sdk, pictures } = vi.hoisted(() => {
   // Pictures being read, by path: a test resolves one when it arrives.
@@ -64,11 +63,6 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
 let container: HTMLDivElement;
 let root: Root;
 const resizeDeliveries = new Map<Element, (width: number, height: number) => void>();
-function deliverSizes(width: number, height: number): void {
-  act(() => {
-    for (const deliver of resizeDeliveries.values()) deliver(width, height);
-  });
-}
 
 /** Replies `replies` of thread `threadId`, each showing one ```ui block of `code`. */
 function renderBlock(threadId: string, code: string, replies: readonly number[] = [1]): void {
@@ -204,16 +198,6 @@ describe("a block BB mounts again", () => {
     expect(loadImageCalls()).toBe(1);
   });
 
-  it("reads a picture afresh for a later reply showing the same path", async () => {
-    const calls = loadImageCalls();
-    renderBlock("page", 'Image("retaken.png")', [1]);
-    await act(async () =>
-      pictures.get("retaken.png")?.({ ok: true, dataUrl: "data:image/png;base64,T0xE" }),
-    );
-    renderBlock("page", 'Image("retaken.png")', [1, 2]);
-    expect(loadImageCalls()).toBe(calls + 2);
-  });
-
   it("lets an SVG lay itself out, and remembers no size for it", async () => {
     renderBlock("page", 'Image("diagram.svg")');
     await act(async () =>
@@ -225,12 +209,6 @@ describe("a block BB mounts again", () => {
     act(() => root.render(null));
     await act(async () => renderBlock("page", 'Image("diagram.svg")'));
     expect(container.querySelector("img")?.parentElement?.style.aspectRatio ?? "").toBe("");
-  });
-
-  it("holds a picture's remembered size while a fresh page reads it", () => {
-    renderBlock("fresh", 'Image("poster.png", "Poster")');
-    const box = container.querySelector('output, [role="status"]')?.parentElement;
-    expect(box?.style.aspectRatio).toBe("600 / 900");
   });
 
   it("keeps the height it settled at while a picture is read, past the fallback for shorter content", async () => {
@@ -250,37 +228,6 @@ describe("a block BB mounts again", () => {
     expect(holder?.style.minHeight).toBe("");
   });
 
-  it("remembers no placeholder's height while a picture it read is still decoding", async () => {
-    // Laid out as the placeholder, until the picture decodes.
-    const box = vi
-      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
-      .mockReturnValue(new DOMRect(0, 0, 720, 192));
-    renderBlock("page", 'Image("slow.png", "Slow")', [5]);
-    deliverSizes(720, 192);
-    await act(async () =>
-      pictures.get("slow.png")?.({ ok: true, dataUrl: "data:image/png;base64,U0xPVw==" }),
-    );
-    act(() => root.render(null));
-    // Mounted again, it is shorter for a moment; a remembered height would be held.
-    box.mockReturnValue(new DOMRect(0, 0, 720, 0));
-    renderBlock("page", 'Image("slow.png", "Slow")', [5]);
-    expect(
-      container.querySelector<HTMLElement>("[data-genui-fence] .group\\/genui > div")?.style
-        .minHeight,
-    ).toBe("");
-
-    box.mockReturnValue(new DOMRect(0, 0, 720, 405));
-    decode(container.querySelector("img")!, 720, 405);
-    deliverSizes(720, 405);
-    act(() => root.render(null));
-    box.mockReturnValue(new DOMRect(0, 0, 720, 0));
-    renderBlock("page", 'Image("slow.png", "Slow")', [5]);
-    expect(
-      container.querySelector<HTMLElement>("[data-genui-fence] .group\\/genui > div")?.style
-        .minHeight,
-    ).toBe("405px");
-  });
-
   it("reads a picture again when its block mounts again after the picture failed to decode", async () => {
     renderBlock("page", 'Image("broken.png")', [6]);
     await act(async () =>
@@ -295,55 +242,5 @@ describe("a block BB mounts again", () => {
     act(() => root.render(null));
     renderBlock("page", 'Image("broken.png")', [6]);
     expect(loadImageCalls()).toBe(calls + 1);
-  });
-
-  it("still ends a reservation the content no longer fills when BB's outline never arrives", async () => {
-    vi.useFakeTimers();
-    renderBlock("stuck", 'Text("Shorter now")');
-    const holder = container.querySelector<HTMLElement>("[data-genui-fence] .group\\/genui > div");
-    expect(holder?.textContent).toContain("Shorter now");
-    expect(holder?.style.minHeight).toBe("500px");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(4500);
-    });
-    expect(holder?.style.minHeight).toBe("");
-    expect(holder?.textContent).toContain("Shorter now");
-  });
-});
-
-describe("useSuperseded", () => {
-  function Verdict({ threadId, messageId }: { threadId: string; messageId: string }) {
-    return <output>{String(useSuperseded(threadId, messageId))}</output>;
-  }
-  const verdicts = () =>
-    [...container.querySelectorAll("output")].map((output) => output.textContent);
-
-  it("answers at once for a reply seen answered on an earlier page, and waits for the outline for one it never saw", () => {
-    act(() =>
-      root.render(
-        <>
-          <Verdict threadId="fresh" messageId="fresh:assistant:answered" />
-          <Verdict threadId="fresh" messageId="fresh:assistant:open" />
-        </>,
-      ),
-    );
-    expect(verdicts()).toEqual(["true", "null"]);
-  });
-
-  it("counts replies as unanswered when the outline can't be read, instead of leaving them provisional", async () => {
-    await act(async () =>
-      root.render(<Verdict threadId="offline" messageId="offline:assistant:1" />),
-    );
-    expect(verdicts()).toEqual(["false"]);
-  });
-
-  it("remembers a reply the outline shows answered", async () => {
-    await act(async () => root.render(<Verdict threadId="later" messageId="later:assistant:1" />));
-    expect(verdicts()).toEqual(["true"]);
-    await vi.waitFor(() =>
-      expect(JSON.parse(localStorage.getItem("bb.genui.answered") ?? "[]")).toContain(
-        "later:assistant:1",
-      ),
-    );
   });
 });

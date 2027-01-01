@@ -99,17 +99,6 @@ test("Escape that exits feedback mode does not reach the page's own Escape handl
   }
 });
 
-test("an initially active toolbar focuses its controls after mounting", async () => {
-  render(createElement<AgentationProps>(Agentation, { active: true, hideLauncher: true }));
-  await waitFor(() =>
-    expect(
-      document
-        .querySelector("agentation-toolbar")
-        ?.shadowRoot?.activeElement?.getAttribute("aria-label"),
-    ).toBe("Pause animations"),
-  );
-});
-
 test("the footer launcher's tooltip shows the toolbar's shortcut and still finds the launcher", () => {
   expect(feedbackModeLauncherLabel("MacIntel")).toBe("Annotate bb UI (⇧ ⌘ F)");
   expect(feedbackModeLauncherLabel("Linux x86_64")).toBe("Annotate bb UI (⌃ ⇧ F)");

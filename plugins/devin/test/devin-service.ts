@@ -23,7 +23,7 @@ export const chat = (
   created_at,
   ...(source === "user" ? { user_id: "me", username: "User" } : {}),
 });
-export function session(suffix: string, patch: Partial<Session> = {}): Session {
+function session(suffix: string, patch: Partial<Session> = {}): Session {
   return {
     fromRest: false,
     id: "devin-" + suffix,

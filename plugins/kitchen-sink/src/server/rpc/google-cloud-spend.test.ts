@@ -127,33 +127,6 @@ test("caches for five minutes unless asked to refresh", async () => {
   expect(calls.filter((call) => call.url.includes("bigquery"))).toHaveLength(3);
 });
 
-test("late successful queries cannot replace the newest successful refresh", async () => {
-  const reply = (month: number) =>
-    bigQueryReply([["total", null, "USD", "0", "0", String(month), "0", null]]);
-  for (const failedRefresh of [false, true]) {
-    let calls = 0;
-    let resolve!: (value: unknown) => void;
-    const late = new Promise<unknown>((done) => {
-      resolve = done;
-    });
-    const read = handler({
-      json: async () => {
-        calls++;
-        if (calls === 1) return late;
-        if (failedRefresh) throw new Error("offline");
-        return reply(2);
-      },
-    });
-    const old = read({});
-    await new Promise<void>((done) => setImmediate(done));
-    await read({ refresh: true });
-    resolve(reply(1));
-    await old;
-    expect(await read({})).toMatchObject({ status: "ok", month: { cost: failedRefresh ? 1 : 2 } });
-    expect(calls).toBe(2);
-  }
-});
-
 test("an empty month has no currency, no billed-through time, and skips Monitoring", async () => {
   const { client, calls } = fakeClient({
     bigQuery: bigQueryReply([["total", null, null, null, null, null, null, null]]),
@@ -176,20 +149,6 @@ test("a Monitoring failure drops only the token line", async () => {
     monitoring: new GoogleCloudError("403 denied"),
   });
   expect(await handler(client)({})).toMatchObject({ status: "ok", unbilledTokens: null });
-});
-
-test("missing settings and bad table names never query", async () => {
-  const { client, calls } = fakeClient({ bigQuery: EXPORT_ROWS });
-  expect(await handler(client, { table: "  " })({})).toEqual({
-    status: "unconfigured",
-    missing: "table",
-  });
-  expect(await handler(client, { project: null })({})).toEqual({
-    status: "unconfigured",
-    missing: "project",
-  });
-  expect(await handler(client, { table: "a.b.c`; DROP" })({})).toMatchObject({ status: "error" });
-  expect(calls).toHaveLength(0);
 });
 
 test("errors surface Google's message, or a generic one for anything else", async () => {

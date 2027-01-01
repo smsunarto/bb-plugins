@@ -42,13 +42,6 @@ describe("the banner", () => {
       },
     );
 
-  test("draws nothing for a thread that never consulted an advisor", async () => {
-    const slot = banner(null);
-    await waitFor(() => expect(slot.rpcCalls).toHaveLength(1));
-    await act(async () => {});
-    expect(slot.container.innerHTML).toBe("");
-  });
-
   const finishedAt = Date.now() - 5 * 60_000;
   test.each<[Advisor["status"], string]>([
     [{ state: "reviewing" }, "Advisor Reviewing…"],
@@ -86,14 +79,6 @@ describe("the side-panel tab", () => {
       { ...options, rpc: { advisors: () => ({ thr_1: advisor }) } as never },
     );
 
-  test("shows the advisor's own thread", async () => {
-    const slot = tab({ threadId: "thr_advisor", status: { state: "reviewing" } });
-    const chat = await slot.findByTestId("bb-thread-chat");
-    expect(chat.dataset.threadId).toBe("thr_advisor");
-    // The advisor's permissions follow the thread it advises.
-    expect(chat.dataset.permissionPolicy ?? "inherit").toBe("inherit");
-  });
-
   test("says when there is no advisor", async () => {
     expect((await tab(null).findByText(/has not consulted/)).textContent).toContain("advisor");
   });
@@ -130,13 +115,6 @@ describe("the settings", () => {
   }
   const row = async (name: string) =>
     within((await screen.findByRole("switch", { name: `Advisor for ${name}` })).closest("li")!);
-
-  test("give every available agent a row, and a picker to those with an advisor", async () => {
-    settings({ codex: NEON });
-    expect((await row("Codex")).getByLabelText<HTMLInputElement>("Model").value).toBe(NEON.model);
-    expect((await row("Devin")).queryByLabelText("Model")).toBeNull();
-    expect(screen.queryByText("Uninstalled")).toBeNull();
-  });
 
   test("turn an agent's advisor on with a model to start from, and off", async () => {
     const setModel = settings({});

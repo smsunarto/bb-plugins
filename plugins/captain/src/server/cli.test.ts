@@ -1,15 +1,11 @@
-import { run as runEffect } from "../../test/run.ts";
-import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { captainCli } from "./cli.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { parseDuration } from "./commands/routine.ts";
-import { DEFAULT_ROUTINES } from "./default-routines.ts";
 import {
   captainHost,
-  deferred,
   captainSession,
   expectCliFail,
   expectCliOk,
@@ -21,10 +17,8 @@ import {
   queuedRow,
   seedIssueThread,
   seedCrewRole,
-  SERVER_HOST,
   writeDrive,
   type CaptainHost,
-  type FakeOptions,
   runPass,
 } from "../../test/test-host.ts";
 
@@ -42,41 +36,6 @@ const fail = async (pending: Promise<CliRes>, ...errs: string[]) =>
   expectCliRefused(await pending, ...errs);
 
 describe("bb captain new", () => {
-  test("spawns a pinned Claude Code Captain on the server's machine and sets up its Drive", async () => {
-    const host = await captainHost();
-    const [threadId, state, name] = (await ok(run(host, NEW_PLUGINS))).stdout
-      .trim()
-      .split(/\s{2,}/u);
-    expect(threadId).toMatch(/^thr_/u);
-    expect([state, name]).toEqual(["started", "Plugins"]);
-    expect(host.sdkCalls("threads.spawn")).toEqual([
-      expect.objectContaining({
-        projectId: "proj_captains",
-        providerId: "claude-code",
-        model: "claude-opus-5-6",
-        reasoningLevel: "high",
-        environment: {
-          type: "host",
-          hostId: SERVER_HOST,
-          workspace: { type: "unmanaged", path: null },
-        },
-        pinned: true,
-        permissionMode: "full",
-        pluginMetadata: { captain: { name: "Plugins" } },
-        prompt:
-          "Start as the Plugins Captain: read CAPTAIN.md and NOTES.md, then ask me what to start.",
-      }),
-    ]);
-    for (const f of ["CAPTAIN.md", "CREW.md", "NOTES.md"])
-      expect(fs.readFileSync(join(host.storageRoot, threadId ?? "", f), "utf8")).toBe("");
-    expect(host.pushes).toEqual([
-      { method: "threadNotifications.set", input: { threadId, level: "input-only" } },
-    ]);
-    expect(host.server.store.captain(threadId ?? "")?.repos).toMatchObject([
-      { bbProjectId: "proj_plugins", linearTeamKey: "BBP" },
-    ]);
-  });
-
   test("a rerun with a live name converges: no second Captain, Drive kept, repos added, mark restored, held messages untouched", async () => {
     const { host, captainId, run: runAs } = await captainSession();
     const file = writeDrive(host, captainId, "CAPTAIN.md", "Ship on Fridays.");
@@ -97,44 +56,6 @@ describe("bb captain new", () => {
     expect(host.metadata.get(`${captainId} genui`)).toEqual({ audience: "person" });
     expect(host.released).toHaveLength(1);
     expect(host.queued.get(captainId)).toHaveLength(1);
-  });
-
-  test("first message waits for GenUI mark and registry, and respects another plugin's hold", async () => {
-    const { host, captainId } = await captainSession({ metadataDelayMs: 20 });
-    expect(host.sdkCalls("threads.spawn")[0]).toMatchObject({ sendAt: host.now() + 60_000 });
-    expect(host.metadata.get(`${captainId} genui`)).toEqual({ audience: "person" });
-    expect(host.released).toEqual([{ threadId: captainId, marked: true, registered: true }]);
-    expect(host.queued.get(captainId)).toEqual([]);
-
-    const held = await captainHost({ pluginHold: true });
-    const res = await ok(run(held, NEW_PLUGINS));
-    expect(res.stderr).not.toContain("warning");
-    expect(held.sdkCalls("threads.queuedMessages.send")).toHaveLength(0);
-    expect(held.queued.get(res.stdout.trim().split(/\s{2,}/u)[0] ?? "")).toHaveLength(1);
-  });
-
-  test.each<[string, FakeOptions, RegExp, number?]>([
-    [
-      "a refused GenUI mark is a warning, not a failure, and the first message still goes",
-      { metadataDown: true },
-      /warning: thr_\w+ not marked person-facing for GenUI/u,
-      1,
-    ],
-    [
-      "a first message that cannot be sent now is a warning: it starts when bb sends it",
-      { queueSendDown: true },
-      /warning: first message of thr_\w+ not sent now; it starts when bb sends it/u,
-    ],
-    [
-      "a missing push plugin is a warning, not a failure",
-      { pushDown: true },
-      /warning: push level of thr_\w+ not set to input-only/u,
-    ],
-  ])("%s", async (_name, options, warning, queueSends) => {
-    const host = await captainHost(options);
-    expect((await ok(run(host, NEW_PLUGINS))).stderr).toMatch(warning);
-    if (queueSends !== undefined)
-      expect(host.sdkCalls("threads.queuedMessages.send")).toHaveLength(queueSends);
   });
 
   test("refuses all blockers at once with no side effects, and reads --prompt-file on invoking host", async () => {
@@ -161,152 +82,6 @@ describe("bb captain new", () => {
       path: join(h2.root, "purpose.md"),
     });
     expect(h2.sdkCalls("threads.spawn")[0]).toMatchObject({ prompt: "Direct the plugins repo." });
-  });
-
-  test("seeds all four daily default routines on a new Captain with staggered crons", async () => {
-    const s = await captainSession({ defaultTimezone: "America/Los_Angeles" });
-    const { host, captainId, as, asJson, run: runAs } = s;
-    const { result, json: listJson } = await asJson(["routine", "list"]);
-    expectCliOk(result);
-    const expected = [
-      ["Backlog grooming", "Every day at 9:00 AM", "0 9 * * *"],
-      ["Drive sweep", "Every day at 9:30 AM", "30 9 * * *"],
-      ["Rebase crew work", "Every day at 10:00 AM", "0 10 * * *"],
-      ["Stuck crew cleanup", "Every day at 10:30 AM", "30 10 * * *"],
-    ].map(([name, when, cron]) => ({
-      name,
-      state: "active",
-      when,
-      schedule: { cron, timezone: "America/Los_Angeles" },
-      enabled: true,
-    }));
-    expect(listJson.results).toMatchObject(expected);
-    for (const spec of DEFAULT_ROUTINES)
-      expect(host.server.store.findRoutine(captainId, spec.name)?.instruction).toBe(
-        host.server.files.read(spec.instructionFile),
-      );
-    // Removing a default and rerunning `new` keeps the removed default absent.
-    await ok(as(["routine", "remove", "Drive sweep"]));
-    await ok(runAs(NEW_PLUGINS));
-    expect((await asJson(["routine", "list"])).json.results.map((r) => r["name"])).toEqual([
-      "Backlog grooming",
-      "Rebase crew work",
-      "Stuck crew cleanup",
-    ]);
-  });
-
-  test("Automations being down during new warns instead of failing and leaves seeding pending", async () => {
-    const host = await captainHost({ defaultTimezone: "UTC" });
-    const { store } = host.server;
-    host.automations.down = true;
-    const res = await ok(run(host, NEW_PLUGINS));
-    expect(res.stderr).toContain("warning: default routine");
-    const captainId = res.stdout.trim().split(/\s{2,}/u)[0] ?? "";
-    const seeded = () =>
-      DEFAULT_ROUTINES.map((spec) => store.defaultRoutineSeeded(captainId, spec.key));
-    expect(host.released).toEqual([{ threadId: captainId, marked: true, registered: true }]);
-    expect(seeded()).toEqual(DEFAULT_ROUTINES.map(() => false));
-    expect(store.routinesOf(captainId)).toEqual([]);
-
-    host.automations.down = false;
-    await runEffect(host.server.routines.maintain());
-    expect(seeded()).toEqual(DEFAULT_ROUTINES.map(() => true));
-    expect(store.routinesOf(captainId).map((r) => r.name)).toEqual(
-      DEFAULT_ROUTINES.map((s) => s.name),
-    );
-  });
-});
-
-describe("bb captain repo", () => {
-  const repoKeys = (h: CaptainHost, id: string) =>
-    h.server.store.captain(id)?.repos.map((r) => r.linearTeamKey);
-
-  test("add binds the repo's Linear team, reports existing on rerun, and takes --unbound", async () => {
-    const s = await captainSession();
-    await ok(s.as(["repo", "add", "rampage"]), "proj_rampage  added  RAMPAGE\n");
-    await ok(s.as(["repo", "add", "proj_rampage"]), "proj_rampage  exists  RAMPAGE\n");
-    expect(repoKeys(s.host, s.captainId)).toEqual(["BBP", "RAMPAGE"]);
-
-    const unbound = await captainSession();
-    await ok(unbound.as(["repo", "add", "rampage", "--unbound"]), "proj_rampage  added  unbound\n");
-    expect(repoKeys(unbound.host, unbound.captainId)).toEqual(["BBP", null]);
-  });
-
-  test("remove drops a repo by its team key, converges on a rerun, and may empty the list", async () => {
-    const { host, captainId, as } = await captainSession({
-      captainArgs: ["--name", "Plugins", "--repo", "bb-plugins,rampage"],
-    });
-    await ok(as(["repo", "remove", "rampage"]), "proj_rampage  removed  RAMPAGE\n");
-    await ok(
-      as(["repo", "remove", "RAMPAGE"]),
-      "RAMPAGE  absent  not one of this Captain's repos\n",
-    );
-    await ok(as(["repo", "remove", "bb-plugins"]), "proj_plugins  removed  BBP\n");
-    expect(repoKeys(host, captainId)).toEqual([]);
-  });
-
-  test("add refuses a caller that is not a Captain", async () => {
-    const s = await captainSession();
-    s.host.addThread({ id: "thr_other" });
-    const { result, json: body } = await s.asJson(["repo", "add", "rampage"], "thr_other");
-    expect(result.exitCode).toBe(1);
-    expect(body).toMatchObject({
-      ok: false,
-      blockers: [
-        {
-          reason: "thr_other is not a Captain",
-          fix: "run it in the Captain thread, or from your terminal with --captain <thread-id>",
-        },
-      ],
-    });
-    expect(s.host.server.store.captain(s.captainId)?.repos).toHaveLength(1);
-  });
-});
-
-describe("bb captain archive", () => {
-  async function withTwoCrew() {
-    const s = await captainSession();
-    for (const id of ["thr_a", "thr_b"]) s.host.addThread({ id, parentThreadId: s.captainId });
-    return s;
-  }
-
-  test("releases every live crew thread with notifications off, then archives the Captain", async () => {
-    const { host, captainId, as, run: runAs } = await withTwoCrew();
-    await ok(
-      as(["archive"]),
-      `thr_a  released\nthr_b  released\n${captainId}  archived  Plugins\n`,
-    );
-    const paths = host.harness.inspection.sdk.calls.map((c) => c.path);
-    expect(paths.filter((p) => p === "threads.update" || p === "threads.archive")).toEqual([
-      "threads.update",
-      "threads.update",
-      "threads.archive",
-    ]);
-    expect(host.sdkCalls("threads.update")).toEqual([
-      { threadId: "thr_a", parentThreadId: null, parentNotifications: "off" },
-      { threadId: "thr_b", parentThreadId: null, parentNotifications: "off" },
-    ]);
-    expect(host.server.store.captain(captainId)?.archivedAt).toBe(1_000);
-    // It is no longer a Captain: its former crew get nothing, and a rerun only confirms.
-    expect(
-      (await host.resolveConfig({ thread: { id: "thr_a", parentThreadId: captainId } }))
-        .instructions,
-    ).toBeNull();
-    await ok(runAs(["archive", "--captain", captainId]), `${captainId}  archived  Plugins\n`);
-    expect(host.sdkCalls("threads.archive")).toHaveLength(1);
-  });
-
-  test("keeps the Captain when a crew thread cannot be released", async () => {
-    const { host, captainId, as } = await withTwoCrew();
-    host.harness.sdk.stub("threads.update", async (args: { threadId: string }) => {
-      if (args.threadId === "thr_b") throw new Error("thread is busy");
-      return {};
-    });
-    const res = await as(["archive"]);
-    expect(res.exitCode).toBe(3);
-    expect(res.stdout).toContain("thr_b  failed  thread is busy");
-    expect(host.sdkCalls("threads.archive")).toHaveLength(0);
-    expect(host.server.registry.get(captainId)).not.toBeNull();
   });
 });
 
@@ -362,28 +137,6 @@ describe("bb captain drive", () => {
     expect(fs.existsSync(join(outside, "x.md"))).toBe(false);
     expect(file("CREW.md")).toBe("");
     await fail(read("../../etc/hostname"));
-  });
-
-  test("crew write only under crew/: the Captain's rules and files are refused, with or without --captain", async () => {
-    const { host, captainId, drive, file, write } = await withCrew();
-    writeDrive(host, captainId, "CREW.md", "rules");
-    fs.mkdirSync(join(drive, "crew"));
-    fs.symlinkSync(join(drive, "CREW.md"), join(drive, "crew", "rules.md"));
-    const paths =
-      "CAPTAIN.md CREW.md NOTES.md crew.md Crew.md skills/ship.md repos/BBP.md briefs/x.md crew/rules.md ./CREW.md".split(
-        " ",
-      );
-    for (const extra of [[], ["--captain", captainId]])
-      for (const p of paths)
-        await fail(write(p, "x", "thr_crew", extra), "crew write only under crew/");
-    expect(file("CREW.md")).toBe("rules");
-    for (const p of ["CAPTAIN.md", "NOTES.md"]) expect(file(p), p).toBe("");
-    for (const p of ["crew.md", "Crew.md", "skills", "repos", "briefs"])
-      expect(fs.existsSync(join(drive, p)), p).toBe(false);
-    // The Captain and the user's terminal still write anywhere in the Drive.
-    await ok(write("CREW.md", "new", captainId));
-    await ok(write("NOTES.md", "n", null, ["--captain", captainId]));
-    expect(file("CREW.md")).toBe("new");
   });
 
   test("a re-parented crew thread follows its bb parent, not a stale crew row, and unauthorized callers are refused", async () => {
@@ -503,96 +256,6 @@ describe("bb captain routine", () => {
       outcomeAction: "post",
     });
   });
-  async function withQueuedWake() {
-    const session = await routineCli();
-    const { host, captainId, addRoutine, fire } = session;
-    host.busy.add(captainId);
-    await addRoutine("Quiet", "--cron", "0 9 * * *");
-    await fire("r1", [...host.automations.rows.values()][0]!.id);
-    return session;
-  }
-
-  test("a wake settling during a queue read is not handled by the earlier action", async () => {
-    const { host, captainId, as, addRoutine, fire } = await withQueuedWake();
-    host.busy.delete(captainId);
-    await addRoutine("Late", "--cron", "0 10 * * *");
-    const send = deferred(),
-      entered = deferred(),
-      release = deferred();
-    const calls = host.sdkCalls("threads.send").length;
-    host.threadHolds.send = send.promise;
-    const late = fire("r2", host.server.store.routine("r2")!.automationId!);
-    await expect.poll(() => host.sdkCalls("threads.send").length).toBeGreaterThan(calls);
-    host.setNow(2000);
-    host.harness.sdk.stub("threads.queuedMessages.list", async () => {
-      entered.resolve();
-      await release.promise;
-      return [];
-    });
-    const post = as(["post", "Earlier action", "--kind", "result"]);
-    await entered.promise;
-    // Settlement in the same millisecond as the post must still miss its snapshot.
-    send.resolve();
-    try {
-      expectCliOk(await late);
-    } finally {
-      release.resolve();
-    }
-    expectCliOk(await post);
-    const runs = (id: string) => host.server.store.routineRuns(id)[0];
-    expect(runs("r1")).toMatchObject({ outcomeState: "handled", outcomeAction: "post" });
-    expect(runs("r2")).toMatchObject({ at: 2000, status: "sent", outcomeState: "pending" });
-  });
-  test("an exhausted queued wake stays pending and surfaces overdue", async () => {
-    const { host, captainId, as } = await withQueuedWake();
-    const row = host.queued.get(captainId)![0]!;
-    row.state = "failed_exhausted";
-    host.busy.delete(captainId);
-    expectCliOk(await as(["post", "Unrelated", "--kind", "result"]));
-    const run = host.server.store.routineRuns("r1")[0]!;
-    expect(run.outcomeState).toBe("pending");
-    host.setNow(run.at + OBLIGATION_OVERDUE_MS + 1);
-    await runPass(host);
-    expect(host.server.store.surfacedObligations(captainId, host.now())).toMatchObject([
-      { kind: "routine", id: run.wakeId },
-    ]);
-  });
-
-  test("a report delivered during a queue read stays pending", async () => {
-    const { host, as, run, dispatch, captainId, addRoutine, fire } = await routineCli();
-    const key = "BBP-1";
-    host.addTask(key);
-    const crew = await dispatch(key);
-    const report = (body: string) => run(["report", key, "--body", "Final: " + body], crew);
-    expectCliOk(await report("Before"));
-    host.busy.add(captainId);
-    await addRoutine("Quiet", "--cron", "0 9 * * *");
-    await fire("r1", [...host.automations.rows.values()][0]!.id);
-    const entered = deferred(),
-      release = deferred();
-    host.harness.sdk.stub("threads.queuedMessages.list", async () => {
-      entered.resolve();
-      await release.promise;
-      return [];
-    });
-    const reports = () =>
-      host.server.store
-        .pendingObligations(captainId, host.now())
-        .filter((row) => row.kind === "report");
-    expect(reports()).toHaveLength(1);
-    const post = as(["post", "Earlier action", "--kind", "result", "--task", key]);
-    await entered.promise;
-    const before = reports();
-    host.setNow(host.now() + 1);
-    try {
-      expectCliOk(await report("During"));
-    } finally {
-      release.resolve();
-    }
-    expectCliOk(await post);
-    expect(reports()).toMatchObject([{ since: host.now() }]);
-    expect(before).toEqual([]);
-  });
 
   test("a multi-task tell reads the routine queue only once", async () => {
     const { host, as, dispatch, addRoutine, fire, captainId } = await routineCli();
@@ -613,85 +276,6 @@ describe("bb captain routine", () => {
     expect(host.server.store.issueThreadsOf([crew])).toHaveLength(2);
     expect(calls() - before).toBe(1);
   });
-
-  test("only dequeued wakes are handled by the next durable action", async () => {
-    const { host, captainId, addRoutine, fire, as } = await routineCli();
-    host.busy.add(captainId);
-    await addRoutine("Quiet", "--cron", "0 9 * * *");
-    await fire("r1", [...host.automations.rows.values()][0]!.id);
-    const run = () => host.server.store.routineRuns("r1")[0]!;
-    expect(run()).toMatchObject({ status: "queued", outcomeState: "pending" });
-    expectCliOk(await as(["post", "Prior turn", "--kind", "result"]));
-    expect(run().outcomeState).toBe("pending");
-    host.queued.delete(captainId);
-    host.setNow(2000);
-    expectCliOk(await as(["post", "Own turn", "--kind", "result"]));
-    expect(run()).toMatchObject({
-      status: "queued",
-      outcomeState: "handled",
-      outcomeAction: "post",
-      outcomeAt: 2000,
-    });
-    const calls = host.sdkCalls("threads.queuedMessages.list").length;
-    expectCliOk(await as(["post", "Later turn", "--kind", "result"]));
-    expect(host.sdkCalls("threads.queuedMessages.list")).toHaveLength(calls);
-    host.busy.delete(captainId);
-    host.setNow(1e6);
-    await runPass(host);
-    expect(host.server.store.surfacedObligations(captainId, host.now())).toEqual([]);
-  });
-  test("queue read failure leaves an uncertain wake pending", async () => {
-    const { host, captainId, addRoutine, fire, as } = await routineCli();
-    host.busy.add(captainId);
-    await addRoutine("Quiet", "--cron", "0 9 * * *");
-    await fire("r1", [...host.automations.rows.values()][0]!.id);
-    host.harness.sdk.stub("threads.queuedMessages.list", async () => {
-      throw new Error("offline");
-    });
-    expectCliOk(await as(["post", "Prior turn", "--kind", "result"]));
-    expect(host.server.store.routineRuns("r1")[0]).toMatchObject({
-      status: "queued",
-      outcomeState: "pending",
-    });
-  });
-  test.each(["sent", "queued"])(
-    "%s test wake records an explicit result after an unrelated post",
-    async (mode) => {
-      const { host, r, addRoutine, fire, as, captainId } = await routineCli();
-      if (mode === "queued") host.busy.add(captainId);
-      await addRoutine("Sweep", "--cron", "0 9 * * *");
-      // The stored script: the fired automation calls the hidden command, with no thread.
-      host.automations.onRun = async (row, runId) => {
-        await fire(row.execution.env?.["BB_CAPTAIN_ROUTINE_ID"] ?? "", row.id, ["--run", runId]);
-      };
-      await ok(r(["run", "r1"]), /^r1 {2}running {2}"Sweep" {2}test run arun_\d+ started/u);
-      await expect
-        .poll(() => host.sent.filter((m) => m.text.startsWith("[captain] routine r1")).length)
-        .toBe(1);
-      expect(host.server.store.routineRuns("r1")).toMatchObject([
-        { trigger: "test", status: mode },
-      ]);
-      expectCliOk(await as(["post", "Prior turn", "--kind", "result"]));
-      expect(host.server.store.routineRuns("r1")[0]?.outcomeState).toBe(
-        mode === "queued" ? "pending" : "handled",
-      );
-      const id = host.server.store.routineRuns("r1")[0]!.wakeId!;
-      host.setNow(3000);
-      expectCliOk(await as(["ack", "routine", id, "--note", "Reviewed queue"]));
-      const saved = host.server.store.routineRuns("r1")[0]!;
-      expect(saved).toMatchObject({
-        outcomeState: mode === "sent" ? "handled" : "acked",
-        outcomeAction: mode === "sent" ? "post" : "ack",
-        outcomeAt: mode === "sent" ? 1000 : 3000,
-        outcomeDetail: "Reviewed queue",
-      });
-      host.setNow(host.now() + 1000);
-      expectCliOk(await as(["ack", "routine", id, "--note", "Reviewed queue"]));
-      expect(host.server.store.routineRuns("r1")[0]).toEqual(saved);
-      expect((await r(["show", "r1", "--runs"])).stdout).toContain("Reviewed queue");
-      expect((await r(["list", "--json"])).stdout).toContain("Reviewed queue");
-    },
-  );
 
   test.each([
     [

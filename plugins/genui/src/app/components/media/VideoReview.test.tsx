@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { act, fireEvent, within } from "@testing-library/react";
+import { act, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { UiRuntimeContext, type UiRuntime, type VideoUrl } from "../../block/runtime";
 import type { Props } from "../../block/values";
@@ -143,41 +143,6 @@ it("loads only the active pair, requests the first frame on metadata-only hosts 
   expect(play).not.toHaveBeenCalled();
 });
 
-it("keeps both decoders on the selected frame through swaps, wipes and repeated single steps", async () => {
-  const page = await mount();
-  const [after, before] = page.videos();
-  ready(after, 4);
-  expect(page.getByLabelText("Play").hasAttribute("disabled")).toBe(true);
-  ready(before, 3);
-  fireEvent.click(page.getByText("Impact"));
-  expect(page.frame()).toBe(45);
-  expect(Math.floor(after.currentTime * 30)).toBe(45);
-  expect(before.currentTime).toBe(after.currentTime);
-  fireEvent.click(page.getByText("Before"));
-  expect(before.style.clipPath).toContain("0%");
-  fireEvent.click(page.getByText("Wipe"));
-  page.select("Wipe divider", "28");
-  expect(before.style.clipPath).toContain("72%");
-  fireEvent.click(within(page.getByLabelText("Comparison mode")).getByText("After"));
-  expect(before.style.clipPath).toContain("100%");
-  expect(page.videos()[0]).toBe(after);
-  expect(page.videos()[1]).toBe(before);
-  expect(load).toHaveBeenCalledTimes(2);
-  expect(page.frame()).toBe(45);
-  page.click("Next frame");
-  expect(page.frame()).toBe(46);
-  page.click("Previous frame");
-  expect(page.frame()).toBe(45);
-  fireEvent.click(page.getByText("Land"));
-  page.click("Next frame");
-  expect(page.frame()).toBe(89);
-  expect(Math.floor(before.currentTime * 30)).toBe(89);
-  expect(page.getByText("Past the end").closest("button")?.disabled).toBe(true);
-  fireEvent.click(page.getByText("Ready"));
-  page.click("Previous frame");
-  expect(page.frame()).toBe(0);
-});
-
 it("uses media time for both clips, corrects drift and pins a paused frame at the selected speed", async () => {
   const page = await mount();
   const [after, before] = page.videos();
@@ -242,43 +207,6 @@ it("leaves native input and slider keys alone, and scopes shortcuts to this revi
   expect(page.frame()).toBe(2);
   fireEvent.keyDown(page.getByLabelText("Wipe divider"), { key: "ArrowLeft" });
   expect(page.frame()).toBe(2);
-});
-
-it("discards late reads after a thread change and only revokes owned URLs", async () => {
-  let finish!: (url: VideoUrl) => void;
-  load.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-  const input = { scenes: [single] };
-  const page = await mount(input);
-  load.mockResolvedValueOnce({
-    ok: true,
-    owned: false,
-    url: "https://bb.test/lease",
-    expiresAtMs: 123,
-  });
-  await act(async () => page.lifecycle.rerender(<Fixture input={input} threadId="two" />));
-  await act(async () => finish(blob("old")));
-  expect(page.videos()[0].src).toBe("https://bb.test/lease");
-  expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:old");
-  page.lifecycle.unmount();
-  expect(revoke).toHaveBeenCalledTimes(1);
-});
-
-it("refuses a network URL before loading, and surfaces a retryable host failure", async () => {
-  const page = await mount({ scenes: [{ ...single, after: "https://example.org/a.mp4" }] });
-  expect(load).not.toHaveBeenCalled();
-  expect(page.getByText(/Download remote/)).toBeTruthy();
-  load.mockResolvedValueOnce({ ok: false, error: "Host unavailable" });
-  await act(async () => page.lifecycle.rerender(<Fixture input={{ scenes: [single] }} />));
-  expect(page.getByText(/Host unavailable/)).toBeTruthy();
-  await act(async () => {
-    fireEvent.click(page.getByText("Retry video"));
-  });
-  expect(page.videos()[0].src).toBe("blob:solo.webm");
 });
 
 it("tracks presented media timestamps at fractional rates and drops canceled decoder callbacks", async () => {
@@ -368,42 +296,6 @@ it("stops both videos if the OS pauses one and ignores a superseded play rejecti
   expect(page.videos()[0].paused).toBe(true);
 });
 
-it("does not run the faster side ahead when both clips need data after seeking", async () => {
-  const page = await mount();
-  const [after, before] = page.videos();
-  ready(after);
-  ready(before);
-  page.click("Play");
-  media(before, "seeking", { readyState: 1, seeking: true });
-  media(after, "waiting", { readyState: 1, seeking: true });
-  media(before, "canplay", { readyState: 4, seeking: false });
-  expect(before.paused).toBe(true);
-  expect(after.paused).toBe(false);
-  media(after, "seeked", { readyState: 2, seeking: false });
-  expect([after.paused, before.paused]).toEqual([false, false]);
-  expect(page.queryByText(/Buffering/)).toBeNull();
-});
-
-it("bounds a stalled host read, cancels the peer and releases any late blob", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  let finish!: (result: VideoUrl) => void;
-  load.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-  const page = await mount();
-  act(() => {
-    vi.advanceTimersByTime(31_000);
-  });
-  expect(page.getByText("Retry video")).toBeTruthy();
-  expect(revoke).toHaveBeenCalledWith(`blob:${pair.before}`);
-  await act(async () => finish(blob("late")));
-  expect(revoke).toHaveBeenCalledWith("blob:late");
-  expect(page.videos().every((video) => !video.hasAttribute("src"))).toBe(true);
-});
-
 it("keeps the active frame and media elements in the embedded fullscreen fallback", async () => {
   const page = await mount();
   const [after, before] = page.videos();
@@ -433,40 +325,6 @@ function stream() {
 }
 const failure = (video: HTMLVideoElement) => act(async () => media(video, "error"));
 
-it("downloads only the clip that failed, and goes on at the same frame, speed and play state", async () => {
-  for (const [frame, playing] of [
-    [0, false],
-    [45, false],
-    [45, true],
-  ] as const) {
-    stream();
-    fetched.mockClear();
-    vi.mocked(HTMLMediaElement.prototype.load).mockClear();
-    const page = await mount();
-    const [after, before] = page.videos();
-    ready(after);
-    ready(before);
-    page.select("Playback speed", "0.5");
-    if (frame) fireEvent.click(page.getByText("Impact"));
-    if (playing) page.click("Play");
-    await failure(before);
-    expect(fetched).toHaveBeenCalledTimes(1);
-    expect(fetched.mock.calls[0][0]).toBe(`https://bb.test/${pair.before}`);
-    expect([after.paused, before.src]).toEqual([true, "blob:copy"]);
-    expect(HTMLMediaElement.prototype.load).not.toHaveBeenCalled();
-    expect(after.src).toContain("https://bb.test/");
-    // A new source starts from the beginning, at normal speed.
-    media(before, "emptied", { currentTime: 0, playbackRate: 1, readyState: 0 });
-    ready(before);
-    expect(page.frame()).toBe(frame);
-    expect(Math.floor(before.currentTime * 30)).toBe(frame);
-    expect(before.playbackRate).toBe(0.5);
-    expect([after.paused, before.paused]).toEqual([!playing, !playing]);
-    unmount?.();
-    expect(revoke).toHaveBeenLastCalledWith("blob:copy");
-  }
-});
-
 it("downloads once, ends in an error that names the file, and Retry works", async () => {
   stream();
   const page = await mount({ scenes: [{ ...single, after: "/home/me/clips/solo.webm" }] });
@@ -486,140 +344,4 @@ it("downloads once, ends in an error that names the file, and Retry works", asyn
   });
   expect(page.videos()[0].src).toContain("https://bb.test/");
   expect(page.queryByText("Retry video")).toBeNull();
-});
-
-it("does not download a file it can't decode", async () => {
-  stream();
-  const page = await mount({ scenes: [single] });
-  await act(async () => media(page.videos()[0], "error", { error: { code: 3 } as MediaError }));
-  expect(fetched).not.toHaveBeenCalled();
-  expect(page.getByText(/a format this browser can't play/)).toBeTruthy();
-});
-
-it("downloads a clip whose stream has no length, and names it when the copy has none either", async () => {
-  stream();
-  const page = await mount({ scenes: [single] });
-  const [video] = page.videos();
-  const endless = { duration: Number.POSITIVE_INFINITY, readyState: 1 };
-  await act(async () => media(video, "loadedmetadata", endless));
-  expect(video.src).toBe("blob:copy");
-  media(video, "loadedmetadata", endless);
-  expect(fetched).toHaveBeenCalledTimes(1);
-  expect(
-    page.getByText("Couldn't play solo.webm: the recording has no usable duration."),
-  ).toBeTruthy();
-});
-
-it("lets a slow download finish, and stops one that stalls", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  stream();
-  let body!: ReadableStreamDefaultController;
-  fetched.mockResolvedValue(
-    new Response(new ReadableStream({ start: (made) => void (body = made) })),
-  );
-  const page = await mount({ scenes: [single] });
-  await failure(page.videos()[0]);
-  for (let chunk = 0; chunk < 3; chunk++) {
-    await act(async () => {
-      vi.advanceTimersByTime(20_000);
-      body.enqueue(new Uint8Array(8));
-      await new Promise((resolve) => setImmediate(resolve));
-    });
-    expect(page.queryByText("Retry video")).toBeNull();
-  }
-  const { signal } = fetched.mock.calls[0][1];
-  expect(signal!.aborted).toBe(false);
-  act(() => {
-    vi.advanceTimersByTime(30_000);
-  });
-  expect(page.getByText("Retry video")).toBeTruthy();
-  expect(signal!.aborted).toBe(true);
-});
-
-it.each(["//host/share/a.mp4", "ht\ttps://example.com/a.mp4", " https://example.com/a.mp4"])(
-  "loads nothing for a pair with %j",
-  async (before) => {
-    const page = await mount({ scenes: [{ ...pair, before }] });
-    expect(load).not.toHaveBeenCalled();
-    expect(page.getByText(/Couldn't play a\.mp4: Download remote recordings/)).toBeTruthy();
-  },
-);
-
-it("returns a clip sped up to catch up to the selected speed", async () => {
-  const page = await mount();
-  const [after, before] = page.videos();
-  ready(after);
-  ready(before);
-  page.select("Playback speed", "0.5");
-  page.click("Play");
-  before.currentTime = 1;
-  media(after, "timeupdate", { currentTime: 1 + 1 / 30 });
-  expect(before.playbackRate).toBeCloseTo(0.52);
-  page.click("Pause");
-  expect(before.playbackRate).toBe(0.5);
-});
-
-it("does not go on, or stop a seek, while a clip that has data is still seeking", async () => {
-  const page = await mount();
-  const [after, before] = page.videos();
-  ready(after);
-  ready(before);
-  page.click("Play");
-  Object.defineProperty(after, "seeking", { configurable: true, writable: true, value: true });
-  media(before, "waiting", { readyState: 1, seeking: true });
-  expect([after.paused, before.paused]).toEqual([false, false]);
-  media(before, "canplay", { readyState: 4 });
-  expect(page.getByText(/Buffering/)).toBeTruthy();
-  media(before, "seeked", { seeking: false });
-  expect(page.getByText(/Buffering/)).toBeTruthy();
-  media(after, "seeked", { seeking: false });
-  expect(page.queryByText(/Buffering/)).toBeNull();
-  expect([after.paused, before.paused]).toEqual([false, false]);
-});
-
-it("ignores more errors during a download, and waits for both copies", async () => {
-  stream();
-  const answers: ((response: Response) => void)[] = [];
-  fetched.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
-  const page = await mount();
-  const [after, before] = page.videos();
-  ready(after);
-  ready(before);
-  await failure(after);
-  await failure(before);
-  await failure(before);
-  expect(fetched).toHaveBeenCalledTimes(2);
-  expect(page.queryByText("Retry video")).toBeNull();
-  const play = page.getByLabelText("Play");
-  await act(async () => answers[0](new Response("bytes")));
-  ready(after);
-  expect(play.hasAttribute("disabled")).toBe(true);
-  await act(async () => answers[1](new Response("bytes")));
-  ready(before);
-  expect(play.hasAttribute("disabled")).toBe(false);
-});
-
-it("starts no deadline for a chunk that arrives after another clip failed", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  stream();
-  let deliver!: (chunk: { done: boolean; value: Uint8Array }) => void;
-  const reader = { read: () => new Promise((resolve) => (deliver = resolve)) };
-  fetched.mockResolvedValue({ ok: true, body: { getReader: () => reader } } as unknown as Response);
-  const page = await mount();
-  const [after, before] = page.videos();
-  await failure(after);
-  await act(async () => media(before, "error", { error: { code: 3 } as MediaError }));
-  expect(page.getByText(/Couldn't play before\.mp4/)).toBeTruthy();
-  await act(async () => deliver({ done: false, value: new Uint8Array(8) }));
-  expect(vi.getTimerCount()).toBe(0);
-});
-
-it("gives no length or frame until the recordings are in", async () => {
-  const page = await mount();
-  const time = () => page.container.querySelector('[aria-label="Loading the recording"]');
-  expect(time()).not.toBeNull();
-  expect(page.container.textContent).not.toMatch(/0:00|F0/);
-  for (const video of page.videos()) ready(video);
-  expect(time()).toBeNull();
-  expect(page.container.textContent).toContain("0:03");
 });

@@ -2,14 +2,13 @@ import { uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
-import { checkLinkLabel, checkLinkUrl } from "../core/link.ts";
+import { checkLinkUrl } from "../core/link.ts";
 import type { QueueItem } from "../core/queue.ts";
 import {
   captainSession,
   expectCliOk,
   expectCliRefused,
   expectNoLeakedSecret,
-  firstResult,
   newCaptain,
   parseCliJson,
   PLUGIN_CALLER,
@@ -145,21 +144,6 @@ async function setup() {
 }
 
 describe("a banner link's URL", () => {
-  test.each([
-    [LIN, LIN, "linear.app"],
-    ["  https://expo.dev/login?next=/  ", "https://expo.dev/login?next=/", "expo.dev"],
-    ["http://localhost:5173/auth", "http://localhost:5173/auth", "localhost:5173"],
-    ["http://127.0.0.1:8080/", "http://127.0.0.1:8080/", "127.0.0.1:8080"],
-    ["https://bücher.example/", "https://xn--bcher-kva.example/", "xn--bcher-kva.example"],
-    [
-      "https://accounts.linear.app/login",
-      "https://accounts.linear.app/login",
-      "accounts.linear.app",
-    ],
-  ])("%s is allowed, normalized", (raw, url, host) => {
-    expect(checkLinkUrl(raw)).toEqual({ ok: true, url, host });
-  });
-
   const httpOnly = (h: string) => `http: is allowed only on localhost or 127.0.0.1, not ${h}`;
   const badDot = (h: string) => `the host ${h} has an empty label or a trailing dot`;
   test.each([
@@ -198,68 +182,9 @@ describe("a banner link's URL", () => {
     expect(labelBlockers("a".repeat(25))[0]?.reason).toContain("(this is 25)");
     expect(labelBlockers("サインイン".repeat(3))).toHaveLength(1);
   });
-
-  test.each([
-    ["Sign in \u202Eppa.raenil", "bidi override"],
-    ["Sign\u0000in", "NUL"],
-    ["Sign\tin", "tab"],
-    ["Sign\u200Bin", "zero-width space"],
-    ["Sign\nin", "newline"],
-    ["Sign\u2028in", "line separator"],
-    ["Sign\u2029in", "paragraph separator"],
-    ["\u3164\u3164\u3164", "Hangul filler, blank"],
-    ["Sign\u115Fin", "Hangul choseong filler"],
-  ])("a label with a control or formatting character is refused: %j (%s)", (label) => {
-    expect(checkLinkLabel(label).ok).toBe(false);
-    expect(labelBlockers(label)[0]?.reason).toContain("control or formatting character");
-  });
 });
 
 describe("bb captain ask --url and post --kind blocker --url", () => {
-  test("an access ask carries its link, is asked anew with a new URL, and keeps it on rerun with none", async () => {
-    const { as, asks } = await setup();
-    const res = expectCliOk(
-      await as(access("--url", LIN, "--url-label", "Sign in to Linear", "--bb-browser")),
-    );
-    const link = { url: LIN, label: "Sign in to Linear", bbBrowser: true };
-    expect(firstResult(res)).toMatchObject({ link });
-    expect(await asks()).toMatchObject([{ askKind: "access", link }]);
-
-    const rerun = await as(access("--url", `${LIN}?token=new`));
-    expect(firstResult(rerun)).toMatchObject({ id: "a2", state: "open", replaces: "a1" });
-    expect(await asks()).toMatchObject([{ link: { url: `${LIN}?token=new` } }]);
-    await as(access());
-    expect(await asks()).toMatchObject([{ link: { url: `${LIN}?token=new` } }]);
-  });
-
-  test("an access ask and a blocker note without a URL store no link or browser key", async () => {
-    const { as, asks, notes } = await setup();
-    const res = expectCliOk(await as(access()));
-    expect(firstResult(res)).not.toHaveProperty("link");
-    const [item] = await asks();
-    expect(item).not.toHaveProperty("link");
-    expect(item).not.toHaveProperty("browser");
-    await as(blocker());
-    expect((await notes())[0]).not.toHaveProperty("link");
-  });
-
-  test("a blocker carries its link, updates on rerun, and keeps its link when detail changes without --url", async () => {
-    const { as, notes } = await setup();
-    expectCliOk(await as(blocker("--url", EXPO)));
-    expect(await notes()).toMatchObject([
-      { noteKind: "blocker", link: { url: EXPO, label: "Open page", bbBrowser: false } },
-    ]);
-    const again = await as(blocker("--url", `${EXPO}?again=1`, "--url-label", "Sign in"));
-    expect(firstResult(again)?.state).toBe("updated");
-    expect(await notes()).toMatchObject([
-      { link: { url: `${EXPO}?again=1`, label: "Sign in", bbBrowser: false } },
-    ]);
-    const detail = "1. Open it.\n2. Sign in with the team account.";
-    const rerun = await as([...BLOCKER_HEAD, "--detail", detail, "--json"]);
-    expect(firstResult(rerun)?.state).toBe("updated");
-    expect(await notes()).toMatchObject([{ detail, link: { url: `${EXPO}?again=1` } }]);
-  });
-
   const decisionUrl = [
     "ask",
     "Pick the cache",
@@ -331,18 +256,6 @@ describe("bb captain ask --url and post --kind blocker --url", () => {
 });
 
 describe("--browser-session", () => {
-  test("a crew's open session is found, normalized, and preserved across link/session reruns", async () => {
-    const { as, asks, crewWithSession } = await setup();
-    const crew = crewWithSession();
-    expect((await as(access(BS, SESSION.toUpperCase()))).exitCode).toBe(0);
-    expect(await asks()).toMatchObject([{ browser: browserRef(crew) }]);
-    expect(json(await as(access("--url", LIN))).results[0]).toMatchObject({ replaces: "a1" });
-    const both = [{ link: { url: LIN }, browser: browserRef(crew) }];
-    expect(await asks()).toMatchObject(both);
-    expect(json(await as(access(BS, SESSION))).results[0]?.state).toBe("exists");
-    expect(await asks()).toMatchObject(both);
-  });
-
   test("an unknown, malformed, foreign-owned, or stopped session is refused with its fix", async () => {
     const { host, captainId, as, asks, crewWithSession } = await setup();
     crewWithSession("stopped");
@@ -558,23 +471,6 @@ describe("secret and sudo forms on the banner", () => {
 });
 
 describe("browser sessions found on their own and reads", () => {
-  test("a blocked crew row offers only its own session, and needsYou reads no sessions while crew does", async () => {
-    const { host, captainId, crew, dispatchedCrew } = await setup();
-    const crewId = await dispatchedCrew("active", {
-      interactions: (id) => [userQuestion(id)],
-      sessions: (id) => [browserSession(id)],
-    });
-    let reads = 0;
-    const get = host.browserSessions.get.bind(host.browserSessions);
-    host.browserSessions.get = (key: string) => ((reads += 1), get(key));
-    expect(await host.callRpc("needsYou", { keys: [captainId] })).toEqual({ [captainId]: 1 });
-    expect(reads).toBe(0);
-    expect(await crew()).toMatchObject([{ key: "blocked:int_q", browser: browserRef(crewId) }]);
-    expect(reads).toBe(1);
-    host.browserSessions.set(crewId, [browserSession("thr_elsewhere")]);
-    expect(await crew()).toEqual([expect.not.objectContaining({ browser: expect.anything() })]);
-  });
-
   test("task access asks follow their crew's live/replaced session; steps asks ask for none", async () => {
     const { host, as, crewSessions, dispatchedCrew, openSteps } = await setup();
     const crewId = await dispatchedCrew("idle", { sessions: (id) => [browserSession(id)] });
@@ -627,18 +523,6 @@ describe("Ask crew to reopen", () => {
       steers: (id = crewId) => sentTo(ctx.host, id),
     };
   }
-
-  test("the crew thread is told once, with the machine rule, however often the user clicks", async () => {
-    const { reopen, steers } = await withEnded();
-    const [first, second] = await Promise.all([reopen(), reopen()]);
-    expect([first, second]).toEqual(
-      expect.arrayContaining([{ state: "sent" }, { state: "already" }]),
-    );
-    expect(await reopen()).toEqual({ state: "already" });
-    expect(steers()).toHaveLength(1);
-    expect(steers()[0]?.text).toContain(`The browser session ${SESSION}`);
-    expect(steers()[0]?.text).toContain("on the machine the Captain's rules name");
-  });
 
   test("refuses non-user callers, non-crew threads, unknown Captains, and live/missing sessions", async () => {
     const { host, captainId, crewId, reopen, steers } = await withEnded();

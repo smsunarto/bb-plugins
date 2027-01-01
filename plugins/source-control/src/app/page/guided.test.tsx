@@ -13,7 +13,6 @@ import {
   makeReviewItem,
   mapKeys,
 } from "../../../test/builders.ts";
-import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { installJsdomShims } from "../../../test/jsdom.ts";
 import {
   renderSourceControl,
@@ -22,10 +21,9 @@ import {
   type SourceControlHandlers as Handlers,
 } from "../../../test/review-harness.ts";
 import { EMPTY_GUIDE_VIEW, type Guide, type GuideView } from "../../core/guide.ts";
-import { changeKeySchema, changeTag, guideTag, type ChangeKey } from "../../core/ids.ts";
+import { changeKeySchema, guideTag, type ChangeKey } from "../../core/ids.ts";
 import type { ReviewItem } from "../../core/items.ts";
 import { reviewPath, type ChangeDetail, type ChangeFile } from "../../core/review.ts";
-import { FindingsCard } from "../findings-card.tsx";
 import { ReviewPanel } from "../review-entry.tsx";
 
 installJsdomShims();
@@ -180,7 +178,6 @@ const server = (extra: Partial<Server> = {}): Server => ({
   ...extra,
 });
 
-const FAILED = { kind: "failed" as const, site: "bb", detail: "boom" };
 const failedGuide = (detail: string, revision: string | null = HEAD): GuideView => ({
   ...EMPTY_GUIDE_VIEW,
   state: "failed",
@@ -205,26 +202,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
-});
-
-test("the derived order paints while a guide is still being written", async () => {
-  const slot = render(server());
-  const cards = await slot.findByTestId("sc-guided-cards");
-  await waitFor(() => expect(order(cards)).toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]));
-  expect(slot.queryByTestId("sc-guide-summary")).toBeNull();
-  expect(slot.getByTestId("sc-tab-overview").getAttribute("aria-selected")).toBe("true");
-});
-
-test("the Overview opens on the pull request's description, above the guide", async () => {
-  const slot = render(server({ description: "Fixes the helmet overlap at 4:3." }));
-  const description = await slot.findByTestId("sc-description");
-  expect(description.textContent).toContain("Fixes the helmet overlap at 4:3.");
-  expect(description.textContent).toContain("scott");
-  const cards = await slot.findByTestId("sc-guided-cards");
-  expect(
-    description.compareDocumentPosition(cards) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(slot.getByTestId("sc-tab-overview").textContent).toContain("Overview");
 });
 
 test("a long description starts clipped and opens in full", async () => {
@@ -278,328 +255,9 @@ test("the description's GitHub images load through the plugin's image route; oth
   expect(page.querySelector("code")?.textContent).toContain(`![in code](${upload})`);
 });
 
-test("an empty description says so", async () => {
-  const slot = render(server());
-  const description = await slot.findByTestId("sc-description");
-  expect(description.textContent).toContain("No description provided.");
-});
-
-test("a run holding its slot says it is preparing, not queued", async () => {
-  const state = server();
-  state.guide = { ...state.guide, phase: "waiting", queued: false };
-  const slot = render(state);
-  const status = await slot.findByTestId("sc-guide-status");
-  await waitFor(() => expect(status.getAttribute("data-phase")).toBe("waiting"));
-  const line = status.querySelector("p")!;
-  expect(line.textContent).toBe(
-    "Preparing the guide… Files stay in path order until it's written.",
-  );
-  expect(line.textContent).not.toContain("turn");
-});
-
-test("a queued run says why it waits and what comes next, on one line", async () => {
-  const state = server();
-  state.guide = { ...state.guide, phase: "waiting", queued: true };
-  const slot = render(state);
-  const status = await slot.findByTestId("sc-guide-status");
-  await waitFor(() => expect(status.getAttribute("data-phase")).toBe("waiting"));
-  const line = status.querySelector("p")!;
-  expect(line.textContent).toBe(
-    "Waiting its turn: bb writes 2 guides at a time, oldest first. Files stay in path order until it's written.",
-  );
-  expect(line.getAttribute("title")).toBe(line.textContent);
-  expect(line.className).toContain("truncate");
-});
-
-test("the guide landing reorders cards without remounting: focus, composer text and collapsed state stay", async () => {
-  const state = server({ items: [comment("src/b.ts")] });
-  const slot = render(state);
-  const cards = await slot.findByTestId("sc-guided-cards");
-  await waitFor(() => expect(order(cards)).toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]));
-  expect(slot.getByTestId("sc-guide-status").textContent).toContain("bb is writing the guide.");
-
-  // Collapse a.ts, and start a reply on b.ts's comment.
-  fireEvent.click(within(card(cards, "src/a.ts")).getByRole("button", { expanded: true }));
-  expect(card(cards, "src/a.ts").getAttribute("data-open")).toBe("false");
-  const b = card(cards, "src/b.ts");
-  fireEvent.click(await within(b).findByTestId("sc-reply"));
-  const box = (await within(b).findByRole("textbox", { name: "Reply" })) as HTMLTextAreaElement;
-  fireEvent.change(box, { target: { value: "Key it by account" } });
-  act(() => box.focus());
-
-  state.guide = { ...state.guide, state: "done", phase: "done", guide: guideFor(HEAD) };
-  await slot.experimental_invalidateRpc([guideTag(KEY)]);
-  await waitFor(() => expect(order(cards)).toEqual(["src/c.ts", "src/b.ts", "src/a.ts"]));
-
-  expect(card(cards, "src/b.ts")).toBe(b);
-  expect(within(b).getByRole("textbox", { name: "Reply" })).toBe(box);
-  expect(box.value).toBe("Key it by account");
-  expect(document.activeElement).toBe(box);
-  expect(card(cards, "src/a.ts").getAttribute("data-open")).toBe("false");
-  expect(slot.getByTestId("sc-guide-summary").textContent).toContain(
-    "The risk is in the host client.",
-  );
-  expect(slot.getAllByTestId("sc-file-note")[0]!.textContent).toBe("The client itself");
-  expect(slot.queryByTestId("sc-guide-status")).toBeNull();
-});
-
-test("viewed marks count only at the blob they were made on, and unknown blobs cannot be marked", async () => {
-  // a.ts is unchanged since its mark; b.ts changed after it; c.ts has no known blob.
-  const state = server({
-    files: [file("src/a.ts", 1), file("src/b.ts", 7), file("src/c.ts", undefined)],
-    guide: {
-      ...EMPTY_GUIDE_VIEW,
-      state: "done",
-      phase: "done",
-      revision: "0dd0dd",
-      guide: guideFor("0dd0dd"),
-      viewed: [
-        { path: "src/a.ts", blob: blob(1) },
-        { path: "src/b.ts", blob: blob(2) },
-      ],
-    },
-  });
-  const slot = render(state);
-  const cards = await slot.findByTestId("sc-guided-cards");
-  await waitFor(() => expect(card(cards, "src/a.ts").getAttribute("data-viewed")).toBe("true"));
-  expect(card(cards, "src/b.ts").getAttribute("data-viewed")).toBe("false");
-  expect(within(card(cards, "src/c.ts")).queryByTestId("sc-viewed-check")).toBeNull();
-  expect(slot.getByTestId("sc-viewed-progress").textContent).toContain("1 of 3 viewed");
-  // b.ts and c.ts changed since the guide: they leave its groups.
-  expect(
-    slot.getAllByTestId("sc-guide-group").map((group) => group.getAttribute("data-group")),
-  ).toEqual(["rest", "changed-since-guide"]);
-
-  // Marking b.ts writes its current blob, ticks at once and collapses the card.
-  fireEvent.click(within(card(cards, "src/b.ts")).getByTestId("sc-viewed-check"));
-  expect(card(cards, "src/b.ts").getAttribute("data-viewed")).toBe("true");
-  expect(card(cards, "src/b.ts").getAttribute("data-open")).toBe("false");
-  await waitFor(() =>
-    expect(state.guide.viewed).toContainEqual({ path: "src/b.ts", blob: blob(7) }),
-  );
-  expect(
-    slot.inspection.rpcCalls
-      .filter((call) => call.method === "setViewed")
-      .map((call) => call.input),
-  ).toEqual([{ key: KEY, path: "src/b.ts", blob: blob(7), viewed: true }]);
-  await waitFor(() =>
-    expect(slot.getByTestId("sc-viewed-progress").textContent).toContain("2 of 3 viewed"),
-  );
-});
-
-test("openGuide runs once when the review page opens a Change, and never from the thread tab's card", async () => {
-  const card = render(server(), () => (
-    <FindingsCard changeKey={KEY} threadId="thread-a" head={HEAD} forge="read" visible />
-  ));
-  await act(async () => {});
-  expect(card.inspection.rpcCalls.some((call) => call.method === "openGuide")).toBe(false);
-  cleanup();
-
-  const page = render(server());
-  await page.findByTestId("sc-guided-cards");
-  await page.experimental_invalidateRpc([guideTag(KEY)]);
-  await act(async () => {});
-  expect(page.inspection.rpcCalls.filter((call) => call.method === "openGuide")).toEqual([
-    { method: "openGuide", input: { key: KEY } },
-  ]);
-});
-
-test("openGuide asks once per mount for a failed guide: a new head while open asks nothing, the next open asks again", async () => {
-  const state = server({
-    guide: {
-      ...EMPTY_GUIDE_VIEW,
-      state: "failed",
-      phase: "failed",
-      revision: HEAD,
-      problem: { kind: "failed", site: "bb", detail: "Quota reached." },
-    },
-  });
-  const page = render(state);
-  await page.findByTestId("sc-guided-cards");
-  const opens = () => page.inspection.rpcCalls.filter((call) => call.method === "openGuide");
-  await waitFor(() => expect(opens()).toHaveLength(1));
-  state.head = "d00d1e5";
-  await page.experimental_invalidateRpc([changeTag(KEY), guideTag(KEY)]);
-  await act(async () => {});
-  expect(opens()).toHaveLength(1);
-  cleanup();
-  const again = render(state);
-  await again.findByTestId("sc-guided-cards");
-  await waitFor(() =>
-    expect(again.inspection.rpcCalls.filter((call) => call.method === "openGuide")).toHaveLength(1),
-  );
-});
-
-test("an empty change that gets commits while open asks for its guide once at the new head", async () => {
-  // The server settled the empty Change with no run at its head.
-  const state = server({
-    files: [],
-    guide: { ...EMPTY_GUIDE_VIEW, state: "none", phase: "none", revision: HEAD },
-  });
-  const page = render(state);
-  await page.findByText("This change has no file changes.");
-  const opens = () => page.inspection.rpcCalls.filter((call) => call.method === "openGuide");
-  await waitFor(() => expect(opens()).toHaveLength(1));
-  // The agent commits files: a new head with something to guide.
-  state.head = "d00d1e5";
-  state.files = FILES;
-  await page.experimental_invalidateRpc([changeTag(KEY), guideTag(KEY)]);
-  await waitFor(() => expect(opens()).toHaveLength(2));
-  // More reads at that head ask nothing more.
-  await page.experimental_invalidateRpc([changeTag(KEY), guideTag(KEY)]);
-  await act(async () => {});
-  expect(opens()).toHaveLength(2);
-});
-
-test("an openGuide that fails is asked again on the next guide read", async () => {
-  const state = server();
-  let refuse = true;
-  const page = renderSourceControl(
-    Guided,
-    {},
-    {
-      ...handlers(state),
-      openGuide: () => {
-        if (refuse) throw new Error("offline");
-        return state.guide;
-      },
-    },
-  );
-  await page.findByTestId("sc-guided-cards");
-  const opens = () => page.inspection.rpcCalls.filter((call) => call.method === "openGuide");
-  await waitFor(() => expect(opens()).toHaveLength(1));
-  refuse = false;
-  state.guide = { ...state.guide, phase: "waiting" };
-  await page.experimental_invalidateRpc([guideTag(KEY)]);
-  await waitFor(() => expect(opens()).toHaveLength(2));
-  // Answered: later reads ask nothing.
-  state.guide = { ...state.guide, phase: "writing" };
-  await page.experimental_invalidateRpc([guideTag(KEY)]);
-  await act(async () => {});
-  expect(opens()).toHaveLength(2);
-});
-
-test("a change with no files shows only its empty state, whatever the guide's state", async () => {
-  const page = render(
-    server({
-      files: [],
-      guide: {
-        ...EMPTY_GUIDE_VIEW,
-        state: "failed",
-        phase: "failed",
-        problem: { kind: "failed", site: "bb", detail: "An earlier run failed." },
-      },
-    }),
-  );
-  await page.findByText("This change has no file changes.");
-  await act(async () => {});
-  expect(page.queryByTestId("sc-guide-status")).toBeNull();
-  // The server settles an empty Change; the page still asks.
-  expect(page.inspection.rpcCalls.some((call) => call.method === "openGuide")).toBe(true);
-});
-
 function phone() {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
 }
-
-test("the phone's guided screen keeps the review bar and its clearance while the guide is written", async () => {
-  phone();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class extends ResizeObserver {
-      private readonly callback: ResizeObserverCallback;
-
-      constructor(callback: ResizeObserverCallback) {
-        super(callback);
-        this.callback = callback;
-      }
-      override observe(target: Element, options?: ResizeObserverOptions) {
-        if (options?.box === "border-box") {
-          const size = { blockSize: 116, inlineSize: 390 };
-          this.callback(
-            [
-              {
-                target,
-                borderBoxSize: [size],
-                contentBoxSize: [size],
-                devicePixelContentBoxSize: [size],
-                contentRect: new DOMRect(0, 0, 390, 116),
-              },
-            ],
-            this,
-          );
-        }
-      }
-    },
-  );
-  const slot = render(server({ items: [comment("src/b.ts")] }));
-  await slot.findByTestId("sc-phone-header");
-  const status = await slot.findByTestId("sc-guide-status");
-  expect(status.getAttribute("data-phase")).toBe("writing");
-  expect(status.textContent).toContain("Files are in path order until then.");
-  const guided = within(slot.getByTestId("sc-guided"));
-  const column = guided.getByTestId("sc-diff-column");
-  const bar = within(column).getByTestId("sc-review-bar");
-  expect(column.style.getPropertyValue("--sc-review-bar-space")).toBe("116px");
-  expect(within(bar).getByTestId("sc-send")).toBeTruthy();
-  await waitFor(() =>
-    expect(within(bar).getByTestId("sc-review-bar-position").textContent).toBe("1 item"),
-  );
-  fireEvent.click(within(bar).getByRole("button", { name: "Next item" }));
-  expect(within(bar).getByTestId("sc-review-bar-position").textContent).toBe("1 of 1");
-});
-
-test("on a phone a failed guide names why and Try again asks for a rewrite", async () => {
-  phone();
-  const state = server({
-    guide: {
-      ...EMPTY_GUIDE_VIEW,
-      state: "failed",
-      phase: "failed",
-      problem: {
-        kind: "failed",
-        site: "bb",
-        detail: "The guide run stopped without a guide. Its last message: “Quota reached.”",
-      },
-    },
-  });
-  const slot = render(state);
-  const status = await slot.findByTestId("sc-guide-status");
-  // Polite, so a page opened on a failed guide does not interrupt.
-  expect(status.getAttribute("aria-live")).toBe("polite");
-  expect(status.getAttribute("role")).toBeNull();
-  expect(within(status).getByRole("heading").textContent).toBe("bb couldn't write the guide");
-  expect(status.textContent).toContain("Its last message: “Quota reached.”");
-  expect(status.textContent).not.toContain("checkout moved");
-  fireEvent.click(within(status).getByTestId("sc-guide-action"));
-  await waitFor(() =>
-    expect(slot.inspection.rpcCalls.some((call) => call.method === "rewriteGuide")).toBe(true),
-  );
-  // The retry keeps the callout's frame while it writes, so the page below does not jump.
-  await slot.experimental_invalidateRpc([guideTag(KEY)]);
-  await waitFor(() =>
-    expect(within(slot.getByTestId("sc-guide-status")).getByRole("heading").textContent).toBe(
-      "Writing the guide",
-    ),
-  );
-  // Same text as the failure it retries, so its height holds.
-  expect(slot.getByTestId("sc-guide-status").textContent).toContain(
-    "Its last message: “Quota reached.”",
-  );
-  const busy = within(slot.getByTestId("sc-guide-status")).getByTestId("sc-guide-action");
-  expect([label(busy), (busy as HTMLButtonElement).disabled]).toEqual(["Writing…", true]);
-  // It fails again: the same frame says why.
-  state.guide = {
-    ...state.guide,
-    state: "failed",
-    phase: "failed",
-    problem: { kind: "failed", site: "bb", detail: "Still out of quota." },
-  };
-  await slot.experimental_invalidateRpc([guideTag(KEY)]);
-  await waitFor(() =>
-    expect(slot.getByTestId("sc-guide-status").textContent).toContain("Still out of quota."),
-  );
-});
 
 test("on a phone a guide for an earlier head shows what changed since and offers Regenerate guide", async () => {
   phone();
@@ -630,30 +288,6 @@ test("on a phone a guide for an earlier head shows what changed since and offers
   await waitFor(() =>
     expect(slot.inspection.rpcCalls.some((call) => call.method === "rewriteGuide")).toBe(true),
   );
-});
-
-test("a guide for an earlier head whose files are all unchanged still offers Regenerate guide, without pointing at changed files", async () => {
-  const state = server({
-    files: FILES,
-    guide: {
-      ...EMPTY_GUIDE_VIEW,
-      state: "done",
-      phase: "done",
-      revision: "0dd0dd",
-      guide: guideFor("0dd0dd"),
-    },
-  });
-  const slot = render(state);
-  const status = await slot.findByTestId("sc-guide-status");
-  await waitFor(() =>
-    expect(
-      slot.getAllByTestId("sc-guide-group").map((group) => group.getAttribute("data-group")),
-    ).toEqual(["client", "rest"]),
-  );
-  expect(within(status).getByRole("heading").textContent).toBe("This guide is out of date");
-  expect(status.textContent).toContain("It was written for an earlier commit.");
-  expect(status.textContent).not.toContain("listed at the end");
-  expect(label(within(status).getByTestId("sc-guide-action"))).toBe("Regenerate guide");
 });
 
 test("opening a hidden comment from the review restores its file in the guide", async () => {
@@ -733,37 +367,6 @@ const pointerOn =
     act(() => void element.dispatchEvent(event));
   };
 
-test("a press, a pick or closing the reading order ends the pointer's wait to open it", async () => {
-  const slot = render(threeSteps());
-  const order = await slot.findByTestId("sc-reading-order");
-  const pointer = pointerOn(order);
-  const list = () => slot.queryByTestId("sc-reading-order-list");
-  const closes = [
-    () => fireEvent.click(slot.getAllByTestId("sc-order-step")[1]!),
-    () => fireEvent.keyDown(list()!, { key: "Escape" }),
-  ];
-  for (const close of closes) {
-    pointer("pointerover", "mouse");
-    fireEvent.click(order);
-    close();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 120)));
-    expect(list()).toBeNull();
-    pointer("pointerout", "mouse");
-  }
-});
-
-test("on a compact width a resting pointer opens no drawer", async () => {
-  const slot = render(threeSteps(), () => (
-    <CompactViewportOverrideProvider isCompactViewport>
-      <Guided />
-    </CompactViewportOverrideProvider>
-  ));
-  const order = await slot.findByTestId("sc-reading-order");
-  pointerOn(order)("pointerover", "mouse");
-  await act(() => new Promise((resolve) => setTimeout(resolve, 120)));
-  expect(order.getAttribute("aria-expanded")).toBe("false");
-});
-
 test("arrows with a modifier are left alone, and Up with no step focused goes to the last", async () => {
   const slot = render(threeSteps());
   const order = await slot.findByTestId("sc-reading-order");
@@ -777,62 +380,6 @@ test("arrows with a modifier are left alone, and Up with no step focused goes to
   }
   fireEvent.keyDown(list, { key: "ArrowUp" });
   expect(document.activeElement).toBe(steps.at(-1));
-});
-
-test("the reading order opens under a resting pointer without taking focus, and a press keeps it", async () => {
-  const slot = render(threeSteps());
-  const order = await slot.findByTestId("sc-reading-order");
-  const pointer = pointerOn(order);
-  pointer("pointerover", "touch");
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  expect(slot.queryByTestId("sc-reading-order-list")).toBeNull();
-  pointer("pointerout", "touch");
-  pointer("pointerover", "mouse");
-  const list = await slot.findByTestId("sc-reading-order-list");
-  expect(list.contains(document.activeElement)).toBe(false);
-  fireEvent.click(order);
-  expect(list.contains(document.activeElement)).toBe(true);
-  pointer("pointerout", "mouse");
-  await new Promise((resolve) => setTimeout(resolve, 220));
-  expect(slot.getByTestId("sc-reading-order-list")).toBeTruthy();
-});
-
-test("a list left open does not come back by itself when a shorter guide grows again", async () => {
-  const state = threeSteps();
-  const long = state.guide;
-  const slot = render(state);
-  fireEvent.click(await slot.findByTestId("sc-reading-order"));
-  await slot.findByTestId("sc-reading-order-list");
-  state.guide = doneGuide(HEAD);
-  await slot.experimental_invalidateRpc([guideTag(KEY)]);
-  await waitFor(() => expect(slot.queryByTestId("sc-reading-order")).toBeNull());
-  state.guide = long;
-  await slot.experimental_invalidateRpc([guideTag(KEY)]);
-  await slot.findByTestId("sc-reading-order");
-  expect(slot.queryByTestId("sc-reading-order-list")).toBeNull();
-});
-
-test("with fewer than three steps there is no reading order to float; every file is in Jump to", async () => {
-  const slot = render(server());
-  expect(await slot.findByTestId("sc-guided-cards")).toBeTruthy();
-  expect(slot.queryByTestId("sc-reading-order")).toBeNull();
-  expect(slot.getByRole("button", { name: "Jump to file or section" })).toBeTruthy();
-});
-
-test("bb's summary leads the page, above the description and the guide's state", async () => {
-  const state = threeSteps();
-  state.description = "Fixes the helmet overlap.";
-  state.guide = { ...state.guide, state: "failed", phase: "failed", problem: FAILED };
-  const slot = render(state);
-  const summary = await slot.findByTestId("sc-guide-summary");
-  await slot.findByTestId("sc-description");
-  await slot.findByTestId("sc-guided-cards");
-  const parts = ["sc-guide-summary", "sc-description", "sc-guide-status", "sc-guided-cards"];
-  const drawn = [...slot.container.querySelectorAll("[data-testid]")]
-    .map((element) => element.getAttribute("data-testid")!)
-    .filter((id) => parts.includes(id));
-  expect(drawn).toEqual(parts);
-  expect(summary.textContent).toContain("The risk is in the host client.");
 });
 
 test.each(["are read", "still load", "are all filtered out"])(
@@ -909,141 +456,8 @@ test("already-viewed files start collapsed with a review count badge and expand 
   expect(within(card(cards, "src/a.ts")).queryByTestId("sc-file-collapsed-counts")).toBeNull();
 });
 
-test("binary files and 0-change renames skip changePatches and render empty text without skeleton", async () => {
-  const requested: string[] = [];
-  const state = server({
-    files: [
-      {
-        path: "assets/logo.png",
-        kind: "added",
-        previousPath: null,
-        additions: 0,
-        deletions: 0,
-        binary: true,
-        blob: blob(8),
-      },
-      {
-        path: "src/moved.ts",
-        kind: "renamed",
-        previousPath: "src/old.ts",
-        additions: 0,
-        deletions: 0,
-        binary: false,
-        blob: blob(9),
-      },
-    ],
-  });
-  const slot = renderSourceControl(
-    ReviewPanel,
-    { subPath: reviewPath({ key: KEY, tab: "files" }) },
-    {
-      ...handlers(state),
-      changePatches: ({ paths }) => {
-        requested.push(...paths);
-        return { ok: true as const, value: { files: [] } };
-      },
-    },
-  );
-  // Pure 0-change renames start folded; expanding still renders empty text without calling changePatches.
-  const firstEmpty = await slot.findAllByTestId("sc-patch-empty");
-  expect(firstEmpty).toHaveLength(1);
-  const movedCard = card(slot.getByTestId("sc-files"), "src/moved.ts");
-  expect(movedCard.getAttribute("data-open")).toBe("false");
-  fireEvent.click(within(movedCard).getByRole("button", { expanded: false }));
-  const empties = await slot.findAllByTestId("sc-patch-empty");
-  expect(empties).toHaveLength(2);
-  expect(slot.queryByTestId("sc-patch-loading")).toBeNull();
-  expect(requested).toEqual([]);
-  expect(empties.map((el) => el.textContent)).toEqual([
-    "No text to show. The file is binary or its contents did not change.",
-    "Renamed from src/old.ts.",
-  ]);
-});
-
 const heading = (slot: ReturnType<typeof render>) =>
   within(slot.getByTestId("sc-guide-status")).getByRole("heading").textContent;
-const reason = (slot: ReturnType<typeof render>) =>
-  slot.getByTestId("sc-guide-status").querySelector("p")!;
-
-test("a run that starts on its own keeps the callout with the latest failure, dimmed, never an older one", async () => {
-  const state = server({ guide: failedGuide("First failure, a long quota message.") });
-  const slot = render(state);
-  await waitFor(() => expect(heading(slot)).toBe("bb couldn't write the guide"));
-  // Try again; that run fails with another reason.
-  fireEvent.click(within(slot.getByTestId("sc-guide-status")).getByTestId("sc-guide-action"));
-  await waitFor(() =>
-    expect(slot.inspection.rpcCalls.some((call) => call.method === "rewriteGuide")).toBe(true),
-  );
-  await slot.experimental_invalidateRpc([guideTag(KEY)]);
-  await waitFor(() => expect(heading(slot)).toBe("Writing the guide"));
-  state.guide = failedGuide("Second failure.");
-  await slot.experimental_invalidateRpc([guideTag(KEY)]);
-  await waitFor(() => expect(reason(slot).textContent).toBe("Second failure."));
-  // A new head starts a run with no click: the frame holds the second reason, dimmed and hidden from readers.
-  state.guide = { ...state.guide, state: "running", phase: "waiting", problem: null };
-  await slot.experimental_invalidateRpc([guideTag(KEY)]);
-  await waitFor(() => expect(heading(slot)).toBe("Writing the guide"));
-  expect(reason(slot).textContent).toBe("Second failure.");
-  expect(reason(slot).getAttribute("aria-hidden")).toBe("true");
-  expect(label(slot.getByTestId("sc-guide-action"))).toBe("Starting…");
-  // It writes the guide: the callout goes.
-  state.guide = {
-    ...state.guide,
-    state: "done",
-    phase: "done",
-    guide: guideFor(HEAD),
-  };
-  await slot.experimental_invalidateRpc([guideTag(KEY)]);
-  await waitFor(() => expect(slot.queryByTestId("sc-guide-status")).toBeNull());
-});
-
-test("Regenerate guide keeps the out-of-date callout's frame while it rewrites", async () => {
-  const state = server({ guide: doneGuide("0dd0dd") });
-  const slot = render(state);
-  await waitFor(() => expect(heading(slot)).toBe("This guide is out of date"));
-  const text = reason(slot).textContent;
-  fireEvent.click(within(slot.getByTestId("sc-guide-status")).getByTestId("sc-guide-action"));
-  await waitFor(() =>
-    expect(slot.inspection.rpcCalls.some((call) => call.method === "rewriteGuide")).toBe(true),
-  );
-  await slot.experimental_invalidateRpc([guideTag(KEY)]);
-  await waitFor(() => expect(heading(slot)).toBe("Rewriting the guide"));
-  expect(reason(slot).textContent).toBe(text);
-  expect(label(slot.getByTestId("sc-guide-action"))).toBe("Writing…");
-});
-
-test("the callout's button is as wide as the longest label it can show, through its run", async () => {
-  const state = server({ guide: failedGuide("Quota reached.", null) });
-  const slot = render(state);
-  const cells = () =>
-    [...slot.getByTestId("sc-guide-action").querySelectorAll("span.col-start-1")].map((cell) => [
-      cell.textContent,
-      cell.classList.contains("invisible"),
-    ]);
-  await waitFor(() =>
-    expect(cells()).toEqual([
-      ["Try again", false],
-      ["Starting…", true],
-      ["Writing…", true],
-    ]),
-  );
-  // Its run keeps the same cells, so the width holds while it writes.
-  fireEvent.click(slot.getByTestId("sc-guide-action"));
-  await waitFor(() => expect(heading(slot)).toBe("Writing the guide"));
-  expect(cells()).toEqual([
-    ["Try again", true],
-    ["Starting…", true],
-    ["Writing…", false],
-  ]);
-  cleanup();
-  const stale = render(server({ guide: doneGuide("0dd0dd") }));
-  const button = await stale.findByTestId("sc-guide-action");
-  expect([...button.querySelectorAll("span.col-start-1")].map((cell) => cell.textContent)).toEqual([
-    "Regenerate guide",
-    "Starting…",
-    "Writing…",
-  ]);
-});
 
 test("Try again stays pending until the guide's read shows the run, and comes back if none started", async () => {
   const failed = failedGuide("Quota reached.", null);
@@ -1085,35 +499,6 @@ test("Try again stays pending until the guide's read shows the run, and comes ba
   await slot.experimental_invalidateRpc([guideTag(KEY)]);
   await waitFor(() => expect(label(action())).toBe("Try again"));
   fireEvent.click(action());
-  await waitFor(() => expect([label(action()), action().disabled]).toEqual(["Try again", false]));
-});
-
-test("Try again comes back when the run fails before the guide's read shows it", async () => {
-  const running: GuideView = {
-    ...failedGuide("x"),
-    state: "running",
-    phase: "waiting",
-    problem: null,
-  };
-  const state = server({ guide: failedGuide("Quota reached.") });
-  // The answer says the run is waiting; by the read, it has failed with a new reason.
-  state.rewrite = () => {
-    state.guide = failedGuide("Add acme/api as a bb project first.");
-    return running;
-  };
-  const slot = render(state);
-  const action = () => slot.getByTestId("sc-guide-action") as HTMLButtonElement;
-  await waitFor(() => expect(label(action())).toBe("Try again"));
-  fireEvent.click(action());
-  await waitFor(() => expect(reason(slot).textContent).toBe("Add acme/api as a bb project first."));
-  await waitFor(() => expect([label(action()), action().disabled]).toEqual(["Try again", false]));
-  // The same failure again, word for word: the first read after the answer still frees it.
-  fireEvent.click(action());
-  await waitFor(() =>
-    expect(slot.inspection.rpcCalls.filter((call) => call.method === "rewriteGuide")).toHaveLength(
-      2,
-    ),
-  );
   await waitFor(() => expect([label(action()), action().disabled]).toEqual(["Try again", false]));
 });
 

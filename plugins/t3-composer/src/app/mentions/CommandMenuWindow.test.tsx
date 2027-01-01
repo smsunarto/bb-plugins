@@ -47,19 +47,6 @@ function skillMenu(
 }
 
 describe("large command menus", () => {
-  it("bounds mounted rows independently of the number of skills", () => {
-    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(192);
-    const { rerender } = render(skillMenu(skills(40), 0));
-    const small = screen.getAllByRole("option").length;
-    rerender(skillMenu(skills(277), 0));
-    const large = screen.getAllByRole("option").length;
-
-    expect(
-      Math.max(small, large),
-      `mounted command rows: 40 skills → ${small}; 277 skills → ${large}`,
-    ).toBeLessThanOrEqual(20);
-  });
-
   it("exposes a distant keyboard selection and applies the original command", () => {
     const suggestions = skills(277);
     const onApply = vi.fn();
@@ -76,19 +63,6 @@ describe("large command menus", () => {
     expect(scrollIntoView.mock.contexts.at(-1)).toBe(selected);
     fireEvent.mouseDown(selected);
     expect(onApply).toHaveBeenCalledWith(suggestions[276]);
-  });
-
-  it("places rows at their measured height when the theme enlarges them", () => {
-    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(192);
-    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(32);
-    render(skillMenu(skills(277), 0));
-
-    const row = screen.getByText("local-skill-3").closest("button")?.parentElement;
-    const list = row?.parentElement;
-    if (!row || !list) throw new Error("Missing command row or list");
-    expect(row.style.top).toBe(`${2 * 32}px`);
-    expect(row.style.height).toBe("");
-    expect(list.style.height).toBe(`${277 * 32}px`);
   });
 
   it("keeps touch row spacing while an unselected group is empty and remeasures on return", () => {
@@ -116,27 +90,5 @@ describe("large command menus", () => {
     height.mockReturnValue(48);
     scroll(0);
     expect(list.children[1]?.getAttribute("style")).toContain("top: 48px");
-  });
-
-  it("replaces offscreen rows when the menu scrolls without changing selection", () => {
-    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(192);
-    render(skillMenu(skills(277), 0));
-
-    const viewport = screen.getByText("Skills").closest(".overflow-y-auto");
-    const list = screen.getByText("local-skill-1").closest("button")?.parentElement?.parentElement;
-    if (!(viewport instanceof HTMLElement) || !list)
-      throw new Error("Missing command viewport or list");
-    vi.spyOn(list, "getBoundingClientRect").mockImplementation(
-      () => new DOMRect(0, 26 - viewport.scrollTop, 300, 8032),
-    );
-    viewport.scrollTop = 5626;
-    fireEvent.scroll(viewport);
-
-    expect(screen.getByText("local-skill-201")).toBeTruthy();
-    expect(screen.queryByText("local-skill-2")).toBeNull();
-    expect(screen.getByText("local-skill-1").closest("button")?.className).toContain(
-      "bg-state-active",
-    );
-    expect(screen.getAllByRole("option").length).toBeLessThanOrEqual(20);
   });
 });

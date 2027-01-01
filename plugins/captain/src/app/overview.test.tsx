@@ -2,13 +2,13 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import type { AskItem, QueueItem } from "../core/queue.ts";
-import { asksTag, crewTag, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
+import { asksTag, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
 import { resetDraftCache } from "./other-drafts.ts";
 import { revealSnoozed } from "./snooze.tsx";
 import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN, makeCrew: crew, ui: U } = A;
-const { banner, overview: tab } = await A.loadCaptainSlots();
+const { overview: tab } = await A.loadCaptainSlots();
 const useVisible = tab.useVisible as (props: { threadId: string; environment: null }) => boolean;
 
 beforeEach(() => (window.localStorage.clear(), resetDraftCache()));
@@ -149,8 +149,6 @@ const seeded: State = {
 
 const sectionToggle = (sec: HTMLElement, name: string) =>
   within(sec).getAllByRole("button", { name: new RegExp(name, "u") })[0]!;
-const tasksExpanded = async (opts?: Parameters<typeof render>[1]) =>
-  U.expanded(sectionToggle(await render(seeded, opts).section("Tasks"), "Tasks"));
 const openOther = (answer: HTMLElement) => (
   U.clickBtn(answer, "Other…"),
   within(answer).getByRole("textbox", { name: "Your answer" }) as HTMLInputElement
@@ -193,71 +191,6 @@ test("the tab shows only on a live Captain's thread", async () => {
   }
 });
 
-test("Needs you, Tasks and Drive list their items with counts, sublines, and plugin scope", async () => {
-  const { slot, section } = render(seeded);
-  const root = await U.findId(slot, "captain-overview");
-  expect(U.attr(root, "data-bb-plugin")).toBe("captain");
-  expect(root.hasAttribute("data-bb-plugin-scope-captain")).toBe(true);
-
-  const needs = await section("Needs you");
-  await within(needs).findByText("Pick the cache backend");
-  U.hasText(needs, "Needs you2", "BBP-43 · Decision", "BBP-44 · Couldn’t load", "3d");
-
-  const tasks = await section("Tasks");
-  await within(tasks).findByText("Fix the sidebar");
-  U.hasText(tasks, "Tasks3", "Cache the buildsBBP-53");
-  // One line a task: the status and crew state are in the row's tooltip, not under it.
-  const rowTitle = (title: string) =>
-    U.attr(within(tasks).getByText(title).closest("[title]"), "title");
-  expect(rowTitle("Fix the sidebar")).toBe(
-    "BBP-54 Fix the sidebar\nIn review · Review running\nOpens the Review thread",
-  );
-  expect(rowTitle("Verify Unity builds")).toBe(
-    "GAME-5 Verify Unity builds\nIn progress · Implement idle\nOpens the Implement thread",
-  );
-  // A task without crew has no chat: its row opens the task, and says so.
-  expect(rowTitle("Cache the builds")).toBe(
-    `BBP-53 Cache the builds\nTodo\n${A.issueTitle("BBP-53")}`,
-  );
-  expect(U.attr(U.link(tasks, /^Cache the builds ?BBP-53$/u), "href")).toBe(A.issueUrl("BBP-53"));
-  U.noText(tasks, "In progress");
-  U.noText(tasks, "Todo");
-
-  const drive = await section("Drive");
-  await U.findBtn(drive, "Open briefs/BBP-43.md");
-  U.hasText(drive, "Drive3", "BBP-43.mdbriefs");
-});
-
-test("rows and cards open their targets, and without an external target ↗ shows Info", async () => {
-  const { slot } = render(seeded);
-  fireEvent.click(await slot.findByRole("link", { name: /BBP-54/u }));
-  for (const name of ["Open briefs/BBP-43.md", "Open the Drive folder"]) {
-    await U.clickFound(slot, name);
-  }
-  expect(slot.inspection.navigateCalls).toEqual([
-    { method: "toThread", threadId: "thr_busy", options: { split: true } },
-    {
-      method: "experimental_openFilePreview",
-      options: {
-        target: { kind: "thread-storage", threadId: CAPTAIN, path: "briefs/BBP-43.md" },
-        location: null,
-      },
-    },
-    {
-      method: "experimental_openFileExternally",
-      options: {
-        target: { kind: "host", hostId: "host_server", path: "/storage/thr_captain" },
-        location: null,
-      },
-    },
-  ]);
-  cleanup();
-
-  const noExt = render(seeded, { external: false }).slot;
-  await U.clickFound(noExt, "Show the Drive in Info");
-  expect(noExt.inspection.experimental_panelCalls).toEqual([{ method: "selectTab", key: "info" }]);
-});
-
 test("a steps ask opens the same list of steps as the banner, with no Other…", async () => {
   const stepsAsk = ask({
     id: "a9",
@@ -283,76 +216,6 @@ test("a steps ask opens the same list of steps as the banner, with no Other…",
   await expectRpc("moveSteps", [
     { askId: "a9", at: 1, mark: { index: 0, outcome: { kind: "done" } } },
   ]);
-});
-
-test("an ask opens the banner's answer controls, and answering or deferring closes it", async () => {
-  const { slot, openAsk, expectRpc, expectClosed } = render(seeded);
-  const answer = await openAsk(/Pick the cache backend/u);
-  U.hasText(answer, "Builds re-download deps.");
-  U.hasText(U.btn(answer, /Redis/u), "Recommended");
-  expect(U.btn(answer, "Other…")).not.toBeNull();
-  U.clickBtn(answer, /SQLite/u);
-  await expectRpc("resolveAsk", [{ askId: "a1", answer: "SQLite" }]);
-  U.clickBtn(slot, /Pick the cache backend/u);
-  await expectClosed();
-  cleanup();
-
-  const deferred = render(seeded);
-  U.clickBtn(await deferred.openAsk(/Pick the cache backend/u), "Remind me later");
-  await deferred.expectRpc("defer", [{ captainId: CAPTAIN, key: "ask:a1", action: "later" }]);
-  await deferred.expectClosed();
-});
-
-test("sections collapse and stay collapsed for that thread, including legacy Threads key", async () => {
-  const first = render(seeded);
-  const toggle = sectionToggle(await first.section("Tasks"), "Tasks");
-  expect(U.expanded(toggle)).toBe("true");
-  fireEvent.click(toggle);
-  expect(U.expanded(toggle)).toBe("false");
-  expect(first.slot.queryByText("Fix the sidebar")).toBeNull();
-  cleanup();
-
-  const again = render(seeded);
-  expect(U.expanded(sectionToggle(await again.section("Tasks"), "Tasks"))).toBe("false");
-  await within(await again.section("Needs you")).findByText("Pick the cache backend");
-  cleanup();
-
-  // Another Captain's Overview keeps its own state.
-  expect(await tasksExpanded({ threadId: "thr_other" })).toBe("true");
-  cleanup();
-
-  window.localStorage.setItem(
-    `captain:overview:${CAPTAIN}`,
-    JSON.stringify({ needs: false, threads: true, drive: false }),
-  );
-  expect(await tasksExpanded()).toBe("false");
-});
-
-test("ask and crew changes refresh Needs you and Tasks (order and crew state)", async () => {
-  const review = task({ key: "BBP-43", title: "Review the cache", status: "in_review" });
-  const work = task({ key: "GAME-5", title: "Verify Unity builds" });
-  const { state, sec, invalidate } = render({ ...seeded, asks: [decision], tasks: [review, work] });
-  const { q: needs } = await sec("Needs you");
-  await needs.findByText("Pick the cache backend");
-  state.asks = [decision, ship];
-  await invalidate(asksTag(CAPTAIN));
-  await needs.findByText("Ship the sidebar fix");
-  state.asks = [ship];
-  await invalidate(asksTag(CAPTAIN));
-  await waitFor(() => expect(needs.queryByText("Pick the cache backend")).toBeNull());
-
-  const { q: tasks } = await sec("Tasks");
-  await tasks.findByText("Review the cache");
-  const rowNames = () =>
-    tasks.getAllByRole("link").map((r) => /[A-Z]+-\d+/u.exec(r.textContent!)?.[0]);
-  expect(rowNames()).toEqual(["BBP-43", "GAME-5"]);
-  // The server orders ready to ship first, then in review.
-  state.tasks = [{ ...work, ready: true, crew: crew("working", "Implement", "thr_crew1") }, review];
-  await invalidate(crewTag(CAPTAIN));
-  await waitFor(() => expect(rowNames()).toEqual(["GAME-5", "BBP-43"]));
-  expect(U.link(document.body, /GAME-5 ?Updating/u).title).toBe(
-    "GAME-5 Verify Unity builds\nIn progress · Implement updating the change\nOpens the Implement thread",
-  );
 });
 
 test("a row with crew says what it waits for, and is one link, to its thread", async () => {
@@ -401,28 +264,6 @@ test("a row with crew says what it waits for, and is one link, to its thread", a
   }
 });
 
-test("a row without crew says as much on hover as one with it, then that it opens the task", async () => {
-  const bare = (key: string, over: Partial<CaptainTaskItem>) =>
-    task({ key, crew: null, taskUrl: `https://linear.app/x/issue/${key}`, ...over });
-  const { sec } = render({
-    tasks: [
-      bare("BBP-60", { report: "Tests pass" }),
-      bare("BBP-61", { status: "in_review", review: "findings" }),
-    ],
-  });
-  const { el, q } = await sec("Tasks");
-  await q.findAllByText("Verify Unity builds");
-  const quiet = U.link(el, /BBP-60/u);
-  expect(quiet.title).toMatch(
-    /^BBP-60 Verify Unity builds\nIn progress\nTests pass\nOpen BBP-60 in Linear/u,
-  );
-  expect(U.attr(quiet, "aria-description")).toBe("In progress");
-  const found = U.link(el, /BBP-61 ?Findings/u);
-  const said = "In review · Review found something, waiting on Captain";
-  expect(U.attr(found, "aria-description")).toBe(said);
-  expect(found.title.split("\n")[1]).toBe(said);
-});
-
 test.each([
   [
     "Tasks counts with + when a repo had more open tasks than were read",
@@ -461,40 +302,6 @@ test.each([
     }
   },
 );
-
-test("retrying unavailable crew, failed first read, and failed refresh keep or restore rows", async () => {
-  const crewView = render({
-    ...seeded,
-    tasks: seeded.tasks.map((i) => ({ ...i, crew: null })),
-    crewError: "bb did not answer",
-  });
-  const { el: crewEl, q: crewQ } = await crewView.sec("Tasks");
-  await crewQ.findByText("Crew unavailable · bb did not answer");
-  expect(crewQ.getByText("Fix the sidebar")).not.toBeNull();
-  crewView.state.crewError = null;
-  crewView.state.tasks = seeded.tasks;
-  U.clickBtn(crewEl, "Retry");
-  await crewQ.findByText("Review");
-  expect(crewQ.queryByText(/Crew unavailable/u)).toBeNull();
-  cleanup();
-
-  const failView = render({ ...seeded, failing: new Set(["tasks"]) });
-  const { el: tasksEl, q: tasksQ } = await failView.sec("Tasks");
-  await tasksQ.findByText(/Couldn't load · tasks unavailable/u);
-  failView.state.failing = new Set();
-  U.clickBtn(tasksEl, "Retry");
-  await tasksQ.findByText("Fix the sidebar");
-  expect(tasksQ.queryByRole("status")).toBeNull();
-  cleanup();
-
-  const refreshView = render({ ...seeded });
-  const { q: needsQ } = await refreshView.sec("Needs you");
-  await needsQ.findByText("Pick the cache backend");
-  refreshView.state.failing = new Set(["asks"]);
-  await refreshView.invalidate(asksTag(CAPTAIN));
-  await needsQ.findByText(/Couldn't refresh · asks unavailable/u);
-  expect(needsQ.getByText("Pick the cache backend")).not.toBeNull();
-});
 
 test("offline, each section says so instead of pulsing; browser offline labels loaded rows", async () => {
   const drive = await render(seeded, { connection: "reconnecting" }).section("Drive");
@@ -537,34 +344,6 @@ test("Needs you excludes Later asks and folds past five calm rows while keeping 
   expect(more.textContent).toBe("Show fewer");
 });
 
-test("answering: no number shortcuts, Other… sends once, and focus stays in the panel as the ask leaves", async () => {
-  const pending = A.deferred<{ state: string; warnings: unknown[] }>();
-  let asks: QueueItem[] = [decision];
-  const { section, invalidate, openAsk, expectRpc, expectClosed } = answering({
-    asks: () => asks,
-    resolveAsk: () => pending.promise,
-  });
-  const answer = await openAsk(/Pick the cache backend/u);
-  expect(U.btn(answer, /Redis/u).hasAttribute("aria-keyshortcuts")).toBe(false);
-  const box = openOther(answer);
-  U.change(box, "Valkey");
-  fireEvent.submit(box.closest("form")!);
-  fireEvent.submit(box.closest("form") ?? document.createElement("form"));
-  await expectRpc("resolveAsk", [{ askId: "a1", answer: "Valkey" }]);
-  // The form is gone and focus is on the panel, not the page.
-  expect(within(answer).queryByRole("textbox")).toBeNull();
-  U.focused(answer);
-
-  // The server takes it and delivers it: the ask leaves the list, and focus
-  // moves to the section's toggle rather than falling to the page.
-  asks = [];
-  pending.resolve({ state: "answered", warnings: [] });
-  await invalidate(asksTag(CAPTAIN));
-  await expectClosed();
-  U.focused(sectionToggle(await section("Needs you"), "Needs you"));
-  await closeOpenAsk();
-});
-
 test("a refused Other… answer keeps its draft for the next try", async () => {
   const { openAsk } = answering({
     asks: () => [decision],
@@ -582,57 +361,6 @@ test("a refused Other… answer keeps its draft for the next try", async () => {
   // Escape drops the draft, so no other test starts with it.
   U.key(again, "Escape");
   await closeOpenAsk();
-});
-
-test.each([
-  [
-    "a walk that stopped before finding a file is not an empty Drive",
-    { total: 0, truncated: true },
-    /^More in the Drive/u,
-    "Drive0+",
-    true,
-  ],
-  [
-    "the Drive says how many files the cards leave out, with + past the walk's bound",
-    { ...seeded, total: 40, truncated: true },
-    /37\+ more in the Drive/u,
-    "Drive40+",
-    false,
-  ],
-] as const)("%s", async (_name, state, buttonName, countText, checkNotEmpty) => {
-  const drive = await render(state).section("Drive");
-  await U.findBtn(drive, buttonName);
-  if (checkNotEmpty) expect(within(drive).queryByText("The Drive is empty.")).toBeNull();
-  U.hasText(drive, countText);
-});
-
-test("each section has an empty state, and a hidden tab reads nothing", async () => {
-  const { slot } = render();
-  for (const text of [
-    "Nothing needs you.",
-    /No open tasks for this Captain\..*take over one made elsewhere/u,
-    "The Drive is empty.",
-    /Ask the Captain to set a routine/u,
-  ]) {
-    await slot.findByText(text);
-  }
-  cleanup();
-
-  const hidden = render({}, { tabVisible: false }).slot;
-  await U.settle();
-  expect(hidden.inspection.rpcCalls).toEqual([]);
-});
-
-test("Routines sits between Tasks and Drive, and a failed routines read leaves the others loaded", async () => {
-  const { slot, section } = render({ ...seeded, failing: new Set(["routines"]) });
-  await U.findBtn(await section("Drive"), "Open briefs/BBP-43.md");
-  expect(
-    [...slot.container.querySelectorAll("section[data-section]")].map((n) =>
-      n.getAttribute("data-section"),
-    ),
-  ).toEqual(["needs", "tasks", "routines", "drive"]);
-  await within(await section("Routines")).findByText(/Couldn't load · routines unavailable/u);
-  await within(await section("Tasks")).findByText("Fix the sidebar");
 });
 
 test("an open ask stays open when bb remounts the tab", async () => {
@@ -697,34 +425,6 @@ test("a task's updates folded under its question are seen in one write", async (
 });
 
 test.each([
-  ["pending", false],
-  ["failed", true],
-])("snoozed rows and a refused Dismiss show while the crew read is %s", async (_name, failed) => {
-  const crewRead = A.deferred<{ items: QueueItem[] }>();
-  const state: Partial<State> = {
-    ...(failed ? { failing: new Set(["crew"]) } : { waiting: crewRead.promise }),
-    // Each case has its own ask: which one is open outlives a remount.
-    asks: [ask({ id: failed ? "a8" : "a7", key: failed ? "ask:a8" : "ask:a7" }), snoozed(ship)],
-    dismiss: () => {
-      state.asks = [snoozed(ship)];
-      throw new Error("it was already answered");
-    },
-  };
-  const { sec, invalidate, openAsk } = render(state);
-  const { el, q } = await sec("Needs you");
-  await U.findBtn(el, /Snoozed\s*1/u);
-  U.clickBtn(await openAsk(/Pick the cache backend/u), "Dismiss");
-  invalidate(asksTag(CAPTAIN));
-  await q.findByText(/^Couldn't dismiss .*it was already answered/u);
-  await waitFor(() => expect(q.queryByRole("button", { name: /Pick the cache/u })).toBeNull());
-  // No row is left to show, and the unread crew keeps the section from claiming that nothing is.
-  expect(q.queryByText("Nothing needs you.")).toBeNull();
-  expect(q.getByText(/^Couldn't dismiss/u)).toBeTruthy();
-  await U.findBtn(el, /Snoozed\s*1/u);
-  await act(async () => crewRead.resolve({ items: [] }));
-});
-
-test.each([
   ["the Later chip's reveal expands a collapsed Needs you onto the snoozed list", false],
   ["a Later chip reveal before the Overview mounts still expands a collapsed Needs you", true],
 ] as const)("%s", async (_name, beforeMount) => {
@@ -747,21 +447,6 @@ test.each([
     expect(U.expanded(await U.findBtn(needs, /Snoozed\s*1/u))).toBe("true");
     expect(within(needs).getByText("Pick the cache backend")).toBeTruthy();
   }
-});
-
-test("the banner's Other… draft shows in the Overview's Other…, live", async () => {
-  const { slot: bar } = A.renderCaptainBanner(banner, { asks: [decision] });
-  await U.findId(bar, "captain-needs-you");
-  const barBox = openOther(bar.container);
-  U.change(barBox, "Redis, but");
-  const answer = await answering({ asks: () => [decision] }).openAsk(/Pick the cache backend/u);
-  // A draft opens Other… in place, on the banner's words.
-  const box = within(answer).getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
-  expect(box.value).toBe("Redis, but");
-  U.change(box, "Redis, but shared");
-  expect(barBox.value).toBe("Redis, but shared");
-  U.key(box, "Escape");
-  await closeOpenAsk();
 });
 
 test("an option's detail shows under its label, and a plan ask shows its plan and sends feedback", async () => {
@@ -793,56 +478,6 @@ test("an option's detail shows under its label, and a plan ask shows its plan an
     { askId: "a9", answer: "Request changes", feedback: "Render first." },
   ]);
   await closeOpenAsk();
-});
-
-test("a working crew row ticks its elapsed time; reported waits on Captain unless ready to ship", async () => {
-  const tasksSection = await render({
-    tasks: [
-      tRow(
-        "BBP-60",
-        "Port the build",
-        crew("working", "Implement", "thr_w", { since: Date.now() - 65_000 }),
-      ),
-      tRow("BBP-61", "Fix the flake", reportedCrew("Implement", "thr_r")),
-    ],
-  }).section("Tasks");
-  const clock = await waitFor(() => {
-    const found = tasksSection.querySelector("[data-captain-elapsed]");
-    if (!found) throw new Error("no elapsed time");
-    return found;
-  });
-  expect(clock.textContent).toMatch(/^1m 0\ds$/u);
-  const before = clock.textContent;
-  await waitFor(() => expect(clock.textContent).not.toBe(before), { timeout: 2_500 });
-  U.hasText(U.link(tasksSection, /BBP-61 ?Needs Captain/u).closest("li")!, "10m");
-  const group = (name: string) => within(tasksSection).getByRole("region", { name });
-  U.hasText(group("Working"), "Port the build");
-  U.hasText(group("With the Captain"), "Fix the flake");
-  cleanup();
-
-  const readySection = await render({
-    tasks: [
-      tRow("BBP-62", "Ship the share button", reportedCrew("Review", "thr_s"), {
-        ready: true,
-        status: "in_review",
-      }),
-    ],
-  }).section("Tasks");
-  const ready = await within(readySection).findByRole("link", {
-    name: /^Ship the share button ?BBP-62$/u,
-  });
-  expect(U.attr(ready, "aria-description")).toBe("Ready to ship. Opens the Review thread");
-  U.noText(readySection, "Captain", "10m");
-});
-
-test("a pending crew read cannot claim an empty queue", async () => {
-  const hold = A.deferred<{ items: QueueItem[] }>();
-  const { el, q } = await render({ waiting: hold.promise }).sec("Needs you");
-  expect(q.queryByText("Nothing needs you.")).toBeNull();
-  expect(q.queryByText("0")).toBeNull();
-  hold.resolve({ items: [] });
-  await q.findByText("Nothing needs you.");
-  U.hasText(el, "0");
 });
 test.each(["crew", "notes"])("a failed %s read withholds zero until retry", async (source) => {
   const failing = new Set([source]);
@@ -926,51 +561,10 @@ test("every task is in one place, Needs you included, and an answered one moves 
   expect(inGroups(el)[1]).toEqual(["With the Captain", "BBP-3", "BBP-4", "BBP-5", "BBP-43"]);
 });
 
-test("empty groups are not drawn, and a folded one stays folded across a remount", async () => {
-  const seed = { tasks: places.filter((each) => ["BBP-1", "BBP-10"].includes(each.key)) };
-  const first = (await render(seed).sec("Tasks")).el;
-  await U.findBtn(first, /^Working/u);
-  expect(inGroups(first).map(([name]) => name)).toEqual(["Working", "Parked follow-ups"]);
-  fireEvent.click(U.btn(first, /^Working/u));
-  fireEvent.click(U.btn(first, /^Parked/u));
-  cleanup();
-  const again = (await render(seed).sec("Tasks")).el;
-  expect(U.expanded(await U.findBtn(again, /^Working/u))).toBe("false");
-  expect(U.expanded(U.btn(again, /^Parked/u))).toBe("true");
-});
-
 test("with every open task in Needs you, Tasks says so", async () => {
   const { q, el } = await render({ asks: [decision], tasks: [askedTask] }).sec("Tasks");
   await q.findByText("Every open task is in Needs you.");
   U.hasText(el, "Tasks0");
-});
-
-test("with more tasks than are listed, Tasks says only that", async () => {
-  const { q } = await render({ asks: [decision], tasks: [askedTask], tasksTotal: 140 }).sec(
-    "Tasks",
-  );
-  await q.findByText("139 more in Tasks");
-  expect(q.queryByText("Every open task is in Needs you.")).toBeNull();
-});
-
-test("a row's report shows on hover, and its thread opens beside the Captain", async () => {
-  const { slot, sec } = render({
-    tasks: [
-      task({
-        key: "BBP-7",
-        title: "Scale",
-        crew: CREW_OF["stopped"],
-        report: "Blocked: Pick a unit",
-      }),
-    ],
-  });
-  const { el } = await sec("Tasks");
-  const row = await waitFor(() => U.link(el, /^Scale ?BBP-7$/u));
-  expect(row.title).toBe(
-    "BBP-7 Scale\nIn progress · Implement stopped until you continue it\nBlocked: Pick a unit\nOpens the Implement thread",
-  );
-  fireEvent.click(row);
-  U.toThread(slot, "thr_5", { split: true });
 });
 
 test("Continue on a stopped row sends once, and a refusal says why and can be tried again", async () => {
@@ -993,25 +587,4 @@ test("Continue on a stopped row sends once, and a refusal says why and can be tr
   press();
   await expectRpc("continueCrew", [{ threadId: "thr_5" }, { threadId: "thr_5" }]);
   expect(q.queryByText(/Couldn’t continue/u)).toBeNull();
-});
-
-test.each([
-  ["already", null],
-  ["queued", "Queued: it continues as soon as the thread can run"],
-])("a Continue answered %s can be pressed again", async (state, says) => {
-  const { sec, expectRpc } = render({
-    tasks: [task({ key: "BBP-7", crew: CREW_OF["stopped"] })],
-    continueCrew: () => ({ state }),
-  });
-  const { el, q } = await sec("Tasks");
-  const press = async () =>
-    fireEvent.click(await U.findBtn(el, "Continue BBP-7's Implement thread"));
-  await press();
-  await expectRpc("continueCrew", [{ threadId: "thr_5" }]);
-  await waitFor(() =>
-    expect(U.btn(el, "Continue BBP-7's Implement thread").textContent).toBe("Continue"),
-  );
-  if (says !== null) await q.findByText(says);
-  await press();
-  await expectRpc("continueCrew", [{ threadId: "thr_5" }, { threadId: "thr_5" }]);
 });

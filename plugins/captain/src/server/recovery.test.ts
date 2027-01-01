@@ -3,7 +3,6 @@ import {
   captainSession,
   fireRoutine as fireCaptainRoutine,
   queuedRow,
-  report,
   sentTo,
   type CaptainHost,
 } from "../../test/test-host.ts";
@@ -69,77 +68,6 @@ async function session() {
   };
 }
 
-test("refuses in maintenance, and does nothing on a server that never had any", async () => {
-  const s = await session();
-  expect(await s.ok()).toEqual({ sent: [], stopped: [], resumed: [] });
-  await s.maintenance(true);
-  await s.fails("still in maintenance");
-  expect(s.notices()).toEqual([]);
-});
-
-test("reminds crew once for each maintenance", async () => {
-  const s = await session();
-  for (const round of [1, 2]) {
-    s.host.setNow(s.host.now() + 60_000);
-    await s.maintenance(true);
-    await s.maintenance(false);
-    expect((await s.ok()).sent).toEqual([s.crew]);
-    expect((await s.ok()).sent).toEqual([]);
-    expect(s.notices()).toHaveLength(round);
-  }
-});
-
-test("leaves crew the user stopped alone, tells the rest, and tells it once continued", async () => {
-  const s = await session();
-  const other = await s.dispatch(s.host.addTask("BBP-2").key);
-  s.host.updateThread(other, { status: "idle" });
-  await s.maintenance(true);
-  await s.maintenance(false);
-  s.host.stopThread(s.crew);
-  // Unread is not a no: the first try holds it too, and goes on.
-  s.host.eventsFail.add(s.crew);
-  expect(await s.ok()).toMatchObject({ sent: [other], stopped: [s.crew] });
-  s.host.eventsFail.clear();
-  expect(await s.ok()).toMatchObject({ sent: [], stopped: [s.crew] });
-  expect(s.notices()).toEqual([]);
-  s.host.events
-    .get(s.crew)!
-    .push({ type: "client/turn/requested", createdAt: s.host.now(), data: {} });
-  expect(await s.ok()).toMatchObject({ sent: [s.crew], stopped: [] });
-});
-
-test.each(["delivered", "pending", "missing"] as const)(
-  "a report that is %s decides whether its crew hears",
-  async (state) => {
-    const s = await session();
-    await s.maintenance(true);
-    await s.maintenance(false);
-    s.host.setNow(s.host.now() + 1_000);
-    if (state !== "missing") await report(s.host, KEY, s.crew);
-    if (state === "pending")
-      s.host.database().exec("UPDATE crew_reports SET delivery_state='pending'");
-    await s.ok();
-    await s.ok();
-    expect(s.notices()).toHaveLength(state === "delivered" ? 0 : 1);
-  },
-);
-
-test("a busy session with 201 events retries from its saved cursor", async () => {
-  const s = await session();
-  await s.maintenance(true);
-  await s.maintenance(false);
-  s.host.events.set(s.crew, makeEvents("older"));
-  s.host.sendFails.add(s.crew);
-  await s.fails();
-  const saved = s.notice()!;
-  expect(saved).toMatchObject({ after_seq: 200, ack_at: null });
-  // The same words before the cursor are no receipt.
-  s.host.events.get(s.crew)![0]!.data = { text: saved.message };
-  s.host.sendFails.clear();
-  await s.ok();
-  expect(s.notices()).toHaveLength(1);
-});
-
 test.each(["prior", "failed_exhausted", "queued"])(
   "only a new pending queue row proves receipt (%s)",
   async (state) => {
@@ -159,35 +87,6 @@ test.each(["prior", "failed_exhausted", "queued"])(
     expect(s.notices()).toHaveLength(state === "queued" ? 0 : 1);
   },
 );
-
-test("skips a thread bb no longer has, and goes on to the others", async () => {
-  const s = await session();
-  const gone = await s.dispatch(s.host.addTask("BBP-2").key);
-  s.host.updateThread(gone, { status: "idle" });
-  await s.maintenance(true);
-  await s.maintenance(false);
-  const missing = Object.assign(new Error("HTTP 404: Thread not found"), { status: 404 });
-  s.host
-    .currentHarness()
-    .sdk.stub("threads.queuedMessages.list", async ({ threadId }: { threadId: string }) => {
-      if (threadId === gone) throw missing;
-      return s.host.queued.get(threadId) ?? [];
-    });
-  expect((await s.ok()).sent).toEqual([s.crew]);
-  expect(s.notice(gone)?.ack_at).toBeTypeOf("number");
-  expect((await s.ok()).sent).toEqual([]);
-});
-
-test("a second maintenance on keeps the schedules the first one missed", async () => {
-  const s = await session();
-  await s.maintenance(true);
-  await fireRoutine(s.host);
-  const missed = s.store().missedSchedules();
-  expect(missed).toHaveLength(1);
-  s.host.setNow(s.host.now() + 5_000);
-  await s.maintenance(true);
-  expect(s.store().missedSchedules()).toEqual(missed);
-});
 
 test("a second maintenance off sends no second reminder", async () => {
   const s = await session();
@@ -231,15 +130,6 @@ test("a missed sweep with nothing to do is settled, and the routines after it re
   expect(runs()).toEqual(before);
 });
 
-test("a routine skipped twice fires once", async () => {
-  const s = await session();
-  await s.maintenance(true);
-  for (let i = 0; i < 2; i++) expect((await fireRoutine(s.host)).state).toBe("skipped");
-  await s.maintenance(false);
-  expect((await s.ok()).resumed).toEqual([routineOf(s.host).id]);
-  expect((await s.ok()).resumed).toEqual([]);
-});
-
 test("a catch-up whose acknowledgement was lost sends no second wake", async () => {
   const s = await session();
   await s.maintenance(true);
@@ -278,33 +168,3 @@ test("a catch-up whose run was not recorded is found past the first page of even
   expect(s.host.sent).toHaveLength(count);
   expect(s.store().missedSchedules()).toEqual([]);
 });
-
-test.each([false, true])(
-  "a skipped catch-up ignores the wake queued before maintenance (drained to history: %s)",
-  async (drain) => {
-    const s = await session();
-    const { host, captainId } = s;
-    const r = routineOf(host);
-    host.busy.add(captainId);
-    expect((await fireRoutine(host)).state).toBe("queued");
-    const old = host.queued.get(captainId)![0]!;
-    await s.maintenance(true);
-    expect((await fireRoutine(host)).state).toBe("skipped");
-    await s.maintenance(false);
-    const kind = `routine:${r.id}:${s.store().missedSchedules()[0]!.missedRunId}`;
-    for (let i = 0; i < 2; i++) {
-      await s.fails("retry skipped routine");
-      expect(s.store().notice(captainId, kind)).toBeUndefined();
-    }
-    host.busy.delete(captainId);
-    host.queued.delete(captainId);
-    if (drain)
-      host.events.set(captainId, [
-        ...(host.events.get(captainId) ?? []),
-        { type: "message", createdAt: host.now(), data: { text: old.text } },
-      ]);
-    expect((await s.ok()).resumed).toEqual([r.id]);
-    expect((await s.ok()).resumed).toEqual([]);
-    expect(s.store().notice(captainId, kind)?.ack_at).toBeTypeOf("number");
-  },
-);

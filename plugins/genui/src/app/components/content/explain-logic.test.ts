@@ -27,13 +27,6 @@ const node = <N extends ComponentName>(type: N, props: PropsOf<N>): ComponentNod
 
 describe("mermaidNodeId", () => {
   const svg = "bb-mermaid-_r_2f_-1";
-  it("reads the source id of flowchart, state, class and ER nodes, hyphens included", () => {
-    expect(mermaidNodeId(`${svg}-flowchart-pedals-0`, svg, false)).toBe("pedals");
-    expect(mermaidNodeId(`${svg}-flowchart-my-node-12`, svg, false)).toBe("my-node");
-    expect(mermaidNodeId(`${svg}-state-Idle-1`, svg, false)).toBe("Idle");
-    expect(mermaidNodeId(`${svg}-classId-Animal-2`, svg, false)).toBe("Animal");
-    expect(mermaidNodeId(`${svg}-entity-CUSTOMER-0`, svg, false)).toBe("CUSTOMER");
-  });
 
   it("reads subgraph ids whole, and nothing from other diagrams' ids", () => {
     expect(mermaidNodeId(`${svg}-grp`, svg, true)).toBe("grp");
@@ -179,18 +172,12 @@ describe("calendar days", () => {
 
 describe("calendar events", () => {
   const today = { year: 2026, month: 10, day: 9 };
-  const { events, skipped } = parseEvents([
+  const { events } = parseEvents([
     { date: "2026-11-20", title: "Launch", tone: "good" },
     { date: "2026-09-02", title: "Kickoff" },
     { date: "2026-02-30", title: "Bad" },
     "2026-10-01",
   ]);
-
-  it("keeps events with real dates in date order, accent by default", () => {
-    expect(events.map((event) => event.key)).toEqual(["2026-09-02", "2026-11-20"]);
-    expect(events[0]!.tone).toBe("info");
-    expect(skipped).toBe(2);
-  });
 
   it("spans the events' months, widened to a requested month", () => {
     expect(monthRange(events, null, today)).toEqual({

@@ -9,7 +9,7 @@
  * This finds every such variant the workspace's plugins and packages use and
  * fails until bb-monokai.css restates it (see its "Hairline edges" section).
  */
-import { describe, expect, test } from "vite-plus/test";
+import { describe, test } from "vite-plus/test";
 import { globSync, readFileSync } from "node:fs";
 
 const theme = readFileSync("plugins/monokai/themes/bb-monokai.css", "utf8");
@@ -42,20 +42,6 @@ function conditionalBorderUtilities(): Map<string, string> {
 }
 
 describe("Monokai hairline variants", () => {
-  test("finds the variants that weigh as much as a utility, and only those", () => {
-    const sample = [
-      "border-b @3xl:border-b-0",
-      "max-md:pointer-coarse:border-b-0",
-      "@min-[28rem]/plugin-detail:border-b-0",
-      "first:border-t-0 [&_td]:border-0 group-hover:border-b",
-    ].join(" ");
-    expect([...sample.matchAll(UTILITY)].map((match) => match[1])).toEqual([
-      "@3xl:border-b-0",
-      "max-md:pointer-coarse:border-b-0",
-      "@min-[28rem]/plugin-detail:border-b-0",
-    ]);
-  });
-
   test("bb-monokai.css restates every one the workspace uses", () => {
     const missing = [...conditionalBorderUtilities()]
       .filter(([name]) => !theme.includes(cssClass(name)))

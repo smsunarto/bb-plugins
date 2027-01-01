@@ -1,7 +1,6 @@
 import "./helpers/dom.ts";
 import "./helpers/bb-keybindings.ts";
 import { afterEach, describe, expect, test } from "vite-plus/test";
-import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { CHEATSHEET } from "../src/app/cheatsheet.ts";
 import { mountLinkHints, setBbNavigation } from "../src/app/link-hints.ts";
@@ -21,37 +20,6 @@ afterEach(() => {
 });
 
 describe("thread navigation overlay", () => {
-  test("opens a windowed-out sidebar row through bb's navigation while mounted", async () => {
-    const app = await loadPluginApp(() => import("../src/app/app.tsx"));
-    const overlay = app.appOverlays.find(({ id }) => id === "thread-navigation");
-    expect(overlay).toBeDefined();
-    const slot = renderSlot(overlay!, {});
-
-    const controller = new window.AbortController();
-    const context: PluginContentScriptContext = {
-      pluginId: "vimium",
-      generation: 1,
-      signal: controller.signal,
-    };
-    const dispose = mountLinkHints(context);
-    // The row after thr_1 is windowed out of the list: no link to click.
-    document.body.innerHTML =
-      '<a data-sidebar-thread-id="thr_1" data-sidebar-thread-shortcut-target href="#">One</a>' +
-      '<div data-sidebar-windowed-nav="thr_2:proj_a"></div>';
-    window.history.pushState({}, "", "/threads/thr_1");
-
-    expect(pressKey("]")).toBe(false);
-    expect(slot.inspection.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_2" }]);
-
-    // Unmounted, the overlay takes its opener with it.
-    slot.lifecycle.unmount();
-    pressKey("]");
-    expect(slot.inspection.navigateCalls).toHaveLength(1);
-
-    void dispose();
-    controller.abort();
-  });
-
   test("? opens the cheatsheet page, which lists every section", async () => {
     const app = await loadPluginApp(() => import("../src/app/app.tsx"));
     const overlay = app.appOverlays.find(({ id }) => id === "thread-navigation")!;

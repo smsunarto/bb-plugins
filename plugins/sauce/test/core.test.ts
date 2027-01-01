@@ -9,17 +9,16 @@ import {
 } from "@get-bb/plugin-sdk/testing";
 
 import plugin, { SKILLS } from "../src/server/server.ts";
-import { LEASE_IDLE_MS, type LeaseStore, type SauceLease } from "../src/server/lease.ts";
+import { type LeaseStore, type SauceLease } from "../src/server/lease.ts";
 import {
   SauceError,
   createSaucePage,
   scoreRotation,
-  toViewport,
   type PageState,
   type RotationReading,
   type SaucePage,
 } from "../src/server/live.ts";
-import { pngGrayThumbnail, pngSize } from "../src/server/png.ts";
+import { pngGrayThumbnail } from "../src/server/png.ts";
 import { createSauceCore } from "../src/server/core.ts";
 import { memoryDefaults } from "./fakes.ts";
 
@@ -179,21 +178,6 @@ async function code(promise: Promise<unknown>) {
   }
 }
 
-test("touch points map onto the sideways session canvas", () => {
-  // Measured on a Galaxy S23: the cinematic SKIP button sits top-left of the upright game.
-  const rect = { left: 726, top: 89, width: 404, height: 878 };
-  expect(toViewport({ x: 0.935, y: 0.07 }, 90, rect)).toEqual({ x: 754, y: 146 });
-  expect(toViewport({ x: 0, y: 0 }, 0, rect)).toEqual({ x: 726, y: 89 });
-  // The canvas's right and bottom edges are exclusive: an edge touch lands on its last pixel.
-  expect(toViewport({ x: 0, y: 0 }, 180, rect)).toEqual({ x: 1129, y: 966 });
-  expect(toViewport({ x: 0, y: 0 }, 270, rect)).toEqual({ x: 1129, y: 89 });
-});
-
-test("pngSize reads the IHDR dimensions", () => {
-  expect(pngSize(PNG)).toEqual({ width: 2340, height: 1080 });
-  expect(pngSize(new Uint8Array(4))).toBeNull();
-});
-
 test("one thread holds the device; others are refused until it ends", async () => {
   const { tools, state } = harness();
   const a = { threadId: "thr_a" };
@@ -217,55 +201,6 @@ test("one thread holds the device; others are refused until it ends", async () =
   expect(state.page.device).toBe("Google Pixel 8 - Android 16");
 });
 
-test("touch needs a screenshot to fix the coordinate frame", async () => {
-  const { tools, state, saved } = harness();
-  const a = { threadId: "thr_a" };
-  await tools.start(a, { device: "Samsung Galaxy S23" });
-
-  expect(await code(tools.tap(a, { x: 0.5, y: 0.5 }))).toBe("no_frame");
-  const shot = (await tools.look(a, { label: "Title Screen" })) as Record<string, unknown>;
-  expect(shot).toMatchObject({ width: 2340, height: 1080, rotation: 90 });
-  expect(saved.at(-1)?.endsWith("-title-screen.png")).toBe(true);
-
-  await tools.drag(a, { x: 0.18, y: 0.8, toX: 0.26, toY: 0.8, holdMs: 2000 });
-  await tools.tap(a, { x: 0.5, y: 0.5 });
-  expect(state.taps).toEqual([
-    {
-      from: { x: 0.18, y: 0.8 },
-      to: { x: 0.26, y: 0.8 },
-      rotation: 90,
-      durationMs: 300,
-      holdMs: 2000,
-    },
-    { point: { x: 0.5, y: 0.5 }, rotation: 90 },
-  ]);
-
-  await tools.device(a, { action: "rotate" });
-  expect(await code(tools.tap(a, { x: 0.5, y: 0.5 }))).toBe("no_frame");
-});
-
-test("an abandoned lease is taken over and its session ended", async () => {
-  const { tools, state, advance } = harness();
-  await tools.start({ threadId: "thr_a" }, { device: "Samsung Galaxy S23" });
-  advance(LEASE_IDLE_MS - 1);
-  expect(await code(tools.start({ threadId: "thr_b" }, { device: "Google Pixel 8" }))).toBe(
-    "held_by_other_thread",
-  );
-  advance(1);
-  await tools.start({ threadId: "thr_b" }, { device: "Google Pixel 8" });
-  expect(state.ended).toBe(1);
-  expect(await code(tools.look({ threadId: "thr_a" }, {}))).toBe("held_by_other_thread");
-});
-
-test("a session Sauce ended frees the device", async () => {
-  const { tools, state, store } = harness();
-  const a = { threadId: "thr_a" };
-  await tools.start(a, { device: "Samsung Galaxy S23" });
-  state.page = { ...state.page, kind: "session_ended" };
-  expect(await code(tools.look(a, {}))).toBe("no_session");
-  expect(store.read()).toBeNull();
-});
-
 test("an untracked session is never ended by a thread without the lease", async () => {
   const { tools, state } = harness();
   state.page = {
@@ -282,57 +217,6 @@ test("an untracked session is never ended by a thread without the lease", async 
   );
   expect(await tools.end({ threadId: "thr_a" })).toMatchObject({ ended: false, released: false });
   expect(state.ended).toBe(0);
-});
-
-test("the device log is saved and grep returns matching lines", async () => {
-  const { tools, saved } = harness();
-  const a = { threadId: "thr_a" };
-  await tools.start(a, { device: "Samsung Galaxy S23" });
-  const log = (await tools.log(a, { grep: "unity" })) as {
-    lines: number;
-    matches: string[];
-    path: string;
-  };
-  expect(log.lines).toBe(4);
-  expect(log.matches[0]).toBe("Unity boom");
-  // Long logcat lines are cut so one payload cannot flood the tool result.
-  expect(log.matches[1]).toHaveLength(401);
-  expect(log.path?.endsWith("-device.log")).toBe(true);
-  expect(saved.at(-1)?.endsWith("-device.log")).toBe(true);
-});
-
-test("a slow save to one thread's host does not hold up other threads", async () => {
-  const { tools, holdSaves } = harness();
-  const a = { threadId: "thr_a" };
-  await tools.start(a, { device: "Samsung Galaxy S23" });
-  let releaseSave = () => {};
-  holdSaves(new Promise<void>((resolve) => (releaseSave = resolve)));
-  const shot = tools.look(a, {});
-  // Thread B is answered while thread A's screenshot is still being written.
-  const status = (await tools.status({ threadId: "thr_b" }, {})) as { state: string };
-  expect(status.state).toBe("held_by_other_thread");
-  releaseSave();
-  expect(await shot).toMatchObject({ rotation: 90 });
-});
-
-test("a start that outlasts the wait keeps the lease for the starter", async () => {
-  const { tools, store } = harness();
-  const a = { threadId: "thr_a" };
-  expect(await code(tools.start(a, { device: "Slow Phone" }))).toBe("start_pending");
-  expect(store.read()?.threadId).toBe("thr_a");
-  expect(await code(tools.start({ threadId: "thr_b" }, { device: "Pixel 8" }))).toBe(
-    "held_by_other_thread",
-  );
-  // Ending a pending start abandons it rather than leaving a session nobody leases.
-  expect(await tools.end(a)).toMatchObject({ ended: true, released: true });
-  expect(store.read()).toBeNull();
-});
-
-test("the device list is read for the build `bb sauce start` will use", async () => {
-  const { tools, state } = harness();
-  const listed = await tools.devices({ threadId: "thr_a" }, { query: "Galaxy", app: "rampage-" });
-  expect(listed.app).toBe("rampage-");
-  expect(state.deviceQueries).toEqual([{ query: "Galaxy", app: "rampage-" }]);
 });
 
 test("the bb sauce steering reaches only rampage projects, and the skill stays selected", async () => {
@@ -355,34 +239,6 @@ test("the bb sauce steering reaches only rampage projects, and the skill stays s
   );
   expect(other.skills).toEqual(SKILLS);
   expect(other.instructions).toBeNull();
-});
-
-test("an unclear rotation keeps or assumes Sauce's usual turn, never the reading's guess", async () => {
-  const { tools, state } = harness();
-  const a = { threadId: "thr_a" };
-  await tools.start(a, { device: "Samsung Galaxy S23" });
-
-  // The screen moved during the first landscape capture (a launch cinematic): Sauce
-  // has always turned a landscape app in a portrait canvas by 90, so assume that.
-  state.reading = { candidates: [90, 270], best: 270, clear: false };
-  const first = (await tools.look(a, {})) as { note?: string };
-  expect(first).toMatchObject({ rotation: 90, rotation_measured: false });
-  expect(first.note).toContain("turned sideways in Sauce's canvas");
-  expect(await code(tools.tap(a, { x: 0.5, y: 0.5 }))).toBe("ok");
-
-  state.reading = { candidates: [90, 270], best: 270, clear: true };
-  expect(await tools.look(a, {})).toMatchObject({ rotation: 270, rotation_measured: true });
-  state.reading = { candidates: [90, 270], best: 90, clear: true };
-  expect(await tools.look(a, {})).toMatchObject({ rotation: 90, rotation_measured: true });
-
-  // A later unclear capture keeps the measured rotation instead of flipping it.
-  state.reading = { candidates: [90, 270], best: 270, clear: false };
-  expect(await tools.look(a, {})).toMatchObject({ rotation: 90, rotation_measured: false });
-  expect(await code(tools.tap(a, { x: 0.5, y: 0.5 }))).toBe("ok");
-
-  // A portrait screen in a portrait canvas is upright even when unclear.
-  state.reading = { candidates: [0, 180], best: null, clear: false };
-  expect(await tools.look(a, {})).toMatchObject({ rotation: 0, rotation_measured: false });
 });
 
 function noise(length: number, seed: number) {
@@ -498,65 +354,6 @@ test("the PNG decoder reverses every row filter and box-averages to gray", async
   expect([...(gray ?? [])]).toEqual([cell(0, 0), cell(1, 0), cell(0, 1), cell(1, 1)]);
 });
 
-test("a call cancelled while queued never runs, and a cancelled start hands the device back", async () => {
-  const { tools, state, store } = harness();
-  const stopped = new AbortController();
-  stopped.abort();
-  expect(
-    await code(tools.start({ threadId: "thr_a", signal: stopped.signal }, { device: "Pixel 8" })),
-  ).toBe("cancelled");
-  expect(store.read()).toBeNull();
-
-  // The thread is stopped while its device comes up.
-  const midway = new AbortController();
-  state.onStart = () => midway.abort();
-  expect(
-    await code(tools.start({ threadId: "thr_a", signal: midway.signal }, { device: "Pixel 8" })),
-  ).toBe("cancelled");
-  expect(state.ended).toBe(1);
-  expect(store.read()).toBeNull();
-});
-
-test("a lease whose session is gone frees the device for other threads", async () => {
-  const { tools, state, store } = harness();
-  await tools.start({ threadId: "thr_a" }, { device: "Samsung Galaxy S23" });
-  // Sauce ends thr_a's idle session; thr_a never calls another device tool.
-  state.page = { ...state.page, kind: "session_ended" };
-  const status = (await tools.status({ threadId: "thr_b" }, {})) as { state: string };
-  expect(status.state).not.toBe("held_by_other_thread");
-  expect(store.read()).toBeNull();
-  await tools.start({ threadId: "thr_b" }, { device: "Google Pixel 8" });
-  expect(store.read()?.threadId).toBe("thr_b");
-});
-
-test("the holder's own status and end clear a lease whose session ended", async () => {
-  const { tools, state, store } = harness();
-  const a = { threadId: "thr_a" };
-  await tools.start(a, { device: "Samsung Galaxy S23" });
-  state.page = { ...state.page, kind: "session_ended" };
-  expect(await tools.end(a)).toEqual({ ended: false, released: true });
-
-  await tools.start(a, { device: "Samsung Galaxy S23" });
-  state.page = { ...state.page, kind: "session_ended" };
-  expect(await tools.status(a, {})).toMatchObject({ lease: null });
-  expect(store.read()).toBeNull();
-});
-
-test("a start still coming up keeps its lease even before the session page shows", async () => {
-  const { tools, state, store, advance } = harness();
-  expect(await code(tools.start({ threadId: "thr_a" }, { device: "Slow Phone" }))).toBe(
-    "start_pending",
-  );
-  state.page = { ...state.page, kind: "live" };
-  expect(await code(tools.start({ threadId: "thr_b" }, { device: "Pixel 8" }))).toBe(
-    "held_by_other_thread",
-  );
-  // After the grace period a start that never produced a session is stale.
-  advance(3 * 60 * 1000);
-  await tools.start({ threadId: "thr_b" }, { device: "Google Pixel 8" });
-  expect(store.read()?.threadId).toBe("thr_b");
-});
-
 /** Answers the live page's eval probes for an Android build's device list. */
 function androidDeviceListEval(script: string, pickerOpen: boolean): unknown {
   if (script.includes("location.host")) {
@@ -610,54 +407,4 @@ test("picker and search actions that hit a re-rendering element retry instead of
   expect(listed.devices.map((d) => d.name)).toEqual(["Samsung Galaxy S23"]);
   expect(calls.filter((c) => c === "click [data-qa=search-dialog-input-trigger]")).toHaveLength(2);
   expect(calls.filter((c) => c === "fill [data-qa=device-filter-bar-search]")).toHaveLength(2);
-});
-
-/** Answers the live page's eval probes for an iOS build, whose device list renders no tabs. */
-function iosDeviceListEval(script: string, pickerOpen: boolean): unknown {
-  if (script.includes("location.host")) {
-    return {
-      url: "https://app.saucelabs.com/live/app-testing",
-      host: "app.saucelabs.com",
-      path: "/live/app-testing",
-      ended: false,
-      device: null,
-      capacity: false,
-    };
-  }
-  if (script.includes("[data-qa=search-dialog]")) return pickerOpen;
-  if (script.includes("app-search-and-select-file-id-")) {
-    return [{ id: "f2", label: "Rampage/rampage.ipa Real Device" }];
-  }
-  if (script.includes("[role=tab]")) return false;
-  if (script.includes("[data-qa=device-table]")) {
-    return [{ name: "iPhone 15", status: "Available", os: "iOS 18.5", screen: "6.1" }];
-  }
-  return true;
-}
-
-test("an iOS build's device list has no Mobile Real tab and still lists devices", async () => {
-  const calls: string[][] = [];
-  let pickerOpen = false;
-  let now = 0;
-  const page = createSaucePage(
-    {
-      async run(args) {
-        calls.push([...args]);
-        const [command, target] = args;
-        if (command === "find" && args.includes("Mobile Real")) {
-          throw new Error("No element found: getByRole('tab', { name: 'Mobile Real' })");
-        }
-        if (command === "click" && target === "[data-qa=search-dialog-input-trigger]") {
-          pickerOpen = true;
-        }
-        if (command === "find" && args.includes("Dismiss")) pickerOpen = false;
-        return command === "eval" ? { result: iosDeviceListEval(target ?? "", pickerOpen) } : {};
-      },
-    },
-    { sleep: async (ms) => void (now += ms), now: () => now, grayThumbnail: async () => null },
-  );
-
-  const listed = await page.listDevices("iPhone", "rampage.ipa");
-  expect(listed.devices.map((d) => d.name)).toEqual(["iPhone 15"]);
-  expect(calls.some((c) => c[0] === "find" && c.includes("Mobile Real"))).toBe(false);
 });

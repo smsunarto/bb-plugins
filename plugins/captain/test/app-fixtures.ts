@@ -22,7 +22,6 @@ import {
   type ShipSummary,
 } from "../src/core/ship.ts";
 import { storedImage, withImageAddresses } from "../src/core/item-images.ts";
-import type { Step } from "../src/core/steps.ts";
 import { clearSessionNotes, stopFormPoll } from "../src/app/banner-actions.tsx";
 import { captainUi } from "../src/app/captain-ui.ts";
 import { resetDraftCache } from "../src/app/other-drafts.ts";
@@ -64,9 +63,6 @@ export const EMPTY_DRIVE = {
 
 /** A task's page in Linear, which every task of a live Captain has. */
 export const issueUrl = (key: string) => `https://linear.app/example/issue/${key}`;
-/** Where a click on that page's link goes: the Linear app, on a desktop. */
-export const issueAppUrl = (key: string) => `linear://linear.app/example/issue/${key}`;
-export const issueTitle = (key: string) => `Open ${key} in Linear app (Ctrl-click for web)`;
 
 export const makeAsk = (o: Partial<AskItem> = {}): AskItem => ({
   kind: "ask",
@@ -156,14 +152,6 @@ export function makeShipChecks(o: Partial<ShipChecks> = {}): ShipChecks {
     items: o.items ?? (status === "passed" ? [{ name: "Test", state: "passed", url: null }] : []),
   };
 }
-
-export const SAMPLE_STEPS: Step[] = [
-  {
-    title: "Open your provider",
-    action: { kind: "link", url: "https://example.com/key", label: "Open" },
-  },
-  { title: "Click Create key", action: { kind: "confirm", label: "Created" } },
-];
 
 type TaskCrew = NonNullable<CaptainTaskItem["crew"]>;
 export const makeCrew = (

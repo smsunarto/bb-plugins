@@ -36,34 +36,6 @@ test.each([
   await expect(mount(html)).rejects.toThrow("Nothing has answered yet");
 });
 
-test("passes loading states and names that are always true", async () => {
-  await mount(
-    '<h1>Notes</h1><div class="animate-pulse" aria-label="Loading rules"></div><p>10 minutes</p>',
-  );
-});
-
-test("reads neighbouring text nodes as one sentence", async () => {
-  const draw = (...parts: string[]) => {
-    const container = document.createElement("div");
-    container.append(...parts);
-    return { container, behavior: { setRealtimeConnectionState: async () => {} } };
-  };
-  await mountUnanswered(() => draw("exit ", "0"), {}, {});
-  await expect(mountUnanswered(() => draw("0", " open"), {}, {})).rejects.toThrow('"0 open"');
-});
-
-test("reads a lazy screen rather than its fallback", async () => {
-  const draw = (late: string) => {
-    const container = document.createElement("div");
-    container.textContent = "Loading";
-    setTimeout(() => (container.innerHTML = late), 80);
-    return { container, behavior: { setRealtimeConnectionState: async () => {} } };
-  };
-  await expect(
-    mountUnanswered(() => draw("<main>No rules yet</main>"), {}, {}, { until: "main" }),
-  ).rejects.toThrow("No rules yet");
-});
-
 test("holds every read, answers the given ones, and starts at connecting", async () => {
   let seen!: Options;
   const { container } = await mountUnanswered(

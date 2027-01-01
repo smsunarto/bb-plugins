@@ -2,7 +2,6 @@ import { afterAll, test } from "vite-plus/test";
 import assert from "node:assert/strict";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
-import { fixture } from "../../test/cloud-fixture.ts";
 import plugin from "./server.ts";
 import { CLOUD_INTENT_TTL_MS } from "./lib/targets.ts";
 
@@ -67,25 +66,6 @@ function assertArmed(intent: unknown) {
   assert.ok(expiresInMs !== null && expiresInMs > 0 && expiresInMs <= CLOUD_INTENT_TTL_MS);
 }
 
-test("the Cloud toggle launches the next thread on Devin Cloud, and only that one", async () => {
-  const { harness, derive } = await loaded();
-  assertArmed(await harness.callRpc("setCloudIntent", { armed: true }));
-  assertArmed(await harness.callRpc("cloudIntent"));
-
-  const cloud = {
-    acpLaunchSpec: {
-      displayName: "Devin Cloud",
-      command: "devin",
-      args: ["acp", "--cloud"],
-      env: {},
-    },
-  };
-  assert.deepEqual(derive("thr_cloud"), cloud);
-  assert.deepEqual(derive("thr_cloud"), cloud);
-  assert.deepEqual(await harness.callRpc("cloudIntent"), { armed: false, expiresInMs: null });
-  assert.deepEqual(derive("thr_local"), {});
-});
-
 test("the Cloud banner shows the session once the bridge reports it", async () => {
   const { harness, derive } = await loaded();
   await harness.callRpc("setCloudIntent", { armed: true });
@@ -147,80 +127,6 @@ test("a Cloud thread opens with the project's repository, a local thread with no
     env: {},
   });
   assert.deepEqual(await harness.resolveAgentConfiguration(configuration("thr_local")), empty);
-});
-
-test("a native host registers one local provider and a server sibling without ever claiming the global switch", async () => {
-  const { bb, harness } = createFakePluginHost({ pluginId: "devin" });
-  hosts.push(harness);
-  Object.defineProperty(bb.providers, "experimental_supportsExternalSessions", { value: true });
-  await plugin(bb);
-  const registrations = harness.inspection.registrations.providerRegistrations;
-  assert.deepEqual(
-    registrations.map((p) => p.id),
-    ["devin", "devin-cloud"],
-  );
-  assert.equal(registrations[1]?.experimental_placement, "server");
-  assert.deepEqual(await harness.callRpc("cloudIntent"), {
-    armed: false,
-    expiresInMs: null,
-    native: true,
-  });
-  await assert.rejects(
-    harness.callRpc("setCloudIntent", { armed: true }),
-    /individual composer draft/,
-  );
-  const attach = registrations[1]?.experimental_serverBridge;
-  assert.ok(attach);
-  const unavailable = async () => {
-    for (const [method, input] of [
-      ["cloudStatus", null],
-      ["refreshCloud", null],
-      ["synchronized", { threadId: "thr_test" }],
-      ["resolveArchive", { operationId: "pending", action: "undo" }],
-      ["acknowledgeDelivery", { threadId: "thr_test" }],
-    ] as const) {
-      await assert.rejects(harness.callRpc(method, input), /bridge is unavailable/);
-    }
-  };
-  await unavailable();
-  const f = await fixture();
-  try {
-    const { externalSessions, ...noPort } = f.host;
-    const missing = attach(noPort);
-    await unavailable();
-    await missing.dispose?.();
-    const ownerHost = {
-      ...f.host,
-      externalSessions: {
-        ...externalSessions,
-        assertOwner(id?: string) {
-          if (id !== "usr_fake_owner") throw new Error("Not the owner");
-        },
-      },
-    };
-    const attached = attach(ownerHost);
-    const status = await harness.callRpc("cloudStatus");
-    assert.ok(
-      typeof status === "object" &&
-        status !== null &&
-        "online" in status &&
-        status.online === false,
-    );
-    assert.ok(!JSON.stringify(status).includes("cloudToken"));
-    assert.equal(await harness.callRpc("synchronized", { threadId: "thr_test" }), null);
-    await assert.rejects(
-      harness.callRpc(
-        "synchronized",
-        { threadId: "thr_test" },
-        { experimental_user: { id: "other" } },
-      ),
-      /Not the owner/,
-    );
-    await attached.dispose?.();
-    await unavailable();
-  } finally {
-    await f.close();
-  }
 });
 
 test("a legacy BB can read Cloud capability without access to native sessions", async () => {

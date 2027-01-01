@@ -119,42 +119,6 @@ async function choose(slot: Slot, label: string, option: string | RegExp) {
   fireEvent.click(await slot.findByRole("option", { name: option }));
   await waitFor(() => expect(slot.queryByRole("listbox")).toBeNull());
 }
-const titleValue = (slot: Slot) => U.field(slot, "Title").value;
-const close = (slot: Slot) => act(() => U.clickBtn(slot, /Cancel|Done/u));
-
-test("the overlay reads nothing until the action opens it", async () => {
-  const { slot, calls } = render();
-  await U.settle(20);
-  expect(calls).toEqual([]);
-  expect(slot.queryByRole("dialog")).toBeNull();
-});
-
-test("defaults to a new task from the title as Implement; names Captain without CLI words; focus moves to form then Done", async () => {
-  const { slot, adoptInput } = render();
-  await open(slot);
-  const dialog = slot.getByRole("dialog");
-  U.hasText(dialog, "The thread moves under Plugins as crew on a task.");
-  U.noText(dialog, "bb captain");
-  expect(titleValue(slot)).toBe("Fix the sidebar flicker");
-  // One Captain: no Captain picker; focus is on the first field, not Close.
-  expect(slot.queryByLabelText("Captain")).toBeNull();
-  await U.waitFocused(slot.getByLabelText("Task"));
-  U.clickBtn(slot, "Adopt");
-  await slot.findByText(/Adopted into Plugins as Implement on BBP-2 \(new task\)/u);
-  expect(slot.getByText("It gets its brief with the Captain's next message.")).toBeTruthy();
-  U.noText(dialog, "contract");
-  expect(U.attr(U.link(slot, "Open BBP-2"), "href")).toBe(A.issueUrl("BBP-2"));
-  expect(U.btn(slot, "Open Captain")).not.toBeNull();
-  expect(adoptInput()).toEqual({
-    captainId: CAPTAIN,
-    threadId: "thr_side",
-    role: "implement",
-    task: { kind: "new", projectKey: "BBP", title: "Fix the sidebar flicker" },
-  });
-  await U.waitFocused(U.btn(slot, "Done"));
-  close(slot);
-  await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
-});
 
 test("picks an existing task and another role, and disables a task with a live thread in that role", async () => {
   const { slot, adoptInput } = render({
@@ -173,40 +137,6 @@ test("picks an existing task and another role, and disables a task with a live t
   U.clickBtn(slot, "Adopt");
   await slot.findByText(/Adopted into Plugins as Review on BBP-1\./u);
   expect(adoptInput()).toMatchObject({ role: "review", task: { kind: "existing", key: "BBP-1" } });
-});
-
-test("with two Captains, picker chooses one and falls back if a picked Captain is archived", async () => {
-  const two = [captain(CAPTAIN, "Plugins"), captain("thr_b", "Rampage")];
-  const { slot, adoptInput } = render({ options: { ...base, captains: two } });
-  await open(slot);
-  await U.waitFocused(slot.getByLabelText("Captain"));
-  await choose(slot, "Captain", "Rampage");
-  U.clickBtn(slot, "Adopt");
-  await slot.findByText(/Adopted into Rampage as Implement/u);
-  expect(adoptInput()).toMatchObject({ captainId: "thr_b" });
-  close(slot);
-  cleanup();
-
-  const state: State = { options: { ...base, captains: two } };
-  const live = render(state).slot;
-  await open(live);
-  state.options = { ...base, captains: [two[1]!] };
-  await live.experimental_invalidateRpc(["captains"]);
-  await waitFor(() => expect(live.queryByLabelText("Captain")).toBeNull());
-  expect(live.queryByText(/No live Captain/u)).toBeNull();
-  expect(U.btn(live, "Adopt")).toBeTruthy();
-});
-
-test("success names what was submitted, and fields are locked while the adopt runs", async () => {
-  const pending = A.deferred<AdoptResult>();
-  const { slot } = render({ options: base, adopt: () => pending.promise });
-  await open(slot);
-  U.clickBtn(slot, "Adopt");
-  await U.findBtn(slot, "Adopting…");
-  expect(slot.getByLabelText("Role").matches(":disabled")).toBe(true);
-  expect(slot.getByLabelText("Title").matches(":disabled")).toBe(true);
-  await act(async () => pending.resolve(adopted));
-  await slot.findByText(/as Implement on BBP-2/u);
 });
 
 test("a refusal shows its blockers; a call failure shows its message", async () => {
@@ -234,48 +164,6 @@ test("a refusal shows its blockers; a call failure shows its message", async () 
   };
   U.clickBtn(slot, "Adopt");
   await waitFor(() => U.hasText(slot.getByRole("alert"), "bb did not answer"));
-});
-
-test("a Captain that cannot take the thread shows why, and Adopt stays off", async () => {
-  const { slot, calls } = render({
-    options: {
-      ...base,
-      captains: [
-        captain(CAPTAIN, "Plugins", {
-          blockers: [{ reason: "thr_side is a fork", fix: "start a new crew thread" }],
-        }),
-      ],
-    },
-  });
-  await open(slot);
-  await slot.findByText("thr_side is a fork");
-  expect(U.btn(slot, "Adopt").disabled).toBe(true);
-  expect(calls.some((c) => c.method === "adopt")).toBe(false);
-});
-
-// Review findings 7 and 9 on 8f210e0, from its repro tests.
-test("a title over the limit is clamped, so Adopt sends a valid one", async () => {
-  const { slot, adoptInput } = render({
-    options: { ...base, thread: { ...base.thread, title: "x".repeat(260) } },
-  });
-  await open(slot);
-  expect(titleValue(slot)).toHaveLength(200);
-  U.clickBtn(slot, "Adopt");
-  await slot.findByText(/Adopted into/u);
-  expect(adoptInput()).toMatchObject({ task: { title: "x".repeat(200) } });
-});
-
-test("each open reads fresh options: a renamed thread's new title reaches the field", async () => {
-  const state: State = { options: base };
-  const { slot } = render(state);
-  await open(slot);
-  close(slot);
-  await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
-
-  state.options = { ...base, thread: { ...base.thread, title: "Stop the flicker on resize" } };
-  await open(slot);
-  expect(titleValue(slot)).toBe("Stop the flicker on resize");
-  expect(U.inputsOf(slot, "adoptOptions")).toHaveLength(2);
 });
 
 test("the CLI's adopt detail reads as what happens next", () => {

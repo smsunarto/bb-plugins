@@ -7,7 +7,7 @@ export const { organizationId, teamId, taskId } = sample("getTask");
 export const scope = { organizationId, teamId };
 export const watch = sample("watchChanges", { ...scope, since: null, waitMs: 0 });
 export const list = sample("listTeams", { bbProjectId: "p", limit: 10 });
-export const workflow = contract.getStateMap.output.parse(samples[0]!.output);
+const workflow = contract.getStateMap.output.parse(samples[0]!.output);
 if (!workflow.ok) throw Error();
 export const states = workflow.states.map((s, position) => ({
   ...s,

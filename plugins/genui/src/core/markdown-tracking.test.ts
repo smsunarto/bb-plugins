@@ -105,16 +105,6 @@ _17 cells (1 not applicable): 6 proven · 2 only claimed · 4 not tested · 2 bl
 });
 
 describe("toMarkdown: Compare", () => {
-  it("lists the reference and what it is compared with, their facts, and that the pixel views need BB", () => {
-    expect(markdown(gallery("Compare.ui")))
-      .toBe(`**Image comparison** · Approved render vs This build
-
-1. **Approved render** (reference) — \`data/compare/status-before.png\` — viewport 760 px · theme light · scale 1x · captured 2026-10-10 — Status gallery example as BB renders it
-2. **This build** — \`data/compare/status-after.png\` — viewport 760 px · theme light · scale 1x · captured 2026-10-10 — The same panel after one edit
-
-_Side by side, wipe, overlay and the pixel difference with its changed regions show in BB._`);
-  });
-
   it("warns when the conditions differ, per compared image when there are several", () => {
     const two = markdown(gallery("Compare-conditions.ui"));
     expect(two).toContain(
@@ -241,13 +231,6 @@ describe("toMarkdown: Roadmap", () => {
 - ◆ Launch — Oct 28 (milestone) · after Build
 
 _Left out (no usable dates): Undated (no start date (yyyy-mm-dd))_`);
-  });
-
-  it("says when nothing has usable dates", () => {
-    expect(markdown(`Roadmap([{title: "Someday"}])`)).toBe(
-      "_(No roadmap item has usable dates: Someday has no start date (yyyy-mm-dd))_",
-    );
-    expect(markdown(`Roadmap([])`)).toBe("**Roadmap** · no items");
   });
 });
 

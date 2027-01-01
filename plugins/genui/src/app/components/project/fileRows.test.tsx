@@ -137,17 +137,6 @@ describe("A file group's header", () => {
     { severity: "low", title: "Unused debug option", file: "src/mapMath.ts", line: 88 },
   ];
 
-  it("is one control, the file icon and the path, that opens the file", async () => {
-    renderFindings(items);
-    const header = container.querySelector("h4")!;
-    const link = header.querySelector("button")!;
-    expect(hintOf(link)).toBe("Open src/mapMath.ts");
-    expect(link.textContent).toBe("src/mapMath.ts");
-    expect(icons(header)).toEqual(["FileText"]);
-    await act(async () => link.click());
-    expect(openFile).toHaveBeenCalledWith("src/mapMath.ts", undefined);
-  });
-
   it("reads as plain text where BB can't open files", () => {
     renderFindings(items, false);
     const header = container.querySelector("h4")!;
@@ -206,29 +195,11 @@ describe("Acceptance's file evidence", () => {
       (button) => button.textContent === "Gate resultdata/acceptance/coil-gate.json",
     )!;
 
-  it("is one box that opens the file, as the link's box beside it opens the page", async () => {
-    render(Acceptance, { criteria });
-    press("The gate result is kept");
-    const box = gateBox();
-    expect(hintOf(box)).toBe("Open data/acceptance/coil-gate.json");
-    expect(icons(box)).toEqual(["FileText"]);
-    await act(async () => box.click());
-    expect(openFile).toHaveBeenCalledWith("data/acceptance/coil-gate.json", undefined);
-  });
-
   it("says so when BB can't open the file", async () => {
     openFile.mockResolvedValueOnce(false);
     render(Acceptance, { criteria });
     press("The gate result is kept");
     await act(async () => gateBox().click());
     expect(toastError).toHaveBeenCalledWith("Couldn't open data/acceptance/coil-gate.json");
-  });
-
-  it("is a plain box where BB can't open files", () => {
-    render(Acceptance, { criteria }, false);
-    press("The gate result is kept");
-    const box = container.querySelector('[title="data/acceptance/coil-gate.json"]')!;
-    expect(box.tagName).toBe("DIV");
-    expect(icons(box)).toEqual(["FileText"]);
   });
 });

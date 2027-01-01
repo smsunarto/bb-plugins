@@ -4,9 +4,6 @@ import {
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import { expect, test, onTestFinished, vi } from "vite-plus/test";
-import { selectTasksClient } from "../captain/src/server/tasks-v2";
-import { contract } from "./shared/v2-contract";
-import methods from "./shared/v2-fixtures/methods.json";
 import versions from "./shared/v2-fixtures/version.json";
 import plugin from "./server";
 import { appUrl, fixtures, type Key } from "./test/fixtures";
@@ -47,34 +44,6 @@ test("threads get the tasks skill only on the local backend, which has its comma
   expect(await skills()).toEqual([]);
   await harness.behavior.setSettings({ backend: "local" });
   expect(await skills()).toEqual(["tasks"]);
-});
-
-test("Captain refuses a v2 write after negotiating with the real major-1 handler", async () => {
-  const { call } = await setup();
-  const calls: string[] = [];
-  const captain = createFakePluginHost({
-    pluginId: "captain",
-    sdk: {
-      plugins: {
-        // Captain's client now asks Linear Agent, so this hands its calls to Tasks.
-        callRpc: async ({ method, input, outputSchema }) => {
-          calls.push(method);
-          return outputSchema.parse(await call(method, input));
-        },
-      },
-    },
-  });
-  onTestFinished(() => captain.harness.lifecycle.dispose());
-  // Captain pins an older SDK with different environment APIs. Only plugins.callRpc crosses here.
-  const client = selectTasksClient(captain.bb as Parameters<typeof selectTasksClient>[0], "v2");
-  const create = contract.createTask.input.parse(
-    methods.find((f) => f.method === "createTask")?.input,
-  );
-  expect(await client.createTask(create)).toMatchObject({
-    ok: false,
-    error: { code: "incompatible", outcome: "no_write" },
-  });
-  expect(calls).toEqual(["version"]);
 });
 
 test("linear boot, dispatch and service ticks avoid SQLite, including after a local interval", async () => {

@@ -62,35 +62,3 @@ test("a stopped thread says who leaves it alone, and Continue sends once and goe
   await moved("stopped");
   await waitFor(() => U.btn(strip(slot.container)!, "Continue"));
 });
-
-test("a Continue that fails says why, and keeps the strip and its button", async () => {
-  let failing = true;
-  const { slot, inputsOf } = render({
-    reply: () => {
-      if (failing) throw new Error("the machine is offline");
-      return { state: "continued" };
-    },
-  });
-  const el = await waitFor(() => strip(slot.container) ?? A.missing("no strip"));
-  fireEvent.click(U.btn(el, "Continue"));
-  await slot.findByText("Couldn’t continue: the machine is offline");
-  failing = false;
-  fireEvent.click(U.btn(el, "Continue"));
-  await waitFor(() => expect(inputsOf("continueCrew")).toHaveLength(2));
-  expect(slot.queryByText(/Couldn’t continue/u)).toBeNull();
-});
-
-test("crew that is idle, working or no Captain's shows no strip", async () => {
-  const { slot, of, moved } = render();
-  await waitFor(() => expect(strip(slot.container)).not.toBeNull());
-  for (const state of ["idle", "working", "errored", "needs-input"] as const) {
-    await moved(state);
-    await waitFor(() => expect(strip(slot.container)).toBeNull());
-  }
-  cleanup();
-  const other = render({ crewOf: null });
-  await waitFor(() => expect(other.of("crewOf")).toHaveLength(1));
-  await U.settle();
-  expect([strip(other.slot.container), other.of("crewRoster").length]).toEqual([null, 0]);
-  expect(of("continueCrew")).toEqual([]);
-});

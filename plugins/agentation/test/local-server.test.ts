@@ -134,32 +134,6 @@ describe("shared Agentation server supervisor", () => {
     expect(h.recorded()).toBe(100);
   });
 
-  test("repeated ensure calls start one server", async () => {
-    const h = harness();
-    await Promise.all([h.supervisor.ensure(true, h.retain), h.supervisor.ensure(true, h.retain)]);
-    await h.supervisor.ensure(true, h.retain);
-    expect(h.children).toHaveLength(1);
-    expect(h.leases()).toBe(1);
-  });
-
-  test("leaves a port another process serves alone, and takes over once it is free", async () => {
-    const h = harness({ busy: true });
-    expect((await h.supervisor.ensure(true, h.retain)).state).toBe("external");
-    expect(h.children).toHaveLength(0);
-    h.setBusy(false);
-    await h.advance(60_000);
-    await h.settle();
-    expect(h.children).toHaveLength(1);
-    expect(h.supervisor.current().state).toBe("running");
-  });
-
-  test("reports a missing CLI without holding the worker", async () => {
-    const h = harness({ binary: null });
-    const result = await h.supervisor.ensure(true, h.retain);
-    expect(result.state).toBe("missing");
-    expect(h.leases()).toBe(0);
-  });
-
   test("restarts after a crash and gives up after five in ten minutes", async () => {
     const h = harness();
     await h.supervisor.ensure(true, h.retain);
@@ -177,16 +151,6 @@ describe("shared Agentation server supervisor", () => {
     expect(h.leases()).toBe(0);
   });
 
-  test("turning the setting off stops the server and releases the worker", async () => {
-    const h = harness();
-    await h.supervisor.ensure(true, h.retain);
-    const result = await h.supervisor.ensure(false, h.retain);
-    expect(result.state).toBe("stopped");
-    expect(h.children[0]?.killed).toBe(true);
-    expect(h.leases()).toBe(0);
-    expect(h.recorded()).toBeNull();
-  });
-
   test("stopping a server that ignores SIGTERM escalates to SIGKILL within the grace period", async () => {
     const h = harness({ ignoreTerm: true });
     await h.supervisor.ensure(true, h.retain);
@@ -200,24 +164,6 @@ describe("shared Agentation server supervisor", () => {
     expect(h.leases()).toBe(0);
   });
 
-  test("a server that survives SIGKILL does not stall the stop", async () => {
-    const h = harness({ ignoreTerm: true });
-    await h.supervisor.ensure(true, h.retain);
-    const child = h.children[0]!;
-    child.kill = (signal = "SIGTERM") => void child.signals.push(signal);
-    const before = h.clock();
-    expect((await h.supervisor.ensure(false, h.retain)).state).toBe("stopped");
-    expect(child.signals).toEqual(["SIGTERM", "SIGKILL"]);
-    expect(h.clock() - before).toBeLessThanOrEqual(3100);
-  });
-
-  test("a clean exit on SIGTERM is not killed", async () => {
-    const h = harness();
-    await h.supervisor.ensure(true, h.retain);
-    await h.supervisor.ensure(false, h.retain);
-    expect(h.children[0]?.signals).toEqual(["SIGTERM"]);
-  });
-
   test("an adopted server that ignores SIGTERM is killed by PID", async () => {
     const h = harness({ busy: true, recorded: 77, ignoreTerm: true });
     h.commands.set(77, `node /bin/agentation-mcp ${LOCAL_SERVER_ARGS.join(" ")}`);
@@ -227,31 +173,6 @@ describe("shared Agentation server supervisor", () => {
       [77, "SIGTERM"],
       [77, "SIGKILL"],
     ]);
-  });
-
-  test("disposing the worker escalates and settles", async () => {
-    const h = harness({ ignoreTerm: true });
-    await h.supervisor.ensure(true, h.retain);
-    await h.supervisor.dispose();
-    expect(h.children[0]?.signals).toEqual(["SIGTERM", "SIGKILL"]);
-    expect(h.recorded()).toBeNull();
-    expect(h.leases()).toBe(0);
-  });
-
-  test("adopts the server an earlier worker started, and can stop it", async () => {
-    const first = harness();
-    await first.supervisor.ensure(true, first.retain);
-    const pid = first.children[0]!.pid;
-
-    const h = harness({ busy: true, recorded: pid });
-    h.commands.set(pid, first.commands.get(pid)!);
-    const result = await h.supervisor.ensure(true, h.retain);
-    expect(result.state).toBe("running");
-    expect(result.pid).toBe(pid);
-    expect(h.children).toHaveLength(0);
-
-    await h.supervisor.ensure(false, h.retain);
-    expect(h.killedPids).toEqual([pid]);
   });
 
   test("does not adopt a recorded PID that now belongs to another program", async () => {

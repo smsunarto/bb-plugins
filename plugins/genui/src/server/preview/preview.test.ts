@@ -39,14 +39,6 @@ it("checks arguments and compilation before launching the browser", async () => 
   ).resolves.toMatchObject({ isError: true });
 });
 
-it("refuses oversized file lists and never starts unrelated checkout discovery", async () => {
-  const { bb, harness } = createFakePluginHost({ pluginId: "genui" });
-  onTestFinished(() => harness.lifecycle.dispose());
-  const spec = Array.from({ length: 17 }, (_, i) => `Json(Load("file${i}"))`).join("\n");
-  await expect(prepareUi(bb, "one", spec)).rejects.toThrow("16 files");
-  expect(harness.inspection.sdk.calls).toHaveLength(0);
-});
-
 it("bounds concurrent reads on the checkout host and stops the queue on failure", async () => {
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {

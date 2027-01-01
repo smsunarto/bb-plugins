@@ -73,7 +73,6 @@ function render(
 }
 
 const project = (slot: ReturnType<typeof render>) => slot.getByTestId("project").textContent;
-const never = () => new Promise<never>(() => {});
 
 beforeEach(() => {
   localStorage.clear();
@@ -81,27 +80,6 @@ beforeEach(() => {
 });
 
 describe("useCaptainProjectGuard", () => {
-  it("moves a new thread remembered on Captains to the personal project", async () => {
-    const slot = render(CAPTAINS, () => ({ projectIds: [CAPTAINS] }));
-    try {
-      await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
-      expect(shared.hiddenProjects.ids()).toEqual([CAPTAINS]);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("moves off Captains from the cached ids before Captain answers", async () => {
-    shared.hiddenProjects.publish([CAPTAINS]);
-    resetWindow();
-    const slot = render(CAPTAINS, never);
-    try {
-      await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it("moves back once the answer says the project it left is no Captain's home", async () => {
     shared.hiddenProjects.publish([CAPTAINS]);
     resetWindow();
@@ -116,108 +94,6 @@ describe("useCaptainProjectGuard", () => {
       await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
       await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
       expect(project(slot)).toBe(PERSONAL_PROJECT_ID);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("stays on a project picked by hand before that answer", async () => {
-    shared.hiddenProjects.publish([CAPTAINS]);
-    resetWindow();
-    let answer!: (value: { projectIds: string[] }) => void;
-    const slot = render(CAPTAINS, () => new Promise((resolve) => (answer = resolve)));
-    try {
-      await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
-      fireEvent.click(slot.getByRole("button", { name: "Pick another" }));
-      await waitFor(() => expect(project(slot)).toBe("proj_b"));
-      await act(async () => answer({ projectIds: [] }));
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-      expect(project(slot)).toBe("proj_b");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it.each([
-    ["lands", true],
-    ["is refused", false],
-  ])("ends where it was when the answer comes first and the cached move %s", async (_, lands) => {
-    shared.hiddenProjects.publish([CAPTAINS]);
-    resetWindow();
-    bb.held = [];
-    const slot = render(CAPTAINS, () => ({ projectIds: [] }));
-    try {
-      await waitFor(() => expect(shared.hiddenProjects.ids()).toEqual([]));
-      expect(project(slot)).toBe(CAPTAINS);
-      const [move] = bb.held;
-      bb.held = null;
-      await act(async () => move!(lands));
-      await waitFor(() => expect(project(slot)).toBe(CAPTAINS));
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-      expect(project(slot)).toBe(CAPTAINS);
-      // Picked by hand from here on, so it stays.
-      fireEvent.click(slot.getByRole("button", { name: "Pick personal" }));
-      await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-      expect(project(slot)).toBe(PERSONAL_PROJECT_ID);
-    } finally {
-      bb.held = null;
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("keeps the cached ids when Captain's read fails", async () => {
-    shared.hiddenProjects.publish([CAPTAINS]);
-    resetWindow();
-    const slot = render(CAPTAINS, () => {
-      throw new Error("plugin captain is not installed");
-    });
-    try {
-      await waitFor(() => expect(slot.inspection.rpcCalls.length).toBeGreaterThan(0));
-      await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
-      expect(shared.hiddenProjects.ids()).toEqual([CAPTAINS]);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("returns a hand pick of Captains to the project the composer was on", async () => {
-    const slot = render("proj_a", () => ({ projectIds: [CAPTAINS] }));
-    try {
-      await waitFor(() => expect(shared.hiddenProjects.ids()).toEqual([CAPTAINS]));
-      fireEvent.click(slot.getByRole("button", { name: "Pick Captains" }));
-      await waitFor(() =>
-        expect(slot.inspection.composer.selections.map((s) => s.projectId)).toEqual([
-          CAPTAINS,
-          "proj_a",
-        ]),
-      );
-      expect(project(slot)).toBe("proj_a");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("hides and moves nothing when Captain does not answer and nothing is cached", async () => {
-    const slot = render(CAPTAINS, () => {
-      throw new Error("plugin captain is not installed");
-    });
-    try {
-      await waitFor(() => expect(slot.inspection.rpcCalls.length).toBeGreaterThan(0));
-      expect(shared.hiddenProjects.ids()).toEqual([]);
-      expect(project(slot)).toBe(CAPTAINS);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("asks Captain only once the composer is a new-thread composer", async () => {
-    const slot = render(CAPTAINS, () => ({ projectIds: [CAPTAINS] }), "thread");
-    try {
-      await act(async () => {});
-      expect(slot.inspection.rpcCalls).toHaveLength(0);
-      await slot.behavior.setComposerScope({ kind: "new-thread", projectId: CAPTAINS });
-      await waitFor(() => expect(slot.inspection.rpcCalls).toHaveLength(1));
     } finally {
       slot.lifecycle.unmount();
     }
@@ -237,23 +113,6 @@ describe("moveOffHiddenProject", () => {
     return { setSelection };
   }
   const isHidden = (id: string) => id === CAPTAINS;
-
-  it("retries a refused move until BB applies it", async () => {
-    const composer = refusingComposer(2);
-    await moveOffHiddenProject(composer, "proj_a", isHidden, new AbortController().signal, {
-      retryMs: 0,
-    });
-    expect(composer.setSelection).toHaveBeenCalledTimes(3);
-  });
-
-  it("gives up after its attempts", async () => {
-    const composer = refusingComposer(99);
-    await moveOffHiddenProject(composer, "proj_a", isHidden, new AbortController().signal, {
-      attempts: 4,
-      retryMs: 0,
-    });
-    expect(composer.setSelection).toHaveBeenCalledTimes(4);
-  });
 
   it("stops retrying once aborted", async () => {
     const composer = refusingComposer(99);

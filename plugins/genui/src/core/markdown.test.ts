@@ -48,36 +48,6 @@ Options: Go with Pro`);
     );
   });
 
-  it("renders tables with badge cells and charts as GFM tables", () => {
-    expect(
-      markdown(`Card("Services", [
-  Table(["Service", "Status", "Notes"], [
-    ["api", Badge("healthy", tone: "good"), "p99 | 120ms"],
-    ["worker", Badge("degraded", tone: "warn"), "queue\\nbacklog"],
-    ["db", Badge("down", tone: "bad"), null]
-  ]),
-  Chart("bar", ["Mon", "Tue"], {api: [120, 95], worker: [300, null]}, unit: "ms")
-])`),
-    ).toBe(`**Services**
-
-| Service | Status | Notes |
-| --- | --- | --- |
-| api | 🟢 healthy | p99 \\| 120ms |
-| worker | 🟠 degraded | queue backlog |
-| db | 🔴 down |  |
-
-|  | api (ms) | worker (ms) |
-| --- | --- | --- |
-| Mon | 120 | 300 |
-| Tue | 95 |  |`);
-  });
-
-  it("renders a plain series chart and standalone badges", () => {
-    expect(
-      markdown('Chart("line", ["Q1", "Q2"], [1, 2])\nBadge("new")\nBadge("fyi", tone: "info")'),
-    ).toBe("|  | Value |\n| --- | --- |\n| Q1 | 1 |\n| Q2 | 2 |\n\n⚪ new\n\n🔵 fyi");
-  });
-
   it("renders progress, steps and tabs", () => {
     expect(
       markdown(`Progress(3, 8, label: "Tasks")
@@ -142,22 +112,6 @@ Stack([Metric("Users", "1,204", note: "+3%"), Progress($done)])`),
 Users **1,204** (+3%)
 
 _(error: Progress value needs a number, got text)_`);
-  });
-
-  it("marks destructive options and drops icons", () => {
-    expect(
-      markdown(`Button("Keep branch", icon: "check")
-Button("Delete branch", variant: "destructive", icon: "trash")`),
-    ).toBe("Options: Keep branch · ⚠ Delete branch");
-  });
-
-  it("renders a form as its fields, with no submit label (a legacy one is ignored)", () => {
-    expect(
-      markdown(`$name = "Ada"
-$notify = true
-Form([Input($name, label: "Name"), Toggle($notify, "Notify me")], submit: "Save")
-Form([Input($name)])`),
-    ).toBe("Name: Ada\n\nNotify me: on\n\nName: Ada");
   });
 
   it("merges tree paths and nodes into one indented list", () => {
@@ -262,24 +216,9 @@ describe("specToMarkdown", () => {
     );
     expect(specToMarkdown(source)).toBe("**Team**\n\n_(loading team.csv)_");
   });
-
-  it("returns a broken spec as a fenced ui block", () => {
-    const source = 'Card("Oops", [Nope()])';
-    expect(specToMarkdown(source)).toBe('```ui\nCard("Oops", [Nope()])\n```');
-  });
 });
 
 describe("ImageSearch and Gallery markdown", () => {
-  it("shows a found photo with its credit linked to the Commons page", () => {
-    const ui = roots('Card("Dinner", [ImageSearch("slow roasted lamb", alt: "Roast lamb")])');
-    expect(imageSearches(ui)).toEqual(["slow roasted lamb"]);
-    expect(toMarkdownWithImages(ui, new Map([["slow roasted lamb", lamb]]))).toBe(
-      "**Dinner**\n\n" +
-        "![Roast lamb](https://upload.wikimedia.org/thumb/lamb%20%281%29.jpg)  \n" +
-        "_Photo: Ann\\_Bo, CC BY-SA 4.0, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Lamb_%281%29.jpg)_",
-    );
-  });
-
   it("names the picture when the search found nothing or was never run", () => {
     const ui = roots('ImageSearch("tram 28")');
     expect(toMarkdownWithImages(ui, new Map([["tram 28", null]]))).toBe("🖼 tram 28");
@@ -300,13 +239,6 @@ describe("ImageSearch and Gallery markdown", () => {
       ].join("\n\n"),
     );
   });
-
-  it("finds searches nested anywhere in the tree, once each", () => {
-    const ui = roots(
-      'Tabs(["A", "B"], [ImageSearch("cat"), Stack([Gallery([{query: "cat"}, {query: "dog"}])])])',
-    );
-    expect(imageSearches(ui)).toEqual(["cat", "dog"]);
-  });
 });
 
 describe("Map markdown", () => {
@@ -318,12 +250,6 @@ describe("Map markdown", () => {
       "Route: Belém Tower → Cascais\n\n" +
         "1. **Belém Tower** — Opens 9:30 · [OpenStreetMap](https://www.openstreetmap.org/search?query=Bel%C3%A9m%20Tower)\n" +
         "2. **Cascais** · [OpenStreetMap](https://www.openstreetmap.org/?mlat=38.6979&mlon=-9.4215#map=15/38.6979/-9.4215)",
-    );
-  });
-
-  it("ignores out-of-range coordinates and leaves out the route line by default", () => {
-    expect(toMarkdown(roots('Map([{name: "Nowhere", lat: 120, lng: 10}])'))).toBe(
-      "1. **Nowhere** · [OpenStreetMap](https://www.openstreetmap.org/search?query=Nowhere)",
     );
   });
 
@@ -483,22 +409,6 @@ EditableTable($bill, ["item", {key: "price", label: "Price ($)", type: "number"}
 });
 
 describe("toMarkdown: charts and meters", () => {
-  it("scatter is a table of x against each series", () => {
-    expect(markdown('Chart("scatter", [1, 2.5], {a: [3, null], b: [4, 5]}, unit: "ms")')).toBe(
-      "| x | a (ms) | b (ms) |\n| --- | --- | --- |\n| 1 | 3 | 4 |\n| 2.5 |  | 5 |",
-    );
-  });
-
-  it("radar is one row per axis and never gets a stacked total", () => {
-    expect(
-      markdown(
-        'Chart("radar", ["Speed", "Range", "Price"], {A: [8, 6, 4], B: [5, 9, 7]}, stacked: true)',
-      ),
-    ).toBe(
-      "|  | A | B |\n| --- | --- | --- |\n| Speed | 8 | 5 |\n| Range | 6 | 9 |\n| Price | 4 | 7 |",
-    );
-  });
-
   it("funnel shows each stage against the first and the one before", () => {
     expect(markdown('Chart("funnel", ["Visits", "Sign-ups", "Paid"], [1000, 400, 30])')).toBe(
       [

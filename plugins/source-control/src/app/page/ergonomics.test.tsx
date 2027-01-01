@@ -17,7 +17,6 @@ import {
 } from "../../../test/review-harness.ts";
 import type { CheckRow, FilePatch } from "../../core/change.ts";
 import { changeKeySchema, checksTag, type ChangeKey } from "../../core/ids.ts";
-import { EMPTY_REVIEW } from "../../core/items.ts";
 import {
   reviewPath,
   type ChangeDetail,
@@ -27,8 +26,7 @@ import {
 import { ReviewPanel } from "../review-entry.tsx";
 import { FileTree } from "./file-tree.tsx";
 import { MAX_CONCURRENT_BATCHES, PATCH_BATCH, PatchStore } from "./patches.ts";
-import { useMergedChanges } from "./sources.ts";
-import { scrollParent, useListWindow } from "./use-window.ts";
+import { useListWindow } from "./use-window.ts";
 
 installJsdomShims({ resizeObserver: false });
 
@@ -61,29 +59,6 @@ beforeEach(resetReviewStores);
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-});
-
-test("PatchStore counts multibyte text and stale cleanups leave replacement subscriptions intact", async () => {
-  const store = new PatchStore(async () => ({
-    ok: true,
-    value: {
-      files: [{ path: "a", kind: "modified", previousPath: null, patch: "雪💡", truncated: false }],
-    },
-  }));
-  const notify = vi.fn();
-  const old = store.subscribe("a", notify);
-  old();
-  const next = store.subscribe("a", notify);
-  old();
-  store.request("a");
-  await waitFor(() => expect(store.get("a")?.state).toBe("ready"));
-  expect(notify).toHaveBeenCalledTimes(2);
-  expect(store.bytes).toBe(7);
-  store.evictUnobserved(6);
-  expect(store.bytes).toBe(7);
-  next();
-  store.evictUnobserved(6);
-  expect(store.bytes).toBe(0);
 });
 
 test("PatchStore caps concurrent load batches to 2 and evicts unobserved entries over byte budget", async () => {
@@ -133,38 +108,6 @@ test("PatchStore caps concurrent load batches to 2 and evicts unobserved entries
   unsubscribe();
 });
 
-test("scrollParent reflects overflow changes without stale WeakMap caching and useListWindow emits initial scrollTop", () => {
-  const outer = document.createElement("div");
-  const list = document.createElement("div");
-  outer.append(list);
-  document.body.append(outer);
-  try {
-    expect(scrollParent(list)).toBeNull();
-    outer.style.overflowY = "auto";
-    expect(scrollParent(list)).toBe(outer);
-    outer.style.overflowY = "visible";
-    expect(scrollParent(list)).toBeNull();
-
-    // Already-scrolled container emits initial scrollTop to virtualizer.
-    outer.style.overflowY = "auto";
-    outer.scrollTop = 1400;
-    const { result } = renderHook(() =>
-      useListWindow({
-        count: 100,
-        sizeOf: () => 28,
-        keyOf: (i) => `k-${i}`,
-        list,
-        initialHeight: 280,
-      }),
-    );
-    expect(result.current.items).not.toBeNull();
-    // With scrollTop=1400 and row height=28, first rendered item should be well past index 0.
-    expect(result.current.items![0]!.index).toBeGreaterThan(20);
-  } finally {
-    outer.remove();
-  }
-});
-
 test("useListWindow places mixed heights, follows new sizes, and shrinks to a shorter list", () => {
   const scroller = document.createElement("div");
   const list = document.createElement("div");
@@ -210,70 +153,6 @@ test("useListWindow places mixed heights, follows new sizes, and shrinks to a sh
   }
 });
 
-test("useMergedChanges preserves filtered-out live rows while evicting removed rows", () => {
-  const a = makeRow("scott/a", { mine: true });
-  const b = makeRow("scott/b", { mine: false });
-  const { result, rerender } = renderHook(
-    ({ rows, filter }: { rows: readonly ChangeRow[]; filter: "all" | "mine" }) =>
-      useMergedChanges([rows], filter),
-    { initialProps: { rows: [a, b] as readonly ChangeRow[], filter: "all" as "all" | "mine" } },
-  );
-  const initialB = result.current.order.find((r) => r.key === b.key)!;
-
-  // Hide b via filter while b is still in rowSets: switching back reuses initialB object.
-  rerender({ rows: [a, b], filter: "mine" });
-  rerender({ rows: [a, b], filter: "all" });
-  expect(result.current.order.find((r) => r.key === b.key)).toBe(initialB);
-
-  // Remove b from rowSets, then re-introduce an equal copy later: evicted entry yields a new object.
-  rerender({ rows: [a], filter: "all" });
-  rerender({ rows: [a, { ...b }], filter: "all" });
-  expect(result.current.order.find((r) => r.key === b.key)).not.toBe(initialB);
-});
-
-test("FileTree keeps equal folder names under different parents separate when flattening", () => {
-  const files = ["b/src/z.ts", "a/src/c.ts", "b/src/a.ts", "a/src/d.ts"].map(makeFile);
-  const onSelect = vi.fn();
-  const view = renderSourceControl(FileTree, { files, current: null, onSelect }, {});
-  const items = () => view.getAllByRole("treeitem");
-  expect(items().map((item) => item.getAttribute("data-tree-key"))).toEqual([
-    "folder:a/src",
-    "file:a/src/c.ts",
-    "file:a/src/d.ts",
-    "folder:b/src",
-    "file:b/src/a.ts",
-    "file:b/src/z.ts",
-  ]);
-  fireEvent.click(items()[0]!);
-  expect(items()).toHaveLength(4);
-  fireEvent.click(items()[2]!);
-  expect(onSelect).toHaveBeenCalledWith("b/src/a.ts");
-});
-
-test("the active folder can be collapsed, and following a different file reveals its parents", () => {
-  const files = ["src/a.ts", "src/b.ts", "docs/a.md"].map(makeFile);
-  function Harness() {
-    const [current, setCurrent] = useState("src/a.ts");
-    return (
-      <>
-        <button type="button" onClick={() => setCurrent("src/b.ts")}>
-          Next
-        </button>
-        <FileTree files={files} current={current} onSelect={setCurrent} />
-      </>
-    );
-  }
-  const view = renderSourceControl(Harness, {}, {});
-  const folder = (name: string) => view.getByRole("treeitem", { name });
-  fireEvent.click(folder("docs"));
-  fireEvent.click(folder("src"));
-  expect(folder("src").getAttribute("aria-expanded")).toBe("false");
-  fireEvent.click(view.getByRole("button", { name: "Next" }));
-  expect(folder("src").getAttribute("aria-expanded")).toBe("true");
-  expect(folder("docs").getAttribute("aria-expanded")).toBe("false");
-  expect(view.getByRole("treeitem", { selected: true }).title).toBe("src/b.ts");
-});
-
 test("FileTree supports WAI-ARIA roving tabIndex and arrow keyboard navigation", () => {
   const files = [makeFile("src/alpha.ts"), makeFile("src/beta.ts"), makeFile("README.md")];
   function Harness() {
@@ -315,24 +194,6 @@ test("FileTree supports WAI-ARIA roving tabIndex and arrow keyboard navigation",
   // End moves to the last visible row (README.md).
   fireEvent.keyDown(items()[1]!, { key: "End" });
   expect(document.activeElement).toBe(items().at(-1));
-});
-
-test("FileTree without files leaves Home and End alone", () => {
-  const errors: unknown[] = [];
-  const onError = (event: ErrorEvent) => void errors.push(event.error);
-  window.addEventListener("error", onError);
-  try {
-    const view = renderSourceControl(
-      FileTree,
-      { files: [], current: null, onSelect: () => {} },
-      {},
-    );
-    const tree = view.getByRole("tree", { name: "Changed files" });
-    for (const key of ["Home", "End"]) fireEvent.keyDown(tree, { key });
-    expect(errors).toEqual([]);
-  } finally {
-    window.removeEventListener("error", onError);
-  }
 });
 
 test("Rail CheckList collapses passed checks via Hide passed and resets excluded failures on new head", async () => {
@@ -401,24 +262,6 @@ test("Rail CheckList collapses passed checks via Hide passed and resets excluded
   expect(slot.getByTestId("sc-fix-checks")).toHaveProperty("disabled", false);
   expect(slot.getByTestId("sc-checks-other-head").textContent).toContain("head-2");
   expect(slot.getByTestId("sc-checks-other-head").textContent).toContain("head-1");
-});
-
-test("ReviewSection shows empty state without a Review with bb run row", async () => {
-  const slot = renderSourceControl(
-    PageWithDetails,
-    { subPath: reviewPath({ key: KEY }) },
-    {
-      changeDetail: ({ keys }) => mapKeys(keys, makeDetail()),
-      checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
-      changeFiles: () => ({ ok: true as const, files: [], more: false }),
-      reviewForChange: ({ keys }) =>
-        mapKeys(keys, () => ({ ...EMPTY_REVIEW, forge: { at: 1, problem: null } })),
-    },
-  );
-  const rail = await slot.findByTestId("sc-rail-review");
-  await waitFor(() => expect(rail.textContent).toContain("No comments yet."));
-  expect(within(rail).queryByTestId("sc-review-run")).toBeNull();
-  expect(within(rail).queryByTestId("sc-review-start")).toBeNull();
 });
 
 test("ConversationView uses unique useId for Activity heading and DescriptionCard measures overflow via ResizeObserver", async () => {

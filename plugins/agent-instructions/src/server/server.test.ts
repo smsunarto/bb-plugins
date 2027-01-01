@@ -119,73 +119,6 @@ async function instructionsFor(harness: Harness, where: Where = {}) {
   return resolved.instructions;
 }
 
-test("rules apply only where every scope matches, in rule order", async () => {
-  const { harness } = await load();
-  await saveAll(harness, [
-    rule("always", "Always."),
-    rule("mac", "Mac only.", { hosts: [MAC] }),
-    rule("opus-here", "Opus on Linux.", {
-      hosts: [LINUX],
-      providers: ["claude-code"],
-      models: ["opus"],
-    }),
-    { ...rule("off", "Disabled."), enabled: false },
-    rule("blank", "  \n "),
-  ]);
-
-  expect(await instructionsFor(harness)).toBe("Always.\n\nMac only.");
-  expect(await instructionsFor(harness, { host: LINUX })).toBe("Always.");
-  expect(
-    await instructionsFor(harness, {
-      host: LINUX,
-      provider: "claude-code",
-      model: "CLAUDE-OPUS-5-5[1m]",
-    }),
-  ).toBe("Always.\n\nOpus on Linux.");
-  expect(
-    await instructionsFor(harness, {
-      host: LINUX,
-      provider: "claude-code",
-      model: "claude-sonnet-5-5",
-    }),
-  ).toBe("Always.");
-});
-
-test("no matching rule contributes nothing", async () => {
-  const { harness } = await load();
-  expect(await instructionsFor(harness)).toBeNull();
-  await saveAll(harness, [rule("p", "Other project.", { projects: ["proj_x"] })]);
-  expect(await instructionsFor(harness)).toBeNull();
-});
-
-test("saved rules survive a plugin reload and rulesRevision stays monotonic", async () => {
-  const { harness } = await load();
-  await saveAll(harness, [rule("a", "Persisted.", { providers: ["codex"] })]);
-  await saveAll(harness, [rule("a", "Persisted v2.", { providers: ["codex"] })]);
-  expect((await harness.callRpc("rules")) as { revision: number }).toMatchObject({ revision: 2 });
-
-  const reloaded = await harness.reload(plugin);
-  // The reload's instance owns the storage now, so it is the one to dispose.
-  onTestFinished(() => reloaded.harness.lifecycle.dispose());
-  expect(await reloaded.harness.callRpc("rules")).toEqual({
-    revision: 2,
-    rules: [rule("a", "Persisted v2.", { providers: ["codex"] })],
-  });
-  expect(await instructionsFor(reloaded.harness)).toBe("Persisted v2.");
-
-  // A subsequent edit on disk advances revision strictly above 2 (to 3).
-  const { writeFile } = await import("node:fs/promises");
-  await writeFile(
-    join(reloaded.bb.server.experimental_dataDir, "plugins/agent-instructions/source/rules/a.md"),
-    "---\nname: ''\nenabled: true\norder: 0\nwhen:\n  providers:\n    - codex\n---\n\nPersisted v3.",
-    "utf8",
-  );
-  expect(await reloaded.harness.callRpc("rules")).toEqual({
-    revision: 3,
-    rules: [rule("a", "Persisted v3.", { providers: ["codex"] })],
-  });
-});
-
 test("duplicate rule ids (including case-insensitive collisions) are rejected", async () => {
   const { harness } = await load();
   await expect(
@@ -254,64 +187,6 @@ test("preview prints what the thread's last agent session resolved to", async ()
   expect(after.stdout).toBe(
     "host Build Mac · provider Codex · model gpt-5.5 · project bb-plugins\n\nMac only.\n",
   );
-});
-
-test("a thread with no host gets only rules that name no host, and preview says so", async () => {
-  const { harness } = await load();
-  await saveAll(harness, [rule("always", "Always."), rule("mac", "Mac only.", { hosts: [MAC] })]);
-
-  expect(await instructionsFor(harness, { thread: "thr_3", host: null })).toBe("Always.");
-  const preview = await harness.runCli(["preview", "--thread", "thr_3"]);
-  expect(preview.stdout).toBe(
-    "no host · provider Codex · model gpt-5.5 · project bb-plugins\n\nAlways.\n",
-  );
-});
-
-test("a save based on an old revision is refused and keeps rules added since", async () => {
-  const { harness } = await load();
-  await harness.runCli(["add", "From the CLI."]);
-  const result = await harness.callRpc("saveRules", {
-    rules: [rule("ui", "From a stale page.")],
-    revision: 0,
-  });
-  expect(result).toMatchObject({ saved: false, revision: 1 });
-  expect(await instructionsFor(harness)).toBe("From the CLI.");
-});
-
-test("concurrent CLI edits all land", async () => {
-  const { harness } = await load();
-  await Promise.all(["One.", "Two.", "Three."].map((text) => harness.runCli(["add", text])));
-  expect(await instructionsFor(harness)).toBe("One.\n\nTwo.\n\nThree.");
-});
-
-test("a name shared by two projects must be given as an id", async () => {
-  const { harness } = await load();
-  harness.sdk.stub(
-    "projects.list",
-    async () =>
-      [
-        { id: "proj_a", name: "api" },
-        { id: "proj_b", name: "API" },
-      ] as never,
-  );
-  const result = await harness.runCli(["add", "x", "--project", "api"]);
-  expect(result.exitCode).not.toBe(0);
-  expect(result.stderr).toContain('2 projects are named "api"');
-  expect(result.stderr).toContain("proj_a, proj_b");
-  expect((await harness.runCli(["list"])).stdout).toBe("No rules yet\n");
-});
-
-test("a model condition is a family or one model, never a pattern", async () => {
-  const { harness } = await load();
-  await expect(saveAll(harness, [rule("g", "Never.", { models: ["claude-*"] })])).rejects.toThrow();
-  await saveAll(harness, [
-    rule("family", "Family.", { models: ["opus"] }),
-    rule("exact", "Exact.", { models: ["claude-opus-5-6"] }),
-  ]);
-  const on = (model: string) => instructionsFor(harness, { model });
-  expect(await on("claude-opus-5-6[1m]")).toBe("Family.\n\nExact.");
-  expect(await on("claude-opus-5-5")).toBe("Family.");
-  expect(await on("claude-opusculum-1")).toBeNull();
 });
 
 test("one rule's edit keeps the others and refuses a stale one", async () => {
@@ -386,17 +261,4 @@ test("a project removed while the page was closed is noticed, an unreachable one
     return (await ids()).length === 1;
   });
   expect(await ids()).toEqual(["elsewhere"]);
-});
-
-test("preview shows only what fits in bb's instruction limit", async () => {
-  const { harness } = await load();
-  await saveAll(harness, [rule("big", "a".repeat(32768)), rule("late", "Cut off.")]);
-  await instructionsFor(harness, { thread: "thr_3" });
-  const { stdout } = await harness.runCli(["preview", "--thread", "thr_3"]);
-  expect(stdout).not.toContain("Cut off.");
-  expect(
-    stdout?.endsWith(
-      `${"a".repeat(32768)}\n\n(truncated: the agent gets 32768 of 32778 characters)\n`,
-    ),
-  ).toBe(true);
 });

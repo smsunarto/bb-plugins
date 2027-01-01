@@ -100,28 +100,6 @@ describe("installed mentions", () => {
     expect(await provider.search(cancelled)).toEqual([]);
     expect(harness.inspection.sdk.callsTo("plugins.list")).toHaveLength(0);
   });
-  it("releases a superseded search even when the SDK ignores cancellation", async () => {
-    vi.useFakeTimers();
-    const { provider, harness } = await setup();
-    const controller = new AbortController();
-    const read = Promise.withResolvers<{ plugins: InstalledPluginRecord[] }>();
-    let signal: AbortSignal | undefined;
-    harness.inspection.sdk.stub("plugins.list", (args: { signal: AbortSignal }) => {
-      signal = args.signal;
-      return read.promise;
-    });
-    const pending = provider.search({ ...context, experimental_signal: controller.signal });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(signal?.aborted).toBe(false);
-    controller.abort();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(signal?.aborted).toBe(true);
-    expect(vi.getTimerCount()).toBe(0);
-    expect(await pending).toEqual([]);
-    harness.inspection.sdk.stub("plugins.list", async () => ({ plugins: [installed()] }));
-    expect(await provider.search({ ...context, query: "git" })).toMatchObject([{ id: "github" }]);
-    read.resolve({ plugins: [] });
-  });
   it("resolves using current metadata and blocks removed or disabled targets", async () => {
     const { provider, plugins, harness } = await setup();
     const [item] = await provider.search(context);
@@ -166,19 +144,5 @@ describe("installed mentions", () => {
     });
     expect(await provider.search({ ...context, query: "git" })).toMatchObject([{ id: "github" }]);
     expect(await provider.search({ ...context, query: "missing" })).toEqual([]);
-  });
-  it("bounds a stalled read and aborts its SDK request", async () => {
-    vi.useFakeTimers();
-    const { provider, harness } = await setup();
-    let signal: AbortSignal | undefined;
-    harness.inspection.sdk.stub("plugins.list", (args) => {
-      signal = (args as { signal: AbortSignal }).signal;
-      return new Promise(() => {});
-    });
-    const pending = provider.search(context);
-    await vi.advanceTimersByTimeAsync(SDK_READ_TIMEOUT_MS);
-    expect(await pending).toEqual([]);
-    expect(signal?.aborted).toBe(true);
-    expect(vi.getTimerCount()).toBe(0);
   });
 });

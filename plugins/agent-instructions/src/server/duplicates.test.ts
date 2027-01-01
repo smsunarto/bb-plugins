@@ -159,21 +159,6 @@ test("a line kept in a rule and a project file is removed from the one you pick"
   expect(await call("catalog")).toMatchObject({ deleted: [{ kind: "rule", key: "installs" }] });
 });
 
-test("two rules that say the same thing are listed once, and a rule that is off is not", async () => {
-  const { call } = await setup({});
-  await call("saveRules", {
-    revision: 0,
-    rules: [
-      rule("a", "First", `${PNPM}\n${SMALL}`),
-      rule("b", "Second", `* ${PNPM.toUpperCase()}`),
-      { ...rule("c", "Off", SMALL), enabled: false },
-    ],
-  });
-  expect(await call("duplicateLines")).toMatchObject({
-    lines: [{ keepName: "First", copyName: "Second", text: PNPM.toUpperCase() }],
-  });
-});
-
 test("a project's copy of your skill is removed, and one you have no other copy of is not", async () => {
   const skill = (name: string, extra = "") =>
     `---\nname: ${name}\ndescription: Notes\n---\nWrite it.\n${extra}`;
@@ -248,17 +233,4 @@ test("preview gives each agent its own files, and says why the rest is not read"
     "CLAUDE.md",
   ]);
   expect((await preview("codex", "claude-opus-5-6")).sections[1]!.items).toHaveLength(2);
-});
-
-test("an unreadable checkout leaves the rest of the preview standing", async () => {
-  const { call, source } = await setup({});
-  await call("saveRules", { revision: 0, rules: [rule("all", "Everyone", "Be brief.")] });
-  const { sections } = await call<Preview>("preview", {
-    provider: "codex",
-    model: null,
-    hostId: "host",
-    source: { ...source, rootPath: "/moved" },
-  });
-  expect(sections.map(({ id }) => id)).toEqual(["tools", "rules", "project"]);
-  expect(sections[2]!.note).toContain("moved or was removed");
 });

@@ -113,40 +113,6 @@ describe("inlineLocalAssets", () => {
     expect(output).toBe(`<img src="${PNG_URL}" alt="x">`);
   });
 
-  it("keeps references it cannot inline so they still load where the file route is reachable", async () => {
-    const big: LocalAsset = { bytes: Buffer.alloc(64), mimeType: "video/mp4" };
-    const files = workspace({ "small.png": PNG, "big.mp4": big });
-    const html = '<video src="big.mp4"></video><img src="small.png"><img src="missing.png">';
-
-    const output = await inlineLocalAssets(html, {
-      file: "index.html",
-      read: async (file) => {
-        if (file === "missing.png") throw new Error("file not found");
-        return files.read(file);
-      },
-      maxBytes: 32,
-    });
-
-    expect(output).toBe(
-      `<video src="big.mp4"></video><img src="${PNG_URL}"><img src="missing.png">`,
-    );
-  });
-
-  it("survives a stylesheet import cycle", async () => {
-    const files = workspace({
-      "a.css": '@import "b.css";',
-      "b.css": '@import "a.css";',
-    });
-
-    const output = await inlineLocalAssets('<link href="a.css" rel="stylesheet">', {
-      file: "index.html",
-      read: files.read,
-    });
-
-    expect(output).toMatch(/^<link href="data:text\/css;[^"]+" rel="stylesheet">$/);
-    expect(files.reads).toEqual(["a.css", "b.css"]);
-  });
-
   it("shares one read and byte charge across references to the same source", async () => {
     const files = workspace({ "one.css": "a{}" });
     const html = '<link href="one.css" rel="stylesheet"><img src="one.css">';
@@ -186,31 +152,5 @@ describe("inlineLocalAssets", () => {
     expect(new Set(reads).size).toBe(reads.length);
     expect(reads).toContain("child-s0.css");
     expect(output).toContain('href="s255.css"');
-  });
-
-  it("overlaps reads up to the read-ahead window and spends the budget in page order", async () => {
-    let inFlight = 0;
-    let peak = 0;
-    const html = Array.from({ length: 20 }, (_, index) => `<img src="${index}.png">`).join("");
-
-    const output = await inlineLocalAssets(html, {
-      file: "index.html",
-      read: async (file) => {
-        inFlight += 1;
-        peak = Math.max(peak, inFlight);
-        await new Promise((resolve) => setTimeout(resolve, file === "0.png" ? 20 : 1));
-        inFlight -= 1;
-        return PNG;
-      },
-      maxBytes: PNG.bytes.length * 3,
-    });
-
-    expect(peak).toBe(ASSET_READ_AHEAD + 1);
-    expect(output).toBe(
-      [
-        ...Array.from({ length: 3 }, () => `<img src="${PNG_URL}">`),
-        ...Array.from({ length: 17 }, (_, index) => `<img src="${index + 3}.png">`),
-      ].join(""),
-    );
   });
 });

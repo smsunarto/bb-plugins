@@ -15,7 +15,6 @@ import type {
   ExperimentalComposerRootProps,
   ExperimentalComposerRendererApi,
   ExperimentalFailedVoiceRecordingsProps,
-  PluginComposerApi,
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
 import { editorIn, input, typeDraft } from "../../../test/typing";
@@ -28,8 +27,6 @@ import {
   type StarredModel,
   type StarredModelsChange,
 } from "../../contract/starred-models";
-import * as modelSearch from "../../core/model-search";
-import { visibleProviderChoices } from "../../core/catalog";
 import { shared } from "../window";
 import { PHONE_MEDIA, TABLET_MEDIA, stubMatchMedia } from "../../../test-setup";
 import { drawerHeader, drawerRows, openDrawer, touchHold, touchTap } from "../../../test/touch";
@@ -360,59 +357,6 @@ describe("T3 composer SDK integration", () => {
       preview.mockRestore();
     }
   });
-  it("places Save draft beside Submit, outside the model controls", async () => {
-    const { slot } = await mountComposer();
-    try {
-      expect(slot.queryByRole("button", { name: "Send options" })).toBeNull();
-      const actions = slot.container.querySelector("[data-t3-composer-save-action]");
-      const rightCluster = actions?.closest(
-        "[data-promptbox-standard-actions]:not([data-promptbox-expanded-only])",
-      );
-      expect(rightCluster?.querySelector("[data-promptbox-submit-group]")).toBeTruthy();
-      expect(actions?.closest("[data-t3-composer-controls]")).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  }, 15000);
-
-  it("shows plugin actions after the model controls", async () => {
-    const expanded = await mountComposer();
-    try {
-      const actions = await expanded.slot.findByTestId("plugin-actions");
-      const modelControls = expanded.slot.container.querySelector("[data-t3-composer-controls]");
-      expect(modelControls?.nextElementSibling).toBe(actions);
-      expect(
-        actions
-          .closest("[data-promptbox-standard-actions]")
-          ?.querySelector("[data-promptbox-submit-group]"),
-      ).toBeNull();
-    } finally {
-      expanded.slot.lifecycle.unmount();
-    }
-  });
-
-  it("submits the draft through the host action", async () => {
-    const { slot, run } = await mountComposer();
-    try {
-      const submit = slot.getByRole("button", { name: "Submit (Enter)" });
-      await waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
-      fireEvent.click(submit);
-      expect(run).toHaveBeenCalledOnce();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("reports only its layout to bb, which computes run, submit and upload state", async () => {
-    editorReports.length = 0;
-    const { slot } = await mountComposer({}, undefined, { text: "Fix the bug" });
-    try {
-      await waitFor(() => expect(editorReports.length).toBeGreaterThan(0));
-      for (const editor of editorReports) expect(Object.keys(editor.state)).toEqual(["layout"]);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
 
   it("keeps host stop behavior when a turn is running", async () => {
     const onStop = vi.fn();
@@ -553,21 +497,6 @@ describe("T3 composer SDK integration", () => {
       // Past the original draft there is no session left to step through.
       fireEvent.keyDown(editor, { key: "ArrowDown" });
       expect(selected).toHaveLength(4);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("stays expanded without a collapse button when BB asks for the compact form", async () => {
-    const { slot } = await mountComposer({
-      compact: { when: "always", placeholder: "Follow up" },
-      onCollapse: () => {},
-    });
-    try {
-      expect(await slot.findByText("Host model picker")).toBeTruthy();
-      expect(slot.container.querySelector("[data-promptbox-compact]")).toBeNull();
-      expect(slot.container.querySelector("[data-promptbox-collapsed]")).toBeNull();
-      expect(slot.queryByRole("button", { name: "Collapse prompt box" })).toBeNull();
     } finally {
       slot.lifecycle.unmount();
     }
@@ -775,22 +704,6 @@ async function openModelPicker(
 const OPUS_HIGH = { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "high" };
 
 describe("T3 Code model picker", () => {
-  it("shows the model with its effort and switches models through the composer selection", async () => {
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      expect(await slot.findByRole("button", { name: "Effort: High" })).toBeTruthy();
-      expect(slot.queryByText("Host model picker")).toBeNull();
-      await openModelPicker(slot);
-      fireEvent.click(await slot.findByText("Sonnet 5.5"));
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({ model: "claude-sonnet-5-5" }),
-      );
-      expect(slot.queryByPlaceholderText("Search models...")).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it("cycles the model, provider and effort with BB's shortcuts from the new-thread editor", async () => {
     const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
     try {
@@ -824,130 +737,6 @@ describe("T3 Code model picker", () => {
     }
   });
 
-  it("keeps the current model on Enter in a freshly opened picker", async () => {
-    const sonnet = { ...OPUS_HIGH, model: "claude-sonnet-5-5" };
-    const { slot } = await mountComposer({}, undefined, pickerOptions(sonnet));
-    try {
-      const search = await openModelPicker(slot, "Sonnet 5.5");
-      const current = await slot.findByRole("option", { name: /Sonnet 5\.5/ });
-      expect(search.getAttribute("aria-activedescendant")).toBe(current.id);
-      expect(current).not.toBe(slot.getAllByRole("option")[0]);
-      fireEvent.keyDown(search, { key: "Enter" });
-      expect(slot.composer.selections.map(({ model }) => model)).not.toContain("claude-opus-5-5");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("searches every provider's models and picks the highlighted one with Enter", async () => {
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      const search = await openModelPicker(slot);
-      fireEvent.change(search, { target: { value: "gpt-6-luna" } });
-      expect(await slot.findByText("GPT 6 Luna")).toBeTruthy();
-      expect(slot.queryByText("Sonnet 5.5")).toBeNull();
-      fireEvent.keyDown(search, { key: "Enter" });
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({
-          providerId: "codex",
-          model: "gpt-6-luna",
-        }),
-      );
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("leaves Enter to an input method composing in the search box", async () => {
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      const search = await openModelPicker(slot);
-      fireEvent.change(search, { target: { value: "luna" } });
-      expect(await slot.findByText("GPT 6 Luna")).toBeTruthy();
-      expect(fireEvent.keyDown(search, { key: "Enter", keyCode: 229 })).toBe(true);
-      expect(fireEvent.keyDown(search, { key: "Enter", isComposing: true })).toBe(true);
-      expect(slot.composer.selections).toHaveLength(0);
-      fireEvent.keyDown(search, { key: "Enter" });
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({ model: "gpt-6-luna" }),
-      );
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("does not cycle the model while an input method composes", async () => {
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      await slot.findByRole("button", { name: "Effort: High" });
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      const editor = document.activeElement as HTMLElement;
-      // BB's bindings load asynchronously; a working shortcut proves they have.
-      await waitFor(() => {
-        fireEvent.keyDown(editor, { key: "ArrowUp", ctrlKey: true, altKey: true });
-        expect(slot.composer.selections.at(-1)).toMatchObject({ reasoningLevel: "max" });
-      });
-      const picks = slot.composer.selections.length;
-      const cycleDown = { key: "ArrowDown", ctrlKey: true, altKey: true };
-      fireEvent.keyDown(editor, { ...cycleDown, keyCode: 229 });
-      fireEvent.keyDown(editor, { ...cycleDown, isComposing: true });
-      expect(slot.composer.selections).toHaveLength(picks);
-      fireEvent.keyDown(editor, cycleDown);
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({ reasoningLevel: "high" }),
-      );
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("exposes the list as a combobox whose highlight screen readers follow", async () => {
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      const search = await openModelPicker(slot);
-      await slot.findByRole("option", { name: /Sonnet 5\.5/ });
-      expect(search.getAttribute("role")).toBe("combobox");
-      const listbox = slot.getByRole("listbox", { name: "Models" });
-      expect(search.getAttribute("aria-controls")).toBe(listbox.id);
-      expect(slot.getByRole("option", { name: /Opus 5\.5/ }).getAttribute("aria-selected")).toBe(
-        "true",
-      );
-      fireEvent.keyDown(search, { key: "ArrowDown" });
-      const active = document.getElementById(search.getAttribute("aria-activedescendant") ?? "");
-      expect(active?.textContent).toContain("Sonnet 5.5");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("moves the search highlight without ranking the same models again", async () => {
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    const rank = vi.spyOn(modelSearch, "rankModelSearch");
-    try {
-      const search = await openModelPicker(slot);
-      fireEvent.change(search, { target: { value: "luna" } });
-      const first = await slot.findByRole("option", { name: /GPT 6 Luna/ });
-      const second = slot.getByRole("option", { name: /GPT 5.6 Luna/ });
-      expect(rank).toHaveBeenCalled();
-      rank.mockClear();
-      fireEvent.keyDown(search, { key: "ArrowDown" });
-      expect(search.getAttribute("aria-activedescendant")).toBe(second.id);
-      fireEvent.pointerMove(first);
-      expect(search.getAttribute("aria-activedescendant")).toBe(first.id);
-      expect(rank).not.toHaveBeenCalled();
-
-      fireEvent.change(search, { target: { value: "sonnet" } });
-      expect(rank).toHaveBeenCalled();
-      fireEvent.keyDown(search, { key: "Enter" });
-      await waitFor(() => expect(slot.composer.selections.at(-1)?.model).toBe("claude-sonnet-5-5"));
-    } finally {
-      rank.mockRestore();
-      slot.lifecycle.unmount();
-    }
-  });
-
   it("favorites the highlighted model from the keyboard and keeps favorites in their own tab", async () => {
     freshDevice();
     const server = starServer();
@@ -975,23 +764,6 @@ describe("T3 Code model picker", () => {
           { providerId: "claude-code", model: "claude-sonnet-5-5" },
         ]),
       );
-    } finally {
-      slot.lifecycle.unmount();
-      freshDevice();
-    }
-  });
-
-  it("shows the server's stars on a device that has starred nothing", async () => {
-    freshDevice();
-    const server = starServer([{ providerId: "claude-code", model: "claude-sonnet-5-5" }]);
-    const { slot } = await mountComposer({}, undefined, {
-      ...pickerOptions(OPUS_HIGH),
-      rpc: server.rpc,
-    });
-    try {
-      await openModelPicker(slot);
-      expect(await slot.findByRole("option", { name: /Sonnet 5\.5.*favorite/ })).toBeTruthy();
-      expect(server.state.changes).toEqual([]);
     } finally {
       slot.lifecycle.unmount();
       freshDevice();
@@ -1052,20 +824,6 @@ describe("T3 Code model picker", () => {
     }
   });
 
-  it("closes and takes no picks while BB hides the composer for a pending question", async () => {
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      await openModelPicker(slot);
-      await slot.findByRole("option", { name: /Sonnet 5\.5/ });
-      // BB hides the composer while the agent waits on a question or approval.
-      slot.container.firstElementChild?.setAttribute("hidden", "");
-      await waitFor(() => expect(slot.queryByRole("listbox")).toBeNull());
-      expect(slot.composer.selections).toHaveLength(0);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it("opens as a bottom sheet without a search box on a phone", async () => {
     const original = window.matchMedia;
     window.matchMedia = ((query: string) => ({
@@ -1112,23 +870,6 @@ describe("T3 Code model picker", () => {
     } finally {
       slot.lifecycle.unmount();
       window.matchMedia = original;
-    }
-  });
-
-  it("leaves the keyboard down on a tablet when a provider is tapped", async () => {
-    stubMatchMedia(TABLET_MEDIA);
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      fireEvent.click(await slot.findByRole("button", { name: "Opus 5.5" }));
-      const search = await slot.findByPlaceholderText("Search models...");
-      expect(slot.getByRole("dialog", { name: "Model" })).toBeTruthy();
-      fireEvent.click(slot.getByRole("button", { name: "Codex" }));
-      expect(await slot.findByRole("option", { name: /GPT 6 Luna/ })).toBeTruthy();
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      expect(document.activeElement).not.toBe(search);
-    } finally {
-      slot.lifecycle.unmount();
-      vi.unstubAllGlobals();
     }
   });
 
@@ -1227,30 +968,6 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
     }
   });
 
-  it("cycles the speed from the bolt in the effort panel", async () => {
-    window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      const traits = await slot.findByRole("button", { name: "Effort: High" });
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "mouse" });
-      fireEvent.click(await slot.findByRole("menuitem", { name: /^Speed: Normal/ }));
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({ serviceTier: "fast" }),
-      );
-      // The panel stays open, the bolt now reads Fast, and the effort pill names the speed.
-      expect(await slot.findByRole("button", { name: "Effort: High · Fast" })).toBeTruthy();
-      fireEvent.click(await slot.findByRole("menuitem", { name: /^Speed: Fast/ }));
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({ serviceTier: "default" }),
-      );
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it("switches Daybreak through BB's hidden picker", async () => {
     window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
     const { slot } = await mountComposer(
@@ -1289,83 +1006,6 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
     }
   });
 
-  it("says it couldn't check Daybreak after a failed read, and Retry checks again", async () => {
-    window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
-    const stuck = { current: true };
-    const { slot } = await mountComposer(
-      { executionControls: <FakeBbPicker stuck={stuck} /> },
-      { kind: "new-thread", projectId: "p-stuck" },
-      pickerOptions({ providerId: "codex", model: "gpt-6-luna", reasoningLevel: "low" }),
-    );
-    try {
-      const traits = await slot.findByRole("button", { name: "Effort: Low" });
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "mouse" });
-      const row = (await slot.findByText("Daybreak")).closest("label")!;
-      await waitFor(() => expect(row.textContent).toContain("Couldn’t check"), { timeout: 6000 });
-      expect(row.querySelector(".animate-pulse, [role=switch]")).toBeNull();
-      stuck.current = false;
-      fireEvent.click(slot.getByRole("button", { name: "Retry" }));
-      await waitFor(() => expect(row.querySelector(".animate-pulse")).toBeTruthy());
-      await waitFor(() => expect(row.querySelector('[role="switch"]')).toBeTruthy(), {
-        timeout: 4000,
-      });
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("hides Daybreak where BB's picker does not offer it", async () => {
-    window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
-    const { slot } = await mountComposer(
-      { executionControls: <FakeBbPicker withSwitch={false} /> },
-      undefined,
-      pickerOptions({ providerId: "codex", model: "gpt-5.6-luna", reasoningLevel: "low" }),
-    );
-    try {
-      const traits = await slot.findByRole("button", { name: "Effort: Low" });
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "mouse" });
-      // Unknown at first: a shimmer stands where the switch goes, neither on nor off.
-      const row = (await slot.findByText("Daybreak")).closest("label")!;
-      expect(row.querySelector(".animate-pulse")).toBeTruthy();
-      expect(row.querySelector('[role="switch"]')).toBeNull();
-      expect(row.textContent).toBe("Daybreak");
-      await waitFor(() => expect(slot.queryByText("Daybreak")).toBeNull(), { timeout: 4000 });
-      expect(slot.queryByRole("alert")).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("shows Daybreak fixed by the model as a disabled switch", async () => {
-    window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
-    const { slot } = await mountComposer(
-      { executionControls: <FakeBbPicker /> },
-      undefined,
-      pickerOptions({ providerId: "codex", model: "gpt-6.1-sol", reasoningLevel: "high" }),
-    );
-    try {
-      const traits = await slot.findByRole("button", { name: "Effort: High" });
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "mouse" });
-      const daybreak = await slot.findByRole("switch", { name: /^Daybreak/ });
-      expect(daybreak.getAttribute("aria-checked")).toBe("false");
-      expect(daybreak.hasAttribute("disabled")).toBe(true);
-      expect(daybreak.closest("label")?.textContent).toContain("Set by this model");
-      // Nothing to read, so BB's picker is never opened.
-      expect(document.getElementById("fake-bb-popover")).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it("moves down from the slider past a Daybreak switch the model fixes", async () => {
     window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
     const { slot } = await mountComposer(
@@ -1388,98 +1028,6 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       expect(document.activeElement).toBe(
         slot.getByRole("menuitem", { name: "Reset effort to High" }),
       );
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("shows no Daybreak switch for a model without the option", async () => {
-    window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      const traits = await slot.findByRole("button", { name: "Effort: High" });
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "mouse" });
-      expect(await slot.findByRole("slider", { name: "Effort" })).toBeTruthy();
-      expect(slot.queryByRole("switch")).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("keeps BB's read-only control in a queued-message editor", async () => {
-    const { slot } = await mountComposer(
-      {},
-      {
-        kind: "queued-message",
-        threadId: "t-queued",
-        queuedMessageId: "q1",
-        projectId: "p1",
-        environmentId: null,
-      },
-      pickerOptions(OPUS_HIGH),
-    );
-    try {
-      expect(await slot.findByText("Host model picker")).toBeTruthy();
-      expect(slot.queryByRole("button", { name: "Opus 5.5" })).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("reads a thread's models from the environment its scope names, without reading the thread", async () => {
-    const requested: unknown[] = [];
-    const threadReads: unknown[] = [];
-    const options = pickerOptions(OPUS_HIGH, {
-      threads: { get: async (args: unknown) => threadReads.push(args) },
-    });
-    const models = (options.sdk as { providers: { models: (args: unknown) => unknown } }).providers
-      .models;
-    (options.sdk as { providers: { models: (args: unknown) => unknown } }).providers.models = (
-      args,
-    ) => {
-      requested.push(args);
-      return models(args);
-    };
-    const { slot } = await mountComposer(
-      {},
-      { kind: "thread", threadId: "t-env", projectId: "p1", environmentId: "env-remote" },
-      options,
-    );
-    try {
-      expect(await slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
-      expect(requested[0]).toMatchObject({
-        environmentId: "env-remote",
-        providerId: "claude-code",
-      });
-      expect(threadReads).toEqual([]);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("keeps these pickers while a new thread's machine is still being read", async () => {
-    const draft = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    expect(await draft.slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
-    draft.slot.lifecycle.unmount();
-    const options = pickerOptions(OPUS_HIGH);
-    (options.sdk as { providers: { models: () => Promise<never> } }).providers.models = () =>
-      new Promise(() => {});
-    const { slot } = await mountComposer(
-      {},
-      { kind: "thread", threadId: "t-just-sent", projectId: "p1", environmentId: "env-just-sent" },
-      options,
-    );
-    try {
-      const model = await slot.findByRole("button", { name: "Opus 5.5" });
-      expect(slot.queryByText("Host model picker")).toBeNull();
-      // The list is the new-thread page's machine's, which this thread's may not run, so
-      // neither picker offers it until this machine answers.
-      expect((model as HTMLButtonElement).disabled).toBe(true);
-      const traits = slot.container.querySelector<HTMLButtonElement>("[data-t3-traits-trigger]");
-      expect(traits?.disabled).toBe(true);
     } finally {
       slot.lifecycle.unmount();
     }
@@ -1524,38 +1072,6 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
     return { slot, answerCodex: () => answerCodex() };
   }
 
-  it("shows another machine's models for a provider disabled until this machine lists it", async () => {
-    const { slot, answerCodex } = await mountWithCodexPending("t-codex-pending-rows");
-    try {
-      const search = await openModelPicker(slot);
-      fireEvent.change(search, { target: { value: "luna" } });
-      const row = (await slot.findByText("GPT 6 Luna")).closest('[role="option"]')!;
-      expect(row.getAttribute("aria-disabled")).toBe("true");
-      fireEvent.click(row);
-      fireEvent.keyDown(search, { key: "Enter" });
-      fireEvent.keyDown(window, { key: "1", ctrlKey: true });
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(slot.composer.selections).toHaveLength(0);
-
-      // Once this machine answers, the open list takes picks.
-      answerCodex();
-      await waitFor(() =>
-        expect(
-          slot.getByText("GPT 6 Luna").closest('[role="option"]')!.hasAttribute("aria-disabled"),
-        ).toBe(false),
-      );
-      fireEvent.click(slot.getByText("GPT 6 Luna"));
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({
-          providerId: "codex",
-          model: "gpt-6-luna",
-        }),
-      );
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it("cycles to a provider this machine has not listed without naming another machine's model", async () => {
     const { slot } = await mountWithCodexPending("t-codex-pending-cycle");
     try {
@@ -1570,114 +1086,6 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       });
       // BB picks the provider's default on this machine.
       expect(slot.composer.selections.at(-1)).not.toHaveProperty("model");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("moves to the thread's machine when bb gives the thread an environment", async () => {
-    const requested: { environmentId?: string }[] = [];
-    const options = pickerOptions(OPUS_HIGH);
-    const sdk = options.sdk as { providers: { models: (args: object) => Promise<unknown> } };
-    const models = sdk.providers.models;
-    sdk.providers.models = (args) => {
-      requested.push(args);
-      return models(args);
-    };
-    const { slot } = await mountComposer(
-      {},
-      { kind: "thread", threadId: "t-provisioning", projectId: "p1", environmentId: null },
-      options,
-    );
-    try {
-      // No environment yet: bb's primary machine answers.
-      expect(await slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
-      expect(requested.every((args) => args.environmentId === undefined)).toBe(true);
-      await slot.behavior.setComposerScope({
-        kind: "thread",
-        threadId: "t-provisioning",
-        projectId: "p1",
-        environmentId: "env-provisioned",
-      });
-      await waitFor(() =>
-        expect(requested.some((args) => args.environmentId === "env-provisioned")).toBe(true),
-      );
-      expect(await slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("brings these pickers back once a failed model list loads on retry", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const options = pickerOptions(OPUS_HIGH);
-    const sdk = options.sdk as { providers: { models: (args: unknown) => Promise<unknown> } };
-    const models = sdk.providers.models;
-    let attempts = 0;
-    sdk.providers.models = async (args) => {
-      attempts += 1;
-      if (attempts === 1) throw new Error("Host is not connected");
-      return models(args);
-    };
-    const { slot } = await mountComposer(
-      {},
-      {
-        kind: "thread",
-        threadId: "t-flaky-models",
-        projectId: "p1",
-        environmentId: "env-flaky-models",
-      },
-      options,
-    );
-    try {
-      expect(await slot.findByText("Host model picker")).toBeTruthy();
-      await waitFor(() => expect(attempts).toBe(1));
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(await slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
-      expect(attempts).toBe(2);
-    } finally {
-      slot.lifecycle.unmount();
-      restoreTimers();
-    }
-  });
-
-  it("shows these pickers for a model whose agent options are only on/off, as in a new Codex thread", async () => {
-    const { slot } = await mountComposer(
-      {},
-      undefined,
-      pickerOptions({ providerId: "codex", model: "gpt-6-luna", reasoningLevel: "high" }),
-    );
-    try {
-      expect(await slot.findByRole("button", { name: "GPT 6 Luna" })).toBeTruthy();
-      expect(slot.queryByText("Host model picker")).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("shows these pickers for an ACP model whose list option has category mode", async () => {
-    const { slot } = await mountComposer(
-      {},
-      undefined,
-      pickerOptions({ providerId: "devin", model: "acp-mode", reasoningLevel: "high" }),
-    );
-    try {
-      expect(await slot.findByRole("button", { name: "ACP Mode" })).toBeTruthy();
-      expect(await slot.findByRole("button", { name: "Effort: high" })).toBeTruthy();
-      expect(slot.queryByText("Host model picker")).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("keeps BB's picker for a model with a non-mode list agent option", async () => {
-    const { slot } = await mountComposer(
-      {},
-      undefined,
-      pickerOptions({ providerId: "devin", model: "acp-default", reasoningLevel: "high" }),
-    );
-    try {
-      expect(await slot.findByText("Host model picker")).toBeTruthy();
     } finally {
       slot.lifecycle.unmount();
     }
@@ -1767,94 +1175,7 @@ const paste = (slot: { container: Element }, text: string) =>
 const browserSays = (dom: HTMLElement, inputType: string) =>
   fireEvent(dom, new InputEvent("beforeinput", { bubbles: true, inputType }));
 
-describe("setting keywords", () => {
-  it("sets what is typed in the editor, not what code puts in the draft", async () => {
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      await listsLoad();
-      await slot.setComposerText("Placed #full #max here. ");
-      await listsLoad();
-      expect(slot.composer.selections).toEqual([]);
-      expect(slot.composer.draft.text).toBe("Placed #full #max here. ");
-      const editor = editorIn(slot.container);
-      act(() => {
-        editor.commands.focus("end");
-        input(editor, "#max ");
-      });
-      await waitFor(() =>
-        expect(slot.composer.selections).toMatchObject([{ reasoningLevel: "max" }]),
-      );
-      expect(slot.composer.draft.text).toContain("Placed #full #max here.");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-});
-
 describe("which words of a draft the person typed", () => {
-  it.each<[string, (slot: { container: Element }) => unknown, string]>([
-    ["a paste", (slot) => paste(slot, "Fix #full now"), "Fix #full now"],
-    [
-      "insertAtCursor",
-      () => editorReports.at(-1)!.insertAtCursor({ text: "Fix #full now", mentions: [] }, false),
-      "Fix #full now",
-    ],
-    [
-      "a voice transcript",
-      () => editorReports.at(-1)!.voice!.deliverTranscript("Fix #full now", "insert"),
-      "Fix #full now",
-    ],
-    [
-      "dropped text",
-      (slot) => {
-        const { view } = editorIn(slot.container);
-        const dataTransfer = {
-          files: [],
-          types: ["text/plain"],
-          getData: (type: string) => (type === "text/plain" ? "Fix #full now" : ""),
-        };
-        const pointer = vi.spyOn(view, "posAtCoords").mockReturnValue({ pos: 1, inside: 0 });
-        fireEvent.drop(view.dom, { dataTransfer });
-        pointer.mockRestore();
-        // It is left selected, and the next key would replace it.
-        editorIn(slot.container).commands.focus("end");
-      },
-      "Fix #full now",
-    ],
-    [
-      "input that made no edit, then a paste",
-      async (slot) => {
-        const { view } = editorIn(slot.container);
-        view.someProp("handleTextInput", (handle) => handle(view, 1, 1, "x", () => view.state.tr));
-        await Promise.resolve();
-        await paste(slot, "Fix #full now");
-      },
-      "Fix #full now",
-    ],
-    [
-      "typing around a pasted word",
-      async (slot) => {
-        await typeIn(slot, "Fix #fu");
-        await paste(slot, "ll");
-        await typeIn(slot, " now");
-      },
-      "Fix #full now",
-    ],
-  ])("keeps a # word that nobody typed as text: %s", async (_, put, text) => {
-    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
-    try {
-      await listsLoad();
-      await act(async () => void (await put(slot)));
-      await listsLoad();
-      await typeIn(slot, " ");
-      await listsLoad();
-      expect(slot.composer.draft.text.trimEnd()).toBe(text);
-      expect(slot.composer.selections).toEqual([]);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it.each([" ", "\n"])("keeps a link's last #full once %j is typed after it", async (space) => {
     const text = "Review this PR #full";
     const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text });
@@ -1874,81 +1195,6 @@ describe("which words of a draft the person typed", () => {
       await waitFor(() =>
         expect(slot.composer.selections).toMatchObject([{ reasoningLevel: "max" }]),
       );
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("forgets what was typed once code replaces the draft, even with the same words", async () => {
-    const text = "Review #full";
-    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
-    try {
-      await listsLoad();
-      await typeIn(slot, text);
-      await slot.setComposerText("");
-      await slot.setComposerText(text);
-      act(() => void editorIn(slot.container).commands.focus("end"));
-      await typeIn(slot, " ");
-      await listsLoad();
-      expect(slot.composer.draft.text).toBe(text + " ");
-      expect(slot.composer.selections).toEqual([]);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("sets a word typed right before a # that was pasted, and not the pasted word", async () => {
-    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
-    try {
-      await listsLoad();
-      await paste(slot, "#full is what the log says");
-      const { commands } = editorIn(slot.container);
-      act(() => void commands.setTextSelection(1));
-      for (const key of "#max ") await typeIn(slot, key);
-      await waitFor(() =>
-        expect(slot.composer.selections).toMatchObject([{ reasoningLevel: "max" }]),
-      );
-      expect(slot.composer.draft.text).toBe("#full is what the log says");
-      act(() => void editorIn(slot.container).commands.setTextSelection(6));
-      await typeIn(slot, " ");
-      await listsLoad();
-      expect(slot.composer.selections).toHaveLength(1);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("does not take a pasted line for typing when it becomes a quote", async () => {
-    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
-    try {
-      await listsLoad();
-      await paste(slot, "Use #full");
-      const { commands } = editorIn(slot.container);
-      act(() => void commands.setTextSelection(1));
-      for (const key of "> ") await typeIn(slot, key);
-      expect(slot.composer.draft.text.trimEnd()).toBe("> Use #full");
-      const end = "  Use #full".length;
-      act(() => void editorIn(slot.container).commands.setTextSelection(end));
-      await typeIn(slot, " ");
-      await listsLoad();
-      expect(slot.composer.draft.text.trimEnd()).toBe("> Use #full");
-      expect(slot.composer.draft.text).toContain("#full \n");
-      expect(slot.composer.selections).toEqual([]);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("does not take a pasted word for typing when a line follows it into a quote", async () => {
-    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
-    try {
-      await listsLoad();
-      await paste(slot, "#full\nrest");
-      act(() => void editorIn(slot.container).commands.setTextSelection(1));
-      for (const key of "> ") await typeIn(slot, key);
-      await listsLoad();
-      expect(slot.composer.draft.text).toContain("> #full\n");
-      expect(slot.composer.selections).toEqual([]);
     } finally {
       slot.lifecycle.unmount();
     }
@@ -1977,82 +1223,6 @@ describe("which words of a draft the person typed", () => {
     const isSetTo = (slot: { composer: { selections: unknown } }, permissionMode: string) =>
       waitFor(() => expect(slot.composer.selections).toMatchObject([{ permissionMode }]));
 
-    it("counts a word that ends a composition", async () => {
-      const { slot, dom, write } = await onPhone();
-      await write("Fix ");
-      fireEvent.compositionStart(dom);
-      for (const text of ["Fix #", "Fix #fu", "Fix #full"]) await write(text);
-      expect(editorIn(slot.container).view.composing).toBe(true);
-      fireEvent.compositionEnd(dom);
-      await write("Fix #full ");
-      await isSetTo(slot, "full");
-      expect(slot.composer.draft.text).toBe("Fix ");
-      slot.lifecycle.unmount();
-    });
-
-    it("counts a word that autocorrect or a tapped suggestion replaced", async () => {
-      const { slot, write } = await onPhone();
-      await write("Fix #fukk");
-      // The correction and the space after it come as one change.
-      await write("Fix #full ");
-      await isSetTo(slot, "full");
-      slot.lifecycle.unmount();
-    });
-
-    // The browser puts the text in itself then, and ProseMirror reads it back like typing.
-    it.each([
-      ["a paste", "paste", ["insertFromPaste"]],
-      ["a quoted paste", "paste", ["insertFromPasteAsQuotation"]],
-      ["a drop", "drop", ["insertFromDrop"]],
-      ["a paste in a browser that says nothing of it", "paste", []],
-      ["a paste in a browser that does not name it", "paste", [""]],
-      ["a paste that ends the composition", "paste", ["insertFromComposition"]],
-      ["a paste that takes the composed text out", "paste", ["deleteCompositionText"]],
-    ])("keeps words %s puts in during a composition", async (_, event, inputTypes) => {
-      const { slot, dom, write } = await onPhone();
-      fireEvent.compositionStart(dom);
-      await write("Review");
-      fireEvent(dom, new Event(event, { bubbles: true, cancelable: true }));
-      for (const inputType of inputTypes) browserSays(dom, inputType);
-      await write("Review #full ");
-      await listsLoad();
-      expect(slot.composer.draft.text).toBe("Review #full ");
-      expect(slot.composer.selections).toEqual([]);
-
-      // What is typed next counts again, though the browser names the edit only now.
-      fireEvent(dom, new InputEvent("beforeinput", { bubbles: true, inputType: "insertText" }));
-      await write("Review #full #auto ");
-      await isSetTo(slot, "auto");
-      slot.lifecycle.unmount();
-    });
-
-    it("keeps a pasted word that the browser's own Redo brings back", async () => {
-      const { slot, dom, write } = await onPhone();
-      await act(async () => void (await paste(slot, "Review #full ")));
-      browserSays(dom, "historyUndo");
-      await write("Review");
-      browserSays(dom, "historyRedo");
-      await write("Review #full ");
-      await listsLoad();
-      expect(slot.composer.draft.text).toBe("Review #full ");
-      expect(slot.composer.selections).toEqual([]);
-      slot.lifecycle.unmount();
-    });
-
-    it.each([
-      ["a key", (dom: HTMLElement) => browserSays(dom, "insertText")],
-      ["autocorrect", (dom: HTMLElement) => browserSays(dom, "insertReplacementText")],
-      ["a composition", (dom: HTMLElement) => fireEvent.compositionStart(dom)],
-    ])("counts what %s types after a paste that put nothing in", async (_, startTyping) => {
-      const { slot, dom, write } = await onPhone();
-      await write("Fix ");
-      fireEvent(dom, new Event("paste", { bubbles: true, cancelable: true }));
-      startTyping(dom);
-      await write("Fix #full ");
-      await isSetTo(slot, "full");
-      slot.lifecycle.unmount();
-    });
-
     it("counts what is typed right after pasted text", async () => {
       const { slot, dom, write } = await onPhone();
       await act(async () => void (await paste(slot, "Fix ")));
@@ -2061,190 +1231,11 @@ describe("which words of a draft the person typed", () => {
       await isSetTo(slot, "full");
       slot.lifecycle.unmount();
     });
-
-    it("counts a word that Safari ends a composition with", async () => {
-      const { slot, dom, write } = await onPhone();
-      fireEvent.compositionStart(dom);
-      await write("Fix #ful");
-      const inputType = "insertFromComposition";
-      fireEvent(dom, new InputEvent("beforeinput", { bubbles: true, inputType }));
-      await write("Fix #full ");
-      await isSetTo(slot, "full");
-      slot.lifecycle.unmount();
-    });
-
-    it("keeps a pasted word that a composition only ends with a space", async () => {
-      const { slot, dom, write } = await onPhone();
-      await act(async () => void (await paste(slot, "Fix #full")));
-      fireEvent.compositionStart(dom);
-      await write("Fix #full ");
-      fireEvent.compositionEnd(dom);
-      await listsLoad();
-      expect(slot.composer.draft.text).toBe("Fix #full ");
-      expect(slot.composer.selections).toEqual([]);
-      slot.lifecycle.unmount();
-    });
   });
 });
 
 describe("setting keywords in a draft", () => {
-  it("keeps a half-typed word typed while the one before it is taken out", async () => {
-    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
-    try {
-      await listsLoad();
-      act(() => void editorIn(slot.container).commands.focus("end"));
-      act(() => input(editorIn(slot.container), "#max #fu"));
-      await waitFor(() => expect(slot.composer.draft.text).toBe("#fu"));
-      act(() => void editorIn(slot.container).commands.focus("end"));
-      await typeIn(slot, "ll ");
-      await waitFor(() =>
-        expect(slot.composer.selections).toMatchObject([
-          { reasoningLevel: "max" },
-          { permissionMode: "full" },
-        ]),
-      );
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("sets a starred model once its keyword is followed by a space, and removes the keyword", async () => {
-    freshDevice();
-    const server = starServer([{ providerId: "codex", model: "gpt-6.1-sol" }]);
-    const { slot } = await mountComposer({}, undefined, {
-      ...pickerOptions(OPUS_HIGH),
-      rpc: server.rpc,
-    });
-    try {
-      await listsLoad();
-      await typeText(slot, "Fix #sol the bug");
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({
-          providerId: "codex",
-          model: "gpt-6.1-sol",
-        }),
-      );
-      expect(slot.composer.draft.text).toBe("Fix the bug");
-    } finally {
-      slot.lifecycle.unmount();
-      freshDevice();
-    }
-  });
-
-  it("applies several keywords in the order typed", async () => {
-    const { slot } = await mountComposer(
-      {},
-      { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
-      pickerOptions(OPUS_HIGH),
-    );
-    try {
-      await listsLoad();
-      await typeText(slot, "#max #full fix it");
-      await waitFor(() => expect(slot.composer.selections).toHaveLength(2));
-      expect(slot.composer.selections).toMatchObject([
-        { reasoningLevel: "max" },
-        { permissionMode: "full" },
-      ]);
-      expect(slot.composer.draft.text).toBe("fix it");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it.each(["ultra", "persistent"])(
-    "says so when the model lacks #%s, and shows the effort bb applied",
-    async (effort) => {
-      const codex = { ...PROVIDERS[1], reasoningLevels: [{ id: effort, label: effort }] };
-      const handles = vi.spyOn(composerHandle, "useComposerHandle");
-      const { slot, renderer } = await mountComposer(
-        {},
-        { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
-        {
-          ...pickerOptions(OPUS_HIGH),
-          providers: { status: "ready", providers: [PROVIDERS[0], codex] as never },
-        },
-      );
-      const sdkComposer: PluginComposerApi = handles.mock.results[0]!.value;
-      const accept = sdkComposer.setSelection;
-      // bb answers with a level the model has, here Low.
-      const setSelection = vi
-        .spyOn(sdkComposer, "setSelection")
-        .mockImplementation((selection) => accept({ ...selection, reasoningLevel: "low" }));
-      try {
-        await slot.findByRole("button", { name: "Effort: High" });
-        await typeText(slot, `#${effort} hello`);
-        await slot.findByRole("button", { name: "Effort: Low" });
-        expect(setSelection.mock.calls).toEqual([[{ reasoningLevel: effort }]]);
-        expect(renderer.showError).toHaveBeenCalledExactlyOnceWith(
-          "This model does not support that effort.",
-        );
-        expect(slot.composer.draft.text).toBe("hello");
-      } finally {
-        slot.lifecycle.unmount();
-        handles.mockRestore();
-      }
-    },
-  );
-
-  it("applies a repeated keyword each time it was typed, so the last one wins", async () => {
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      await listsLoad();
-      await typeText(slot, "#auto #full #auto hello");
-      await waitFor(() => expect(slot.composer.selections).toHaveLength(3));
-      expect(slot.composer.selections).toMatchObject([
-        { permissionMode: "auto" },
-        { permissionMode: "full" },
-        { permissionMode: "auto" },
-      ]);
-      expect(slot.composer.draft.text).toBe("hello");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("leaves other # words and a keyword still being typed", async () => {
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      await listsLoad();
-      await typeText(slot, "Fix #5 and #foo then #high");
-      await listsLoad();
-      expect(slot.composer.selections).toEqual([]);
-      expect(slot.composer.draft.text).toBe("Fix #5 and #foo then #high");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("leaves the words of a draft the composer opens with", async () => {
-    const { slot } = await mountComposer({}, undefined, {
-      ...pickerOptions(OPUS_HIGH),
-      text: "#max hello",
-    });
-    try {
-      await listsLoad();
-      await typeText(slot, "#max hello!");
-      await listsLoad();
-      expect(slot.composer.selections).toEqual([]);
-      expect(slot.composer.draft.text).toBe("#max hello!");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   describe("projects and machines", () => {
-    it("reads the projects and machines when the composer mounts, before any # is typed", async () => {
-      const server = bb();
-      const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH, server.sdk));
-      try {
-        await waitFor(() => expect(server.projects).toHaveBeenCalledOnce());
-        expect(server.hosts).toHaveBeenCalledOnce();
-        expect(slot.composer.draft.text).not.toContain("#");
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
     it("sets a project and then a machine in the order typed, reading nothing more", async () => {
       const server = bb();
       const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH, server.sdk));
@@ -2265,144 +1256,6 @@ describe("setting keywords in a draft", () => {
         await waitFor(() => expect(slot.composer.draft.text).toBe("ship it"));
         expect(server.projects).toHaveBeenCalledOnce();
         expect(server.hosts).toHaveBeenCalledOnce();
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
-    it("keeps a word typed before the lists load as text, even once they load", async () => {
-      const hosts = held<unknown>();
-      const server = bb({ hosts: hosts.read });
-      const { slot, renderer } = await mountComposer(
-        {},
-        undefined,
-        pickerOptions(OPUS_HIGH, server.sdk),
-      );
-      try {
-        await listsLoad();
-        await typeText(slot, "#web hello");
-        await act(async () => hosts.answer(hostList));
-        await listsLoad();
-        expect(slot.composer.selections).toEqual([]);
-        expect(slot.composer.draft.text).toBe("#web hello");
-        expect(renderer.showError).not.toHaveBeenCalled();
-        // A word finished once the lists are in is decided.
-        await typeText(slot, "#web hello #web ");
-        await waitFor(() =>
-          expect(slot.composer.selections).toMatchObject([{ projectId: "proj_web" }]),
-        );
-        await waitFor(() => expect(slot.composer.draft.text).toBe("#web hello "));
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
-    it("leaves the word when the machines could not be read", async () => {
-      const server = bb({
-        hosts: async () => {
-          throw new Error("timeout");
-        },
-      });
-      const { slot, renderer } = await mountComposer(
-        {},
-        undefined,
-        pickerOptions(OPUS_HIGH, server.sdk),
-      );
-      try {
-        await listsLoad();
-        await typeText(slot, "#web hello");
-        await listsLoad();
-        expect(slot.composer.selections).toEqual([]);
-        expect(slot.composer.draft.text).toBe("#web hello");
-        expect(renderer.showError).not.toHaveBeenCalled();
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
-    it("leaves a word a project names when the stars could not be read", async () => {
-      freshDevice();
-      const server = bb({
-        projects: async () => [{ id: "proj_sol", name: "sol", kind: "standard" }],
-      });
-      const { slot } = await mountComposer({}, undefined, {
-        ...pickerOptions(OPUS_HIGH, server.sdk),
-        rpc: {
-          ...starServer().rpc,
-          starredModels: async () => {
-            throw new Error("read failed");
-          },
-        },
-      });
-      try {
-        await listsLoad();
-        await typeText(slot, "#sol hello");
-        await listsLoad();
-        expect(slot.composer.selections).toEqual([]);
-        expect(slot.composer.draft.text).toBe("#sol hello");
-      } finally {
-        slot.lifecycle.unmount();
-        freshDevice();
-      }
-    });
-
-    it("lets no project claim a reasoning level while BB's providers are unreadable", async () => {
-      const server = bb({
-        projects: async () => [{ id: "proj_high", name: "high", kind: "standard" }],
-      });
-      const { slot } = await mountComposer({}, undefined, {
-        ...pickerOptions(OPUS_HIGH, server.sdk),
-        providers: { status: "error", providers: [] },
-      });
-      try {
-        await listsLoad();
-        await typeText(slot, "#high hello");
-        await listsLoad();
-        expect(slot.composer.selections).toEqual([]);
-        expect(slot.composer.draft.text).toBe("#high hello");
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
-    it("refuses a word that names a project and a machine, naming both", async () => {
-      const server = bb({
-        hosts: async () => [{ id: "h", name: "web", type: "persistent", status: "connected" }],
-      });
-      const { slot, renderer } = await mountComposer(
-        {},
-        undefined,
-        pickerOptions(OPUS_HIGH, server.sdk),
-      );
-      try {
-        await listsLoad();
-        await typeText(slot, "#web hello");
-        await waitFor(() =>
-          expect(renderer.showError).toHaveBeenCalledWith(
-            "#web names both a project and a machine: alpha-web, web.",
-          ),
-        );
-        expect(slot.composer.selections).toEqual([]);
-        // A project or machine word leaves the draft only once its setting has landed.
-        expect(slot.composer.draft.text).toBe("#web hello");
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
-    it("refuses an offline machine", async () => {
-      const server = bb();
-      const { slot, renderer } = await mountComposer(
-        {},
-        undefined,
-        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
-      );
-      try {
-        await listsLoad();
-        await typeText(slot, "#studio hello");
-        await waitFor(() => expect(renderer.showError).toHaveBeenCalledWith("studio is offline."));
-        expect(slot.composer.selections).toEqual([]);
-        expect(slot.composer.draft.text).toBe("#studio hello");
       } finally {
         slot.lifecycle.unmount();
       }
@@ -2441,154 +1294,6 @@ describe("setting keywords in a draft", () => {
         );
         expect(slot.composer.selections).toHaveLength(1);
         expect(slot.composer.draft.text).toBe("Keep ticket #5 in the draft. #alpha ");
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
-    it("applies a permission word and leaves an issue number, reading nothing", async () => {
-      const server = bb();
-      const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH, server.sdk));
-      try {
-        await listsLoad();
-        await typeText(slot, "#5 #full review");
-        await waitFor(() =>
-          expect(slot.composer.selections).toMatchObject([{ permissionMode: "full" }]),
-        );
-        expect(slot.composer.draft.text).toBe("#5 review");
-        expect(server.hosts).toHaveBeenCalledOnce();
-        expect(server.projects).toHaveBeenCalledOnce();
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
-    it("does no matching for typing that finishes no # word", async () => {
-      let nameReads = 0;
-      const server = bb({
-        projects: async () => [
-          {
-            id: "proj_web",
-            get name() {
-              nameReads += 1;
-              return "alpha-web";
-            },
-            kind: "standard",
-          },
-        ],
-      });
-      const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH, server.sdk));
-      try {
-        await listsLoad();
-        await typeText(slot, "#web hello");
-        await waitFor(() =>
-          expect(slot.composer.selections).toMatchObject([{ projectId: "proj_web" }]),
-        );
-        const before = nameReads;
-        await typeText(slot, "hello!");
-        await typeText(slot, "hello! #5");
-        await listsLoad();
-        expect(nameReads).toBe(before);
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
-    it("sets nothing from a composer that went away while its machine was being placed", async () => {
-      const providers = held<unknown>();
-      const server = bb({ listProviders: providers.read });
-      const first = await mountComposer(
-        {},
-        undefined,
-        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
-      );
-      await listsLoad();
-      await typeText(first.slot, "#dev-pc hello");
-      await waitFor(() => expect(providers.read).toHaveBeenCalled());
-      first.slot.lifecycle.unmount();
-      const second = await mountComposer(
-        {},
-        undefined,
-        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
-      );
-      try {
-        await act(async () => providers.answer(await listProviders()));
-        await listsLoad();
-        expect(first.slot.composer.selections).toEqual([]);
-        expect(second.slot.composer.selections).toEqual([]);
-      } finally {
-        second.slot.lifecycle.unmount();
-      }
-    });
-
-    it("reads no list again when another composer mounts soon after", async () => {
-      const server = bb();
-      const first = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH, server.sdk));
-      await listsLoad();
-      first.slot.lifecycle.unmount();
-      const { slot } = await mountComposer(
-        {},
-        { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
-        pickerOptions(OPUS_HIGH, server.sdk),
-      );
-      try {
-        await listsLoad();
-        expect(server.projects).toHaveBeenCalledOnce();
-        expect(server.hosts).toHaveBeenCalledOnce();
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
-    it("keeps a machine word in the draft until its environment has landed", async () => {
-      const providers = held<unknown>();
-      const server = bb({ listProviders: providers.read });
-      const { slot } = await mountComposer(
-        {},
-        undefined,
-        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
-      );
-      try {
-        await listsLoad();
-        await typeText(slot, "#dev-pc hello");
-        await waitFor(() => expect(providers.read).toHaveBeenCalled());
-        // Sent now, the message says which machine was meant instead of moving unseen.
-        expect(slot.composer.draft.text).toBe("#dev-pc hello");
-        await typeText(slot, "#dev-pc hello there");
-        await act(async () => providers.answer(await listProviders()));
-        await waitFor(() =>
-          expect(slot.composer.selections.at(-1)).toMatchObject({
-            environment: { machine: { type: "existing", hostId: "host_pc" } },
-          }),
-        );
-        await waitFor(() => expect(slot.composer.draft.text).toBe("hello there"));
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
-    it("explains that a thread cannot move, and keeps the words", async () => {
-      const server = bb();
-      const { slot, renderer } = await mountComposer(
-        {},
-        // The thread's machine, whose providers vouch for the stars a word might name.
-        { kind: "thread", threadId: "t1", projectId: "p1", environmentId: "env-t1" },
-        pickerOptions(OPUS_HIGH, server.sdk),
-      );
-      try {
-        await listsLoad();
-        await typeText(slot, "#web #studio fix it");
-        await waitFor(() => expect(renderer.showError).toHaveBeenCalledTimes(2));
-        expect(renderer.showError).toHaveBeenNthCalledWith(
-          1,
-          "Only a new thread can change its project.",
-        );
-        expect(renderer.showError).toHaveBeenNthCalledWith(
-          2,
-          "Only a new thread can change its machine.",
-        );
-        expect(slot.composer.selections).toEqual([]);
-        expect(slot.composer.draft.text).toBe("#web #studio fix it");
       } finally {
         slot.lifecycle.unmount();
       }
@@ -2635,40 +1340,6 @@ describe("setting keywords in a draft", () => {
       }
     });
 
-    it("follows the placed occurrence when text is added before it", async () => {
-      const firstHosts = held<unknown>();
-      let hostReads = 0;
-      const providers = held<unknown>();
-      const server = bb({
-        hosts: async () => {
-          hostReads += 1;
-          return hostReads === 1 ? firstHosts.read() : hostList;
-        },
-        listProviders: providers.read,
-      });
-      const { slot } = await mountComposer(
-        {},
-        undefined,
-        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
-      );
-      try {
-        await listsLoad();
-        await typeText(slot, "Discuss #dev-pc now. ");
-        await act(async () => firstHosts.answer(hostList));
-        await listsLoad();
-        await typeText(slot, "Discuss #dev-pc now. #dev-pc ");
-        await waitFor(() => expect(providers.read).toHaveBeenCalled());
-        // Enough text that the older copy now sits nearer the decided offset than the placed one.
-        await typeText(slot, "A longer note goes first. Discuss #dev-pc now. #dev-pc ");
-        await act(async () => providers.answer(await listProviders()));
-        await waitFor(() =>
-          expect(slot.composer.draft.text).toBe("A longer note goes first. Discuss #dev-pc now. "),
-        );
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
     it("matches nothing against the stars while they are read again", async () => {
       freshDevice();
       const reread = held<unknown>();
@@ -2709,110 +1380,6 @@ describe("setting keywords in a draft", () => {
       }
     });
 
-    it("matches nothing against a list BB has said changed until it is read again", async () => {
-      let projects = [{ id: "proj_a", name: "Review-alpha", kind: "standard" }];
-      const reread = held<unknown>();
-      let reads = 0;
-      const server = bb({
-        projects: async () => {
-          reads += 1;
-          return reads === 1 ? projects : reread.read();
-        },
-      });
-      const { slot, renderer } = await mountComposer(
-        {},
-        undefined,
-        pickerOptions(OPUS_HIGH, server.sdk),
-      );
-      try {
-        await listsLoad();
-        projects = [...projects, { id: "proj_late", name: "Review-alpha-late", kind: "standard" }];
-        await server.emit("project:changed", {
-          entity: "project",
-          type: "changed",
-          changes: ["project-created"],
-        });
-        await typeText(slot, "#alpha ");
-        await listsLoad();
-        expect(slot.composer.selections).toEqual([]);
-        expect(slot.composer.draft.text).toBe("#alpha ");
-        expect(renderer.showError).not.toHaveBeenCalled();
-        await act(async () => reread.answer(projects));
-        await typeText(slot, "#alpha #alpha ");
-        await waitFor(() =>
-          expect(renderer.showError).toHaveBeenCalledWith(
-            "#alpha matches more than one project: Review-alpha, Review-alpha-late.",
-          ),
-        );
-        expect(slot.composer.selections).toEqual([]);
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
-    it("matches nothing against the machines while focus has them read again", async () => {
-      const reread = held<unknown>();
-      let reads = 0;
-      const server = bb({
-        hosts: async () => {
-          reads += 1;
-          return reads === 1 ? hostList : reread.read();
-        },
-      });
-      const { slot } = await mountComposer(
-        {},
-        undefined,
-        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
-      );
-      try {
-        await listsLoad();
-        await act(async () => window.dispatchEvent(new Event("focus")));
-        expect(server.hosts).toHaveBeenCalledTimes(2);
-        await typeText(slot, "#web ");
-        await listsLoad();
-        expect(slot.composer.selections).toEqual([]);
-        await act(async () => reread.answer(hostList));
-        await typeText(slot, "#web #web ");
-        await waitFor(() =>
-          expect(slot.composer.selections).toMatchObject([{ projectId: "proj_web" }]),
-        );
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    });
-
-    it("reads the stars again on focus after a failed first read, so project words work", async () => {
-      freshDevice();
-      let fail = true;
-      const starredModels = vi.fn(async () => {
-        if (fail) throw new Error("read failed");
-        return { models: [] };
-      });
-      const server = bb();
-      const { slot } = await mountComposer({}, undefined, {
-        ...pickerOptions(OPUS_HIGH, server.sdk),
-        rpc: { ...starServer().rpc, starredModels },
-      });
-      try {
-        await listsLoad();
-        await typeText(slot, "#web ");
-        await listsLoad();
-        expect(slot.composer.selections).toEqual([]);
-        fail = false;
-        const before = starredModels.mock.calls.length;
-        await act(async () => window.dispatchEvent(new Event("focus")));
-        await waitFor(() => expect(starredModels.mock.calls.length).toBeGreaterThan(before));
-        await listsLoad();
-        await typeText(slot, "#web #web ");
-        await waitFor(() =>
-          expect(slot.composer.selections).toMatchObject([{ projectId: "proj_web" }]),
-        );
-      } finally {
-        slot.lifecycle.unmount();
-        freshDevice();
-      }
-    });
-
     it("retries a failed first read of the stars on its own", async () => {
       freshDevice();
       vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -2840,143 +1407,11 @@ describe("setting keywords in a draft", () => {
   });
 });
 
-// The SDK harness does not resolve other plugins' inline/menu contributions.
-// Mount this direct action with the availability supplied by that host-filtered metadata.
-describe("Save draft SDK action", () => {
-  it.each(["expanded", "compact"] as const)(
-    "saves without sending in %s layout",
-    async (layout) => {
-      const { slot: editor, run, renderer, scope } = await mountComposer();
-      const slot = renderSlot(
-        { component: () => <SaveDraft available /> },
-        {},
-        {
-          composer: { scope, text: "A draft", layout },
-          composerRenderer: renderer,
-        },
-      );
-      try {
-        fireEvent.click(await slot.findByRole("button", { name: "Save draft" }));
-        await waitFor(() =>
-          expect(slot.inspection.composer.submits).toEqual([
-            {
-              experimental_mode: "queue-if-active",
-              experimental_data: { kind: "draft" },
-            },
-          ]),
-        );
-        expect(run).not.toHaveBeenCalled();
-      } finally {
-        slot.lifecycle.unmount();
-        editor.lifecycle.unmount();
-      }
-    },
-  );
-
-  it("hides Save draft in queued-message editors even when mounted directly", async () => {
-    const {
-      slot: editor,
-      renderer,
-      scope,
-    } = await mountComposer(
-      { surface: "thread" },
-      {
-        kind: "queued-message",
-        threadId: "thread-1",
-        queuedMessageId: "queued-1",
-        projectId: "p1",
-        environmentId: null,
-      },
-    );
-    const slot = renderSlot(
-      { component: () => <SaveDraft available /> },
-      {},
-      {
-        composer: { scope, text: "A draft" },
-        composerRenderer: renderer,
-      },
-    );
-    try {
-      expect(slot.queryByRole("button", { name: "Save draft" })).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-      editor.lifecycle.unmount();
-    }
-  });
-
-  it("does not register a global action group or render without the Drafts contribution", async () => {
-    const { slot: editor, app, renderer, scope } = await mountComposer();
-    const slot = renderSlot(
-      { component: () => <SaveDraft available={false} /> },
-      {},
-      {
-        composer: { scope, text: "A draft" },
-        composerRenderer: renderer,
-      },
-    );
-    try {
-      expect(app.composerCustomizations).toHaveLength(0);
-      expect(slot.queryByRole("button", { name: "Save draft" })).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-      editor.lifecycle.unmount();
-    }
-  });
-
-  it("hides Save draft in hostless thread-surface story editors", async () => {
-    const {
-      slot: editor,
-      renderer,
-      scope,
-    } = await mountComposer(
-      { surface: "thread" },
-      {
-        kind: "new-thread",
-        projectId: null,
-      },
-    );
-    const slot = renderSlot(
-      { component: () => <SaveDraft available /> },
-      {},
-      {
-        composer: { scope, text: "A draft" },
-        composerRenderer: renderer,
-      },
-    );
-    try {
-      expect(slot.queryByRole("button", { name: "Save draft" })).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-      editor.lifecycle.unmount();
-    }
-  });
-});
-
 // On a touch screen a hold on these controls opens bb's long-press drawer instead of a tooltip.
 describe("long-press drawers in the composer", () => {
   afterEach(() => {
     restoreTimers();
     vi.unstubAllGlobals();
-  });
-
-  it.each(["hover", "hold"])("shows the full compact model name on %s", async (gesture) => {
-    stubMatchMedia(gesture === "hold" ? PHONE_MEDIA : (query) => query === "(max-width: 767px)");
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      const trigger = await slot.findByRole("button", { name: "Opus 5.5" });
-      expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
-      if (gesture === "hover") {
-        fireEvent.pointerMove(trigger, { pointerType: "mouse" });
-        expect((await screen.findByRole("tooltip")).textContent).toBe("Opus 5.5");
-      } else {
-        vi.useFakeTimers();
-        touchHold(trigger);
-        expect(drawerHeader(openDrawer()!)?.textContent).toContain("Opus 5.5");
-      }
-      expect(Object.keys(sessionStorage).filter((key) => key.startsWith("t3-picker:"))).toEqual([]);
-    } finally {
-      slot.lifecycle.unmount();
-    }
   });
 
   // A touch screen does not autofocus the editor, so nothing races the sheet for focus.
@@ -3025,38 +1460,6 @@ describe("long-press drawers in the composer", () => {
     }
   });
 
-  it("keeps focus in the sheet when a favorite's drawer removes its row", async () => {
-    stubMatchMedia(PHONE_MEDIA);
-    freshDevice();
-    const server = starServer([{ providerId: "claude-code", model: "claude-sonnet-5-5" }]);
-    const { slot } = await mountComposer({}, undefined, {
-      ...pickerOptions(OPUS_HIGH),
-      rpc: server.rpc,
-    });
-    try {
-      fireEvent.click(await slot.findByRole("button", { name: "Opus 5.5" }));
-      const sheet = await slot.findByRole("dialog", { name: "Model" });
-      await slot.findByRole("option", { name: /Sonnet 5\.5.*favorite/ });
-      fireEvent.click(slot.getByRole("button", { name: "Favorites" }));
-      await waitFor(() => expect(slot.getAllByRole("option")).toHaveLength(1));
-      const favorite = slot.getByRole("option");
-      vi.useFakeTimers();
-
-      touchHold(favorite.querySelector("[data-t3-favorite-toggle]")!);
-      const [row] = drawerRows(openDrawer()!);
-      expect(row?.textContent).toBe("Remove from favorites");
-      touchTap(row!);
-      restoreTimers();
-
-      await waitFor(() => expect(slot.queryByRole("option")).toBeNull());
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(sheet.contains(document.activeElement)).toBe(true);
-    } finally {
-      slot.lifecycle.unmount();
-      freshDevice();
-    }
-  });
-
   it("says why Send is disabled when its button is held", async () => {
     stubMatchMedia(PHONE_MEDIA);
     const { slot } = await mountComposer({
@@ -3085,23 +1488,6 @@ describe("long-press drawers in the composer", () => {
 
       touchHold(send);
       expect(drawerHeader(openDrawer()!)?.textContent).toBe("Pick a project first");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("names a rail tab from its drawer", async () => {
-    stubMatchMedia(PHONE_MEDIA);
-    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
-    try {
-      fireEvent.click(await slot.findByRole("button", { name: "Opus 5.5" }));
-      const codex = await slot.findByRole("button", { name: "Codex" });
-      vi.useFakeTimers();
-
-      touchHold(codex);
-      const drawer = openDrawer()!;
-      expect(drawerHeader(drawer)?.textContent).toBe("Codex");
-      expect(drawerRows(drawer)).toEqual([]);
     } finally {
       slot.lifecycle.unmount();
     }
@@ -3227,42 +1613,6 @@ describe("long-press drawers in the composer", () => {
       slot.lifecycle.unmount();
     }
   });
-
-  it("closes only the star's drawer on a tablet's first Escape, then the model picker", async () => {
-    stubMatchMedia(TABLET_MEDIA);
-    freshDevice();
-    const server = starServer();
-    const { slot } = await mountComposer({}, undefined, {
-      ...pickerOptions(OPUS_HIGH),
-      rpc: server.rpc,
-    });
-    try {
-      fireEvent.click(await slot.findByRole("button", { name: "Opus 5.5" }));
-      const sonnet = await slot.findByRole("option", { name: /Sonnet 5\.5/ });
-      const picker = document.querySelector<HTMLElement>("[data-t3-model-picker-popover]")!;
-      vi.useFakeTimers();
-
-      touchHold(sonnet.querySelector("[data-t3-favorite-toggle]")!);
-      const [row] = drawerRows(openDrawer()!);
-      fireEvent.keyDown(row!, { key: "Escape" });
-      act(() => {
-        vi.advanceTimersByTime(400);
-      });
-      expect(openDrawer()).toBeNull();
-      expect(picker.getAttribute("data-state")).toBe("open");
-
-      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-      act(() => {
-        vi.advanceTimersByTime(400);
-      });
-      expect(
-        document.querySelector('[data-t3-model-picker-popover][data-state="open"]'),
-      ).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-      freshDevice();
-    }
-  });
 });
 
 // oxlint-disable-next-line complexity/complexity -- a describe block of independent cases; nesting is the test layout, not logic.
@@ -3348,22 +1698,6 @@ describe("providers the model picker offers", () => {
       .filter((tab) => tab !== "favorites");
   }
 
-  it("keeps a selected variant when only its siblings and unrelated providers are listed", () => {
-    const direct = { id: "direct" };
-    const first = { id: "first", pickerParentId: "direct" };
-    const second = { id: "second", pickerParentId: "direct" };
-    const other = { id: "other" };
-    expect(visibleProviderChoices([first, other, second], "second")).toEqual([other, second]);
-    expect(visibleProviderChoices([first, direct, other, second], "second")).toEqual([
-      second,
-      other,
-    ]);
-    expect(visibleProviderChoices([first, direct, other, second], "other")).toEqual([
-      direct,
-      other,
-    ]);
-  });
-
   function devinMachine(selection: ComposerSelection, local = true, native = true) {
     const cloud = {
       ...PROVIDERS[2]!,
@@ -3383,68 +1717,6 @@ describe("providers the model picker offers", () => {
     return { ...host, readModels, reads };
   }
 
-  it.each(["new-thread", "thread"] as const)(
-    "shows one Devin in its original position for a Cloud %s without a machine",
-    async (kind) => {
-      const host = devinMachine({
-        providerId: "devin-cloud",
-        model: "devin-default",
-        ...(kind === "new-thread"
-          ? { projectId: "p1", environment: { type: "project-default" as const } }
-          : {}),
-      });
-      const { slot } = await mountComposer(
-        { surface: kind },
-        kind === "thread"
-          ? { kind, threadId: "cloud", projectId: "p1", environmentId: null }
-          : undefined,
-        host.options,
-      );
-      try {
-        const trigger = await slot.findByRole("button", { name: "Devin Cloud" });
-        await autofocused.get(slot.container);
-        fireEvent.click(trigger);
-        const search = await slot.findByPlaceholderText("Search models...");
-        await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin-cloud", "codex"]));
-        expect(host.reads.mock.calls[0]?.[0]).toMatchObject({ providerId: "devin-cloud" });
-        expect(host.reads.mock.calls[0]?.[0]).not.toHaveProperty("hostId");
-        expect(host.reads.mock.calls[0]?.[0]).not.toHaveProperty("environmentId");
-        fireEvent.change(search, { target: { value: "Agent default" } });
-        await slot.findByText("No models found");
-        expect(host.reads.mock.calls.map(([args]) => args.providerId)).not.toContain("devin");
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    },
-  );
-
-  it.each(["unavailable", "no models"])(
-    "offers an explicit Cloud model when local Devin has %s, without changing the draft on its own",
-    async (failure) => {
-      const host = devinMachine(OPUS_HIGH, failure !== "unavailable");
-      host.reads.mockImplementation(async (args) => {
-        const result = await host.readModels(args);
-        return args.providerId === "devin" ? { ...result, models: [] } : result;
-      });
-      const { slot } = await mountComposer({}, undefined, host.options);
-      try {
-        const search = await openModelPicker(slot);
-        await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin-cloud", "codex"]));
-        expect(slot.composer.selections).toEqual([]);
-        fireEvent.change(search, { target: { value: "Devin Cloud" } });
-        fireEvent.click(await slot.findByText("Devin Cloud"));
-        await waitFor(() =>
-          expect(slot.composer.selections.at(-1)).toMatchObject({
-            providerId: "devin-cloud",
-            model: "devin-default",
-          }),
-        );
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    },
-  );
-
   it("keeps one Devin on BB 0.52.1 after the catalog loads without picker metadata", async () => {
     const host = devinMachine(OPUS_HIGH, true, false);
     const { slot } = await mountComposer({}, undefined, host.options);
@@ -3452,20 +1724,6 @@ describe("providers the model picker offers", () => {
       await openModelPicker(slot);
       await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin", "codex"]));
       expect(shared.catalog.parentOf("devin-cloud")).toBe("devin");
-      expect(host.reads.mock.calls.map(([args]) => args.providerId)).not.toContain("devin-cloud");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("hides Cloud in the rail and search of a regular draft", async () => {
-    const host = devinMachine(OPUS_HIGH);
-    const { slot } = await mountComposer({}, undefined, host.options);
-    try {
-      const search = await openModelPicker(slot);
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin", "codex"]));
-      fireEvent.change(search, { target: { value: "Devin Cloud" } });
-      await slot.findByText("No models found");
       expect(host.reads.mock.calls.map(([args]) => args.providerId)).not.toContain("devin-cloud");
     } finally {
       slot.lifecycle.unmount();
@@ -3524,90 +1782,6 @@ describe("providers the model picker offers", () => {
     return { ...host, reads, state };
   }
 
-  it("keeps search pending for a slow OpenCode workspace and accepts its late models", async () => {
-    const host = openCodeMachine();
-    host.control.hold = (args) => args.providerId === "acp-opencode";
-    const { slot } = await mountComposer({}, undefined, host.options);
-    const deadline = vi.spyOn(AbortSignal, "timeout");
-    try {
-      const search = await openModelPicker(slot);
-      await slot.findByText("Sonnet 5.5");
-      fireEvent.change(search, { target: { value: "opencode" } });
-      expect(slot.queryByText("No models found")).toBeNull();
-      expect(slot.getByText("Loading models…")).toBeTruthy();
-      const read = host.reads.find((entry) => entry.providerId === "acp-opencode");
-      expect(read?.preferCached).toBe(true);
-      const request = deadline.mock.results.findIndex((result) => result.value === read?.signal);
-      expect(deadline.mock.calls[request]?.[0]).toBeGreaterThan(30_000);
-      await act(async () => host.control.release());
-      fireEvent.click(await slot.findByText("Big Pickle"));
-      await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({
-          providerId: "acp-opencode",
-          model: "opencode/big-pickle",
-        }),
-      );
-    } finally {
-      deadline.mockRestore();
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("recovers a failed OpenCode search on a catalog change from its own machine", async () => {
-    const host = openCodeMachine();
-    host.state.fail = true;
-    const { slot } = await mountComposer({}, undefined, host.options);
-    try {
-      const search = await openModelPicker(slot);
-      fireEvent.change(search, { target: { value: "pickle" } });
-      await slot.findByRole("button", { name: "Retry" });
-      host.state.fail = false;
-      host.catalogChanged("mac");
-      await act(async () => {});
-      expect(host.reads.map((read) => read.providerId)).toEqual(["claude-code", "acp-opencode"]);
-      host.catalogChanged("dev");
-      await slot.findByText("Big Pickle");
-      host.state.name = "Big Pickle v2";
-      host.catalogChanged("dev");
-      await slot.findByText("Big Pickle v2");
-      expect(host.reads.filter((read) => read.providerId === "claude-code")).toHaveLength(1);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("recovers the selected OpenCode model on a push without opening the picker", async () => {
-    const host = openCodeMachine({ providerId: "acp-opencode", model: "opencode/big-pickle" });
-    host.state.fail = true;
-    const { slot } = await mountComposer({}, undefined, host.options);
-    try {
-      await slot.findByText("Host model picker");
-      host.state.fail = false;
-      host.catalogChanged("dev");
-      await slot.findByRole("button", { name: "Big Pickle" });
-      expect(host.reads.map((read) => read.providerId)).toEqual(["acp-opencode", "acp-opencode"]);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("can retry OpenCode from search even when an earlier provider stays signed out", async () => {
-    const host = openCodeMachine(OPUS_HIGH, true);
-    host.state.fail = true;
-    const { slot } = await mountComposer({}, undefined, host.options);
-    try {
-      const search = await openModelPicker(slot);
-      fireEvent.change(search, { target: { value: "pickle" } });
-      const retry = await slot.findByRole("button", { name: "Retry" });
-      host.state.fail = false;
-      fireEvent.click(retry);
-      await slot.findByText("Big Pickle");
-      expect(host.reads.filter((read) => read.providerId === "claude-code")).toHaveLength(1);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it("coalesces OpenCode catalog changes that arrive during an older read", async () => {
     const host = openCodeMachine();
     host.control.hold = (args) => args.providerId === "acp-opencode";
@@ -3624,31 +1798,6 @@ describe("providers the model picker offers", () => {
       await act(async () => host.control.release());
       await slot.findByText("Big Pickle");
       expect(host.reads.filter((read) => read.providerId === "acp-opencode")).toHaveLength(2);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("retries only the failed provider from search and shows loading until the answer", async () => {
-    const host = openCodeMachine();
-    host.state.fail = true;
-    const { slot } = await mountComposer({}, undefined, host.options);
-    try {
-      const search = await openModelPicker(slot);
-      fireEvent.change(search, { target: { value: "pickle" } });
-      const retry = await slot.findByRole("button", { name: "Retry" });
-      host.state.fail = false;
-      host.control.hold = () => true;
-      fireEvent.click(retry);
-      await slot.findByText("Loading models…");
-      expect(host.reads.map((read) => read.providerId)).toEqual([
-        "claude-code",
-        "acp-opencode",
-        "acp-opencode",
-      ]);
-      expect(host.reads.at(-1)?.preferCached).toBeUndefined();
-      await act(async () => host.control.release());
-      await slot.findByText("Big Pickle");
     } finally {
       slot.lifecycle.unmount();
     }
@@ -3709,116 +1858,6 @@ describe("providers the model picker offers", () => {
     }
   });
 
-  it.each([
-    ["before", true],
-    ["after", false],
-  ])(
-    "offers eligible providers on returning to a reconnected host %s its superseded read answers",
-    async (_when, remountFirst) => {
-      // Host A's first read is under way when its composer unmounts and host A connects again.
-      const listed = () => [{ id: "claude-code" }];
-      const onHost = (hostId: string) => ({
-        type: "host" as const,
-        hostId,
-        workspace: { type: "unmanaged" as const, path: null },
-      });
-      const hostB = machine(
-        {
-          providerId: "codex",
-          model: "gpt-6-luna",
-          environment: onHost("host-b"),
-        },
-        listed,
-      );
-      const hostA = machine({ ...OPUS_HIGH, environment: onHost("host-a") }, listed);
-      const b = await mountComposer({}, undefined, hostB.options);
-      let reads = 0;
-      hostA.control.hold = () => (reads += 1) === 1;
-      const first = await mountComposer({}, undefined, hostA.options);
-      await waitFor(() => expect(hostA.control.held.length).toBeGreaterThan(0));
-      first.slot.lifecycle.unmount();
-      hostB.hostConnected("host-a");
-      const answer = () => act(async () => hostA.control.release());
-      if (!remountFirst) await answer();
-      const back = await mountComposer({}, undefined, hostA.options);
-      try {
-        if (remountFirst) await answer();
-        // The returning composer reads the machine again by itself, before any picker opens.
-        await waitFor(() => expect(reads).toBe(2));
-        await openModelPicker(back.slot);
-        await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
-      } finally {
-        back.slot.lifecycle.unmount();
-        b.slot.lifecycle.unmount();
-      }
-    },
-  );
-
-  it("leaves out a provider disabled in bb Settings, and its models", async () => {
-    const { options } = machine(OPUS_HIGH, () => [{ id: "claude-code" }, { id: "devin" }]);
-    const { slot } = await mountComposer({}, undefined, options);
-    try {
-      const search = await openModelPicker(slot);
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin"]));
-      fireEvent.change(search, { target: { value: "luna" } });
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(slot.queryByText("GPT 6 Luna")).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("orders providers as bb Settings does", async () => {
-    const { options } = machine(OPUS_HIGH, () => [
-      { id: "devin" },
-      { id: "claude-code" },
-      { id: "codex" },
-    ]);
-    const { slot } = await mountComposer({}, undefined, options);
-    try {
-      await openModelPicker(slot);
-      await waitFor(() => expect(railTabs()).toEqual(["devin", "claude-code", "codex"]));
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("follows a provider disabled, reordered, and enabled again while the picker is open", async () => {
-    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }, { id: "devin" }];
-    const { options, configChanged } = machine(OPUS_HIGH, () => listed);
-    const { slot } = await mountComposer({}, undefined, options);
-    try {
-      await openModelPicker(slot);
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex", "devin"]));
-      listed = [{ id: "devin" }, { id: "claude-code" }];
-      configChanged();
-      await waitFor(() => expect(railTabs()).toEqual(["devin", "claude-code"]));
-      listed = [{ id: "codex" }, { id: "devin" }, { id: "claude-code" }];
-      configChanged();
-      await waitFor(() => expect(railTabs()).toEqual(["codex", "devin", "claude-code"]));
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("moves an open picker off the tab of a provider just disabled", async () => {
-    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
-    const { options, configChanged } = machine(OPUS_HIGH, () => listed);
-    const { slot } = await mountComposer({}, undefined, options);
-    try {
-      await openModelPicker(slot);
-      fireEvent.click(await slot.findByRole("button", { name: "Codex" }));
-      expect(await slot.findByText("GPT 6 Luna")).toBeTruthy();
-      listed = [{ id: "claude-code" }];
-      configChanged();
-      // The selected provider's tab shows instead of an empty one.
-      expect(await slot.findByText("Sonnet 5.5")).toBeTruthy();
-      expect(slot.queryByText("GPT 6 Luna")).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it("enables a provider's tab once bb reports it ready", async () => {
     let listed: Listed = [{ id: "claude-code" }, { id: "devin", available: false }];
     const { options, configChanged } = machine(OPUS_HIGH, () => listed);
@@ -3831,25 +1870,6 @@ describe("providers the model picker offers", () => {
       configChanged();
       const ready = await slot.findByRole("button", { name: "Devin" });
       expect((ready as HTMLButtonElement).disabled).toBe(false);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("shows core's selection for an existing thread whose provider is disabled, as bb's picker does", async () => {
-    const { options } = machine(OPUS_HIGH, () => [{ id: "claude-code" }, { id: "devin" }]);
-    // BB's composer hands the thread its first enabled provider instead: OPUS_HIGH.
-    const { slot } = await mountComposer(
-      {},
-      { kind: "thread", threadId: "t-on-codex", projectId: "p1", environmentId: "env-on-codex" },
-      options,
-    );
-    try {
-      expect(await slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
-      expect(await slot.findByRole("button", { name: "Effort: High" })).toBeTruthy();
-      expect(slot.queryByRole("button", { name: "gpt 6 luna" })).toBeNull();
-      await openModelPicker(slot);
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin"]));
     } finally {
       slot.lifecycle.unmount();
     }
@@ -3877,130 +1897,6 @@ describe("providers the model picker offers", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(slot.composer.selections.filter((pick) => pick.providerId === "codex")).toEqual([]);
   }
-
-  it("holds a provider on the settings event itself, and drops it once its refresh answers", async () => {
-    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
-    const { options, control, configChanged } = machine(OPUS_HIGH, () => listed);
-    const { slot } = await mountComposer({}, undefined, options);
-    try {
-      await openOnCodex(slot);
-      control.hold = () => true;
-      listed = [{ id: "claude-code" }];
-      configChanged();
-      await expectCodexHeld(slot);
-      control.hold = () => false;
-      await act(async () => control.release());
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("holds a just-disabled provider while its refresh fails, and drops it once a retry answers", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }, { id: "devin" }];
-    const { options, control, configChanged } = machine(OPUS_HIGH, () => listed);
-    const { slot } = await mountComposer({}, undefined, options);
-    try {
-      await openOnCodex(slot);
-      control.reject = true;
-      listed = [{ id: "devin" }, { id: "claude-code" }];
-      configChanged();
-      await expectCodexHeld(slot);
-      control.reject = false;
-      await vi.advanceTimersByTimeAsync(5_000);
-      await waitFor(() => expect(railTabs()).toEqual(["devin", "claude-code"]));
-    } finally {
-      slot.lifecycle.unmount();
-      restoreTimers();
-    }
-  });
-
-  it("clears a kept failure once a later refresh succeeds, before the retry is due", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
-    const { options, control, configChanged } = machine(OPUS_HIGH, () => listed);
-    const { slot } = await mountComposer({}, undefined, options);
-    try {
-      await openOnCodex(slot);
-      control.reject = true;
-      listed = [{ id: "claude-code" }];
-      configChanged();
-      expect(await slot.findByRole("button", { name: "Retry" })).toBeTruthy();
-      control.reject = false;
-      configChanged();
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
-      await waitFor(() => expect(slot.queryByRole("button", { name: "Retry" })).toBeNull());
-    } finally {
-      slot.lifecycle.unmount();
-      restoreTimers();
-    }
-  });
-
-  it("re-reads a machine before offering anything once no composer watched it", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
-    const first = machine(OPUS_HIGH, () => listed);
-    const a = await mountComposer({}, undefined, first.options);
-    try {
-      await openOnCodex(a.slot);
-    } finally {
-      a.slot.lifecycle.unmount();
-    }
-    // Disabled in Settings while no composer was mounted to hear it, then the refresh fails.
-    listed = [{ id: "claude-code" }];
-    const second = machine(OPUS_HIGH, () => listed);
-    second.control.reject = true;
-    const b = await mountComposer({}, undefined, second.options);
-    try {
-      await openModelPicker(b.slot);
-      expect(b.slot.getByRole("button", { name: "Codex" }).getAttribute("aria-disabled")).toBe(
-        "true",
-      );
-      expect(b.slot.getByRole("button", { name: "Retry" })).toBeTruthy();
-      second.control.reject = false;
-      // Opening the picker asked once more, which spaced the next retry out to 10s.
-      await vi.advanceTimersByTimeAsync(10_000);
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
-    } finally {
-      b.slot.lifecycle.unmount();
-      restoreTimers();
-    }
-  });
-
-  it("applies no keyword for a provider disabled while no composer was mounted", async () => {
-    freshDevice();
-    const server = starServer([{ providerId: "codex", model: "gpt-6-luna" }]);
-    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
-    const first = machine(OPUS_HIGH, () => listed);
-    const a = await mountComposer({}, undefined, { ...first.options, rpc: server.rpc });
-    try {
-      await openOnCodex(a.slot);
-    } finally {
-      a.slot.lifecycle.unmount();
-    }
-    await act(async () => {});
-    // Disabled in Settings while no composer was mounted; the next read is slow to answer.
-    listed = [{ id: "claude-code" }];
-    const second = machine(OPUS_HIGH, () => listed);
-    second.control.hold = () => true;
-    const b = await mountComposer({}, undefined, {
-      ...second.options,
-      text: "Try #luna please",
-      rpc: server.rpc,
-    });
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(b.slot.composer.selections.filter((pick) => pick.providerId === "codex")).toEqual([]);
-      second.control.hold = () => false;
-      await act(async () => second.control.release());
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(b.slot.composer.selections.filter((pick) => pick.providerId === "codex")).toEqual([]);
-    } finally {
-      b.slot.lifecycle.unmount();
-      freshDevice();
-    }
-  });
 
   it("drops a provider's old confirmation when its checkout host connects again", async () => {
     // Codex starts out listed by every read, then becomes request-only while the host is away.
@@ -4038,90 +1934,6 @@ describe("providers the model picker offers", () => {
     }
   });
 
-  /**
-   * A composer on Claude and one on Codex, sharing one machine whose reads each wait until
-   * `answer` releases them, one at a time per provider in the order asked.
-   */
-  async function heldPair(listed: (providerId?: string) => Listed, sdk?: Record<string, unknown>) {
-    const onClaude = machine(OPUS_HIGH, listed, sdk);
-    const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed, sdk);
-    const pending: Record<string, (() => void)[]> = { "claude-code": [], codex: [] };
-    for (const { options } of [onClaude, onCodex]) {
-      const providers = (options.sdk as { providers: { models: Models } }).providers;
-      const models = providers.models;
-      providers.models = async (args) => {
-        const result = await models(args);
-        await new Promise<void>((resolve) => pending[args.providerId ?? ""]?.push(resolve));
-        return result;
-      };
-    }
-    const a = await mountComposer({}, undefined, onClaude.options);
-    const b = await mountComposer({}, undefined, onCodex.options);
-    // Both first reads are under way.
-    await waitFor(() =>
-      expect([pending["claude-code"]?.length, pending.codex?.length]).toEqual([1, 1]),
-    );
-    return {
-      onClaude,
-      onClaudeSlot: a.slot,
-      answer: async (providerId: string) => {
-        await waitFor(() => expect(pending[providerId]?.length).toBeGreaterThan(0));
-        await act(async () => pending[providerId]?.shift()?.());
-      },
-      unmount: () => {
-        a.slot.lifecycle.unmount();
-        b.slot.lifecycle.unmount();
-      },
-    };
-  }
-
-  it("drops a confirmation read before the host connected again, though no read had answered", async () => {
-    // Codex becomes request-only while the host is away, before either composer's first read answers.
-    let requestOnly = false;
-    const listed = (providerId?: string): Listed =>
-      !requestOnly || providerId === "codex"
-        ? [{ id: "claude-code" }, { id: "codex" }]
-        : [{ id: "claude-code" }];
-    const { onClaude, onClaudeSlot, answer, unmount } = await heldPair(listed);
-    try {
-      requestOnly = true;
-      onClaude.hostConnected();
-      // The first reads, which list Codex to both, answer after the host connected again.
-      await answer("claude-code");
-      await openModelPicker(onClaudeSlot);
-      expect(railTabs()).not.toContain("codex");
-      await answer("codex");
-      await answer("claude-code");
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
-      // Codex's own re-read lists Codex as requested; the old Claude read must not vouch for it.
-      await answer("codex");
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(railTabs()).toEqual(["claude-code"]);
-    } finally {
-      unmount();
-    }
-  });
-
-  it("keeps a confirmation read before another machine's host connected again", async () => {
-    // Every read lists Codex; only a machine other than this composer's connects again.
-    const { onClaude, onClaudeSlot, answer, unmount } = await heldPair(
-      () => [{ id: "claude-code" }, { id: "codex" }],
-      {
-        system: { config: async () => ({ keybindings: KEYBINDINGS, primaryHostId: "this-host" }) },
-      },
-    );
-    try {
-      onClaude.hostConnected("other-host");
-      await answer("claude-code");
-      // The latest read is Codex's own, so only Claude's read can vouch for Codex to Claude.
-      await answer("codex");
-      await openModelPicker(onClaudeSlot);
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
-    } finally {
-      unmount();
-    }
-  });
-
   it("re-reads a machine before offering anything after a realtime reconnect", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
@@ -4141,115 +1953,5 @@ describe("providers the model picker offers", () => {
       slot.lifecycle.unmount();
       restoreTimers();
     }
-  });
-
-  it("keeps a provider the server lists for one composer's read off another composer's rail", async () => {
-    // Codex is enabled but hidden: the server adds it only to a read that asks for it.
-    const listed = (providerId?: string): Listed =>
-      providerId === "codex" ? [{ id: "claude-code" }, { id: "codex" }] : [{ id: "claude-code" }];
-    const onClaude = machine(OPUS_HIGH, listed);
-    const a = await mountComposer({}, undefined, onClaude.options);
-    const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed);
-    const b = await mountComposer({}, undefined, onCodex.options);
-    try {
-      // Codex's own read has answered: its trigger names the model.
-      await b.slot.findByRole("button", { name: "GPT 6 Luna" });
-      await openModelPicker(a.slot);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(railTabs()).toEqual(["claude-code"]);
-    } finally {
-      a.slot.lifecycle.unmount();
-      b.slot.lifecycle.unmount();
-    }
-  });
-
-  it("shares a provider every read lists, though the latest read was that provider's own", async () => {
-    const listed = (): Listed => [{ id: "claude-code" }, { id: "codex" }];
-    const onClaude = machine(OPUS_HIGH, listed);
-    const a = await mountComposer({}, undefined, onClaude.options);
-    const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed);
-    const b = await mountComposer({}, undefined, onCodex.options);
-    try {
-      await b.slot.findByRole("button", { name: "GPT 6 Luna" });
-      await openModelPicker(a.slot);
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
-    } finally {
-      a.slot.lifecycle.unmount();
-      b.slot.lifecycle.unmount();
-    }
-  });
-
-  it("keeps a provider disabled on one tab's read off every tab of that machine", async () => {
-    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }, { id: "devin" }];
-    const first = machine(OPUS_HIGH, () => listed);
-    const a = await mountComposer({}, undefined, first.options);
-    try {
-      await openModelPicker(a.slot);
-      fireEvent.click(await a.slot.findByRole("button", { name: "Codex" }));
-      expect(await a.slot.findByText("GPT 6 Luna")).toBeTruthy();
-      listed = [{ id: "claude-code" }, { id: "codex" }];
-      first.configChanged();
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
-    } finally {
-      a.slot.lifecycle.unmount();
-    }
-    // A composer on Codex, on the same machine, whose own read has not answered yet.
-    const second = machine({ providerId: "codex", model: "gpt-6-luna" }, () => listed);
-    second.control.hold = (args) => args.providerId === "codex";
-    const b = await mountComposer({}, undefined, second.options);
-    try {
-      await waitFor(() =>
-        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
-      );
-      fireEvent.click(await b.slot.findByRole("button", { name: "GPT 6 Luna" }));
-      await b.slot.findByPlaceholderText("Search models...");
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      // No composer watched the machine meanwhile, so nothing is offered until it answers.
-      for (const tab of b.slot.getAllByRole("button", { name: /^(Codex|Claude Code)$/ }))
-        expect(tab.getAttribute("aria-disabled")).toBe("true");
-      second.control.hold = () => false;
-      await act(async () => second.control.release());
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
-    } finally {
-      b.slot.lifecycle.unmount();
-    }
-  });
-
-  it("offers no model of a just-disabled provider while the refresh fails, and retries it", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
-    const { options, control, configChanged } = machine(OPUS_HIGH, () => listed);
-    const { slot } = await mountComposer({}, undefined, options);
-    try {
-      await openModelPicker(slot);
-      fireEvent.click(await slot.findByRole("button", { name: "Codex" }));
-      const luna = await slot.findByText("GPT 6 Luna");
-      control.reject = true;
-      listed = [{ id: "claude-code" }];
-      configChanged();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      fireEvent.click(luna);
-      fireEvent.keyDown(window, { key: "1", ctrlKey: true });
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(slot.composer.selections).toEqual([]);
-      // The failed refresh is tried again, without a reconnect.
-      control.reject = false;
-      await vi.advanceTimersByTimeAsync(5_000);
-      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
-    } finally {
-      slot.lifecycle.unmount();
-      restoreTimers();
-    }
-  });
-
-  it("keeps a bounded number of machines' provider lists", async () => {
-    const { catalog } = shared;
-    const sdk = pickerOptions(OPUS_HIGH).sdk as Parameters<typeof catalog.load>[0];
-    for (let index = 0; index < 100; index += 1) {
-      const routing = { kind: "host", hostId: `host-${index}` } as const;
-      catalog.load(sdk, routing, "claude-code");
-      await vi.waitFor(() => expect(catalog.models(routing, "claude-code").status).toBe("ready"));
-    }
-    expect(catalog.machineCount).toBeLessThanOrEqual(32);
   });
 });

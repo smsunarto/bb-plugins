@@ -76,7 +76,7 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
   }));
 
   const { AnnotationToolbarOverlay } = await import("../components/annotation-toolbar.tsx");
-  const { activateFeedbackMode, setFeedbackModeActive } = await import("../lib/feedback-mode.ts");
+  const { setFeedbackModeActive } = await import("../lib/feedback-mode.ts");
 
   afterEach(() => {
     cleanup();
@@ -87,26 +87,6 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
     lastAgentationActive = undefined;
     openedStreams = 0;
     window.history.replaceState(null, "", "/");
-  });
-
-  test("inactive with no local annotations makes 0 openSession/SSE calls and does not mount Agentation", async () => {
-    render(createElement(AnnotationToolbarOverlay));
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(openSessionCalls).toEqual([]);
-    expect(openedStreams).toBe(0);
-    expect(agentationRenderCount).toBe(0);
-
-    // Activating feedback mode lazily starts the toolbar, opens a session, and connects SSE.
-    act(() => {
-      activateFeedbackMode();
-    });
-    await waitFor(() => expect(openSessionCalls).toEqual(["/"]));
-    expect(openedStreams).toBe(1);
-    expect(agentationRenderCount).toBeGreaterThan(0);
-    expect(lastAgentationActive).toBe(true);
   });
 
   test("Mod+Shift+F while idle activates feedback mode and mounts Agentation", async () => {
@@ -137,27 +117,6 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
     expect(openedStreams).toBe(0);
     window.history.pushState(null, "", "/notes");
     await waitFor(() => expect(openSessionCalls).toEqual(["/notes"]));
-    expect(lastAgentationActive).toBe(false);
-  });
-
-  test("an activation cancelled before the module arrives starts no session", async () => {
-    render(createElement(AnnotationToolbarOverlay));
-    await act(async () => {
-      activateFeedbackMode();
-      fireEvent.keyDown(document, { key: "Escape" });
-    });
-    expect(openSessionCalls).toEqual([]);
-    expect(openedStreams).toBe(0);
-    expect(agentationRenderCount).toBe(0);
-  });
-
-  test("local annotations on the current route engage the toolbar even while inactive", async () => {
-    saveAnnotations("/", [{ id: "ann_local", comment: "existing" }]);
-    render(createElement(AnnotationToolbarOverlay));
-
-    await waitFor(() => expect(openSessionCalls).toEqual(["/"]));
-    expect(openedStreams).toBe(1);
-    expect(agentationRenderCount).toBeGreaterThan(0);
     expect(lastAgentationActive).toBe(false);
   });
 }

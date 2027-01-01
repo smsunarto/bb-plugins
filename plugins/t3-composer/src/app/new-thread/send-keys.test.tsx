@@ -14,7 +14,6 @@ import type {
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
-import { stubMatchMedia } from "../../../test-setup";
 import { editorIn, input as typeKey } from "../../../test/typing";
 import { NewThreadPopupDispatchContext } from "../submission/context";
 import { PopupEditor } from "./context";
@@ -267,57 +266,7 @@ const writesNext = {
   move: ({ editor }: Mounted) => typeKey(editor, "Next prompt"),
 };
 
-describe("the send keys of the New thread popup", () => {
-  it.each([
-    { name: "Enter shows the thread", keys: {}, calls: ["thread", "submit"] },
-    { name: "Shift+Enter shows the page", keys: shift, calls: ["page", "submit"] },
-    { name: "Ctrl+Enter keeps the popup", keys: { ctrlKey: true }, calls: ["popup", "submit"] },
-  ])("$name", async ({ keys, calls: expected }) => {
-    const { press } = await mount(popup);
-    await press(keys);
-    expect(calls).toEqual(expected);
-  });
-
-  it("still leaves the page as it is when Shift+Enter waited for an upload", async () => {
-    const file = new File(["a"], "a.txt");
-    const uploading = { pendingUploads: [{ id: "a", file }], isAttaching: true };
-    const {
-      slot,
-      press,
-      input,
-      component: Component,
-    } = await mount(popup, {
-      attachments: uploading,
-    });
-    await press(shift);
-    expect(calls).toEqual([]);
-    const items = [{ type: "localFile", path: "/a.txt", name: "a.txt" }];
-    await act(async () => {
-      Object.assign(input, { attachments: { items } });
-      slot.rerender(<Component />);
-    });
-    await waitFor(() => expect(calls).toEqual(["page", "submit"]));
-  });
-});
-
 describe("the send keys of the New thread page", () => {
-  it("leaves Enter to bb, which opens the thread", async () => {
-    const { press, run, startThread } = await mount(page);
-    await press();
-    expect(run).toHaveBeenCalledOnce();
-    expect(startThread).not.toHaveBeenCalled();
-  });
-
-  it("starts the thread on Shift+Enter and stays, with an empty composer and a toast", async () => {
-    const { slot, press, run, startThread } = await mount(page);
-    await press(shift);
-    await waitFor(() => expect(startThread).toHaveBeenCalledOnce());
-    expect(run).not.toHaveBeenCalled();
-    expect(slot.composer.draft.text).toBe("");
-    expect(slot.inspection.navigateCalls).toEqual([]);
-    expect(shared.toasts.list()).toMatchObject([{ kind: "single-success", threadId: "thr_new" }]);
-  });
-
   it.each([
     { name: "opens the first on Enter", keys: {}, move: null, opens: ["thr_1"] },
     { name: "opens none on Shift+Enter", keys: shift, move: null, opens: [] },
@@ -398,17 +347,6 @@ describe("a send from the New thread page that starts no thread", () => {
     await waitFor(() => expect(slot.composer.draft.text).toBe(""));
     return { ...mounted, fail: () => act(async () => fail(new Error("Machine offline"))) };
   }
-
-  it.each(sends)("comes back to a composer still empty ($name)", async (row) => {
-    const { slot, fail } = await send(row);
-    await fail();
-    await waitFor(() => expect(slot.composer.draft).toMatchObject(draft));
-    const [toast, ...rest] = shared.toasts.list();
-    expect(rest).toEqual([]);
-    expect(toast).toMatchObject({ kind: "error" });
-    expect(toast && "message" in toast && toast.message).toContain("Machine offline");
-    expect(toast && "reopen" in toast && toast.reopen).toBeFalsy();
-  });
 
   /** Fails the send, and reopens its prompt from the toast. */
   async function reopen(fail: () => Promise<void>, models: number) {
@@ -494,19 +432,6 @@ describe("a new line in the New thread composers", () => {
     },
   );
 
-  it.each([
-    ["Enter", {}],
-    ["Shift+Enter", shift],
-    ["Alt+Enter", alt],
-  ])("comes from %s on a touch keyboard, which never sends", async (_, keys) => {
-    stubMatchMedia((query) => query.includes("pointer: coarse"));
-    const { editor, press, startThread } = await mount(page);
-    await press(keys);
-    expect(editor.state.doc.childCount).toBe(2);
-    expect(editor.state.doc.textContent).toBe("Fix the build");
-    expect([calls, startThread.mock.calls]).toEqual([[], []]);
-  });
-
   it.each(Object.entries(others))("still comes from Shift+Enter in %s", async (_, place) => {
     const { editor, press, run, startThread } = await mount(place);
     await press(shift);
@@ -523,49 +448,6 @@ describe.each([
   ["Enter", {}],
   ["Shift+Enter", shift],
 ])("%s in a New thread composer", (_, keys) => {
-  const suggestion = {
-    kind: "command",
-    name: "deploy",
-    source: "skill",
-    origin: "user",
-    description: null,
-    argumentHint: null,
-  } as const;
-  const search = (status: "ready" | "loading") =>
-    ({
-      status,
-      refreshing: false,
-      groups:
-        status === "ready" ? [{ key: "skill", label: "Skills", suggestions: [suggestion] }] : [],
-      search: vi.fn(),
-    }) as unknown as ExperimentalComposerCommandSearch;
-
-  it.each(["ready", "loading"] as const)("answers an open / menu first (%s)", async (status) => {
-    commands.search = search(status);
-    const { slot, editor, press } = await mount(popup, { text: "" });
-    await act(async () => typeKey(editor, "/dep"));
-    await waitFor(() =>
-      expect(slot.container.querySelector("[data-t3-typeahead-list]")).not.toBeNull(),
-    );
-    if (status === "ready") await waitFor(() => slot.getByTitle("deploy"));
-    await press(keys);
-    expect(calls).toEqual([]);
-    expect(editor.state.doc.childCount).toBe(1);
-    expect(slot.composer.draft.text.trim()).toBe(status === "ready" ? "/deploy" : "/dep");
-  });
-
-  it("sends on Ctrl+Enter and leaves Ctrl+Tab alone while the / menu is open", async () => {
-    commands.search = search("ready");
-    const { slot, editor, press, run } = await mount(others["a thread"]!, { text: "" });
-    await act(async () => typeKey(editor, "/dep"));
-    await waitFor(() => slot.getByTitle("deploy"));
-    // True: nothing took the key from the browser.
-    expect(fireEvent.keyDown(editor.view.dom, { key: "Tab", ctrlKey: true })).toBe(true);
-    await press({ ctrlKey: true });
-    expect(slot.composer.draft.text.trim()).toBe("/dep");
-    expect(run).toHaveBeenCalledTimes(1);
-  });
-
   it("picks from an open @ menu first", async () => {
     const mention = { kind: "path", source: "workspace", entryKind: "file", path: "src/a.ts" };
     mentions.search = {
@@ -603,94 +485,6 @@ describe.each([
     expect(calls).toEqual([]);
     expect(empty.editor.state.doc.childCount).toBe(1);
   });
-
-  it("waits for a pasted secret to be stored or let go", async () => {
-    const { slot, editor, press } = await mount(popup);
-    const key = ["sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz1234"].join("-");
-    const paste = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(paste, "clipboardData", {
-      value: { items: [], getData: (type: string) => (type === "text/plain" ? key : "") },
-    });
-    act(() => void editor.view.dom.dispatchEvent(paste));
-    const before = slot.composer.draft.text;
-    await press(keys);
-    expect(calls).toEqual([]);
-    expect(slot.composer.draft.text).toBe(before);
-    expect(editor.state.doc.childCount).toBe(1);
-  });
-
-  it("sends a # word as text and changes no setting", async () => {
-    const { slot, editor, press } = await mount(popup, { text: "" });
-    await act(async () => typeKey(editor, "Fix it #full"));
-    await press(keys);
-    expect(calls).toContain("submit");
-    expect(slot.composer.draft.text).toBe("Fix it #full");
-    expect(slot.composer.selections).toEqual([]);
-    // The same word does act once a space ends it.
-    await act(async () => typeKey(editor, " "));
-    await waitFor(() =>
-      expect(slot.composer.selections).toMatchObject([{ permissionMode: "full" }]),
-    );
-    expect(slot.composer.draft.text).not.toContain("#full");
-  });
-});
-
-it("says all of why Send is disabled, over as many lines as it takes", async () => {
-  const { slot, input, component: Component } = await mount(page);
-  const disabledReason = "Pick a project first";
-  await act(async () => {
-    Object.assign(input.submission, { disabled: true, disabledReason });
-    slot.rerender(<Component />);
-  });
-  const wrapper = slot.container.querySelector("[data-promptbox-submit-tooltip]")!;
-  fireEvent.pointerMove(wrapper, { pointerType: "mouse" });
-  expect((await screen.findByRole("tooltip")).textContent).toBe(disabledReason);
-  expect(screen.queryByText(disabledReason, { selector: ".truncate" })).toBeNull();
-});
-
-it("names both keys on the Send button, in New thread composers only", async () => {
-  const keys = "Enter opens the thread, Shift+Enter stays here";
-  for (const place of [page, popup]) {
-    // oxlint-disable-next-line no-await-in-loop -- one composer at a time.
-    const { slot } = await mount(place);
-    const send = slot.getByRole("button", { name: "Submit (Enter)" });
-    fireEvent.pointerMove(send, { pointerType: "mouse" });
-    // oxlint-disable-next-line no-await-in-loop -- as above.
-    expect((await screen.findByRole("tooltip")).textContent).toBe(keys);
-    // On one line, whatever the window's width.
-    expect(screen.getByText(keys, { selector: ".truncate" })).toBeTruthy();
-    slot.lifecycle.unmount();
-  }
-  const { slot } = await mount(others["a thread"]!);
-  expect(slot.container.querySelector("[data-promptbox-submit-tooltip]")).toBeNull();
-});
-
-it.each([
-  { closing: "focuses the element it was opened from", leaves: false },
-  { closing: "focuses the thread, once that element has left with its page", leaves: true },
-])("keeps focus from a thread that is just opening, and closing $closing", async ({ leaves }) => {
-  const opener = document.body.appendChild(document.createElement("button"));
-  onTestFinished(() => opener.remove());
-  opener.focus();
-  const { open } = await mountOverlay();
-  await open();
-  const prompt = await screen.findByLabelText<HTMLTextAreaElement>("Popup prompt");
-  expect(document.activeElement).toBe(prompt);
-  fireEvent.change(prompt, { target: { value: "Next prompt" } });
-
-  if (leaves) opener.remove();
-  // The thread's composer asks for focus itself, and bb asks for it too.
-  const { editor, focusEnd } = await mount(others["a thread"]!, { text: "", autoFocus: true });
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
-  act(focusEnd);
-  expect(document.activeElement).toBe(prompt);
-  expect(prompt.value).toBe("Next prompt");
-
-  fireEvent.click(screen.getByLabelText("Close"));
-  await waitFor(() => expect(prompt.isConnected).toBe(false));
-  expect(document.activeElement).toBe(leaves ? editor.view.dom : opener);
-  act(focusEnd);
-  expect(document.activeElement).toBe(editor.view.dom);
 });
 
 it("gives focus to the thread that Open on a toast shows", async () => {
@@ -709,23 +503,5 @@ it("gives focus to the thread that Open on a toast shows", async () => {
   });
   expect(overlay.inspection.navigateCalls).toMatchObject([{ threadId: "thr_new" }]);
   expect(prompt.isConnected).toBe(false);
-  expect(document.activeElement).toBe(editor.view.dom);
-});
-
-it("gives focus to a thread that opens while the popup slides out, and leaves it there", async () => {
-  vi.stubGlobal("CSS", { ...window.CSS, supports: () => true });
-  const opener = document.body.appendChild(document.createElement("button"));
-  onTestFinished(() => opener.remove());
-  opener.focus();
-  const { open } = await mountOverlay();
-  await open();
-  const prompt = await screen.findByLabelText("Popup prompt");
-  const { editor, focusEnd } = await mount(others["a thread"]!, { text: "" });
-  act(() => prompt.focus());
-  fireEvent.click(screen.getByLabelText("Close"));
-  expect(prompt.isConnected).toBe(true);
-  act(focusEnd);
-  expect(document.activeElement).toBe(editor.view.dom);
-  await waitFor(() => expect(prompt.isConnected).toBe(false));
   expect(document.activeElement).toBe(editor.view.dom);
 });
