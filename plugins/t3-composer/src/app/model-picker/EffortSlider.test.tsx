@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useInputModalityTracking } from "@bb-plugins/ui/overlay-trigger";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { EffortSlider } from "./EffortSlider";
 
@@ -188,5 +189,62 @@ describe("EffortSlider drag", () => {
     expect(onChange).not.toHaveBeenCalled();
     expect(along(thumb())).toBeCloseTo(0.25);
     expect(glides(thumb())).toBe(true);
+  });
+});
+
+function TrackedMenu(props: { showSlider: boolean }) {
+  useInputModalityTracking();
+  return (
+    <div role="menu" tabIndex={-1}>
+      <button type="button" role="menuitem">
+        Reset
+      </button>
+      {props.showSlider ? (
+        <EffortSlider
+          options={OPTIONS}
+          current="max"
+          large={false}
+          focusFromKeyboard
+          onChange={() => {}}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+const nextFrame = () =>
+  act(async () => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  });
+
+describe("EffortSlider keyboard autofocus", () => {
+  it("does not steal focus when a pointer open is followed by keyboard navigation before the frame", async () => {
+    const view = render(<TrackedMenu showSlider={false} />);
+    fireEvent.pointerDown(document.body);
+    view.rerender(<TrackedMenu showSlider />);
+    const reset = screen.getByRole("menuitem", { name: "Reset" });
+    fireEvent.keyDown(document.body, { key: "ArrowUp" });
+    reset.focus();
+    await nextFrame();
+    expect(document.activeElement).toBe(reset);
+  });
+
+  it("focuses the slider on a keyboard open, unless focus already moved to another menu item", async () => {
+    const view = render(<TrackedMenu showSlider={false} />);
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    const menu = screen.getByRole("menu");
+    menu.focus();
+    view.rerender(<TrackedMenu showSlider />);
+    const slider = screen.getByRole("slider", { name: "Effort" });
+    await nextFrame();
+    expect(document.activeElement).toBe(slider);
+
+    view.rerender(<TrackedMenu showSlider={false} />);
+    menu.focus();
+    view.rerender(<TrackedMenu showSlider />);
+    const reset = screen.getByRole("menuitem", { name: "Reset" });
+    reset.focus();
+    await nextFrame();
+    expect(document.activeElement).toBe(reset);
   });
 });

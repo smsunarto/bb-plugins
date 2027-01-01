@@ -35,10 +35,15 @@ export function EffortSlider(props: {
   const { options, large, focusFromKeyboard } = props;
   const attachTrack = useCallback(
     (node: HTMLDivElement | null) => {
-      if (!node || !focusFromKeyboard) return;
-      // Read at mount, not render: a pointer open leaves focus, and no ring, on the menu.
+      // Read at mount, not inside the frame: a pointer open leaves focus, and no ring, on the
+      // menu, and keyboard navigation right after mount must not let a late frame steal focus.
+      if (!node || !focusFromKeyboard || !isLastInputKeyboard()) return;
+      const menu = node.closest('[role="menu"]');
       const frame = requestAnimationFrame(() => {
-        if (isLastInputKeyboard()) node.focus({ preventScroll: true });
+        if (!isLastInputKeyboard()) return;
+        const active = document.activeElement;
+        if (menu && active && active !== menu && menu.contains(active)) return;
+        node.focus({ preventScroll: true });
       });
       return () => cancelAnimationFrame(frame);
     },
