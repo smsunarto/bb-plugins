@@ -42,6 +42,22 @@ export function ComposerPopupHost(props: ComposerPopupHostProps) {
       // On a low sheet or a very short window use the larger side.
       const flip = above > below && (below < 96 || popup.getBoundingClientRect().top - top > below);
       const gap = 8;
+      // An expanded popup leaves no room outside it: cover the half of the form without the caret.
+      if (Math.max(above, below) < 200 && rect.height > 400) {
+        const selection = window.getSelection();
+        const caret = selection?.rangeCount
+          ? selection.getRangeAt(0).getBoundingClientRect()
+          : null;
+        const isLow = !!caret && caret.top > rect.top + rect.height / 2;
+        const actionRow = 48;
+        return {
+          left: rect.left + gap,
+          width: rect.width - gap * 2,
+          top: isLow ? rect.top + gap + "px" : "auto",
+          bottom: isLow ? "auto" : window.innerHeight - rect.bottom + actionRow + "px",
+          height: rect.height / 2 - actionRow - gap,
+        };
+      }
       return {
         left: rect.left,
         width: rect.width,

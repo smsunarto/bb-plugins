@@ -163,6 +163,7 @@ export function usePresetPicker(
     ) : (
       <fieldset
         aria-label="Thread preset"
+        data-t3-preset-tabs={sheet ? undefined : ""}
         className={cn("flex min-w-0 gap-1", sheet ? "w-full flex-col" : "w-fit items-center")}
       >
         {items.map((item) => (
@@ -190,16 +191,17 @@ export function usePresetPicker(
     );
   return {
     track,
-    picker: (
-      <>
-        {group(false)}
-        {!closeSheet && alert}
-        {!closeSheet && placesFailed && !error && (
+    picker: group(false),
+    /** The problem on a line of its own, for the popup. */
+    notice: problem && (
+      <div className="flex min-w-0 items-center gap-1 px-2.5 pb-2">
+        {alert}
+        {placesFailed && !error && (
           <Button type="button" variant="ghost" size="xs" onClick={retry}>
             Retry
           </Button>
         )}
-      </>
+      </div>
     ),
     drawer: closeSheet && group(true),
     offered: isLoading || items.length > 0,

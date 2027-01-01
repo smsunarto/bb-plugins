@@ -959,8 +959,32 @@ it("reserves the phone toolbar and context rows independently of draft height", 
   expect(body.style.getPropertyValue("--t3-sheet-controls")).toBe("256px");
   resize(720);
   expect(body.style.getPropertyValue("--t3-sheet-controls")).toBe("300px");
+  // Rounding in the middle of the editor's height transition.
+  resize(721);
+  resize(719);
+  expect(body.style.getPropertyValue("--t3-sheet-controls")).toBe("300px");
   stop();
   expect(disconnect).toHaveBeenCalled();
+});
+
+it("expands and collapses the dialog without losing the prompt, and opens the next one small", async () => {
+  const open = await mount();
+  await open();
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.dataset.expanded).toBe("false");
+  fireEvent.change(await screen.findByLabelText("Prompt"), { target: { value: "Keep me" } });
+  const expand = screen.getByRole("button", { name: "Expand" });
+  // The press leaves focus in the prompt.
+  expect(fireEvent.mouseDown(expand)).toBe(false);
+  fireEvent.click(expand);
+  expect(dialog.dataset.expanded).toBe("true");
+  expect(screen.getByDisplayValue("Keep me")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
+  expect(dialog.dataset.expanded).toBe("false");
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await closePopup();
+  await open();
+  expect(screen.getByRole("dialog").dataset.expanded).toBe("false");
 });
 
 it("leaves typing alone and cancels a pending open on Escape", async () => {
