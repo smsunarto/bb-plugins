@@ -1,7 +1,7 @@
 /** The Preview page on its own, for `preview-outline.test.ts` to open in a browser. */
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import type { Preview } from "../src/preview/preview.ts";
-import type { Targets } from "../src/shared/targets.ts";
+import type { Preview } from "../src/contract/preview.ts";
+import type { Targets } from "../src/core/targets.ts";
 
 const item = (name: string | null, words: number) => ({
   id: name ?? "text",

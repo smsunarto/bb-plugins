@@ -8,7 +8,7 @@ import type {
   UseQueryResult,
 } from "@tanstack/react-query";
 import type { StandardSchemaV1InferInput, StandardSchemaV1InferOutput } from "@get-bb/plugin-sdk";
-import type { contract } from "../server/server.ts";
+import type { contract } from "../contract/contract.ts";
 
 type Contract = typeof contract;
 type Method = keyof Contract & string;

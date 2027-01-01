@@ -12,7 +12,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Switch } from "@bb-plugins/ui/switch";
 import { useQueryClient } from "@tanstack/react-query";
 import { Fragment, useState, type ComponentProps, type ReactNode } from "react";
-import { cn } from "../../lib/utils.ts";
+import { cn } from "@bb-plugins/ui/utils";
 import { Confirm } from "./confirm.tsx";
 import {
   refreshMcp,

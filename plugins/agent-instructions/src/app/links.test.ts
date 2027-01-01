@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import type { CatalogListing } from "../catalog/contract.ts";
+import type { CatalogListing } from "../contract/catalog.ts";
 import { linkedPath, skillLink } from "./links.ts";
 
 test("a relative link names a file from the folder of the file it is in", () => {

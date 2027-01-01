@@ -7,9 +7,9 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Fragment, type ReactNode } from "react";
-import type { Conditions } from "../shared/rules.ts";
-import type { HostTarget, Targets } from "../shared/targets.ts";
-import { cn } from "../../lib/utils.ts";
+import type { Conditions } from "../core/rules.ts";
+import type { HostTarget, Targets } from "../core/targets.ts";
+import { cn } from "@bb-plugins/ui/utils";
 import { Hint } from "./hint.tsx";
 import { ICON } from "./icons.tsx";
 

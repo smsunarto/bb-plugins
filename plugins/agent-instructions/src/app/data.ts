@@ -1,11 +1,11 @@
 import { useRealtime } from "@get-bb/plugin-sdk/app";
 import { useQueries, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
-import type { CatalogListing } from "../catalog/contract.ts";
-import type { LocalServer, McpHealth, McpServer } from "../mcp/contract.ts";
-import type { RulesState } from "../shared/rules.ts";
-import { modelFamilies } from "../shared/rule-editor.ts";
-import type { Target, Targets } from "../shared/targets.ts";
+import type { CatalogListing } from "../contract/catalog.ts";
+import type { LocalServer, McpHealth, McpServer } from "../contract/mcp.ts";
+import type { RulesState } from "../core/rules.ts";
+import { modelFamilies } from "../core/rule-editor.ts";
+import type { Target, Targets } from "../core/targets.ts";
 import { queryKey, useAgentInstructionsRpc, useRpcMutation, useRpcQuery } from "./rpc.ts";
 
 const MINUTE = 60_000;

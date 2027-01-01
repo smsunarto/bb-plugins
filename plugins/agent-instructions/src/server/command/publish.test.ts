@@ -1,7 +1,7 @@
 import { expect, test } from "vite-plus/test";
-import type { PublishReport } from "../../catalog/publish.ts";
-import type { Rule } from "../../shared/rules.ts";
-import { publishFindings } from "./publish.ts";
+import type { PublishReport } from "../../core/publish-findings.ts";
+import type { Rule } from "../../core/rules.ts";
+import { publishFindings } from "../../core/publish-findings.ts";
 
 const report = (conflicts: string[]): PublishReport => ({
   linked: [],

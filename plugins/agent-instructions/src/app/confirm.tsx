@@ -10,7 +10,7 @@ import {
   AlertDialogTitle,
 } from "@bb-plugins/ui/alert-dialog";
 import { buttonVariants } from "@bb-plugins/ui/button";
-import { cn } from "../../lib/utils.ts";
+import { cn } from "@bb-plugins/ui/utils";
 import { answerLeaving, useLeaving } from "./drafts.ts";
 import { TOUCH } from "./page.tsx";
 

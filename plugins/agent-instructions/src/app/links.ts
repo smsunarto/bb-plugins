@@ -1,4 +1,4 @@
-import type { CatalogListing } from "../catalog/contract.ts";
+import type { CatalogListing } from "../contract/catalog.ts";
 import type { Route } from "./routes.ts";
 
 /** The file a relative link in `from` names, or null when it leaves the folder `from` is under. */

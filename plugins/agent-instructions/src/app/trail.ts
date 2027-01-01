@@ -1,10 +1,10 @@
 import type { QueryKey } from "@tanstack/react-query";
 import { useMemo, useSyncExternalStore } from "react";
-import type { CatalogListing } from "../catalog/contract.ts";
-import type { DocumentMetadata } from "../documents/model.ts";
-import type { McpServer } from "../mcp/contract.ts";
-import type { Plugin } from "../prompts/shared/schema.ts";
-import type { RulesState } from "../shared/rules.ts";
+import type { CatalogListing } from "../contract/catalog.ts";
+import type { DocumentMetadata } from "../contract/documents.ts";
+import type { McpServer } from "../contract/mcp.ts";
+import type { Plugin } from "../contract/prompts.ts";
+import type { RulesState } from "../core/rules.ts";
 import { queryClient } from "./query.ts";
 import { parseRoute, trailOf, type Crumb, type Route } from "./routes.ts";
 import { queryKey } from "./rpc.ts";

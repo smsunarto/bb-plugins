@@ -39,15 +39,16 @@
     "dist/*.json",
     "assets/",
     "instructions/",
-    "lib/",
     "src/",
     "!src/**/*.test.ts",
     "!src/**/*.test.tsx",
+    "!src/server/test/",
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"
   ],
   "dependencies": {
+    "@bb-plugins/effect-bridge": "workspace:*",
     "@bb-plugins/instructions": "workspace:*",
     "@bb-plugins/markdown-editor": "workspace:*",
     "@radix-ui/react-alert-dialog": "catalog:",
@@ -62,6 +63,7 @@
     "@radix-ui/react-tooltip": "catalog:",
     "@tanstack/react-query": "catalog:",
     "diff": "catalog:",
+    "effect": "catalog:",
     "yaml": "catalog:",
     "zod": "catalog:"
   },
