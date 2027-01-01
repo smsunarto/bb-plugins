@@ -1,6 +1,7 @@
 import { expect, onTestFinished, test } from "vite-plus/test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { handWrittenLanded, type Landed } from "../core/watch.ts";
+import { createPrOwnership } from "./pr-ownership.ts";
 import { createLanded } from "./landed.ts";
 import { createPrWatcher } from "./pr-watch.ts";
 import { openStore } from "./store.ts";
@@ -21,7 +22,11 @@ const landedAs = (state: "merged" | "open"): Landed => ({
 });
 
 /** A thread whose last turn closed with `reply`, and GitHub answering `state` for its pull request. */
-function setup(reply: string | null, state: "merged" | "open" = "merged") {
+function setup(
+  reply: string | null,
+  state: "merged" | "open" = "merged",
+  extra?: "open" | "closed",
+) {
   const titles: string[] = [];
   const reads: (string | null)[] = [];
   const { bb, harness } = createFakePluginHost({
@@ -44,14 +49,21 @@ function setup(reply: string | null, state: "merged" | "open" = "merged") {
     now: () => 2_000,
     read: async () => ({ ok: false, reason: "away", message: "away" }),
   });
+  const ownership = createPrOwnership(store, async () => {});
+  ownership.remember("thr_a", [PR]);
+  if (extra) ownership.remember("thr_a", [{ ...PR, number: 43 }]);
   const landed = createLanded({
+    ownership,
     bb,
     store,
     watcher,
     now: () => 2_000,
-    read: async (login) => {
+    read: async (login, listed) => {
       reads.push(login);
-      return { ok: true, login: "scott", value: landedAs(state) };
+      const value = landedAs(state);
+      if (extra && listed.prs[0]?.number === 43)
+        value.prs = [{ ...value.prs[0]!, ref: listed.prs[0], state: extra }];
+      return { ok: true, login: "scott", value };
     },
   });
   return {
@@ -114,4 +126,14 @@ test("the hand-written list is the reply's last own-line directive", () => {
   });
   expect(handWrittenLanded('::source-control-landed{prs="the docs PR"}')).toBeNull();
   expect(handWrittenLanded("::source-control-landed{}")).toBeNull();
+});
+
+test("the thread cannot land a partial stack or a reviewed PR, but can omit a closed replacement", async () => {
+  for (const state of ["open", "closed"] as const) {
+    const world = setup(LINE, "merged", state);
+    await world.landed.replied("thr_a", '::source-control-landed{prs="acme/api#99"}');
+    expect(world.reads).toEqual([]);
+    await world.landed.replied("thr_a", LINE);
+    expect(world.titles).toEqual(state === "open" ? [] : ["🚀 Route gh"]);
+  }
 });

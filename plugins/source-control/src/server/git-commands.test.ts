@@ -180,3 +180,46 @@ test("the longest and oddest output takes milliseconds", () => {
   // A few milliseconds each here; far more than that on a busy machine is still far from seconds.
   expect(Math.max(...took)).toBeLessThan(1_000);
 });
+
+test("PR identity comes from completed writes, never views, review, comments or a dry run", () => {
+  const url = "https://github.com/Acme/Web/pull/9";
+  const ran = (command: string, aggregatedOutput = url, status = "completed") => ({
+    type: "item/completed",
+    data: { item: { type: "commandExecution", command, aggregatedOutput, status } },
+  });
+  const push = "To git@github.com:ACME/Web.git\n   a123456..b123456  HEAD -> Feature/Test";
+  const review = withEvents(
+    DID_NOTHING,
+    [
+      ran("gh pr view 9"),
+      ran("gh pr comment 9"),
+      ran("gh pr review 9"),
+      ran("echo " + url),
+      ran("git push --dry-run", push),
+      ran("gh pr create", url, "failed"),
+    ],
+    "/repo",
+  );
+  expect(review.publications).toEqual([]);
+  expect(
+    withEvents(review, [ran("gh pr edit 9"), ran("git push", push)], "/repo").publications,
+  ).toEqual(["acme/web#9", "gh:acme/web:acme:Feature/Test:b123456"]);
+});
+
+test("a chained first push and gh creation can include progress and warnings", () => {
+  const printed =
+    "To github.com:acme/web.git\n * [new branch]      HEAD -> feature\nCreating pull request for feature into main\nhttps://github.com/Acme/web/pull/12\nWarning: checks pending";
+  const event = (command: string) => ({
+    type: "item/completed",
+    data: {
+      item: { type: "commandExecution", status: "completed", command, aggregatedOutput: printed },
+    },
+  });
+  expect(
+    withEvents(DID_NOTHING, [event("git push -u origin feature && gh pr create --fill")], "/repo")
+      .publications,
+  ).toEqual(["acme/web#12"]);
+  expect(
+    withEvents(DID_NOTHING, [event("gh pr create --fill && gh pr view 12")], "/repo").publications,
+  ).toEqual([]);
+});

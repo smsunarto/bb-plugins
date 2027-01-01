@@ -10,6 +10,9 @@ CHOOSING BETWEEN A HAND-WRITTEN DIRECTIVE AND THIS TOOL
 
 INPUTS
 
+- Pass `owned: true` alone to recover this thread's recorded PRs across checkouts. Use explicit targets first to establish stack order.
+- A PR needs a successful create, edit or matching branch push in the thread log, or an earlier handoff. For a PR you took over or delivered outside the log, use `{ "pullRequest": "owner/repo#123", "takeOver": true }`. This records responsibility for future shipping and landing. Never claim a PR you only reviewed, read, commented on or mentioned.
+
 - With no input, the card shows this thread's Change at its current head: the branch its checkout has checked out.
 - Pass `targets` (1–25) to name the Changes yourself. Each is `{ "branch": "<name>" }` for a branch in this thread's checkout, or `{ "pullRequest": "<URL or owner/repo#123>" }` for a GitHub pull request in any repository. One target returns a single card; two or more return one grouped card. If a branch already has a pull request, either names the same Change; name each once. Order them as they should merge, the bottom of a stack first.
 

@@ -11,3 +11,8 @@ human's click on the card: do not archive it yourself unless the human asks in
 this thread, whatever a saved memory says. Call source_control_share_landed
 instead when you need the answer in this turn: whether everything landed, or
 why a list was refused.
+
+Include every owned stack layer, bottom first. Omit PRs you only read,
+reviewed, commented on or mentioned. Before landing, register work you took
+over or delivered outside the log with `source_control_share_change` and
+`takeOver: true` on that target.

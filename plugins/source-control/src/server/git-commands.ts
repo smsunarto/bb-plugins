@@ -4,6 +4,9 @@
  * asked for, as a command can be skipped, fail quietly or do nothing. Work
  * git printed nothing about is missed until the thread edits a file.
  */
+import { githubRepo } from "../core/ids.ts";
+import { parsePrReference, prKey } from "../core/watch.ts";
+
 const MAX_OUTPUT = 1024 * 1024;
 
 /** Kept from one command, so a noisy one leaves room for what the thread did before. */
@@ -63,4 +66,39 @@ export function madeByCommand(command: string, printed: string): Made {
       ? latest(Array.from(output.matchAll(COMMITTED), ([, id]) => id!))
       : [],
   };
+}
+
+/** Only successful write output can identify a PR. In particular a URL from gh pr view,
+ * review, checks or comment is never evidence. Ambiguous output needs an explicit claim. */
+export function publications(command: string, printed: string): string[] {
+  const output = printed.slice(-MAX_OUTPUT);
+  const found: string[] = [];
+  if (
+    /(?:^|[;&|\n'"\x60(])\s*(?:\S+\/)?gh\s+pr\s+(?:create|edit)\b/.test(command) &&
+    !/\bgh\s+pr\s+(?!create\b|edit\b)|--dry-run/.test(command)
+  ) {
+    // gh mixes progress and warnings with stdout. A chained push may print
+    // other URLs before gh prints the resulting PR on a line of its own.
+    const url = output.match(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\r?$/gm)?.at(-1);
+    const ref = url && parsePrReference(url);
+    if (ref) found.push(prKey(ref).toLowerCase());
+  }
+  if (GIT.test(command) && PUSHES.test(command) && !/(?:--dry-run|\s-[^-\s]*n\b)/.test(command)) {
+    let remote: ReturnType<typeof githubRepo> = null;
+    for (const line of output.split(/\r?\n/)) {
+      if (line.startsWith("To ")) remote = githubRepo(line.slice(3));
+      else if (line.startsWith("From ")) remote = null;
+      else if (remote) {
+        // A new branch has no PR yet. For an update retain the destination AND
+        // the pushed revision: reusing the branch must not claim the next PR.
+        const update =
+          /^ [ +] +[a-f0-9]{4,64}\.{2,3}([a-f0-9]{4,64}) +\S+ -> (\S{1,300})(?: \(forced update\))?$/.exec(
+            line,
+          );
+        if (update)
+          found.push(`gh:${remote.owner}/${remote.name}:${remote.owner}:${update[2]}:${update[1]}`);
+      }
+    }
+  }
+  return latest(found);
 }

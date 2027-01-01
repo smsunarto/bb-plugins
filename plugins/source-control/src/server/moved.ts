@@ -32,6 +32,7 @@ import { createLanded, SHARE_LANDED } from "./landed.ts";
 import type { createPlacements } from "./placement.ts";
 import { createPrWatcher, WATCH_PR } from "./pr-watch.ts";
 import { rowsOf } from "./review-sources.ts";
+import { createPrOwnership } from "./pr-ownership.ts";
 import { playbook } from "./review-cli.ts";
 import type { Store } from "./store.ts";
 
@@ -102,6 +103,7 @@ export function createMoved(deps: {
   bb: BbPluginApi;
   store: Store;
   read: BackgroundRead;
+  readPublications: (threadId: string) => Promise<void>;
   threadForgeHost: ReturnType<typeof createPlacements>["threadForgeHost"];
   run: <A>(effect: Effect.Effect<A>, signal?: AbortSignal) => Promise<A>;
   invalidate: (tags: readonly string[]) => void;
@@ -226,7 +228,9 @@ export function createMoved(deps: {
         (a) => a.read,
       ),
   });
+  const ownership = createPrOwnership(store, deps.readPublications);
   const landed = createLanded({
+    ownership,
     bb,
     store,
     watcher,
@@ -348,6 +352,7 @@ export function createMoved(deps: {
 
   return {
     watcher,
+    ownership,
     landed,
     handlers,
     register() {
@@ -370,6 +375,7 @@ export function createMoved(deps: {
     configure(session: PluginAgentConfigurationContext) {
       const own = ownsPullRequests(session);
       return {
+        own,
         tools: own ? [WATCH_PR, SHARE_LANDED] : [],
         skills: own ? ["babysit-pr"] : [],
       };

@@ -16,3 +16,9 @@ Leave the directive out of replies that changed no files. Call
 source_control_share_change only to show several branches or pull requests as
 one card with Ship all and Merge all, as when this session committed to more
 than one branch; include the directive it returns instead.
+
+Track every PR you create, take over or push to, including each stack layer.
+For a stack, call `source_control_share_change` with all targets in merge order.
+Use `takeOver: true` on a PR target when assuming responsibility for existing
+work or when the write is missing from the thread log. Omit PRs you only read,
+reviewed, commented on or mentioned. Watching alone does not claim a PR.
