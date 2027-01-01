@@ -1,6 +1,14 @@
+/* Only on the box that sets it, or everything in the box would take it too. */
+@property --bb-hold-sideways {
+  syntax: "*";
+  inherits: false;
+}
 /*
  * The Animations setting, off (components/kit/motion.ts): no CSS transition or
- * animation plays under an element marked with it. BB appends this file to
+ * animation plays under an element marked with it. The one that stays moves
+ * nothing: on a box that scrolls sideways it stops a swipe past the edge from
+ * going back a page, and --bb-hold-sideways is its name, set by the UI kit
+ * (holdSideways) and by bb Monokai. BB appends this file to
  * the compiled utilities without scoping it, so every rule needs the
  * attribute. !important also beats inline transitions (BB's drawer).
  */
@@ -9,6 +17,9 @@
 [data-genui-motion="off"] ::before,
 [data-genui-motion="off"] ::after {
   animation: none !important;
+  animation-name: var(--bb-hold-sideways, none) !important;
+  animation-fill-mode: both !important;
+  animation-timeline: scroll(self inline) !important;
   transition: none !important;
 }
 

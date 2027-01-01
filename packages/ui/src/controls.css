@@ -3,14 +3,14 @@
  * Shapes, sizes, and focus follow shadcn's Vega style (preset b5JNZnXf8);
  * every color is a bb theme token, so the active theme owns the palette. */
 @layer components {
-  .bbui-21c6b68929db-button,
-  .bbui-21c6b68929db-hit {
+  .bbui-05792ac44efb-button,
+  .bbui-05792ac44efb-hit {
     touch-action: manipulation;
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;
   }
-  .bbui-21c6b68929db-button {
+  .bbui-05792ac44efb-button {
     display: inline-flex;
     flex-shrink: 0;
     cursor: pointer;
@@ -25,26 +25,26 @@
     line-height: var(--text-sm--line-height, calc(1.25 / 0.875));
     font-weight: 500;
   }
-  .bbui-21c6b68929db-motion {
+  .bbui-05792ac44efb-motion {
     transition-property: color, background-color, border-color, outline-color, fill, stroke;
     transition-duration: 150ms;
   }
   @media (hover: hover) and (pointer: fine) {
-    .bbui-21c6b68929db-motion:hover {
+    .bbui-05792ac44efb-motion:hover {
       transition-duration: 0ms;
     }
   }
-  .bbui-21c6b68929db-row-motion {
+  .bbui-05792ac44efb-row-motion {
     transition: none;
   }
-  .bbui-21c6b68929db-button:disabled {
+  .bbui-05792ac44efb-button:disabled {
     pointer-events: none;
     opacity: 0.5;
   }
   /* Vega's focus shape: the edge takes --ring and a 2px ring of it sits
    * outside. The ring is the full --ring, not Vega's 50% halo, which sat near
    * 1.4:1 on dark grounds; a theme's --ring owns the 3:1 contrast. */
-  .bbui-21c6b68929db-button:where(:not(.bbui-21c6b68929db-native)):focus-visible {
+  .bbui-05792ac44efb-button:where(:not(.bbui-05792ac44efb-native)):focus-visible {
     outline: none;
     border-color: var(--ring);
     --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width, 0px))
@@ -53,26 +53,26 @@
       var(--tw-inset-shadow, 0 0 #0000), var(--tw-inset-ring-shadow, 0 0 #0000),
       var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
   }
-  .bbui-21c6b68929db-button svg,
-  .bbui-21c6b68929db-button [data-icon-root] {
+  .bbui-05792ac44efb-button svg,
+  .bbui-05792ac44efb-button [data-icon-root] {
     pointer-events: none;
     flex-shrink: 0;
   }
   /* Filled actions read the theme's control layer. A theme without one keeps
    * bb's ink-on-canvas fill, so --primary stays the link and accent color. */
-  .bbui-21c6b68929db-default {
+  .bbui-05792ac44efb-default {
     background: var(--control-primary, var(--foreground));
     color: var(--control-primary-foreground, var(--background));
   }
   @media (hover: hover) and (pointer: fine) {
-    .bbui-21c6b68929db-default:hover {
+    .bbui-05792ac44efb-default:hover {
       background: var(
         --control-primary-hover,
         color-mix(in oklab, var(--foreground) 90%, transparent)
       );
     }
   }
-  .bbui-21c6b68929db-destructive {
+  .bbui-05792ac44efb-destructive {
     background: var(
       --surface-destructive,
       color-mix(in oklab, var(--destructive) 10%, transparent)
@@ -80,87 +80,87 @@
     color: var(--destructive-text, var(--destructive));
   }
   @media (hover: hover) and (pointer: fine) {
-    .bbui-21c6b68929db-destructive:hover {
+    .bbui-05792ac44efb-destructive:hover {
       background: color-mix(in oklab, var(--destructive) 20%, transparent);
     }
   }
-  .bbui-21c6b68929db-destructive:where(:not(.bbui-21c6b68929db-native)):focus-visible {
+  .bbui-05792ac44efb-destructive:where(:not(.bbui-05792ac44efb-native)):focus-visible {
     border-color: var(--destructive);
     --tw-ring-color: var(--destructive);
   }
-  .bbui-21c6b68929db-outline {
+  .bbui-05792ac44efb-outline {
     border-color: var(--input);
     background: var(--control-background, transparent);
   }
   /* Vega lifts outline controls and fields with the theme's xs shadow. */
-  .bbui-21c6b68929db-outline,
-  .bbui-21c6b68929db-input,
-  .bbui-21c6b68929db-textarea {
+  .bbui-05792ac44efb-outline,
+  .bbui-05792ac44efb-input,
+  .bbui-05792ac44efb-textarea {
     --tw-shadow: var(--shadow-xs, 0 0 #0000);
     box-shadow:
       var(--tw-inset-shadow, 0 0 #0000), var(--tw-inset-ring-shadow, 0 0 #0000),
       var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow);
   }
-  .bbui-21c6b68929db-outline.bbui-21c6b68929db-bordered {
+  .bbui-05792ac44efb-outline.bbui-05792ac44efb-bordered {
     border-color: var(--border);
   }
   /* A quiet ghost: muted ink at rest, foreground on hover or when open. */
-  .bbui-21c6b68929db-ghost.bbui-21c6b68929db-muted:where(
+  .bbui-05792ac44efb-ghost.bbui-05792ac44efb-muted:where(
       :not([aria-pressed="true"], [aria-expanded="true"], [data-state="open"])
     ) {
     color: var(--muted-foreground);
   }
   /* Plain: ink only. Muted at rest, foreground on hover or when open. */
-  .bbui-21c6b68929db-plain {
+  .bbui-05792ac44efb-plain {
     color: var(--muted-foreground);
   }
-  .bbui-21c6b68929db-plain:where(
+  .bbui-05792ac44efb-plain:where(
     [aria-pressed="true"],
     [aria-expanded="true"],
     [data-state="open"]
   ) {
     color: var(--foreground);
   }
-  .bbui-21c6b68929db-outline:where([aria-expanded="true"]) {
+  .bbui-05792ac44efb-outline:where([aria-expanded="true"]) {
     background: var(--state-hover);
     color: var(--foreground);
   }
   /* Hover only where a pointer hovers: Chrome Android keeps :hover on the last
    * button tapped, which would leave a fill behind after a tap. */
   @media (hover: hover) and (pointer: fine) {
-    .bbui-21c6b68929db-plain:hover {
+    .bbui-05792ac44efb-plain:hover {
       color: var(--foreground);
     }
-    .bbui-21c6b68929db-outline:hover,
-    .bbui-21c6b68929db-ghost:hover {
+    .bbui-05792ac44efb-outline:hover,
+    .bbui-05792ac44efb-ghost:hover {
       background: var(--state-hover);
       color: var(--foreground);
     }
   }
   /* A quiet action that warns on hover: muted ink at rest, destructive ink on hover.
    * After the plain and outline hovers, whose foreground ink it overrides. */
-  .bbui-21c6b68929db-danger {
+  .bbui-05792ac44efb-danger {
     color: var(--muted-foreground);
   }
   @media (hover: hover) and (pointer: fine) {
-    .bbui-21c6b68929db-danger:hover {
+    .bbui-05792ac44efb-danger:hover {
       color: var(--destructive-text, var(--destructive));
     }
-    .bbui-21c6b68929db-ghost.bbui-21c6b68929db-danger:hover {
+    .bbui-05792ac44efb-ghost.bbui-05792ac44efb-danger:hover {
       background: color-mix(in oklab, var(--destructive) 10%, transparent);
       color: var(--destructive-text, var(--destructive));
     }
   }
-  .bbui-21c6b68929db-secondary {
+  .bbui-05792ac44efb-secondary {
     background: var(--secondary);
     color: var(--secondary-foreground);
   }
   @media (hover: hover) and (pointer: fine) {
-    .bbui-21c6b68929db-secondary:hover {
+    .bbui-05792ac44efb-secondary:hover {
       background: color-mix(in oklch, var(--secondary), var(--foreground) 5%);
     }
   }
-  .bbui-21c6b68929db-ghost:where(
+  .bbui-05792ac44efb-ghost:where(
     [aria-pressed="true"],
     [aria-expanded="true"],
     [data-state="open"]
@@ -170,7 +170,7 @@
   }
   /* An open ghost keeps its open fill under the ghost hover above. */
   @media (hover: hover) and (pointer: fine) {
-    .bbui-21c6b68929db-ghost:where(
+    .bbui-05792ac44efb-ghost:where(
         [aria-pressed="true"],
         [aria-expanded="true"],
         [data-state="open"]
@@ -179,97 +179,97 @@
       color: var(--foreground);
     }
   }
-  .bbui-21c6b68929db-link {
+  .bbui-05792ac44efb-link {
     color: var(--primary);
     text-underline-offset: 4px;
   }
   @media (hover: hover) and (pointer: fine) {
-    .bbui-21c6b68929db-link:hover {
+    .bbui-05792ac44efb-link:hover {
       text-decoration-line: underline;
     }
   }
-  .bbui-21c6b68929db-size-default {
+  .bbui-05792ac44efb-size-default {
     height: 2.25rem;
     padding: 0 0.625rem;
   }
-  .bbui-21c6b68929db-size-xs {
+  .bbui-05792ac44efb-size-xs {
     height: 1.5rem;
     gap: 0.25rem;
     padding: 0 0.5rem;
     font-size: var(--text-xs, 0.75rem);
     line-height: var(--text-xs--line-height, calc(1 / 0.75));
   }
-  .bbui-21c6b68929db-size-sm {
+  .bbui-05792ac44efb-size-sm {
     height: 2rem;
     gap: 0.25rem;
     padding: 0 0.625rem;
   }
-  .bbui-21c6b68929db-size-lg {
+  .bbui-05792ac44efb-size-lg {
     height: 2.5rem;
     padding: 0 0.625rem;
   }
-  .bbui-21c6b68929db-size-icon {
+  .bbui-05792ac44efb-size-icon {
     height: 2.25rem;
     width: 2.25rem;
   }
-  .bbui-21c6b68929db-size-icon-xs {
+  .bbui-05792ac44efb-size-icon-xs {
     height: 1.5rem;
     width: 1.5rem;
   }
-  .bbui-21c6b68929db-size-icon-sm {
+  .bbui-05792ac44efb-size-icon-sm {
     height: 2rem;
     width: 2rem;
   }
-  .bbui-21c6b68929db-size-icon-lg {
+  .bbui-05792ac44efb-size-icon-lg {
     height: 2.5rem;
     width: 2.5rem;
   }
   /* CompactButton keeps bb's own denser control sizes. */
-  .bbui-21c6b68929db-compact {
+  .bbui-05792ac44efb-compact {
     gap: 0.375rem;
   }
-  .bbui-21c6b68929db-compact.bbui-21c6b68929db-outline {
+  .bbui-05792ac44efb-compact.bbui-05792ac44efb-outline {
     border-color: var(--border);
   }
-  .bbui-21c6b68929db-compact.bbui-21c6b68929db-size-default {
+  .bbui-05792ac44efb-compact.bbui-05792ac44efb-size-default {
     height: 2rem;
     padding: 0 0.75rem;
     font-size: var(--text-xs, 0.75rem);
     line-height: var(--text-xs--line-height, calc(1 / 0.75));
   }
-  .bbui-21c6b68929db-compact.bbui-21c6b68929db-size-sm {
+  .bbui-05792ac44efb-compact.bbui-05792ac44efb-size-sm {
     height: 1.75rem;
     padding: 0 0.625rem;
     font-size: var(--text-xs, 0.75rem);
     line-height: var(--text-xs--line-height, calc(1 / 0.75));
   }
-  .bbui-21c6b68929db-compact.bbui-21c6b68929db-size-xs {
+  .bbui-05792ac44efb-compact.bbui-05792ac44efb-size-xs {
     height: 1.5rem;
     padding: 0 0.5rem;
     font-size: var(--text-2xs, 0.625rem);
   }
-  .bbui-21c6b68929db-compact.bbui-21c6b68929db-size-icon {
+  .bbui-05792ac44efb-compact.bbui-05792ac44efb-size-icon {
     height: 2rem;
     width: 2rem;
   }
-  .bbui-21c6b68929db-compact.bbui-21c6b68929db-size-icon-sm {
+  .bbui-05792ac44efb-compact.bbui-05792ac44efb-size-icon-sm {
     height: 1.75rem;
     width: 1.75rem;
   }
-  .bbui-21c6b68929db-compact.bbui-21c6b68929db-size-icon-xs {
+  .bbui-05792ac44efb-compact.bbui-05792ac44efb-size-icon-xs {
     height: 1.5rem;
     width: 1.5rem;
   }
-  .bbui-21c6b68929db-compact.bbui-21c6b68929db-size-icon-xxs {
+  .bbui-05792ac44efb-compact.bbui-05792ac44efb-size-icon-xxs {
     height: 1.25rem;
     width: 1.25rem;
     border-radius: var(--radius-sm, 0.25rem);
   }
-  .bbui-21c6b68929db-round {
+  .bbui-05792ac44efb-round {
     border-radius: 9999px;
   }
-  .bbui-21c6b68929db-input,
-  .bbui-21c6b68929db-textarea {
+  .bbui-05792ac44efb-input,
+  .bbui-05792ac44efb-textarea {
     display: flex;
     width: 100%;
     min-width: 0;
@@ -280,10 +280,10 @@
     font-size: var(--text-sm, 0.8125rem);
     line-height: var(--text-sm--line-height, calc(1.25 / 0.875));
   }
-  .bbui-21c6b68929db-input {
+  .bbui-05792ac44efb-input {
     height: 2.25rem;
   }
-  .bbui-21c6b68929db-input::file-selector-button {
+  .bbui-05792ac44efb-input::file-selector-button {
     border: 0;
     background: transparent;
     font-size: var(--text-sm, 0.8125rem);
@@ -291,31 +291,31 @@
     font-weight: 500;
     color: var(--foreground);
   }
-  .bbui-21c6b68929db-input.bbui-21c6b68929db-bordered {
+  .bbui-05792ac44efb-input.bbui-05792ac44efb-bordered {
     border-color: var(--border);
     background: var(--background);
   }
-  .bbui-21c6b68929db-textarea {
+  .bbui-05792ac44efb-textarea {
     min-height: 4rem;
     padding-block: 0.5rem;
   }
-  .bbui-21c6b68929db-input::placeholder,
-  .bbui-21c6b68929db-textarea::placeholder {
+  .bbui-05792ac44efb-input::placeholder,
+  .bbui-05792ac44efb-textarea::placeholder {
     color: var(--muted-foreground);
   }
   /* An input group is one field around its control and addons. */
-  .bbui-21c6b68929db-input-group {
+  .bbui-05792ac44efb-input-group {
     border: var(--hairline-width, 1px) solid var(--input);
     border-radius: var(--radius-md, 0.375rem);
   }
-  .bbui-21c6b68929db-input-group:has([data-slot][aria-invalid="true"]) {
+  .bbui-05792ac44efb-input-group:has([data-slot][aria-invalid="true"]) {
     --tw-ring-shadow: 0 0 0 3px color-mix(in oklab, var(--destructive) 20%, transparent);
   }
   /* bb's field focus (get-bb/bb #8676): the edge takes --ring and a 1px ring of
    * it sits inside, where no scrolling parent can clip it. */
-  .bbui-21c6b68929db-input:focus-visible,
-  .bbui-21c6b68929db-textarea:focus-visible,
-  .bbui-21c6b68929db-input-group:has([data-slot="input-group-control"]:focus-visible) {
+  .bbui-05792ac44efb-input:focus-visible,
+  .bbui-05792ac44efb-textarea:focus-visible,
+  .bbui-05792ac44efb-input-group:has([data-slot="input-group-control"]:focus-visible) {
     outline: none;
     border-color: var(--ring);
     --tw-ring-shadow: inset 0 0 0 1px var(--tw-ring-color, var(--ring));
@@ -323,21 +323,21 @@
       var(--tw-inset-shadow, 0 0 #0000), var(--tw-inset-ring-shadow, 0 0 #0000),
       var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
   }
-  .bbui-21c6b68929db-input[aria-invalid="true"],
-  .bbui-21c6b68929db-textarea[aria-invalid="true"],
-  .bbui-21c6b68929db-input-group:has([data-slot][aria-invalid="true"]) {
+  .bbui-05792ac44efb-input[aria-invalid="true"],
+  .bbui-05792ac44efb-textarea[aria-invalid="true"],
+  .bbui-05792ac44efb-input-group:has([data-slot][aria-invalid="true"]) {
     border-color: var(--destructive);
     --tw-ring-color: var(--destructive);
   }
-  .bbui-21c6b68929db-input:disabled,
-  .bbui-21c6b68929db-textarea:disabled {
+  .bbui-05792ac44efb-input:disabled,
+  .bbui-05792ac44efb-textarea:disabled {
     cursor: not-allowed;
     opacity: 0.5;
   }
   /* Surfaces: one card, edge, divider, and hairline for every plugin. Edges
    * take the theme's --hairline-width when it sets one. A card spaces its
    * parts with --card-spacing, as Vega's does; set it to make a card denser. */
-  .bbui-21c6b68929db-card {
+  .bbui-05792ac44efb-card {
     --card-spacing: 1.5rem;
     display: flex;
     flex-direction: column;
@@ -351,14 +351,14 @@
     font-size: var(--text-sm, 0.8125rem);
     line-height: var(--text-sm--line-height, calc(1.25 / 0.875));
   }
-  .bbui-21c6b68929db-card-header {
+  .bbui-05792ac44efb-card-header {
     display: grid;
     grid-auto-rows: min-content;
     align-items: start;
     gap: 0.25rem;
     padding-inline: var(--card-spacing);
   }
-  .bbui-21c6b68929db-card-title {
+  .bbui-05792ac44efb-card-title {
     min-width: 0;
     overflow: hidden;
     font-size: var(--text-base, 1rem);
@@ -367,61 +367,61 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .bbui-21c6b68929db-card-description {
+  .bbui-05792ac44efb-card-description {
     font-size: var(--text-sm, 0.8125rem);
     line-height: var(--text-sm--line-height, calc(1.25 / 0.875));
     color: var(--muted-foreground);
   }
-  .bbui-21c6b68929db-card-content {
+  .bbui-05792ac44efb-card-content {
     padding-inline: var(--card-spacing);
   }
-  .bbui-21c6b68929db-card-footer {
+  .bbui-05792ac44efb-card-footer {
     display: flex;
     align-items: center;
     padding-inline: var(--card-spacing);
   }
   /* Vega's small card, and bb's xs for dense tiles in panels. */
-  .bbui-21c6b68929db-card[data-size="sm"] {
+  .bbui-05792ac44efb-card[data-size="sm"] {
     --card-spacing: 1rem;
   }
-  .bbui-21c6b68929db-card[data-size="xs"] {
+  .bbui-05792ac44efb-card[data-size="xs"] {
     --card-spacing: 0.75rem;
     gap: 0.5rem;
   }
   /* Flush: rows run edge to edge; the card keeps only its edge, radius and fill. */
-  .bbui-21c6b68929db-card[data-size="flush"] {
+  .bbui-05792ac44efb-card[data-size="flush"] {
     --card-spacing: 0px;
   }
-  .bbui-21c6b68929db-card:where([data-size="sm"], [data-size="xs"]) .bbui-21c6b68929db-card-title {
+  .bbui-05792ac44efb-card:where([data-size="sm"], [data-size="xs"]) .bbui-05792ac44efb-card-title {
     font-size: var(--text-sm, 0.8125rem);
     line-height: var(--text-sm--line-height, calc(1.25 / 0.875));
   }
-  .bbui-21c6b68929db-edge {
+  .bbui-05792ac44efb-edge {
     border: var(--hairline-width, 1px) solid var(--border);
   }
-  .bbui-21c6b68929db-divider {
+  .bbui-05792ac44efb-divider {
     border-top: var(--hairline-width, 1px) solid var(--border);
   }
   /* The composer's edge: 0.5px and opaque, so stacked surfaces meet without a
    * bright stub where two translucent edges overlap at a rounded corner. */
-  .bbui-21c6b68929db-hairline {
+  .bbui-05792ac44efb-hairline {
     box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--foreground) 8%, var(--background));
   }
-  .dark .bbui-21c6b68929db-hairline {
+  .dark .bbui-05792ac44efb-hairline {
     box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--foreground) 18%, var(--background));
   }
   /* Shared prompt-stack banner hover surface: lightens in every theme (white
    * fill + inset hairline on borderless controls or stronger single edge on
    * bordered controls in Light, --state-hover in .dark; primary buttons lighten
    * in every theme), keyed on bb's .dark class, never OS colour scheme. */
-  .bbui-21c6b68929db-banner-hover {
+  .bbui-05792ac44efb-banner-hover {
     --bb-banner-hover-bg: var(--background);
     --bb-banner-hover-shadow: inset 0 0 0 var(--t3-composer-ring-width, var(--hairline-width, 1px))
       var(--border);
     --bb-banner-hover-border: var(--input);
     --bb-banner-hover-primary-bg: color-mix(in oklab, var(--foreground) 88%, var(--background));
   }
-  .dark .bbui-21c6b68929db-banner-hover {
+  .dark .bbui-05792ac44efb-banner-hover {
     --bb-banner-hover-bg: var(--state-hover);
     --bb-banner-hover-shadow: none;
     --bb-banner-hover-primary-bg: color-mix(
@@ -431,49 +431,49 @@
     );
   }
   @media (hover: hover) and (pointer: fine) {
-    .bbui-21c6b68929db-banner-hover:hover:not(.bbui-21c6b68929db-default),
-    .group:hover > .bbui-21c6b68929db-banner-hover {
+    .bbui-05792ac44efb-banner-hover:hover:not(.bbui-05792ac44efb-default),
+    .group:hover > .bbui-05792ac44efb-banner-hover {
       background: var(--bb-banner-hover-bg);
     }
-    .bbui-21c6b68929db-banner-hover:hover:not(
+    .bbui-05792ac44efb-banner-hover:hover:not(
         :focus-visible,
-        .bbui-21c6b68929db-default,
-        .bbui-21c6b68929db-edge,
-        .bbui-21c6b68929db-outline
+        .bbui-05792ac44efb-default,
+        .bbui-05792ac44efb-edge,
+        .bbui-05792ac44efb-outline
       ),
     .group:hover
-      > .bbui-21c6b68929db-banner-hover:not(
-        .bbui-21c6b68929db-default,
-        .bbui-21c6b68929db-edge,
-        .bbui-21c6b68929db-outline
+      > .bbui-05792ac44efb-banner-hover:not(
+        .bbui-05792ac44efb-default,
+        .bbui-05792ac44efb-edge,
+        .bbui-05792ac44efb-outline
       ) {
       box-shadow: var(--bb-banner-hover-shadow);
     }
     :root:not(.dark)
-      .bbui-21c6b68929db-edge.bbui-21c6b68929db-banner-hover:hover:not(:focus-visible),
+      .bbui-05792ac44efb-edge.bbui-05792ac44efb-banner-hover:hover:not(:focus-visible),
     :root:not(.dark)
-      .bbui-21c6b68929db-outline.bbui-21c6b68929db-banner-hover:hover:not(:focus-visible),
-    :root:not(.dark) .group:hover > .bbui-21c6b68929db-edge.bbui-21c6b68929db-banner-hover {
+      .bbui-05792ac44efb-outline.bbui-05792ac44efb-banner-hover:hover:not(:focus-visible),
+    :root:not(.dark) .group:hover > .bbui-05792ac44efb-edge.bbui-05792ac44efb-banner-hover {
       border-color: var(--bb-banner-hover-border);
-      --bbui-21c6b68929db-edge: var(--bb-banner-hover-border);
+      --bbui-05792ac44efb-edge: var(--bb-banner-hover-border);
     }
   }
   /* Drawn as a border: a box thinner than 1px can round to no pixels. */
-  .bbui-21c6b68929db-separator {
+  .bbui-05792ac44efb-separator {
     flex-shrink: 0;
     border-color: var(--border);
     border-style: solid;
     border-width: 0;
   }
-  .bbui-21c6b68929db-separator[data-orientation="horizontal"] {
+  .bbui-05792ac44efb-separator[data-orientation="horizontal"] {
     border-top-width: var(--hairline-width, 1px);
     width: 100%;
   }
-  .bbui-21c6b68929db-separator[data-orientation="vertical"] {
+  .bbui-05792ac44efb-separator[data-orientation="vertical"] {
     border-left-width: var(--hairline-width, 1px);
     align-self: stretch;
   }
-  .bbui-21c6b68929db-badge {
+  .bbui-05792ac44efb-badge {
     display: inline-flex;
     width: fit-content;
     max-width: 100%;
@@ -491,33 +491,33 @@
     font-weight: 500;
     white-space: nowrap;
   }
-  .bbui-21c6b68929db-badge > svg,
-  .bbui-21c6b68929db-badge > [data-spinner] > svg,
-  .bbui-21c6b68929db-badge > [data-icon-root] {
+  .bbui-05792ac44efb-badge > svg,
+  .bbui-05792ac44efb-badge > [data-spinner] > svg,
+  .bbui-05792ac44efb-badge > [data-icon-root] {
     pointer-events: none;
     width: 0.75rem;
     height: 0.75rem;
   }
-  .bbui-21c6b68929db-badge-default {
+  .bbui-05792ac44efb-badge-default {
     background: var(--control-primary, var(--foreground));
     color: var(--control-primary-foreground, var(--background));
   }
-  .bbui-21c6b68929db-badge-secondary {
+  .bbui-05792ac44efb-badge-secondary {
     background: var(--secondary);
     color: var(--secondary-foreground);
   }
-  .bbui-21c6b68929db-badge-destructive {
+  .bbui-05792ac44efb-badge-destructive {
     background: var(
       --surface-destructive,
       color-mix(in oklab, var(--destructive) 10%, transparent)
     );
     color: var(--destructive-text, var(--destructive));
   }
-  .bbui-21c6b68929db-badge-outline {
+  .bbui-05792ac44efb-badge-outline {
     border-color: var(--border);
     color: var(--foreground);
   }
-  .bbui-21c6b68929db-badge-count {
+  .bbui-05792ac44efb-badge-count {
     height: 1rem;
     background: var(--surface-raised, var(--secondary));
     padding: 0 0.375rem;
@@ -526,37 +526,37 @@
     font-variant-numeric: tabular-nums;
   }
   /* Status tones: a tinted pill whose hue carries the meaning, for labels such as live/shadow or pass/fail. */
-  .bbui-21c6b68929db-badge-success {
+  .bbui-05792ac44efb-badge-success {
     border-color: color-mix(in srgb, var(--success) 30%, transparent);
     background: color-mix(in srgb, var(--success) 10%, transparent);
     color: var(--success-foreground, var(--success));
   }
-  .bbui-21c6b68929db-badge-warning {
+  .bbui-05792ac44efb-badge-warning {
     border-color: color-mix(in srgb, var(--attention, var(--warning)) 40%, transparent);
     background: var(--surface-attention, transparent);
     color: var(--warning-text, var(--warning));
   }
-  .bbui-21c6b68929db-badge-info {
+  .bbui-05792ac44efb-badge-info {
     border-color: color-mix(in srgb, var(--timeline-accent, var(--primary)) 30%, transparent);
     color: var(--timeline-accent, var(--primary));
   }
-  .bbui-21c6b68929db-badge-danger {
+  .bbui-05792ac44efb-badge-danger {
     border-color: color-mix(in srgb, var(--destructive) 35%, transparent);
     background: color-mix(in srgb, var(--destructive) 10%, transparent);
     color: var(--destructive-text, var(--destructive));
   }
   /* Small: a 16px chip for dense rows and compact counts. After the variants, so it sets the
    * height a count's own rule would. */
-  .bbui-21c6b68929db-badge-sm {
+  .bbui-05792ac44efb-badge-sm {
     height: 1rem;
     gap: 0.125rem;
     padding: 0 0.375rem;
     font-size: var(--text-2xs, 0.625rem);
     line-height: 1;
   }
-  .bbui-21c6b68929db-badge-sm > svg,
-  .bbui-21c6b68929db-badge-sm > [data-spinner] > svg,
-  .bbui-21c6b68929db-badge-sm > [data-icon-root] {
+  .bbui-05792ac44efb-badge-sm > svg,
+  .bbui-05792ac44efb-badge-sm > [data-spinner] > svg,
+  .bbui-05792ac44efb-badge-sm > [data-icon-root] {
     width: 0.625rem;
     height: 0.625rem;
   }
@@ -572,62 +572,79 @@
      * of testing it against every element (a rule ending in :where() lands
      * in the universal bucket). The :where() keeps the link exclusion at
      * zero specificity. */
-    .bbui-21c6b68929db-button:where(:not(.bbui-21c6b68929db-link)),
-    .bbui-21c6b68929db-hit {
+    .bbui-05792ac44efb-button:where(:not(.bbui-05792ac44efb-link)),
+    .bbui-05792ac44efb-hit {
       position: relative;
     }
-    .bbui-21c6b68929db-button:where(:not(.bbui-21c6b68929db-link))::after,
-    .bbui-21c6b68929db-hit::after {
+    .bbui-05792ac44efb-button:where(:not(.bbui-05792ac44efb-link))::after,
+    .bbui-05792ac44efb-hit::after {
       content: "";
       position: absolute;
       inset: min(0px, calc((100% - 2.75rem) / 2));
     }
   }
   /* Table: shadcn's Vega table, as plain CSS. */
-  .bbui-21c6b68929db-table-wrap {
+  .bbui-05792ac44efb-table-wrap {
     position: relative;
     width: 100%;
-    overflow: auto;
-    overscroll-behavior: contain;
+    /* Sideways only: a y axis left to scroll by the pixel a table can be too
+     * tall would keep the wheel from the page. */
+    overflow-x: auto;
+    overflow-y: hidden;
     scrollbar-width: none;
   }
-  .bbui-21c6b68929db-table-wrap::-webkit-scrollbar {
+  /* A swipe past the edge of a box that scrolls sideways must not go back a
+   * page. overscroll-behavior on a box with nothing to scroll also stops a
+   * slightly slanted wheel from reaching the page, so it applies only while
+   * the box overflows: otherwise its scroll timeline is inactive. Browsers
+   * without scroll timelines never hold the wheel. --bb-hold-sideways names the
+   * keyframes for a stylesheet that stops every animation (GenUI's app.css), as
+   * this one moves nothing and must go on. */
+  @supports (animation-timeline: scroll()) {
+    .bbui-05792ac44efb-table-wrap,
+    .bbui-05792ac44efb-hold-sideways {
+      --bb-hold-sideways: bbui-05792ac44efb-hold-sideways;
+      animation: bbui-05792ac44efb-hold-sideways linear both;
+      animation-timeline: scroll(self inline);
+    }
+  }
+  .bbui-05792ac44efb-table-wrap::-webkit-scrollbar {
     display: none;
   }
-  .bbui-21c6b68929db-table {
+  .bbui-05792ac44efb-table {
     width: 100%;
     caption-side: bottom;
     font-size: var(--text-sm, 0.8125rem);
   }
-  .bbui-21c6b68929db-table-row {
+  .bbui-05792ac44efb-table-row {
     border-bottom: 1px solid var(--border);
     transition: background-color 150ms;
   }
-  .bbui-21c6b68929db-table-body > tr:last-child {
+  .bbui-05792ac44efb-table-body > tr:last-child {
     border-bottom-width: 0;
   }
   @media (hover: hover) and (pointer: fine) {
-    .bbui-21c6b68929db-table-body > .bbui-21c6b68929db-table-row:hover {
+    .bbui-05792ac44efb-table-body > .bbui-05792ac44efb-table-row:hover {
       background: color-mix(in srgb, var(--muted) 50%, transparent);
     }
   }
-  .bbui-21c6b68929db-table-row[data-state="selected"] {
+  .bbui-05792ac44efb-table-row[data-state="selected"] {
     background: var(--muted);
   }
-  .bbui-21c6b68929db-table-footer {
+  .bbui-05792ac44efb-table-footer {
     border-top: 1px solid var(--border);
     background: color-mix(in srgb, var(--muted) 50%, transparent);
     font-weight: 500;
   }
-  .bbui-21c6b68929db-table-footer > tr:last-child {
+  .bbui-05792ac44efb-table-footer > tr:last-child {
     border-bottom-width: 0;
   }
-  .bbui-21c6b68929db-table-caption {
+  .bbui-05792ac44efb-table-caption {
     margin-top: 1rem;
     font-size: var(--text-sm, 0.8125rem);
     color: var(--muted-foreground);
   }
-  .bbui-21c6b68929db-table-head {
+  .bbui-05792ac44efb-table-head {
     height: 2.5rem;
     padding: 0 0.5rem;
     text-align: left;
@@ -636,7 +653,7 @@
     white-space: nowrap;
     color: var(--foreground);
   }
-  .bbui-21c6b68929db-table-cell {
+  .bbui-05792ac44efb-table-cell {
     padding: 0.5rem;
     vertical-align: middle;
   }
@@ -663,20 +680,20 @@
     margin-inline-end: 0.5rem;
     vertical-align: -0.125em;
   }
-  :where(.bbui-21c6b68929db-button:not(.bbui-21c6b68929db-native)) svg,
-  :where(.bbui-21c6b68929db-button:not(.bbui-21c6b68929db-native)) [data-icon-root],
-  .bbui-21c6b68929db-native svg:not([class*="size-"]) {
+  :where(.bbui-05792ac44efb-button:not(.bbui-05792ac44efb-native)) svg,
+  :where(.bbui-05792ac44efb-button:not(.bbui-05792ac44efb-native)) [data-icon-root],
+  .bbui-05792ac44efb-native svg:not([class*="size-"]) {
     width: 1rem;
     height: 1rem;
   }
-  :where(.bbui-21c6b68929db-button:not(.bbui-21c6b68929db-native)):where(
-      .bbui-21c6b68929db-size-xs,
-      .bbui-21c6b68929db-size-icon-xs
+  :where(.bbui-05792ac44efb-button:not(.bbui-05792ac44efb-native)):where(
+      .bbui-05792ac44efb-size-xs,
+      .bbui-05792ac44efb-size-icon-xs
     )
     svg,
-  :where(.bbui-21c6b68929db-button:not(.bbui-21c6b68929db-native)):where(
-      .bbui-21c6b68929db-size-xs,
-      .bbui-21c6b68929db-size-icon-xs
+  :where(.bbui-05792ac44efb-button:not(.bbui-05792ac44efb-native)):where(
+      .bbui-05792ac44efb-size-xs,
+      .bbui-05792ac44efb-size-icon-xs
     )
     [data-icon-root] {
     width: 0.75rem;
@@ -684,7 +701,7 @@
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .bbui-21c6b68929db-default.bbui-21c6b68929db-banner-hover:hover {
+    .bbui-05792ac44efb-default.bbui-05792ac44efb-banner-hover:hover {
       background: var(--bb-banner-hover-primary-bg);
     }
   }
@@ -694,16 +711,16 @@
    * identical, so the mask fades them into a tail; without it every step looks
    * the same. Out of view there is no animation, so it starts again in step with
    * the others. */
-  .bbui-21c6b68929db-spin {
+  .bbui-05792ac44efb-spin {
     -webkit-mask-image: conic-gradient(from 22.5deg, rgb(0 0 0 / 0.2), #000);
     mask-image: conic-gradient(from 22.5deg, rgb(0 0 0 / 0.2), #000);
-    animation: bbui-21c6b68929db-spin 1s steps(8) infinite;
+    animation: bbui-05792ac44efb-spin 1s steps(8) infinite;
   }
-  .bbui-21c6b68929db-spin:is([data-motion-offscreen], [inert] *) {
+  .bbui-05792ac44efb-spin:is([data-motion-offscreen], [inert] *) {
     animation: none;
   }
   @media (prefers-reduced-motion: reduce) {
-    .bbui-21c6b68929db-spin {
+    .bbui-05792ac44efb-spin {
       -webkit-mask-image: none;
       mask-image: none;
       animation: none;
@@ -711,15 +728,15 @@
   }
 
   @media (width < 48rem), (pointer: coarse) {
-    .bbui-21c6b68929db-input.bbui-21c6b68929db-input:not([class*="pointer-coarse:h-"]) {
+    .bbui-05792ac44efb-input.bbui-05792ac44efb-input:not([class*="pointer-coarse:h-"]) {
       height: 2.75rem;
     }
   }
 
   /* Wide touchscreens can also focus a field and trigger Safari's automatic zoom. */
   @media (pointer: coarse) {
-    .bbui-21c6b68929db-input.bbui-21c6b68929db-input,
-    .bbui-21c6b68929db-textarea.bbui-21c6b68929db-textarea {
+    .bbui-05792ac44efb-input.bbui-05792ac44efb-input,
+    .bbui-05792ac44efb-textarea.bbui-05792ac44efb-textarea {
       font-size: max(16px, var(--text-base, 1rem));
     }
   }
@@ -731,16 +748,16 @@
    * shadow, ring, and focus styles still draw beside it; other themes keep the
    * border. Cards and edges stay borders: a flush child would cover a ring. */
   @media (min-resolution: 2.5dppx) {
-    .bbui-21c6b68929db-outline,
-    .bbui-21c6b68929db-input,
-    .bbui-21c6b68929db-textarea {
-      --bbui-21c6b68929db-edge: var(--input);
+    .bbui-05792ac44efb-outline,
+    .bbui-05792ac44efb-input,
+    .bbui-05792ac44efb-textarea {
+      --bbui-05792ac44efb-edge: var(--input);
     }
-    .bbui-21c6b68929db-outline.bbui-21c6b68929db-bordered,
-    .bbui-21c6b68929db-input.bbui-21c6b68929db-bordered {
-      --bbui-21c6b68929db-edge: var(--border);
+    .bbui-05792ac44efb-outline.bbui-05792ac44efb-bordered,
+    .bbui-05792ac44efb-input.bbui-05792ac44efb-bordered {
+      --bbui-05792ac44efb-edge: var(--border);
     }
-    .bbui-21c6b68929db-outline:not(
+    .bbui-05792ac44efb-outline:not(
       .border-0,
       .border-t-0,
       .border-r-0,
@@ -755,7 +772,7 @@
       .border-transparent,
       [class*=":border-"]
     ),
-    .bbui-21c6b68929db-input:not(
+    .bbui-05792ac44efb-input:not(
       .border-0,
       .border-t-0,
       .border-r-0,
@@ -770,7 +787,7 @@
       .border-transparent,
       [class*=":border-"]
     ),
-    .bbui-21c6b68929db-textarea:not(
+    .bbui-05792ac44efb-textarea:not(
       .border-0,
       .border-t-0,
       .border-r-0,
@@ -790,15 +807,21 @@
         var(--tw-inset-shadow, 0 0 transparent),
         var(--tw-inset-ring-shadow, 0 0 transparent),
         inset 0 0 0 calc(var(--hairline-ring-width, 0px) * var(--hairline-rings, 0))
-          var(--bbui-21c6b68929db-edge),
+          var(--bbui-05792ac44efb-edge),
         var(--tw-ring-offset-shadow, 0 0 transparent),
         var(--tw-ring-shadow, 0 0 transparent),
         var(--tw-shadow, 0 0 transparent);
     }
   }
 }
-@keyframes bbui-21c6b68929db-spin {
+@keyframes bbui-05792ac44efb-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+@keyframes bbui-05792ac44efb-hold-sideways {
+  from,
+  to {
+    overscroll-behavior-x: contain;
   }
 }

@@ -32,6 +32,7 @@ import { Button } from "@bb-plugins/ui/button";
 import { Kbd } from "@bb-plugins/ui/kbd";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Input } from "@bb-plugins/ui/input";
+import { holdSideways } from "@bb-plugins/ui/sideways-scroll";
 import { cn } from "@bb-plugins/ui/utils";
 import { callSignature, COMPONENTS, type ComponentName } from "../../core/catalog";
 import type { CatalogComponentSpec, ComponentGroup } from "../../core/components/spec";
@@ -551,7 +552,10 @@ function ChipRow({
     <nav
       ref={row}
       aria-label={label === null ? "Groups" : `${label} components`}
-      className="relative -mx-5 flex h-10 items-center gap-1 overflow-x-auto px-5 [mask-image:linear-gradient(to_right,transparent,#000_1.25rem,#000_calc(100%-1.25rem),transparent)] [scrollbar-width:none] max-md:h-12 pointer-coarse:h-12 [&::-webkit-scrollbar]:hidden"
+      className={cn(
+        holdSideways,
+        "relative -mx-5 flex h-10 items-center gap-1 overflow-x-auto overflow-y-hidden px-5 [mask-image:linear-gradient(to_right,transparent,#000_1.25rem,#000_calc(100%-1.25rem),transparent)] [scrollbar-width:none] max-md:h-12 pointer-coarse:h-12 [&::-webkit-scrollbar]:hidden",
+      )}
     >
       {label === null ? null : (
         <span className="shrink-0 pr-1 text-xs text-subtle-foreground @lg:hidden">{label}</span>

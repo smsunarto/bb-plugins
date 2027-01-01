@@ -29,6 +29,7 @@ type Name =
   | "ghost"
   | "hairline"
   | "hit"
+  | "hold-sideways"
   | "input"
   | "input-group"
   | "link"
@@ -62,7 +63,7 @@ type Name =
   | "textarea";
 export const styles = /* @__PURE__ */ (() =>
   Object.fromEntries(
-    "badge badge-count badge-danger badge-default badge-destructive badge-info badge-outline badge-secondary badge-sm badge-success badge-warning banner-hover bordered button card card-content card-description card-footer card-header card-title compact danger default destructive divider edge ghost hairline hit input input-group link motion muted native outline plain round row-motion secondary separator size-default size-icon size-icon-lg size-icon-sm size-icon-xs size-icon-xxs size-lg size-sm size-xs spin table table-body table-caption table-cell table-footer table-head table-row table-wrap textarea"
+    "badge badge-count badge-danger badge-default badge-destructive badge-info badge-outline badge-secondary badge-sm badge-success badge-warning banner-hover bordered button card card-content card-description card-footer card-header card-title compact danger default destructive divider edge ghost hairline hit hold-sideways input input-group link motion muted native outline plain round row-motion secondary separator size-default size-icon size-icon-lg size-icon-sm size-icon-xs size-icon-xxs size-lg size-sm size-xs spin table table-body table-caption table-cell table-footer table-head table-row table-wrap textarea"
       .split(" ")
-      .map((name) => [name, "bbui-21c6b68929db-" + name]),
+      .map((name) => [name, "bbui-05792ac44efb-" + name]),
   ))() as Record<Name, string>;

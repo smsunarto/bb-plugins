@@ -1,6 +1,7 @@
 // Diagram: a drawing that opens into the viewer in diagram.tsx.
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
+import { holdSideways } from "@bb-plugins/ui/sideways-scroll";
 import {
   useCallback,
   useContext,
@@ -27,13 +28,15 @@ import { sketchMermaid } from "./sketch";
  * BB's diagram block, stripped to the drawing: no border, background or
  * padding, and its toolbar (source, zoom, copy) a quiet row of icons at the
  * top right, without the "MERMAID" label. Floating it over the drawing would
- * cover nodes in wide diagrams. Styled by structure (block > toolbar, body >
+ * cover nodes in wide diagrams. The source takes `holdSideways` by its
+ * keyframes, which have the class's name. Styled by structure (block > toolbar, body >
  * the SVG's frame), so if BB's markup changes the block simply keeps its own
  * frame. A pinched drawing is zoomed inside its own box: the body clips it.
  */
 const DRAWING_CSS = `
 .genui-drawing>div{--genui-drawing-tools:1.75rem;margin:0;border:0;border-radius:0;background:transparent}
-.genui-drawing>div>pre{max-height:calc(var(--genui-drawing-height,min(24rem,55dvh)) - var(--genui-drawing-tools));overflow:auto;overscroll-behavior:contain;scrollbar-width:none}
+.genui-drawing>div>pre{max-height:calc(var(--genui-drawing-height,min(24rem,55dvh)) - var(--genui-drawing-tools));overflow:auto;scrollbar-width:none}
+@supports (animation-timeline:scroll()){.genui-drawing>div>pre{--bb-hold-sideways:${holdSideways};animation:${holdSideways} linear both;animation-timeline:scroll(self inline)}}
 .genui-drawing>div>pre::-webkit-scrollbar{display:none}
 .genui-drawing>div>div:first-child{justify-content:flex-end;padding:0;opacity:.7;transition:opacity 150ms}
 @media (hover:hover) and (pointer:fine){.genui-drawing:hover>div>div:first-child{opacity:1}}

@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 /** Content-address the selectors so independently released plugins cannot restyle each other. */
 export function sharedStyles(source: string) {
   const canonical = source.replace(/bbui-[a-f0-9]{12}-/g, "bbui-");
-  // Class names only: a keyframe takes the prefix too, but no component names it.
+  // Class names only. A keyframe takes the prefix too: `hold-sideways` shares its class's name, so
+  // that a stylesheet in code (GenUI's drawing) can name it.
   const names = [
     ...new Set([...canonical.matchAll(/\.(bbui-[a-z][a-z-]*)/g)].map(([, name]) => name!)),
   ].sort();

@@ -509,7 +509,7 @@ export function TextArea({ props }: { props: PropsOf<"TextArea"> }) {
         onBlur={validation.touch}
         onChange={(event) => setValue(binding.name, event.currentTarget.value)}
         className={cn(
-          "block h-auto min-h-8 resize-none overflow-y-hidden overscroll-y-contain px-2 py-1 text-[13px] leading-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden placeholder:text-subtle-foreground",
+          "block h-auto min-h-8 resize-none overflow-y-hidden px-2 py-1 text-[13px] leading-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden placeholder:text-subtle-foreground",
           validation.showError && "border-destructive/60",
         )}
       />

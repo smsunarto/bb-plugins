@@ -1,6 +1,7 @@
 // Lines of a file in a report, with the ones it is about marked.
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { holdSideways } from "@bb-plugins/ui/sideways-scroll";
 import { cn } from "@bb-plugins/ui/utils";
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import { workspacePath } from "../../../core/components/project/test-results";
@@ -228,7 +229,12 @@ function ExcerptLines({
 }) {
   const width = String(first + lines.length - 1).length;
   return (
-    <div className="max-h-[26rem] overflow-auto py-2 font-mono text-[11.5px] leading-5 [tab-size:2]">
+    <div
+      className={cn(
+        holdSideways,
+        "max-h-[26rem] overflow-x-auto overflow-y-auto py-2 font-mono text-[11.5px] leading-5 [tab-size:2]",
+      )}
+    >
       <div className="min-w-max">
         {lines.map((text, index) => {
           const number = first + index;

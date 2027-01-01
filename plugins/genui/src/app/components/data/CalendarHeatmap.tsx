@@ -4,6 +4,7 @@
 // string is always drawn on its own day. Wider than the frame, it scrolls and
 // opens on the latest weeks.
 import { useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { holdSideways } from "@bb-plugins/ui/sideways-scroll";
 import { cn } from "@bb-plugins/ui/utils";
 import { CAPTION, FOCUS_RING } from "../kit/styles";
 import { formatNumber, optionalText, tone, type Props } from "../../block/values";
@@ -177,7 +178,8 @@ export function CalendarHeatmap({ props }: { props: Props }) {
         <div
           ref={scroller}
           className={cn(
-            "min-w-0 flex-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+            holdSideways,
+            "min-w-0 flex-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
             // Weeks hidden off the left edge fade out rather than end in a hard cut.
             scrollLeft > 0 && "[mask-image:linear-gradient(to_right,transparent,black_20px)]",
           )}
