@@ -1,4 +1,6 @@
 import { cloudMigration } from "../cloud/store.ts";
+import { linkMigration } from "../cloud/compat-links.ts";
+import { replayMigration } from "../cloud/compat-replay.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { DevinTarget } from "../../shared/devin.ts";
 
@@ -18,6 +20,8 @@ export const TARGET_MIGRATIONS = [
     armed_at INTEGER NOT NULL
   )`,
   cloudMigration,
+  linkMigration,
+  replayMigration,
 ];
 
 /**

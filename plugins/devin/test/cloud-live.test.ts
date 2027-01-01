@@ -185,6 +185,32 @@ test("resuming a genuinely pending form with an idle state keeps the form, never
   expect(service.count("session/close")).toBe(0);
 });
 
+test("a form shows a repeated Devin question once and keeps distinct field guidance", () => {
+  const message = "Which color should the mock label use?";
+  const question = decisionFor({
+    method: "elicitation/create",
+    id: "color",
+    params: {
+      mode: "form",
+      message,
+      requestedSchema: {
+        type: "object",
+        properties: {
+          answer: { type: "string", title: message, description: message, enum: ["Blue", "Green"] },
+          reason: { type: "string", title: "Reason", description: "One sentence" },
+        },
+      },
+    },
+  });
+  expect(question?.payload).toMatchObject({
+    kind: "user_question",
+    questions: [
+      { id: "answer", prompt: message },
+      { id: "reason", prompt: message + "\nReason\nOne sentence" },
+    ],
+  });
+});
+
 test("an approval previews a shell command without dropping other tool arguments", () => {
   const request = (rawInput: unknown) =>
     decisionFor({
