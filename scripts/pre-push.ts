@@ -11,9 +11,10 @@
  * working-tree changes, and always include the repository checks.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { BROWSER_TESTS } from "./test-projects";
 import { affected, readWorkspaces, type Workspace } from "./workspace-dependencies";
 
 const NO_COMMIT = /^0+$/;
@@ -101,7 +102,7 @@ export function checkTargets(
   const paths: string[] = [];
   const projects: string[] = [];
   if (scope !== "all") {
-    paths.push("scripts", "vite.config.ts", "vite.package.config.ts");
+    paths.push("scripts", "vite.config.ts", "vite.package.config.ts", "vite.browser.config.ts");
     projects.push("repository");
     // Affected checks format existing docs. Pre-push only checks types and runs tests.
     if (checkDocs && files !== "all") {
@@ -115,6 +116,13 @@ export function checkTargets(
       if ("typecheck" in workspace.scripts) paths.push(workspace.dir);
       if ("test" in workspace.scripts) projects.push(basename(workspace.dir));
     }
+    const inBrowser = globSync(`{plugins,packages}/*/{src,test}/${BROWSER_TESTS}`);
+    if (
+      workspaces.some(
+        ({ name, dir }) => scope.has(name) && inBrowser.some((file) => file.startsWith(dir + "/")),
+      )
+    )
+      projects.push("desktop", "phone");
   }
   return { paths, projects };
 }

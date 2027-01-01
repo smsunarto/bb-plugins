@@ -22,7 +22,7 @@
         // Playwright, subprocess and test-instance fixtures are started by path.
         "src/app/preview-page.tsx",
         "test/*.browser.ts",
-        "test/{browser-banner,conformance}.ts",
+        "test/conformance.ts",
         "test/nanocode.mjs",
         // A syntax highlighting sample and standalone CLI scripts.
         "docs/preview.ts",

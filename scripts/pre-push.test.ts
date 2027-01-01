@@ -18,7 +18,13 @@ const all = [ui, editor, genui, tasks];
 test("affected checks also format existing Markdown but never pass removed paths or images", () => {
   const docs = ["README.md", "docs/deleted-repository-guide.md", "docs/media/hero.png"];
   expect(checkTargets(docs, all, true)).toEqual({
-    paths: ["scripts", "vite.config.ts", "vite.package.config.ts", "./README.md"],
+    paths: [
+      "scripts",
+      "vite.config.ts",
+      "vite.package.config.ts",
+      "vite.browser.config.ts",
+      "./README.md",
+    ],
     projects: ["repository"],
   });
   expect(checkTargets([...docs, "bun.lock"], all, true)).toEqual({ paths: [], projects: [] });
@@ -34,6 +40,8 @@ test("workspace Markdown can be a runtime or test input", () => {
     const targets = checkTargets(["README.md", file], workspaces);
     expect(targets.projects, file).toContain("captain");
     expect(targets.projects, file).toContain("scott-tasks");
+    // Captain has tests that run in Chromium.
+    expect(targets.projects, file).toEqual(expect.arrayContaining(["desktop", "phone"]));
     expect(changedFiles(`M\0README.md\0D\0${file}\0`), file).toBe("all");
   }
 });
@@ -58,6 +66,7 @@ test("a push checks integration consumers and widens if the graph itself could h
   expect(targets.projects).toContain("gtd-sidebar");
   expect(targets.projects).not.toContain("video-player");
   expect(targets.projects).not.toContain("captain");
+  expect(targets.projects).not.toContain("phone");
   for (const path of [
     "plugins/captain/vite.config.ts",
     "bun.lock",

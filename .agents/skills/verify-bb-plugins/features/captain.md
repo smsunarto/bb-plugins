@@ -200,10 +200,10 @@ Drive, in this order. Asks are `a1` to `a5` on a fresh instance; after an earlie
 - **Crew models (`captain-settings`).** Open `"$URL/settings/plugins/captain"` and scope to `section[aria-label="Review ladder"]`. `Add rung` turns its label `custom` and shows `Affected Captains`, `Apply` and `Cancel` below it. Nothing is stored before `Apply`: reload and it is gone. Apply, wait for the button to leave, reload, and it stays. `Reset to default` and `Apply` restore it. Each role has its own `Apply`; Review's is `ab click 'section[aria-label="Review ladder"] ~ div button'`.
 - **Maintenance (`captain-maintenance`).** Stop crew first: `cap tell OPS-2 --message "[slow 60]"; sleep 2; "$TB" thread stop "$A2"`. `"$TB" captain maintenance on --reason verify`: the banner says `Captain maintenance is on` and `cap tell …` is refused. `"$TB" captain maintenance off --reason done` and then `"$TB" captain maintenance recover --json` list the crew reminded in `sent` and the stopped ones in `stopped`.
 - **Instructions (`captain-instructions`).** `"$URL/plugins/agent-instructions/instructions/prompts"` lists `Captain` with the files of `plugins/captain/instructions/` and `plugins/captain/skills/`. `grep -c captain-brief "$EV/script-agent.jsonl"` proves they reached the Captain's session. After `switch-model`, the Captain's thread gets one `[captain] Captain changed your instructions` message with a diff of the Drive path.
-- **Ship and stray presses (`captain-ship`, `captain-stray-press`).** <!-- unverified in the app: needs a pull request --> Run the plugin's own Chromium and server tests:
+- **Ship and stray presses (`captain-ship`, `captain-stray-press`).** <!-- unverified in the app: needs a pull request --> Run the plugin's own Chromium and server tests, from the repository root:
 
   ```bash
-  (cd plugins/captain && bun run test src/app/moved-buttons.test.ts src/server/ship-ready.test.ts)
+  vp test run plugins/captain/src/app/moved-buttons.browser.test.ts plugins/captain/src/server/ship-ready.test.ts
   ```
 
 - **Phone.** OPS-2 is still stopped from **Maintenance**. Add asks, one with a title near 80 characters, and start the phone:

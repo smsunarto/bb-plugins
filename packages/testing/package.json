@@ -9,8 +9,7 @@
     "./bb-sidebar-footer": "./src/bb-sidebar-footer.ts",
     "./bb-toast": "./src/bb-toast.ts",
     "./page-css": "./src/page-css.ts",
-    "./unanswered": "./src/unanswered.ts",
-    "./browser": "./src/browser.ts"
+    "./unanswered": "./src/unanswered.ts"
   },
   "peerDependencies": {
     "jsdom": "*"

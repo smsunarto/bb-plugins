@@ -1,6 +1,10 @@
 import { existsSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 
+/** Tests that run in Chromium, by vite.browser.config.ts. The name says in which window. */
+export const BROWSER_TESTS = "**/*.{browser,desktop,phone}.test.ts";
+const isBrowserTest = (path: string) => /\.(?:browser|desktop|phone)\.test\.ts$/.test(path);
+
 /** Only narrow an exact list of test files. Name fragments, directories and globs
  * still need the runner to discover the projects they match. */
 export function owners(root: string, filters: string[]): Set<string> | undefined {
@@ -10,6 +14,10 @@ export function owners(root: string, filters: string[]): Set<string> | undefined
     const path = resolve(root, filter.replace(/:\d+$/, ""));
     if (!/\.test\.[cm]?[jt]sx?$/.test(path) || !statSync(path, { throwIfNoEntry: false })?.isFile())
       return;
+    if (isBrowserTest(path)) {
+      projects.add("vite.browser.config.ts");
+      continue;
+    }
     const [group, workspace] = relative(root, path).split(sep);
     if (group === "scripts") {
       projects.add("repository");

@@ -1,114 +1,162 @@
-import { browserScript } from "@bb-plugins/testing/browser";
-/** The real banner in Chromium, for tests of what only a page with layout can show. */
-import { readdirSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { chromium, type Browser, type Page } from "playwright-core";
-import { CAPTAIN_EMPTY_HIDE_CSS } from "../src/app/overview-default.ts";
-import { compileClasses, CONTROLS_CSS, ROOT, TOUCH_TYPE } from "./browser-css.ts";
+/// <reference types="vite-plus/client" />
+/**
+ * The real banner over a composer, for tests of what only a page with layout can show. The page's
+ * clock stands still but for `pass`, so nothing depends on how fast the machine is.
+ */
+import { compile } from "tailwindcss";
+import tailwind from "tailwindcss/index.css?raw";
+import { vi } from "vite-plus/test";
+import { commands, page, userEvent } from "vite-plus/test/browser";
+import controls from "../../../packages/ui/src/controls.css?raw";
 
-const CAPTAIN = resolve(ROOT, "plugins/captain");
+// Before the banner and React load, as they keep the clock they find.
+vi.useFakeTimers({ now: 1000 });
+const A = await import("./app-fixtures.ts");
+const { banner } = await A.loadCaptainSlots();
 
-/** The page's script: the banner and its fixtures, which only name `vitest` for their checks. */
-async function bundle(): Promise<string> {
-  return await browserScript(resolve(CAPTAIN, "test/browser-banner.ts"), {
-    define: { __BB_PLUGIN_ID__: '"captain"', "process.env.NODE_ENV": '"test"' },
-    stub: { specifier: "vite-plus/test", source: "export const expect = null, vi = null;" },
-  });
-}
+/** Whether this window is a phone's: see vite.browser.config.ts. */
+export const PHONE = matchMedia("(pointer: coarse)").matches;
 
-/** Every word of the sources that draw the banner: its classes are among them. */
-const words = ["plugins/captain/src/app", "packages/ui/src"].flatMap((dir) =>
-  readdirSync(resolve(ROOT, dir))
-    .filter((name) => /(?<!\.test)\.tsx?$/u.test(name))
-    // Not at a single quote, which a class can hold.
-    .flatMap((name) => readFileSync(resolve(ROOT, dir, name), "utf8").split(/[\s"`]+/u)),
+/** bb's type scale (apps/app/src/components/ui/theme.css), where it differs from Tailwind's. */
+const BB_TYPE = `@theme {
+  --text-2xs: 0.625rem; --text-2xs--line-height: 0.875rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem; --text-base--line-height: 1.375rem;
+}`;
+/** On a phone bb sets its type larger (theme.css). */
+const TOUCH_TYPE = `@media (max-width: 767px) and (pointer: coarse) { :root {
+  --text-2xs: 0.6875rem; --text-2xs--line-height: 0.9375rem;
+  --text-xs: 0.875rem; --text-xs--line-height: 1.25rem;
+  --text-sm: 0.9375rem; --text-sm--line-height: 1.375rem;
+  --text-base: 1rem; --text-base--line-height: 1.5rem;
+} }`;
+/** A taller banner grows upward until it has to scroll. */
+const PAGE = `body { margin: 0; height: 100vh; display: flex; flex-direction: column;
+  justify-content: end; align-items: center; padding-bottom: 150px; box-sizing: border-box }
+  body > div { width: min(100vw - 32px, 728px) }`;
+
+/** The sources that draw the banner: the classes it uses are among their words. */
+const sources = import.meta.glob<string>(
+  ["../src/app/*.{ts,tsx}", "../../../packages/ui/src/*.{ts,tsx}", "!**/*.test.*"],
+  { query: "?raw", import: "default", eager: true },
 );
+const { build } = await compile(`@import "tailwindcss";\n${BB_TYPE}`, {
+  loadStylesheet: async () => ({ path: "tailwindcss/index.css", base: "/", content: tailwind }),
+});
+const style = document.createElement("style");
+// Not split at a single quote, which a class can hold.
+const words = Object.values(sources).flatMap((text) => text.split(/[\s"`]+/u));
+style.textContent = [build([...new Set(words)].filter(Boolean)), controls, TOUCH_TYPE, PAGE].join(
+  "\n",
+);
+document.head.append(style);
 
 /**
  * Waits for the page's next frame, which the browser draws by its own clock: an observer hears of
  * a change only then, a `ResizeObserver` before an `IntersectionObserver` such as this one.
  */
-const nextFrame = (page: Page) =>
-  page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        const frame = new IntersectionObserver(() => {
-          frame.disconnect();
-          resolve();
-        });
-        frame.observe(document.documentElement);
-      }),
-  );
+const nextFrame = () =>
+  new Promise<void>((resolve) => {
+    const frame = new IntersectionObserver(() => {
+      frame.disconnect();
+      resolve();
+    });
+    frame.observe(document.documentElement);
+  });
 /** How long a page may go without drawing. */
 const FRAME_MS = 17;
-
 /** How long what a scene does can take to be drawn, and an observer to hear of it. */
 const DRAWN_MS = 60;
 
 /** Lets the page's clock go on for `ms`, with the frames a browser draws, and what slides arrive. */
-export async function pass(page: Page, ms: number) {
+export async function pass(ms: number) {
   let left = ms;
   for (; left > ms - DRAWN_MS && left >= FRAME_MS; left -= FRAME_MS) {
-    await nextFrame(page);
-    await page.clock.runFor(FRAME_MS);
+    await nextFrame();
+    await vi.advanceTimersByTimeAsync(FRAME_MS);
   }
-  await page.clock.runFor(left);
-  await page.evaluate(() => {
-    for (const each of document.getAnimations())
-      if (each.effect?.getComputedTiming().endTime !== Infinity) each.finish();
-  });
+  await vi.advanceTimersByTimeAsync(left);
+  for (const each of document.getAnimations())
+    if (each.effect?.getComputedTiming().endTime !== Infinity) each.finish();
 }
 /** Lets it go on in short steps until the page is as `done` says: well within half a second. */
-export async function until<T>(page: Page, done: (arg: T) => boolean, arg: T, what: string) {
+export async function until(done: () => boolean, what: string) {
   for (let step = 0; step < 20; step++) {
-    if (await page.evaluate(done as (arg: unknown) => boolean, arg)) return pass(page, 0);
-    await pass(page, 10);
+    if (done()) return pass(0);
+    await pass(10);
   }
   throw new Error(`Never came: ${what}`);
 }
 
-export type Scene = NonNullable<Parameters<typeof window.captain.mount>[0]>;
-/** Draws the banner afresh with a scene of `browser-banner.ts`. */
-export async function drawBanner(page: Page, scene?: Scene) {
-  let drawn = false;
-  const drawing = page
-    .evaluate((o) => window.captain.mount(o), scene)
-    .finally(() => void (drawn = true));
-  while (!drawn) await pass(page, 10);
-  await drawing;
+const FAILED = A.makeShipChecks({ status: "failed", passed: 1, failed: 2, items: [] });
+const ships = [1, 2, 3].map((n) => {
+  const summary = A.makeShipSummary(n === 3 ? { checks: FAILED } : {});
+  const o = { id: `a${n}`, key: `ask:a${n}`, task: `BBP-${n}`, text: `Ship BBP-${n}: Change ${n}` };
+  return { item: A.makeShipAsk(summary, { ...o, since: n }), summary };
+});
+const question = A.makeAsk({ id: "a4", key: "ask:a4", task: "BBP-4", since: 4 });
+const ANSWERS = new Set(["resolveAsk", "shipReady", "dismiss", "defer"]);
+
+export interface Scene {
+  /** No live review comes in, and the server is still at every check it is asked for. */
+  unreviewed?: boolean;
+}
+/**
+ * Draws the banner afresh: two changes that are ready, one that is not, and a question. A phone
+ * shows all of its rows. `sent` has the answers it gave, and `fail` has the second change's checks
+ * fail, or pass again.
+ */
+export async function drawBanner({ unreviewed = false }: Scene = {}) {
+  A.cleanupBannerTest();
+  let failing = false;
+  const never = new Promise<never>(() => {});
+  const { slot, calls } = A.renderCaptainBanner(banner, {
+    asks: [...ships.map(({ item }) => item), question],
+    rpc: {
+      shipReview: ({ askId }: { askId: string }) =>
+        unreviewed
+          ? never
+          : {
+              summary: (failing && askId === "a2"
+                ? ships[2]!
+                : ships.find(({ item }) => item.id === askId)!
+              ).summary,
+              unavailableReason: null,
+              liveHead: "matched",
+              readAt: 1,
+            },
+      shipReady: ({ askIds }: { askIds: string[] }) =>
+        unreviewed
+          ? never
+          : { results: askIds.map((askId) => ({ askId, state: "answered", reason: null, at: 1 })) },
+    },
+  });
+  // A finger's taps are no test library's: React draws after them as it does in bb.
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+  if (PHONE) {
+    await until(() => A.ui.fold() !== null, "the button that shows all rows");
+    A.ui.fold()!.click();
+  }
+  return {
+    sent: () => calls.map(({ method }) => method).filter((method) => ANSWERS.has(method)),
+    fail: () => {
+      failing = !failing;
+      void slot.experimental_invalidateRpc(null);
+    },
+  };
 }
 
-export type BannerPages = Awaited<ReturnType<typeof bannerPages>>;
-/** Starts a browser whose pages draw the banner over a composer, as bb places it. */
-export async function bannerPages() {
-  const [browser, script, css] = await Promise.all([
-    chromium.launch(),
-    bundle(),
-    compileClasses(words).then(
-      (classes) => classes + CONTROLS_CSS + TOUCH_TYPE + CAPTAIN_EMPTY_HIDE_CSS,
-    ),
-  ]);
-  /** A taller banner grows upward until it has to scroll. */
-  async function open(
-    width: number,
-    context: NonNullable<Parameters<Browser["newContext"]>[0]>,
-  ): Promise<Page> {
-    const page = await (await browser.newContext(context)).newPage();
-    page.setDefaultTimeout(20_000);
-    const body = `<!doctype html><meta name="viewport" content="width=device-width"><style>${css}
-      body { margin: 0; height: 100vh; display: flex; flex-direction: column; justify-content: end;
-        align-items: center; padding-bottom: 150px; box-sizing: border-box }
-      body > div { width: ${width}px }</style><body>`;
-    // A page of some site, so the banner has storage.
-    await page.route("**/*", (route) =>
-      route.fulfill({ contentType: "text/html; charset=utf-8", body }),
-    );
-    // It stands still but for `pass`, so nothing depends on how fast a test talks to the browser.
-    await page.clock.install({ time: 0 });
-    await page.clock.pauseAt(1000);
-    await page.goto("http://captain.test/");
-    await page.addScriptTag({ content: script });
-    return page;
+export type Point = { x: number; y: number };
+declare module "vitest/browser" {
+  interface BrowserCommands {
+    /** In vite.browser.config.ts. */
+    tap: (x: number, y: number) => Promise<void>;
   }
-  return { open, close: () => browser.close() };
 }
+/** Presses whatever is at a point, with the mouse or a finger. */
+export const click = (position: Point) =>
+  userEvent.click(document.documentElement, { position, force: true });
+export const tap = ({ x, y }: Point) => commands.tap(x, y);
+
+/** Changes how wide the window is. */
+export const resize = (width: number) => page.viewport(width, innerHeight);

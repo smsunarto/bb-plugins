@@ -2,7 +2,7 @@ import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 import { cachedLibraries, tests } from "./vite.package.config.ts";
 
-import { testProjects } from "./scripts/test-projects.ts";
+import { BROWSER_TESTS, testProjects } from "./scripts/test-projects.ts";
 
 const packageBoundaries = [
   {
@@ -41,9 +41,18 @@ export default defineConfig({
     projects: [
       ...(selected
         ? [...selected].filter((id) => id !== "repository")
-        : ["plugins/*/vite.config.ts", "packages/*/vite.config.ts"]),
+        : ["plugins/*/vite.config.ts", "packages/*/vite.config.ts", "vite.browser.config.ts"]),
       ...(!selected || selected.has("repository")
-        ? [{ extends: true as const, test: { name: "repository", include: ["scripts/*.test.ts"] } }]
+        ? [
+            {
+              extends: true as const,
+              test: {
+                name: "repository",
+                include: ["scripts/*.test.ts"],
+                exclude: [BROWSER_TESTS],
+              },
+            },
+          ]
         : []),
     ],
   },

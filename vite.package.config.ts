@@ -3,6 +3,7 @@ import { availableParallelism } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
+import { BROWSER_TESTS } from "./scripts/test-projects.ts";
 
 // vp run loads this once per package. Keep the repo-wide lint and format policy at the root.
 // These suites run entirely in-process. SDK/SQLite, browser and plugin integration
@@ -57,7 +58,7 @@ export function workspace(root: string, alias?: { find: RegExp; replacement: str
       ...tests,
       name,
       include: ["**/*.test.{ts,tsx,js,jsx,mjs}"],
-      exclude: ["**/node_modules/**", "**/dist/**", "**/vendor/**"],
+      exclude: ["**/node_modules/**", "**/dist/**", "**/vendor/**", BROWSER_TESTS],
       setupFiles: [...tests.setupFiles, ...(setup[name] ? [setup[name]] : [])],
       environment: name === "markdown-editor" ? "jsdom" : "node",
     },
