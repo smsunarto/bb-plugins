@@ -57,6 +57,15 @@ test("says why in one line when something is wrong", async () => {
   expect(await ask("start")).toBe(
     "Could not fetch resource: - The zone does not have enough resources.",
   );
-  await install("echo nonsense");
-  expect(await ask("describe")).toBe("Google Cloud’s answer can’t be read");
+  // A start that isn't known could be a minute ago.
+  for (const answer of [
+    "nonsense",
+    '{"status":"RUNNING"}',
+    '{"status":"RUNNING","lastStartTimestamp":"soon"}',
+  ]) {
+    await install(`echo '${answer}'`);
+    expect(await ask("describe")).toBe("Google Cloud’s answer can’t be read");
+  }
+  await install(`echo '{"status":"TERMINATED"}'`);
+  expect(await ask("describe")).toEqual({ status: "TERMINATED", startedAt: null });
 });

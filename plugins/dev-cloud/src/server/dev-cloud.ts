@@ -1,8 +1,8 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Clock, Context, Effect, Layer } from "effect";
 import type { View } from "../shared/contract.ts";
-import { Gcloud, type GcloudFailed, type Vm } from "./gcloud.ts";
-import { ask, type BbFailed, readThreads } from "./threads.ts";
+import { Gcloud, type GcloudFailed, MACHINE, type Vm } from "./gcloud.ts";
+import { ask, BbFailed, readThreads } from "./threads.ts";
 
 const MINUTE = 60_000;
 /** From Google's "running" to bb's own connection. Later than this, something is wrong. */
@@ -17,11 +17,6 @@ const TURNING_OFF: ReadonlySet<string> = new Set([
   "SUSPENDING",
   "DEPROVISIONING",
 ]);
-
-export interface Settings {
-  readonly hostId: string;
-  readonly idleMinutes: number;
-}
 
 /** What is known only here, and only until a restart. Google and bb can be asked again. */
 interface Memory {
@@ -74,7 +69,7 @@ export class DevCloud extends Context.Service<
     readonly wake: Effect.Effect<View, BbFailed>;
   }
 >()("dev-cloud/server/DevCloud") {
-  static readonly layer = (bb: BbPluginApi, readSettings: () => Promise<Settings>) =>
+  static readonly layer = (bb: BbPluginApi, readIdleMinutes: () => Promise<number>) =>
     Layer.effect(
       DevCloud,
       Effect.gen(function* () {
@@ -90,7 +85,7 @@ export class DevCloud extends Context.Service<
           use: null,
           retrySleepAt: 0,
         };
-        const settings = ask(readSettings);
+        const idleMs = ask(readIdleMinutes).pipe(Effect.map((minutes) => minutes * MINUTE));
 
         /**
          * Since when nothing runs, kept in bb's database so that a restart goes on
@@ -106,13 +101,16 @@ export class DevCloud extends Context.Service<
             ask(() => bb.storage.kv.set(`idle-since:${hostId}`, since)),
         };
         /** A start of the machine begins the hour too, whoever started it. */
-        const sleepsAt = (since: number, { idleMinutes }: Settings) =>
-          Math.max(since, memory.vm?.startedAt ?? 0) + idleMinutes * MINUTE;
+        const sleepsAt = (since: number, ms: number) =>
+          Math.max(since, memory.vm?.startedAt ?? 0) + ms;
 
-        const isConnected = (hostId: string) =>
-          ask((signal) => bb.sdk.hosts.get({ hostId, signal })).pipe(
-            Effect.map((host) => host.status === "connected"),
-          );
+        const findHost = Effect.gen(function* () {
+          const hosts = yield* ask((signal) => bb.sdk.hosts.list({ signal }));
+          const [host, other] = hosts.filter(({ name }) => name === MACHINE);
+          if (host && !other) return { id: host.id, isConnected: host.status === "connected" };
+          const message = `bb has ${host ? "two machines" : "no machine"} named ${MACHINE}`;
+          return yield* new BbFailed({ message });
+        });
 
         const askGoogle = Effect.gen(function* () {
           const question = ++memory.question;
@@ -131,9 +129,9 @@ export class DevCloud extends Context.Service<
           return vm;
         });
         const askGoogleIfOld = Effect.fnUntraced(function* (isLooking: boolean) {
-          const connected = yield* isConnected((yield* settings).hostId);
+          const { isConnected } = yield* findHost;
           const age = (yield* Clock.currentTimeMillis) - memory.askedAt;
-          if (memory.doing || age < keepFor(memory.vm, connected, isLooking)) return;
+          if (memory.doing || age < keepFor(memory.vm, isConnected, isLooking)) return;
           yield* askGoogle.pipe(Effect.ignore);
         });
 
@@ -173,32 +171,32 @@ export class DevCloud extends Context.Service<
             Effect.ensuring(Effect.sync(() => void (memory.doing = null))),
           );
 
-        const sleepIfStillIdle = Effect.fnUntraced(function* (current: Settings) {
+        const sleepIfStillIdle = Effect.fnUntraced(function* (hostId: string, ms: number) {
           const now = yield* Clock.currentTimeMillis;
           memory.retrySleepAt = now + RETRY_SLEEP_MS;
-          const { status } = yield* askGoogle.pipe(
+          const { status, startedAt } = yield* askGoogle.pipe(
             Effect.tapError(({ message }) =>
               Effect.sync(() => void (memory.failed = { doing: "sleep", message })),
             ),
           );
-          if (status !== "RUNNING") return;
+          if (status !== "RUNNING" || startedAt === null) return;
           // Google's answer takes a second or two, so the threads are the last thing to look at.
-          const since = yield* countIdle(current.hostId);
-          if (since === null || now < sleepsAt(since, current) || memory.doing) return;
+          const since = yield* countIdle(hostId);
+          if (since === null || now < sleepsAt(since, ms) || memory.doing) return;
           memory.doing = "sleep";
           yield* Effect.logInfo("Nothing has run on it for long enough, so it goes to sleep");
           yield* change("sleep", gcloud.stop);
         });
 
         const view = Effect.gen(function* () {
-          const current = yield* settings;
-          const connected = yield* isConnected(current.hostId);
-          const since = yield* idleSince.get(current.hostId);
+          const host = yield* findHost;
+          const ms = yield* idleMs;
+          const since = yield* idleSince.get(host.id);
           const now = yield* Clock.currentTimeMillis;
           const { use, failed, checkFailed, retrySleepAt } = memory;
-          const state = stateOf(memory, connected, now);
+          const state = stateOf(memory, host.isConnected, now);
           const isOn = state === "awake" || state === "unreachable";
-          const due = isOn && use === "idle" && since !== null ? sleepsAt(since, current) : null;
+          const due = isOn && use === "idle" && since !== null ? sleepsAt(since, ms) : null;
           const isLate = due !== null && due <= now;
           const stillMatters =
             failed?.doing === "wake" ? state === "asleep" : failed !== null && isLate;
@@ -216,22 +214,21 @@ export class DevCloud extends Context.Service<
 
         return {
           tick: Effect.gen(function* () {
-            const current = yield* settings;
+            const { id } = yield* findHost;
+            const ms = yield* idleMs;
             yield* askGoogleIfOld(false);
             if (memory.doing || (memory.vm && OFF.has(memory.vm.status))) return;
-            const since = yield* countIdle(current.hostId);
+            const since = yield* countIdle(id);
             const now = yield* Clock.currentTimeMillis;
-            if (since === null || now < sleepsAt(since, current) || now < memory.retrySleepAt)
-              return;
-            yield* sleepIfStillIdle(current);
+            if (since === null || now < sleepsAt(since, ms) || now < memory.retrySleepAt) return;
+            yield* sleepIfStillIdle(id, ms);
           }),
           threadStarted: Effect.fnUntraced(function* (environmentId) {
             if (environmentId === null) return;
-            const { hostId } = yield* settings;
-            const environment = yield* ask((signal) =>
+            const { hostId } = yield* ask((signal) =>
               bb.sdk.environments.get({ environmentId, signal }),
             );
-            if (environment.hostId === hostId) yield* idleSince.set(hostId, null);
+            if (hostId === (yield* findHost).id) yield* idleSince.set(hostId, null);
           }),
           view: askGoogleIfOld(true).pipe(
             Effect.ignore,

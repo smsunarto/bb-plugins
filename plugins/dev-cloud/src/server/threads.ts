@@ -40,10 +40,7 @@ export const readThreads = Effect.fnUntraced(function* (
   { threads }: Pick<BbPluginApi["sdk"], "threads">,
   hostId: string,
 ): Effect.fn.Return<ThreadUse, BbFailed> {
-  // A thread that starts has no environment yet, so only this list has it. One
-  // without a machine may be about to get this one.
-  const starting = yield* ask((signal) => threads.listRunning({ signal }));
-  let isRunning = starting.some((thread) => (thread.hostId ?? hostId) === hostId);
+  let isRunning = false;
   let hasBackground = false;
   let restedAt = 0;
   for (let offset = 0; ; offset += PAGE) {
@@ -61,5 +58,10 @@ export const readThreads = Effect.fnUntraced(function* (
     }
     if (page.length < PAGE) break;
   }
+  // A thread that starts has no environment yet, so only this list has it. It comes
+  // last, to also have one that started while the pages above were read. One without
+  // a machine may be about to get this one.
+  const running = yield* ask((signal) => threads.listRunning({ signal }));
+  isRunning ||= running.some((thread) => (thread.hostId ?? hostId) === hostId);
   return { use: isRunning ? "threads" : hasBackground ? "background" : "idle", restedAt };
 });

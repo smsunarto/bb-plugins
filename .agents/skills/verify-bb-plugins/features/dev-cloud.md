@@ -19,7 +19,7 @@ Preconditions:
 
 - The doctor passes with `--plugin dev-cloud`.
 - A stand-in for gcloud is in `$INST/home/.local/share/native-cli/bin/gcloud`. It keeps the machine's status in a file, answers `describe` with `{"status": …, "lastStartTimestamp": …}`, and changes the file on `start` and `stop`. Never put the real gcloud or its login on the test bb.
-- `"$TB" plugin config dev-cloud set hostId <id>` names the test bb's own machine from `"$TB" machine list`. It is always connected, so it stands for a machine that is on.
+- `"$TB" machine rename <id> scott-dev-cloud` gives the test bb's own machine the name that the plugin looks for. It is always connected, so it stands for a machine that is on. Note its old name first.
 
 - **Panel (`dc-panel`).** Click `[data-footer-item="plugin:dev-cloud/dev-cloud"] button`. The panel says `Awake · sleeps at …`.
 - **Sleep (`dc-sleep`).** Set `idleMinutes` to 1. After two minutes the stand-in's log has one `stop`, and the panel says `Asleep`.
@@ -28,6 +28,6 @@ Preconditions:
 
 ## Gotchas
 
-- Without the setting, the test bb has no machine with the default ID, and the panel says that bb can't find it.
+- Without that name, the panel says that bb has no such machine.
 - A new footer item starts last, so it can be in the More menu.
-- Remove the stand-in and unset both settings when done.
+- Remove the stand-in, unset `idleMinutes` and give the machine its old name back when done.

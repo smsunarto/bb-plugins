@@ -9,7 +9,7 @@ import { Gcloud, GcloudFailed, type Vm } from "../src/server/gcloud.ts";
 import { devCloudPlugin } from "../src/server/server.ts";
 import type { View } from "../src/shared/contract.ts";
 
-const HOST = "host_9uckh2hkn7";
+const HOST = "host_cloud";
 const MINUTE = 60_000;
 const NOW = Date.parse("2027-01-01T12:00:00Z");
 
@@ -47,6 +47,7 @@ function makeWorld() {
         void,
         GcloudFailed
       >,
+    hosts: ["scott-dev-cloud", "Dev PC"],
     asked: { describe: 0, start: 0, stop: 0 },
   };
   return world;
@@ -91,13 +92,22 @@ async function run(world: World) {
     pluginId: "dev-cloud",
     sdk: {
       hosts: {
-        get: async () =>
-          makeHostResponse({ id: HOST, status: world.connected ? "connected" : "disconnected" }),
+        list: async () =>
+          world.hosts.map((name, index) =>
+            makeHostResponse({
+              id: index === 0 ? HOST : `host_${index}`,
+              name,
+              status: world.connected ? "connected" : "disconnected",
+            }),
+          ),
       },
       environments: { get: (async () => ({ hostId: HOST })) as never },
       threads: {
         listRunning: async () => world.starting,
-        list: (async () => world.threads) as never,
+        list: (async ({ hostId }: { hostId: string }) => {
+          expect(hostId).toBe(HOST);
+          return world.threads;
+        }) as never,
       },
     },
   });
@@ -205,6 +215,40 @@ describe("the sleep timer", () => {
       });
     await pass(5);
     expect(world.asked).toMatchObject({ stop: 0, describe: 2 });
+  });
+
+  test("leaves a thread alone that starts while bb lists the others", async () => {
+    const world = makeWorld();
+    await run(world);
+    await pass(59);
+    const { threads } = world;
+    Object.defineProperty(world, "threads", {
+      get: () => {
+        if (world.asked.describe === 2) world.starting = [{ id: "thr_2", hostId: HOST }];
+        return threads;
+      },
+    });
+    await pass(5);
+    expect(world.asked).toMatchObject({ stop: 0, describe: 2 });
+  });
+
+  test.each([
+    ["no machine", ["Dev Cloud", "Dev PC"]],
+    ["two machines", ["scott-dev-cloud", "scott-dev-cloud"]],
+  ])("stops nothing while bb has %s of that name", async (found, hosts) => {
+    const world = Object.assign(makeWorld(), { hosts });
+    const { call } = await run(world);
+    await pass(90);
+    expect(world.asked).toEqual({ describe: 0, start: 0, stop: 0 });
+    await expect(call("state")).rejects.toThrow(`bb has ${found} named scott-dev-cloud`);
+  });
+
+  test("stays on when Google doesn't say since when it runs", async () => {
+    const world = makeWorld();
+    world.vm = { status: "RUNNING", startedAt: null };
+    await run(world);
+    await pass(90);
+    expect(world.asked.stop).toBe(0);
   });
 
   test("waits while bb can't say what its threads do", async () => {

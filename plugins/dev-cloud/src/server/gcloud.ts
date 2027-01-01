@@ -3,8 +3,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { Context, Effect, Layer, Schema } from "effect";
 
-/** The one machine this plugin is for. */
-const VM = ["scott-dev-cloud", "--project=argus-unity-agents", "--zone=us-west1-c"];
+/**
+ * The one machine this plugin is for. Google and bb both know it by this name, so
+ * the threads that are looked at are always those of the machine that is stopped.
+ */
+export const MACHINE = "scott-dev-cloud";
+const VM = [MACHINE, "--project=argus-unity-agents", "--zone=us-west1-c"];
 /** Signed in as the user on the computer that runs bb's server. */
 const PROGRAM = join(".local", "share", "native-cli", "bin", "gcloud");
 
@@ -16,6 +20,8 @@ const MAX_MESSAGE = 300;
 export class GcloudFailed extends Schema.TaggedError<GcloudFailed>()("GcloudFailed", {
   message: Schema.String,
 }) {}
+
+const unreadable = new GcloudFailed({ message: "Google Cloud’s answer can’t be read" });
 
 export interface Vm {
   /** Google's own word, such as `RUNNING` or `TERMINATED`. */
@@ -74,9 +80,13 @@ export class Gcloud extends Context.Service<
         status,
         startedAt: lastStartTimestamp ? Date.parse(lastStartTimestamp) : null,
       })),
-      Effect.catchTag("SchemaError", () =>
-        Effect.fail(new GcloudFailed({ message: "Google Cloud’s answer can’t be read" })),
+      // Without its start, a machine that runs could be shut down right after it.
+      Effect.filterOrFail(
+        ({ status, startedAt }) =>
+          startedAt === null ? status !== "RUNNING" : Number.isFinite(startedAt),
+        () => unreadable,
       ),
+      Effect.catchTag("SchemaError", () => Effect.fail(unreadable)),
     ),
     start: run("start", CHANGE_MS).pipe(Effect.asVoid),
     stop: run("stop", CHANGE_MS).pipe(Effect.asVoid),

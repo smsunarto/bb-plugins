@@ -9,13 +9,6 @@ import { Gcloud } from "./gcloud.ts";
 /** The plugin on a Google Cloud of choice, for tests. */
 export const devCloudPlugin = (gcloud: Layer.Layer<Gcloud>) => async (bb: BbPluginApi) => {
   const settings = bb.settings.define({
-    hostId: {
-      type: "string",
-      label: "Machine ID",
-      description: "The cloud machine’s ID in bb, from `bb machine list`.",
-      experimental_schema: z.string().regex(/^host_\w+$/, "A machine ID begins with host_"),
-      default: "host_9uckh2hkn7",
-    },
     idleMinutes: {
       type: "number",
       label: "Minutes until it sleeps",
@@ -25,7 +18,8 @@ export const devCloudPlugin = (gcloud: Layer.Layer<Gcloud>) => async (bb: BbPlug
       default: 60,
     },
   });
-  const layer = DevCloud.layer(bb, () => settings.get()).pipe(Layer.provide(gcloud));
+  const readIdleMinutes = async () => (await settings.get()).idleMinutes;
+  const layer = DevCloud.layer(bb, readIdleMinutes).pipe(Layer.provide(gcloud));
   const runtime = await makePluginRuntime(bb, layer);
 
   bb.background.service("sleep-timer", {
