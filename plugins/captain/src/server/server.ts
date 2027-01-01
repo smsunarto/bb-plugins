@@ -10,6 +10,7 @@ import { captainCli } from "./cli.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { configure } from "./configure.ts";
 import { createDrive } from "./drive.ts";
+import { registerDailyPurge } from "./drive-purge.ts";
 import { createIssues } from "./issues.ts";
 import { createRegistry } from "./registry.ts";
 import { createRoutines } from "./routines.ts";
@@ -156,6 +157,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   issues.register(bb);
   check.register(bb);
   routines.register(bb);
+  const purges = registerDailyPurge(deps);
 
   // `configure` is synchronous, so the Drive root is read once here and cached.
   const ready = warnOn(ensureStorageRoot(deps), "thread-storage root not read yet", warn);
@@ -175,6 +177,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     files,
     check,
     routines,
+    purges,
     issues,
     ship: deps.ship,
     ready,

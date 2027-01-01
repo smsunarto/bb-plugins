@@ -908,6 +908,8 @@ test("every table with a Captain id column moves or is a deliberate exception", 
     // A queue for archived Captains, keyed with held_routine_events. An archived Captain
     // cannot move, and a pause meant for an old id must not pause the successor's routines.
     held_pauses: "captain_id",
+    // The successor's Drive is a copy whose files are new, so its first purge is due 3 days after.
+    drive_purges: "captain_id",
   };
   const host = await captainHost();
   const columns = host

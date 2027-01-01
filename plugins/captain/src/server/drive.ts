@@ -56,6 +56,9 @@ export function resolveDrivePath(driveDir: string, path: string): string {
   return resolved;
 }
 
+/** The Drive folder for working files. The plugin empties it, and `crew/`, by age: `drive-purge.ts`. */
+export const TMP_DRIVE_DIR = "tmp";
+
 /** The one Drive folder crew may write. The rest, the Captain's rules files included, is the Captain's. */
 export const CREW_DRIVE_DIR = "crew";
 

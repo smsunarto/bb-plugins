@@ -464,7 +464,7 @@ test("Drive staging works across the SDK and fixture and cannot replace policies
   const s = await world();
   try {
     const io = await channel(s, s.captainId);
-    const path = "briefs/input.md";
+    const path = "tmp/BBP-1/input.md";
     const content = "Retry a save";
     const result = await io.command({
       ...bb("drive", "write", path, "--from", "/tmp/content"),
@@ -473,7 +473,13 @@ test("Drive staging works across the SDK and fixture and cannot replace policies
     expect(result.exitCode).toBe(0);
     expect((await io.command(cmd("cat", path))).output).toBe(content);
     expect((await io.command(bb("drive", "read", path))).output).toContain(content);
-    for (const name of ["CREW.md", "CAPTAIN.md", "repos/proj_plugins.md", "briefs/../CREW.md"]) {
+    for (const name of [
+      "CREW.md",
+      "CAPTAIN.md",
+      "repos/proj_plugins.md",
+      "tmp/../CREW.md",
+      "tmp/BBP-1/../../CREW.md",
+    ]) {
       expect((await io.command(bb("drive", "write", name, "--content", "override"))).op).toBe(
         "denied",
       );
