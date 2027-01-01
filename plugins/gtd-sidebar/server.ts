@@ -107,7 +107,8 @@ export default async function plugin(bb: BbPluginApi) {
     railVisibility: {
       type: "string",
       label: "Rail visibility",
-      description: "What the rail shows. Use the pins in the rail's More menu to edit.",
+      description:
+        "What the rail shows, and whether you moved its icons. Use the pins in the rail's More menu to edit.",
       default: "",
     },
     localMachineId: {

@@ -27,7 +27,7 @@ import { DRAG_KIND, sidebarDragPayload, type SidebarDragPayload } from "../lib/s
  * click. bb's own sidebar settled on 8px (get-bb/bb#4185), since click jitter
  * crossed the smaller threshold.
  */
-const DRAG_DISTANCE_PX = 8;
+export const DRAG_DISTANCE_PX = 8;
 
 // Module constants: dnd-kit rebuilds its sensors, and with them the context every row reads,
 // whenever an options object changes identity, so inline literals re-render all rows on
