@@ -621,9 +621,15 @@ describe("Environments", () => {
     expect(container.textContent).not.toContain("PR unknown");
   });
 
+  /** Moves fake time on. React renders as each part ends: the list, its rows, then what they read. */
+  const pass = async (ms: number) => {
+    const steps =
+      ms > 4_000 ? [1, 1, 1, 1, 1_000, 2_000, ms - 3_004] : [1, 1, 1, 1, Math.max(0, ms - 4)];
+    for (const part of steps) await act(async () => void (await vi.advanceTimersByTimeAsync(part)));
+  };
+
   it("shimmers while Source Control is still reading, and says unknown only of a failure", async () => {
     vi.useFakeTimers();
-    const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
     const pending = {
       ok: false,
       message: "Source Control hasn't read this environment's threads yet",
@@ -649,7 +655,6 @@ describe("Environments", () => {
 
   it("shimmers while a failed pull request is read again, though other rows are in", async () => {
     vi.useFakeTimers();
-    const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
     const pending = { ok: false, message: "Not read yet" };
     let answer = (): unknown => {
       throw new Error("no gh");
@@ -712,11 +717,6 @@ describe("Environments", () => {
     };
   };
   const READING = "Reading the pull request";
-  /** Moves fake time on. React renders as each part ends: the list, its rows, then what they read. */
-  const pass = async (ms: number) => {
-    for (const part of [1, 1, 1, ms - 3])
-      await act(async () => void (await vi.advanceTimersByTimeAsync(part)));
-  };
 
   it.each([
     ["isn't read yet", { state: "pending" }],
