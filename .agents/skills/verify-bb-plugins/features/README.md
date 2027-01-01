@@ -45,6 +45,7 @@ Appearance and navigation:
 - [GTD Sidebar](gtd-sidebar.md) (`gtd-sidebar`) covers the shelf inbox, project groups, snooze, settle, and thread titles.
 - [Vimium](vimium.md) (`vimium`) covers link hints, direct keys, and the cheatsheet.
 - [Machines](machines.md) (`machines`) covers the page, the footer meters with their panel, and `bb machines`.
+- [Dev Cloud](dev-cloud.md) (`dev-cloud`) covers the sleep timer of the cloud machine and the footer button that wakes it.
 - [Usage Bar](usage-bar.md) (`usage-bar`) covers the macOS menu bar items for Codex and Claude usage, and the Codex reset chip in the sidebar footer.
 
 Threads and composer:

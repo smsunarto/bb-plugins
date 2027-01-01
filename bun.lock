@@ -299,6 +299,28 @@
         "vite-plus": "catalog:",
       },
     },
+    "plugins/dev-cloud": {
+      "name": "@smsunarto/bb-plugin-dev-cloud",
+      "version": "0.1.0",
+      "dependencies": {
+        "@bb-plugins/effect-bridge": "workspace:*",
+        "@tanstack/react-query": "catalog:",
+        "effect": "catalog:",
+        "zod": "catalog:",
+      },
+      "devDependencies": {
+        "@bb-plugins/testing": "workspace:*",
+        "@bb-plugins/ui": "workspace:*",
+        "@get-bb/plugin-sdk": "catalog:",
+        "@testing-library/react": "catalog:",
+        "@types/node": "catalog:",
+        "@types/react": "catalog:",
+        "jsdom": "catalog:",
+        "react": "catalog:",
+        "react-dom": "catalog:",
+        "vite-plus": "catalog:",
+      },
+    },
     "plugins/devin": {
       "name": "@smsunarto/bb-plugin-devin",
       "version": "0.1.0",
@@ -1399,6 +1421,8 @@
     "@smsunarto/bb-plugin-at-plugin": ["@smsunarto/bb-plugin-at-plugin@workspace:plugins/at-plugin"],
 
     "@smsunarto/bb-plugin-captain": ["@smsunarto/bb-plugin-captain@workspace:plugins/captain"],
+
+    "@smsunarto/bb-plugin-dev-cloud": ["@smsunarto/bb-plugin-dev-cloud@workspace:plugins/dev-cloud"],
 
     "@smsunarto/bb-plugin-devin": ["@smsunarto/bb-plugin-devin@workspace:plugins/devin"],
 

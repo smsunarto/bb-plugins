@@ -86,6 +86,10 @@
     {
       "name": "scott-advisor",
       "source": "./plugins/scott-advisor"
+    },
+    {
+      "name": "dev-cloud",
+      "source": "./plugins/dev-cloud"
     }
   ]
 }

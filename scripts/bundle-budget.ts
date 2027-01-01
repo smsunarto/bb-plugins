@@ -10,6 +10,7 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   "agent-instructions": { initial: 70, total: 870 },
   agentation: { initial: 105, total: 575 },
   captain: { initial: 460, total: 535 },
+  "dev-cloud": 65,
   devin: 90,
   dotfiles: { initial: 180, total: 860 },
   // The gallery and reply slots share the renderer after registration.

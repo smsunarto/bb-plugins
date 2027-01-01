@@ -1,0 +1,69 @@
+{
+  "name": "@smsunarto/bb-plugin-dev-cloud",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Puts the cloud machine to sleep once no bb thread has run on it for an hour, and wakes it from bb's footer.",
+  "license": "MIT",
+  "author": "Scott Sunarto",
+  "homepage": "https://github.com/smsunarto/bb-plugins/tree/main/plugins/dev-cloud",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/smsunarto/bb-plugins.git",
+    "directory": "plugins/dev-cloud"
+  },
+  "type": "module",
+  "engines": {
+    "bb": ">=0.52.0 <1.0.0",
+    "bbPluginSdk": ">=0.6.255"
+  },
+  "bb": {
+    "name": "Dev Cloud",
+    "description": "Puts the cloud machine to sleep once no thread has run on it for an hour, and wakes it from the sidebar footer.",
+    "branding": {
+      "icon": "./assets/icon.svg",
+      "logo": {
+        "light": "./assets/logo.svg",
+        "dark": "./assets/logo-dark.svg"
+      }
+    },
+    "server": "./src/server/server.ts",
+    "app": "./src/app/app.tsx"
+  },
+  "files": [
+    "dist/server.js",
+    "dist/server.meta.json",
+    "dist/app.js",
+    "dist/app.meta.json",
+    "dist/app.css",
+    "assets/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@bb-plugins/effect-bridge": "workspace:*",
+    "@tanstack/react-query": "catalog:",
+    "effect": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@bb-plugins/testing": "workspace:*",
+    "@bb-plugins/ui": "workspace:*",
+    "@get-bb/plugin-sdk": "catalog:",
+    "@testing-library/react": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "jsdom": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "scripts": {
+    "dev": "bb plugin dev .",
+    "build": "vp run bundle",
+    "lint": "vp lint",
+    "typecheck": "vp check --no-fmt --no-lint",
+    "test": "vp test run",
+    "clean": "rm -rf dist"
+  }
+}
