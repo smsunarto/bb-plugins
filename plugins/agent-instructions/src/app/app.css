@@ -1,12 +1,10 @@
-/* Item text reads like a document: no field edge, no inner scroll, the page's own size. */
+/* Item text reads like a document: no field edge and no inner scroll. typeset.css sets its type. */
 .ai-text .bb-markdown-editor-surface {
   overflow: visible;
 }
 .ai-text .bb-markdown-editor-surface .tiptap {
   min-height: 12rem;
   padding: 0;
-  font-size: 15px;
-  line-height: 1.6;
 }
 .ai-text .tiptap .is-editor-empty::before {
   float: left;

@@ -431,7 +431,7 @@ export class V2Fake {
         plugins: {
           callRpc: async ({ method, input, pluginId, signal, outputSchema }) => {
             this.lastSignal = signal;
-            if (pluginId !== "scott-tasks") throw new Error(pluginId);
+            if (pluginId !== "linear-agent") throw new Error(pluginId);
             return outputSchema.parse(await this.handle(method, input));
           },
         },

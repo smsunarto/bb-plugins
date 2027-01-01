@@ -31,6 +31,7 @@ import { useMenuAria } from "../mentions/useMenuAria";
 import { SecretPasteTraySlot } from "../secrets/SecretPasteTraySlot";
 import { useSecretPaste } from "../secrets/useSecretPaste";
 import { useSendPlace, useSubmission } from "../submission/useSubmission";
+import { PromptSuggestionDescription } from "../suggestion/PromptSuggestionOverlay";
 import { promptSuggestionToAccept, usePromptSuggestion } from "../suggestion/usePromptSuggestion";
 import { isTemplateShortcut } from "../templates/shortcut";
 import { AttachmentRow } from "./AttachmentRow";
@@ -427,6 +428,9 @@ export function PromptBox({
               resolveMentionLink={resolveMentionLink}
               promptSuggestion={offered}
             />
+            {!isTouch && offered !== null ? (
+              <PromptSuggestionDescription editor={editor} suggestion={offered} />
+            ) : null}
           </div>
           <ComposerRoot
             rootRef={formRef}

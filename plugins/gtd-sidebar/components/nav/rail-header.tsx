@@ -18,6 +18,11 @@ import { Icon } from "../hugeicon";
 export const SOURCE_CONTROL = "source-control/source-control";
 export const defaults = [SOURCE_CONTROL, "__bb__/search-threads"];
 const ALWAYS = "Always show";
+/**
+ * Saved beside the pins once the user has moved an icon: the rail then follows
+ * bb's order. No item has this id, since theirs all hold a slash.
+ */
+const CUSTOM_ORDER = "custom-order";
 /** Whether the saved setting puts an item on the rail. */
 function savedPin(value: unknown, id: string) {
   const mode = String(value ?? "")
@@ -132,31 +137,37 @@ export function useRailOptions() {
           await sdk.plugins.updateSettings({ pluginId, values: await patch() });
         } catch {
           ok = false;
+          // A reload ends the request here, though it may still land. The page
+          // it closes runs no more timers, so it won't send bb the old order.
+          if (key === CUSTOM_ORDER) await new Promise((resolve) => setTimeout(resolve));
         }
         setFailed((keys) => ({ ...keys, [key]: !ok }));
         settled(ok);
       });
     }
+    async function withEntry(id: string, on: boolean) {
+      // `saved` can trail a write that has just landed.
+      const { railVisibility } = (await sdk.plugins.getSettings({ pluginId })).values;
+      const others = String(railVisibility ?? "")
+        .split(",")
+        .filter((part) => part && !part.startsWith(id + "="));
+      return { railVisibility: [...others, id + "=" + (on ? ALWAYS : "More")].join(",") };
+    }
     const pinned = (id: string) => pressed[id]?.on ?? savedPin(saved, id);
-    function togglePin(id: string) {
-      const pin: PressedPin = { on: !pinned(id) };
+    /** Shows at once, then saves. A failed save takes it back along with `undo`. */
+    function setPin(id: string, on: boolean, undo?: () => void) {
+      const pin: PressedPin = { on };
       setPressed((pins) => ({ ...pins, [id]: pin }));
-      const patch = async () => {
-        // `saved` can trail a write that has just landed.
-        const { railVisibility } = (await sdk.plugins.getSettings({ pluginId })).values;
-        const others = String(railVisibility ?? "")
-          .split(",")
-          .filter((part) => part && !part.startsWith(id + "="));
-        return { railVisibility: [...others, id + "=" + (pin.on ? ALWAYS : "More")].join(",") };
-      };
-      save(id, patch, (ok) =>
+      const patch = () => withEntry(id, on);
+      save(id, patch, (ok) => {
         setPressed((pins) => {
           // A later press of the same pin replaced this one.
           if (pins[id] !== pin) return pins;
           const { [id]: _, ...rest } = pins;
           return ok ? { ...rest, [id]: { ...pin, saved: true } } : rest;
-        }),
-      );
+        });
+        if (!ok) undo?.();
+      });
     }
     const failure = Object.values(failed).includes(true)
       ? "Could not save settings. Try again."
@@ -187,6 +198,16 @@ export function useRailOptions() {
         </DropdownMenuRadioGroup>
       </RailSubMenu>
     );
-    return { failure, options, pinned, togglePin, state, retry, blank: !values };
+    return {
+      failure,
+      options,
+      pinned,
+      togglePin: (id: string) => setPin(id, !pinned(id)),
+      customOrder: pinned(CUSTOM_ORDER),
+      saveCustomOrder: (undo: () => void) => setPin(CUSTOM_ORDER, true, undo),
+      state,
+      retry,
+      blank: !values,
+    };
   }, [values, state, retry, saved, pressed, failed, saving, sdk]);
 }

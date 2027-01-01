@@ -459,7 +459,7 @@ the components it names:
     repeated experiment; rows measured under different conditions read "not
     comparable") and Waterfall (spans, a HAR, a Chrome trace), read from
     the file the tool saved to `$BB_THREAD_STORAGE`.
-- Manage: Board (a list, `bb tasks list --json`, `gh issue/pr list
+- Manage: Board (a list, `bb linear issue list --json`, `gh issue/pr list
   --json`), Roadmap (a Gantt), Status (project health), Plan (steps the
   user approves in one message), Decision (a weighted matrix whose weights
   the user tunes), Estimate (three-point, P50/P80/P90), and Environments,

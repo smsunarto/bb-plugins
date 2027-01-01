@@ -1,3 +1,5 @@
+import { useId, useLayoutEffect } from "react";
+import type { Editor } from "@tiptap/react";
 import { Button } from "@bb-plugins/ui/button";
 
 export interface PromptSuggestionOverlayProps {
@@ -20,31 +22,49 @@ export function PromptSuggestionOverlay({ suggestion }: PromptSuggestionOverlayP
   );
 }
 
-export interface PromptSuggestionAcceptButtonProps {
-  readonly isPointerCoarse: boolean;
-  readonly onAccept: () => void;
+export interface PromptSuggestionDescriptionProps {
+  readonly editor: Editor | null;
+  readonly suggestion: string;
 }
 
 /**
- * Action-row accept affordance rendered directly beside Send while a ghost suggestion is visible:
- * a `⇥ Tab` hint button on fine pointers and a 44×48 `Use` button on coarse pointers.
+ * Describes the editor to a screen reader while a suggestion is offered. The ghost text is not
+ * part of the editor, and nothing on screen says that Tab accepts it.
+ */
+export function PromptSuggestionDescription({
+  editor,
+  suggestion,
+}: PromptSuggestionDescriptionProps) {
+  const id = useId();
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const dom = editor.view.dom;
+    dom.setAttribute("aria-describedby", id);
+    return () => dom.removeAttribute("aria-describedby");
+  }, [editor, id]);
+  return (
+    <p id={id} hidden>
+      Press Tab to accept the suggested prompt: {suggestion}
+    </p>
+  );
+}
+
+/**
+ * Touch has no Tab key, so an offered suggestion puts a 44×48 `Use` button beside Send there.
  * app.css owns the rectangular outer hit box and inner rounded pill.
  */
-export function PromptSuggestionAcceptButton({
-  isPointerCoarse,
-  onAccept,
-}: PromptSuggestionAcceptButtonProps) {
+export function PromptSuggestionUseButton({ onAccept }: { readonly onAccept: () => void }) {
   return (
     <Button
       type="button"
       variant="ghost"
       tabIndex={-1}
-      aria-label={isPointerCoarse ? "Use suggested prompt" : "Accept suggested prompt (Tab)"}
-      data-prompt-suggestion-accept={isPointerCoarse ? "tap" : "tab"}
+      aria-label="Use suggested prompt"
+      data-prompt-suggestion-accept="tap"
       onPointerDown={(event) => event.preventDefault()}
       onClick={onAccept}
     >
-      <span data-prompt-suggestion-accept-pill="">{isPointerCoarse ? "Use" : "⇥ Tab"}</span>
+      <span data-prompt-suggestion-accept-pill="">Use</span>
     </Button>
   );
 }

@@ -13,6 +13,7 @@ import {
   runPasses,
   type FakeOptions,
 } from "../../test/test-host.ts";
+import { DEFAULT_ROUTINES } from "./default-routines.ts";
 import plugin from "./server.ts";
 
 // The Captains and crew in the `linear` database; see `loadOldDatabase`.
@@ -52,6 +53,24 @@ function withCaptainIds(before: ReturnType<typeof dumpRows>): Record<string, unk
     })),
   ]);
   return { ...Object.fromEntries(rows), captain_schema: [{ version: 1 }], crew_starts: [] };
+}
+
+/** A routine row once the plugin has given it the newest text of its default. */
+function released(row: unknown) {
+  const { default_key, seeded_hash } = row as { default_key: string; seeded_hash: string };
+  const spec = DEFAULT_ROUTINES.find(({ key }) => key === default_key);
+  const hash = spec?.released.at(-1);
+  if (!spec || hash === seeded_hash) return row;
+  return Object.assign({}, row, {
+    instruction: readFileSync(
+      new URL(`../../instructions/${spec.instructionFile}.md`, import.meta.url),
+      "utf8",
+    ).trim(),
+    seeded_hash: hash,
+    updated_at: expect.any(Number),
+    // This bb holds none of the fixture's automations, so the change makes one.
+    automation_id: expect.any(String),
+  });
 }
 
 /** What the fixture's own session had no reason to write: a review round, a saved ladder, a ship. */
@@ -97,6 +116,8 @@ test("an install on Linear keeps every row through the upgrade and a second rest
     expect(before[table]!.length, table).toBeGreaterThan(0);
   await runPasses(host);
   const after = withCaptainIds(before);
+  // Default routines nobody edited whose text changed since the fixture was captured.
+  after.routines = after.routines!.map(released);
   expect(after["asks"]).toContainEqual(expect.objectContaining({ captain_id: "cap_captain2" }));
   expect(dumpRows(host.database())).toEqual(after);
   await host.reload();
@@ -221,7 +242,7 @@ test("a fresh install starts on Linear with no migration step", async () => {
   expect(host.server.store.liveCaptains()).toHaveLength(1);
 });
 
-/** A Tasks plugin bb refuses to call. */
+/** A Linear Agent plugin bb refuses to call. */
 const tasksGone = (code: string) => ({
   v2: Object.assign(new V2Fake(), {
     handle: () => {
@@ -232,16 +253,16 @@ const tasksGone = (code: string) => ({
 
 test.each<[string, FakeOptions, string, string]>([
   [
-    "with no Tasks plugin",
+    "with no Linear Agent plugin",
     tasksGone("plugin_not_found"),
-    "the Tasks plugin (scott-tasks) is not installed",
+    "the Linear Agent plugin (linear-agent) is not installed",
     "connect Linear with bb linear install",
   ],
   [
-    "with the Tasks plugin disabled",
+    "with the Linear Agent plugin disabled",
     tasksGone("plugin_not_running"),
-    "the Tasks plugin (scott-tasks) is not running",
-    "bb plugin enable scott-tasks",
+    "the Linear Agent plugin (linear-agent) is not running",
+    "bb plugin enable linear-agent",
   ],
   ["with no Linear team granted", { teams: [] }, "Linear grants bb no team", "bb linear install"],
 ])(

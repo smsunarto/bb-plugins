@@ -288,7 +288,7 @@ const refuseUnreadOwners = Effect.fnUntraced(function* (
   const links = yield* orClassify(
     call(() => deps.tasks.taskThreads(task.id)),
     "cannot verify task links",
-    "retry when Tasks is reachable",
+    "retry when Linear is reachable",
   );
   yield* attempt(() =>
     verifyNativeOwners(deps.store, captainId, task.id, links, unavailableThreadIds),
@@ -457,7 +457,7 @@ const shipPolicy = Effect.fnUntraced(function* (
   const crew = yield* orClassify(
     readCrew(deps, captain.threadId).pipe(within(CAPTURE_DEADLINE_MS)),
     "could not read crew threads for " + task.key,
-    "retry once Tasks and bb threads are reachable",
+    "retry once Linear and bb threads are reachable",
   );
   const round = deps.store.reviewRound(captain.threadId, task.id);
   let id = bbProjectId ?? round?.bbProjectId;
@@ -553,7 +553,7 @@ export function createShipService(provider: ShipDataProvider) {
     const prResult: TasksTaskPullRequests = yield* orClassify(
       call(() => deps.tasks.listTaskPullRequests(task.id)),
       `could not read pull requests for ${task.key}`,
-      "retry once Tasks is reachable",
+      "retry once Linear is reachable",
     );
     yield* refuseUnreadOwners(deps, captain.threadId, task, prResult.unavailableThreadIds);
     const openPrs = yield* resolveAttachedOpenPrs(
@@ -574,7 +574,7 @@ export function createShipService(provider: ShipDataProvider) {
     const crewInfo = yield* orClassify(
       readTaskCrewInfo(deps, captain.threadId, task.id, crew),
       `could not read crew threads for ${task.key}`,
-      "retry once Tasks and bb threads are reachable",
+      "retry once Linear and bb threads are reachable",
     );
     const round = deps.store.reviewRound(captain.threadId, task.id, configuredRepo);
     const classified = yield* attempt(() => {

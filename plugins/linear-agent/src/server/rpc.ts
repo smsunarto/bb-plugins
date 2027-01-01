@@ -25,6 +25,7 @@ import type { IssueLink } from "./session-store.ts";
 import type { Store } from "./store.ts";
 import { registerDataRpc } from "./data-rpc.ts";
 import { dataFeed } from "./data-feed.ts";
+import { registerIssues } from "./issues/rpc.ts";
 import { describeFailure } from "./tools.ts";
 
 /** How long a read issue state is reused. */
@@ -161,10 +162,12 @@ export function registerData(
   wake: () => void,
   settings: Parameters<typeof registerDataRpc>[5],
 ) {
-  const feed = dataFeed(bb, store);
+  const feed = dataFeed(bb, store, (notice) => issues.notify(notice));
   const data = registerDataRpc(bb, runtime, store, fetch, feed.subscribe, settings);
+  const issues = registerIssues(bb, data.call);
   return {
     data,
+    issues,
     appended: (event: Parameters<typeof feed.append>[0]) => {
       wake();
       feed.append(event);

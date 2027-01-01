@@ -170,13 +170,20 @@ describe("a suggested prompt", () => {
     expect(await press("ArrowRight")).toEqual([false, "/"]);
   });
 
-  it("leaves Right Arrow to the editor when there is none, and still names Tab in its hint", async () => {
-    const none = await mount(null);
-    expect(await none.press("ArrowRight")).toEqual([false, ""]);
-    none.slot.lifecycle.unmount();
-    const { slot } = await mount();
-    expect(slot.getByRole("button", { name: "Accept suggested prompt (Tab)" }).textContent).toBe(
-      "⇥ Tab",
-    );
+  it("leaves Right Arrow to the editor when there is none", async () => {
+    const { press } = await mount(null);
+    expect(await press("ArrowRight")).toEqual([false, ""]);
+  });
+
+  it.each(["Tab", "Escape"])("describes the editor to a screen reader until %s", async (key) => {
+    const { editor, press, slot } = await mount();
+    const described = () =>
+      slot.queryByRole("textbox", {
+        description: `Press Tab to accept the suggested prompt: ${TEXT}`,
+      });
+    expect(described()).toBe(editor.view.dom);
+    await press(key);
+    expect(described()).toBeNull();
+    expect(editor.view.dom.hasAttribute("aria-describedby")).toBe(false);
   });
 });

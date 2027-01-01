@@ -18,7 +18,7 @@ function describe(a: TasksAttachment) {
     mime,
     sizeBytes: a.sizeBytes ?? null,
     isImage: a.isImage ?? raster(mime),
-    fetch: `bb tasks attachment get ${a.id} --out <path>`,
+    fetch: `bb linear issue attachment get ${a.id} --out <path>`,
   };
 }
 

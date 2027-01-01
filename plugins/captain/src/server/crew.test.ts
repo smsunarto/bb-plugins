@@ -264,7 +264,7 @@ describe("bb captain dispatch", () => {
     s.host.addTask("RAMPAGE-3");
     const missing = await s.jsonFail(dispatchArgs([T1, "BBP-9"], IMPL));
     expect(missing.blockers).toEqual([
-      { reason: "no task BBP-9", fix: expect.stringContaining("bb tasks list") },
+      { reason: "no task BBP-9", fix: expect.stringContaining("bb linear issue list") },
     ]);
     const foreign = await s.jsonFail(dispatchArgs([T1, "RAMPAGE-3"], IMPL));
     expect(foreign.blockers).toEqual([

@@ -30,7 +30,10 @@
       }
     },
     "server": "./src/server/server.ts",
-    "app": "./src/app/app.tsx"
+    "app": "./src/app/app.tsx",
+    "skills": [
+      "skills"
+    ]
   },
   "files": [
     "dist/server.js",
@@ -40,6 +43,7 @@
     "dist/app.css",
     "assets/",
     "instructions/",
+    "skills/",
     "src/",
     "!src/**/*.test.ts",
     "README.md",
@@ -55,6 +59,7 @@
   "devDependencies": {
     "@bb-plugins/testing": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
+    "@smsunarto/bb-plugin-captain": "workspace:*",
     "@testing-library/react": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",

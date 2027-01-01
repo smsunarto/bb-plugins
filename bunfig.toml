@@ -4,3 +4,7 @@
 # @pierre/diffs subpaths through the workspace root. Keep the linker pinned.
 [install]
 linker = "hoisted"
+
+# Bun reads this only from the folder it runs in, so scripts/ and the workspaces have one too.
+[test]
+preload = ["./scripts/bun-test.ts"]

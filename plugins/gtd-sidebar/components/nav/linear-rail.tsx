@@ -39,6 +39,7 @@ import {
 import { useCaptainAvailability } from "../../hooks/use-captain";
 import { defaults, SOURCE_CONTROL, useRailOptions } from "./rail-header";
 import { activationTarget, NavMenuItem, useDestination } from "./nav-item";
+import { RailReorder, useIconLifted, useMovableTile } from "./rail-reorder";
 import { MenuShimmer, Shimmer } from "../shimmer";
 import { moreSummary } from "./navigation-label";
 
@@ -51,8 +52,11 @@ function Tip({
   children: ReactNode;
   onEscapeKeyDown?: () => void;
 }) {
+  const [open, setOpen] = useState(false);
+  // Radix keeps a hover's timer through a press, so it can ask to open mid-drag.
+  if (useIconLifted() && open) setOpen(false);
   return (
-    <Tooltip>
+    <Tooltip open={open} onOpenChange={setOpen}>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
       <TooltipContent side="right" onEscapeKeyDown={onEscapeKeyDown}>
         <span className="truncate">{label}</span>
@@ -72,7 +76,7 @@ const Destination = memo(function Destination({
   const props = useDestination(item, actions, active);
   return (
     <Tip label={props["aria-label"]}>
-      <button {...props} className="gtd-tile">
+      <button {...props} {...useMovableTile(item.id, props)} className="gtd-tile">
         <NavigationIcon icon={item.icon} className="size-3.5" />
       </button>
     </Tip>
@@ -328,7 +332,8 @@ function Home({ actions, isHomeActive }: { actions: Actions; isHomeActive: boole
 function Rail() {
   const { items, actions, activeItemId, isHomeActive } = useNavigation();
   const rail = useRailOptions();
-  const { pinned } = rail;
+  const { pinned, customOrder: custom, saveCustomOrder } = rail;
+  const compact = useIsCompactViewport();
   const loading = rail.blank && rail.state === "loading";
   const { available: captain, reserveSourceControl } = useCaptainAvailability();
   const { all, shown, hidden } = useMemo(() => {
@@ -337,10 +342,25 @@ function Rail() {
     const hidden: Item[] = [];
     // Which items are pinned is unknown until settings load.
     if (!loading) for (const item of all) (pinned(item.id) ? shown : hidden).push(item);
+    // Until the user moves an icon, the default ones lead whatever bb's order is.
     const rank = (i: Item) => (defaults.includes(i.id) ? defaults.indexOf(i.id) : 1.5);
-    shown.sort((a, b) => rank(a) - rank(b));
+    if (!custom) shown.sort((a, b) => rank(a) - rank(b));
     return { all, shown, hidden };
-  }, [items, pinned, loading]);
+  }, [items, pinned, loading, custom]);
+  /**
+   * Takes the pinned ids in their new order. The rail follows bb's own order,
+   * but bb can't say whether the user chose it, so the first move is recorded
+   * beside the pins. It goes to bb first: until the record is saved too, a
+   * reload or another window still puts the default icons in front.
+   */
+  function reorder(ids: readonly string[]) {
+    const before = items.map((item) => item.id);
+    const pinnedIds = new Set(ids);
+    const next = [...ids];
+    // Pinned icons trade places only with each other, so the rest stay put.
+    actions.setOrder(before.map((id) => (pinnedIds.has(id) ? next.shift()! : id)));
+    if (!custom) saveCustomOrder(() => actions.setOrder(before));
+  }
   // Tiles still to come: every pinned one, or just a pinned Source Control.
   const waiting = loading
     ? defaults
@@ -359,7 +379,12 @@ function Rail() {
       >
         <div className="relative min-h-0 w-full flex-1">
           <div ref={ref} className="gtd-rail-scroll">
-            <div className="flex flex-col items-center gap-1 py-1 max-md:py-0">
+            <RailReorder
+              items={shown}
+              enabled={rail.state === "ready" && !compact}
+              onReorder={reorder}
+              className="flex flex-col items-center gap-1 py-1 max-md:py-0"
+            >
               <Home actions={actions} isHomeActive={isHomeActive} />
               {waiting.map((id) => (
                 <div key={id} aria-hidden="true" className="gtd-tile pointer-events-none">
@@ -377,7 +402,7 @@ function Rail() {
                 activeItemId={activeItemId}
                 captain={captain}
               />
-            </div>
+            </RailReorder>
           </div>
           <OverlayScrollbar scrollRef={ref} />
         </div>

@@ -128,7 +128,7 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
       joinOrNone(
         attachments,
         (a) =>
-          `- ${a.fileName} · ${a.id}${a.commentId ? " (comment " + a.commentId + ")" : ""}\n  Fetch with: bb tasks attachment get ${a.id} --out <path>`,
+          `- ${a.fileName} · ${a.id}${a.commentId ? " (comment " + a.commentId + ")" : ""}\n  Fetch with: bb linear issue attachment get ${a.id} --out <path>`,
       ),
     ],
   ];
@@ -382,7 +382,8 @@ export function checkOwnedProject(
     return {
       ok: false,
       code: "spawn_failed",
-      reason: "Unbound or wrong team. Check bb captain repo list and bb tasks show <key> --json",
+      reason:
+        "Unbound or wrong team. Check bb captain repo list and bb linear issue show <key> --json",
     };
   return { ok: true, project };
 }

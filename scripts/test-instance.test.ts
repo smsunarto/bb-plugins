@@ -15,6 +15,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   EVERYTHING,
+  applyPluginAction,
+  composerInUse,
+  drawsUi,
   LAYOUT,
   SHARED,
   assertReservation,
@@ -146,8 +149,8 @@ describe("plugins", () => {
     expect(plan.actions).toEqual([
       { kind: "install", id: "github", path: "builtin:github" },
       { kind: "install", id: "monokai", path: "/t/src/plugins/monokai" },
-      { kind: "disable", id: "drafts" },
-      { kind: "disable", id: "thread-list" },
+      { kind: "disable", id: "drafts", mayStay: true },
+      { kind: "disable", id: "thread-list", mayStay: true },
     ]);
     expect(plan.exceptions).toEqual([
       "plugin dotfiles: not installed, its repoPath setting defaults to a real path",
@@ -258,6 +261,113 @@ describe("plugins", () => {
         ).toBe(false);
       }
     }
+  });
+
+  const reason = "bb needs its composer, so this plugin can't be turned off.";
+  const refusal = {
+    ok: false,
+    error: reason,
+    plugin: { id: "bb--composer", provenance: "builtin" },
+  };
+  const mayStay = { kind: "disable", id: "bb--composer", mayStay: true } as const;
+  /** Apply one action against a bb that gives `body` with exit 1, and `schema` as the plugin's settings. */
+  const failing = (
+    action: Parameters<typeof applyPluginAction>[0],
+    body: unknown,
+    schema: object = {},
+  ) => {
+    const report = { applied: [], failed: [], exceptions: [] };
+    const bb = (args: string[]) =>
+      args[1] === "config"
+        ? { ok: true, stdout: JSON.stringify({ schema }) }
+        : { ok: false, stdout: typeof body === "string" ? body : JSON.stringify(body) };
+    expect(applyPluginAction(action, bb, report)).toBe(false);
+    return report;
+  };
+
+  test("a built-in bb refuses to turn off is an exception with bb's reason, not a failure", () => {
+    const off = plugin("bb--composer", { enabled: false });
+    const plan = planPlugins({
+      live: [off],
+      test: [{ ...off, enabled: true }],
+      checkout: "/repo",
+      src: "/t/src",
+      isolated: new Map(),
+    });
+    expect(plan.actions).toEqual([mayStay]);
+    expect(failing(plan.actions[0]!, refusal)).toEqual({
+      applied: [],
+      failed: [],
+      exceptions: [`plugin bb--composer: on in test, off on live; ${reason}`],
+    });
+  });
+
+  test("a built-in that turns off is an applied change", () => {
+    const report = { applied: [], failed: [], exceptions: [] };
+    expect(applyPluginAction(mayStay, () => ({ ok: true, stdout: "{}" }), report)).toBe(true);
+    expect(report).toEqual({ applied: ["disable bb--composer"], failed: [], exceptions: [] });
+  });
+
+  test("every other plugin failure still blocks the reservation", () => {
+    const { mayStay: _, ...mustGoOff } = mayStay;
+    const from = (provenance: string) => ({
+      ...refusal,
+      plugin: { ...refusal.plugin, provenance },
+    });
+    const install = { kind: "install", id: "bb--composer", path: "builtin:composer" } as const;
+    const path = { repoPath: { type: "string", default: "~/git/x" } };
+    const cases: [string, ReturnType<typeof failing>][] = [
+      ["install", failing(install, refusal)],
+      ["enable", failing({ kind: "enable", id: "bb--composer" }, refusal)],
+      ["disable", failing(mayStay, from("direct"))],
+      ["disable", failing(mayStay, from("catalog"))],
+      ["disable", failing(mayStay, { ...refusal, error: "database is locked" })],
+      ["disable", failing(mayStay, { ...refusal, error: "It can't be turned off mid-write." })],
+      ["disable", failing(mayStay, "fetch failed")],
+      // The planner's isolated plugins, and a built-in that defaults to a real path.
+      ["disable", failing(mustGoOff, refusal)],
+      ["disable", failing(mayStay, refusal, path)],
+    ];
+    for (const [kind, report] of cases)
+      expect(report).toEqual({ applied: [], failed: [`${kind} bb--composer`], exceptions: [] });
+  });
+
+  test("the composer in use is the exact pick, else the installed one, else bb's own", () => {
+    const own = plugin("bb--composer");
+    const t3 = plugin("t3-composer");
+    const all = [own, t3, plugin("monokai")];
+    expect(composerInUse(all, "bb--composer/composer")).toBe("bb--composer/composer");
+    // Automatic, a stale key, a bare plugin id, another plugin's key, and no value.
+    for (const pick of [
+      "__automatic__",
+      "bb--composer/retired",
+      "bb--composer",
+      "monokai/theme",
+      undefined,
+    ])
+      expect(composerInUse(all, pick)).toBe("t3-composer/composer");
+    expect(composerInUse([t3], "bb--composer/composer")).toBe("t3-composer/composer");
+    expect(composerInUse([own], "__automatic__")).toBe("bb--composer/composer");
+    expect(composerInUse([], "__automatic__")).toBeNull();
+  });
+
+  test("a running plugin whose frontend bb skips does not count as the composer", () => {
+    const own = plugin("bb--composer", {
+      status: "running",
+      app: { bundle: { compatible: true } },
+    });
+    const t3 = (over: Partial<Plugin>) =>
+      plugin("t3-composer", { ...own, id: "t3-composer", ...over });
+    const drawn = (over: Partial<Plugin>) =>
+      composerInUse([own, t3(over)].filter(drawsUi), "__automatic__");
+    expect(drawn({})).toBe("t3-composer/composer");
+    for (const over of [
+      { app: { bundle: null } },
+      { app: { bundle: { compatible: false } } },
+      { status: "error" },
+      { enabled: false },
+    ])
+      expect(drawn(over)).toBe("bb--composer/composer");
   });
 
   test("a setting that defaults to a path marks its plugin for isolation", () => {

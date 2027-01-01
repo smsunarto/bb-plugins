@@ -27,7 +27,7 @@ import { TooltipHint } from "./LongPressHint";
 import { NewThreadMachineSheet } from "../machine-picker/NewThreadMachineSheet";
 import { ComposerModelControls } from "../model-picker/ComposerModelControls";
 import { ComposerPlusMenuSlot } from "./PromptBoxActionsMenu";
-import { PromptSuggestionAcceptButton } from "../suggestion/PromptSuggestionOverlay";
+import { PromptSuggestionUseButton } from "../suggestion/PromptSuggestionOverlay";
 import { PromptStashToolbarButton } from "../templates/PromptStashToolbarButton";
 import { SaveDraftAction } from "./SaveDraftAction";
 import type { Submission } from "../submission/useSubmission";
@@ -229,7 +229,6 @@ export function PromptBoxActionRow({
   return (
     <div
       data-promptbox-action-row=""
-      data-prompt-suggestion-offered={offer.prompt === null ? undefined : isTouch ? "tap" : "tab"}
       className="relative flex shrink-0 select-none flex-row flex-wrap items-center gap-3 px-3 pb-2 pt-1"
     >
       <VoiceRecordingOverlay voice={voice} submitIcon={send.state.icon} />
@@ -272,8 +271,8 @@ export function PromptBoxActionRow({
         {!isVoiceActive && primary !== "voice" ? (
           <VoiceStartButton voice={voice} isTouch={isTouch} />
         ) : null}
-        {offer.prompt !== null ? (
-          <PromptSuggestionAcceptButton isPointerCoarse={isTouch} onAccept={offer.accept} />
+        {isTouch && offer.prompt !== null ? (
+          <PromptSuggestionUseButton onAccept={offer.accept} />
         ) : null}
         <div data-promptbox-submit-group="" className="flex shrink-0 flex-row items-center">
           {primary === "stop" ? (

@@ -321,9 +321,8 @@ export function crewOnTask(
     .sort((a, b) => b.row.attachedAt.localeCompare(a.row.attachedAt));
 }
 
-/** How to point the Tasks plugin at Linear, for a bb where that was never done. */
-const LINEAR_FIX =
-  "connect Linear with bb linear install (bb linear status shows what is missing), then run bb plugin enable scott-tasks and bb plugin config scott-tasks set backend linear";
+/** How to connect bb to Linear, for a bb where that was never done. */
+const LINEAR_FIX = "connect Linear with bb linear install (bb linear status shows what is missing)";
 
 const NEEDS = "Captain keeps tasks in Linear";
 
@@ -332,18 +331,13 @@ function setupBlocker(error: TasksError): Blocker | null {
   const fault = faultOf(error.cause);
   if (fault === "missing")
     return {
-      reason: `${NEEDS}, and the Tasks plugin (scott-tasks) is not installed`,
-      fix: `install scott-tasks from the marketplace Captain came from, ${LINEAR_FIX}`,
+      reason: `${NEEDS}, and the Linear Agent plugin (linear-agent) is not installed`,
+      fix: `install linear-agent from the repository Captain came from, then ${LINEAR_FIX}`,
     };
   if (fault === "stopped")
     return {
-      reason: `${NEEDS}, and the Tasks plugin (scott-tasks) is not running`,
-      fix: "run bb plugin enable scott-tasks, or bb plugin reload scott-tasks if bb plugin list shows it enabled, then retry",
-    };
-  if (fault === "not_linear")
-    return {
-      reason: `${NEEDS}, and the Tasks plugin (scott-tasks) is not set to Linear`,
-      fix: LINEAR_FIX,
+      reason: `${NEEDS}, and the Linear Agent plugin (linear-agent) is not running`,
+      fix: "run bb plugin enable linear-agent, or bb plugin reload linear-agent if bb plugin list shows it enabled, then retry",
     };
   if (problem(error) === "unauthorized")
     return {
@@ -353,8 +347,8 @@ function setupBlocker(error: TasksError): Blocker | null {
   if (fault === "restarted" || (problem(error) !== "incompatible" && fault !== "version"))
     return null;
   return {
-    reason: `${NEEDS}, and the Tasks plugin (scott-tasks) does not match this Captain: ${causeMessage(error)}`,
-    fix: "run bb plugin reload scott-tasks and bb plugin reload captain",
+    reason: `${NEEDS}, and the Linear Agent plugin (linear-agent) does not match this Captain: ${causeMessage(error)}`,
+    fix: "run bb plugin reload linear-agent and bb plugin reload captain",
   };
 }
 
@@ -369,9 +363,9 @@ const OUTAGES: Partial<Record<string, string>> = {
   rate_limited: "Linear is limiting how often bb may ask",
   offline: "bb cannot connect to it",
   timeout: "it did not answer in time",
-  unavailable: "the Tasks plugin did not answer",
-  incompatible: "the Tasks plugin just restarted",
-  aborted: "the Tasks plugin cut the call off",
+  unavailable: "the Linear Agent plugin did not answer",
+  incompatible: "the Linear Agent plugin just restarted",
+  aborted: "the Linear Agent plugin cut the call off",
   changed: "its data moved while bb read it",
 };
 
@@ -379,8 +373,7 @@ const OUTAGES: Partial<Record<string, string>> = {
 export const isPassing = (error: TasksError): boolean =>
   error.timedOut || (setupBlocker(error) === null && Object.hasOwn(OUTAGES, problem(error) ?? ""));
 
-const CHECK_PLUGINS =
-  "if it goes on, check with bb plugin list that scott-tasks and linear-agent run, and that scott-tasks has backend linear";
+const CHECK_PLUGINS = "if it goes on, check with bb plugin list that linear-agent runs";
 
 function tasksFix(error: TasksError): string {
   switch (problem(error)) {
@@ -415,7 +408,7 @@ export function tasksBlocker(error: TasksError): Blocker {
   const retry = typeof delay === "number" ? `retry after ${delay} ms` : "retry shortly";
   return {
     reason: `Captain cannot reach Linear right now: ${outage} (${causeMessage(error)})`,
-    // Tasks answers the same for good when the plugin it reads Linear through is off.
+    // Linear Agent answers the same for good when something in it is broken.
     fix: code === "unavailable" ? `${retry}; ${CHECK_PLUGINS}` : retry,
   };
 }
@@ -536,7 +529,10 @@ export const resolveTask = Effect.fnUntraced(function* (
   if (issue !== undefined && (!task || task.id !== issue || (key && task.key !== key)))
     return fail("key and --issue do not match", "use the current identifier");
   if (task === null)
-    return fail(`no task ${key}`, "bb captain repo list, then bb tasks list --project <team>");
+    return fail(
+      `no task ${key}`,
+      "bb captain repo list, then bb linear issue list --project <team>",
+    );
   const elsewhere = allowTransfer ? null : ownedElsewhere(deps.store, captain.threadId, task.id);
   return elsewhere ? { blocker: elsewhere } : { task };
 });
