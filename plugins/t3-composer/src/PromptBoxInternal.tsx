@@ -71,6 +71,7 @@ import {
   promptSuggestionToAccept,
   usePromptSuggestion,
 } from "./prompt-suggestion/usePromptSuggestion";
+import { PromptSuggestionDescription } from "./prompt-suggestion/PromptSuggestionOverlay";
 import { areDraftsEqual } from "./composer-draft";
 import {
   commandMentionTarget,
@@ -2401,6 +2402,9 @@ export function PromptBoxInternal({
               resolveMentionLink={mentionResolveLink}
               promptSuggestion={offeredPromptSuggestion}
             />
+            {!isPointerCoarse && offeredPromptSuggestion !== null ? (
+              <PromptSuggestionDescription editor={editor} suggestion={offeredPromptSuggestion} />
+            ) : null}
           </div>
           <ComposerRoot
             rootRef={formRef}
