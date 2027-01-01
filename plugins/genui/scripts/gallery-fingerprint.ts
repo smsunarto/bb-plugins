@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { collectLoads, compile } from "../core";
+import { collectLoads, compile } from "../src/core/language";
 
 /** Every string literal in a parsed program: the paths its Images and Videos show among them. */
 function stringLiterals(value: unknown, found: Set<string>): void {

@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 import { setup as reviewPair, key as reviewKey } from "../../test/review-round.ts";
 import { NOTICE } from "./store.ts";
 import { join } from "node:path";
@@ -21,6 +22,7 @@ import {
   writeDrive,
   type CaptainHost,
   type FakeOptions,
+  runPass,
 } from "../../test/test-host.ts";
 
 const [FILE_A, FILE_B] = [fakeUuid(701), fakeUuid(702)];
@@ -66,7 +68,7 @@ async function reportHost(options: FakeOptions = {}) {
   host.setNow(10_000);
   const crew = await dispatch("BBP-1");
   host.sent.length = 0;
-  const passAt = (at: number) => (host.setNow(at), host.server.check.pass());
+  const passAt = (at: number) => (host.setNow(at), runPass(host));
   const report = (body = "Final: done", extra: string[] = [], key = "BBP-1", thread = crew) =>
     run(["report", key, "--body", body, ...extra], thread);
   const okJson = async <T = { results: Record<string, unknown>[]; [k: string]: unknown }>(
@@ -237,7 +239,7 @@ describe("bb captain report", () => {
     expect(s.wakes()).toHaveLength(1);
     expect(s.reports()[0]?.delivery).toEqual({ state: "delivered" });
     expect(s.store.owesReports()).toBe(false);
-    expect((await s.host.server.check.pass()).busy).toBe(false);
+    expect((await runPass(s.host)).busy).toBe(false);
 
     const a = await reportHost();
     a.host.updateThread(a.captainId, { archivedAt: 30_000 });
@@ -450,7 +452,7 @@ describe("bb captain report: delivery & files", () => {
     host.threadHolds.get = hold.promise;
     const ctrl = new AbortController();
     const pushesBefore = host.pushes.length;
-    const pending = retryReports({ bb: host.bb, store, now: () => nextAt }, ctrl.signal);
+    const pending = run(retryReports({ bb: host.bb, store, now: () => nextAt }), ctrl.signal);
     await sleep(10);
     ctrl.abort();
     await expect(pending).rejects.toThrow();
@@ -478,7 +480,7 @@ describe("bb captain report: delivery & files", () => {
         expect((await statusRow())?.state).toBe("undeliverable");
       } else {
         host.updateThread(captainId, { archivedAt: null });
-        await host.server.check.pass();
+        await runPass(host);
       }
       expect(reportPushes()).toHaveLength(1);
     },
@@ -521,7 +523,7 @@ describe("bb captain report: delivery & files", () => {
     host.sdkGate.after = (path) => {
       if (path === "threads.send") ctrl.abort();
     };
-    await retryReports({ bb: host.bb, store, now: () => at }, ctrl.signal).catch(() => {});
+    await run(retryReports({ bb: host.bb, store, now: () => at }), ctrl.signal).catch(() => {});
     host.sdkGate.after = null;
     expect(ctrl.signal.aborted).toBe(true);
     await passAt(at + 60 * 60_000);
@@ -583,7 +585,7 @@ async function heldShipAnswer() {
   });
   const { host, captainId, as, run } = s;
   const ask = openShipAsk(host, captainId);
-  const pass = () => host.server.check.pass();
+  const pass = () => runPass(host);
   const resolve = (answer?: string) =>
     run(["ask", "resolve", ask.id, ...(answer ? ["--answer", answer] : [])]);
   await ok(as(["maintenance", "on"]));
@@ -762,7 +764,7 @@ test("missing evidence uses the partial Captain index", async () => {
   const store = issuesTables(db);
   const prepare = vi.spyOn(db, "prepare");
   store.missingEvidence(s.captainId);
-  const sql = prepare.mock.calls[0]?.[0];
+  const sql = prepare.mock.calls.at(-1)?.[0];
   prepare.mockRestore();
   const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(s.captainId);
   expect(plan).toContainEqual(
@@ -771,25 +773,6 @@ test("missing evidence uses the partial Captain index", async () => {
     }),
   );
 });
-
-test.each([
-  [{ metadata: "Missing attachment", "preview:one": "Could not load image" }, "Missing attachment"],
-  [{ "preview:one": "Could not load image: HTTP 404" }, undefined],
-  ["Plain text", "Plain text"],
-])(
-  "of the failures an earlier build saved, only the report's own is kept: %j",
-  async (old, kept) => {
-    const s = await reportHost();
-    await ok(s.report());
-    s.host.bb.storage
-      .database()
-      .prepare("UPDATE crew_reports SET evidence_error=?")
-      .run(typeof old === "string" ? old : JSON.stringify(old));
-    await s.host.reload();
-    const [row] = s.host.server.store.missingEvidence(s.captainId);
-    expect(row?.error).toBe(kept);
-  },
-);
 
 test("unresolved delivery survives reads and reload, with one targeted retry and idempotent ack", async () => {
   const { host, report, as, passAt, rpc, captainId, wakes } = await reportHost();
@@ -877,41 +860,6 @@ test("an uncertain retry stays visible across reload without sending twice", asy
   await rpc("dismiss", { captainId, key });
   expect(await read()).toEqual([]);
   expect(wakes()).toHaveLength(count);
-});
-
-test("baseline only historical deliveries on upgrade and preserve new pending reports", async () => {
-  const { host, report, passAt, captainId } = await reportHost();
-  await ok(report());
-  const db = host.bb.storage.database();
-  const routine = host.server.store.routinesOf(captainId)[0]!;
-  host.server.store.recordRoutineRun(
-    {
-      routineId: routine.id,
-      trigger: "schedule",
-      status: "sent",
-      reason: null,
-      at: 10,
-      wakeId: "historic",
-    },
-    true,
-    "historic",
-  );
-  db.exec(
-    "DROP INDEX report_outcomes; ALTER TABLE crew_reports DROP COLUMN outcome_state; ALTER TABLE routine_runs DROP COLUMN outcome_state;",
-  );
-  await host.reload();
-  await passAt(1e6);
-  expect(host.server.store.pendingObligations(captainId, 1e7)).toEqual([]);
-  expect(host.server.store.surfacedObligations(captainId, 1e7)).toEqual([]);
-  expect(host.server.store.routineRuns(routine.id)[0]).toMatchObject({
-    outcomeState: "handled",
-    outcomeAction: "pre-tracking",
-  });
-  await ok(report("Final: new work"));
-  await host.reload();
-  await passAt(2e6);
-  await passAt(3e6);
-  expect(host.server.store.surfacedObligations(captainId, 1e7)).toHaveLength(1);
 });
 
 test.each([

@@ -1,3 +1,4 @@
+import { Effect, Result } from "effect";
 import { grantDenied, TASKS_READ_MAX } from "./native-snapshots.ts";
 import { createHash, type Hash } from "node:crypto";
 import { type Dirent, lstatSync, opendirSync, realpathSync } from "node:fs";
@@ -9,15 +10,15 @@ import {
   type DriveFileItem,
   isReviewed,
 } from "../contract/rpc.ts";
-import { buildSourceControlLink, FULL_SHA_RE, isShipApproval } from "../contract/ship.ts";
-import type { CommandDeps } from "./commands/deps.ts";
-import { ensureStorageRoot } from "./commands/deps.ts";
+import { buildSourceControlLink, FULL_SHA_RE, isShipApproval } from "../core/ship.ts";
+import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { type CrewThread, crewThreadState, joinCrew } from "./crew.ts";
-import { errorMessage, sleep } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
+import { call, orFail, readOnce, type Work } from "./effects.ts";
 import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
 import type { CrewRow } from "./issues.ts";
 import type { CrewSnapshot } from "./queue.ts";
-import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
+import { ROLE_SPECS, SHIP_READY_REVIEWS } from "../core/roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
 import { crewState } from "./status.ts";
 import {
@@ -84,44 +85,42 @@ type TasksReadDeps = Pick<CommandDeps, "registry" | "store" | "tasks" | "issues"
  * with the crew thread on each. Ready to ship, then in review, in progress,
  * todo, backlog and parked follow-ups; the most recently updated first within each.
  */
-export const captainTasks = (
-  deps: TasksReadDeps,
-  readCrew: (captainId: string) => CrewSnapshot,
-  captainId: string,
-): Promise<CaptainTasks> => readCaptainTasks(deps, readCrew, captainId, "open");
+export const captainTasks = (deps: TasksReadDeps, captainId: string, crew: CrewSnapshot) =>
+  readCaptainTasks(deps, captainId, crew, "open");
 
 /**
  * The banner's narrow tasks read: only `in_progress` and `in_review` tasks
  * owned by this Captain, ranked with errored and needs-input rows first.
  */
-export const captainActiveTasks = (
-  deps: TasksReadDeps,
-  readCrew: (captainId: string) => CrewSnapshot,
-  captainId: string,
-): Promise<CaptainTasks> => readCaptainTasks(deps, readCrew, captainId, "active");
+export const captainActiveTasks = (deps: TasksReadDeps, captainId: string, crew: CrewSnapshot) =>
+  readCaptainTasks(deps, captainId, crew, "active");
 
-async function readCaptainTasks(
-  deps: TasksReadDeps,
-  readCrew: (captainId: string) => CrewSnapshot,
-  captainId: string,
-  scope: TaskScope,
-): Promise<CaptainTasks> {
-  const crewRead = readCrew(captainId);
-  // The crew is read while Tasks answers; its failure is labelled, not fatal.
-  const crew = Promise.all([crewRead.threads, crewRead.rows, crewRead.rowsError]).then(
-    ([threads, rows, error]) => ({
+type JoinedCrew = { crew: CrewThread[]; error: string | null; loading: boolean };
+
+/** The crew with its rows; a failure to read it is labelled, not fatal. */
+const joinedCrew = (deps: TasksReadDeps, read: CrewSnapshot): Effect.Effect<JoinedCrew> =>
+  Effect.all([read.threads, read.rows, read.rowsError]).pipe(
+    Effect.map(([threads, rows, error]) => ({
       crew: joinCrew(deps, threads, rows),
       error: error?.message ?? null,
       loading: error?.loading === true,
-    }),
-    (error: unknown) => ({
-      crew: [] as CrewThread[],
-      error: errorMessage(error),
-      loading: false,
-    }),
+    })),
+    orFail,
+    Effect.catch((error) =>
+      Effect.succeed({ crew: [], error: errorMessage(error), loading: false }),
+    ),
   );
-  const read = await readScopedTasks(deps, captainId, scope);
-  const joined = await crew;
+
+const readCaptainTasks = Effect.fnUntraced(function* (
+  deps: TasksReadDeps,
+  captainId: string,
+  crewRead: CrewSnapshot,
+  scope: TaskScope,
+): Effect.fn.Return<CaptainTasks, Error> {
+  const [read, joined] = yield* Effect.all(
+    [readScopedTasks(deps, captainId, scope), joinedCrew(deps, crewRead)],
+    { concurrency: "unbounded" },
+  );
   // Who works on a task decides where it lists, so none shows before the crew is known.
   if (joined.loading)
     return {
@@ -135,7 +134,7 @@ async function readCaptainTasks(
   // The parallel link read may have revoked access after the project pages
   // resolved. Recheck synchronously before exposing any of those rows.
   const denied = new Map(deps.tasks.deniedProjects(captainId));
-  for (const [id, project] of crewRead.deniedProjects ?? []) denied.set(id, project);
+  for (const [id, project] of crewRead.deniedProjects) denied.set(id, project);
   if (denied.size) {
     read.tasks = read.tasks.filter((task) => !task.projectId || !denied.has(task.projectId));
     read.unavailable = [...new Set([...read.unavailable, ...denied.values()])];
@@ -190,7 +189,7 @@ async function readCaptainTasks(
     unavailable: read.unavailable,
     ...(read.loading ? { loading: true as const } : {}),
   };
-}
+});
 
 /**
  * The ready rows with what each task's newest ship ask at its passed review's full head says: that
@@ -249,14 +248,16 @@ export type OwnedTasks = {
  * Every task the Captain owns in `statuses`, read from Tasks by its recorded
  * ids, so no project size can hide one. Rejects when any read fails, so a partial list never looks complete.
  */
-export async function ownedTasks(
+export const ownedTasks = Effect.fnUntraced(function* (
   deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
   captainId: string,
   statuses: readonly string[],
-): Promise<OwnedTasks> {
+): Effect.fn.Return<OwnedTasks, Error> {
   const ids = [...deps.store.ownedTaskIds(captainId)];
-  return { tasks: await readTasksById(tasksFor(deps.tasks, captainId), ids, statuses) };
-}
+  return {
+    tasks: yield* call(() => readTasksById(tasksFor(deps.tasks, captainId), ids, statuses)),
+  };
+});
 
 type OpenTasksRead = {
   tasks: TasksTask[];
@@ -273,41 +274,44 @@ type OpenTasksRead = {
  * still loading is not a failure: it sets `loading`, and the watch reads the
  * list again once its tasks arrive.
  */
-async function readScopedTasks(
+const readScopedTasks = Effect.fnUntraced(function* (
   deps: Pick<CommandDeps, "registry" | "tasks">,
   captainId: string,
   scope: TaskScope,
-): Promise<OpenTasksRead> {
-  const projects = await deps.tasks.forCaptain(captainId).listProjects();
-  const settled = await Promise.allSettled(
-    projects.map((project) => readProjectTasks(deps, project.id, SCOPE_STATUSES[scope])),
+): Effect.fn.Return<OpenTasksRead, Error> {
+  const projects = yield* call(() => deps.tasks.forCaptain(captainId).listProjects());
+  const settled = yield* Effect.forEach(
+    projects,
+    ({ id }) => Effect.result(orFail(readProjectTasks(deps, id, SCOPE_STATUSES[scope]))),
+    { concurrency: "unbounded" },
   );
   const read: OpenTasksRead = { tasks: [], truncated: false, unavailable: [], loading: false };
-  let failure: unknown = null;
+  let failure: Error | null = null;
   let denied = false;
-  settled.forEach((result, index) => {
-    if (result.status === "fulfilled") {
-      read.tasks.push(...result.value.tasks);
-      read.truncated ||= result.value.truncated;
-    } else if (deps.tasks.stillLoading(projects[index]!.id, result.reason)) {
+  for (const [index, project] of projects.entries()) {
+    const result = settled[index]!;
+    if (Result.isSuccess(result)) {
+      read.tasks.push(...result.success.tasks);
+      read.truncated ||= result.success.truncated;
+    } else if (deps.tasks.stillLoading(project.id, result.failure)) {
       read.loading = true;
     } else {
-      failure = result.reason;
-      denied ||= grantDenied(result.reason);
-      read.unavailable.push(projects[index]?.name ?? "");
+      failure = result.failure;
+      denied ||= grantDenied(result.failure);
+      read.unavailable.push(project.name);
     }
-  });
-  if (!denied && projects.length > 0 && read.unavailable.length === projects.length) throw failure;
+  }
+  if (failure && !denied && read.unavailable.length === projects.length)
+    return yield* Effect.fail(failure);
   return read;
-}
+});
 
 /** One project's tasks in `statuses`, up to `TASKS_READ_MAX`. */
 export const readProjectTasks = (
   deps: Pick<CommandDeps, "tasks">,
   projectId: string,
   statuses: readonly string[] = OPEN_STATUSES,
-): Promise<{ tasks: TasksTask[]; truncated: boolean }> =>
-  deps.tasks.projectSnapshot(projectId, statuses);
+) => call(() => deps.tasks.projectSnapshot(projectId, statuses));
 
 /** A thread's state as its task's row shows it: background work it owes a report on is work. */
 const stateOnTask = (member: CrewThread, row: CrewRow, now: number): CrewState =>
@@ -440,12 +444,12 @@ export type DriveListing = {
 };
 
 /** The Drive's files, top-level rules and notes first, then the most recently changed. */
-export async function driveFiles(
+export const driveFiles = Effect.fnUntraced(function* (
   deps: CommandDeps,
-  primaryHost: () => Promise<string | null>,
+  primaryHost: Work<string | null>,
   captainId: string,
-): Promise<DriveListing> {
-  const valid = await validDriveDir(deps, captainId);
+): Effect.fn.Return<DriveListing, Error> {
+  const valid = yield* validDriveDir(deps, captainId);
   if (valid === null) return { total: 0, truncated: false, files: [], folder: null };
   const { dir, real } = valid;
   const { files: listed, truncated } = walkDrive(real);
@@ -464,24 +468,24 @@ export async function driveFiles(
         ? readInside(real, drivePathOf(real, path), DRIVE_EXCERPT_BYTES)
         : null,
     }));
-  const hostId = await primaryHost();
+  const hostId = yield* primaryHost;
   return {
     total: listed.length,
     truncated,
     files,
     folder: hostId === null ? null : { hostId, path: dir },
   };
-}
+});
 
 /**
  * The Captain's Drive folder and its real path, when it is a real folder inside
  * the storage root (not a symlink). Anything else reads as no Drive.
  */
-async function validDriveDir(
+const validDriveDir = Effect.fnUntraced(function* (
   deps: CommandDeps,
   captainId: string,
-): Promise<{ dir: string; real: string } | null> {
-  const root = await ensureStorageRoot(deps);
+): Effect.fn.Return<{ dir: string; real: string } | null, Error> {
+  const root = yield* call(() => ensureStorageRoot(deps));
   const dir = root === null ? null : deps.registry.driveDir(captainId);
   if (root === null || dir === null) return null;
   try {
@@ -491,16 +495,21 @@ async function validDriveDir(
   } catch {
     return null;
   }
-}
+});
 
 /** The bb server's machine, where every Drive lives: read once, again after a failure. */
-export function createPrimaryHost(deps: Pick<CommandDeps, "bb">): () => Promise<string | null> {
-  let hostId: Promise<string | null> | null = null;
-  return () =>
-    (hostId ??= deps.bb.sdk.system.config().then(
-      (config) => config.primaryHostId,
-      () => ((hostId = null), null),
-    ));
+export function createPrimaryHost(deps: Pick<CommandDeps, "bb">): Work<string | null> {
+  const fresh = () => readOnce(call(() => deps.bb.sdk.system.config()));
+  let config = fresh();
+  return Effect.suspend(() => config).pipe(
+    Effect.map(({ primaryHostId }) => primaryHostId),
+    Effect.catch(() =>
+      Effect.sync(() => {
+        config = fresh();
+        return null;
+      }),
+    ),
+  );
 }
 
 type Listed = Omit<DriveFileItem, "excerpt">;
@@ -598,37 +607,40 @@ function addEntry(walk: Walk, folder: string, entry: Dirent): void {
   });
 }
 
-export const driveSignature = async (deps: CommandDeps, captainId: string): Promise<string> => {
-  const valid = await validDriveDir(deps, captainId);
+export const driveSignature = Effect.fnUntraced(function* (
+  deps: CommandDeps,
+  captainId: string,
+): Effect.fn.Return<string, Error> {
+  const valid = yield* validDriveDir(deps, captainId);
   return valid === null ? NO_DRIVE : walkDrive(valid.real).signature;
-};
+});
 
 /** How often a watched Drive is scanned for changes. */
 const DRIVE_SCAN_MS = 5_000;
 
-export async function watchDrive(options: {
-  scan: () => Promise<string>;
+/** Scan a Drive on and on, and say when it differs from the baseline the last scan left. */
+export const watchDrive = Effect.fnUntraced(function* (options: {
+  scan: Work<string>;
   baseline: () => string | undefined;
   setBaseline: (signature: string | null) => void;
-  signal: AbortSignal;
   onChange: () => void;
   scanMs?: number;
-}): Promise<void> {
-  const { scan, baseline, setBaseline, signal, onChange } = options;
-  const scanMs = options.scanMs ?? DRIVE_SCAN_MS;
-  const first = await scan().catch(() => null);
-  if (signal.aborted) return;
+}): Effect.fn.Return<never> {
+  const { baseline, setBaseline, onChange } = options;
+  const scan = options.scan.pipe(
+    orFail,
+    Effect.orElseSucceed(() => null),
+  );
+  const first = yield* scan;
   if (first !== null) setBaseline(first);
-  try {
-    while (!signal.aborted) {
-      await sleep(scanMs, signal);
-      if (signal.aborted) return;
-      const now = await scan().catch(() => null);
-      if (signal.aborted || now === null || now === baseline()) continue;
-      setBaseline(now);
-      onChange();
-    }
-  } finally {
-    setBaseline(null);
-  }
-}
+  const rescan = Effect.map(scan, (now) => {
+    if (now === null || now === baseline()) return;
+    setBaseline(now);
+    onChange();
+  });
+  return yield* Effect.sleep(options.scanMs ?? DRIVE_SCAN_MS).pipe(
+    Effect.andThen(rescan),
+    Effect.forever,
+    Effect.ensuring(Effect.sync(() => setBaseline(null))),
+  );
+});

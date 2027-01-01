@@ -12,7 +12,7 @@ import {
 // workaround:agent-instructions/codex-file-citations begin
 import { instructionFiles } from "@bb-plugins/instructions";
 // workaround:agent-instructions/codex-file-citations end
-import type { Rule } from "../shared/rules.ts";
+import type { Rule } from "../core/rules.ts";
 import plugin from "./server.ts";
 
 // workaround:agent-instructions/codex-file-citations begin

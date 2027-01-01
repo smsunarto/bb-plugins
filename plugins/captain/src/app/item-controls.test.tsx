@@ -2,7 +2,7 @@
 /** An item's buttons: what their tooltips say, which keys answer, and where focus goes after. */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
-import type { QueueItem } from "../contract/queue.ts";
+import type { QueueItem } from "../core/queue.ts";
 import * as A from "../../test/app-fixtures.ts";
 
 const { banner } = await A.loadCaptainSlots();

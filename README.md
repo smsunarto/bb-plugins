@@ -88,7 +88,7 @@ vp run check                              # static checks plus all tests
 vp run test:cached                        # reuse successful, isolated library tests
 vp run check:affected                     # branch, working tree, and dependents
 vp run check:affected --base origin/main --head HEAD
-vp test run plugins/genui/core/acceptance.test.ts
+vp test run plugins/genui/src/core/components/evidence/acceptance.test.ts
 vp test run --project genui
 vp run --filter ./plugins/genui build
 vp run package:check                      # pack and inspect publishable plugins locally

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
-import type { AskItem, BlockedItem, QueueItem } from "../contract/queue.ts";
-import type { SecretStepState, Step, StepProgress } from "../contract/steps.ts";
+import type { AskItem, BlockedItem, QueueItem } from "../core/queue.ts";
+import type { SecretStepState, Step, StepProgress } from "../core/steps.ts";
 import { RECHECK_MS } from "./banner-steps.tsx";
 import * as A from "../../test/app-fixtures.ts";
 

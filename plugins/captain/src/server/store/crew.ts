@@ -1,6 +1,5 @@
-import { sqlOps } from "./references.ts";
-import { parseRole, type Role } from "../roles.ts";
-import { ensureColumns, idList, IN_IDS, type Database } from "./migrations.ts";
+import { activeThread, IN_IDS, idList, sqlOps, type Database } from "./sql.ts";
+import { parseRole, type Role } from "../../core/roles.ts";
 
 export type CrewRole = {
   threadId: string;
@@ -56,7 +55,7 @@ export type Served = {
 /** A rule `bb captain tell --rule` added to CREW.md; ids grow in the order rules were added. */
 export type CrewRule = { id: number; text: string };
 
-const CREW_ROLE_COLS = `thread_id AS threadId, captain_id AS captainId, role,
+const CREW_ROLE_COLS = `thread_id AS threadId, ${activeThread("crew_roles")} AS captainId, role,
   report_due_since AS reportDueSince, contract_sent AS contractSent, rung,
   base_branch AS baseBranch, attached_at AS attachedAt`;
 type RawCrewRole = Omit<CrewRole, "role" | "contractSent"> & { role: string; contractSent: number };
@@ -67,7 +66,7 @@ type RawFallback = Omit<Fallback, "role" | "skipped" | "archived" | "holdRelease
   holdReleased: number;
 };
 type Ops = ReturnType<typeof sqlOps>;
-const SERVED_COLS = `thread_id AS threadId, captain_id AS captainId, spec, text, fingerprint, served_at AS servedAt`;
+const SERVED_COLS = `thread_id AS threadId, ${activeThread("served_instructions")} AS captainId, spec, text, fingerprint, served_at AS servedAt`;
 
 function toCrewRole(row: RawCrewRole): CrewRole | null {
   const role = parseRole(row.role);
@@ -91,9 +90,9 @@ const CREW_ROLE_INSERT = `INSERT INTO crew_roles
   (thread_id, captain_id, role, report_due_since, contract_sent, rung, base_branch, attached_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
 
-const crewRoleParams = (c: CrewRoleInput) => [
+const crewRoleParams = (owner: Ops["owner"], c: CrewRoleInput) => [
   c.threadId,
-  c.captainId,
+  owner(c.captainId),
   c.role,
   c.reportDueSince,
   c.contractSent ? 1 : 0,
@@ -102,13 +101,13 @@ const crewRoleParams = (c: CrewRoleInput) => [
   c.attachedAt ?? null,
 ];
 
-function putCrewRoleRow(run: Ops["run"], crew: CrewRoleInput): void {
+function putCrewRoleRow({ run, owner }: Ops, crew: CrewRoleInput): void {
   run(
     `${CREW_ROLE_INSERT} ON CONFLICT (thread_id) DO UPDATE SET captain_id = excluded.captain_id,
        role = excluded.role, report_due_since = excluded.report_due_since, contract_sent = excluded.contract_sent,
        rung = excluded.rung, base_branch = excluded.base_branch,
        attached_at = COALESCE(excluded.attached_at, crew_roles.attached_at)`,
-    crewRoleParams(crew),
+    crewRoleParams(owner, crew),
   );
 }
 
@@ -122,9 +121,8 @@ function markRulesSeenRow(run: Ops["run"], threadId: string, ruleId: number): vo
 }
 
 export function crewTables(db: Database) {
-  ensureColumns(db, "crew_roles", ["obligation_seq INTEGER NOT NULL DEFAULT 1"]);
   const ops = sqlOps(db);
-  const { run, get, all } = ops;
+  const { run, get, all, owner } = ops;
   const roleSql = `SELECT ${CREW_ROLE_COLS} FROM crew_roles WHERE thread_id = ?`;
   const adoptionSql = `SELECT linear_issue_id AS taskId, linear_issue_key AS taskKey FROM pending_adoptions WHERE linear_issue_key IS NOT NULL AND thread_id = ? AND captain_id = ?`;
 
@@ -153,7 +151,8 @@ export function crewTables(db: Database) {
     },
     hasCrewRow: (threadId: string): boolean => get(roleSql, [threadId]) !== undefined,
     pendingAdoption: (threadId: string, captainId: string) =>
-      get<{ taskId: string | null; taskKey: string }>(adoptionSql, [threadId, captainId]) ?? null,
+      get<{ taskId: string | null; taskKey: string }>(adoptionSql, [threadId, owner(captainId)]) ??
+      null,
     beginAdoption: (
       threadId: string,
       captainId: string,
@@ -163,12 +162,12 @@ export function crewTables(db: Database) {
         `INSERT INTO pending_adoptions (thread_id, captain_id, linear_issue_key, linear_issue_id) VALUES (?, ?, ?, ?)
          ON CONFLICT (thread_id) DO UPDATE SET captain_id = excluded.captain_id,
            linear_issue_key = excluded.linear_issue_key, linear_issue_id = excluded.linear_issue_id WHERE pending_adoptions.linear_issue_key IS NOT NULL`,
-        [threadId, captainId, task.key, task.id],
+        [threadId, owner(captainId), task.key, task.id],
       );
     },
     finishAdoption(threadId: string, crew: CrewRoleInput | null, rulesSeen: number | null): void {
       db.transaction(() => {
-        if (crew !== null) putCrewRoleRow(run, crew);
+        if (crew !== null) putCrewRoleRow(ops, crew);
         if (rulesSeen !== null) markRulesSeenRow(run, threadId, rulesSeen);
         run(`DELETE FROM pending_adoptions WHERE linear_issue_key IS NOT NULL AND thread_id = ?`, [
           threadId,
@@ -178,12 +177,12 @@ export function crewTables(db: Database) {
     crewRolesOf: (captainId: string): CrewRole[] =>
       all<RawCrewRole>(
         `SELECT ${CREW_ROLE_COLS} FROM crew_roles WHERE captain_id = ? ORDER BY rowid`,
-        [captainId],
+        [owner(captainId)],
       ).flatMap((row) => toCrewRole(row) ?? []),
     backfillCrewRole: (crew: CrewRoleInput): boolean =>
-      get(adoptionSql, [crew.threadId, crew.captainId]) === undefined &&
-      run(`${CREW_ROLE_INSERT} ON CONFLICT (thread_id) DO NOTHING`, crewRoleParams(crew)).changes >
-        0,
+      get(adoptionSql, [crew.threadId, owner(crew.captainId)]) === undefined &&
+      run(`${CREW_ROLE_INSERT} ON CONFLICT (thread_id) DO NOTHING`, crewRoleParams(owner, crew))
+        .changes > 0,
     markCrewAttached: (threadId: string, at: number): void => {
       run("UPDATE crew_roles SET attached_at = COALESCE(attached_at, ?) WHERE thread_id = ?", [
         at,
@@ -199,33 +198,34 @@ export function crewTables(db: Database) {
     setContractSent: (threadId: string): void => {
       run("UPDATE crew_roles SET contract_sent = 1 WHERE thread_id = ?", [threadId]);
     },
-    putCrewRole: (crew: CrewRoleInput): void => putCrewRoleRow(run, crew),
+    putCrewRole: (crew: CrewRoleInput): void => putCrewRoleRow(ops, crew),
     ...instructionTables(ops),
     ...fallbackTables(ops),
   };
 }
 
-function instructionTables({ run, get, all }: Ops) {
+function instructionTables({ run, get, all, owner }: Ops) {
   return {
     addRule(captainId: string, text: string, at: number): CrewRule {
+      const own = owner(captainId);
       run(
         "INSERT INTO crew_rules (captain_id, text, created_at) VALUES (?, ?, ?) ON CONFLICT (captain_id, text) DO NOTHING",
-        [captainId, text, at],
+        [own, text, at],
       );
       return get<CrewRule>("SELECT id, text FROM crew_rules WHERE captain_id = ? AND text = ?", [
-        captainId,
+        own,
         text,
       ])!;
     },
     latestRuleId: (captainId: string): number =>
       get<{ id: number | null }>("SELECT MAX(id) AS id FROM crew_rules WHERE captain_id = ?", [
-        captainId,
+        owner(captainId),
       ])?.id ?? 0,
     unseenRules: (captainId: string, threadId: string): CrewRule[] =>
       all<CrewRule>(
         `SELECT id, text FROM crew_rules WHERE captain_id = ? AND id > COALESCE(
            (SELECT rule_id FROM crew_rule_marks WHERE thread_id = ?), 0) ORDER BY id`,
-        [captainId, threadId],
+        [owner(captainId), threadId],
       ),
     ruleSeen: (threadId: string, ruleId: number): boolean =>
       (get<{ rule_id: number }>("SELECT rule_id FROM crew_rule_marks WHERE thread_id = ?", [
@@ -237,7 +237,7 @@ function instructionTables({ run, get, all }: Ops) {
       run(
         `INSERT INTO served_instructions (thread_id, captain_id, spec, text, fingerprint, served_at)
          VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id) DO NOTHING`,
-        [s.threadId, s.captainId, s.spec, s.text, s.fingerprint, s.servedAt],
+        [s.threadId, owner(s.captainId), s.spec, s.text, s.fingerprint, s.servedAt],
       );
     },
     servedOf: (threadIds: readonly string[]): Served[] =>
@@ -260,8 +260,8 @@ function instructionTables({ run, get, all }: Ops) {
   };
 }
 
-function fallbackTables({ run, get, all }: Ops) {
-  const cols = `failed_thread_id AS failedThreadId, captain_id AS captainId,
+function fallbackTables({ run, get, all, owner }: Ops) {
+  const cols = `failed_thread_id AS failedThreadId, ${activeThread("fallbacks")} AS captainId,
     linear_issue_id AS taskId, linear_issue_key AS taskKey, role, from_rung AS fromRung, from_label AS fromLabel,
     to_rung AS toRung, to_label AS toLabel, base_branch AS baseBranch, skipped,
     new_thread_id AS newThreadId, archived, woke_at AS wokeAt, created_at AS createdAt,
@@ -272,7 +272,7 @@ function fallbackTables({ run, get, all }: Ops) {
     const row = get<RawFallback>(`${from} AND failed_thread_id = ?`, [failedThreadId]);
     return row === undefined ? null : toFallback(row);
   };
-  const listFallbacks = (sql: string, param: string): Fallback[] =>
+  const listFallbacks = (sql: string, param: string | null): Fallback[] =>
     all<RawFallback>(sql, [param]).flatMap((row) => toFallback(row) ?? []);
   const setCol = (
     column: "new_thread_id" | "archived" | "woke_at" | "held_checked_at",
@@ -298,7 +298,7 @@ function fallbackTables({ run, get, all }: Ops) {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?) ON CONFLICT (failed_thread_id) DO NOTHING`,
         [
           f.failedThreadId,
-          f.captainId,
+          owner(f.captainId),
           f.taskId,
           f.taskKey,
           f.role,
@@ -352,7 +352,7 @@ function fallbackTables({ run, get, all }: Ops) {
     openFallbacks: (captainId: string): Fallback[] =>
       listFallbacks(
         `${from} AND captain_id = ? AND woke_at IS NULL ORDER BY created_at, failed_thread_id`,
-        captainId,
+        owner(captainId),
       ),
     setFallbackThread: (failedThreadId: string, newThreadId: string): void =>
       setCol("new_thread_id", failedThreadId, newThreadId),

@@ -23,8 +23,8 @@ import {
   type BrowserSession,
   type BrowserSessionRef,
   type ItemLink,
-} from "../contract/link.ts";
-import type { BlockedItem, QueueItem, SecretRequestRef } from "../contract/queue.ts";
+} from "../core/link.ts";
+import type { BlockedItem, QueueItem, SecretRequestRef } from "../core/queue.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";
 
 type Navigate = ReturnType<typeof useBbNavigate>;

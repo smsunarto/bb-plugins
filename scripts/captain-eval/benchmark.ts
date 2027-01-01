@@ -37,6 +37,7 @@ const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const suiteHash = () => fingerprint(["scripts/captain-eval", "plugins/captain/test"]);
 const pluginHash = () =>
   fingerprint([
+    "plugins/captain/src/core",
     "plugins/captain/src/server",
     "plugins/captain/src/contract",
     "plugins/captain/instructions",

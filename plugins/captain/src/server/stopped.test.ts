@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { describe, expect, test, vi } from "vite-plus/test";
 import { makeMessageDispatchHookContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
@@ -13,6 +14,7 @@ import {
   sentTexts,
   sentTo,
   wireRoutineRun,
+  runPass,
 } from "../../test/test-host.ts";
 
 const TASK = "BBP-1";
@@ -28,7 +30,7 @@ async function setup() {
   const crewId = await s.dispatch(TASK);
   const pass = async (after = 0) => {
     host.setNow(host.now() + after);
-    await host.server.check.pass();
+    await runPass(host);
   };
   return {
     ...s,
@@ -72,7 +74,7 @@ describe("reading a whole crew", () => {
     const ids = [...Array.from({ length: slow }, (_, n) => `thr_slow${n}`), "thr_quick"];
     const rows = ids.map((id) => makeThreadResponse({ id, status: "idle", updatedAt: 1 }));
     const read = async () =>
-      (await withStopped(bb, "thr_captain", rows as never)).map((thread) => thread.stopped);
+      (await run(withStopped(bb, "thr_captain", rows as never))).map((thread) => thread.stopped);
     return { gate, list, read };
   };
 

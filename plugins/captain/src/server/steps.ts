@@ -13,7 +13,7 @@ import {
   type StepBinding,
   type StepOutcome,
   type StepProgress,
-} from "../contract/steps.ts";
+} from "../core/steps.ts";
 import { Refusal, type Blocker, refuseWith } from "./output.ts";
 
 const FILE_FIX = "fix the steps file; see bb captain ask --help for its shape";

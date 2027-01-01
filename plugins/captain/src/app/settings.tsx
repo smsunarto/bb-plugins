@@ -12,13 +12,7 @@ import {
   type ExperimentalProviderModelPickerValue,
 } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-  LADDER_ROLES,
-  MAX_RUNGS,
-  rungLabel,
-  type LadderRole,
-  type Rung,
-} from "../contract/ladder.ts";
+import { LADDER_ROLES, MAX_RUNGS, rungLabel, type LadderRole, type Rung } from "../core/ladder.ts";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Item, ItemGroup } from "@bb-plugins/ui/item";

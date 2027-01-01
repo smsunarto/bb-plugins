@@ -1,7 +1,7 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { useSyncExternalStore } from "react";
-import { failureText } from "../shared/block.ts";
+import { failureText } from "../core/block.ts";
 import { Banner, TOUCH } from "./page.tsx";
 
 /**

@@ -2,12 +2,8 @@
 import { UrlLink, type UrlLinkProps } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import type { ReactNode, Ref } from "react";
-import {
-  threadMessageUrl,
-  type ShipPullRequestLink,
-  type ShipReviewLink,
-} from "../contract/ship.ts";
-import { openTitle } from "../contract/task-url.ts";
+import { threadMessageUrl, type ShipPullRequestLink, type ShipReviewLink } from "../core/ship.ts";
+import { openTitle } from "../core/task-url.ts";
 import { NOTE_LINK } from "./banner-dismiss.tsx";
 import { TaskUrlLink } from "./task-url-link.tsx";
 

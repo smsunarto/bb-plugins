@@ -12,10 +12,10 @@ import {
 } from "@bb-plugins/ui/sidebar-list";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { cn } from "../../lib/utils.ts";
-import type { CatalogListing } from "../catalog/contract.ts";
-import type { DocumentMetadata } from "../documents/model.ts";
-import type { Plugin } from "../prompts/shared/schema.ts";
+import { cn } from "@bb-plugins/ui/utils";
+import type { CatalogListing } from "../contract/catalog.ts";
+import type { DocumentMetadata } from "../contract/documents.ts";
+import type { Plugin } from "../contract/prompts.ts";
 import { useIssues } from "./attention.ts";
 import { useCatalog, useMcp, usePlugins, useRules, useSources, type McpState } from "./data.ts";
 import { Hint } from "./hint.tsx";

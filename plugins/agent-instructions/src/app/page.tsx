@@ -19,7 +19,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { cn } from "../../lib/utils.ts";
+import { cn } from "@bb-plugins/ui/utils";
 import { askToLeave } from "./drafts.ts";
 import { hrefOf, PANEL_PATH, subPathOf, type Route } from "./routes.ts";
 

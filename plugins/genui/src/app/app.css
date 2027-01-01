@@ -1,0 +1,27 @@
+/*
+ * The Animations setting, off (components/kit/motion.ts): no CSS transition or
+ * animation plays under an element marked with it. BB appends this file to
+ * the compiled utilities without scoping it, so every rule needs the
+ * attribute. !important also beats inline transitions (BB's drawer).
+ */
+[data-genui-motion="off"],
+[data-genui-motion="off"] *,
+[data-genui-motion="off"] ::before,
+[data-genui-motion="off"] ::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+/*
+ * A List row's hover and picked wash reaches past the text on both sides. It is
+ * a shadow because wider rows would make the whole reply scroll sideways, and it
+ * sets Tailwind's variable so the row's focus ring still draws with it.
+ */
+[data-genui-wash][aria-pressed="true"] {
+  --tw-shadow: -0.5rem 0 0 var(--state-hover), 0.5rem 0 0 var(--state-hover);
+}
+@media (hover: hover) {
+  [data-genui-wash]:hover {
+    --tw-shadow: -0.5rem 0 0 var(--state-hover), 0.5rem 0 0 var(--state-hover);
+  }
+}

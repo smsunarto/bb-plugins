@@ -17,8 +17,8 @@ import {
   useState,
   type CSSProperties,
 } from "react";
-import { itemPieces, type ItemImage } from "../contract/item-images.ts";
-import { notAboutFile, type PreviewFailure } from "../contract/preview.ts";
+import { itemPieces, type ItemImage } from "../core/item-images.ts";
+import { notAboutFile, type PreviewFailure } from "../core/preview.ts";
 import { usePageVisible } from "./banner-actions.tsx";
 import { StillSkeleton } from "./banner-dismiss.tsx";
 import { FOCUS_OUTLINE } from "./banner-tokens.ts";

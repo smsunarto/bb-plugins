@@ -42,10 +42,17 @@ export const nextFrame = (page: Page) =>
 /** How long a page may go without drawing. */
 const FRAME_MS = 17;
 
-/** Lets the page's clock go on for `ms`, and what slides arrive. */
+/** How long what a scene does can take to be drawn, and an observer to hear of it. */
+const DRAWN_MS = 60;
+
+/** Lets the page's clock go on for `ms`, with the frames a browser draws, and what slides arrive. */
 export async function pass(page: Page, ms: number) {
-  if (ms >= FRAME_MS) await nextFrame(page);
-  await page.clock.runFor(ms);
+  let left = ms;
+  for (; left > ms - DRAWN_MS && left >= FRAME_MS; left -= FRAME_MS) {
+    await nextFrame(page);
+    await page.clock.runFor(FRAME_MS);
+  }
+  await page.clock.runFor(left);
   await page.evaluate(() => {
     for (const each of document.getAnimations())
       if (each.effect?.getComputedTiming().endTime !== Infinity) each.finish();

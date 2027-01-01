@@ -2,7 +2,7 @@ import { createTwoFilesPatch } from "diff";
 import { experimental_Diff as Diff, experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { cn } from "../../lib/utils.ts";
+import { cn } from "@bb-plugins/ui/utils";
 import { TOUCH } from "./page.tsx";
 
 const SPLIT_WIDTH = 720;

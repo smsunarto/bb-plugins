@@ -4,7 +4,7 @@ import {
   makePluginAgentConfigurationContext,
 } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
-import { ROUTINES_PER_CAPTAIN } from "../contract/routines.ts";
+import { ROUTINES_PER_CAPTAIN } from "../core/routines.ts";
 import { Refusal } from "./output.ts";
 import plugin from "./server.ts";
 import { MIGRATIONS, openStore } from "./store.ts";

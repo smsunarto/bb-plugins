@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parseCrewMetadata } from "./crew.ts";
 import type { Drive } from "./drive.ts";
 import type { Captain, Registry } from "./registry.ts";
-import { UNDISPATCHED_ROLES, type Role } from "./roles.ts";
+import { UNDISPATCHED_ROLES, type Role } from "../core/roles.ts";
 import { recordServed, renderFixed, type InstructionSpec } from "./served.ts";
 import type { Store } from "./store.ts";
 

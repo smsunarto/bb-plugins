@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vite-plus/test";
-import { COMPONENTS } from "../../genui/core/catalog.ts";
+import { COMPONENTS } from "../../genui/src/core/catalog.ts";
 import { ASKING_CALLS, MAX_REPLY_LENGTH, replyKeepReason } from "../lib/last-reply.ts";
 
 const asksUser = (reply: string) => replyKeepReason(reply, null) === "asks the user";

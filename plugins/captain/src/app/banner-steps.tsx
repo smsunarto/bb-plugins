@@ -42,7 +42,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import type { AskItem, QueueItem } from "../contract/queue.ts";
+import type { AskItem, QueueItem } from "../core/queue.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";
 import {
   checkStepLink,
@@ -58,7 +58,7 @@ import {
   type StepBinding,
   type StepOutcome,
   type StepProgress,
-} from "../contract/steps.ts";
+} from "../core/steps.ts";
 import {
   BANNER_PRIMARY,
   FOCUS_OUTLINE,

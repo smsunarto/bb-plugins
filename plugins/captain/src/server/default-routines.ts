@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { Effect, Result } from "effect";
 import type { InstructionFiles } from "@bb-plugins/instructions";
 import type { RoutinePreset } from "../contract/rpc.ts";
 import {
@@ -6,9 +7,10 @@ import {
   type Routine,
   type RoutineFields,
   type RoutineView,
-} from "../contract/routines.ts";
+} from "../core/routines.ts";
 import { isMissing } from "./automations-client.ts";
-import { errorMessage } from "./deadline.ts";
+import { orFail, type Work } from "./effects.ts";
+import { errorMessage } from "../core/errors.ts";
 import type { RoutineOwner } from "./routines.ts";
 import type { RoutineDefaultSeed, Store } from "./store.ts";
 
@@ -163,12 +165,12 @@ export type SeedDeps = {
   markArchived: (captainId: string) => void;
   getThread: (
     threadId: string,
-  ) => Promise<{ archivedAt: number | null; deletedAt?: number | null } | null>;
+  ) => Work<{ archivedAt: number | null; deletedAt?: number | null } | null>;
   createRoutine: (
     captain: RoutineOwner,
     fields: RoutineFields,
     defaultSeed?: RoutineDefaultSeed,
-  ) => Promise<RoutineView>;
+  ) => Work<RoutineView>;
 };
 
 export function unseededSpecs(
@@ -197,20 +199,19 @@ const capWarning = (captainName: string, specName: string): string =>
 type TargetCheck = { state: "live" | "skip" } | { state: "retry"; warning: string };
 
 /** Confirm a Captain is still live in bb before seeding or refreshing its default routines. */
-export async function checkTarget(
+export const checkTarget = Effect.fnUntraced(function* (
   deps: Pick<
     SeedDeps,
     "store" | "now" | "isDisposed" | "isLiveInStore" | "markArchived" | "getThread"
   >,
   captain: RoutineOwner,
   verb: "added" | "updated" = "added",
-): Promise<TargetCheck> {
+): Effect.fn.Return<TargetCheck> {
   if (deps.isDisposed()) return { state: "retry", warning: "" };
   if (!deps.isLiveInStore(captain.threadId)) return { state: "skip" };
-  let thread: { archivedAt: number | null; deletedAt?: number | null } | null;
-  try {
-    thread = await deps.getThread(captain.threadId);
-  } catch (error) {
+  const read = yield* Effect.result(deps.getThread(captain.threadId));
+  if (Result.isFailure(read)) {
+    const error = read.failure;
     if (isMissing(error)) {
       if (verb === "added" && !deps.isDisposed())
         markAllSeeded(deps.store, captain.threadId, deps.now());
@@ -224,6 +225,7 @@ export async function checkTarget(
     };
   }
   if (deps.isDisposed()) return { state: "retry", warning: "" };
+  const thread = read.success;
   if (thread === null || thread.deletedAt != null) {
     if (verb === "added") markAllSeeded(deps.store, captain.threadId, deps.now());
     return { state: "skip" };
@@ -233,15 +235,15 @@ export async function checkTarget(
     return { state: "skip" };
   }
   return { state: "live" };
-}
+});
 
 type StepOutcome = { outcome: "done" | "stop" | "retry"; warning?: string };
 
-async function seedOne(
+const seedOne = Effect.fnUntraced(function* (
   deps: SeedDeps,
   captain: RoutineOwner,
   spec: DefaultRoutineSpec,
-): Promise<StepOutcome> {
+): Effect.fn.Return<StepOutcome> {
   if (deps.store.defaultRoutineSeeded(captain.threadId, spec.key)) return { outcome: "done" };
   const markDone = (warning?: string): StepOutcome => {
     deps.store.markDefaultRoutineSeeded(captain.threadId, spec.key, deps.now());
@@ -257,30 +259,35 @@ async function seedOne(
   };
   const before = settled(false);
   if (before) return before;
-  try {
+  return yield* Effect.gen(function* (): Effect.fn.Return<StepOutcome, Error> {
     const instruction = deps.files.read(spec.instructionFile);
     const hash = bodyHash(instruction);
     // Track only released bodies so an in-place prompt edit is not overwritten on the next release.
     const defaultSeed = spec.released.includes(hash)
       ? { defaultKey: spec.key, seededHash: hash }
       : undefined;
-    await deps.createRoutine(
+    yield* deps.createRoutine(
       captain,
       { name: spec.name, instruction, schedule: { cron: spec.cron, timezone: deps.timezone } },
       defaultSeed,
     );
     if (!deps.isDisposed()) markDone();
     return { outcome: "done" };
-  } catch (error) {
-    if (deps.isDisposed()) return { outcome: "retry", warning: "" };
-    return (
-      settled(true) ?? {
-        outcome: "retry",
-        warning: `default routine ${JSON.stringify(spec.name)} not added to ${captain.name}: ${errorMessage(error)}`,
-      }
-    );
-  }
-}
+  }).pipe(
+    orFail,
+    Effect.catch((error) =>
+      Effect.sync((): StepOutcome => {
+        if (deps.isDisposed()) return { outcome: "retry", warning: "" };
+        return (
+          settled(true) ?? {
+            outcome: "retry",
+            warning: `default routine ${JSON.stringify(spec.name)} not added to ${captain.name}: ${errorMessage(error)}`,
+          }
+        );
+      }),
+    ),
+  );
+});
 
 /**
  * Seed any unseeded built-in daily routines for one Captain (caller holds the
@@ -288,14 +295,14 @@ async function seedOne(
  * created or skipped (existing name or 20-routine cap), so a removed default
  * never comes back on a rerun or retry.
  */
-export async function seedCaptainDefaults(
+export const seedCaptainDefaults = Effect.fnUntraced(function* (
   deps: SeedDeps,
   captain: RoutineOwner,
-): Promise<SeedResult> {
+): Effect.fn.Return<SeedResult> {
   if (deps.isDisposed()) return { complete: false, warnings: [] };
   const pending = unseededSpecs(deps.store, captain.threadId);
   if (pending.length === 0) return { complete: true, warnings: [] };
-  const target = await checkTarget(deps, captain, "added");
+  const target = yield* checkTarget(deps, captain, "added");
   if (target.state === "skip") return { complete: true, warnings: [] };
   if (target.state === "retry") {
     return { complete: false, warnings: target.warning === "" ? [] : [target.warning] };
@@ -303,7 +310,7 @@ export async function seedCaptainDefaults(
   const warnings: string[] = [];
   for (const spec of pending) {
     if (deps.isDisposed()) return { complete: false, warnings };
-    const step = await seedOne(deps, captain, spec);
+    const step = yield* seedOne(deps, captain, spec);
     if (step.outcome === "stop") return { complete: true, warnings };
     if (step.outcome === "retry") {
       if (step.warning !== undefined && step.warning !== "") warnings.push(step.warning);
@@ -312,7 +319,7 @@ export async function seedCaptainDefaults(
     if (step.warning !== undefined) warnings.push(step.warning);
   }
   return { complete: true, warnings };
-}
+});
 
 export type RoutineSeedRow = {
   routine: Routine;

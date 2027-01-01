@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { useMemo, useState } from "react";
-import type { CatalogChange, CatalogListing } from "../../catalog/contract.ts";
+import type { CatalogChange, CatalogListing } from "../../contract/catalog.ts";
 import { IconChip, Universal } from "../chips.tsx";
 import { messageOf, refusalOf, useCatalog, useCatalogChange, useShadows } from "../data.ts";
 import { EditorFrame, useEditing, type SaveOutcome, type Stored } from "../editing.tsx";

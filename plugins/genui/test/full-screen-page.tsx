@@ -1,11 +1,11 @@
 /** The page of `full-screen.test.ts`: GenUI's blocks that open full screen, in a chat that scrolls. */
 import { StrictMode } from "react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { UiRuntimeContext, type UiRuntime } from "../ui/runtime";
-import type { Props } from "../ui/values";
-import { AppBlock } from "../ui/AppBlock";
-import { Video } from "../ui/components/Video";
-import { VideoReview } from "../ui/components/VideoReview";
+import { UiRuntimeContext, type UiRuntime } from "../src/app/block/runtime";
+import type { Props } from "../src/app/block/values";
+import { AppBlock } from "../src/app/app-block/AppBlock";
+import { Video } from "../src/app/components/media/Video";
+import { VideoReview } from "../src/app/components/media/VideoReview";
 
 const runtime: UiRuntime = {
   setValue() {},

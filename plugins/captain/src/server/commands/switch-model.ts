@@ -1,16 +1,18 @@
 import { drainQueue, idleBlockers, requireIdle, unmovableQueueBlockers } from "./switch-queue.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
+import type { Effect } from "effect";
 import { cp, lstat, rm } from "node:fs/promises";
 import { CAPTAINS_TAG, HIDDEN_CAPTAINS_TAG, crewTag } from "../../contract/rpc.ts";
 import { markPersonFacing } from "../audience.ts";
 import { actingFor } from "../caller.ts";
 import { foldersArea } from "../captain-project.ts";
 import { listChildren, rawCrewMetadata } from "../crew.ts";
-import { errorMessage, withCaptainLock, withDeadline } from "../deadline.ts";
+import { errorMessage } from "../../core/errors.ts";
+import type { RoutineView } from "../../core/routines.ts";
+import { withCaptainLock } from "../locks.ts";
 import { drivePreview } from "../routines.ts";
 import { Refusal, refuse, refuseWith, render } from "../output.ts";
 import { setPushLevel } from "../push.ts";
-import { OWNER_TABLES } from "../store/switch.ts";
 import { CAPTAIN_JSON_OPTIONS, ensureStorageRoot, type CommandDeps } from "./deps.ts";
 import {
   continuation,
@@ -25,6 +27,7 @@ import {
   type MoveTarget,
   type Target,
 } from "./home-move.ts";
+import { call, within } from "../effects.ts";
 
 type SourceThread = Awaited<ReturnType<CommandDeps["bb"]["sdk"]["threads"]["get"]>>;
 type QueueRow = Awaited<
@@ -33,8 +36,17 @@ type QueueRow = Awaited<
 
 const DELIVER_FIX = "rerun switch-model with the same arguments to deliver the continuation";
 const ONE_YEAR_MS = 365 * 86400000;
-const listAllChildren = async (bb: CommandDeps["bb"], threadId: string) =>
-  (await Promise.all([listChildren(bb, threadId, false), listChildren(bb, threadId, true)])).flat();
+type Children = Effect.Success<ReturnType<typeof listChildren>>;
+const listAllChildren = async (
+  { bb, run }: Pick<CommandDeps, "bb" | "run">,
+  threadId: string,
+): Promise<Children> =>
+  (
+    await Promise.all([
+      run(listChildren(bb, threadId, false)),
+      run(listChildren(bb, threadId, true)),
+    ])
+  ).flat();
 export const recheckDispatch = (bb: CommandDeps["bb"]) => {
   void bb.experimental_hooks.recheck("message.dispatch").catch(() => {});
 };
@@ -75,48 +87,52 @@ export function switchModelCommand(deps: CommandDeps) {
         deps.store.pendingDelivery(captain.threadId)?.source ??
         captain.threadId;
       const target = requestedTarget(options, address);
-      return withCaptainLock(source, async () => {
-        try {
-          if (options.abort) {
-            const warnings = await abortMove(deps, source, captain.name);
-            return render(
-              [{ id: source, ok: true, state: "aborted", detail: "Source Captain restored" }],
-              options.json,
-              warnings,
-            );
-          }
-          const dry = options["dry-run"];
-          const data =
-            target === null || options["shared-project"]
-              ? await moveToShared(deps, source, captain.name, target, dry)
-              : await move(deps, source, captain.name, target, dry);
-          return render(
-            [
-              {
-                id: source,
-                ok: true,
-                state: data.successor === source ? "exists" : dry ? "planned" : "switched",
-                detail: [
-                  ...data.plan,
-                  ...data.blockers.map((b) => `Blocked: ${b.reason}. ${b.fix}`),
-                  ...data.warnings,
-                ].join("\n"),
-                data,
-              },
-            ],
-            options.json,
-          );
-        } catch (error) {
-          if (error instanceof Refusal) {
-            if (!(error instanceof MissingSource))
-              appendAbortHint(deps.store, source, error.blockers);
-            if (error instanceof MoveRefusal) return error.render(options.json);
-            throw error;
-          }
-          if (!options["dry-run"] && deps.store.modelMove(source)) recheckDispatch(deps.bb);
-          return refuseWith(...failure(deps.store, source, errorMessage(error), options.abort));
-        }
-      });
+      return deps.run(
+        withCaptainLock(source, () =>
+          call(async () => {
+            try {
+              if (options.abort) {
+                const warnings = await abortMove(deps, source, captain.name);
+                return render(
+                  [{ id: source, ok: true, state: "aborted", detail: "Source Captain restored" }],
+                  options.json,
+                  warnings,
+                );
+              }
+              const dry = options["dry-run"];
+              const data =
+                target === null || options["shared-project"]
+                  ? await moveToShared(deps, source, captain.name, target, dry)
+                  : await move(deps, source, captain.name, target, dry);
+              return render(
+                [
+                  {
+                    id: source,
+                    ok: true,
+                    state: data.successor === source ? "exists" : dry ? "planned" : "switched",
+                    detail: [
+                      ...data.plan,
+                      ...data.blockers.map((b) => `Blocked: ${b.reason}. ${b.fix}`),
+                      ...data.warnings,
+                    ].join("\n"),
+                    data,
+                  },
+                ],
+                options.json,
+              );
+            } catch (error) {
+              if (error instanceof Refusal) {
+                if (!(error instanceof MissingSource))
+                  appendAbortHint(deps.store, source, error.blockers);
+                if (error instanceof MoveRefusal) return error.render(options.json);
+                throw error;
+              }
+              if (!options["dry-run"] && deps.store.modelMove(source)) recheckDispatch(deps.bb);
+              return refuseWith(...failure(deps.store, source, errorMessage(error), options.abort));
+            }
+          }),
+        ),
+      );
     },
   });
 }
@@ -237,7 +253,7 @@ async function moveToShared(
     if (!target.home || (given && modelLabel(given) !== modelLabel(target)))
       refuseWith("Finish the pending switch first", finishCommand(source, pending.settings));
     // Not bound yet: its routines may still be on.
-    if (pending.message === null) ({ blockers } = await routines.dueForMove(source));
+    if (pending.message === null) ({ blockers } = await deps.run(routines.dueForMove(source)));
   } else {
     const old = await sourceThread(deps, source, name);
     const planned = await planHome(deps, source, old.projectId);
@@ -307,8 +323,8 @@ async function transfer(
   if (!from || !(await lstat(from)).isDirectory()) throw new Error("Drive unavailable");
   const inspect = async (thread: SourceThread) => {
     const [crew, schedules, rows] = await Promise.all([
-      listAllChildren(bb, source),
-      deps.routines.list(pending?.message ? pending.successor : source),
+      listAllChildren(deps, source),
+      deps.run(deps.routines.list(pending?.message ? pending.successor : source)),
       threads.queuedMessages.list({ threadId: source }),
     ]);
     // Ordinary held messages on retries are forwarded by drainQueue.
@@ -342,7 +358,7 @@ async function transfer(
     if (!message) {
       await requireIdle(deps, source);
       message = await prepareSuccessor(deps, source, threadId, name, target);
-      await deps.routines.switchSchedules(source, source, false);
+      await deps.run(deps.routines.switchSchedules(source, source, false));
       await copyDrive(from, to);
       // The old project keeps its folders, and the shared one gets none.
       if (!home) await moveFolder(bb, old.projectId, from, to);
@@ -360,7 +376,8 @@ async function transfer(
         await threads.updatePluginMetadata({ threadId: source, remove: ["captain"] });
         store.markMoveStep(source, "unmarked");
       }
-      if ((await listAllChildren(bb, source)).length) throw new Error("Source still has children");
+      if ((await listAllChildren(deps, source)).length)
+        throw new Error("Source still has children");
       await drainQueue(deps, source, source, threadId);
       await requireIdle(deps, source, "source", true);
       await threads.archive({ threadId: source });
@@ -368,12 +385,12 @@ async function transfer(
     // Queue inspection and archive are separate SDK calls. Pick up any row
     // admitted between them, including on a retry after an archive timeout.
     await drainQueue(deps, source, source, threadId, { archived: true });
-    await deps.routines.switchSchedules(source, threadId, true);
-    if (home) await deps.routines.retireSchedules(threadId, old.projectId);
+    await deps.run(deps.routines.switchSchedules(source, threadId, true));
+    if (home) await deps.run(deps.routines.retireSchedules(threadId, old.projectId));
     store.finishMove(source, "commit");
     const missed = home ? missedRuns(deps, home) : [];
     report.warnings.push(...missed);
-    if (home) await deps.routines.drainCleanup();
+    if (home) await deps.run(deps.routines.drainCleanup());
     if (store.pendingDelivery(source))
       await release(deps, source, threadId, message, name, target).catch((error: unknown) => {
         // The rerun only delivers, so this is the last chance to name them.
@@ -386,12 +403,12 @@ async function transfer(
 
 /** Copy the routines' automations to the successor's project; returns what makes that the Captain's home. */
 async function copyRoutines(
-  { bb, store, routines }: CommandDeps,
+  { bb, run, store, routines }: CommandDeps,
   source: string,
   threadId: string,
 ) {
   const { projectId } = await bb.sdk.threads.get({ threadId });
-  const copies = await routines.copySchedules(source, projectId);
+  const copies = await run(routines.copySchedules(source, projectId));
   return () => store.rehome(threadId, projectId, false, copies);
 }
 
@@ -420,8 +437,8 @@ async function moveFolder(bb: CommandDeps["bb"], projectId: string, from: string
 }
 
 async function moveCrew(
-  { bb, store }: CommandDeps,
-  crew: Awaited<ReturnType<typeof listChildren>>,
+  { bb, store, run }: CommandDeps,
+  crew: Children,
   source: string,
   threadId: string,
 ) {
@@ -429,9 +446,11 @@ async function moveCrew(
   const journal = store.modelMove(source)!.source;
   const metadata = new Map(
     (
-      await rawCrewMetadata(
-        bb,
-        crew.map((c) => c.id),
+      await run(
+        rawCrewMetadata(
+          bb,
+          crew.map((c) => c.id),
+        ),
       )
     ).map((row) => [row.threadId, row.metadata]),
   );
@@ -469,7 +488,7 @@ function routineWarnings(
   deps: CommandDeps,
   source: string,
   from: string,
-  schedules: Awaited<ReturnType<CommandDeps["routines"]["list"]>>,
+  schedules: readonly RoutineView[],
   blockers: Refusal["blockers"],
 ) {
   const { store } = deps;
@@ -503,8 +522,8 @@ function preview(
   target: MoveTarget,
   successor: string | undefined,
   from: string,
-  crew: Awaited<ReturnType<typeof listChildren>>,
-  schedules: Awaited<ReturnType<CommandDeps["routines"]["list"]>>,
+  crew: Children,
+  schedules: readonly RoutineView[],
 ) {
   const { store } = deps;
   const source = old.id;
@@ -525,7 +544,7 @@ function preview(
       target.home
         ? `Copy ${from} to a clean successor Drive, and each routine's automation to the shared project`
         : `Copy ${from} to a clean successor Drive and replace its project folder`,
-      `Rebind captains (including hidden state), notices and ${OWNER_TABLES.join(", ")}. Reset timeline links to task fallback and refresh registry.`,
+      "Rebind the Captain, with everything it owns, to the new thread. Reset timeline links to task fallback and refresh registry.",
     );
   }
   for (const c of crew)
@@ -553,7 +572,7 @@ function scheduleRestores(
   store: CommandDeps["store"],
   source: string,
   bound: boolean,
-  schedules: Awaited<ReturnType<CommandDeps["routines"]["list"]>>,
+  schedules: readonly RoutineView[],
   now: number,
   copied: boolean,
 ) {
@@ -583,7 +602,7 @@ async function spawnSuccessor(
 ) {
   const source = old.id;
   await requireIdle(deps, source, "source", true);
-  const enabled = await deps.routines.preflightSchedules(source);
+  const enabled = await deps.run(deps.routines.preflightSchedules(source));
   const place = home
     ? await sharedPlace(deps)
     : { projectId: old.projectId, environment: { type: "reuse", environmentId } as const };
@@ -712,7 +731,7 @@ async function prepareSuccessor(
   return held.id;
 }
 
-function crewBlockers(crew: Awaited<ReturnType<typeof listChildren>>) {
+function crewBlockers(crew: Children) {
   return crew.flatMap((c) => {
     const counts = Object.entries(c.activity)
       .filter(([, value]) => value > 0)
@@ -752,9 +771,10 @@ async function release(
   if (!held) {
     // A missing row can mean a lost acknowledgement or a deletion. Only
     // replace it when the full timeline proves the message never landed.
-    const timeline = await withDeadline(
-      (signal) => threads.timeline({ threadId, includeNestedRows: "false", signal }),
-      10000,
+    const timeline = await deps.run(
+      call((signal) => threads.timeline({ threadId, includeNestedRows: "false", signal })).pipe(
+        within(10_000),
+      ),
     );
     if (
       !timeline.rows.some(
@@ -802,10 +822,11 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
   if (pending.message) {
     // A failed parent update can leave successor metadata on a source child.
     const crew = (
-      await Promise.all([listAllChildren(bb, source), listAllChildren(bb, successor)])
+      await Promise.all([listAllChildren(deps, source), listAllChildren(deps, successor)])
     ).flat();
     await moveCrew(deps, crew, successor, source);
-    const before = home && (await deps.routines.schedulesBefore(successor, old.projectId));
+    const before =
+      home && (await deps.run(deps.routines.schedulesBefore(successor, old.projectId)));
     store.bindMove(successor, source, null, from, () => {
       if (!before) return;
       store.rehome(source, old.projectId, home.ownProject, before.automations);
@@ -816,7 +837,7 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
   await threads.updatePluginMetadata({ threadId: source, set: { captain: { name } } });
   if (!home) await moveFolder(bb, old.projectId, to, from);
   if (next.archivedAt === null) {
-    if ((await listChildren(bb, successor, false)).length)
+    if ((await deps.run(listChildren(bb, successor, false))).length)
       throw new Error("Successor still has children");
     await threads.updatePluginMetadata({ threadId: successor, remove: ["captain"] });
     const heldId =
@@ -840,8 +861,8 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
   const warnings: string[] = home
     ? [...missedRuns(deps, home), ...store.abortWarnings(source)]
     : [];
-  if (home) await deps.routines.dropCopies(source, next.projectId);
-  await deps.routines.switchSchedules(source, source, true, home ? undefined : warnings);
+  if (home) await deps.run(deps.routines.dropCopies(source, next.projectId));
+  await deps.run(deps.routines.switchSchedules(source, source, true, home ? undefined : warnings));
   store.finishMove(source, "abort");
   recheckDispatch(bb);
   invalidateSwitchUi(deps, source, successor);

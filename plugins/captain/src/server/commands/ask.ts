@@ -25,9 +25,9 @@ import { ACTION_OPTIONS } from "../links.ts";
 import { Refusal, render, refuseWith } from "../output.ts";
 import { parseSteps, stepsReport } from "../steps.ts";
 import { bindSecretStep } from "../secret-steps.ts";
-import { destination } from "../../contract/steps.ts";
-import { answerLine, PLAN_FEEDBACK_MAX, PLAN_MAX_BYTES } from "../../contract/ask-answer.ts";
-import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
+import { destination } from "../../core/steps.ts";
+import { answerLine, PLAN_FEEDBACK_MAX, PLAN_MAX_BYTES } from "../../core/ask-answer.ts";
+import { ASK_KINDS, type AskKind } from "../../core/queue.ts";
 import { TasksError } from "../tasks-client.ts";
 import { detailOptions, parseScopedAction } from "./post.ts";
 
@@ -135,10 +135,12 @@ export function askCommand(deps: CommandDeps) {
         const resolved =
           taskKey === null && options.issue === undefined
             ? { task: null }
-            : await resolveTask(deps, captain, taskKey ?? "", options.issue).catch((e: unknown) => {
-                if (e instanceof TasksError) return { blocker: tasksBlocker(e) };
-                throw e;
-              });
+            : await deps
+                .run(resolveTask(deps, captain, taskKey ?? "", options.issue))
+                .catch((e: unknown) => {
+                  if (e instanceof TasksError) return { blocker: tasksBlocker(e) };
+                  throw e;
+                });
         const { options: labels, optionDetails } = splitOptions(options.option);
         const draft = {
           kind,
@@ -155,7 +157,7 @@ export function askCommand(deps: CommandDeps) {
         // Everything is checked before an image is stored, and again as the ask is.
         checkAsk(deps, captain, draft);
         if (!(images instanceof Refusal)) await images.store();
-        const { item, notes, changed } = await openAsk(deps, captain, draft);
+        const { item, notes, changed } = await deps.run(openAsk(deps, captain, draft));
         if (changed)
           await recordOutcome(
             deps,
@@ -255,12 +257,14 @@ export function askResolveCommand(deps: CommandDeps) {
       json: JSON_OPTION,
     },
     run: async ({ positionals, options }, ctx) => {
-      const { ask, state, notes } = await resolveAsk(
-        deps,
-        positionals.id,
-        options.answer ?? null,
-        ctx.threadId ?? null,
-        options.feedback ?? null,
+      const { ask, state, notes } = await deps.run(
+        resolveAsk(
+          deps,
+          positionals.id,
+          options.answer ?? null,
+          ctx.threadId ?? null,
+          options.feedback ?? null,
+        ),
       );
       return render([askItem(ask, state)], options.json, notes);
     },

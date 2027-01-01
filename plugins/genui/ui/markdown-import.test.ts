@@ -50,7 +50,7 @@ describe("BB's Markdown", () => {
       )
       .filter((file) => takesMarkdown(readFileSync(path.join(ROOT, file), "utf8")));
     expect(users.map((file) => file.split(path.sep).join("/"))).toEqual([
-      "ui/components/display.tsx",
+      "src/app/components/content/display.tsx",
     ]);
   });
 });

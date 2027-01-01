@@ -1,10 +1,10 @@
 /**
  * Notes: what the Captain tells the user that needs no click (an answer, a result, a blocker).
- * Ordering and expiry are the contract's (`contract/queue.ts`).
+ * Ordering and expiry are core's (`core/queue.ts`).
  */
 import { useCallback, useRef } from "react";
-import type { NoteItem, QueueItem } from "../contract/queue.ts";
-import { buildReviewLink } from "../contract/ship.ts";
+import type { NoteItem, QueueItem } from "../core/queue.ts";
+import { buildReviewLink } from "../core/ship.ts";
 import { DismissButton, type Press } from "./banner-dismiss.tsx";
 import { useCaptainMutation } from "./rpc-hooks.ts";
 import { ReviewLinkItem } from "./ship-links-card.tsx";

@@ -2,9 +2,9 @@
 /** The banner's lists: which tab shows, how rows open, and shipping from a row. */
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
-import type { AskItem, QueueItem } from "../contract/queue.ts";
+import type { AskItem, QueueItem } from "../core/queue.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
-import { SHIP_ANSWER, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
+import { SHIP_ANSWER, type ShipReviewResult, type ShipSummary } from "../core/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 
 /** Ship leads the answers, in its row and opened. */

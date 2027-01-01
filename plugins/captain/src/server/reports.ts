@@ -1,11 +1,12 @@
+import { Effect } from "effect";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { activeTasksTag, crewTag } from "../contract/rpc.ts";
 import { isNotFound } from "./audience.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { steer, firstLine } from "./crew.ts";
-import { withDeadline } from "./deadline.ts";
+import { call, supervised, toItsEnd, within } from "./effects.ts";
 import { sendPush } from "./push.ts";
-import { NOTICE, type CrewReport, type OwnedReport, type ReportDelivery } from "./store.ts";
+import { NOTICE, type CrewReport, type OwnedReport } from "./store.ts";
 
 /**
  * The wake of a report posted with `bb captain report`, sent by Captain
@@ -25,8 +26,9 @@ import { NOTICE, type CrewReport, type OwnedReport, type ReportDelivery } from "
 export const REPORT_MAX_ATTEMPTS = 6;
 /** Wait after the nth send; the last delay repeats. Tasks' backoff for its wakes. */
 export const REPORT_BACKOFF_MS = [1, 2, 5, 15].map((minutes) => minutes * 60_000);
-/** One attempt's reads and send, shorter than the first retry so no second claim overlaps it. */
-const ATTEMPT_DEADLINE_MS = 30_000;
+/** One attempt's read and send, together shorter than the first retry so no second claim overlaps them. */
+const READ_DEADLINE_MS = 10_000;
+const SEND_DEADLINE_MS = 20_000;
 /** How many due wakes one check pass sends. */
 const DUE_PER_PASS = 50;
 const FIRST_LINE_MAX_LENGTH = 200;
@@ -67,43 +69,45 @@ type Outcome =
   | { kind: "undeliverable"; reason: string }
   | { kind: "failed"; error: string };
 
+const failedOn = (target: string) => (error: Error) =>
+  Effect.succeed<Outcome>(
+    sdkErrorCode(error) === "thread_not_found" || isNotFound(error)
+      ? { kind: "undeliverable", reason: `thread ${target} was not found` }
+      : { kind: "failed", error: error.message },
+  );
+
+/** Why the wake cannot be sent now, or null when its Captain is there to take it. */
+const obstacle = (bb: Pick<BbPluginApi, "sdk">, target: string): Effect.Effect<Outcome | null> =>
+  call((signal) => bb.sdk.threads.get({ threadId: target, signal })).pipe(
+    within(READ_DEADLINE_MS),
+    Effect.map((parent): Outcome | null => {
+      if ((parent.deletedAt ?? null) !== null)
+        return { kind: "undeliverable", reason: `parent thread ${target} is deleted` };
+      if ((parent.archivedAt ?? null) !== null)
+        return { kind: "undeliverable", reason: `parent thread ${target} is archived` };
+      return null;
+    }),
+    Effect.catch(failedOn(target)),
+  );
+
 /**
  * Send the wake as the reporting thread, so the Captain reads it as that
  * thread's message. bb refuses a sender it no longer accepts before it sends
  * anything, so resending without one cannot deliver twice.
  */
-async function send(
+const send = (
   bb: Pick<BbPluginApi, "sdk">,
-  report: OwnedReport,
-  signal: AbortSignal,
-): Promise<Outcome> {
-  const target = report.captainId;
-  try {
-    const parent = await bb.sdk.threads.get({ threadId: target, signal });
-    if ((parent.deletedAt ?? null) !== null) {
-      return { kind: "undeliverable", reason: `parent thread ${target} is deleted` };
-    }
-    if ((parent.archivedAt ?? null) !== null) {
-      return { kind: "undeliverable", reason: `parent thread ${target} is archived` };
-    }
-    // The last point an abort stops the send; once it is sent, it is delivered.
-    signal.throwIfAborted();
-    try {
-      await steer(bb, target, report.wakeText, report.threadId);
-    } catch (error) {
-      if (sdkErrorCode(error) !== "parent_thread_invalid") throw error;
-      signal.throwIfAborted();
-      await steer(bb, target, report.wakeText, null);
-    }
-    return { kind: "delivered" };
-  } catch (error) {
-    if (signal.aborted) throw error;
-    if (sdkErrorCode(error) === "thread_not_found" || isNotFound(error)) {
-      return { kind: "undeliverable", reason: `thread ${target} was not found` };
-    }
-    return { kind: "failed", error: (error as Error).message };
-  }
-}
+  { captainId, wakeText, threadId }: OwnedReport,
+): Effect.Effect<Outcome> =>
+  steer(bb, captainId, wakeText, threadId).pipe(
+    Effect.catchIf(
+      (error) => sdkErrorCode(error) === "parent_thread_invalid",
+      () => steer(bb, captainId, wakeText, null),
+    ),
+    within(SEND_DEADLINE_MS),
+    Effect.as<Outcome>({ kind: "delivered" }),
+    Effect.catch(failedOn(captainId)),
+  );
 
 /** Refresh the Captain's crew and task reads after a report's delivery changes. */
 export function refreshReportReads(bb: Pick<BbPluginApi, "rpc" | "log">, captainId: string): void {
@@ -119,50 +123,48 @@ export function refreshReportReads(bb: Pick<BbPluginApi, "rpc" | "log">, captain
  * The one push for both paths: a Captain-sent wake that settles undeliverable,
  * and a Tasks wake the check reads as undeliverable.
  */
-export async function pushReportUndeliverable(
+export const pushReportUndeliverable = Effect.fnUntraced(function* (
   deps: Pick<CommandDeps, "bb" | "store" | "now">,
   report: { commentId: string; taskKey: string; threadId: string; captainId: string },
   reason: string,
-): Promise<void> {
+) {
   if (!deps.store.claimNotice(NOTICE.undeliverablePush(report.commentId), deps.now())) return;
   const name = deps.store.captain(report.captainId)?.name;
-  const warning = await sendPush(deps.bb, {
-    title: `Report not delivered: ${report.taskKey}`,
-    body: `${name === undefined ? "" : `${name} Captain · `}${report.threadId} · ${reason}`,
-    threadId: report.captainId,
-  });
+  const warning = yield* call(() =>
+    sendPush(deps.bb, {
+      title: `Report not delivered: ${report.taskKey}`,
+      body: `${name === undefined ? "" : `${name} Captain · `}${report.threadId} · ${reason}`,
+      threadId: report.captainId,
+    }),
+  );
   if (warning !== null) deps.bb.log.warn(warning);
-}
+});
 
-async function settle(
+const settle = Effect.fnUntraced(function* (
   deps: ReportDeps,
   report: OwnedReport,
   delivery: { state: "delivered" | "undeliverable" | "pending"; reason?: string },
   sent: boolean,
-): Promise<ReportDelivery | null> {
+) {
   const settled = deps.store.settleReport(report.id, delivery, deps.now(), sent);
   if (settled && delivery.state === "undeliverable" && report.commentId !== null) {
-    await pushReportUndeliverable(
+    yield* pushReportUndeliverable(
       deps,
       { ...report, commentId: report.commentId },
       delivery.reason ?? "unknown",
     );
   }
   return deps.store.crewReport(report.id)?.delivery ?? null;
-}
+});
 
 /**
  * Make the next send of a report's wake, if one is owed and due. Returns the
  * delivery as it stands afterwards. A failed send stays `pending` and wakes
  * the background check, which retries it; the send that reaches the cap turns
- * it `undeliverable` and pushes. An abort of `signal` rejects and writes
+ * it `undeliverable` and pushes. Interrupted before the send, it writes
  * nothing after the claim, so the send is retried later and not counted.
  */
-export async function deliverReport(
-  deps: ReportDeps,
-  report: OwnedReport,
-  signal?: AbortSignal,
-): Promise<ReportDelivery | null> {
+export const deliverReport = Effect.fnUntraced(function* (deps: ReportDeps, report: OwnedReport) {
   if (report.delivery?.state !== "pending") return report.delivery;
   const now = deps.now();
   if (report.nextAttemptAt !== null && report.nextAttemptAt > now) return report.delivery;
@@ -171,32 +173,33 @@ export async function deliverReport(
   if (!deps.store.claimReportAttempt(report, now + retryDelayMs(attempt))) {
     return deps.store.crewReport(report.id)?.delivery ?? null;
   }
-  let outcome: Outcome;
-  try {
-    // Only the deadline races the send: an abort reaches its reads, and a send
-    // that lands while the signal aborts still comes back as delivered.
-    outcome = await withDeadline(
-      (sig) => send(deps.bb, report, signal === undefined ? sig : AbortSignal.any([sig, signal])),
-      ATTEMPT_DEADLINE_MS,
-    );
-  } catch (error) {
-    // Cut off before an outcome: nothing is written, and the send is retried after its lease.
-    if (signal?.aborted) throw error;
-    outcome = { kind: "failed", error: (error as Error).message };
-  }
-  // Once the outcome is in hand it is settled even if the signal aborted since:
-  // dropping a delivered send would leave it pending and wake the Captain twice.
+  const refused = yield* obstacle(deps.bb, report.captainId);
+  // The last point an interruption stops the send. Once it is on its way its outcome is
+  // recorded: dropping a delivered send would leave it pending and wake the Captain twice.
+  return yield* toItsEnd(
+    Effect.flatMap(refused ? Effect.succeed(refused) : send(deps.bb, report), (outcome) =>
+      record(deps, report, attempt, outcome),
+    ),
+  );
+});
+
+const record = Effect.fnUntraced(function* (
+  deps: ReportDeps,
+  report: OwnedReport,
+  attempt: number,
+  outcome: Outcome,
+) {
   switch (outcome.kind) {
     case "delivered":
-      return await settle(deps, report, { state: "delivered" }, true);
+      return yield* settle(deps, report, { state: "delivered" }, true);
     case "undeliverable":
-      return await settle(deps, report, { state: "undeliverable", reason: outcome.reason }, true);
+      return yield* settle(deps, report, { state: "undeliverable", reason: outcome.reason }, true);
     case "failed":
       deps.bb.log.warn(
         `wake for ${report.taskKey} report ${report.id} failed (attempt ${attempt}): ${outcome.error}`,
       );
       if (attempt >= REPORT_MAX_ATTEMPTS) {
-        return await settle(
+        return yield* settle(
           deps,
           report,
           { state: "undeliverable", reason: `gave up after ${attempt} attempts: ${outcome.error}` },
@@ -204,28 +207,23 @@ export async function deliverReport(
         );
       }
       deps.wakeCheck();
-      return await settle(deps, report, { state: "pending", reason: outcome.error }, true);
+      return yield* settle(deps, report, { state: "pending", reason: outcome.error }, true);
   }
-}
+});
 
 /** One pass over the wakes whose next send is due; a send that throws never ends the pass. */
-export async function retryReports(
-  deps: Omit<ReportDeps, "wakeCheck">,
-  signal?: AbortSignal,
-): Promise<void> {
+export const retryReports = Effect.fnUntraced(function* (deps: Omit<ReportDeps, "wakeCheck">) {
   // The check owns retries, so a failed send here does not wake it again.
   const retryDeps = { ...deps, wakeCheck: () => {} };
   for (const report of deps.store.dueReports(deps.now(), DUE_PER_PASS)) {
-    signal?.throwIfAborted();
-    try {
-      await deliverReport(retryDeps, report, signal);
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      deps.bb.log.warn(`report ${report.id} wake not retried: ${(error as Error).message}`);
-    }
+    yield* deliverReport(retryDeps, report).pipe(
+      supervised((error) =>
+        deps.bb.log.warn(`report ${report.id} wake not retried: ${error.message}`),
+      ),
+    );
     refreshReportReads(deps.bb, report.captainId);
   }
-}
+});
 
 /** Whether a report is one Captain posted and wakes for. */
 export function isOwnedReport(report: CrewReport | OwnedReport): report is OwnedReport {

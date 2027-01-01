@@ -1,4 +1,4 @@
-import { adoptStrandedRounds, roundsTables } from "./rounds.ts";
+import { roundsTables } from "./rounds.ts";
 import { recoveryTables } from "./recovery.ts";
 import { journal } from "./journal.ts";
 import { referenceStore } from "./references.ts";
@@ -12,8 +12,8 @@ import { startTables } from "./starts.ts";
 import { outcomes } from "./outcomes.ts";
 import { issuesTables } from "./issues.ts";
 import { itemImageTables } from "./item-images.ts";
+import { openDatabase } from "./schema.ts";
 import { purgeTables } from "./purges.ts";
-import { ensureUnnumberedTables, migrationsFor, type Database } from "./migrations.ts";
 import { routinesTables } from "./routines.ts";
 
 export {
@@ -58,11 +58,8 @@ export { type Cleanup, type RoutineDefaultSeed } from "./routines.ts";
 export type Store = ReturnType<typeof openStore>;
 
 export function openStore(bb: Pick<BbPluginApi, "storage">) {
-  const db: Database = bb.storage.database();
-  bb.storage.migrate(db, migrationsFor(db));
-  ensureUnnumberedTables(db);
-
-  const store = {
+  const db = openDatabase(bb);
+  return {
     recovery: recoveryTables(db),
     ...maintenanceTables(db),
     ...journal(db),
@@ -81,6 +78,4 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     ...outcomes(db),
     ...routinesTables(db),
   };
-  adoptStrandedRounds(db);
-  return store;
 }

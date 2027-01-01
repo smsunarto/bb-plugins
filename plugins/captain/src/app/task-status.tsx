@@ -1,6 +1,6 @@
 import { isPlainClick } from "@bb-plugins/review-request";
 import { TaskUrlLink } from "./task-url-link.tsx";
-import { openTitle, taskLink } from "../contract/task-url.ts";
+import { openTitle, taskLink } from "../core/task-url.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { experimental_Icon as Icon, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { RefCallback } from "react";
@@ -15,8 +15,8 @@ import {
   isGithubCompareUrl,
   sourceControlLinkTitle,
   type ShipPullRequestLink,
-} from "../contract/ship.ts";
-import { crewWaitingOn } from "../contract/queue.ts";
+} from "../core/ship.ts";
+import { crewWaitingOn } from "../core/queue.ts";
 import { BANNER_ACTION, BannerButton } from "./banner-dismiss.tsx";
 import { FOLDED_ROW, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
 import { TAP } from "./banner-tokens.ts";

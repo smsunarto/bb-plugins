@@ -7,7 +7,7 @@
  */
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { cn } from "@bb-plugins/ui/utils";
-import { crewWaitingOn, formatElapsed, type CrewActivity, age } from "../contract/queue.ts";
+import { crewWaitingOn, formatElapsed, type CrewActivity, age } from "../core/queue.ts";
 
 const listeners = new Set<() => void>();
 let now = Date.now();

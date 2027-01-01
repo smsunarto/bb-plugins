@@ -1,8 +1,8 @@
 import { useSdk } from "@get-bb/plugin-sdk/app";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { cn } from "../../../lib/utils.ts";
-import type { Plugin } from "../../prompts/shared/schema.ts";
+import { cn } from "@bb-plugins/ui/utils";
+import type { Plugin } from "../../contract/prompts.ts";
 import { messageOf, usePlugins } from "../data.ts";
 import { EditorFrame, useEditing, type SaveOutcome, type Stored } from "../editing.tsx";
 import { linkedPath } from "../links.ts";

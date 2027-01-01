@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
-import type { NoteItem, QueueItem } from "../contract/queue.ts";
+import type { NoteItem, QueueItem } from "../core/queue.ts";
 import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN, EMPTY_TASKS, deferred, ui: U } = A;

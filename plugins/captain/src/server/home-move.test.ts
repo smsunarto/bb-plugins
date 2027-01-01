@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
@@ -12,6 +13,7 @@ import {
   parseCliJson,
   queuedRow,
   sentTexts,
+  runPass,
 } from "../../test/test-host.ts";
 
 const SHARED = "proj_captains";
@@ -36,13 +38,14 @@ async function ownSession() {
   const crew = await s.dispatch("BBP-1");
   host.stopThread(crew);
   host.updateThread(id, { sectionId: "sec_1", pinnedAt: 7 });
+  const key = host.captainKey(id);
   host.database().exec(`
-    UPDATE captains SET hidden_at=1 WHERE thread_id='${id}';
+    UPDATE captains SET hidden_at=1 WHERE active_thread_id='${id}';
     INSERT INTO captain_icons VALUES('${id}','icon','Star',1);
-    INSERT INTO asks(id,captain_id,kind,text,detail,asked_at,message_seq) VALUES('ask','${id}','decision','what','',1,31);
+    INSERT INTO asks(id,captain_id,kind,text,detail,asked_at,message_seq) VALUES('ask','${key}','decision','what','',1,31);
     INSERT INTO review_rounds(captain_id,task_id,repo,target_repo,branch,round,version,base_ref,base_sha,current_sha,reviewer_thread_id,report_floor,findings_json,dispositions_json,accepted_decisions_json,fixture_refs_json,check_evidence_json,final_round,updated_at)
-      VALUES('${id}','task','r','r','b',1,1,'main','a','b','thr_r',0,'[]','[]','[]','[]','[]',0,1);
-    INSERT INTO notes(id,captain_id,kind,text,detail,posted_at) VALUES('note','${id}','blocker','why','',1);`);
+      VALUES('${key}','task','r','r','b',1,1,'main','a','b','thr_r',0,'[]','[]','[]','[]','[]',0,1);
+    INSERT INTO notes(id,captain_id,kind,text,detail,posted_at) VALUES('note','${key}','blocker','why','',1);`);
   writeFileSync(join(host.storageRoot, id, "NOTES.md"), "handoff");
   const folder = join(host.captainsDir, "plugins");
   writeFileSync(join(folder, "watch.py"), "mine");
@@ -98,7 +101,10 @@ async function ownSession() {
     expect(host.projectFolders.get(own)).toEqual(oldFolders);
     for (const table of ["asks", "notes", "captain_repos", "crew_roles", "review_rounds"])
       expect(
-        host.database().prepare(`SELECT 1 FROM ${table} WHERE captain_id=?`).get(now),
+        host
+          .database()
+          .prepare(`SELECT 1 FROM ${table} WHERE captain_id=?`)
+          .get(host.captainKey(now)),
         table,
       ).toBeTruthy();
     // A leftover row of the removed table stays as it is.
@@ -270,7 +276,7 @@ describe.each(Object.entries(PHASES))("a move that fails at %s", (_, call) => {
     expect(s.store().modelMove(s.id)).not.toBeNull();
     // Nothing finishes or undoes it by itself, also not after a reload.
     await s.host.reload();
-    await s.host.server.routines.maintain();
+    await run(s.host.server.routines.maintain());
     expect(s.store().modelMove(s.id)).not.toBeNull();
     return s;
   };
@@ -353,7 +359,7 @@ test("a start bb has not confirmed holds up the move, and one that ran out goes 
   await s.expectWhole("shared");
   expect(
     host.database().prepare("SELECT captain_id FROM crew_starts WHERE id='start_1'").get(),
-  ).toEqual({ captain_id: s.owner() });
+  ).toEqual({ captain_id: host.captainKey(s.owner()) });
 });
 
 test("archive refuses a Captain in the middle of a move, by name too", async () => {
@@ -373,7 +379,7 @@ test("archive refuses a Captain in the middle of a move, by name too", async () 
 
 test.each(["before", "after"])("archive recovers a deleted source %s the switch", async (when) => {
   const { host, id, move, store, crew, owner, routines, own } = await ownSession();
-  await host.server.routines.maintain();
+  await run(host.server.routines.maintain());
   host.sdkGate.after = (path) => {
     if (when === "before" && path === "automations_create") throw new Error("answer lost");
   };
@@ -385,7 +391,7 @@ test.each(["before", "after"])("archive recovers a deleted source %s the switch"
   expect(current).toBe(when === "before" ? id : successor);
   host.threads.delete(id);
   await host.emitThread("thread.deleted", { id });
-  await host.server.routines.maintain();
+  await run(host.server.routines.maintain());
   const queued = host.queued.get(successor)!;
   if (when === "after") queued[0]!.content[0]!.text = "edited continuation";
   const userMessage = queuedRow("qm_user", "keep me", { kind: "time" });
@@ -418,7 +424,7 @@ test.each(["before", "after"])("archive recovers a deleted source %s the switch"
     routines.map(() => (when === "before" ? own : SHARED)),
   );
   if (when === "before") {
-    await host.server.routines.maintain();
+    await run(host.server.routines.maintain());
     expect(store().routinesOf(id)).toEqual([]);
     for (const row of remaining) expect(host.automations.rows.has(row.id)).toBe(false);
   }
@@ -656,9 +662,11 @@ describe("a routine that comes due during the move", () => {
     const { host, id, store } = s;
     const { threadId, name, homeProjectId } = store().captain(id)!;
     const once = (label: string, at: number) =>
-      host.server.routines.create(
-        { threadId, name, homeProjectId },
-        { name: label, instruction: "Check", schedule: { at } },
+      run(
+        host.server.routines.create(
+          { threadId, name, homeProjectId },
+          { name: label, instruction: "Check", schedule: { at } },
+        ),
       );
     const spent = await once("Spent", host.now() + 1);
     const soon = await once("Soon", host.now() + LATER);
@@ -689,7 +697,7 @@ describe("a routine that comes due during the move", () => {
     );
     expect(left).toHaveLength(s.routines.length + 1);
     expect(wakes(s, soon.id)).toEqual([]);
-    const view = await host.server.routines.view(store().routine(soon.id)!);
+    const view = await run(host.server.routines.view(store().routine(soon.id)!));
     expect(view).toMatchObject({ done: false, automation: { enabled: false } });
   });
 });
@@ -716,7 +724,7 @@ test("a Captain whose thread is gone breaks no listing and no check, and has not
   expect(await s.rpc("captains")).toMatchObject({ ids: expect.arrayContaining([id]) });
   expectCliOk(await host.runCli(["status", "--captain", id]));
   expectCliOk(await host.runCli(["routine", "list", "--captain", id]));
-  expect((await host.server.check.pass()).skipped).toEqual([]);
+  expect((await runPass(host)).skipped).toEqual([]);
   expectCliOk(await host.runCli(["archive", "--captain", id]));
   expect(host.server.registry.get(id)).toBeNull();
 });

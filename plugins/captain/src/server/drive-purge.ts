@@ -10,12 +10,16 @@ import {
 } from "node:fs";
 import { lstat, open, readdir, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
+import { Effect } from "effect";
 import { driveTag } from "../contract/rpc.ts";
+import { errorMessage } from "../core/errors.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { tasksOrRefuse } from "./crew.ts";
-import { createKeyedLock, errorMessage, sleep } from "./deadline.ts";
 import { CREW_DRIVE_DIR, DRIVE_FILES, TMP_DRIVE_DIR } from "./drive.ts";
+import { call, supervised } from "./effects.ts";
+import { keyedLock } from "./locks.ts";
 import { refuseWith } from "./output.ts";
+import type { Runtime } from "./runtime.ts";
 import { OPEN_STATUSES, readTaskPages, readTasksById, tasksFor } from "./tasks-client.ts";
 
 /**
@@ -410,7 +414,7 @@ async function openTaskKeys(deps: CommandDeps, captainId: string): Promise<Set<s
   return new Set([...open.map(({ key }) => key), ...recorded.values()]);
 }
 
-const oneAtATime = createKeyedLock();
+const oneAtATime = keyedLock();
 
 /**
  * Purges one Captain's Drive, one Captain at a time, or only counts with `remove` off.
@@ -428,22 +432,30 @@ export function purgeDrive(
     if (deps.registry.get(captainId) === null)
       refuseWith("Captain changed; retry", "bb captain status --all");
   };
-  return oneAtATime("purge", async () => {
-    check();
-    await ensureStorageRoot(deps);
-    const driveDir = deps.registry.driveDir(captainId);
-    if (driveDir === null)
-      refuseWith("the bb server's machine has no thread storage yet", "bb host list");
-    if (!(await entryAt(driveDir))?.isDirectory())
-      refuseWith(`${driveDir} is not a folder`, "check the Drive on the bb server's machine");
-    const keys = await tasksOrRefuse(() => openTaskKeys(deps, captainId));
-    const options = { remove, now: deps.now(), holdsOpenKey: openKeyTest(keys), check };
-    try {
-      return { purged: await purgeFolders(driveDir, options), driveDir, check };
-    } finally {
-      if (remove) deps.bb.rpc.experimental_invalidate([driveTag(captainId)]);
-    }
-  });
+  return deps.run(
+    oneAtATime("purge", () =>
+      Effect.gen(function* () {
+        check();
+        yield* call(() => ensureStorageRoot(deps));
+        const driveDir = deps.registry.driveDir(captainId);
+        if (driveDir === null)
+          refuseWith("the bb server's machine has no thread storage yet", "bb host list");
+        if (!(yield* call(() => entryAt(driveDir)))?.isDirectory())
+          refuseWith(`${driveDir} is not a folder`, "check the Drive on the bb server's machine");
+        const keys = yield* tasksOrRefuse(call(() => openTaskKeys(deps, captainId)));
+        const options = { remove, now: deps.now(), holdsOpenKey: openKeyTest(keys), check };
+        return yield* call(() => purgeFolders(driveDir, options)).pipe(
+          Effect.map((purged) => ({ purged, driveDir, check })),
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (remove) deps.bb.rpc.experimental_invalidate([driveTag(captainId)]);
+            }),
+          ),
+        );
+      }),
+    ),
+    signal,
+  );
 }
 
 /** How often the daily purge looks for a Drive that is due. */
@@ -489,17 +501,14 @@ async function purgeDueDrives(deps: CommandDeps, signal?: AbortSignal): Promise<
 }
 
 /** Starts the daily purge. `pass` is one look for Drives that are due. */
-export function registerDailyPurge(deps: CommandDeps) {
+export function registerDailyPurge(deps: CommandDeps, service: Runtime["service"]) {
   const pass = (signal?: AbortSignal) => purgeDueDrives(deps, signal);
-  deps.bb.background.service("drive-purge", {
-    async start(signal) {
-      while (!signal.aborted) {
-        await pass(signal).catch((error: unknown) => {
-          if (!signal.aborted) deps.bb.log.warn(`drive purge failed: ${errorMessage(error)}`);
-        });
-        await sleep(LOOK_EVERY_MS, signal);
-      }
-    },
-  });
+  const loop = Effect.forever(
+    call((signal) => pass(signal)).pipe(
+      supervised((error) => deps.bb.log.warn(`drive purge failed: ${errorMessage(error)}`)),
+      Effect.andThen(Effect.sleep(LOOK_EVERY_MS)),
+    ),
+  );
+  deps.bb.background.service("drive-purge", { start: service(loop) });
   return { pass };
 }

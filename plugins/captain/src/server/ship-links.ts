@@ -1,9 +1,13 @@
 /**
  * One-time Captain message resolution for ship asks and banner notes on `thread.idle`.
  */
+import { Effect } from "effect";
 import { asksTag, notesTag } from "../contract/rpc.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { createKeyedPass, errorMessage } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
+import { call, supervised } from "./effects.ts";
+import { keyedPasses } from "./passes.ts";
+import type { Fork } from "./runtime.ts";
 import { resolveNoteMessageFromTimeline } from "./notes.ts";
 import { MESSAGE_SEQ_NONE, type Ask } from "./store.ts";
 
@@ -248,53 +252,51 @@ export function resolveShipAskMessageFromTimeline(
 type IdleLinkDeps = Pick<CommandDeps, "bb" | "store" | "notes" | "ship" | "now">;
 
 /** Link a Captain's open ship asks and banner notes to their Captain messages on `thread.idle`. */
-export function createIdleLinker(deps: IdleLinkDeps, signal: AbortSignal) {
-  return createKeyedPass(
-    async (captainId) => {
-      const shipAsks = deps.store
-        .pendingAsksOf(captainId)
-        .filter((ask) => ask.kind === "ship" && ask.answer === null && ask.messageSeq === null);
-      const notes = deps.notes.unlinkedOf(captainId, deps.now());
-      if (shipAsks.length === 0 && notes.length === 0) return;
-      const timeline = await deps.bb.sdk.threads
-        .timeline({ threadId: captainId, includeNestedRows: "false", signal })
-        .catch(() => null);
-      if (timeline === null || signal.aborted) return;
-      const turns = extractTimelineTurns(timeline);
-      const completed = extractCompletedTimelineTurns(timeline, turns);
-      const run = (what: string, fn: () => void) => {
-        try {
-          fn();
-        } catch (error) {
-          deps.bb.log.warn(`linking ${what} for ${captainId}: ${errorMessage(error)}`);
+export function createIdleLinker(deps: IdleLinkDeps, fork: Fork) {
+  const link = Effect.fnUntraced(function* (captainId: string) {
+    const shipAsks = deps.store
+      .pendingAsksOf(captainId)
+      .filter((ask) => ask.kind === "ship" && ask.answer === null && ask.messageSeq === null);
+    const notes = deps.notes.unlinkedOf(captainId, deps.now());
+    if (shipAsks.length === 0 && notes.length === 0) return;
+    const timeline = yield* call((signal) =>
+      deps.bb.sdk.threads.timeline({ threadId: captainId, includeNestedRows: "false", signal }),
+    ).pipe(Effect.orElseSucceed(() => null));
+    if (timeline === null) return;
+    const turns = extractTimelineTurns(timeline);
+    const completed = extractCompletedTimelineTurns(timeline, turns);
+    const run = (what: string, fn: () => void) => {
+      try {
+        fn();
+      } catch (error) {
+        deps.bb.log.warn(`linking ${what} for ${captainId}: ${errorMessage(error)}`);
+      }
+    };
+    const tags: string[] = [];
+    run("ship asks", () => {
+      let linked = false;
+      for (const ask of shipAsks) {
+        const seq = resolveShipAskMessageFromTimeline(timeline, ask, completed);
+        if (seq !== null && deps.store.setAskMessageSeqOnce(ask.id, seq) && seq >= 0) {
+          deps.ship.evict(ask.id);
+          linked = true;
         }
-      };
-      const tags: string[] = [];
-      run("ship asks", () => {
-        let linked = false;
-        for (const ask of shipAsks) {
-          const seq = resolveShipAskMessageFromTimeline(timeline, ask, completed);
-          if (seq !== null && deps.store.setAskMessageSeqOnce(ask.id, seq) && seq >= 0) {
-            deps.ship.evict(ask.id);
-            linked = true;
-          }
-        }
-        if (linked) tags.push(asksTag(captainId));
-      });
-      run("notes", () => {
-        let linked = false;
-        for (const note of notes) {
-          const seq = resolveNoteMessageFromTimeline(timeline, note, turns);
-          if (seq !== null && deps.notes.setMessageSeqOnce(note.id, seq) && seq >= 0) linked = true;
-        }
-        if (linked) tags.push(notesTag(captainId));
-      });
-      if (tags.length > 0) deps.bb.rpc.experimental_invalidate(tags);
-    },
-    {
-      signal,
-      onError: (captainId, error) =>
-        deps.bb.log.warn(`linking for ${captainId}: ${errorMessage(error)}`),
-    },
+      }
+      if (linked) tags.push(asksTag(captainId));
+    });
+    run("notes", () => {
+      let linked = false;
+      for (const note of notes) {
+        const seq = resolveNoteMessageFromTimeline(timeline, note, turns);
+        if (seq !== null && deps.notes.setMessageSeqOnce(note.id, seq) && seq >= 0) linked = true;
+      }
+      if (linked) tags.push(notesTag(captainId));
+    });
+    if (tags.length > 0) deps.bb.rpc.experimental_invalidate(tags);
+  });
+  return keyedPasses(fork, (captainId) =>
+    link(captainId).pipe(
+      supervised((error) => deps.bb.log.warn(`linking for ${captainId}: ${errorMessage(error)}`)),
+    ),
   );
 }

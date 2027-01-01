@@ -1,6 +1,7 @@
+import { Effect } from "effect";
 import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import { noteItems } from "./notes.ts";
-import { type SecretStepState } from "../contract/steps.ts";
+import { type SecretStepState } from "../core/steps.ts";
 import { secretStepStates } from "./secret-steps.ts";
 import {
   prepareQueue,
@@ -10,7 +11,7 @@ import {
   type BrowserSessionRef,
   type HealthItem,
   type TaskSession,
-} from "../contract/queue.ts";
+} from "../core/queue.ts";
 import {
   asksTag,
   crewTag,
@@ -18,10 +19,10 @@ import {
   type CrewRosterMember,
   type CrewState,
 } from "../contract/rpc.ts";
-import { answerLine } from "../contract/ask-answer.ts";
-import { withImageAddresses } from "../contract/item-images.ts";
-import { toShipPreview } from "../contract/ship.ts";
-import { SNOOZE_DEFAULT_MS, snoozeProblem } from "../contract/snooze.ts";
+import { answerLine } from "../core/ask-answer.ts";
+import { withImageAddresses } from "../core/item-images.ts";
+import { toShipPreview } from "../core/ship.ts";
+import { SNOOZE_DEFAULT_MS, snoozeProblem } from "../core/snooze.ts";
 import { ANSWER_MAX_ATTEMPTS, refuseReplaced } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import {
@@ -34,50 +35,52 @@ import {
   type ListedThread,
   type Pending,
 } from "./crew.ts";
-import { errorMessage } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
 import { openSessionsOf, type ThreadSessions } from "./links.ts";
-import { ROLE_SPECS } from "./roles.ts";
+import { ROLE_SPECS } from "../core/roles.ts";
 import { parseStoredShipSummary, shipReason } from "./ship-data.ts";
 import { crewState } from "./status.ts";
 import { actionFields } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Defer } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { TasksError } from "./tasks-client.ts";
-import { refuseWith } from "./output.ts";
+import { call, deadlineIn, orFail, readOnce, within, type Deadline, type Work } from "./effects.ts";
+import { refusal } from "./output.ts";
+import type { Captain } from "./registry.ts";
 
 /**
  * The Needs you banner's reads and writes. What counts as needing the user is
  * decided where `status` decides it: `crewState` for crew, the delivery
- * attempts for answers. Order is the app's, in `contract/queue.ts`.
+ * attempts for answers. Order is the app's, in `core/queue.ts`.
  */
 
 export type QueueDeps = Pick<
   CommandDeps,
-  "obligationOverdueMs" | "bb" | "store" | "notes" | "registry" | "issues" | "now"
+  "obligationOverdueMs" | "fork" | "bb" | "store" | "notes" | "registry" | "issues" | "now"
 >;
 
 /** bb's own reads for the banner; a hung read must not hold the card. */
 export const READ_DEADLINE_MS = 8_000;
 
-/**
- * A Captain's unarchived crew, and their Tasks rows once the crew is listed.
- * Two promises, so a caller that needs only the threads, such as the banner's
- * interaction read, starts as soon as they are listed rather than waiting for
- * Tasks.
- */
 type RowsError = {
   message: string;
   /** Tasks is only still loading them. */
   loading: boolean;
 };
 
+/**
+ * One read of a Captain's unarchived crew, and their Tasks rows once the crew
+ * is listed. Each part answers everyone who asks with the same result, and
+ * apart from the others, so a caller that needs only the threads, such as the
+ * banner's interaction read, does not wait for Tasks.
+ */
 export type CrewSnapshot = {
-  /** Scoped to this read. Settled with rows even when every team failed. */
-  deniedProjects?: ReadonlyMap<string, string>;
-  threads: Promise<ListedThread[]>;
-  rows: Promise<CrewRow[]>;
+  /** Teams this read was refused. Settled with rows even when every team failed. */
+  deniedProjects: ReadonlyMap<string, string>;
+  threads: Work<ListedThread[]>;
+  rows: Work<CrewRow[]>;
   /** Why the rows are empty when Tasks failed them, else null; it settles with `rows`. */
-  rowsError: Promise<RowsError | null>;
+  rowsError: Work<RowsError | null>;
 };
 
 /**
@@ -85,35 +88,32 @@ export type CrewSnapshot = {
  * rows. Tasks only names the rows' tasks, so a Tasks failure keeps every
  * thread with no rows.
  */
-export function readCrewSnapshot(
-  deps: Pick<QueueDeps, "bb" | "issues">,
-  captainId: string,
-): CrewSnapshot {
-  const threads = listCrew(deps.bb, captainId, AbortSignal.timeout(READ_DEADLINE_MS));
+function crewSnapshot(deps: Pick<QueueDeps, "bb" | "issues">, captainId: string): CrewSnapshot {
   const deniedProjects = new Map<string, string>();
-  const read = threads.then(async (listed) => {
-    if (listed.length === 0) return { rows: [] as CrewRow[], error: null };
-    try {
-      const rows = await deps.issues.read(
-        listed.map((t) => t.id),
-        captainId,
-        undefined,
-        deniedProjects,
-      );
-      return { rows, error: null };
-    } catch (error) {
-      if (!(error instanceof TasksError)) throw error;
-      deps.bb.log.warn(`crew read without Tasks: ${error.message}`);
-      const loading = deps.issues.stillLoading(captainId, error);
-      return { rows: [] as CrewRow[], error: { message: error.message, loading } };
-    }
-  });
-  const rows = read.then((result) => result.rows);
-  const rowsError = read.then((result) => result.error);
-  // A caller that stops at a failed listing never awaits the rows; the failure is its.
-  void rows.catch(() => undefined);
-  void rowsError.catch(() => undefined);
-  return { threads, rows, rowsError, deniedProjects };
+  const threads = readOnce(listCrew(deps.bb, captainId).pipe(within(READ_DEADLINE_MS)));
+  type Read = { rows: CrewRow[]; error: RowsError | null };
+  const joinRows = (listed: readonly ListedThread[]): Work<Read> => {
+    if (listed.length === 0) return Effect.succeed({ rows: [], error: null });
+    const ids = listed.map((thread) => thread.id);
+    return deps.issues.read(ids, captainId, deniedProjects).pipe(
+      Effect.map((rows): Read => ({ rows, error: null })),
+      Effect.catch((error) =>
+        Effect.suspend((): Work<Read> => {
+          if (!(error instanceof TasksError)) return Effect.fail(error);
+          deps.bb.log.warn(`crew read without Tasks: ${error.message}`);
+          const loading = deps.issues.stillLoading(captainId, error);
+          return Effect.succeed({ rows: [], error: { message: error.message, loading } });
+        }),
+      ),
+    );
+  };
+  const read = readOnce(Effect.flatMap(threads, joinRows));
+  return {
+    deniedProjects,
+    threads,
+    rows: Effect.map(read, ({ rows }) => rows),
+    rowsError: Effect.map(read, ({ error }) => error),
+  };
 }
 
 /** How a crew read ended: `unlisted` when bb did not list the crew, the others by what Tasks said. */
@@ -122,13 +122,14 @@ export type CrewReadState = "read" | "loading" | "failed" | "unlisted";
 /**
  * One crew read for every RPC that needs it: the banner's `crew` and the
  * Overview's `tasks` carry the same tag, so one change refreshes both
- * at once. A read in flight is shared by the calls that arrive while it runs;
- * once both its parts settle, the next call reads afresh. `changed` drops a
- * read in flight, so a call after a change never gets the read from before it.
- * The Tasks poll can keep its own recovery probe shareable through an invalidation.
+ * at once. A read starts when it is asked for and is shared by the calls that
+ * arrive while it runs; once both its parts settle, the next call reads afresh.
+ * `changed` drops a read in flight, so a call after a change never gets the
+ * read from before it. The Tasks poll can keep its own recovery probe shareable
+ * through an invalidation.
  */
 export function createCrewReads(
-  deps: Pick<QueueDeps, "bb" | "issues">,
+  deps: Pick<QueueDeps, "fork" | "bb" | "issues">,
   onSettled?: (id: string, state: CrewReadState) => void,
 ) {
   const inFlight = new Map<string, CrewSnapshot>();
@@ -136,17 +137,20 @@ export function createCrewReads(
     read(captainId: string): CrewSnapshot {
       const running = inFlight.get(captainId);
       if (running) return running;
-      const read = readCrewSnapshot(deps, captainId);
+      const read = crewSnapshot(deps, captainId);
       inFlight.set(captainId, read);
       const settle = (state: CrewReadState) => {
+        // Only the current read can schedule or clear a recovery probe.
         if (inFlight.get(captainId) !== read) return;
         inFlight.delete(captainId);
         onSettled?.(captainId, state);
       };
-      // Only the current read can schedule or clear a recovery probe.
-      void read.rowsError.then(
-        (error) => settle(error === null ? "read" : error.loading ? "loading" : "failed"),
-        () => settle("unlisted"),
+      deps.fork(
+        Effect.match(orFail(read.rowsError), {
+          onSuccess: (error) =>
+            settle(error === null ? "read" : error.loading ? "loading" : "failed"),
+          onFailure: () => settle("unlisted"),
+        }),
       );
       return read;
     },
@@ -248,51 +252,56 @@ export function askItems(
   });
 }
 
+/** Runs `parts` side by side; the first failure ends the others. */
+const together = { concurrency: "unbounded" } as const;
+
+export type CrewRead = {
+  items: (BlockedItem | HealthItem)[];
+  sessions: TaskSession[];
+  secretSteps: SecretStepState[];
+};
+
 /**
  * Crew paused on an interaction, one row per interaction, and the health rows:
  * the Captain thread errored, or a crew report Tasks gave up delivering. Steps
  * 1 to 3 of the status read. Tasks only names the rows' tasks, so a Tasks
  * failure keeps the blocked rows and drops only what Tasks alone knows.
+ *
+ * With them, the open browser sessions the banner offers on its own: on a
+ * blocked crew row, and on an access ask or blocker note whose task's crew
+ * thread holds one the Captain did not attach, or one in place of an attached
+ * session that has ended. `sessions: false` skips those reads; a function
+ * limits them to the tasks it names for the rows read.
  */
-export const crewItems = async (
+export const crewRead = Effect.fnUntraced(function* (
   deps: QueueDeps,
   captainId: string,
-  readCrew: (captainId: string) => CrewSnapshot = (id) => readCrewSnapshot(deps, id),
-): Promise<(BlockedItem | HealthItem)[]> =>
-  (await crewRead(deps, captainId, readCrew, { sessions: false })).items;
-
-/**
- * `crewItems`, with the open browser sessions the banner offers on its own:
- * on a blocked crew row, and on an access ask or blocker note whose task's
- * crew thread holds one the Captain did not attach, or one in place of an
- * attached session that has ended. `sessions: false` skips those reads; a
- * function limits them to the tasks it names for the rows read.
- */
-export async function crewRead(
-  deps: QueueDeps,
-  captainId: string,
-  readCrew: (captainId: string) => CrewSnapshot = (id) => readCrewSnapshot(deps, id),
+  crew: CrewSnapshot,
   options: { sessions: SessionScope } = { sessions: true },
-): Promise<{
-  items: (BlockedItem | HealthItem)[];
-  sessions: TaskSession[];
-  secretSteps: SecretStepState[];
-}> {
-  const signal = AbortSignal.timeout(READ_DEADLINE_MS);
-  const crew = readCrew(captainId);
-  const [threads, own] = await Promise.all([
-    crew.threads,
-    deps.bb.sdk.threads.get({ threadId: captainId, signal }).catch(() => null),
-  ]);
+): Effect.fn.Return<CrewRead, Error> {
+  const inTime = yield* deadlineIn(READ_DEADLINE_MS);
+  const [threads, own] = yield* Effect.all(
+    [
+      crew.threads,
+      call((signal) => deps.bb.sdk.threads.get({ threadId: captainId, signal })).pipe(
+        inTime,
+        Effect.orElseSucceed(() => null),
+      ),
+    ],
+    together,
+  );
   // Interactions need only the threads: they are read while Tasks answers.
   // The Captain's own pending forms are read with the crew's, so a secret
   // request there shows on its banner too. bb's thread read has no pending
   // flag, but a form only waits inside a running turn, so an idle Captain
   // costs no read.
-  const [rows, interactions] = await Promise.all([
-    crew.rows,
-    readInteractions(deps, waitingThreads(deps.store, captainId, threads, own), signal),
-  ]);
+  const [rows, interactions] = yield* Effect.all(
+    [
+      crew.rows,
+      inTime(readInteractions(deps, waitingThreads(deps.store, captainId, threads, own))),
+    ],
+    together,
+  );
   const now = deps.now();
   const members = joinCrew(deps, threads, rows);
   const items: (BlockedItem | HealthItem)[] = [];
@@ -352,10 +361,13 @@ export async function crewRead(
     ...overdueItems(deps, captainId, now),
     ...items.filter((item) => !deps.store.noticeDismissed(item.key)),
   ];
-  const [secretSteps, { needing, sessions }] = await Promise.all([
-    secretStepStates(deps, captainId, items, signal),
-    collectTaskSessions(deps, captainId, members, shown, options.sessions, now, signal),
-  ]);
+  const [secretSteps, { needing, sessions }] = yield* Effect.all(
+    [
+      secretStepStates(deps, captainId, items, inTime),
+      collectTaskSessions(deps, captainId, members, shown, options.sessions, now, inTime),
+    ],
+    together,
+  );
   for (const item of shown) {
     if (item.kind !== "blocked") continue;
     const browser = sessions.get(item.threadId)?.best;
@@ -375,7 +387,7 @@ export async function crewRead(
     }),
     secretSteps,
   };
-}
+});
 
 /**
  * The threads whose interactions to read: crew flagged as waiting, and the
@@ -476,15 +488,18 @@ function taskSession(
 }
 
 /** Tasks with an open access ask or blocker note, and the open browser sessions their crew holds. */
-async function collectTaskSessions(
+const collectTaskSessions = Effect.fnUntraced(function* (
   deps: QueueDeps,
   captainId: string,
   members: readonly CrewThread[],
   rows: readonly (BlockedItem | HealthItem)[],
   scope: SessionScope,
   now: number,
-  signal: AbortSignal,
-): Promise<{ needing: Map<string, SessionNeed>; sessions: Map<string, ThreadSessions> }> {
+  inTime: Deadline,
+): Effect.fn.Return<
+  { needing: Map<string, SessionNeed>; sessions: Map<string, ThreadSessions> },
+  Error
+> {
   const needing = new Map<string, SessionNeed>();
   const only = typeof scope === "function" ? scope(rows) : null;
   if (scope === false || only?.size === 0) return { needing, sessions: new Map() };
@@ -510,8 +525,8 @@ async function collectTaskSessions(
       );
     })
     .map((member) => member.thread.id);
-  return { needing, sessions: await openSessionsOf(deps.bb, threadIds, now, signal) };
-}
+  return { needing, sessions: yield* inTime(openSessionsOf(deps.bb, threadIds, now)) };
+});
 
 /**
  * One row per pending interaction of a thread: a crew thread's, or the
@@ -559,15 +574,12 @@ const ROSTER_STATE_RANK: Readonly<Record<CrewState, number>> = {
  * recently updated. Reuses the shared crew read; when Tasks is unavailable,
  * members still render with their thread title, role and live state.
  */
-export async function crewRoster(
-  deps: Pick<QueueDeps, "bb" | "store" | "registry" | "issues">,
-  captainId: string,
-  readCrew: (captainId: string) => CrewSnapshot = (id) => readCrewSnapshot(deps, id),
-): Promise<CrewRoster> {
-  const captain = deps.registry.get(captainId);
-  if (captain === null) throw new Error(`${captainId} is not a live Captain`);
-  const snapshot = readCrew(captainId);
-  const [threads, rows] = await Promise.all([snapshot.threads, snapshot.rows]);
+export const crewRoster = Effect.fnUntraced(function* (
+  deps: Pick<QueueDeps, "bb" | "store">,
+  captain: Pick<Captain, "threadId" | "name">,
+  crew: CrewSnapshot,
+): Effect.fn.Return<CrewRoster, Error> {
+  const [threads, rows] = yield* Effect.all([crew.threads, crew.rows], together);
   const members = joinCrew(deps, threads, rows)
     .map((member): CrewRosterMember => {
       const task = member.rows[0]?.task ?? null;
@@ -595,7 +607,7 @@ export async function crewRoster(
     },
     members,
   };
-}
+});
 
 /**
  * How many items need a Captain's user: its banner's `N waiting`, from the
@@ -606,9 +618,8 @@ export async function crewRoster(
  * leaves a key out, for every Captain in it.
  */
 export function createNeedsYouCounts(deps: QueueDeps, readCrew: CrewReads["read"]) {
-  type Crew = Awaited<ReturnType<typeof crewRead>>;
-  const lastCrew = new Map<string, Crew>();
-  return async (captainId: string): Promise<number> => {
+  const lastCrew = new Map<string, CrewRead>();
+  return Effect.fnUntraced(function* (captainId: string): Effect.fn.Return<number, Error> {
     const captain = deps.registry.get(captainId);
     if (!captain) {
       lastCrew.delete(captainId);
@@ -622,18 +633,23 @@ export function createNeedsYouCounts(deps: QueueDeps, readCrew: CrewReads["read"
       plain.size > 0 &&
       ((rows) =>
         new Set([...asks, ...rows].flatMap((i) => (i.task && plain.has(i.task) ? [i.task] : []))));
-    const count = (crew: Crew | undefined) =>
+    const count = (crew: CrewRead | undefined) =>
       prepareQueue({ items: asks }, crew, { items: notes }, deps.now()).group().filter(needsUser)
         .length;
 
     const snapshot = readCrew(captainId);
-    const [crew, problem] = await Promise.all([
-      crewRead(deps, captainId, () => snapshot, { sessions }),
-      snapshot.rowsError,
-    ]).catch((error: unknown) => {
-      deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${errorMessage(error)}`);
-      return [undefined, null] as const;
-    });
+    const [crew, problem] = yield* Effect.all(
+      [crewRead(deps, captainId, snapshot, { sessions }), snapshot.rowsError],
+      together,
+    ).pipe(
+      orFail,
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${errorMessage(error)}`);
+          return [undefined, null] as const;
+        }),
+      ),
+    );
     if (crew && !problem) {
       lastCrew.set(captainId, crew);
       return count(crew);
@@ -648,7 +664,7 @@ export function createNeedsYouCounts(deps: QueueDeps, readCrew: CrewReads["read"
         (!crew || item.key.startsWith(NOTICE.reportHealth(""))),
     );
     return count({ ...(crew ?? last), items: [...(crew?.items ?? []), ...kept] });
-  };
+  });
 }
 
 /**
@@ -696,17 +712,17 @@ export function deferItem(
  * An ask is dismissed through `dismissAsk`, a note through `dismissNote`.
  * Refused, writing nothing, unless the row is this Captain's and showing now.
  */
-export async function dismissRow(
+export const dismissRow = Effect.fnUntraced(function* (
   deps: QueueDeps,
   captainId: string,
   key: string,
   threadId: string | undefined,
-): Promise<void> {
-  const problem = await rowProblem(deps, captainId, key, threadId);
-  if (problem !== null) refuseWith(problem, "reload the banner");
+): Effect.fn.Return<void, Error> {
+  const problem = yield* rowProblem(deps, captainId, key, threadId);
+  if (problem !== null) return yield* refusal(problem, "reload the banner");
   deps.store.dismissNotice(key, deps.now());
   deps.bb.rpc.experimental_invalidate([rowTag(captainId, key)]);
-}
+});
 
 /**
  * Why this Captain cannot dismiss the row, or null. Each kind is checked
@@ -714,12 +730,12 @@ export async function dismissRow(
  * interaction must be pending on the Captain's own thread or a crew thread of
  * its; an answer's health row shows only while that answer failed every send.
  */
-async function rowProblem(
+const rowProblem = Effect.fnUntraced(function* (
   deps: QueueDeps,
   captainId: string,
   key: string,
   threadId: string | undefined,
-): Promise<string | null> {
+): Effect.fn.Return<string | null, Error> {
   const notOurs = `${key} is not on this Captain's banner`;
   const strip = (prefix: string) => (key.startsWith(prefix) ? key.slice(prefix.length) : null);
   const owned = (ok: boolean) => (ok ? null : notOurs);
@@ -742,25 +758,30 @@ async function rowProblem(
   const commentId = strip("health:report:");
   if (commentId !== null) {
     const report = deps.store.reportsByComment([commentId]).get(commentId);
-    return owned(report !== undefined && (await isCrewOf(deps, captainId, report.threadId)));
+    return owned(report !== undefined && (yield* isCrewOf(deps, captainId, report.threadId)));
   }
   if (key.startsWith("health:")) return owned(key.startsWith(`health:${captainId}:`));
-  if (threadId === undefined || !(await isCrewOf(deps, captainId, threadId))) return notOurs;
-  const pending = await readInteractions(deps, [threadId], AbortSignal.timeout(READ_DEADLINE_MS));
+  if (threadId === undefined || !(yield* isCrewOf(deps, captainId, threadId))) return notOurs;
+  const pending = yield* readInteractions(deps, [threadId]).pipe(within(READ_DEADLINE_MS));
   const id = key.slice("blocked:".length);
   return (pending.get(threadId) ?? []).some((entry) => entry.id === id)
     ? null
     : `${key} is no longer pending`;
-}
+});
 
 /** Whether `threadId` is the Captain's own thread or one of its crew. */
-async function isCrewOf(deps: QueueDeps, captainId: string, threadId: string): Promise<boolean> {
+const isCrewOf = Effect.fnUntraced(function* (
+  deps: QueueDeps,
+  captainId: string,
+  threadId: string,
+): Effect.fn.Return<boolean> {
   if (threadId === captainId) return true;
-  const thread = await deps.bb.sdk.threads
-    .get({ threadId, signal: AbortSignal.timeout(READ_DEADLINE_MS) })
-    .catch(() => null);
+  const thread = yield* call((signal) => deps.bb.sdk.threads.get({ threadId, signal })).pipe(
+    within(READ_DEADLINE_MS),
+    Effect.orElseSucceed(() => null),
+  );
   return thread?.parentThreadId === captainId;
-}
+});
 
 /** An answer's health row reads from the asks; every other row from the crew read. */
 const rowTag = (captainId: string, key: string): string =>

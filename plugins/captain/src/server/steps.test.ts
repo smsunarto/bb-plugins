@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vite-plus/test";
-import type { QueueItem } from "../contract/queue.ts";
+import type { QueueItem } from "../core/queue.ts";
 import { asksTag, crewTag } from "../contract/rpc.ts";
-import { answerProblem } from "../contract/ask-answer.ts";
+import { answerProblem } from "../core/ask-answer.ts";
 import { INTERACTIONS_READ_MS } from "./crew.ts";
 import { SECRET_STEP_READ_MS } from "./secret-steps.ts";
 import { HAS_OPEN_SECRET_STEP_SQL, OPEN_SECRET_STEP_ASKS_SQL } from "./store/asks.ts";
@@ -15,7 +15,7 @@ import {
   type Step,
   type StepOutcome,
   type StepProgress,
-} from "../contract/steps.ts";
+} from "../core/steps.ts";
 import {
   captainSession,
   deferred,

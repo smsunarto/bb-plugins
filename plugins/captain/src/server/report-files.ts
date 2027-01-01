@@ -3,7 +3,8 @@ import { imageInfo, reportImage } from "./item-images.ts";
 import { createHash } from "node:crypto";
 import { tasksFor, type TasksAttachment, type TasksComment } from "./tasks-client.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { memoOnce } from "./crew.ts";
+import { Effect } from "effect";
+import { attempt, call, readOnce } from "./effects.ts";
 import { refuseWith } from "./output.ts";
 
 export function declarations(body: string) {
@@ -41,10 +42,11 @@ function postedText(comments: readonly TasksComment[], row: Posted) {
 
 /** Read the texts of a task's reports. Its comments are read once, attached files not at all. */
 export function reportTexts(deps: ReportDeps, captainId: string, taskId: string) {
-  const comments = memoOnce(() =>
-    tasksFor(deps.tasks, captainId).listComments(taskId, undefined, []),
+  const comments = readOnce(
+    call(() => tasksFor(deps.tasks, captainId).listComments(taskId, undefined, [])),
   );
-  return async (row: Posted) => postedText(await comments(), row).body;
+  return (row: Posted) =>
+    Effect.flatMap(comments, (read) => attempt(() => postedText(read, row).body));
 }
 
 async function verifyReport(deps: ReportDeps, captainId: string, row: ReportRow) {
@@ -84,7 +86,7 @@ export async function readReport(deps: ReportDeps, captainId: string, token: str
   const attachments = [];
   for (const id of ids) {
     const local = await localEvidence(deps.bb, token, id);
-    const file = attempt(() => resolveAttachment(row, files, id), failed);
+    const file = orFailed(() => resolveAttachment(row, files, id), failed);
     // Only a file Captain still holds can go into an item's text.
     const markdown =
       local && imageInfo(local.bytes) ? { markdown: reportImage(token, id, local.fileName) } : {};
@@ -102,7 +104,7 @@ export async function readReport(deps: ReportDeps, captainId: string, token: str
   };
 }
 
-function attempt<T>(run: () => T, failed: (error: unknown) => never) {
+function orFailed<T>(run: () => T, failed: (error: unknown) => never) {
   try {
     return run();
   } catch (error) {

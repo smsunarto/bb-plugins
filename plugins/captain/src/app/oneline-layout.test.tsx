@@ -20,13 +20,13 @@ import { act, fireEvent, waitFor } from "@testing-library/react";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vite-plus/test";
 import { onelineProbeScript, type OnelineReport } from "../../test/oneline-probe.ts";
-import type { AskItem } from "../contract/queue.ts";
+import type { AskItem } from "../core/queue.ts";
 import { captainContract, type AdoptOptions, type CaptainTaskItem } from "../contract/rpc.ts";
-import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
+import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../core/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 import { compileCss, CONTROLS_CSS, ROOT, TOUCH_TYPE } from "../../test/browser-css.ts";
 import * as F from "../../test/oneline-fixtures.ts";
-import { openAdopt } from "./adopt.tsx";
+import { openAdopt } from "./adopt.ts";
 import { revealSnoozed } from "./snooze.tsx";
 
 /** A task key long enough that it must clip on a phone. */
@@ -3378,16 +3378,11 @@ test("the Overview’s ship question keeps its lines on a phone as its review lo
   const never = () => new Promise<never>(() => {});
   const measured: { strip: number; shimmer: number | null }[] = [];
   for (const state of ["loading", "failed", "again"] as const) {
-    let reads = 0;
+    let answers = state !== "loading";
     const slot = renderOverview(
       { asks: [ship, decision] },
       {
-        shipReview: () => {
-          reads += 1;
-          return state === "loading" || reads > 1
-            ? never()
-            : Promise.reject(new Error("gh is not signed in"));
-        },
+        shipReview: () => (answers ? Promise.reject(new Error("gh is not signed in")) : never()),
       },
     );
     const body = await capture(slot, async (s) => {
@@ -3397,6 +3392,7 @@ test("the Overview’s ship question keeps its lines on a phone as its review lo
       if (state === "loading") return;
       await U.findBtn(s, "Retry checks");
       if (state === "failed") return;
+      answers = false;
       U.clickBtn(s, "Retry checks");
       await U.findBtn(s, "Checking…");
     });

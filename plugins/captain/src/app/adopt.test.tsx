@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test } from "vite-plus/test";
 import type { AdoptOptions, AdoptResult } from "../contract/rpc.ts";
-import { adoptedDetail, openAdopt, type AdoptData } from "./adopt.tsx";
+import { openAdopt, type AdoptData } from "./adopt.ts";
+import { adoptedDetail } from "./adopt-dialog.tsx";
 import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN, ui: U } = A;

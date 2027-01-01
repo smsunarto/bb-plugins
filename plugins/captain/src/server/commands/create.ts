@@ -13,6 +13,7 @@ import { resolveTask, tasksOrRefuse, unboundTeam } from "../crew.ts";
 import { refuse, Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import { delegateTask, tasksFor } from "../tasks-client.ts";
+import { call } from "../effects.ts";
 
 /** Statuses a new task may start in; dispatch moves it on from either. */
 const START_STATUSES = ["backlog", "todo"] as const;
@@ -99,14 +100,18 @@ export function createCommand(deps: CommandDeps) {
             options["description-file"] === undefined
               ? (options.description ?? "")
               : await readCallerFile(deps.bb, ctx, options["description-file"]);
-          const task = await tasksOrRefuse(() =>
-            deps.tasks.createTask({
-              projectId: project,
-              title,
-              description,
-              status: options.status,
-              priority: options.priority,
-            }),
+          const task = await deps.run(
+            tasksOrRefuse(
+              call(() =>
+                deps.tasks.createTask({
+                  projectId: project,
+                  title,
+                  description,
+                  status: options.status,
+                  priority: options.priority,
+                }),
+              ),
+            ),
           );
           deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
           return render(
@@ -154,8 +159,14 @@ function ownershipCommand(deps: CommandDeps, kind: "claim" | "release") {
               batchTargets(positionals.task, options.issue).map((k) => k.trim().toUpperCase()),
             ),
           ];
-          const resolved = await tasksOrRefuse(() =>
-            Promise.all(keys.map((key) => resolveTask(deps, captain, key, options.issue, true))),
+          const resolved = await deps.run(
+            tasksOrRefuse(
+              call(() =>
+                Promise.all(
+                  keys.map((key) => deps.run(resolveTask(deps, captain, key, options.issue, true))),
+                ),
+              ),
+            ),
           );
           const blockers = resolved.flatMap((e) => ("blocker" in e ? [e.blocker] : []));
           if (blockers.length > 0) throw new Refusal(blockers);

@@ -10,11 +10,11 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { cn } from "../../../lib/utils.ts";
-import type { DocumentMetadata } from "../../documents/model.ts";
-import type { Preview, PreviewItem, PreviewSection } from "../../preview/preview.ts";
-import type { Conditions, Unread } from "../../shared/rules.ts";
-import type { Targets } from "../../shared/targets.ts";
+import { cn } from "@bb-plugins/ui/utils";
+import type { DocumentMetadata } from "../../contract/documents.ts";
+import type { Preview, PreviewItem, PreviewSection } from "../../contract/preview.ts";
+import type { Conditions, Unread } from "../../core/rules.ts";
+import type { Targets } from "../../core/targets.ts";
 import { AgentIcon, machineIcon, ReadBy, type ModelEntry } from "../chips.tsx";
 import { messageOf, useModels, useSources, useTargets } from "../data.ts";
 import { Hint } from "../hint.tsx";

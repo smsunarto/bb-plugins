@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   BROWSER_PLUGIN_ID,
@@ -11,13 +12,13 @@ import {
   type BrowserSession,
   type BrowserSessionRef,
   type ItemLink,
-} from "../contract/link.ts";
+} from "../core/link.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { listChildren, steer } from "./crew.ts";
-import { mapLimit } from "./deadline.ts";
-import { Refusal, type Blocker, refuseWith } from "./output.ts";
+import { call, toItsEnd, within } from "./effects.ts";
+import { Refusal, refusal, refuseWith, type Blocker } from "./output.ts";
 import { NOTICE } from "./store.ts";
-import { clip } from "./width.ts";
+import { clip } from "../core/width.ts";
 
 /**
  * The direct action an access ask or a blocker note carries: `--url` with its
@@ -105,26 +106,26 @@ export function parseLink(flags: ActionFlags): { link: ItemLink | null; blockers
 }
 
 /** One thread's browser sessions; a failed read yields none and its reason. */
-async function sessionsOf(
+const sessionsOf = (
   bb: Pick<BbPluginApi, "sdk">,
   threadId: string,
   deadlineMs = SESSION_READ_DEADLINE_MS,
-  outer?: AbortSignal,
-): Promise<{ sessions: BrowserSession[]; error: string | null }> {
-  try {
-    const timeout = AbortSignal.timeout(deadlineMs);
-    const sessions = await bb.sdk.plugins.callRpc({
+): Effect.Effect<{ sessions: BrowserSession[]; error: string | null }> =>
+  call((signal) =>
+    bb.sdk.plugins.callRpc({
       pluginId: BROWSER_PLUGIN_ID,
       method: "list",
       input: { threadId },
       outputSchema: browserSessionListSchema,
-      signal: outer === undefined ? timeout : AbortSignal.any([outer, timeout]),
-    });
-    return { sessions, error: null };
-  } catch (error) {
-    return { sessions: [], error: (error as Error).message };
-  }
-}
+      signal,
+    }),
+  ).pipe(
+    within(deadlineMs),
+    Effect.match({
+      onSuccess: (sessions) => ({ sessions, error: null }),
+      onFailure: (error) => ({ sessions: [], error: error.message }),
+    }),
+  );
 
 /** Bound on each thread's session read for the banner, which waits on it. */
 const BANNER_SESSION_DEADLINE_MS = 3_000;
@@ -137,18 +138,16 @@ export type ThreadSessions = { best: BrowserSessionRef; open: ReadonlySet<string
  * desktop one first, which the user can type into. Threads are read a few at
  * a time; a thread whose read fails or holds none is left out.
  */
-export async function openSessionsOf(
+export const openSessionsOf = Effect.fnUntraced(function* (
   bb: Pick<BbPluginApi, "sdk">,
   threadIds: readonly string[],
   now: number,
-  signal?: AbortSignal,
-): Promise<Map<string, ThreadSessions>> {
+) {
   const found = new Map<string, ThreadSessions>();
-  await mapLimit(
+  yield* Effect.forEach(
     [...new Set(threadIds)],
-    SESSION_READ_CONCURRENCY,
-    async (threadId) => {
-      const { sessions } = await sessionsOf(bb, threadId, BANNER_SESSION_DEADLINE_MS, signal);
+    Effect.fnUntraced(function* (threadId) {
+      const { sessions } = yield* sessionsOf(bb, threadId, BANNER_SESSION_DEADLINE_MS);
       const open = sessions.filter(
         (session) => session.threadId === threadId && sessionIsOpen(session, now),
       );
@@ -158,11 +157,11 @@ export async function openSessionsOf(
         best: sessionRef(best),
         open: new Set(open.map((session) => session.id)),
       });
-    },
-    signal,
+    }),
+    { concurrency: SESSION_READ_CONCURRENCY },
   );
   return found;
-}
+});
 
 const sessionRef = ({ id, threadId, hostId, backend }: BrowserSession): BrowserSessionRef => ({
   sessionId: id,
@@ -171,56 +170,51 @@ const sessionRef = ({ id, threadId, hostId, backend }: BrowserSession): BrowserS
   backend,
 });
 
-async function findSession(
+const findSession = Effect.fnUntraced(function* (
   bb: Pick<BbPluginApi, "sdk">,
   threads: readonly string[],
   sessionId: string,
-): Promise<{ found: BrowserSession | undefined; failed: string | undefined }> {
-  const stop = new AbortController();
-  let found: BrowserSession | undefined;
+) {
   let failed: string | undefined;
-  await mapLimit(
+  // Failing with the session ends the reads still under way: one thread at most owns it.
+  const found = yield* Effect.forEach(
     threads,
-    SESSION_READ_CONCURRENCY,
-    async (threadId) => {
-      const read = await sessionsOf(bb, threadId, SESSION_READ_DEADLINE_MS, stop.signal);
+    Effect.fnUntraced(function* (threadId) {
+      const read = yield* sessionsOf(bb, threadId);
       failed ??= read.error ?? undefined;
       const match = read.sessions.find(
         (each) => each.id === sessionId && each.threadId === threadId,
       );
-      if (match !== undefined && found === undefined) {
-        found = match;
-        stop.abort();
-      }
-    },
-    stop.signal,
-  );
+      if (match !== undefined) return yield* Effect.fail(match);
+    }),
+    { concurrency: SESSION_READ_CONCURRENCY, discard: true },
+  ).pipe(Effect.match({ onSuccess: () => undefined, onFailure: (match: BrowserSession) => match }));
   return { found, failed };
-}
+});
 
 /**
  * The browser-automation session `--browser-session` names, looked up among
  * the Captain's own sessions and its crew's. Only an open (`ready`) session
  * resolves; any other outcome is a refusal that says why.
  */
-export async function resolveBrowserSession(
+export const resolveBrowserSession = Effect.fnUntraced(function* (
   bb: Pick<BbPluginApi, "sdk">,
   captainId: string,
   raw: string,
   now: number,
-): Promise<BrowserSessionRef> {
+) {
   const sessionId = raw.trim().toLowerCase();
   if (!BROWSER_SESSION_ID.test(sessionId)) {
-    refuseWith(
+    return yield* refusal(
       `${JSON.stringify(raw.slice(0, 64))} is not a browser-automation session id`,
       "pass the id bb browser-automation open printed, such as 0f8e…-…",
     );
   }
-  const crew = await listChildren(bb, captainId, false).catch(() => []);
+  const crew = yield* listChildren(bb, captainId, false).pipe(Effect.orElseSucceed(() => []));
   const threads = [captainId, ...crew.map((thread) => thread.id)];
-  const { found, failed } = await findSession(bb, threads, sessionId);
+  const { found, failed } = yield* findSession(bb, threads, sessionId);
   if (found === undefined) {
-    refuseWith(
+    return yield* refusal(
       failed === undefined
         ? `no open browser session ${sessionId} in this Captain's thread or its crew's`
         : `browser sessions could not be read: ${failed}`,
@@ -230,32 +224,32 @@ export async function resolveBrowserSession(
     );
   }
   if (!sessionIsOpen(found, now)) {
-    refuseWith(
+    return yield* refusal(
       `browser session ${sessionId} has ${found.state === "ready" ? "expired" : found.state}`,
       "have its thread open a new session and pass the new id",
     );
   }
   return sessionRef(found);
-}
+});
 
 /**
  * The link and browser session a command's flags give, or a refusal naming
  * every blocker. Looks a session up only once the link checks passed.
  */
-export async function parseAction(
+export const parseAction = Effect.fnUntraced(function* (
   bb: Pick<BbPluginApi, "sdk">,
   captainId: string,
   flags: ActionFlags,
   now: number,
-): Promise<{ link: ItemLink | null; browser: BrowserSessionRef | null }> {
+) {
   const { link, blockers } = parseLink(flags);
-  if (blockers.length > 0) throw new Refusal(blockers);
+  if (blockers.length > 0) return yield* Effect.fail(new Refusal(blockers));
   const browser =
     flags.browserSession === undefined
       ? null
-      : await resolveBrowserSession(bb, captainId, flags.browserSession, now);
+      : yield* resolveBrowserSession(bb, captainId, flags.browserSession, now);
   return { link, browser };
-}
+});
 
 /** Bound on everything `askToReopen` reads before it steers. */
 const REOPEN_READ_DEADLINE_MS = 8_000;
@@ -266,51 +260,52 @@ const REOPEN_READ_DEADLINE_MS = 8_000;
  * crew thread is told, and only about its own session once it has ended; the
  * Captain's own sessions are its own to reopen.
  */
-export async function askToReopen(
+export const askToReopen = Effect.fnUntraced(function* (
   deps: Pick<CommandDeps, "bb" | "store" | "now" | "registry" | "files">,
   captainId: string,
   threadId: string,
   sessionId: string,
-): Promise<{ state: "sent" | "already" }> {
+) {
   if (deps.registry.get(captainId) === null)
-    refuseWith(`${captainId} is not a Captain`, "ask from a Captain thread's banner");
+    return yield* refusal(`${captainId} is not a Captain`, "ask from a Captain thread's banner");
   const key = NOTICE.reopenBrowser(sessionId);
-  if (deps.store.noticeSentAt(key) !== null) return { state: "already" };
-  const signal = AbortSignal.timeout(REOPEN_READ_DEADLINE_MS);
-  const crew = await listChildren(deps.bb, captainId, false, signal);
-  if (!crew.some((thread) => thread.id === threadId)) {
-    refuseWith(
-      `${threadId} is not a crew thread of this Captain`,
-      "reopen the session from the thread that opened it",
-    );
-  }
-  const read = await sessionsOf(deps.bb, threadId, SESSION_READ_DEADLINE_MS, signal);
+  if (deps.store.noticeSentAt(key) !== null) return { state: "already" as const };
+  const read = yield* Effect.gen(function* () {
+    const crew = yield* listChildren(deps.bb, captainId, false);
+    if (!crew.some((thread) => thread.id === threadId))
+      return yield* refusal(
+        `${threadId} is not a crew thread of this Captain`,
+        "reopen the session from the thread that opened it",
+      );
+    return yield* sessionsOf(deps.bb, threadId);
+  }).pipe(within(REOPEN_READ_DEADLINE_MS));
   if (read.error !== null)
-    refuseWith(`browser sessions could not be read: ${read.error}`, "try again in a moment");
+    return yield* refusal(
+      `browser sessions could not be read: ${read.error}`,
+      "try again in a moment",
+    );
   const session = read.sessions.find((each) => each.id === sessionId && each.threadId === threadId);
   if (session === undefined)
-    refuseWith(
+    return yield* refusal(
       `${threadId} holds no browser session ${sessionId}`,
       "ask the thread that opened it",
     );
   if (sessionIsOpen(session, deps.now()))
-    refuseWith(`browser session ${sessionId} is still open`, "open it from the banner instead");
+    return yield* refusal(
+      `browser session ${sessionId} is still open`,
+      "open it from the banner instead",
+    );
   // Claimed before the steer, so two clicks at once send one message.
   const at = deps.now();
-  if (!deps.store.claimNotice(key, at)) return { state: "already" };
-  try {
-    await steer(
-      deps.bb,
-      threadId,
-      deps.files.read("reopen-browser", { session: sessionId }),
-      captainId,
-    );
-  } catch (error) {
-    deps.store.releaseNotice(key, at);
-    throw error;
-  }
-  return { state: "sent" };
-}
+  if (!deps.store.claimNotice(key, at)) return { state: "already" as const };
+  const text = deps.files.read("reopen-browser", { session: sessionId });
+  yield* toItsEnd(
+    steer(deps.bb, threadId, text, captainId).pipe(
+      Effect.tapError(() => Effect.sync(() => deps.store.releaseNotice(key, at))),
+    ),
+  );
+  return { state: "sent" as const };
+});
 
 /** The CLI options every command that takes an action declares. */
 export const ACTION_OPTIONS = {

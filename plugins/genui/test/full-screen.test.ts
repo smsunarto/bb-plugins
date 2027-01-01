@@ -43,8 +43,12 @@ beforeAll(async () => {
   script = fixture.script;
   // The classes a block takes in full screen are in its source, not in what it first draws.
   const classes = document.createElement("i");
-  classes.className = ["plugins/genui/ui", "plugins/genui/ui/components", "packages/ui/src"]
-    .flatMap((dir) => readdirSync(resolve(ROOT, dir)).map((name) => resolve(ROOT, dir, name)))
+  classes.className = ["plugins/genui/src/app", "packages/ui/src"]
+    .flatMap((dir) =>
+      readdirSync(resolve(ROOT, dir), { recursive: true, encoding: "utf8" }).map((name) =>
+        resolve(ROOT, dir, name),
+      ),
+    )
     .filter((path) => /(?<!\.test)\.tsx$/u.test(path))
     .flatMap((path) => readFileSync(path, "utf8").split(/[\s"'`]+/u))
     .join(" ");

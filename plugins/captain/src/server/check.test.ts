@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { vi, describe, expect, onTestFinished, test } from "vite-plus/test";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import { REFUSED_MAX_ATTEMPTS, STALL_WAKE_AFTER_MS } from "./check.ts";
@@ -14,6 +15,7 @@ import {
   sentTo,
   sleep,
   type CaptainHost,
+  runPass,
 } from "../../test/test-host.ts";
 
 const MINUTE = 60_000;
@@ -40,7 +42,7 @@ async function checkHost() {
   const passAt = async (at: number) => {
     host.setNow(1_000 + at);
     const before = sentTo(host, captainId).length;
-    const res = await host.server.check.pass();
+    const res = await runPass(host);
     return { ...res, woke: sentTo(host, captainId).slice(before) };
   };
   return Object.assign(s, {
@@ -428,11 +430,12 @@ test.each([{ hasPendingInteraction: true }, { status: "active" as const }, { arc
     const issues = host.server.issues;
     const read = issues.read.bind(issues);
     let count = 0;
-    vi.spyOn(issues, "read").mockImplementation(async (...args) => {
-      const result = await read(...args);
-      if (++count === 2) host.updateThread(id, patch);
-      return result;
-    });
+    vi.spyOn(issues, "read").mockImplementation((...args) =>
+      Effect.tap(read(...args), () => {
+        if (++count === 2) host.updateThread(id, patch);
+        return Effect.void;
+      }),
+    );
     host.sent.length = 0;
     const res = await as(["tell", id, "--if-stalled", "--message", "Report"]);
     expect(count).toBe(2);

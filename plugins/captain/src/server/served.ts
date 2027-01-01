@@ -1,6 +1,6 @@
 import type { InstructionFiles } from "@bb-plugins/instructions";
 import { createHash } from "node:crypto";
-import { CAPTAIN_SKILLS, parseRole, ROLE_SPECS, type Role } from "./roles.ts";
+import { CAPTAIN_SKILLS, parseRole, ROLE_SPECS, type Role } from "../core/roles.ts";
 import type { Served, Store } from "./store.ts";
 
 /**

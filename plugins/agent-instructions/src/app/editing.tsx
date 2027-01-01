@@ -3,7 +3,7 @@ import { Button } from "@bb-plugins/ui/button";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { lazy, Suspense, useCallback, useState, type ReactNode } from "react";
-import { isReadOnlyRefusal, NOT_SAVED_READ_ONLY } from "../shared/block.ts";
+import { isReadOnlyRefusal, NOT_SAVED_READ_ONLY } from "../core/block.ts";
 import { messageOf } from "./data.ts";
 import { putDraft, readDraft, useDraft } from "./drafts.ts";
 import { Hint } from "./hint.tsx";

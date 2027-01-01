@@ -1,4 +1,5 @@
 import type { PluginCliResult } from "@get-bb/plugin-sdk";
+import { Data, Effect } from "effect";
 
 /** Why a command or item was refused, and the command that clears it. */
 export type Blocker = { reason: string; fix: string };
@@ -71,11 +72,12 @@ export function refuse(
 }
 
 /** A refusal raised from deep in a command, caught by `guard`. */
-export class Refusal extends Error {
+export class Refusal extends Data.TaggedError("Refusal")<{
   readonly blockers: Blocker[];
+  readonly message: string;
+}> {
   constructor(blockers: Blocker[]) {
-    super(blockers.map((blocker) => blocker.reason).join("; "));
-    this.blockers = blockers;
+    super({ blockers, message: blockers.map((blocker) => blocker.reason).join("; ") });
   }
 }
 
@@ -83,6 +85,10 @@ export class Refusal extends Error {
 export function refuseWith(reason: string, fix: string): never {
   throw new Refusal([{ reason, fix }]);
 }
+
+/** Fail with a single-blocker refusal. */
+export const refusal = (reason: string, fix: string): Effect.Effect<never, Refusal> =>
+  Effect.fail(new Refusal([{ reason, fix }]));
 
 export async function guard(
   command: string,

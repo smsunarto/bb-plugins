@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 import { describe, expect, test } from "vite-plus/test";
 import { CAPTAIN_DEADLINE_MS, STALL_WAKE_AFTER_MS } from "./check.ts";
 import {
@@ -8,7 +9,7 @@ import {
 } from "./fallback.ts";
 import { readPool, rungEligibility } from "./ladder.ts";
 import { FALLBACK_CHECK_BUDGET_MS, HEALTH_DEADLINE_MS } from "./rung-checks.ts";
-import { MIGRATIONS, NOTICE } from "./store.ts";
+import { NOTICE } from "./store.ts";
 import {
   captainSession,
   writeDrive,
@@ -31,6 +32,7 @@ import {
   type FakeOptions,
   type FakePool,
   type FakeProviderState,
+  runPass,
 } from "../../test/test-host.ts";
 
 const T1 = "BBP-1";
@@ -153,7 +155,7 @@ describe("rung eligibility", () => {
     const read = async () => {
       const calls = host.sdkCalls("plugins.callRpc").length;
       const logs = host.logs().length;
-      const pool = await readPool(host.bb);
+      const pool = await run(readPool(host.bb));
       return {
         pool,
         calls: host
@@ -873,43 +875,33 @@ describe("rate-limit fallback", () => {
       },
     });
     host.providerStates.hold = hung.promise;
-    const pass = await host.server.check.pass();
+    const pass = await runPass(host);
     hung.resolve();
     expect([pass.skipped, hasLog(host, "check skipped")]).toEqual([[], false]);
     expect([fb(failed)?.toRung, restartedRung(host)]).toEqual([2, 2]);
   });
 
-  test("aborting a pass after one fallback's wake is claimed stops the next spawn without losing either wake line", async () => {
+  test("stopping a pass while its first fallback restarts stops the next restart and loses neither wake line", async () => {
     const setup = await rateLimited(CLAUDE_CAPPED);
-    const { host, store, fb, captainId, failed: first } = setup;
+    const { host, fb, captainId, failed: first } = setup;
     const second = await addSecondRateLimited(setup, CLAUDE_CAPPED);
+    const before = spawns(host).length;
 
-    // Abort the pass as soon as the first fallback claims its wake notice, before the second spawns.
-    const passAbort = new AbortController();
-    const originalClaim = store.claimNotice.bind(store);
-    let claimedFirst: string | null = null;
-    const [firstKey, secondKey] = [NOTICE.fallbackWake(first), NOTICE.fallbackWake(second)];
-    store.claimNotice = (key, at) => {
-      const claimed = originalClaim(key, at);
-      if (claimed && claimedFirst === null && (key === firstKey || key === secondKey)) {
-        claimedFirst = key === firstKey ? first : second;
-        passAbort.abort(new Error("pass deadline"));
-      }
-      return claimed;
-    };
-
-    await host.server.check.pass(passAbort.signal).catch(() => undefined);
-    // Let the in-flight fallback loop settle after `withDeadline` rejected on abort.
+    const stopping = new AbortController();
+    host.spawn.onSpawn = () => stopping.abort(new Error("pass deadline"));
+    const pass = run(host.server.check.pass, stopping.signal);
+    await expect(pass).rejects.toThrow("pass deadline");
     await sleep(25);
 
-    expect(claimedFirst).not.toBeNull();
-    const pending = claimedFirst === first ? second : first;
-    // The second fallback was stopped before spawning, and the aborted pass released its claim instead of steering.
-    expect([spawns(host).length, sentTo(host, captainId)]).toEqual([3, []]);
-    expect([fb(pending)?.newThreadId, fb(String(claimedFirst))?.wokeAt]).toEqual([null, null]);
+    // The second never spawned, and nothing was claimed for a message that was not sent.
+    expect([spawns(host).length, sentTo(host, captainId)]).toEqual([before + 1, []]);
+    for (const thread of [first, second]) {
+      expect(fb(thread)?.wokeAt ?? null).toBeNull();
+      expect(host.server.store.noticeSentAt(NOTICE.fallbackWake(thread))).toBeNull();
+    }
     // The next pass finishes the second fallback and delivers both wakes without losing the first.
     await runPasses(host);
-    expect(spawns(host)).toHaveLength(4);
+    expect(spawns(host)).toHaveLength(before + 2);
     const wakes = sentTexts(host, captainId);
     expect(wakes).toHaveLength(1);
     expect(wakes[0]).toContain(`${T1} Implement ${first}`);
@@ -1254,38 +1246,6 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     expect(hasLog(host, `fallback hold on ${failed} not checked`)).toBe(true);
   });
 
-  test.each([
-    { sentBefore: false, when: "still unsent at the upgrade" },
-    { sentBefore: true, when: "sent before the upgrade" },
-  ])(
-    "a hold an earlier version stamped checked, its wake $when, is read again after the upgrade",
-    async ({ sentBefore }) => {
-      const { host, fb, captainId, failed } = await heldAgy(true);
-      runAgain(host, failed, AGY_QUOTA_TEXT);
-      await runPasses(host);
-
-      // What the version before BBP-231 saved at this point: the released hold stamped checked.
-      const db = host.bb.storage.database();
-      db.prepare("UPDATE fallbacks SET held_checked_at = ? WHERE failed_thread_id = ?").run(
-        host.threads.get(failed)?.updatedAt,
-        failed,
-      );
-      if (sentBefore) {
-        // The earlier version then sent the owed wake, and kept skipping the hold.
-        host.sendFails.delete(captainId);
-        await runPasses(host);
-        expect(fb(failed)?.wokeAt).toEqual(expect.any(Number));
-      }
-      db.prepare("DELETE FROM _bb_migrations WHERE id = ?").run(
-        MIGRATIONS.findIndex((sql) => sql.includes("fallback_hold_recheck_owed")),
-      );
-      await host.reload();
-      host.sendFails.delete(captainId);
-      await runPasses(host, 3);
-      expectSecondBlocked(host, captainId, failed);
-    },
-  );
-
   test("hold checks that hang stop at their budget, so the pass still sends its stall wakes", async () => {
     const { host, fb, as, captainId } = await agyQuotaIdle(CODEX_OUT, {
       hostOptions: {
@@ -1309,7 +1269,7 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     host.sent.length = 0;
     await runPasses(host);
     advancePastStall(host);
-    expect((await host.server.check.pass()).skipped).toEqual([]);
+    expect((await runPass(host)).skipped).toEqual([]);
     expect(sentTexts(host, captainId)).toEqual([
       expect.stringContaining(`stalled, no report since it fell due: BBP-17 ${stalling}`),
     ]);

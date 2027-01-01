@@ -1,5 +1,4 @@
-import type { Database } from "./migrations.ts";
-import { sqlOps } from "./references.ts";
+import { activeThread, sqlOps, type Database } from "./sql.ts";
 
 /** One image a Captain placed in an item's text. Its bytes are a file named by `id`. */
 export type ItemImageRow = {
@@ -12,37 +11,31 @@ export type ItemImageRow = {
   error: string | null;
 };
 
-/** Created on its own, like `notes`, so it takes no slot in the numbered migrations. */
 export function itemImageTables(db: Database) {
-  db.exec(`CREATE TABLE IF NOT EXISTS item_images (
-    captain_id TEXT NOT NULL, id TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL,
-    stored_at INTEGER NOT NULL, error TEXT, PRIMARY KEY (captain_id, id));
-    CREATE INDEX IF NOT EXISTS item_images_failed ON item_images (captain_id) WHERE error IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS item_images_by_id ON item_images (id)`);
-  const { run, get, all } = sqlOps(db);
-  const columns = "captain_id AS captainId, id, mime, size, error";
+  const { run, get, all, owner } = sqlOps(db);
+  const columns = `${activeThread("item_images")} AS captainId, id, mime, size, error`;
   return {
     putItemImage: (image: Omit<ItemImageRow, "error">, at: number) => {
       run(
         `INSERT INTO item_images (captain_id, id, mime, size, stored_at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (captain_id, id) DO UPDATE SET stored_at = excluded.stored_at`,
-        [image.captainId, image.id, image.mime, image.size, at],
+        [owner(image.captainId), image.id, image.mime, image.size, at],
       );
     },
     itemImage: (captainId: string, id: string) =>
       get<ItemImageRow>(`SELECT ${columns} FROM item_images WHERE captain_id = ? AND id = ?`, [
-        captainId,
+        owner(captainId),
         id,
       ]),
     failedItemImages: (captainId: string) =>
       all<ItemImageRow & { error: string }>(
         `SELECT ${columns} FROM item_images WHERE captain_id = ? AND error IS NOT NULL`,
-        [captainId],
+        [owner(captainId)],
       ),
     setItemImageError: (captainId: string, id: string, error: string | null): boolean =>
       run("UPDATE item_images SET error = ? WHERE captain_id = ? AND id = ? AND error IS NOT ?", [
         error,
-        captainId,
+        owner(captainId),
         id,
         error,
       ]).changes > 0,

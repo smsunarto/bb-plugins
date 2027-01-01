@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { afterEach, expect, test } from "vite-plus/test";
 import type { ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
 import type { CrewRoster, CrewRosterMember, CrewState } from "../contract/rpc.ts";
-import type { AdoptData } from "./adopt.tsx";
+import type { AdoptData } from "./adopt.ts";
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
 // The shared strip that draws the published segments, as bb shows it.

@@ -1,5 +1,5 @@
 import { cliCommand, type PluginCliContext, type PluginCliResult } from "@get-bb/plugin-sdk";
-import type { Routine, RoutineRun, RoutineView, Schedule } from "../../contract/routines.ts";
+import type { Routine, RoutineRun, RoutineView, Schedule } from "../../core/routines.ts";
 import { actingFor, readCallerFile } from "../caller.ts";
 import { render, type Item, refuseWith } from "../output.ts";
 import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
@@ -237,10 +237,12 @@ export function routineAddCommand(deps: CommandDeps) {
           if (schedule === null)
             refuseWith("a routine needs a schedule", "pass --cron, --in or --at");
           const instruction = await readCallerFile(deps.bb, ctx, options["prompt-file"]);
-          const view = await deps.routines.create(
-            captain,
-            { name: options.name, instruction, schedule },
-            { paused: options.paused === true },
+          const view = await deps.run(
+            deps.routines.create(
+              captain,
+              { name: options.name, instruction, schedule },
+              { paused: options.paused === true },
+            ),
           );
           return render([viewItem(view, "added")], options.json);
         },
@@ -281,11 +283,13 @@ export function routineUpdateCommand(deps: CommandDeps) {
             "nothing to change",
             "pass --name, --cron, --in, --at, --timezone or --prompt-file",
           );
-        const view = await deps.routines.update(routine, {
-          ...(options.name === undefined ? {} : { name: options.name }),
-          ...(schedule === null ? {} : { schedule }),
-          ...(instruction === undefined ? {} : { instruction }),
-        });
+        const view = await deps.run(
+          deps.routines.update(routine, {
+            ...(options.name === undefined ? {} : { name: options.name }),
+            ...(schedule === null ? {} : { schedule }),
+            ...(instruction === undefined ? {} : { instruction }),
+          }),
+        );
         return render([viewItem(view, "updated")], options.json);
       }),
   });
@@ -302,7 +306,7 @@ export function routineListCommand(deps: CommandDeps) {
         ctx,
         { ...options, action: "manage routines" },
         async ({ captain }) => {
-          const views = await deps.routines.list(captain.threadId);
+          const views = await deps.run(deps.routines.list(captain.threadId));
           if (views.length === 0 && !options.json)
             return { exitCode: 0, stdout: `${captain.name} Captain has no routines\n` };
           return render(
@@ -324,7 +328,7 @@ export function routineShowCommand(deps: CommandDeps) {
     },
     run: (input, ctx) =>
       runNamedRoutine(deps, ctx, input, async (routine) => {
-        const view = await deps.routines.view(routine);
+        const view = await deps.run(deps.routines.view(routine));
         const runs = input.options.runs === true ? deps.store.routineRuns(routine.id) : [];
         if (input.options.json) {
           const item = viewItem(view, state(view));
@@ -361,7 +365,9 @@ function actionCommand(
     options: CAPTAIN_JSON_OPTIONS,
     run: (input, ctx) =>
       runNamedRoutine(deps, ctx, input, async (routine) => {
-        const result = await deps.routines.act(routine, action === "remove" ? "delete" : action);
+        const result = await deps.run(
+          deps.routines.act(routine, action === "remove" ? "delete" : action),
+        );
         if (result.view === null)
           return render(
             [{ id: routine.id, ok: true, state: "removed", detail: JSON.stringify(routine.name) }],
@@ -436,10 +442,12 @@ export function routineFireCommand(deps: CommandDeps) {
           );
         }
       }
-      const result = await deps.routines.fire(positionals.routine, {
-        automationId: options.automation,
-        runId: options.run || null,
-      });
+      const result = await deps.run(
+        deps.routines.fire(positionals.routine, {
+          automationId: options.automation,
+          runId: options.run || null,
+        }),
+      );
       const detail = `${result.run.trigger}${result.run.reason === null ? "" : `  ${result.run.reason}`}`;
       return render(
         [

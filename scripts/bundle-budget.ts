@@ -9,7 +9,7 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   // Page slots share a deferred module. Only titles, routes and icons register up front.
   "agent-instructions": { initial: 70, total: 870 },
   agentation: { initial: 105, total: 575 },
-  captain: 520,
+  captain: { initial: 460, total: 535 },
   devin: 90,
   dotfiles: { initial: 180, total: 860 },
   // The gallery and reply slots share the renderer after registration.

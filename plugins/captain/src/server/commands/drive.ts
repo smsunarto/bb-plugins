@@ -9,7 +9,7 @@ import {
   inCrewDir,
   resolveDrivePath,
 } from "../drive.ts";
-import { stripUnsafeText } from "../../contract/link.ts";
+import { stripUnsafeText } from "../../core/link.ts";
 import { driveTag } from "../../contract/rpc.ts";
 import { listOutside, purgeDrive, type Outside, type Purged, type Tally } from "../drive-purge.ts";
 import { render, refuseWith, type Item } from "../output.ts";
@@ -165,7 +165,7 @@ export function driveWriteCommand(deps: CommandDeps) {
           if (deps.registry.driveBaseline(captain.threadId) !== undefined) {
             deps.registry.setDriveBaseline(
               captain.threadId,
-              await driveSignature(deps, captain.threadId),
+              await deps.run(driveSignature(deps, captain.threadId)),
             );
           }
           deps.bb.rpc.experimental_invalidate([driveTag(captain.threadId)]);

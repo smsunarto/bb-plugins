@@ -8,10 +8,7 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["node"],
-    "paths": {
-      "@/*": ["./*"]
-    }
+    "types": ["node"]
   },
-  "include": ["server.ts", "app.tsx", "lib", "src", "test", "test-setup.ts"]
+  "include": ["src", "test", "test-setup.ts"]
 }

@@ -1,4 +1,4 @@
-import type { DocumentMetadata, DocumentSource } from "../documents/model.ts";
+import type { DocumentMetadata, DocumentSource } from "../contract/documents.ts";
 
 export const PANEL_PATH = "instructions";
 const PANEL_ROOT = `/plugins/agent-instructions/${PANEL_PATH}`;

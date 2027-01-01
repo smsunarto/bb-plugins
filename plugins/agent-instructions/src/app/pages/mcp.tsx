@@ -7,10 +7,10 @@ import { Switch } from "@bb-plugins/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
-import { cn } from "../../../lib/utils.ts";
-import type { LocalServer, McpHealth, McpServer } from "../../mcp/contract.ts";
-import { GATEWAY } from "../../shared/gateway.ts";
-import type { Targets } from "../../shared/targets.ts";
+import { cn } from "@bb-plugins/ui/utils";
+import type { LocalServer, McpHealth, McpServer } from "../../contract/mcp.ts";
+import { GATEWAY } from "../../core/gateway.ts";
+import type { Targets } from "../../core/targets.ts";
 import { AgentStack, IconChip, LoadingChip, MachineChip, Universal } from "../chips.tsx";
 import {
   messageOf,

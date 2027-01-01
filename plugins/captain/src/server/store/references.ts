@@ -1,44 +1,6 @@
+import { sqlOps, type Database } from "./sql.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { Database } from "./migrations.ts";
-
-export function sqlOps(db: Database) {
-  const stmts = new Map<string, ReturnType<Database["prepare"]>>();
-  const stmt = (sql: string) => {
-    let s = stmts.get(sql);
-    if (!s) stmts.set(sql, (s = db.prepare<unknown[], unknown>(sql)));
-    return s as unknown as {
-      run: (...p: unknown[]) => { changes: number; lastInsertRowid: number | bigint };
-      get: (...p: unknown[]) => unknown;
-      all: (...p: unknown[]) => unknown[];
-    };
-  };
-  return {
-    run: (sql: string, params: unknown[] = []) => stmt(sql).run(...params),
-    get: <R = Record<string, unknown>>(sql: string, params: unknown[] = []) =>
-      stmt(sql).get(...params) as R | undefined,
-    all: <R = Record<string, unknown>>(sql: string, params: unknown[] = []) =>
-      stmt(sql).all(...params) as R[],
-  };
-}
-
-export function parseColumn<T>(raw: string | null, schema: z.ZodType<T>): T | null {
-  if (raw === null) return null;
-  try {
-    const parsed = schema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * SQL for the rows Captain shows. A row an earlier build left on a task that
- * never went to Linear keeps its old key and an archive locator; it stays in
- * the database, and out of every read.
- */
-export const visibleReference =
-  "(excluded_archive_locator IS NULL AND (linear_issue_id IS NOT NULL OR task_key IS NULL))";
 
 const key = z.string();
 /**
@@ -81,10 +43,6 @@ function indexManifest({ tasks }: z.infer<typeof manifestSchema>) {
 }
 
 export function referenceStore(db: Database) {
-  // Invalidate the verified index if a maintenance edit touches the sealed body.
-  db.exec(`
- CREATE TRIGGER IF NOT EXISTS invalidate_manifest AFTER UPDATE ON migration_manifest BEGIN DELETE FROM migration_checkpoints; END;
- CREATE TRIGGER IF NOT EXISTS remove_manifest AFTER DELETE ON migration_manifest BEGIN DELETE FROM migration_checkpoints; END;`);
   const { get } = sqlOps(db);
   let cache: { digest: string; index: ReturnType<typeof indexManifest> } | undefined;
   function stored() {

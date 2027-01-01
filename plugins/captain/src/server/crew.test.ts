@@ -1,7 +1,8 @@
+import { run } from "../../test/run.ts";
 // These downstream tests start after Review verification. rounds.test.ts exercises the CLI gate.
 vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
-  verifyRound: async () => ({ classified: undefined, commit: async () => {} }),
+  verifyRound: (await import("../../test/verified-round.ts")).verifiedRound,
 }));
 import { listChildren, tasksBlocker } from "./crew.ts";
 import { UNBOUND } from "./native-bindings.ts";
@@ -9,7 +10,7 @@ import { TasksError } from "./tasks-client.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vite-plus/test";
-import { isShipApproval } from "../contract/ship.ts";
+import { isShipApproval } from "../core/ship.ts";
 import { activeTasksTag, asksTag } from "../contract/rpc.ts";
 import {
   attachPr,
@@ -867,7 +868,7 @@ describe("bb captain ask", () => {
       host.threads.set(moved.id, moved);
       return { threads: [{ threadId: captainId, descendantIds: ids.slice(1) }] };
     });
-    const rows = await listChildren(host.bb, captainId, false);
+    const rows = await run(listChildren(host.bb, captainId, false));
     expect(rows).toHaveLength(200);
     expect(new Set(rows.map((row) => row.id))).toEqual(new Set(ids.slice(1)));
   });
@@ -1518,10 +1519,13 @@ test("contract recovery cannot bypass missing projects, retired rows, other Capt
   s.host.updateThread(id, { projectId: "proj_plugins" });
   const db = s.host.bb.storage.database();
   const other = await newCaptain(s.host, ["--name", "Shadow", "--repo", "bb-plugins"]);
-  db.prepare("UPDATE crew_roles SET captain_id = ? WHERE thread_id = ?").run(other, id);
+  db.prepare("UPDATE crew_roles SET captain_id = ? WHERE thread_id = ?").run(
+    s.host.captainKey(other),
+    id,
+  );
   expectCliRefused(await read(), "Missing crew role");
   db.prepare("UPDATE crew_roles SET captain_id = ?, role = 'plan' WHERE thread_id = ?").run(
-    s.captainId,
+    s.host.captainKey(s.captainId),
     id,
   );
   expectCliRefused(await read(), "Missing crew role");

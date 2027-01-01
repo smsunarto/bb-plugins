@@ -9,9 +9,9 @@ import {
   proseOf,
   storedImage,
   unescapeMarkdown,
-} from "../contract/item-images.ts";
+} from "../core/item-images.ts";
 import { asksTag, crewTag, notesTag } from "../contract/rpc.ts";
-import type { PreviewFailure } from "../contract/preview.ts";
+import type { PreviewFailure } from "../core/preview.ts";
 import { readCallerBytes } from "./caller.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { authorized, digest, imageType, localEvidence, maxFile } from "./evidence-store.ts";

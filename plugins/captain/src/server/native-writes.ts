@@ -1,5 +1,7 @@
 import { declarations } from "./report-files.ts";
-import { mapLimit } from "./deadline.ts";
+import { Effect } from "effect";
+import { call } from "./effects.ts";
+import { run as runEffect } from "./runtime.ts";
 import type { Evidence } from "./tasks-client.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { Store } from "./store.ts";
@@ -252,24 +254,21 @@ export function nativeWrites(
       const { i, id } = reserve(scope, p, thread, author);
       return i.status === "committed" ? { id: i.operation_id } : run(i, i.operation_id === id);
     },
-    async recover(signal?: AbortSignal) {
-      await mapLimit(
-        store.pendingIntents(),
-        2,
-        async (i) => {
+    recover(signal?: AbortSignal): Promise<void> {
+      const retry = (i: Intent & { updated_at: number }) =>
+        Effect.suspend(() => {
+          if (!store.isPending(i.operation_id)) return Effect.void;
           // Rotate even an aborted attempt behind other Captains and untried intents.
-          if (!store.isPending(i.operation_id)) return;
           store.finishIntent(i, "pending", null, Math.max(now(), i.updated_at + 1));
-          signal?.throwIfAborted();
-          try {
-            await run(i, false, signal);
-          } catch (error) {
-            signal?.throwIfAborted();
-            warn(`${i.operation_id}: ${String(error)}`);
-          }
-        },
-        signal,
-      );
+          return call((cut) => run(i, false, cut)).pipe(
+            Effect.catch((error) => Effect.sync(() => warn(`${i.operation_id}: ${String(error)}`))),
+          );
+        });
+      const retries = Effect.forEach(store.pendingIntents(), retry, {
+        concurrency: 2,
+        discard: true,
+      });
+      return runEffect(retries, signal);
     },
   };
 }

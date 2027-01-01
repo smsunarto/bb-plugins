@@ -1,7 +1,7 @@
 /** Request changes on a ship ask: its words reach the Captain, and it opens one more round. */
 import { readFileSync } from "node:fs";
 import { expect, test } from "vite-plus/test";
-import { isShipApproval } from "../contract/ship.ts";
+import { isShipApproval } from "../core/ship.ts";
 import { checks, H1, H2, key, setup } from "../../test/review-round.ts";
 import { expectCliOk, expectCliRefused, parseCliJson } from "../../test/test-host.ts";
 

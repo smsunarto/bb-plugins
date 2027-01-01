@@ -6,7 +6,7 @@
  */
 import { useComposer, useRealtimeConnectionState } from "@get-bb/plugin-sdk/app";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { prepareQueue } from "../contract/queue.ts";
+import { prepareQueue } from "../core/queue.ts";
 import { Button } from "@bb-plugins/ui/button";
 import { usePageVisible } from "./banner-actions.tsx";
 import { BannerList, type ReadProblem } from "./banner-list.tsx";

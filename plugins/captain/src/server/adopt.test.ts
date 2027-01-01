@@ -12,6 +12,7 @@ import {
   sentTo,
   taskCalls,
   type CaptainHost,
+  runPass,
 } from "../../test/test-host.ts";
 
 const linearUrlOf = (key: string) => `https://linear.app/team/issue/${key}`;
@@ -430,7 +431,7 @@ describe("a half-finished adopt can be finished from the dialog", () => {
     s1.attachSide("BBP-2");
     s1.host.tasks.taskThreads[0]!.liveStatus = "completed";
     await s1.failAttach();
-    expect((await s1.host.server.check.pass()).skipped).toEqual([]);
+    expect((await runPass(s1.host)).skipped).toEqual([]);
     s1.attachSide("BBP-1");
     await s1.adoptOk({ task: EXISTING });
     await expectContractTell(s1, "BBP-1");
@@ -458,7 +459,7 @@ describe("a half-finished adopt can be finished from the dialog", () => {
       // The menu still offers it, and the dialog shows no blocker.
       expect(await s.blockers()).toEqual([]);
     }
-    if (checkPass) expect((await s.host.server.check.pass()).skipped).toEqual([]);
+    if (checkPass) expect((await runPass(s.host)).skipped).toEqual([]);
     if (entry === "CLI") {
       await s.dispatchSideOk();
     } else {

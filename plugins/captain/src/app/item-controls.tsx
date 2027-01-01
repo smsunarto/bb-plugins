@@ -26,7 +26,7 @@ import {
   PLAN_CHANGES,
   PLAN_FEEDBACK_MAX,
   PLAN_HOLD,
-} from "../contract/ask-answer.ts";
+} from "../core/ask-answer.ts";
 import {
   deliveryLabel,
   isSending,
@@ -34,8 +34,8 @@ import {
   type AskItem,
   type NoteItem,
   type QueueItem,
-} from "../contract/queue.ts";
-import { HOLD_ANSWER, isShipApproval, SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
+} from "../core/queue.ts";
+import { HOLD_ANSWER, isShipApproval, SHIP_ANSWER, type ShipHold } from "../core/ship.ts";
 import {
   directActions,
   formTarget,
@@ -53,7 +53,8 @@ import { HELD, HeldFill, useMeant, useSteadyRead } from "./loading.tsx";
 import { prefillText } from "./other-drafts.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 import { isShipAsk, offersRetry, readHold, shipAskTitle, shipOpener } from "./ship-ask.tsx";
-import { shipStore, useShipPress, type SendShip, type ShipState } from "./ship-check.ts";
+import { useShipPress, type SendShip, type ShipState } from "./ship-check.ts";
+import { useCaptainUi } from "./captain-ui.ts";
 import { itemTitle, useDefer } from "./snooze.tsx";
 import { TASK_TONE_CLASS } from "./task-tone.ts";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
@@ -128,7 +129,8 @@ export function useShipAskReview(captainId: string, item: QueueItem | undefined)
   const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
   const live = useContext(SurfaceLive);
   const read = useSteadyRead(useCaptainQuery("shipReview", input, ask !== null && live), askId);
-  const pressed = shipStore.useSelect((get) => (ask ? get(captainId).get(askId) : undefined));
+  const ships = useCaptainUi(captainId, "ships");
+  const pressed = ask ? ships.get(askId) : undefined;
   // The newer of the two stands: what the server found at the press, or a review it read after it.
   // Of one read both can come, and then the server's word does: it knew of a blocker, too.
   const stop = pressed?.stop;

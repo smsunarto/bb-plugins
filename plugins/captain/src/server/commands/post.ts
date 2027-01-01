@@ -8,7 +8,7 @@ import {
   type CommandDeps,
 } from "./deps.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { NOTE_KINDS, type NoteKind } from "../../contract/queue.ts";
+import { NOTE_KINDS, type NoteKind } from "../../core/queue.ts";
 import { IMAGES_HELP, placeImages } from "../item-images.ts";
 import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../links.ts";
 import { dismissNote, noteCliItem, postNote } from "../notes.ts";
@@ -33,7 +33,7 @@ export function parseScopedAction(
 ) {
   const flags = actionFlags(options);
   refuseActionOn(flags, kind, allowed);
-  return parseAction(deps.bb, captainId, flags, deps.now());
+  return deps.run(parseAction(deps.bb, captainId, flags, deps.now()));
 }
 
 export function postCommand(deps: CommandDeps) {

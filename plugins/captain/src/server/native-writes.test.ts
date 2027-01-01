@@ -1,16 +1,15 @@
+import { run } from "../../test/run.ts";
 import { expect, test, vi } from "vite-plus/test";
-import { writeDrive, crewSpawns, newCaptain, png } from "../../test/test-host.ts";
+import { writeDrive, crewSpawns, newCaptain, png, runPass } from "../../test/test-host.ts";
 import { bound, openTestAsk, refusal, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 import {
   nativeRounds,
-  parseBriefRemoteLine,
-  parseBriefTargetBranch,
-  readRepoLines,
   verifyNativeOwners,
   verifyNativePolicy,
   verifyReviewedHead,
   type ShipClassification,
 } from "./ship-data.ts";
+import { parseBriefRemoteLine, parseBriefTargetBranch, readRepoLines } from "../core/brief.ts";
 import type { Evidence } from "./tasks-client.ts";
 
 const create = "create --project BBP --title Native";
@@ -307,7 +306,9 @@ test("missing reviewed commit and failed reads block shipping", async () => {
       throw new Error("offline");
     },
   ])
-    await expect(verifyReviewedHead({ hasCommit }, "good/repo", "head", signal)).rejects.toThrow();
+    await expect(
+      run(verifyReviewedHead({ hasCommit }, "good/repo", "head"), signal),
+    ).rejects.toThrow();
 });
 
 test("a timeout and authoritative absence permit a single retry of the preallocated UUID", async () => {
@@ -403,7 +404,7 @@ test.each([false, true])(
     const threadId = await dispatch("BBP-3");
     v2.links = [];
     expect(await dispatch("BBP-3")).toBe(threadId);
-    expect(await host.server.issues.read([threadId], captainId)).toMatchObject([
+    expect(await run(host.server.issues.read([threadId], captainId))).toMatchObject([
       { task: { id: uuid(3) } },
     ]);
     expect(() => verifyNativeOwners(store, captainId, uuid(3), [], [])).toThrow(/unresolved/u);
@@ -496,7 +497,7 @@ test("stalled journal reads let another Captain check its crew and send a due wa
   expect(store.pendingIntents()[1]?.captain_id).toBe(other);
   const before = host.sdkCalls("threads.list").length;
   const blocked = v2.defer("v2GetComment");
-  const pass = host.server.check.pass();
+  const pass = runPass(host);
   try {
     await vi.waitFor(
       () => {
@@ -525,7 +526,7 @@ test("a recovery deadline leaves stalled intents pending for the next pass", asy
   const blocked = v2.defer("v2GetComment");
   vi.useFakeTimers();
   try {
-    const pass = host.server.check.pass();
+    const pass = runPass(host);
     await vi.advanceTimersByTimeAsync(10_001);
     expect((await pass).busy).toBe(true);
     expect(store.pendingIntents()).toHaveLength(3);
