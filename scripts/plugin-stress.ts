@@ -8,7 +8,7 @@
 import { SHARED, assertReservation, dirs } from "./test-instance";
 import { chromium, type Page } from "playwright-core";
 import { z } from "zod";
-import type { CatalogListing } from "../plugins/agent-instructions/src/catalog/contract";
+import type { CatalogListing } from "../plugins/agent-instructions/src/contract/catalog";
 import type { StoredAnnotation } from "../plugins/agentation/lib/afs";
 import type { ReadyOverview } from "../plugins/dotfiles/src/app/host-picker";
 import type { Rule, Run } from "../plugins/slopcop/lib/types";

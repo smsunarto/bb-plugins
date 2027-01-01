@@ -1,6 +1,6 @@
 import { expect, test } from "vite-plus/test";
 import { chromium } from "playwright-core";
-import { catalogListing } from "../plugins/agent-instructions/src/catalog/contract";
+import { catalogListing } from "../plugins/agent-instructions/src/contract/catalog";
 import { storedAnnotationSchema } from "../plugins/agentation/lib/afs";
 import { ruleSchema } from "../plugins/slopcop/lib/types";
 import { hostRowsSchema } from "../plugins/source-control/src/core/review";

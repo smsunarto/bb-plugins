@@ -22,7 +22,6 @@ const ALLOWED: Record<string, readonly string[]> = {
 /** Files outside the layer folders, at paths that others name. */
 const ENTRIES: Record<string, string> = {
   "host.ts": "host",
-  "catalog/contract.ts": "contract",
 };
 
 /** The packages each layer may import; a layer left out may import any but Effect. */

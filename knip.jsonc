@@ -20,6 +20,7 @@
         "src/{server/server,host/host,app/app}.{ts,tsx}",
         "**/*.test.{ts,tsx,js,mjs}",
         // Playwright, subprocess and test-instance fixtures are started by path.
+        "src/app/preview-page.tsx",
         "test/*.page.tsx",
         "test/full-screen-page.tsx",
         "test/fixtures/{footer-page,sdk-app}.tsx",

@@ -22,5 +22,5 @@ git show 17e1adfecb^:plugins/html/vendor/video-player-entry.ts
 
 When updating the module, refresh the version and entry hash in `src/player.ts`, both strong
 ETags (the first 32 hex digits of the SHA-256 of each encoding), and the decoded SHA-256 in
-`plugins/genui/server.test.ts`. Run the server test and the GenUI production build. The build
+`plugins/genui/src/server/server.test.ts`. Run the server test and the GenUI production build. The build
 includes the compressed bytes, so a deployed server needs no vendor checkout or network fetch.

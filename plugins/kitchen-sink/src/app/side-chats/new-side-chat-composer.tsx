@@ -19,7 +19,7 @@ const COMPOSER_FRAME = "mx-auto w-full max-w-[760px] shrink-0 px-4 pb-4 pt-2";
 
 /**
  * Where a new side chat's draft is kept, apart from every other composer's. T3 Composer knows a
- * side chat by this prefix (plugins/t3-composer/src/side-chat-composer.ts).
+ * side chat by this prefix (plugins/t3-composer/src/app/composer/side-chat-composer.ts).
  */
 export function sideChatDraftKey(parentThreadId: string): string {
   return `side-chat-composer-${parentThreadId}`;

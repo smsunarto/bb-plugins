@@ -5,7 +5,7 @@ import type { Rect } from "./travel.ts";
  * The window event by which a plugin's own full-screen view (genui's diagram
  * viewer) offers its picture, so it gets the same Annotate button and `A`
  * shortcut as bb's lightbox without importing kitchen-sink. genui sends it
- * from `plugins/genui/ui/annotate.ts`; change both together.
+ * from `plugins/genui/src/app/block/annotate.ts`; change both together.
  */
 export const ANNOTATE_VIEWER_EVENT = "bb-plugins:annotate-viewer";
 
