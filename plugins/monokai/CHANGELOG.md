@@ -1,5 +1,40 @@
 # @smsunarto/bb-plugin-monokai
 
+## [0.6.0](https://github.com/smsunarto/bb-plugins/compare/monokai/v0.5.0...monokai/v0.6.0) (2027-01-01)
+
+
+### Features
+
+* **monokai:** keep a toast with an action on one row (BBP-176) ([#616](https://github.com/smsunarto/bb-plugins/issues/616)) ([28a2cbb](https://github.com/smsunarto/bb-plugins/commit/28a2cbb357bc147e70cc79f8e965c0d831d2b515))
+* **monokai:** size navigation tiles within a shared 48px rail (BBP-383) ([#478](https://github.com/smsunarto/bb-plugins/issues/478)) ([6dbf2ae](https://github.com/smsunarto/bb-plugins/commit/6dbf2aefa74c70cc3f5321946d20bfd09906aa37))
+* **side-chats:** use the main thread's composer in every side chat ([#601](https://github.com/smsunarto/bb-plugins/issues/601)) ([08a8749](https://github.com/smsunarto/bb-plugins/commit/08a8749d18b7178d7bbc3dddbf1e35dd40958dbd))
+* **tooling:** cache workspace checks and plugin builds with Moon ([f67895d](https://github.com/smsunarto/bb-plugins/commit/f67895dab113f8620c93de38689011de242528e0))
+* **tooling:** merge Moon workspace caching for checks and builds ([20bb3b0](https://github.com/smsunarto/bb-plugins/commit/20bb3b0d6a759d93980588cd997d000e776e5080))
+* **ui,agent-instructions:** one shared sidebar, used by Agent Instructions ([#674](https://github.com/smsunarto/bb-plugins/issues/674)) ([8f793ad](https://github.com/smsunarto/bb-plugins/commit/8f793add58ab8d2539273c32ccf8c0e898565091))
+* **usage-bar:** count down to the next Codex reset in the sidebar footer ([#670](https://github.com/smsunarto/bb-plugins/issues/670)) ([6ad93a9](https://github.com/smsunarto/bb-plugins/commit/6ad93a97e72d224311f4663b2e8968455b19815a))
+* **usage-bar:** show the Codex reset chip only before a reset ([#698](https://github.com/smsunarto/bb-plugins/issues/698)) ([c2b8a6e](https://github.com/smsunarto/bb-plugins/commit/c2b8a6ee42404763c55ee0e4a629f9eb6ed23356))
+
+
+### Bug Fixes
+
+* bring the forked plugins up to date with their upstreams ([#694](https://github.com/smsunarto/bb-plugins/issues/694)) ([d8b5287](https://github.com/smsunarto/bb-plugins/commit/d8b5287d9ebb50eb8c5c095c8906d8690e6cb574))
+* **genui,ui,monokai,markdown-editor:** scroll the thread with the wheel over tables and other blocks (BBP-298) ([#721](https://github.com/smsunarto/bb-plugins/issues/721)) ([b4f78f9](https://github.com/smsunarto/bb-plugins/commit/b4f78f9826edfd2f433fa556e82375041e704213))
+* **gtd-sidebar:** align chevrons to the icon column and drop the rail divider ([#508](https://github.com/smsunarto/bb-plugins/issues/508)) ([57d7c8a](https://github.com/smsunarto/bb-plugins/commit/57d7c8a2a88721e70c0a7e964f3eabf107845d40))
+* **monokai:** align right-panel tabs and round the page at shared resize handles ([#579](https://github.com/smsunarto/bb-plugins/issues/579)) ([6e9a150](https://github.com/smsunarto/bb-plugins/commit/6e9a15012f2f516631b434d5bb1b2cbf466d0d35))
+* **monokai:** center toast content by sizing dismiss to the title line (BBP-397) ([#480](https://github.com/smsunarto/bb-plugins/issues/480)) ([909f22e](https://github.com/smsunarto/bb-plugins/commit/909f22e1e15272f12215238d36a31bc58a0e64ae))
+* **monokai:** consume toggle intent on the first opening and preserve later font changes ([fb6c441](https://github.com/smsunarto/bb-plugins/commit/fb6c441dc16899a43f2d1356866bd465a7253e04))
+* **monokai:** draw a chat in the phone right panel like the main chat (BBP-212) ([#644](https://github.com/smsunarto/bb-plugins/issues/644)) ([8cf036b](https://github.com/smsunarto/bb-plugins/commit/8cf036b8b1884848f1059ace18d446ee1f10d31b))
+* **monokai:** keep each image row's own shape on bb 0.52.1 (BBP-265) ([#681](https://github.com/smsunarto/bb-plugins/issues/681)) ([f9033a5](https://github.com/smsunarto/bb-plugins/commit/f9033a5496e640d49c3ec01c599b0b1bf543c91c))
+* **monokai:** keep forked inline visuals within the reply's text (BBP-204) ([#632](https://github.com/smsunarto/bb-plugins/issues/632)) ([2bff524](https://github.com/smsunarto/bb-plugins/commit/2bff5245185f88c1dd35d93fbca39668608540ea))
+* **monokai:** keep inline-vis video frames within assistant prose ([#548](https://github.com/smsunarto/bb-plugins/issues/548)) ([7c41ff3](https://github.com/smsunarto/bb-plugins/commit/7c41ff3117ca4cacaa74c19090a00dc7f3bffc34))
+* **monokai:** reserve search-field height on first paint (BBP-391) ([#474](https://github.com/smsunarto/bb-plugins/issues/474)) ([46c3613](https://github.com/smsunarto/bb-plugins/commit/46c361307673794930149236868cfa73c3b34a9f))
+* **monokai:** reserve space for lazy work log image previews in WebKit ([#550](https://github.com/smsunarto/bb-plugins/issues/550)) ([d034403](https://github.com/smsunarto/bb-plugins/commit/d0344030e20990b576c5027b2382c61ff630738a))
+* **monokai:** round the thread pane beside the open right panel ([#562](https://github.com/smsunarto/bb-plugins/issues/562)) ([be3b634](https://github.com/smsunarto/bb-plugins/commit/be3b634b5ac85c7ef4c4286bdc2bec6b979bed2f))
+* **monokai:** square the page corners beside the open right panel ([#518](https://github.com/smsunarto/bb-plugins/issues/518)) ([bc9df66](https://github.com/smsunarto/bb-plugins/commit/bc9df66b315de22965c8d224a7d1fabe4c250d37))
+* **plugins:** merge invariant fixes across plugins and shared packages ([b5682ba](https://github.com/smsunarto/bb-plugins/commit/b5682ba218d1e6e2c2ad0bed1f0077b1d743de40))
+* **plugins:** shimmer until data loads instead of showing a guess (BBP-207) ([#640](https://github.com/smsunarto/bb-plugins/issues/640)) ([8d42371](https://github.com/smsunarto/bb-plugins/commit/8d42371bd1f4f8e7ad1df82ce8df715e418133d1))
+* **ui:** stabilize mobile layouts and touch controls across plugins ([#540](https://github.com/smsunarto/bb-plugins/issues/540)) ([3fea717](https://github.com/smsunarto/bb-plugins/commit/3fea717b73e17c714226c1fdae15ffd912a26c0e))
+
 ## [0.5.0](https://github.com/smsunarto/bb-plugins/compare/monokai/v0.4.0...monokai/v0.5.0) (2026-10-21)
 
 ### Features
