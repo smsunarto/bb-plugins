@@ -171,7 +171,7 @@ export function createLanded(deps: {
     const unlanded = notLanded(outcome.value);
     if (unlanded.length === listed.prs.length + listed.commits.length)
       throw new Error(
-        `Nothing listed has landed yet: ${unlanded.join(", ")}. Call again once a pull request merges or the commits reach the default branch.`,
+        `Nothing listed has merged yet: ${unlanded.join(", ")}. Call again once a pull request merges or the commits reach the default branch.`,
       );
     // GitHub may have resolved a short and a long reference to the same SHA.
     // Store only those verified identities for later checks.
@@ -320,9 +320,9 @@ export function createLanded(deps: {
         const note =
           pending.length === 0
             ? title === undefined
-              ? "Everything listed has landed, but the thread title could not be updated."
-              : "Everything listed has landed; the thread title starts with 🚀."
-            : `Not landed yet: ${pending.join(", ")}. The title gets 🚀 once all of it lands.`;
+              ? "Everything listed has merged, but the thread title could not be updated."
+              : "Everything listed has merged; the thread title starts with 🚀."
+            : `Not merged yet: ${pending.join(", ")}. The title gets 🚀 once all of it merges.`;
         return `${directive}\n\n${note}`;
       },
     },
