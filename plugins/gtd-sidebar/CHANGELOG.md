@@ -416,6 +416,69 @@
   time this version loads. Provider names and marks now come from bb's own cached
   roster instead of a plugin round trip.
 
+## [0.7.0](https://github.com/smsunarto/bb-plugins/compare/gtd-sidebar/v0.6.0...gtd-sidebar/v0.7.0) (2027-01-01)
+
+
+### Features
+
+* **devin:** sync Cloud sessions as native BB threads ([ff0dce3](https://github.com/smsunarto/bb-plugins/commit/ff0dce393d9e718960e11de9229104f71b7e3910))
+* **devin:** sync Cloud sessions as native BB threads ([f53921e](https://github.com/smsunarto/bb-plugins/commit/f53921e0a51e61dee9d7e5263f4e0be0da89044d))
+* **gtd-sidebar:** a Blocked section threads put themselves in ([#701](https://github.com/smsunarto/bb-plugins/issues/701)) ([d83206b](https://github.com/smsunarto/bb-plugins/commit/d83206bbe4f1dcb823d0bb642415524d32a48c7e))
+* **gtd-sidebar:** add drag-to-settle, auto-settle rules, thread groups, and next-action contract ([ee3114a](https://github.com/smsunarto/bb-plugins/commit/ee3114afff37f07856e04610b823be59701c7aae))
+* **gtd-sidebar:** adopt built-in navigation practices and drop the rail title and dots (BBP-395) ([#481](https://github.com/smsunarto/bb-plugins/issues/481)) ([2136d46](https://github.com/smsunarto/bb-plugins/commit/2136d46ad0db59ff1ab932e9fc5f126bd1b4933e))
+* **gtd-sidebar:** an Archived shelf and model logos on bb harness threads ([#697](https://github.com/smsunarto/bb-plugins/issues/697)) ([76fd079](https://github.com/smsunarto/bb-plugins/commit/76fd0793e0777ff2b97e49b2581ceddab977ff60))
+* **gtd-sidebar:** draw Shelved as a counted divider (BBP-190) ([#649](https://github.com/smsunarto/bb-plugins/issues/649)) ([b71eeef](https://github.com/smsunarto/bb-plugins/commit/b71eeef7ed5b2f1f4717f145060d60cd9b744267))
+* **gtd-sidebar:** flat Settled list, rail pins and a white New thread button (BBP-182, BBP-196) ([#637](https://github.com/smsunarto/bb-plugins/issues/637)) ([1a48738](https://github.com/smsunarto/bb-plugins/commit/1a487383c1a5aaf150186bf81df1e63c20dd0b0f))
+* **gtd-sidebar:** move the rail's icons with Cmd+drag ([#713](https://github.com/smsunarto/bb-plugins/issues/713)) ([9bb65c0](https://github.com/smsunarto/bb-plugins/commit/9bb65c08675e46869cbbf28e74ba0092b3bd9f5a))
+* **gtd-sidebar:** open a project's folder from its header menu ([#668](https://github.com/smsunarto/bb-plugins/issues/668)) ([4dc60a6](https://github.com/smsunarto/bb-plugins/commit/4dc60a636a2f248547c1b593ee2bae1c837bfbb0))
+* **gtd-sidebar:** restyle the New thread button and show the popup's shortcut (BBP-184) ([#619](https://github.com/smsunarto/bb-plugins/issues/619)) ([3f99176](https://github.com/smsunarto/bb-plugins/commit/3f99176771b41597edacbc3290e484a617ff6b56))
+* **gtd-sidebar:** select several threads and act on them together ([#708](https://github.com/smsunarto/bb-plugins/issues/708)) ([f789f6c](https://github.com/smsunarto/bb-plugins/commit/f789f6cc62ea494af7777696398ee299fa963ed1))
+* **gtd-sidebar:** show a title's [Scope] as a chip ([#680](https://github.com/smsunarto/bb-plugins/issues/680)) ([4331ef4](https://github.com/smsunarto/bb-plugins/commit/4331ef46b13483124c83bcd33b4bf32a4f64781c))
+* **gtd-sidebar:** show the bb mark in the desktop sidebar header ([#494](https://github.com/smsunarto/bb-plugins/issues/494)) ([4a086ba](https://github.com/smsunarto/bb-plugins/commit/4a086ba511d1ed97873e87957b7980a07f1a514f))
+* **gtd-sidebar:** threads waiting for a free slot or a held advisor stay in Waiting ([#702](https://github.com/smsunarto/bb-plugins/issues/702)) ([1ec4409](https://github.com/smsunarto/bb-plugins/commit/1ec44099d1d26acf8188c01c67b71cf3dc1bc7a5))
+* **scott-advisor:** give every agent an advisor on a model of your choice ([7faf843](https://github.com/smsunarto/bb-plugins/commit/7faf843d4d17e7e888cf291cb5b3a8e9daa9197f))
+* **t3-composer:** open New thread in a floating popup (BBP-417) ([#491](https://github.com/smsunarto/bb-plugins/issues/491)) ([edc3470](https://github.com/smsunarto/bb-plugins/commit/edc347028afb1da973eb16d401b8b0e53fecb416))
+* **tooling:** cache workspace checks and plugin builds with Moon ([f67895d](https://github.com/smsunarto/bb-plugins/commit/f67895dab113f8620c93de38689011de242528e0))
+* **tooling:** merge Moon workspace caching for checks and builds ([20bb3b0](https://github.com/smsunarto/bb-plugins/commit/20bb3b0d6a759d93980588cd997d000e776e5080))
+* **ui,dotfiles,source-control:** one sidebar for Dotfiles and the file tree too ([#692](https://github.com/smsunarto/bb-plugins/issues/692)) ([4f421d6](https://github.com/smsunarto/bb-plugins/commit/4f421d6c56355c20cdfa949a4ccbbbdf11441b3a))
+
+
+### Bug Fixes
+
+* **agents:** align Captain handoffs, review scope and skill routing ([2d5a131](https://github.com/smsunarto/bb-plugins/commit/2d5a131ba136c5fe720f6bb805d9a612ab984ae3))
+* bring the forked plugins up to date with their upstreams ([#694](https://github.com/smsunarto/bb-plugins/issues/694)) ([d8b5287](https://github.com/smsunarto/bb-plugins/commit/d8b5287d9ebb50eb8c5c095c8906d8690e6cb574))
+* **gtd-sidebar,source-control,ui:** seven design problems found in Paper ([#688](https://github.com/smsunarto/bb-plugins/issues/688)) ([c53adb7](https://github.com/smsunarto/bb-plugins/commit/c53adb763aa2cb837d0e9193aa6bb4bda14a9fe7))
+* **gtd-sidebar:** align Captain threads with top-level rows ([#502](https://github.com/smsunarto/bb-plugins/issues/502)) ([08159c6](https://github.com/smsunarto/bb-plugins/commit/08159c6e239e75bc981359238a5efeb49cf18b57))
+* **gtd-sidebar:** align chevrons to the icon column and drop the rail divider ([#508](https://github.com/smsunarto/bb-plugins/issues/508)) ([57d7c8a](https://github.com/smsunarto/bb-plugins/commit/57d7c8a2a88721e70c0a7e964f3eabf107845d40))
+* **gtd-sidebar:** align the bb logo with shelf labels ([#496](https://github.com/smsunarto/bb-plugins/issues/496)) ([885b1c0](https://github.com/smsunarto/bb-plugins/commit/885b1c0a1e9a8fbfa06ac96a6f94dc62a053fca1))
+* **gtd-sidebar:** contain family disclosures and nest Shelved under Captains ([#517](https://github.com/smsunarto/bb-plugins/issues/517)) ([6e8a690](https://github.com/smsunarto/bb-plugins/commit/6e8a690841da395229b04469dd0babb977bb8f46))
+* **gtd-sidebar:** dim the dark New thread button a little (BBP-246) ([#667](https://github.com/smsunarto/bb-plugins/issues/667)) ([318e669](https://github.com/smsunarto/bb-plugins/commit/318e669b7bb7d8f18a580ccde31ddb6b46593416))
+* **gtd-sidebar:** group Game Studio workers on Automation ([7085b6c](https://github.com/smsunarto/bb-plugins/commit/7085b6c1eea402907d973186868476b63cb780be))
+* **gtd-sidebar:** keep any thread whose last reply links a pull request (BBP-178) ([#618](https://github.com/smsunarto/bb-plugins/issues/618)) ([914556c](https://github.com/smsunarto/bb-plugins/commit/914556cb4cf6a1a9ef95aa43a12ff5d58802c6d2))
+* **gtd-sidebar:** keep overlay thumbs from scrolling the sidebar host ([#541](https://github.com/smsunarto/bb-plugins/issues/541)) ([f4644d5](https://github.com/smsunarto/bb-plugins/commit/f4644d577f9b0886cd134cfb33b0293be454b98e))
+* **gtd-sidebar:** keep queued and offline threads independent of command count ([2d1d24d](https://github.com/smsunarto/bb-plugins/commit/2d1d24d58bed996ded60003dfe0288f4465d5e99))
+* **gtd-sidebar:** keep the active row's left border whole (BBP-181) ([#622](https://github.com/smsunarto/bb-plugins/issues/622)) ([6ad5fef](https://github.com/smsunarto/bb-plugins/commit/6ad5fef6875582452507f75241b212f6a72a2d5f))
+* **gtd-sidebar:** land Canvas worker routing on Automation ([fccc68d](https://github.com/smsunarto/bb-plugins/commit/fccc68d5a797422bbea5cf274320541782cce07c))
+* **gtd-sidebar:** leave a gap between rows and the desktop scroll thumb ([#567](https://github.com/smsunarto/bb-plugins/issues/567)) ([29fc8f1](https://github.com/smsunarto/bb-plugins/commit/29fc8f1359fc6b02a54bbed3437c87bb661ee170))
+* **gtd-sidebar:** line the arrows up with the icons ([#707](https://github.com/smsunarto/bb-plugins/issues/707)) ([899dec3](https://github.com/smsunarto/bb-plugins/commit/899dec3ae2422817ae7eb0be5e772b3409689fab))
+* **gtd-sidebar:** name threads started from the New thread popup ([#663](https://github.com/smsunarto/bb-plugins/issues/663)) ([f3dd5eb](https://github.com/smsunarto/bb-plugins/commit/f3dd5eb7cd7c5e6fbc3423f567c0b9a7358447f4))
+* **gtd-sidebar:** never settle a thread that still has open questions or work (BBP-177) ([#615](https://github.com/smsunarto/bb-plugins/issues/615)) ([dcc729f](https://github.com/smsunarto/bb-plugins/commit/dcc729f20242172f107e3efff4ad09a5b3437d6e))
+* **gtd-sidebar:** no globe on Captain rows; icon always just before the title ([#506](https://github.com/smsunarto/bb-plugins/issues/506)) ([23a15bb](https://github.com/smsunarto/bb-plugins/commit/23a15bb4491e408673bb8e90564fb7db1ecf2d4f))
+* **gtd-sidebar:** open a quickly dragged rail icon's gap at the nearest slot (BBP-299) ([#718](https://github.com/smsunarto/bb-plugins/issues/718)) ([19d184d](https://github.com/smsunarto/bb-plugins/commit/19d184d0742eee67195d6ba2e383668eae39d207))
+* **gtd-sidebar:** put every arrow right before its title ([#677](https://github.com/smsunarto/bb-plugins/issues/677)) ([672a774](https://github.com/smsunarto/bb-plugins/commit/672a7748cebd2f34302c81ff654acef2628846c9))
+* **gtd-sidebar:** recheck current activity and watches before each bounded family archive ([01a94c5](https://github.com/smsunarto/bb-plugins/commit/01a94c5e78f1fe14a60fe15dfb5714ab8deec35b))
+* **gtd-sidebar:** remove Captain icons from sidebar thread rows ([#501](https://github.com/smsunarto/bb-plugins/issues/501)) ([f3af8b6](https://github.com/smsunarto/bb-plugins/commit/f3af8b6d833b74ddfb2695f859979a1ad50fe4b1))
+* **gtd-sidebar:** remove load-time layout shifts in project groups and the Captain row (BBP-392) ([#477](https://github.com/smsunarto/bb-plugins/issues/477)) ([7e0d7bc](https://github.com/smsunarto/bb-plugins/commit/7e0d7bcfd0744c6f7256549421d82e4d0a22bcb0))
+* **gtd-sidebar:** remove the rail Help button (BBP-410) ([#485](https://github.com/smsunarto/bb-plugins/issues/485)) ([0ba5bd1](https://github.com/smsunarto/bb-plugins/commit/0ba5bd1073cbbdf31d5b10f2b38c59c3a4ca7a1b))
+* **gtd-sidebar:** restore sidebar hierarchy and collapse empty mobile top space ([#500](https://github.com/smsunarto/bb-plugins/issues/500)) ([863b336](https://github.com/smsunarto/bb-plugins/commit/863b33685b11f3f199fbd57eb67a59bef28fcb4a))
+* **gtd-sidebar:** return idle threads with running commands to Next Action ([eaaf719](https://github.com/smsunarto/bb-plugins/commit/eaaf71981f4d9b56747fdfa03a0dc3c121d62356))
+* **gtd-sidebar:** scope undo reads and recheck archive families before settling ([2654268](https://github.com/smsunarto/bb-plugins/commit/265426818f2f4a56d865613ad8f3d2cb1725078d))
+* **gtd-sidebar:** shimmer until the list's data has loaded (BBP-227) ([#655](https://github.com/smsunarto/bb-plugins/issues/655)) ([90786cd](https://github.com/smsunarto/bb-plugins/commit/90786cd31d7146e5632f89a255f329ec09360261))
+* **gtd-sidebar:** start Captains where the threads below them start ([#665](https://github.com/smsunarto/bb-plugins/issues/665)) ([a4436a5](https://github.com/smsunarto/bb-plugins/commit/a4436a5dfb3d525ae6d77b29b83465c8e0cc753b))
+* **gtd-sidebar:** stop auto-settling threads after manual un-settle ([70cde9a](https://github.com/smsunarto/bb-plugins/commit/70cde9ab9464ea128710dbe2f04ee8bdf56760d6))
+* **plugins:** merge invariant fixes across plugins and shared packages ([b5682ba](https://github.com/smsunarto/bb-plugins/commit/b5682ba218d1e6e2c2ad0bed1f0077b1d743de40))
+* **ui:** stabilize mobile layouts and touch controls across plugins ([#540](https://github.com/smsunarto/bb-plugins/issues/540)) ([3fea717](https://github.com/smsunarto/bb-plugins/commit/3fea717b73e17c714226c1fdae15ffd912a26c0e))
+
 ## [0.6.0](https://github.com/smsunarto/bb-plugins/compare/gtd-sidebar/v0.5.1...gtd-sidebar/v0.6.0) (2026-10-21)
 
 ### Features
