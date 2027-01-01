@@ -32,6 +32,30 @@
 - Reopen the toolbar's event stream when it closes for good (a plugin reload, a server restart, the tunnel's offline page) or goes silent past two heartbeats, instead of polling every 4 seconds until the page reloads. The healthy safety-net poll drops from 30 seconds to 5 minutes, toolbars skip pulls for other pages' changes, and an unchanged pull no longer carries the annotation list.
 - The review panel, its header, and every staged-annotation banner share one request per change and skip changes that cannot affect them. Panel actions show their result at once instead of waiting for a refetch.
 
+## [0.4.0](https://github.com/smsunarto/bb-plugins/compare/agentation/v0.3.0...agentation/v0.4.0) (2027-01-01)
+
+
+### Features
+
+* **agentation:** send new feedback to a default thread automatically ([#584](https://github.com/smsunarto/bb-plugins/issues/584)) ([c3b4e03](https://github.com/smsunarto/bb-plugins/commit/c3b4e03087dcd7a4d63f519557b1e6ccc79cf183))
+
+
+### Bug Fixes
+
+* **agentation:** recover only open annotations still owned by the observed dispatch ([76bfc34](https://github.com/smsunarto/bb-plugins/commit/76bfc34b0fd95a76ef66bf1096dc9f44d8099730))
+* **agentation:** ship split frontend chunks and enforce BB compatibility ([35f1751](https://github.com/smsunarto/bb-plugins/commit/35f1751d7af5a657ec537d92f9c21ef262d944a1))
+* bring the forked plugins up to date with their upstreams ([#694](https://github.com/smsunarto/bb-plugins/issues/694)) ([d8b5287](https://github.com/smsunarto/bb-plugins/commit/d8b5287d9ebb50eb8c5c095c8906d8690e6cb574))
+* **plugins:** merge invariant fixes across plugins and shared packages ([b5682ba](https://github.com/smsunarto/bb-plugins/commit/b5682ba218d1e6e2c2ad0bed1f0077b1d743de40))
+* **plugins:** shimmer until data loads instead of showing a guess (BBP-207) ([#640](https://github.com/smsunarto/bb-plugins/issues/640)) ([8d42371](https://github.com/smsunarto/bb-plugins/commit/8d42371bd1f4f8e7ad1df82ce8df715e418133d1))
+* **t3-composer,kitchen-sink,agentation:** five design problems found in Paper ([#686](https://github.com/smsunarto/bb-plugins/issues/686)) ([80adc78](https://github.com/smsunarto/bb-plugins/commit/80adc7887cdf3006287574e69d51aed42ecc3737))
+* **ui:** stabilize mobile layouts and touch controls across plugins ([#540](https://github.com/smsunarto/bb-plugins/issues/540)) ([3fea717](https://github.com/smsunarto/bb-plugins/commit/3fea717b73e17c714226c1fdae15ffd912a26c0e))
+
+
+### Performance Improvements
+
+* **agentation:** defer annotation tools and trim idle staging traffic ([1c006e9](https://github.com/smsunarto/bb-plugins/commit/1c006e920e3711afb7803dbebabc6f7dcc79b9c9))
+* **plugins:** reduce startup JavaScript, idle work and editor overhead ([97484c3](https://github.com/smsunarto/bb-plugins/commit/97484c333efadfea5e4f88c837e10252171a3068))
+
 ## [0.3.0](https://github.com/smsunarto/bb-plugins/compare/agentation/v0.2.3...agentation/v0.3.0) (2026-09-15)
 
 ### Features
