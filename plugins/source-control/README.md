@@ -28,3 +28,9 @@ One service (`src/server/keep-fresh.ts`) reads the Review list's sources for as 
 ### Composer PR link
 
 The PR links content script adds a CSS rule because the segment API cannot hide another segment's summary. It depends on bb's context row markup (d021dc15). The two plugin roots must be siblings, and the built-in PR anchor must sit directly inside the summary group. Source Control hides that anchor only when its own `data-sc-strip-pr` link in the same row has the exact same GitHub PR URL. If a branch is reused and the two reads disagree, both links stay visible. Merge and Mark ready stay with bb. If the markup changes, check the fixture in `composer-strip-layout.test.tsx` against the new bb version.
+
+### Git agent behavior
+
+- `source_control_worktree_base` reads the current checkout for agents starting work in a new worktree on the same machine. A requested ref wins. Dependent work uses the local branch under `refs/heads/`. Independent work keeps the BB default so warm worktrees stay eligible. The tool also returns the remote target for plain Git when known. Creating the thread or checkout remains a separate action.
+- `source_control_share_change` accepts `owned: true` to recover PRs for the thread. Share ordered `targets` to establish merge order. Source Control uses completed command events with a PR URL from `gh pr create` or `gh pr edit`, and branch pushes when the destination and printed revision match a PR. It can miss quiet commands, renamed forks, old logs and heads that moved before the lookup. Use `takeOver: true` on a PR target when taking responsibility for that work. Reading a PR, reviewing it and watching CI do not establish ownership.
+- The [Git evals](../../scripts/git-eval/README.md) cover checkout and push safety, CI waits, stack ownership and worktree bases.

@@ -36,6 +36,7 @@ import { boundedCache } from "./bounded-cache.ts";
 import type { SiteOutcome } from "./forge-sites.ts";
 import { isNotFound } from "./placement.ts";
 import { createLocks, type PrWatcher } from "./pr-watch.ts";
+import type { PrOwnership } from "./pr-ownership.ts";
 import type { Store } from "./store.ts";
 
 export const SHARE_LANDED = "source_control_share_landed";
@@ -57,6 +58,7 @@ type Read = (
 ) => Promise<SiteOutcome<Landed>>;
 
 export function createLanded(deps: {
+  ownership: PrOwnership;
   bb: BbPluginApi;
   store: Store;
   watcher: PrWatcher;
@@ -165,13 +167,31 @@ export function createLanded(deps: {
         (ref, i) => named.commits.findIndex((other) => sameCommit(other, ref)) === i,
       ),
     };
+    await deps.ownership.refresh(threadId);
+    deps.ownership.check(
+      threadId,
+      listed.prs.map((ref) => ({ ref })),
+    );
+    const missing = deps.ownership
+      .list(threadId)
+      .filter((ref) => !listed.prs.some((named) => sameRef(named, ref)));
+    if (missing.length) {
+      if (missing.length > MAX_LANDED) throw new Error("More than 25 PRs missing from the list.");
+      const other = await deps.read(account, { prs: missing, commits: [] }, threadId);
+      if (!other.ok) throw new Error(other.message);
+      const pending = other.value.prs.filter((pr) => pr.state !== "closed");
+      if (pending.length)
+        throw new Error(
+          "Also list this thread's " + pending.map(({ ref }) => prKey(ref)).join(", "),
+        );
+    }
     // Read before anything is written: work that has not landed at all leaves the title alone.
     const outcome = await deps.read(account, listed, threadId);
     if (!outcome.ok) throw new Error(outcome.message);
     const unlanded = notLanded(outcome.value);
     if (unlanded.length === listed.prs.length + listed.commits.length)
       throw new Error(
-        `Nothing listed has landed yet: ${unlanded.join(", ")}. Call again once a pull request merges or the commits reach the default branch.`,
+        `Nothing listed has merged yet: ${unlanded.join(", ")}. Call again once a pull request merges or the commits reach the default branch.`,
       );
     // GitHub may have resolved a short and a long reference to the same SHA.
     // Store only those verified identities for later checks.
@@ -289,7 +309,7 @@ export function createLanded(deps: {
       name: SHARE_LANDED,
       ...files.tool(SHARE_LANDED),
       presentation: {
-        label: { pending: "Checking landed work", completed: "Checked landed work" },
+        label: { pending: "Checking merged work", completed: "Checked merged work" },
       },
       parameters,
       async execute(
@@ -320,9 +340,9 @@ export function createLanded(deps: {
         const note =
           pending.length === 0
             ? title === undefined
-              ? "Everything listed has landed, but the thread title could not be updated."
-              : "Everything listed has landed; the thread title starts with 🚀."
-            : `Not landed yet: ${pending.join(", ")}. The title gets 🚀 once all of it lands.`;
+              ? "Everything listed has merged, but the thread title could not be updated."
+              : "Everything listed has merged; the thread title starts with 🚀."
+            : `Not merged yet: ${pending.join(", ")}. The title gets 🚀 once all of it merges.`;
         return `${directive}\n\n${note}`;
       },
     },

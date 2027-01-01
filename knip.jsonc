@@ -5,7 +5,7 @@
       "project": ["*.{ts,mjs,css}", "scripts/**/*.{ts,tsx,mjs,css}"],
       "entry": [
         "scripts/*.test.ts",
-        "scripts/{advisor-eval,captain-eval,bundle-budget,phone-layout,phone-shot,plugin-frontend-check,plugin-stress,pre-push,release-npm-paths,shared-ui-css-check,style-contract,test-instance,ui-font,unnamed-plugin-root,webkit-shot,workarounds}.ts",
+        "scripts/{advisor-eval,captain-eval,git-eval,bundle-budget,phone-layout,phone-shot,plugin-frontend-check,plugin-stress,pre-push,release-npm-paths,shared-ui-css-check,style-contract,test-instance,ui-font,unnamed-plugin-root,webkit-shot,workarounds}.ts",
         "scripts/captain-eval/{*.spec,driver,isolate,vite.config}.ts",
       ],
     },

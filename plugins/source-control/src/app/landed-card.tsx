@@ -1,5 +1,5 @@
 /**
- * The Landed card an agent puts in its reply once its work merged or reached
+ * The Merged card an agent puts in its reply once its work merged or reached
  * the default branch: `::source-control-landed{prs="…" commits="…" account="…"}`,
  * and the same card under its pre-cutover name `::code-review-landed`. It
  * lists each pull request and commit as GitHub reports it now and settles
@@ -69,6 +69,8 @@ function isLongLivedThread(
 }
 
 const PR_ICONS = { merged: "GitMerge", open: "GitPullRequest", closed: "GitPullRequestClosed" };
+/** The theme's merged colour, for what merged or reached the default branch. */
+const MERGED_TONE = "text-(--pr-merged)";
 const POLL_MS = 60_000;
 
 export function LandedDirective({ attributes, source, message }: PluginMessageDirectiveProps) {
@@ -170,7 +172,7 @@ function LandedCard({ target, threadId }: { target: LandedListed; threadId: stri
       ref={root}
       data-bb-plugin="source-control"
       data-testid="sc-landed-card"
-      aria-label="Landed work"
+      aria-label="Merged work"
       className="my-3 w-full max-w-[576px] overflow-hidden rounded-lg border border-solid border-border bg-background text-xs leading-4 text-foreground"
     >
       <div className="flex items-start gap-2 p-3 pb-2">
@@ -210,7 +212,7 @@ function LandedCard({ target, threadId }: { target: LandedListed; threadId: stri
         <Alert variant="warning" className="mx-3 my-2 w-auto">
           <AlertDescription className={cx("flex min-w-0 items-center gap-2", RETRY_ROW_CLASS)}>
             <span className="min-w-0 flex-1">{failedText(read.message)}</span>
-            <RetryButton pending={false} onClick={retry} name="Retry checking landed work" />
+            <RetryButton pending={false} onClick={retry} name="Retry checking merged work" />
           </AlertDescription>
         </Alert>
       ) : null}
@@ -239,10 +241,10 @@ function landedLook(read: Read, total: number) {
     };
   const done = total - notLanded(read.landed).length;
   return done === total
-    ? { status: "Landed", icon: "CircleCheck", iconTone: "text-success", textTone: "text-success" }
+    ? { status: "Merged", icon: "GitMerge", iconTone: MERGED_TONE, textTone: MERGED_TONE }
     : {
-        status: `${done} of ${total} landed`,
-        icon: "CircleCheck",
+        status: `${done} of ${total} merged`,
+        icon: "GitMerge",
         iconTone: "text-muted-foreground",
         textTone: "",
       };
@@ -277,7 +279,7 @@ function PrRow({
         <PullRequestLink threadId={threadId} href={read?.url ?? prUrl(refValue)}>
           <Icon
             name={read ? PR_ICONS[read.state] : "GitPullRequest"}
-            className={`size-3 shrink-0 ${read?.state === "merged" ? "text-success" : "text-muted-foreground"}`}
+            className={`size-3 shrink-0 ${read?.state === "merged" ? MERGED_TONE : "text-muted-foreground"}`}
             aria-label={read?.state ?? "pull request"}
           />
           <span className="min-w-0 flex-1 truncate" title={label}>
@@ -305,7 +307,7 @@ function CommitRow({ refValue, read }: { refValue: CommitRef; read?: Landed["com
         >
           <Icon
             name="GitBranch"
-            className={`size-3 shrink-0 ${read?.landed ? "text-success" : "text-muted-foreground"}`}
+            className={`size-3 shrink-0 ${read?.landed ? MERGED_TONE : "text-muted-foreground"}`}
             aria-label={
               read ? (read.landed ? `on ${read.branch}` : `not on ${read.branch}`) : "commit"
             }

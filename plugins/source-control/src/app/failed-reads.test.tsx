@@ -484,7 +484,7 @@ test("the tab's Try again on a checkout that could not be read goes back to load
   expect(await slot.findByTestId("sc-failed")).toBeTruthy();
 });
 
-test("the Landed card's Retry checks again: no verdict, and no Settle anyway, until it answers", async () => {
+test("the Merged card's Retry checks again: no verdict, and no Settle anyway, until it answers", async () => {
   let answer: () => unknown = () => ({ ok: false, message: "GitHub said no.", away: false });
   const thread = { id: "thread-a", projectId: "p", archivedAt: null, workEnvironmentIds: [] };
   const slot = renderSourceControl(
@@ -500,7 +500,7 @@ test("the Landed card's Retry checks again: no verdict, and no Settle anyway, un
   );
   await slot.findByText("Couldn't check");
   answer = held;
-  fireEvent.click(slot.getByRole("button", { name: "Retry checking landed work" }));
+  fireEvent.click(slot.getByRole("button", { name: "Retry checking merged work" }));
   expect((await slot.findByLabelText("Checking")).className).toContain("animate-pulse");
   expect(slot.container.textContent).not.toMatch(/Couldn't check|GitHub said no/);
   for (const button of slot.queryAllByRole("button"))

@@ -45,6 +45,14 @@ const SENSOR_OPTIONS = { activationConstraint: { distance: DRAG_DISTANCE_PX } };
 /** Linear's rail: the neighbors slide and the icon settles at this pace. */
 const SLIDE = { duration: 150, easing: "ease" };
 const VERTICAL: Modifier[] = [({ transform }) => ({ ...transform, x: 0 })];
+/**
+ * dnd-kit takes where the lifted copy first appears for where the drag began, and adds the
+ * pointer's way to it. A quick drag's first moves can be part of that first render and would
+ * count twice, so the copy appears in its icon's place. It is measured and moved before a paint.
+ */
+const FROM_ITS_PLACE: Modifier[] = [
+  ({ transform, overlayNodeRect }) => (overlayNodeRect ? transform : { ...transform, x: 0, y: 0 }),
+];
 /** RailReorder has its own status line, which the keyboard uses too. */
 const quiet = () => undefined;
 const ACCESSIBILITY = {
@@ -191,7 +199,7 @@ export function RailReorder({
       <output className="sr-only">{status}</output>
       {createPortal(
         <div {...portalScope}>
-          <DragOverlay dropAnimation={reducedMotion ? null : SLIDE}>
+          <DragOverlay modifiers={FROM_ITS_PLACE} dropAnimation={reducedMotion ? null : SLIDE}>
             {lifted && (
               <div className="gtd-tile gtd-rail-lifted">
                 <NavigationIcon icon={lifted.icon} className="size-3.5" />

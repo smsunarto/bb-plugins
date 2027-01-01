@@ -80,6 +80,10 @@ const threadWorkSchema = z.object({
   behind: z.boolean().default(false),
   /** Branches of shared checkouts once matched to what it did: they stay its own. */
   own: z.array(ownBranchSchema).default([]),
+  /** PR identities confirmed at handoff, in merge order. */
+  deliveries: z.array(z.string()).optional(),
+  /** Branch and revision the parent sent to a Create PR child. */
+  publishing: z.array(z.string()).optional(),
   /** It showed a shared checkout before bb asked whose work was there, so a Change it remembers may be another's. */
   early: z.boolean().default(false),
 });

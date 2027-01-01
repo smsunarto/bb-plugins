@@ -5,7 +5,7 @@
  */
 import { posix } from "node:path";
 import { z } from "zod";
-import { madeByCommand } from "./git-commands.ts";
+import { madeByCommand, publications } from "./git-commands.ts";
 
 const names = z.array(z.string()).default([]);
 
@@ -15,10 +15,11 @@ export const didSchema = z.object({
   /** Short ids of the commits it made, as git printed them. */
   commits: names,
   branches: names,
+  publications: names,
 });
 export type Did = z.infer<typeof didSchema>;
 
-export const DID_NOTHING: Did = { files: [], commits: [], branches: [] };
+export const DID_NOTHING: Did = { files: [], commits: [], branches: [], publications: [] };
 
 /** The most of each kept for a thread: the latest say what its checkout can still hold. */
 const MAX_KEPT = 1_000;
@@ -72,6 +73,9 @@ type Added = Record<keyof Did, Set<string>>;
 /** Adds what one finished item did. An edit counts if it succeeded, a command for what git printed. */
 function addItem(added: Added, item: Item, folder: string): void {
   if (item.type === "commandExecution") {
+    if (item.status === "completed")
+      for (const ref of publications(item.command, item.aggregatedOutput ?? ""))
+        added.publications.add(ref);
     const made = madeByCommand(item.command, item.aggregatedOutput ?? "");
     for (const branch of made.branches) added.branches.add(branch);
     for (const id of made.commits) added.commits.add(id);
@@ -89,6 +93,7 @@ export function withEvents(did: Did, events: readonly LoggedEvent[], folder: str
     files: new Set(),
     commits: new Set(),
     branches: new Set(),
+    publications: new Set(),
   };
   for (const { type, data } of events) {
     if (type !== "item/completed" || !KINDS.has(itemType(data))) continue;
@@ -103,6 +108,7 @@ export function withEvents(did: Did, events: readonly LoggedEvent[], folder: str
     files: latest(did.files, added.files),
     commits: latest(did.commits, added.commits),
     branches: latest(did.branches, added.branches),
+    publications: latest(did.publications, added.publications),
   };
   const same = (Object.keys(next) as (keyof Did)[]).every((key) => next[key] === did[key]);
   return same ? did : next;

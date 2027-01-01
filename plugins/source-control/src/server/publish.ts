@@ -8,7 +8,7 @@
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { instructionFiles } from "@bb-plugins/instructions";
-import { describeProblem, findBranch, type Placement } from "../core/change.ts";
+import { changeKeyForBranch, describeProblem, findBranch, type Placement } from "../core/change.ts";
 import { message, type HostCalls } from "./host-calls.ts";
 import { fenced, quote } from "./change-home.ts";
 import { workingCheckout } from "./local-read.ts";
@@ -135,7 +135,7 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
     threadId: string,
     branchName: string,
     head: string,
-  ): { refused: string } | { refused: null; placement: Placement } {
+  ): { refused: string } | { refused: null; placement: Placement; key: string } {
     const at = workingCheckout(store, threadId);
     if (!at.ok) return { refused: at.problem.detail };
     const { placement } = at;
@@ -147,7 +147,11 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
       return { refused: "The branch changed since you looked. Review it and try again." };
     if (workspace.checkedOut !== branchName)
       return { refused: `${branchName} is no longer checked out here. Refresh and try again.` };
-    return { refused: null, placement };
+    return {
+      refused: null,
+      placement,
+      key: changeKeyForBranch(placement.hostId, workspace, branch),
+    };
   }
 
   async function spawn(threadId: string, placement: Placement, branch: string) {
@@ -199,7 +203,14 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
             if (running) return { ok: true, threadId: running.threadId };
             const refused = await deps.track(placement, branch);
             if (refused !== null) return { ok: false, message: refused };
-            return { ok: true, threadId: await spawn(threadId, placement, branch) };
+            const child = await spawn(threadId, placement, branch);
+            if (current.key.startsWith("gh:")) {
+              const prior = store.threadWork(threadId)?.publishing ?? [];
+              store.updateThreadWork(threadId, {
+                publishing: [...new Set([...prior, current.key + ":" + head])].slice(-25),
+              });
+            }
+            return { ok: true, threadId: child };
           } catch (error) {
             return { ok: false, message: message(error) };
           }

@@ -28,6 +28,8 @@ import { instructionFiles } from "@bb-plugins/instructions";
 import type { GroupEntry } from "../core/directive.ts";
 import type { TrackOwnName } from "./publish.ts";
 import { localMatch } from "./review-change.ts";
+import type { PrOwnership } from "./pr-ownership.ts";
+import { parsePrReference } from "../core/watch.ts";
 import type { Store } from "./store.ts";
 import { parseChangeKey, type ChangeDetail } from "../core/review.ts";
 import type { ChangeKey } from "../core/ids.ts";
@@ -111,6 +113,7 @@ async function prepare(
 }
 
 export function createShipGroup(deps: {
+  ownership: PrOwnership;
   bb: BbPluginApi;
   detail: (keys: readonly ChangeKey[]) => Readonly<Record<string, ChangeDetail>>;
   store: Store;
@@ -121,6 +124,20 @@ export function createShipGroup(deps: {
     entries: readonly GroupEntry[],
   ): Promise<{ ok: true } | { ok: false; message: string }> {
     const details = deps.detail(entries.map((entry) => entry.key));
+    const prs = entries.flatMap(({ key }) => {
+      const detail = details[key];
+      if (detail?.state !== "change" || detail.row.number === null) return [];
+      const ref = parsePrReference(detail.row.repo + "#" + detail.row.number);
+      return ref ? [{ ref, key }] : [];
+    });
+    if (prs.length) {
+      try {
+        await deps.ownership.refresh(threadId);
+        deps.ownership.check(threadId, prs);
+      } catch (error) {
+        return { ok: false, message: message(error) };
+      }
+    }
     // Every branch is prepared at once; one refusal sends nothing.
     const refusals = await Promise.all(
       entries.map((entry) => prepare(entry, details[entry.key], threadId, deps)),

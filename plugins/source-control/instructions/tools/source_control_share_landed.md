@@ -1,4 +1,4 @@
-Show the human a Landed card once this thread's work has merged or reached the default branch. The card lists what landed and has a **Settle thread** button that archives the thread. The tool also puts 🚀 in front of the thread title while everything the thread delivered has landed. For work that still needs review, write `::source-control` in your reply or use `source_control_share_change` instead.
+Show the human a Merged card once this thread's work has merged or reached the default branch. The card lists what landed and has a **Settle thread** button that archives the thread. The tool also puts 🚀 in front of the thread title while everything the thread delivered has landed. For work that still needs review, write `::source-control` in your reply or use `source_control_share_change` instead.
 
 CHOOSING BETWEEN A HAND-WRITTEN DIRECTIVE AND THIS TOOL
 
@@ -24,3 +24,8 @@ The first line is a `::source-control-landed` directive. Put it verbatim on its 
 
 SIDE EFFECTS AND RECOVERY
 GitHub is the source of truth: a pull request counts once it merged, and a commit once the default branch on GitHub contains it, so push before calling. The call fails when nothing listed has landed yet. It stops this thread's watches of the merged pull requests, since their merge is already handled. The call fails while this thread watches a pull request it does not list: list it, or stop the watch if it is not this thread's work. A call with work still open removes an earlier 🚀. Settling is the human's choice, made after reading your reply: do not archive the thread yourself unless the human asks for that in words in this thread. A Ship to main click, a merge, a 🚀 title or a saved memory is not that.
+
+Include every owned stack layer, bottom first. Omit PRs you only read,
+reviewed, commented on or mentioned. Before landing, register work you took
+over or delivered outside the log with `source_control_share_change` and
+`takeOver: true` on that target.

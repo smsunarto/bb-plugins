@@ -114,6 +114,7 @@ export function createOwnWork(deps: { bb: BbPluginApi; store: Store; share: Shar
   const longLogs = Semaphore.makeUnsafe(CONCURRENT_LONG_LOGS);
   /** Threads whose log was asked for since its last read began. */
   const asked = new Set<string>();
+  const includePRs = new Set<string>();
 
   const page = (threadId: string, after: number | null) =>
     Effect.tryPromise((signal) =>
@@ -172,7 +173,12 @@ export function createOwnWork(deps: { bb: BbPluginApi; store: Store; share: Shar
   };
 
   /** Reads this many pages of the log after what is stored, and stores what they said: all of it, or none. */
-  const readPages = Effect.fnUntraced(function* (threadId: string, folder: string, most: number) {
+  const readPages = Effect.fnUntraced(function* (
+    threadId: string,
+    folder: string,
+    most: number,
+    forPRs = false,
+  ) {
     const before = store.threadWork(threadId);
     let did = before?.did ?? DID_NOTHING;
     let seq = before?.seq ?? null;
@@ -186,12 +192,29 @@ export function createOwnWork(deps: { bb: BbPluginApi; store: Store; share: Shar
       seq = last;
       behind = events.length === PAGE;
     }
-    if (!folderOf(threadId)) return;
+    if (!folder) {
+      // A later placement must still see relative edits from these same events.
+      const prior = before?.did ?? DID_NOTHING;
+      store.updateThreadWork(threadId, { did: { ...prior, publications: did.publications } });
+      return;
+    }
+    if (!forPRs && !folderOf(threadId)) return;
     store.updateThreadWork(threadId, { did, seq, behind });
     keepOwn(threadId);
   });
 
   const readLog = Effect.fnUntraced(function* (threadId: string) {
+    // A managed checkout needs no log to identify its current branch. Sharing a
+    // stack still needs writes to other PRs and checkouts in the same thread.
+    if (includePRs.delete(threadId)) {
+      const where = store.placement(threadId);
+      const path = where?.state === "checkout" ? where.placement.path : "";
+      if (!path) return yield* longLogs.withPermit(readPages(threadId, path, Infinity, true));
+      do {
+        yield* longLogs.withPermit(readPages(threadId, path, PAGES_PER_READ, true));
+      } while (store.threadWork(threadId)?.behind);
+      return;
+    }
     let at = folderToRead(threadId);
     if (!at) return;
     yield* readPages(threadId, at.path, 1);
@@ -207,8 +230,9 @@ export function createOwnWork(deps: { bb: BbPluginApi; store: Store; share: Shar
      * meanwhile gets one more after it, for what was logged since it began.
      * Fails when bb cannot serve the log, keeping what was stored.
      */
-    catchUp: (threadId: string) =>
+    catchUp: (threadId: string, forPRs = false) =>
       Effect.suspend(() => {
+        if (forPRs) includePRs.add(threadId);
         asked.add(threadId);
         return share(
           `own-work:${threadId}`,
