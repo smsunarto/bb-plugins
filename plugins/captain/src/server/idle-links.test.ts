@@ -1,3 +1,4 @@
+import { fork, run as runEffect } from "../../test/run.ts";
 import { describe, expect, test } from "vite-plus/test";
 import { asksTag, notesTag } from "../contract/rpc.ts";
 import { createIdleLinker } from "./ship-links.ts";
@@ -37,7 +38,7 @@ function fixture() {
       throw new Error("SQLITE_BUSY");
     }
   };
-  f.link = createIdleLinker(
+  const link = createIdleLinker(
     {
       bb: {
         sdk: {
@@ -67,8 +68,9 @@ function fixture() {
       ship: { evict: (id: string) => f.evicted.push(id) },
       now: () => 1_000,
     } as never,
-    new AbortController().signal,
+    fork,
   );
+  f.link = (threadId) => runEffect(link(threadId));
   const run = (times = 1) => {
     const pending = Promise.all(Array.from({ length: times }, () => f.link("thr_cap")));
     f.release();

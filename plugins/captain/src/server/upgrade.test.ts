@@ -1,7 +1,9 @@
+import type { Database } from "./store/sql.ts";
+import { dumpRows, loadOldDatabase } from "../../test/old-database.ts";
 import { readFileSync } from "node:fs";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, onTestFinished, test } from "vite-plus/test";
-import type { NoteItem, AskItem } from "../contract/queue.ts";
+import type { NoteItem, AskItem } from "../core/queue.ts";
 import { uuid, V2Fake } from "../../test/tasks-v2-fake.ts";
 import {
   captainHost,
@@ -12,12 +14,8 @@ import {
   type FakeOptions,
 } from "../../test/test-host.ts";
 import plugin from "./server.ts";
-import type { Database } from "./store/migrations.ts";
 
-/*
- * Databases written by the last Captain that ran on local Tasks (b9eb54e457): `linear` had moved
- * its tasks to Linear and then worked there, and `local-tasks` never moved.
- */
+// The Captains and crew in the `linear` database; see `loadOldDatabase`.
 const CAPTAIN = "thr_captain2";
 const SHELVED = "thr_captain8";
 const [MOVED_CREW, NATIVE_CREW] = ["thr_crew10", "thr_crew17"];
@@ -27,21 +25,33 @@ const OLD_PAGE = "/plugins/scott-tasks/tasks/task/BBPLUGINS-1";
 const fixture = (name: string) =>
   readFileSync(new URL(`../../test/fixtures/${name}`, import.meta.url), "utf8");
 
-function load(db: Database, name: "linear" | "local-tasks"): void {
-  // Rows name tables the file makes further down.
-  db.pragma("foreign_keys = OFF");
-  db.exec(fixture(`${name}.sql`));
-  db.pragma("foreign_keys = ON");
-}
-
-/** Every row of every table, so nothing can go missing unseen. */
-function dump(db: Database): Record<string, unknown[]> {
-  const tables = db
-    .prepare<[], { name: string }>("SELECT name FROM sqlite_master WHERE type='table' ORDER BY 1")
-    .all();
-  return Object.fromEntries(
-    tables.map(({ name }) => [name, db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all()]),
+/**
+ * What the upgrade gives the rows of that database: an id of its own for each Captain, in every
+ * column that held its thread, and the tables no older build had.
+ */
+function withCaptainIds(before: ReturnType<typeof dumpRows>): Record<string, unknown[]> {
+  const captains = before["captains"] as { thread_id: string }[];
+  const keys = new Map(
+    captains.map(({ thread_id: id }) => [id, `cap_${id.slice("thr_".length)}`] as const),
   );
+  const rows = Object.entries(before).map(([table, all]) => [
+    table,
+    all.map(({ thread_id, captain_id, key, ...row }) => ({
+      ...row,
+      ...(thread_id === undefined
+        ? {}
+        : table === "captains"
+          ? { active_thread_id: thread_id, captain_id: keys.get(thread_id as string) }
+          : { thread_id }),
+      ...(captain_id === undefined
+        ? {}
+        : { captain_id: keys.get(captain_id as string) ?? captain_id }),
+      ...(key === undefined
+        ? {}
+        : { key: String(key).replace(/thr_[^:]+/u, (id) => keys.get(id) ?? id) }),
+    })),
+  ]);
+  return { ...Object.fromEntries(rows), captain_schema: [{ version: 1 }], crew_starts: [] };
 }
 
 /** What the fixture's own session had no reason to write: a review round, a saved ladder, a ship. */
@@ -67,15 +77,15 @@ function addSettledRows(db: Database): void {
 }
 
 async function upgraded() {
-  let before: ReturnType<typeof dump> = {};
+  let before: ReturnType<typeof dumpRows> = {};
   const host = await captainHost({
     v2: new V2Fake(),
     tasksDeadlineMs: 10_000,
     before(h) {
-      load(h.database(), "linear");
+      loadOldDatabase(h.database(), "linear");
       addSettledRows(h.database());
       for (const thread of JSON.parse(fixture("linear.json")).threads) h.addThread(thread);
-      before = dump(h.database());
+      before = dumpRows(h.database());
     },
   });
   return { host, before };
@@ -86,12 +96,12 @@ test("an install on Linear keeps every row through the upgrade and a second rest
   for (const table of ["captains", "asks", "notes", "issue_threads", "review_rounds", "routines"])
     expect(before[table]!.length, table).toBeGreaterThan(0);
   await runPasses(host);
-  // A table this version adds, and nothing else, differs.
-  Object.assign(before, { crew_starts: [] });
-  expect(dump(host.database())).toEqual(before);
+  const after = withCaptainIds(before);
+  expect(after["asks"]).toContainEqual(expect.objectContaining({ captain_id: "cap_captain2" }));
+  expect(dumpRows(host.database())).toEqual(after);
   await host.reload();
   await runPasses(host);
-  expect(dump(host.database())).toEqual(before);
+  expect(dumpRows(host.database())).toEqual(after);
   // Nor did the start tell anyone anything, or write to Linear.
   expect(host.sdkCalls("threads.send")).toEqual([]);
 });
@@ -167,8 +177,8 @@ test("an install still on local Tasks says it needs Linear and how to go on, and
   const host = createFakePluginHost({ pluginId: "captain" });
   let current = host;
   onTestFinished(() => current.harness.lifecycle.dispose());
-  load(host.bb.storage.database(), "local-tasks");
-  const before = dump(host.bb.storage.database());
+  loadOldDatabase(host.bb.storage.database(), "local-tasks");
+  const before = dumpRows(host.bb.storage.database());
   await plugin(host.bb);
   for (const restart of [false, true]) {
     if (restart) current = await current.harness.lifecycle.reload(plugin);
@@ -192,7 +202,7 @@ test("an install still on local Tasks says it needs Linear and how to go on, and
       fix: expect.stringContaining("b9eb54e457"),
     });
     await expect(behavior.callRpc("captains", {})).rejects.toThrow("needs Linear");
-    expect(dump(current.bb.storage.database())).toEqual(before);
+    expect(dumpRows(current.bb.storage.database())).toEqual(before);
   }
   // Nor does it touch anything else on this bb.
   expect(host.harness.inspection.sdk.calls).toEqual([]);

@@ -658,6 +658,17 @@ const LONG_AGO: Record<string, (page: Page, width: number) => Promise<unknown>> 
     await page.evaluate(() => window.captain.arriveLast());
     await shows(page, '[data-captain-item="ask:a5"]');
   },
+  "a composer that grew": (page) => composer(200)(page),
+  "a composer that grew and shrank": async (page) => {
+    await composer(260)(page);
+    await pass(page, 1000);
+    await composer(170)(page);
+  },
+  "a button that moved within its row": (page) =>
+    button(page, "Approve BBP-2").evaluate((each: HTMLElement) => {
+      each.style.position = "relative";
+      each.style.top = "6px";
+    }),
   "a list that scrolled": async (page, width) => {
     await page.setViewportSize({ width, height: 340 });
     await pass(page, 1000);
@@ -964,7 +975,7 @@ test(
       expect(frames, size).toBe(0);
       return timers;
     };
-    expect(await looks(), size).toBeLessThanOrEqual(10);
+    expect(await looks(), size).toBe(0);
     await paneShows(page, false);
     await pass(page, 300);
     expect(await looks(), `a hidden pane, ${size}`).toBe(0);
@@ -980,7 +991,7 @@ test(
     expect(await looks(), `all sent, ${size}`).toBe(0);
     await page.evaluate(() => window.captain.replace());
     await shows(page, '[data-captain-item="ask:a5"]');
-    expect(await looks(), `one more, ${size}`).toBeLessThanOrEqual(10);
+    expect(await looks(), `one more, ${size}`).toBeLessThanOrEqual(1);
     await mount(page, { ...PLANS, few: true }, "Approve BBP-1");
     if (page.viewportSize()!.width < 768) {
       for (const n of [1, 2])
@@ -1036,7 +1047,8 @@ test.each(BY)(
     await everywhere(async (page, size) => {
       await countLooks(page);
       await mount(page, PLANS, "Approve BBP-1");
-      expect((await looksIn(page, 1000)).reads, size).toBeGreaterThan(0);
+      await pass(page, 1000);
+      expect(await looksIn(page, 3000), `all stand still, ${size}`).toEqual(NONE);
       for (const round of [1, 2]) {
         // The browser tells of it, and nothing is read then either: the first look is the timer's.
         const told = (shown: boolean) => async () => {
@@ -1048,7 +1060,13 @@ test.each(BY)(
         const shows = await looksIn(page, told(true));
         expect(shows, `shows ${round}, ${size}`).toEqual({ reads: 0, timers: 1 });
         expect((await looksIn(page, 0)).reads, `shown ${round}, ${size}`).toBeGreaterThan(0);
-        expect((await looksIn(page, 1000)).timers, `on, ${size}`).toBeGreaterThanOrEqual(9);
+        await pass(page, 100);
+        expect(await looksIn(page, 3000), `on, ${size}`).toEqual(NONE);
+        const { reads, timers } = await looksIn(page, async () => {
+          await composer(round * 200)(page);
+          await pass(page, 1000);
+        });
+        expect([reads > 0, timers], `moved ${round}, ${size}`).toEqual([true, 1]);
       }
 
       // Nor as the page is left and come back to while the pane is hidden.
@@ -1065,11 +1083,11 @@ test.each(BY)(
 );
 
 test(
-  "a banner that is covered or out of view in part is looked at as before",
+  "a banner that is covered or out of view in part is looked at as it moves",
   everywhere(async (page, size) => {
     await countLooks(page);
     await mount(page, PLANS, "Approve BBP-1");
-    await page.evaluate(() => {
+    const by = await page.evaluate(() => {
       const cover = document.createElement("div");
       cover.style.cssText = "position: fixed; inset: 0 50% 0 0; background: black; z-index: 9";
       document.body.append(cover);
@@ -1077,9 +1095,17 @@ test(
       const row = document.querySelector("[data-captain-item]")!.getBoundingClientRect();
       const by = window.innerHeight - row.bottom;
       document.querySelector<HTMLElement>("body > div")!.style.transform = `translateY(${by}px)`;
+      return by;
     });
-    await pass(page, 100);
-    expect((await looksIn(page, 1000)).timers, size).toBeGreaterThanOrEqual(9);
+    await pass(page, 1000);
+    expect(await looksIn(page, 1000), size).toEqual(NONE);
+    const moved = await looksIn(page, async () => {
+      await page.evaluate((to) => {
+        document.querySelector<HTMLElement>("body > div")!.style.transform = `translateY(${to}px)`;
+      }, by - 40);
+      await pass(page, 1000);
+    });
+    expect([moved.reads > 0, moved.timers], size).toEqual([true, 1]);
   }),
 );
 

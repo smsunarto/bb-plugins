@@ -47,9 +47,11 @@
     "LICENSE"
   ],
   "dependencies": {
+    "@bb-plugins/effect-bridge": "workspace:*",
     "@bb-plugins/instructions": "workspace:*",
     "class-variance-authority": "catalog:",
     "clsx": "catalog:",
+    "effect": "catalog:",
     "tailwind-merge": "catalog:",
     "zod": "catalog:"
   },

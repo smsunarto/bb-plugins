@@ -1,3 +1,4 @@
+import { run as runEffect } from "../../test/run.ts";
 import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import * as fs from "node:fs";
 import { join } from "node:path";
@@ -24,6 +25,7 @@ import {
   writeDrive,
   type CaptainHost,
   type FakeOptions,
+  runPass,
 } from "../../test/test-host.ts";
 
 const NEW_PLUGINS = ["new", "--name", "Plugins", "--repo", "bb-plugins"];
@@ -207,7 +209,7 @@ describe("bb captain new", () => {
     expect(store.routinesOf(captainId)).toEqual([]);
 
     host.automations.down = false;
-    await host.server.routines.maintain();
+    await runEffect(host.server.routines.maintain());
     expect(seeded()).toEqual(DEFAULT_ROUTINES.map(() => true));
     expect(store.routinesOf(captainId).map((r) => r.name)).toEqual(
       DEFAULT_ROUTINES.map((s) => s.name),
@@ -470,7 +472,7 @@ describe("bb captain routine", () => {
       expectCliOk(await as(["ack", "routine", id, "--note", note, "--json"]));
     await host.reload();
     host.setNow(host.now() + 1e6);
-    await host.server.check.pass();
+    await runPass(host);
     expect(host.sent).toHaveLength(count);
     expect(host.server.store.pendingObligations(captainId, host.now())).toEqual([]);
     expect(host.server.store.routineRuns("r1")[0]).toMatchObject({
@@ -487,7 +489,7 @@ describe("bb captain routine", () => {
     expect(initial).toContain(run!.wakeId);
     await r(["update", "r1", "--name", "Changed"]);
     host.setNow(host.now() + 1e6);
-    await host.server.check.pass();
+    await runPass(host);
     const retry = () =>
       rpc("retryObligation", { captainId, obligationKind: "routine", obligationId: run!.wakeId });
     expect(await retry()).toBe(true);
@@ -550,7 +552,7 @@ describe("bb captain routine", () => {
     const run = host.server.store.routineRuns("r1")[0]!;
     expect(run.outcomeState).toBe("pending");
     host.setNow(run.at + OBLIGATION_OVERDUE_MS + 1);
-    await host.server.check.pass();
+    await runPass(host);
     expect(host.server.store.surfacedObligations(captainId, host.now())).toMatchObject([
       { kind: "routine", id: run.wakeId },
     ]);
@@ -635,7 +637,7 @@ describe("bb captain routine", () => {
     expect(host.sdkCalls("threads.queuedMessages.list")).toHaveLength(calls);
     host.busy.delete(captainId);
     host.setNow(1e6);
-    await host.server.check.pass();
+    await runPass(host);
     expect(host.server.store.surfacedObligations(captainId, host.now())).toEqual([]);
   });
   test("queue read failure leaves an uncertain wake pending", async () => {

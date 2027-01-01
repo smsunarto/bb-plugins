@@ -10,9 +10,10 @@ import {
 import type { Round } from "../store/rounds.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { isSafeRef } from "../ship-data.ts";
+import { isSafeRef } from "../../core/brief.ts";
 import { advanceRound, saveRound } from "../rounds.ts";
 import { refuseWith, render } from "../output.ts";
+import { call } from "../effects.ts";
 
 const text = z.string().trim().min(1);
 const severities = [
@@ -130,11 +131,13 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
             const baseline = options.baseline?.toString();
             if (baseline !== undefined && !isSafeRef(baseline))
               refuseWith("invalid review baseline", "pass --baseline <ref>");
-            r = await advanceRound(deps, captain, t, r, {
-              reason,
-              baseline,
-              afterAsk: options["after-ask"]?.toString(),
-            });
+            r = await deps.run(
+              advanceRound(deps, captain, t, r, {
+                reason,
+                baseline,
+                afterAsk: options["after-ask"]?.toString(),
+              }),
+            );
           } else if (action === "update") {
             if (options.head?.toLowerCase() !== r.currentSha)
               refuseWith("review head mismatch", "pass --head " + r.currentSha);
@@ -149,7 +152,7 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
             options.json,
           );
         };
-        return action === "show" ? execute() : deps.taskGuard(t.id, execute);
+        return action === "show" ? execute() : deps.run(deps.taskGuard(t.id, () => call(execute)));
       }),
   });
 }

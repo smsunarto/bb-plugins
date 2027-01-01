@@ -6,7 +6,7 @@ import { markPersonFacing } from "../audience.ts";
 import { readCallerFile, refuseCrew } from "../caller.ts";
 import { linearProblem, tasksBlocker } from "../crew.ts";
 import { DRIVE_FILES } from "../drive.ts";
-import { withCaptainLock } from "../deadline.ts";
+import { withCaptainLock } from "../locks.ts";
 import { refuse, Refusal, render, type Blocker } from "../output.ts";
 import type { Repo } from "../store.ts";
 import { resolveBbProject, type BbProject } from "../repos.ts";
@@ -19,6 +19,7 @@ import {
   type ProjectWithSources,
 } from "../captain-project.ts";
 import type { Captain } from "../registry.ts";
+import { call } from "../effects.ts";
 
 /** What starting a Captain asks for; without `promptFile` the first message is `first-turn`. */
 export type CaptainRequest = {
@@ -211,8 +212,10 @@ async function apply(deps: CommandDeps, planned: Plan): Promise<StartedCaptain> 
   const found = deps.registry.byName(planned.name);
   if (found === null) return applyTo(deps, planned, null);
   // Converging a live Captain writes its repos: one write at a time, as `repo add` and `remove`.
-  return withCaptainLock(found.threadId, async () =>
-    applyTo(deps, planned, deps.registry.get(found.threadId)),
+  return deps.run(
+    withCaptainLock(found.threadId, () =>
+      call(async () => applyTo(deps, planned, deps.registry.get(found.threadId))),
+    ),
   );
 }
 
@@ -225,11 +228,13 @@ async function finalizeCaptain(deps: CommandDeps, captain: Captain, isNew: boole
     await markPersonFacing(bb, captain.threadId),
     ...(isNew ? [await releaseFirstTurn(deps, captain.threadId)] : []),
   ].filter((w): w is string => w !== null);
-  const seeded = await deps.routines.seedDefaults({
-    threadId: captain.threadId,
-    name: captain.name,
-    homeProjectId: captain.homeProjectId,
-  });
+  const seeded = await deps.run(
+    deps.routines.seedDefaults({
+      threadId: captain.threadId,
+      name: captain.name,
+      homeProjectId: captain.homeProjectId,
+    }),
+  );
   return [...stepWarnings, ...seeded.warnings];
 }
 
@@ -240,7 +245,7 @@ async function applyTo(
 ): Promise<StartedCaptain> {
   // A rerun keeps the Captain's home: `switch-model --shared-project` moves one with its own project.
   const homeProjectId =
-    existing?.homeProjectId ?? (await ensureSharedProject(deps, planned.hostId));
+    existing?.homeProjectId ?? (await deps.run(ensureSharedProject(deps, planned.hostId)));
   const repos = new Map((existing?.repos ?? []).map((repo) => [repo.bbProjectId, repo]));
   for (const repo of planned.repos)
     if (!repos.has(repo.bbProjectId)) repos.set(repo.bbProjectId, repo);
@@ -259,10 +264,12 @@ async function applyTo(
   // Before the first turn is released: bb applies a project's folders when a turn starts.
   const setupWarnings = [
     ...createDriveFiles(deps, driveDir),
-    ...(await syncCaptainFolders(deps, captain, {
-      hostId: planned.hostId,
-      projects: planned.projects,
-    })),
+    ...(await deps.run(
+      syncCaptainFolders(deps, captain, {
+        hostId: planned.hostId,
+        projects: planned.projects,
+      }),
+    )),
   ];
   const warnings = [...setupWarnings, ...(await finalizeCaptain(deps, captain, existing === null))];
 
@@ -373,7 +380,7 @@ async function planRepos(
   }
   // A repo no team was found for starts unbound, unless there is no team at all to bind it to.
   if (!args.unbound && repos.some((repo) => repo.linearTeamId === null)) {
-    const problem = await linearProblem(deps.client);
+    const problem = await deps.run(linearProblem(deps.client));
     if (problem !== null) blockers.push(problem);
   }
   return repos;

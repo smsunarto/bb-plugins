@@ -4,12 +4,11 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { surface } from "@bb-plugins/ui/surface";
 import { cn } from "@bb-plugins/ui/utils";
-import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sdk/app";
-import { useMemo, type ComponentProps, type ReactNode } from "react";
-import type { QueueItem } from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
+import type { ComponentProps, ReactNode } from "react";
+import type { QueueItem } from "../core/queue.ts";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
-import { createKeyedStore } from "./collapsed-storage.ts";
+import { captainUi, useCaptainUi } from "./captain-ui.ts";
+import { useCaptainMutation } from "./rpc-hooks.ts";
 
 /** Shared touch-safe banner control surface classes (interactive + text-action press). */
 export const BANNER_CONTROL = cn(TAP, surface.bannerHover);
@@ -75,37 +74,17 @@ const DISMISS_FAILURE_MS = 10_000;
 /** One refused Dismiss: the item's name and the server's reason. */
 export type DismissRefusal = { key: string; label: string; reason: string };
 
-type DismissState = {
-  sending: ReadonlySet<string>;
-  /** What the server took off, for a page still showing one. */
-  gone: ReadonlySet<string>;
-  refused: readonly DismissRefusal[];
-};
-
-const EMPTY_DISMISS: DismissState = {
-  sending: new Set(),
-  gone: new Set(),
-  refused: [],
-};
-const dismissStore = createKeyedStore<DismissState>(EMPTY_DISMISS);
-const refusalTimers = new Map<string, number>();
-
-function setRefused(captainId: string, refused: readonly DismissRefusal[]): void {
-  window.clearTimeout(refusalTimers.get(captainId));
-  refusalTimers.delete(captainId);
-  dismissStore.update(captainId, (state) => ({ ...state, refused }));
-  if (refused.length === 0) return;
-  refusalTimers.set(
-    captainId,
-    window.setTimeout(() => setRefused(captainId, []), DISMISS_FAILURE_MS),
-  );
-}
-
-/** Clear in-flight keys and refusal notices between tests. */
-export function resetDismissals(): void {
-  for (const timer of refusalTimers.values()) window.clearTimeout(timer);
-  refusalTimers.clear();
-  dismissStore.clear();
+/** Says a refusal with the others on show, all of them for as long as the newest. */
+function sayRefused(captainId: string, notice: DismissRefusal): void {
+  const { refused, refusalTimer } = captainUi.get(captainId);
+  window.clearTimeout(refusalTimer);
+  captainUi.set(captainId, {
+    refused: [...refused, notice],
+    refusalTimer: window.setTimeout(
+      () => captainUi.set(captainId, { refused: [] }),
+      DISMISS_FAILURE_MS,
+    ),
+  });
 }
 
 /** The reads banner items come from. */
@@ -160,10 +139,9 @@ export const DismissButton = ({
   </BannerButton>
 );
 
-/** Hide in-flight items across every view, even if a read refreshes during the send. */
+/** Takes an item off every view at once. It stays off while reads refresh, unless the server refuses. */
 export function useDismiss(
   captainId: string,
-  items: readonly QueueItem[],
   {
     labelOf,
     refetch,
@@ -173,58 +151,40 @@ export function useDismiss(
     refetch: (read: ItemRead) => void;
   },
 ) {
-  // Keep `useRpcMutation` direct here rather than importing `rpc-hooks.ts`:
-  // Vitest loads `banner-dismiss.tsx` via `setupFiles` before test-file `vi.mock("@get-bb/plugin-sdk/app")`.
-  const dismissItem = useRpcMutation({
-    contract: captainContract,
-    method: "dismiss",
-    optimistic: ({ key }, cache) => {
-      const drop = <T extends QueueItem, C extends { items: T[] }>(c: C) => ({
-        ...c,
-        items: c.items.filter((item) => item.key !== key),
-      });
-      const read = readOf(key);
-      if (read === "asks") cache.update("asks", { captainId }, drop);
-      else if (read === "crew") cache.update("crew", { captainId }, drop);
-      else cache.update("notes", { captainId }, drop);
-    },
+  const dismissItem = useCaptainMutation("dismiss", ({ key }, cache) => {
+    const drop = <T extends QueueItem, C extends { items: T[] }>(c: C) => ({
+      ...c,
+      items: c.items.filter((item) => item.key !== key),
+    });
+    const read = readOf(key);
+    if (read === "asks") cache.update("asks", { captainId }, drop);
+    else if (read === "crew") cache.update("crew", { captainId }, drop);
+    else cache.update("notes", { captainId }, drop);
   });
-  const state = dismissStore.use(captainId);
-  const shown = useMemo(
-    () => (state.sending.size ? items.filter((item) => !state.sending.has(item.key)) : items),
-    [items, state.sending],
-  );
+  const refused = useCaptainUi(captainId, "refused");
   async function dismiss(item: QueueItem) {
     const { key } = item;
-    if (dismissStore.get(captainId).sending.has(key)) return;
-    dismissStore.update(captainId, (s) => ({
-      ...s,
-      sending: new Set(s.sending).add(key),
-      refused: s.refused.filter((notice) => notice.key !== key),
-    }));
+    if (dismissItem.pendingInputs.some((sent) => sent.key === key)) return;
+    const ui = captainUi.get(captainId);
+    captainUi.set(captainId, {
+      dismissed: new Set(ui.dismissed).add(key),
+      refused: ui.refused.filter((notice) => notice.key !== key),
+    });
     try {
       await dismissItem.mutate({
         captainId,
         key,
         ...(item.kind === "blocked" ? { threadId: item.threadId } : {}),
       });
-      dismissStore.update(captainId, (s) => ({ ...s, gone: new Set(s.gone).add(key) }));
     } catch (error) {
-      setRefused(captainId, [
-        ...dismissStore.get(captainId).refused,
-        { key, label: labelOf(item), reason: (error as Error).message },
-      ]);
+      const dismissed = new Set(captainUi.get(captainId).dismissed);
+      dismissed.delete(key);
+      captainUi.set(captainId, { dismissed });
+      sayRefused(captainId, { key, label: labelOf(item), reason: (error as Error).message });
       refetch(readOf(key));
-    } finally {
-      dismissStore.update(captainId, (s) => {
-        const sending = new Set(s.sending);
-        sending.delete(key);
-        return { ...s, sending };
-      });
     }
   }
-  const isDismissed = (key: string) => state.sending.has(key) || state.gone.has(key);
-  return { dismiss, isDismissed, refused: state.refused, shown };
+  return { dismiss, refused };
 }
 
 export const FOOT_BAR = cn(

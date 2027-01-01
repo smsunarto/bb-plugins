@@ -27,8 +27,8 @@ import {
   type RoutineAction,
   type RoutineRun,
   type RoutineView,
-} from "../contract/routines.ts";
-import { localDateTimeValue } from "../contract/snooze.ts";
+} from "../core/routines.ts";
+import { localDateTimeValue } from "../core/snooze.ts";
 import type { RoutineDraft, RoutinePreset, RoutineRow } from "../contract/rpc.ts";
 import { ErrorAlert, StillSkeleton, TapButton } from "./banner-dismiss.tsx";
 import { TAP, TOUCH_ROW as OPTION } from "./banner-tokens.ts";

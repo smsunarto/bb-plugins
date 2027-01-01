@@ -161,7 +161,7 @@ export function driveWriteCommand(deps: CommandDeps) {
           if (deps.registry.driveBaseline(captain.threadId) !== undefined) {
             deps.registry.setDriveBaseline(
               captain.threadId,
-              await driveSignature(deps, captain.threadId),
+              await deps.run(driveSignature(deps, captain.threadId)),
             );
           }
           deps.bb.rpc.experimental_invalidate([driveTag(captain.threadId)]);

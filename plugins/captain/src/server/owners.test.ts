@@ -8,6 +8,7 @@ import {
   expectCliRefused,
   newCaptain,
   sleep,
+  runPass,
 } from "../../test/test-host.ts";
 
 type Listing = { tasks: { key: string; status: string }[]; total: number };
@@ -149,7 +150,7 @@ test("a thread linked to an issue outside dispatch never becomes crew", async ()
   const task = host.addTask("BBP-77", { status: "in_progress" });
   host.addThread({ id: "thr_linked", parentThreadId: first, status: "idle", createdAt: 500 });
   host.attach(task.id, "thr_linked", "Implement");
-  await host.server.check.pass();
+  await runPass(host);
   await fail(first, ["tell", "BBP-77", "--message", "Hold on."], "BBP-77 has no live crew thread");
   expect(host.server.store.crewRole("thr_linked")).toBeNull();
   expect(await listed(first)).toEqual([]);

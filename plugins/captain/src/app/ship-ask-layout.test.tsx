@@ -3,7 +3,7 @@
 import { waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { surface } from "@bb-plugins/ui/surface";
-import type { ShipReviewResult, ShipSummary } from "../contract/ship.ts";
+import type { ShipReviewResult, ShipSummary } from "../core/ship.ts";
 import { shipAskTitle } from "./ship-ask.tsx";
 import * as A from "../../test/app-fixtures.ts";
 

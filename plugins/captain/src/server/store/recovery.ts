@@ -1,24 +1,10 @@
-import { ensureColumns, type Database } from "./migrations.ts";
-import { sqlOps } from "./references.ts";
+import { activeThread, sqlOps, type Database } from "./sql.ts";
 
 /**
  * What `bb captain maintenance recover` has sent, and the scheduled routines
- * maintenance made it miss. The `cutover_*` names are from the one-time move
- * to Linear, which made these tables; an install that moved keeps its rows.
+ * maintenance made it miss.
  */
 export function recoveryTables(db: Database) {
-  db.exec(`CREATE TABLE IF NOT EXISTS cutover_state(
- singleton INTEGER PRIMARY KEY CHECK(singleton=1), tasksMode TEXT NOT NULL DEFAULT 'v1',
- freeze_at INTEGER,phase TEXT NOT NULL DEFAULT 'initial',rollback_closed_at INTEGER,warnings TEXT NOT NULL DEFAULT '[]');
- INSERT OR IGNORE INTO cutover_state(singleton) VALUES(1);
- -- A build that still had local Tasks reads this row. It must never put an install on Linear back.
- UPDATE cutover_state SET tasksMode='v2',phase='applied' WHERE tasksMode<>'v2';
- CREATE TABLE IF NOT EXISTS cutover_recoveries(
- thread_id TEXT,kind TEXT,message TEXT,ack_at INTEGER,after_seq INTEGER NOT NULL DEFAULT -1,PRIMARY KEY(thread_id,kind));`);
-  ensureColumns(db, "cutover_recoveries", [
-    "after_seq INTEGER NOT NULL DEFAULT -1",
-    "prior_queued TEXT NOT NULL DEFAULT '[]'",
-  ]);
   const { run, get, all } = sqlOps(db);
   let busy = false;
   return {
@@ -59,21 +45,21 @@ export function recoveryTables(db: Database) {
           WHERE trigger='schedule' AND reason='Captain maintenance'
             AND at >= COALESCE((SELECT freeze_at FROM cutover_state),0) GROUP BY routine_id
         )
-        SELECT r.id,r.automation_id automationId,r.captain_id captainId,missedRunId
+        SELECT r.id,r.automation_id automationId,c.active_thread_id captainId,missedRunId
         FROM routines r JOIN missed ON missed.routine_id=r.id
-        JOIN captains c ON c.thread_id=r.captain_id
+        JOIN captains c ON c.captain_id=r.captain_id
         WHERE c.archived_at IS NULL AND r.automation_id IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM routine_runs later WHERE later.routine_id=r.id
             AND later.id>missedRunId AND later.status IN ('sent','queued'))
         AND NOT EXISTS (SELECT 1 FROM cutover_recoveries
-            WHERE thread_id=r.captain_id AND kind='routine:'||r.id||':'||missedRunId AND ack_at IS NOT NULL)`),
+            WHERE thread_id=c.active_thread_id AND kind='routine:'||r.id||':'||missedRunId AND ack_at IS NOT NULL)`),
     // A sent or queued run consumes a missed tick even if the process died before ack.
     ackConsumedSchedules: () =>
       run(
         `UPDATE cutover_recoveries SET ack_at=?
       WHERE ack_at IS NULL AND kind GLOB 'routine:*' AND EXISTS (
         SELECT 1 FROM routines r JOIN routine_runs missed ON missed.routine_id=r.id
-        WHERE r.captain_id=cutover_recoveries.thread_id
+        WHERE ${activeThread("r")}=cutover_recoveries.thread_id
           AND cutover_recoveries.kind='routine:'||r.id||':'||missed.id
           AND EXISTS (SELECT 1 FROM routine_runs later WHERE later.routine_id=r.id
             AND later.id>missed.id AND later.status IN ('sent','queued'))

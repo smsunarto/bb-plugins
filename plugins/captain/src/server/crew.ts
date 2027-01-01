@@ -2,14 +2,16 @@ import { problem } from "./native-snapshots.ts";
 import { projectId as nativeProjectId, unwrap } from "./native-bindings.ts";
 import { faultOf, type TasksClientV2 } from "./tasks-v2.ts";
 import { contract } from "./tasks-v2-contract.ts";
+import { Effect } from "effect";
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { type CrewState, crewTag } from "../contract/rpc.ts";
-import type { SecretRequestRef, SudoRequestRef } from "../contract/queue.ts";
-import { stripUnsafeText } from "../contract/link.ts";
-import { PLAN_MAX_BYTES } from "../contract/ask-answer.ts";
+import type { SecretRequestRef, SudoRequestRef } from "../core/queue.ts";
+import { stripUnsafeText } from "../core/link.ts";
+import { PLAN_MAX_BYTES } from "../core/ask-answer.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { createKeyedLock, mapLimit, withDeadline } from "./deadline.ts";
+import { call, within, type Work } from "./effects.ts";
+import { keyedLock } from "./locks.ts";
 import { roleLadder } from "./ladder.ts";
 import {
   CONTINUE_TOKEN,
@@ -18,9 +20,9 @@ import {
   withStopped,
   type ListedThread,
 } from "./stopped.ts";
-import { Refusal, refuseWith, type Blocker } from "./output.ts";
+import { Refusal, refusal, type Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
-import { parseDispatchRoles, parseRole, ROLE_SPECS, type Role } from "./roles.ts";
+import { parseDispatchRoles, parseRole, ROLE_SPECS, type Role } from "../core/roles.ts";
 import { NOTICE, type CrewRole, type CrewRule } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { TasksError, tasksFor, type TasksTask } from "./tasks-client.ts";
@@ -100,12 +102,6 @@ export const crewMetadataPayload = ({
   },
 });
 
-/** Run `read` at most once and share its promise with every caller. */
-export function memoOnce<T>(read: () => Promise<T>): () => Promise<T> {
-  let once: Promise<T> | undefined;
-  return () => (once ??= read());
-}
-
 /** The Captain repo a task belongs to: by its project, else by the team its key names. */
 export const findCaptainRepo = (
   captain: Pick<Captain, "repos" | "threadId">,
@@ -147,51 +143,45 @@ const PAGE = 200;
 const CREW_READ_DEADLINE_MS = 10_000;
 
 /** A Captain's live children, each marked when the user stopped it (`stopped.ts`). */
-export const listCrew = async (
+export const listCrew = Effect.fnUntraced(function* (
   bb: Pick<BbPluginApi, "sdk">,
   captainId: string,
-  signal?: AbortSignal,
-): Promise<ListedThread[]> =>
-  withStopped(bb, captainId, await listChildren(bb, captainId, false, signal), signal);
+) {
+  return yield* withStopped(bb, captainId, yield* listChildren(bb, captainId, false));
+});
 
 /** A Captain's children. Fetch small crews in one call. For a full page, pin membership before
  * reading the rest so changes in list order cannot shift a child past an offset. */
-export async function listChildren(
+export const listChildren = Effect.fnUntraced(function* (
   bb: Pick<BbPluginApi, "sdk">,
   captainId: string,
   archived: boolean,
-  signal?: AbortSignal,
-): Promise<ListedThread[]> {
+) {
   const read = (threadIds?: string[]) =>
-    withDeadline(
-      (sig) =>
-        bb.sdk.threads.list({
-          parentThreadId: captainId,
-          archived,
-          includeHidden: true,
-          limit: PAGE,
-          offset: 0,
-          ...(threadIds ? { threadIds } : {}),
-          signal: sig,
-        }),
-      CREW_READ_DEADLINE_MS,
-      signal,
-    );
-  const first = await read();
-  if (first.length < PAGE) return first;
-  const { threads } = await withDeadline(
-    (sig) =>
-      bb.sdk.threads.experimental_listDescendants({
-        threadIds: [captainId],
-        includeArchived: archived,
+    call((signal) =>
+      bb.sdk.threads.list({
+        parentThreadId: captainId,
+        archived,
         includeHidden: true,
-        signal: sig,
+        limit: PAGE,
+        offset: 0,
+        ...(threadIds ? { threadIds } : {}),
+        signal,
       }),
-    CREW_READ_DEADLINE_MS,
-    signal,
-  );
+    ).pipe(within(CREW_READ_DEADLINE_MS));
+  const first = yield* read();
+  if (first.length < PAGE) return first;
+  const { threads } = yield* call((signal) =>
+    bb.sdk.threads.experimental_listDescendants({
+      threadIds: [captainId],
+      includeArchived: archived,
+      includeHidden: true,
+      signal,
+    }),
+  ).pipe(within(CREW_READ_DEADLINE_MS));
   const family = threads.find((row) => row.threadId === captainId);
-  if (!family) throw new Error(`Could not confirm the children of ${captainId}`);
+  if (!family)
+    return yield* Effect.fail(new Error(`Could not confirm the children of ${captainId}`));
   const remaining = new Set(family.descendantIds);
   const children = first.filter((row) => remaining.delete(row.id));
   const ids = [...remaining];
@@ -199,51 +189,41 @@ export async function listChildren(
   const batches = Array.from({ length: Math.ceil(ids.length / PAGE) }, (_, index) =>
     ids.slice(index * PAGE, (index + 1) * PAGE),
   );
-  const pages = await mapLimit(batches, 3, read, signal);
-  signal?.throwIfAborted();
+  const pages = yield* Effect.forEach(batches, (batch) => read(batch), { concurrency: 3 });
   for (const page of pages) {
     for (const row of page) if (remaining.delete(row.id)) children.push(row);
   }
   return children;
-}
+});
 
 /** Batch-read Captain's `pluginMetadata.crew` for `threadIds`, ignoring threads stamped for another Captain. */
-export async function listCrewMetadata(
+export const listCrewMetadata = Effect.fnUntraced(function* (
   bb: Pick<BbPluginApi, "sdk">,
   captainId: string,
   threadIds: readonly string[],
-  signal?: AbortSignal,
-): Promise<Map<string, CrewMetadata>> {
+) {
   const byThread = new Map<string, CrewMetadata>();
-  for (const row of await rawCrewMetadata(bb, threadIds, signal)) {
+  for (const row of yield* rawCrewMetadata(bb, threadIds)) {
     const parsed = parseCrewMetadata(row.metadata);
     if (parsed !== null && parsed.captainId === captainId) byThread.set(row.threadId, parsed);
   }
   return byThread;
-}
+});
 
-export async function rawCrewMetadata(
+export const rawCrewMetadata = Effect.fnUntraced(function* (
   bb: Pick<BbPluginApi, "sdk">,
   threadIds: readonly string[],
-  signal?: AbortSignal,
 ) {
   const rows = [];
   for (let start = 0; start < threadIds.length; start += PAGE) {
-    signal?.throwIfAborted();
     const slice = threadIds.slice(start, start + PAGE);
-    const { threads } = await withDeadline(
-      (sig) =>
-        bb.sdk.threads.experimental_listPluginMetadata({
-          threadIds: slice,
-          signal: sig,
-        }),
-      CREW_READ_DEADLINE_MS,
-      signal,
-    );
+    const { threads } = yield* call((signal) =>
+      bb.sdk.threads.experimental_listPluginMetadata({ threadIds: slice, signal }),
+    ).pipe(within(CREW_READ_DEADLINE_MS));
     rows.push(...threads);
   }
   return rows;
-}
+});
 
 /** Join threads with their task rows, Captain metadata, and role. Threads on no task keep empty `rows`. */
 export function joinCrew(
@@ -297,19 +277,18 @@ export function joinCrew(
 }
 
 /** The Captain's live crew: one `threads.list` walk, plus the crew rows and metadata in parallel. */
-export async function readCrew(
+export const readCrew = Effect.fnUntraced(function* (
   deps: Pick<CommandDeps, "store" | "issues"> & { bb: Pick<BbPluginApi, "sdk"> },
   captainId: string,
-  signal?: AbortSignal,
-): Promise<CrewThread[]> {
-  const threads = await listCrew(deps.bb, captainId, signal);
+) {
+  const threads = yield* listCrew(deps.bb, captainId);
   const ids = threads.map((thread) => thread.id);
-  const [rows, metaByThread] = await Promise.all([
-    deps.issues.read(ids, captainId, signal),
-    listCrewMetadata(deps.bb, captainId, ids, signal),
-  ]);
+  const [rows, metaByThread] = yield* Effect.all(
+    [deps.issues.read(ids, captainId), listCrewMetadata(deps.bb, captainId, ids)],
+    { concurrency: "unbounded" },
+  );
   return joinCrew(deps, threads, rows, metaByThread);
-}
+});
 
 /** Live statuses of a thread still at work on its task, as Tasks names them. */
 export const LIVE_STATUSES: ReadonlySet<string> = new Set(["starting", "working", "idle"]);
@@ -442,32 +421,30 @@ export function tasksBlocker(error: TasksError): Blocker {
 }
 
 /** What keeps Captain from its tasks in Linear and how to fix it, or null when nothing does. */
-export async function linearProblem(client: TasksClientV2): Promise<Blocker | null> {
-  try {
-    const { items } = unwrap(
-      await client.listTeams(contract.listTeams.input.parse({ bbProjectId: "captain", limit: 1 })),
-    );
-    return items.length > 0
-      ? null
-      : {
-          reason: `${NEEDS}, and Linear grants bb no team`,
-          fix: "run bb linear install and allow at least one team",
-        };
-  } catch (error) {
-    if (error instanceof TasksError) return tasksBlocker(error);
-    throw error;
-  }
-}
+export const linearProblem = (client: TasksClientV2): Work<Blocker | null> =>
+  call(() =>
+    client
+      .listTeams(contract.listTeams.input.parse({ bbProjectId: "captain", limit: 1 }))
+      .then(unwrap),
+  ).pipe(
+    Effect.map(({ items }) =>
+      items.length > 0
+        ? null
+        : {
+            reason: `${NEEDS}, and Linear grants bb no team`,
+            fix: "run bb linear install and allow at least one team",
+          },
+    ),
+    Effect.catchIf(isTasksError, (error) => Effect.succeed(tasksBlocker(error))),
+  );
 
-/** Run a Tasks read; a Tasks failure becomes a whole-command refusal. */
-export async function tasksOrRefuse<T>(read: () => Promise<T>): Promise<T> {
-  try {
-    return await read();
-  } catch (error) {
-    if (error instanceof TasksError) throw new Refusal([tasksBlocker(error)]);
-    throw error;
-  }
-}
+export const isTasksError = (error: unknown): error is TasksError => error instanceof TasksError;
+
+/** A Tasks failure in `read` becomes a whole-command refusal. */
+export const tasksOrRefuse = <A, E>(read: Effect.Effect<A, E>): Effect.Effect<A, E | Refusal> =>
+  Effect.mapError(read, (error) =>
+    isTasksError(error) ? new Refusal([tasksBlocker(error)]) : error,
+  );
 
 /** A task key's project prefix: keys are `<PREFIX>-<number>` and prefixes hold no dash. */
 export const taskPrefix = (key: string): string => key.slice(0, key.lastIndexOf("-"));
@@ -530,13 +507,13 @@ export function unboundTeam(
   };
 }
 
-export async function resolveTask(
+export const resolveTask = Effect.fnUntraced(function* (
   deps: Pick<CommandDeps, "tasks" | "store">,
   captain: Captain,
   address: string,
   issue?: string,
   allowTransfer = false,
-): Promise<{ task: TasksTask } | { blocker: Blocker }> {
+) {
   const fail = (reason: string, fix: string) => ({ blocker: { reason, fix } });
   const key = address.trim().toUpperCase();
   const client = tasksFor(deps.tasks, captain.threadId);
@@ -545,21 +522,24 @@ export async function resolveTask(
   if (!key && issue === undefined)
     return fail("missing task", "provide a task key or --issue <uuid>");
   const team = taskPrefix(key);
-  const read = issue !== undefined ? client.getTask(issue) : client.getTaskByKey(key);
-  const task = await read.catch((error: unknown) => {
-    // Read after the failure: the lookup itself may have learned a renamed team's key.
-    const isBound = captain.repos.some((repo) => repo.linearTeamKey === team);
-    const unbound = error instanceof TasksError && problem(error) === "unbound" && !isBound;
-    const blocker = unbound && unboundTeam(deps.store, captain, team);
-    throw blocker ? new Refusal([blocker]) : error;
-  });
+  const task = yield* call(() =>
+    issue !== undefined ? client.getTask(issue) : client.getTaskByKey(key),
+  ).pipe(
+    Effect.mapError((error) => {
+      // Read after the failure: the lookup itself may have learned a renamed team's key.
+      const isBound = captain.repos.some((repo) => repo.linearTeamKey === team);
+      const unbound = isTasksError(error) && problem(error) === "unbound" && !isBound;
+      const blocker = unbound && unboundTeam(deps.store, captain, team);
+      return blocker ? new Refusal([blocker]) : error;
+    }),
+  );
   if (issue !== undefined && (!task || task.id !== issue || (key && task.key !== key)))
     return fail("key and --issue do not match", "use the current identifier");
   if (task === null)
     return fail(`no task ${key}`, "bb captain repo list, then bb tasks list --project <team>");
   const elsewhere = allowTransfer ? null : ownedElsewhere(deps.store, captain.threadId, task.id);
   return elsewhere ? { blocker: elsewhere } : { task };
-}
+});
 
 /** The refusal to work on a task that another live Captain owns, else null. */
 export function ownedElsewhere(
@@ -618,28 +598,28 @@ export function validateRungAndRoles(
 }
 
 /** Read a Captain's crew and resolve every task key in parallel, turning `TasksError` into a blocker. */
-export async function readCrewAndTasks(
+export const readCrewAndTasks = (
   deps: Pick<CommandDeps, "bb" | "store" | "issues" | "tasks">,
   captain: Captain,
   uniqueKeys: readonly string[],
   issue?: string,
   allowTransfer = false,
-): Promise<{ crew: CrewThread[]; tasks: TasksTask[] } | { blockers: Blocker[] }> {
-  try {
-    const resolved = await Promise.all(
-      uniqueKeys.map((key) => resolveTask(deps, captain, key, issue, allowTransfer)),
+): Work<{ blockers: Blocker[] } | { crew: CrewThread[]; tasks: TasksTask[] }> =>
+  Effect.gen(function* () {
+    const resolved = yield* Effect.forEach(
+      uniqueKeys,
+      (key) => resolveTask(deps, captain, key, issue, allowTransfer),
+      { concurrency: "unbounded" },
     );
     const keyBlockers = resolved.flatMap((entry) => ("blocker" in entry ? [entry.blocker] : []));
     if (keyBlockers.length > 0) return { blockers: keyBlockers };
     return {
-      crew: await readCrew(deps, captain.threadId),
+      crew: yield* readCrew(deps, captain.threadId),
       tasks: resolved.flatMap((entry) => ("task" in entry ? [entry.task] : [])),
     };
-  } catch (error) {
-    if (error instanceof TasksError) return { blockers: [tasksBlocker(error)] };
-    throw error;
-  }
-}
+  }).pipe(
+    Effect.catchIf(isTasksError, (error) => Effect.succeed({ blockers: [tasksBlocker(error)] })),
+  );
 
 /**
  * Send one message into a thread, steering a running turn or starting one.
@@ -648,21 +628,23 @@ export async function readCrewAndTasks(
  * thread, as `bb thread tell` does. `null` sends it as the user's own, for
  * wakes into the Captain thread itself.
  */
-export async function steer(
+export const steer = Effect.fnUntraced(function* (
   bb: Pick<BbPluginApi, "sdk">,
   threadId: string,
   text: string,
   senderThreadId: string | null,
-): Promise<{ queued: boolean }> {
-  const result = await bb.sdk.threads.send({
-    threadId,
-    input: [{ type: "text", text, mentions: [] }],
-    mode: "steer-if-active",
-    // bb's schema takes a string or no key; it rejects null.
-    ...(senderThreadId === null ? {} : { senderThreadId }),
-  });
+) {
+  const result = yield* call(() =>
+    bb.sdk.threads.send({
+      threadId,
+      input: [{ type: "text", text, mentions: [] }],
+      mode: "steer-if-active",
+      // bb's schema takes a string or no key; it rejects null.
+      ...(senderThreadId === null ? {} : { senderThreadId }),
+    }),
+  );
   return { queued: result.delivery === "queued" };
-}
+});
 
 /** A rule as one CREW.md list item; later lines indent under the dash. */
 export const ruleLine = (text: string): string => `- ${text.replace(/\n/gu, "\n  ")}`;
@@ -677,13 +659,13 @@ export const ruleLine = (text: string): string => `- ${text.replace(/\n/gu, "\n 
  * a Continue, and puts the rules below the body.
  * Resolves to how many rules the block carried, and whether bb queued the message.
  */
-export async function steerCrew(
+export const steerCrew = Effect.fnUntraced(function* (
   deps: Pick<CommandDeps, "bb" | "store" | "files">,
   captain: Pick<Captain, "threadId" | "name">,
   threadId: string,
   body: string,
   options: { told?: CrewRule | undefined; asUser?: boolean; asContinue?: boolean } = {},
-): Promise<{ rules: number; queued: boolean }> {
+) {
   const { told, asUser = false, asContinue = false } = options;
   const unseen = deps.store
     .unseenRules(captain.threadId, threadId)
@@ -699,11 +681,11 @@ export async function steerCrew(
         ];
   const parts = asContinue ? [`${CONTINUE_TOKEN} ${body}`, ...rules] : [...rules, body];
   const text = parts.join("\n\n---\n\n");
-  const { queued } = await steer(deps.bb, threadId, text, asUser ? null : captain.threadId);
+  const { queued } = yield* steer(deps.bb, threadId, text, asUser ? null : captain.threadId);
   // The highest id this send carried, not the newest now: a rule added meanwhile stays unseen.
   deps.store.markRulesSeen(threadId, Math.max(told?.id ?? 0, ...unseen.map((rule) => rule.id)));
   return { rules: unseen.length, queued };
-}
+});
 
 /**
  * A message sent now owes a report from now, which the lists show: the refresh its send made may
@@ -748,7 +730,7 @@ function writeReportDue(
   if (wrote) recordCrewTasks(deps, captainId, member.rows);
 }
 
-const continues = createKeyedLock();
+const continues = keyedLock();
 /** `queued`: bb holds it, as while the stop settles or the machine is away. `already`: not stopped now. */
 export type Continued = "continued" | "queued" | "already";
 
@@ -757,47 +739,50 @@ export type Continued = "continued" | "queued" | "already";
  * at a time per thread: a second press, from this window or another, finds the
  * first one queued or the thread asked for a turn, and sends nothing.
  */
-export function continueStopped(
+export const continueStopped = (
   deps: Pick<CommandDeps, "bb" | "store" | "files" | "now">,
   captain: Pick<Captain, "threadId" | "name">,
   threadId: string,
   { message = "", member, asUser }: { message?: string; member?: CrewThread; asUser?: boolean },
-): Promise<{ state: Continued; sent: boolean }> {
-  return continues(threadId, async () => {
-    // The queue first: a message leaves it only for the turn the event log then shows.
-    const rows = await withDeadline(
-      (signal) => deps.bb.sdk.threads.queuedMessages.list({ threadId, signal }),
-      CREW_READ_DEADLINE_MS,
-    );
-    if (rows.some(isQueuedContinue)) return { state: "queued", sent: false };
-    if (!(await readStopped(deps.bb, threadId))) return { state: "already", sent: false };
-    const body = message || deps.files.read("continue");
-    const { queued } = await steerCrew(deps, captain, threadId, body, { asUser, asContinue: true });
-    markReportDue(deps, captain.threadId, threadId, member);
-    return { state: queued ? "queued" : "continued", sent: true };
-  });
-}
+): Work<{ state: Continued; sent: boolean }> =>
+  continues(
+    threadId,
+    Effect.fnUntraced(function* () {
+      // The queue first: a message leaves it only for the turn the event log then shows.
+      const rows = yield* call((signal) =>
+        deps.bb.sdk.threads.queuedMessages.list({ threadId, signal }),
+      ).pipe(within(CREW_READ_DEADLINE_MS));
+      if (rows.some(isQueuedContinue)) return { state: "queued", sent: false };
+      if (!(yield* readStopped(deps.bb, threadId))) return { state: "already", sent: false };
+      const body = message || deps.files.read("continue");
+      const { queued } = yield* steerCrew(deps, captain, threadId, body, {
+        asUser,
+        asContinue: true,
+      });
+      markReportDue(deps, captain.threadId, threadId, member);
+      return { state: queued ? "queued" : "continued", sent: true };
+    }),
+  );
 
 /** The user's Continue on a crew thread they stopped. */
-export async function continueCrew(
+export const continueCrew = Effect.fnUntraced(function* (
   deps: Pick<CommandDeps, "bb" | "store" | "files" | "registry" | "now" | "issues">,
   threadId: string,
-): Promise<{ state: Continued }> {
-  const thread = await withDeadline(
-    (signal) => deps.bb.sdk.threads.get({ threadId, signal }),
-    CREW_READ_DEADLINE_MS,
+) {
+  const thread = yield* call((signal) => deps.bb.sdk.threads.get({ threadId, signal })).pipe(
+    within(CREW_READ_DEADLINE_MS),
   );
   const captain = deps.registry.get(thread.parentThreadId ?? "");
   if (captain === null || thread.archivedAt !== null)
-    refuseWith(`${threadId} is not live crew`, "open it and send it a message");
+    return yield* refusal(`${threadId} is not live crew`, "open it and send it a message");
   // Only crew with no record yet needs its task and preset read, to start one.
   const member =
     deps.store.crewRole(threadId) === null
-      ? (await readCrew(deps, captain.threadId)).find((m) => m.thread.id === threadId)
+      ? (yield* readCrew(deps, captain.threadId)).find((m) => m.thread.id === threadId)
       : undefined;
-  const { state } = await continueStopped(deps, captain, threadId, { member, asUser: true });
+  const { state } = yield* continueStopped(deps, captain, threadId, { member, asUser: true });
   return { state };
-}
+});
 
 /** bb statuses of a thread with a turn running or about to run. */
 const ACTIVE_THREAD_STATUSES = new Set(["active", "starting", "pending", "stopping"]);
@@ -960,46 +945,35 @@ function toPendingInteraction(interaction: Interaction): Pending {
 
 /**
  * Pending interactions of the blocked threads, one call each, in parallel.
- * Each call ends within `INTERACTIONS_READ_MS` or when `signal` aborts, so a
- * thread whose list hangs reads as unreadable and holds no other thread back.
+ * Each call ends within `INTERACTIONS_READ_MS`, so a thread whose list hangs
+ * reads as unreadable and holds no other thread back.
  */
-export async function readInteractions(
+export const readInteractions = (
   deps: Pick<CommandDeps, "bb" | "now">,
   threadIds: readonly string[],
-  signal?: AbortSignal,
-): Promise<Map<string, Pending[]>> {
-  return new Map(
-    await Promise.all(
-      threadIds.map(async (threadId): Promise<[string, Pending[]]> => {
-        try {
-          const list = await withDeadline(
-            (sig) => deps.bb.sdk.threads.interactions.list({ threadId, signal: sig }),
-            INTERACTIONS_READ_MS,
-            signal,
-          );
-          return [
-            threadId,
-            list
-              .filter((interaction) => interaction.status === "pending")
-              .map(toPendingInteraction),
-          ];
-        } catch (error) {
-          return [
-            threadId,
-            [
-              {
-                id: threadId,
-                kind: "unknown",
-                note: `interactions unreadable: ${(error as Error).message}`,
-                createdAt: deps.now(),
-              },
-            ],
-          ];
-        }
-      }),
-    ),
-  );
-}
+): Effect.Effect<Map<string, Pending[]>> =>
+  Effect.forEach(
+    threadIds,
+    (threadId) =>
+      call((signal) => deps.bb.sdk.threads.interactions.list({ threadId, signal })).pipe(
+        within(INTERACTIONS_READ_MS),
+        Effect.map((list) =>
+          list.filter((interaction) => interaction.status === "pending").map(toPendingInteraction),
+        ),
+        Effect.catch((error) =>
+          Effect.succeed<Pending[]>([
+            {
+              id: threadId,
+              kind: "unknown",
+              note: `interactions unreadable: ${error.message}`,
+              createdAt: deps.now(),
+            },
+          ]),
+        ),
+        Effect.map((pending) => [threadId, pending] as const),
+      ),
+    { concurrency: "unbounded" },
+  ).pipe(Effect.map((entries) => new Map(entries)));
 
 /** One short line for a pending interaction, such as `approval: command` or a form's title. */
 export function describeInteraction(interaction: Interaction): string {

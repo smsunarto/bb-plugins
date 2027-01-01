@@ -1,9 +1,10 @@
+import { run } from "../../test/run.ts";
 import { problem } from "./native-snapshots.ts";
 import { TasksError } from "./tasks-client.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
-import { crewSpawns, pendingInteraction, seedIssueThread } from "../../test/test-host.ts";
+import { crewSpawns, pendingInteraction, seedIssueThread, runPass } from "../../test/test-host.ts";
 import {
   otherScope,
   refusal,
@@ -13,8 +14,8 @@ import {
   uuid,
   v2Session,
 } from "../../test/tasks-v2-fake.ts";
-import { buildReviewLink } from "../contract/ship.ts";
-import { linearUrl } from "../contract/task-url.ts";
+import { buildReviewLink } from "../core/ship.ts";
+import { linearUrl } from "../core/task-url.ts";
 import { retryReports } from "./reports.ts";
 import { encodeCursor } from "./status.ts";
 
@@ -382,7 +383,7 @@ test("reject unsafe Linear URLs and never fabricate missing native review links"
 test("without a Linear attachment the local thread retains its parent, verdict and report times", async () => {
   const { v2, dispatch, ok, store, captainId, host } = await setup();
   const thread = await dispatch("BBP-4");
-  const read = () => host.server.issues.read([thread], captainId);
+  const read = () => run(host.server.issues.read([thread], captainId));
   const time = Date.UTC(2031, 0, 1);
   const stamp = (n: number) => new Date(time + n).toISOString();
   Object.assign(
@@ -427,7 +428,8 @@ test("confirmed report retries once to its target with the stored text, mileston
   const [pending] = store.dueReports(Number.MAX_SAFE_INTEGER, 10);
   expect(pending?.wakeText).toContain("Final: sent");
   host.sendFails.delete(captainId);
-  const retry = () => retryReports({ bb: host.bb, store, now: () => pending!.nextAttemptAt! + 1 });
+  const retry = () =>
+    run(retryReports({ bb: host.bb, store, now: () => pending!.nextAttemptAt! + 1 }));
   await Promise.all([retry(), retry()]);
   expect(
     host.sent.filter((m) => m.threadId === captainId && m.text === pending!.wakeText),
@@ -481,7 +483,9 @@ test("a stale partial snapshot displays available facts without dropping local b
     truncated: true,
     items: [{ id: uuid(3) }],
   });
-  expect(await host.server.issues.read([thread], captainId)).toMatchObject([{ threadId: thread }]);
+  expect(await run(host.server.issues.read([thread], captainId))).toMatchObject([
+    { threadId: thread },
+  ]);
   expect(store.issueThreadsOf([thread])).toEqual(before);
 });
 
@@ -564,7 +568,7 @@ test("repeated reads share overflow parent", async () => {
   await watchRpc(async () => {
     v2.calls = [];
     for (let i = 0; i < 3; i++)
-      expect((await host.server.issues.read([thread], captainId))[0]?.parentTask).toBeTruthy();
+      expect((await run(host.server.issues.read([thread], captainId)))[0]?.parentTask).toBeTruthy();
     expect(v2.calls).not.toContain("v2ListTeams");
     expect(v2.calls).not.toContain("v2GetStateMap");
     expect(v2.callsOf("v2GetTask")).toHaveLength(1);
@@ -828,7 +832,7 @@ test("unwatched issues.read batches missing bindings in chunks of 50 without get
   }
   v2.links = [];
   v2.calls = [];
-  const rows = await host.server.issues.read(threadIds, captainId);
+  const rows = await run(host.server.issues.read(threadIds, captainId));
   expect(rows).toHaveLength(60);
   expect(v2.callsOf("v2GetTask")).toHaveLength(0);
   expect(v2.callsOf("v2ListTasks")).toHaveLength(2);
@@ -836,7 +840,7 @@ test("unwatched issues.read batches missing bindings in chunks of 50 without get
   // Warming degrades cleanly without hammering v2GetTask.
   v2.calls = [];
   v2.fail("v2ListTasks", "warming");
-  const warmingRows = await host.server.issues.read(threadIds, captainId);
+  const warmingRows = await run(host.server.issues.read(threadIds, captainId));
   expect(warmingRows).toEqual([]);
   expect(v2.callsOf("v2GetTask")).toHaveLength(0);
 });
@@ -848,15 +852,15 @@ test("repeated background check passes reuse watchBinding instead of tearing dow
   v2.hang("v2WatchChanges");
   v2.calls = [];
 
-  await host.server.check.pass();
+  await runPass(host);
   const teamsAfterFirst = v2.callsOf("v2ListTeams").length;
   const mapsAfterFirst = v2.callsOf("v2GetStateMap").length;
   expect(teamsAfterFirst).toBeLessThanOrEqual(1);
   expect(mapsAfterFirst).toBeLessThanOrEqual(1);
 
   // Subsequent passes reuse the active watch with zero new validation or team scans.
-  await host.server.check.pass();
-  await host.server.check.pass();
+  await runPass(host);
+  await runPass(host);
   expect(v2.callsOf("v2ListTeams")).toHaveLength(teamsAfterFirst);
   expect(v2.callsOf("v2GetStateMap")).toHaveLength(mapsAfterFirst);
   expect(v2.callsOf("v2ListTasks")).toHaveLength(1);

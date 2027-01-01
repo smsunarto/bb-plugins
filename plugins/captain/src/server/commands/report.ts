@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { declarations, readReport } from "../report-files.ts";
+import { call } from "../effects.ts";
 
 import { ISSUE_OPTION, JSON_OPTION, textOption, type CommandDeps } from "./deps.ts";
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
@@ -24,7 +25,7 @@ import {
   wakeLine,
 } from "../reports.ts";
 import type { ReportDelivery } from "../store.ts";
-import { errorMessage } from "../deadline.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { problem } from "../native-snapshots.ts";
 import { crewBindings, settle } from "../starts.ts";
 import { tasksFor, TasksError, type TasksTask } from "../tasks-client.ts";
@@ -214,7 +215,7 @@ async function reportedTask(
 ): Promise<Pick<BoundCrew, "task" | "outage">> {
   const { threadId: captainId } = captain;
   try {
-    const resolved = await resolveTask(deps, captain, key, issue);
+    const resolved = await deps.run(resolveTask(deps, captain, key, issue));
     if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
     return { task: resolved.task, outage: null };
   } catch (error) {
@@ -253,13 +254,15 @@ async function boundCrew(
   const { captain, crew } = acting;
   if (!crew) throw refuse(`${threadId} is the ${captain.name} Captain; only its crew ${posts}`);
   // The thread's own crew stamp is the binding; a bare Tasks attachment grants nothing.
-  const meta = (await listCrewMetadata(deps.bb, captain.threadId, [threadId])).get(threadId);
+  const meta = (await deps.run(listCrewMetadata(deps.bb, captain.threadId, [threadId]))).get(
+    threadId,
+  );
   if (meta === undefined) throw refuse(`${threadId} is not crew of the ${captain.name} Captain`);
   // It can report before Captain has seen it, when bb's answer to the spawn is late or lost.
   const start = meta.start === undefined ? null : deps.store.crewStart(meta.start);
   if (start?.captainId === captain.threadId) {
     await deps
-      .taskGuard(start.taskId, () => settle(deps, start.id, { wake: true }))
+      .run(deps.taskGuard(start.taskId, () => settle(deps, start.id, { wake: true })))
       .catch((error: unknown) =>
         refuseWith(
           `bb cannot confirm ${threadId} right now: ${errorMessage(error)}`,
@@ -268,8 +271,8 @@ async function boundCrew(
       );
     deps.wakeCheck();
   }
-  const { task, outage } = await tasksOrRefuse(() =>
-    reportedTask(deps, captain, threadId, key, issue),
+  const { task, outage } = await deps.run(
+    tasksOrRefuse(call(() => reportedTask(deps, captain, threadId, key, issue))),
   );
   if (meta.issueId !== task.id)
     throw refuse(`${threadId} is not crew on ${task.key}; it works on ${meta.taskKey}`);
@@ -417,50 +420,51 @@ bb captain report "$key" --body-file "$BB_THREAD_STORAGE/report.md"`,
         const paths = [...(options.attach ?? []), ...(options.file ?? [])];
         const files = await readAttachments(deps, ctx, paths);
         const seq = deps.store.obligation(threadId);
-        const { commentId, firstLine, report, kept } = await deps.taskGuard(
-          "report:" + threadId,
-          async () => {
-            // Bind retries to the same files and assignment, even across an interrupted comment.
-            const token = files.length
-              ? digest(
-                  Buffer.from(
-                    JSON.stringify([
-                      captain.threadId,
-                      threadId,
-                      task.id,
-                      seq,
-                      body,
-                      files.map((f) => [f.fileName, f.hash]),
-                    ]),
-                  ),
-                )
-              : randomUUID();
-            if (files.length) {
-              // The durable submission outlives the local evidence cache.
-              const saved = deps.store.reportByToken(captain.threadId, token);
-              if (saved) {
-                if (saved.threadId !== threadId || saved.taskId !== task.id || !saved.commentId)
-                  throw new Error("Conflicting report token");
-                return {
-                  commentId: saved.commentId,
-                  firstLine: saved.firstLine,
-                  report: deps.store.crewReport(saved.id)!,
-                  kept: null,
-                };
+        const { commentId, firstLine, report, kept } = await deps.run(
+          deps.taskGuard("report:" + threadId, () =>
+            call(async () => {
+              // Bind retries to the same files and assignment, even across an interrupted comment.
+              const token = files.length
+                ? digest(
+                    Buffer.from(
+                      JSON.stringify([
+                        captain.threadId,
+                        threadId,
+                        task.id,
+                        seq,
+                        body,
+                        files.map((f) => [f.fileName, f.hash]),
+                      ]),
+                    ),
+                  )
+                : randomUUID();
+              if (files.length) {
+                // The durable submission outlives the local evidence cache.
+                const saved = deps.store.reportByToken(captain.threadId, token);
+                if (saved) {
+                  if (saved.threadId !== threadId || saved.taskId !== task.id || !saved.commentId)
+                    throw new Error("Conflicting report token");
+                  return {
+                    commentId: saved.commentId,
+                    firstLine: saved.firstLine,
+                    report: deps.store.crewReport(saved.id)!,
+                    kept: null,
+                  };
+                }
+                // An attachment's ID is Linear's, and the report names it.
+                body = await attachFiles(deps, crew, token, body, files).catch((error: unknown) => {
+                  if (!(error instanceof TasksError)) throw error;
+                  const { reason, fix } = tasksBlocker(error);
+                  return refuseWith(
+                    `not posted to ${task.key}, its files go to Linear first: ${reason}`,
+                    `${fix}; then rerun the same command, which keeps the files already uploaded, or report without the files`,
+                  );
+                });
               }
-              // An attachment's ID is Linear's, and the report names it.
-              body = await attachFiles(deps, crew, token, body, files).catch((error: unknown) => {
-                if (!(error instanceof TasksError)) throw error;
-                const { reason, fix } = tasksBlocker(error);
-                return refuseWith(
-                  `not posted to ${task.key}, its files go to Linear first: ${reason}`,
-                  `${fix}; then rerun the same command, which keeps the files already uploaded, or report without the files`,
-                );
-              });
-            }
-            const wakeText = wakeLine({ token, taskKey: task.key, body, threadId, presetName });
-            return postAndRecord(deps, crew, body, wakeText, token, seq);
-          },
+              const wakeText = wakeLine({ token, taskKey: task.key, body, threadId, presetName });
+              return postAndRecord(deps, crew, body, wakeText, token, seq);
+            }),
+          ),
         );
         if (kept !== null) {
           deps.wakeCheck();
@@ -479,7 +483,7 @@ bb captain report "$key" --body-file "$BB_THREAD_STORAGE/report.md"`,
         // and a retry the check then sends would wake the Captain twice.
         const delivery =
           report && isOwnedReport(report)
-            ? await deliverReport(deps, report)
+            ? await deps.run(deliverReport(deps, report))
             : (report?.delivery ?? null);
         refreshReportReads(deps.bb, captain.threadId);
         const undeliverable = delivery?.state === "undeliverable";

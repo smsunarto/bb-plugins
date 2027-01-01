@@ -8,7 +8,7 @@
 import { parsePullRequestUrl, requestPullRequestReview } from "@bb-plugins/review-request";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { ReactNode, Ref, RefCallback } from "react";
-import type { AskItem, QueueItem } from "../contract/queue.ts";
+import type { AskItem, QueueItem } from "../core/queue.ts";
 import {
   FULL_SHA_RE,
   githubCompareUrl,
@@ -22,7 +22,7 @@ import {
   type ShipPreview,
   type ShipReviewResult,
   type ShipSummary,
-} from "../contract/ship.ts";
+} from "../core/ship.ts";
 import { BannerButton, StillSkeleton } from "./banner-dismiss.tsx";
 import { SMALL_BOX, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { HELD, HeldFill, LoadingStatus } from "./loading.tsx";

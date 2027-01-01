@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { captainSession, pendingInteraction } from "../../test/test-host.ts";
+import { captainSession, pendingInteraction, runPass } from "../../test/test-host.ts";
 
 /**
  * Data written before the Plan role was removed: a crew row, a fallback, a
@@ -31,13 +31,13 @@ async function retiredHost() {
         `INSERT INTO served_instructions (thread_id, captain_id, spec, text, fingerprint, served_at)
          VALUES (?, ?, ?, '# Role: Plan', 'old', 1) ON CONFLICT (thread_id) DO UPDATE SET spec = excluded.spec`,
       )
-      .run(thread, captainId, spec);
+      .run(thread, host.captainKey(captainId), spec);
     host.updateThread(thread, { status: "idle" });
     return thread;
   };
   const expectTwoCleanPasses = async () => {
-    const { pass } = session.host.server.check;
-    expect([(await pass()).skipped, (await pass()).skipped]).toEqual([[], []]);
+    const passes = [await runPass(session.host), await runPass(session.host)];
+    expect(passes.map(({ skipped }) => skipped)).toEqual([[], []]);
   };
   return { ...session, db, planThread, expectTwoCleanPasses };
 }
@@ -59,7 +59,7 @@ describe("a retired Plan role in stored data", () => {
          VALUES ('thr_failed', ?, 'task_x', 'BBP-2', 'plan', 1, 'claude-code x high', 2,
            'codex y high', NULL, '[]', 1)`,
       )
-      .run(captainId);
+      .run(host.captainKey(captainId));
 
     expect(host.server.store.crewRole(planned)).toBeNull();
     expect(host.server.store.fallback("thr_failed")).toBeNull();

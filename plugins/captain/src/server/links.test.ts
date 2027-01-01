@@ -1,10 +1,9 @@
 import { uuid, v2Session } from "../../test/tasks-v2-fake.ts";
-import Database from "better-sqlite3";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
-import { checkLinkLabel, checkLinkUrl } from "../contract/link.ts";
-import type { QueueItem } from "../contract/queue.ts";
+import { checkLinkLabel, checkLinkUrl } from "../core/link.ts";
+import type { QueueItem } from "../core/queue.ts";
 import {
   captainSession,
   expectCliOk,
@@ -22,9 +21,8 @@ import {
   type CaptainHost,
 } from "../../test/test-host.ts";
 import { DEFAULT_LINK_LABEL, parseLink } from "./links.ts";
-import { openNotes } from "./notes.ts";
-import { ownPendingShape } from "./rpc.ts";
-import { ensureUnnumberedTables } from "./store/migrations.ts";
+import { run } from "../../test/run.ts";
+import { ownPendingShape } from "./rpc/watches.ts";
 
 type Run = Awaited<ReturnType<CaptainHost["runCli"]>>;
 type Items = { items: QueueItem[] };
@@ -609,44 +607,6 @@ describe("browser sessions found on their own and reads", () => {
   });
 });
 
-describe("tables from before BBP-210", () => {
-  test.each([
-    [
-      "an old notes table gains the link columns once, keeping its rows",
-      "notes",
-      "CREATE TABLE notes (id TEXT PRIMARY KEY, captain_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('answer', 'result', 'blocker')), task_key TEXT, text TEXT NOT NULL, detail TEXT NOT NULL, posted_at INTEGER NOT NULL, message_seq INTEGER, seen_at INTEGER, dismissed_at INTEGER, dismissed_by TEXT CHECK (dismissed_by IN ('user', 'captain'))); INSERT INTO notes (id, captain_id, kind, text, detail, posted_at) VALUES ('n1', 'thr_c', 'blocker', 'Old', 'd', 1)",
-      (db: Database.Database) => {
-        const storage = { database: () => db } as never;
-        const notes = openNotes({ storage });
-        openNotes({ storage });
-        expect(notes.note("n1")).toMatchObject({ text: "Old", link: null, browser: null });
-      },
-      expect.arrayContaining(["link_url", "link_label", "link_bb_browser", "browser_session"]),
-    ],
-    [
-      "an old asks table gains the link columns once",
-      "asks",
-      "CREATE TABLE asks (id TEXT PRIMARY KEY); CREATE TABLE pending_adoptions (thread_id TEXT PRIMARY KEY, captain_id TEXT, task_key TEXT, task_id TEXT); CREATE TABLE crew_roles (thread_id TEXT PRIMARY KEY, attached_at INTEGER)",
-      (db: Database.Database) => {
-        ensureUnnumberedTables(db as never);
-        ensureUnnumberedTables(db as never);
-      },
-      "id link_url link_label link_bb_browser browser_session option_details feedback steps step_progress dismissed_at".split(
-        " ",
-      ),
-    ],
-  ])("%s", (_name, table, ddl, migrate, columns) => {
-    const db = new Database(":memory:");
-    db.exec(ddl);
-    migrate(db);
-    const cols = db
-      .prepare<[], { name: string }>(`PRAGMA table_info(${table})`)
-      .all()
-      .map((c) => c.name);
-    expect(cols).toEqual(columns);
-  });
-});
-
 describe("Ask crew to reopen", () => {
   async function withEnded() {
     const ctx = await setup();
@@ -723,14 +683,13 @@ describe("the crew watch's view of the Captain", () => {
     }) as never;
 
   test("is empty while the Captain is idle, so its turns raise no crew event", async () => {
-    const signal = new AbortController().signal;
     for (const [status, pending, shape] of [
       ["idle", [], ""],
       ["error", [], ""],
       ["active", [], ""],
       ["active", ["i1", "i2"], "i1+i2"],
     ] as const)
-      expect(await ownPendingShape(bbWith(status, [...pending]), "thr_c", signal)).toBe(shape);
+      expect(await run(ownPendingShape(bbWith(status, [...pending]), "thr_c"))).toBe(shape);
   });
 });
 

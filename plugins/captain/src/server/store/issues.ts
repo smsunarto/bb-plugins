@@ -1,7 +1,6 @@
+import { activeThread, IN_IDS, idList, sqlOps, type Database } from "./sql.ts";
 import { activeIssueThreadSql } from "./issue-thread-status.ts";
-import { sqlOps } from "./references.ts";
-import { parseRole, type Role } from "../roles.ts";
-import { ensureColumns, idList, IN_IDS, type Database } from "./migrations.ts";
+import { parseRole, type Role } from "../../core/roles.ts";
 
 /** The live status Captain records when Tasks no longer has a thread on a task it once had. */
 export const DETACHED = "detached";
@@ -129,11 +128,11 @@ const toOwnedReport = (row: RawReport): OwnedReport | null =>
 const asReport = (row: RawReport): OwnedReport | CrewReport =>
   toOwnedReport(row) ?? toCrewReport(row);
 
-const issueThreadValues = (b: IssueThread) => [
+const issueThreadValues = (captainId: string | null, b: IssueThread) => [
   b.threadId,
   b.taskId,
   b.taskKey,
-  b.captainId,
+  captainId,
   b.role,
   b.rung,
   b.presetName,
@@ -144,27 +143,11 @@ const issueThreadValues = (b: IssueThread) => [
   b.bbProjectId ?? null,
 ];
 
-function reportTables(db: Database, { run, get, all }: ReturnType<typeof sqlOps>) {
-  ensureColumns(db, "crew_reports", [
-    "lookup_token TEXT",
-    "submission TEXT",
-    "evidence_error TEXT",
-    "declared TEXT",
-    "report_hash TEXT",
-    "image_offsets TEXT",
-  ]);
-  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS report_token ON crew_reports(lookup_token);
- CREATE INDEX IF NOT EXISTS report_evidence_error ON crew_reports(captain_id) WHERE evidence_error IS NOT NULL;
- DROP INDEX IF EXISTS report_files;
- CREATE UNIQUE INDEX IF NOT EXISTS report_submission ON crew_reports(submission);
-  UPDATE crew_reports SET lookup_token=lower(hex(randomblob(16))) WHERE lookup_token IS NULL;
- -- Builds before BBP-162 kept a failure for each file too, for the previews they showed.
- UPDATE crew_reports SET evidence_error=json_extract(evidence_error,'$.metadata')
-  WHERE evidence_error LIKE '{"%' AND json_valid(evidence_error);`);
+function reportTables(db: Database, { run, get, all, owner }: ReturnType<typeof sqlOps>) {
   const cols = `report_hash AS bodyHash,declared,lookup_token AS token,id, thread_id AS threadId, linear_issue_id AS taskId, linear_issue_key AS taskKey,
     linear_comment_id AS commentId, first_line AS firstLine, notify, created_at AS createdAt,
     delivery_state AS deliveryState, delivery_reason AS deliveryReason,
-    captain_id AS captainId, wake_text AS wakeText, delivery_attempts AS attempts,
+    ${activeThread("crew_reports")} AS captainId, wake_text AS wakeText, delivery_attempts AS attempts,
     next_attempt_at AS nextAttemptAt`;
   const from = `SELECT ${cols} FROM crew_reports WHERE linear_issue_id IS NOT NULL`;
 
@@ -197,19 +180,19 @@ function reportTables(db: Database, { run, get, all }: ReturnType<typeof sqlOps>
     latestReviewReport(captainId: string, taskId: string, threadId: string) {
       return get<RawReport>(
         `${from} AND captain_id=? AND linear_issue_id=? AND thread_id=? AND notify=1 ORDER BY id DESC LIMIT 1`,
-        [captainId, taskId, threadId],
+        [owner(captainId), taskId, threadId],
       );
     },
     /** Every Final: or Blocked: report on a task after `floor`, oldest first. */
     reportsAfter: (captainId: string, taskId: string, floor: number) =>
       all<RawReport>(
         `${from} AND captain_id=? AND linear_issue_id=? AND notify=1 AND id>? ORDER BY id`,
-        [captainId, taskId, floor],
+        [owner(captainId), taskId, floor],
       ),
     reportByToken(captainId: string, token: string) {
       return get<RawReport & { evidenceError: string | null }>(
         `SELECT ${cols},evidence_error AS evidenceError FROM crew_reports WHERE linear_issue_id IS NOT NULL AND captain_id=? AND lookup_token=? AND notify=1`,
-        [captainId, token],
+        [owner(captainId), token],
       );
     },
     /** Who sent a task's report, and when it got there: Linear can hold up what was submitted. */
@@ -218,7 +201,7 @@ function reportTables(db: Database, { run, get, all }: ReturnType<typeof sqlOps>
         `SELECT r.thread_id AS threadId,COALESCE(i.updated_at,r.created_at) AS landedAt FROM crew_reports r
  LEFT JOIN write_intents i ON i.operation_id=r.linear_comment_id AND i.status='committed'
  WHERE r.captain_id=? AND r.linear_issue_id=? AND r.lookup_token=? AND r.notify=1`,
-        [captainId, taskId, token],
+        [owner(captainId), taskId, token],
       ),
     evidenceError: (id: number, error: string | null): boolean =>
       run("UPDATE crew_reports SET evidence_error=? WHERE id=? AND evidence_error IS NOT ?", [
@@ -229,7 +212,7 @@ function reportTables(db: Database, { run, get, all }: ReturnType<typeof sqlOps>
     missingEvidence: (captainId: string) =>
       all<RawReport & { error: string }>(
         `SELECT ${cols}, evidence_error AS error FROM crew_reports WHERE linear_issue_id IS NOT NULL AND captain_id=? AND evidence_error IS NOT NULL`,
-        [captainId],
+        [owner(captainId)],
       ),
     reportsByComment: (commentIds: readonly string[]): Map<string, CrewReport> =>
       new Map(
@@ -275,7 +258,7 @@ function reportTables(db: Database, { run, get, all }: ReturnType<typeof sqlOps>
           i.createdAt,
           wake ? "pending" : null,
           at,
-          wake?.captainId ?? null,
+          owner(wake?.captainId ?? null),
           wake?.text ?? null,
           at,
           i.token ?? null,
@@ -319,9 +302,9 @@ function reportTables(db: Database, { run, get, all }: ReturnType<typeof sqlOps>
 
 export function issuesTables(db: Database) {
   const ops = sqlOps(db);
-  const { run, all } = ops;
+  const { run, all, owner } = ops;
   const threadCols = `bb_project_id AS bbProjectId,thread_id AS threadId, linear_issue_id AS taskId, linear_issue_key AS taskKey,
-    captain_id AS captainId, role, rung, preset_name AS presetName, live_status AS liveStatus,
+    ${activeThread("issue_threads")} AS captainId, role, rung, preset_name AS presetName, live_status AS liveStatus,
     source, attached_at AS attachedAt, updated_at AS updatedAt`;
   const threadInsert = `INSERT INTO issue_threads (thread_id, linear_issue_id, linear_issue_key, captain_id,
     role, rung, preset_name, live_status, source, attached_at, updated_at,bb_project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
@@ -349,7 +332,7 @@ export function issuesTables(db: Database) {
         `${threadInsert} ON CONFLICT (thread_id, linear_issue_id) WHERE linear_issue_id IS NOT NULL DO UPDATE SET linear_issue_key = excluded.linear_issue_key,
            bb_project_id=COALESCE(excluded.bb_project_id,issue_threads.bb_project_id), captain_id = excluded.captain_id, role = excluded.role, rung = excluded.rung,
            preset_name = excluded.preset_name, live_status = excluded.live_status, updated_at = excluded.updated_at`,
-        issueThreadValues(binding),
+        issueThreadValues(owner(binding.captainId), binding),
       );
     },
     retireMovedBindings(threadId: string, from: string, target: string, at: number) {
@@ -358,7 +341,7 @@ export function issuesTables(db: Database) {
         `UPDATE issue_threads SET live_status = 'detached', updated_at = ?
          WHERE thread_id = ? AND captain_id = ? AND linear_issue_id <> ?
            AND COALESCE(live_status, '') <> 'detached'`,
-        [at, threadId, from, target],
+        [at, threadId, owner(from), target],
       );
     },
     threadsOnIssue: (taskId: string, options?: { includeDetached?: boolean }) =>

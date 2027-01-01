@@ -17,7 +17,7 @@ import {
   type ReactNode,
   type RefCallback,
 } from "react";
-import { beforeImages, hasImages } from "../contract/item-images.ts";
+import { beforeImages, hasImages } from "../core/item-images.ts";
 import {
   age,
   isNote,
@@ -25,10 +25,10 @@ import {
   type BlockedItem,
   type NoteItem,
   type QueueItem,
-} from "../contract/queue.ts";
-import { buildReviewLink } from "../contract/ship.ts";
+} from "../core/queue.ts";
+import { buildReviewLink } from "../core/ship.ts";
 import type { SendShip } from "./ship-check.ts";
-import { openTitle, taskLink } from "../contract/task-url.ts";
+import { openTitle, taskLink } from "../core/task-url.ts";
 import {
   BrowserPreview,
   itemBrowser,

@@ -344,6 +344,45 @@ test("a rejected shared base starts no branch reads", async () => {
   expect(read.mock.calls.map(([, ref]) => ref)).toEqual(["main"]);
 });
 
+/** A pull request at the reviewed head, into the reviewed target, that is not the one asked for. */
+const OTHERS = {
+  "another number": { number: 2, url: "https://github.com/org/a/pull/2" },
+  "another repository": { number: 1, url: "https://github.com/org/b/pull/1" },
+};
+const otherPr = (which: keyof typeof OTHERS) => ({
+  ...OTHERS[which],
+  title: "review",
+  state: "draft" as const,
+  headSha: H1,
+  baseBranch: "main",
+});
+test.each(Object.keys(OTHERS) as (keyof typeof OTHERS)[])(
+  "neither a skipped nor a passed review ships on a read of %s",
+  async (which) => {
+    const s = await setup();
+    const token = await s.report();
+    await s.updateOk(checks);
+    const read = vi
+      .spyOn(s.host.server.ship.provider, "readPullRequest")
+      .mockResolvedValue(otherPr(which));
+    const passed = await s.pass(token, true);
+    expect([passed.exitCode, read.mock.calls.length]).toEqual([1, 1]);
+    expect(passed.stderr).toContain("review PR closed or missing");
+    const args = ["verdict", key, "review", "skipped", "--reason", "docs", "--head", H1, "--ship"];
+    const skipped = await s.as(args);
+    expect([skipped.exitCode, read.mock.calls.length]).toEqual([1, 2]);
+    expect(skipped.stderr).toContain("moved ship head");
+    await s.untouched();
+    // The same presses go through once it is the one that was reviewed.
+    read.mockResolvedValue({
+      ...otherPr(which),
+      number: 1,
+      url: "https://github.com/org/a/pull/1",
+    });
+    expectCliOk(await s.pass(token, true));
+  },
+);
+
 test.each(["moved", "closed", "retargeted", "direct"])(
   "skipped ship rechecks the live tip after capture (%s)",
   async (change) => {

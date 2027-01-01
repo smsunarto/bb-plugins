@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import { ASK_OPTION_COLUMNS, askBlockers, optionLabelBlockers } from "./asks.ts";
-import { clip, displayWidth } from "./width.ts";
+import { clip, displayWidth } from "../core/width.ts";
 
 const LIMIT_SUFFIX =
   "; an option is ≤12 columns (wide characters count 2), so the buttons fit on one row";

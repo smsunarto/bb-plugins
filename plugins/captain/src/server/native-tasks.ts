@@ -5,8 +5,11 @@ import {
   teamOf,
   type LinkBatch,
 } from "./native-snapshots.ts";
-import { linearUrl } from "../contract/task-url.ts";
-import { createKeyedLock, mapLimit } from "./deadline.ts";
+import { linearUrl } from "../core/task-url.ts";
+import { Effect } from "effect";
+import { call } from "./effects.ts";
+import { keyedLock } from "./locks.ts";
+import { run } from "./runtime.ts";
 import { nativeWrites, type WriteOptions } from "./native-writes.ts";
 import {
   CHANGED,
@@ -27,7 +30,7 @@ import {
 import { collectEvidence, type TasksClientV2 } from "./tasks-v2.ts";
 import { contract, type Result } from "./tasks-v2-contract.ts";
 import type { Store } from "./store.ts";
-import { warmUps, type WarmUps } from "./warm-up.ts";
+import { warmUps, type WarmUps } from "../core/warm-up.ts";
 
 type NativeTask = Extract<Result<"getTask">, { ok: true }>["task"];
 type Paged = "listTaskThreads" | "listAttachments" | "listComments" | "crewSnapshot" | "listTasks";
@@ -234,7 +237,7 @@ function makeShared(
   async function discover(candidates: Scope[], taskId: string, snapshot: boolean) {
     // A UUID-only command or a cold restart may have no remembered team. Only
     // discover among this Captain's grants. Never rediscover a pinned issue.
-    const found = await mapLimit(candidates, 4, async (scope) => {
+    const look = async (scope: Scope) => {
       try {
         if (snapshot && snapshots.active(scope))
           return (await readDetail(scope, taskId)) ? scope : null;
@@ -250,7 +253,10 @@ function makeShared(
         if (problem(error) === "wrong_team") return { error };
         throw error;
       }
-    });
+    };
+    const found = await run(
+      Effect.forEach(candidates, (scope) => call(() => look(scope)), { concurrency: 4 }),
+    );
     const matches = found.filter((item): item is Scope => item !== null && "repo" in item);
     if (matches.length) return one(matches);
     for (const item of found) if (item && "error" in item) throw item.error;
@@ -268,7 +274,7 @@ function makeShared(
     rows,
     readDetail,
     discover,
-    repairDelegate: createKeyedLock(),
+    repairing: keyedLock(),
   };
 }
 
@@ -368,17 +374,13 @@ async function readNativeCrew(
         ? bindings.snapshot(scope)
         : bindings.validate(scope));
       // Only publish a team after every batch succeeds. A missing batch cannot prove detachment.
-      const pages = await mapLimit(
-        batches,
-        1,
-        (batch) => {
-          const load = (abort?: AbortSignal) =>
-            readLinks(client, { organizationId, teamId, threadIds: batch }, abort);
-          return entry ? entry.crew(batch, load) : load(signal);
-        },
-        signal,
-      );
-      signal?.throwIfAborted();
+      const pages: LinkBatch[] = [];
+      for (const batch of batches) {
+        const load = (abort?: AbortSignal) =>
+          readLinks(client, { organizationId, teamId, threadIds: batch }, abort);
+        pages.push(await (entry ? entry.crew(batch, load) : load(signal)));
+        signal?.throwIfAborted();
+      }
       return {
         complete: pages.every((p) => p.complete),
         rows: pages
@@ -744,7 +746,7 @@ function writeMethods(
   // Initial writes can overlap: a new owner must not wait for a lost reply.
   // Serialize repairs across Captains and recheck ownership on both sides of every RPC.
   function reconcileDelegate(scope: Scope, taskId: string, signal?: AbortSignal) {
-    return shared.repairDelegate(taskId, async () => {
+    const repair = async () => {
       for (;;) {
         const { organizationId, teamId } = await bindings.validate(scope);
         const delegate = desired(taskId);
@@ -753,7 +755,8 @@ function writeMethods(
         if (delegate === desired(taskId)) return remember(scope, unwrap(r).task);
         if (!r.ok && r.error.outcome !== "unknown") unwrap(r);
       }
-    });
+    };
+    return run(shared.repairing(taskId, () => call(repair)));
   }
   const hasThread = async (detail: object, threadId: string, signal?: AbortSignal) =>
     (await rows("listTaskThreads", detail, signal)).some((l) => l.threadId === threadId);

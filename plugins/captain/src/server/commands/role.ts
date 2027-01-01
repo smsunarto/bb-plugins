@@ -4,7 +4,7 @@ import { crewConfiguration, isUndispatched } from "../configure.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { refuseWith, render, type Item } from "../output.ts";
 import { readSettings, roleSources, settingsFor } from "../role-settings.ts";
-import { ROLES, environmentKindSchema, permissionModeSchema } from "../roles.ts";
+import { ROLES, environmentKindSchema, permissionModeSchema } from "../../core/roles.ts";
 import { JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 function row(id: string, state: string, data: NonNullable<Item["data"]>): Item {

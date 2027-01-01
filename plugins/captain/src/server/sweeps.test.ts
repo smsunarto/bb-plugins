@@ -1,3 +1,5 @@
+import { run } from "../../test/run.ts";
+import { Effect } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import {
   captainSession,
@@ -101,13 +103,13 @@ test("rebase crew work runs for a live checkout alone", async () => {
 test("test runs and edited sweeps always run", async () => {
   const { host, named, fire } = await sweepHost();
   wireRoutineRun(host);
-  await host.server.routines.act(named(STUCK), "run");
+  await run(host.server.routines.act(named(STUCK), "run"));
   await vi.waitFor(() =>
     expect(host.server.store.routineRuns(named(STUCK).id)).toMatchObject([
       { status: "sent", trigger: "test" },
     ]),
   );
-  await host.server.routines.update(named(REBASE), { instruction: "Report every checkout." });
+  await run(host.server.routines.update(named(REBASE), { instruction: "Report every checkout." }));
   expect(await fire(REBASE)).toMatchObject({ state: "sent" });
 });
 
@@ -137,7 +139,7 @@ test("a task the read leaves out sends the wake", async () => {
   setTask("done");
   expect(await fire(REBASE)).toMatchObject(SKIPPED);
   host.updateThread(thread, { archivedAt: null, status: "idle" });
-  const read = vi.spyOn(host.server.issues, "read").mockResolvedValue([]);
+  const read = vi.spyOn(host.server.issues, "read").mockReturnValue(Effect.succeed([]));
   expect(await fire(STUCK)).toMatchObject({ state: "sent" });
   expect(await fire(REBASE)).toMatchObject({ state: "sent" });
   expect(read).toHaveBeenCalledTimes(2);
@@ -146,8 +148,8 @@ test("a task the read leaves out sends the wake", async () => {
 test("a crew read that fails or hangs sends the wake", async () => {
   const { host, fire } = await sweepHost({ threadDeadlineMs: 20 });
   const read = vi.spyOn(host.server.issues, "read");
-  read.mockRejectedValueOnce(new Error("Tasks is down"));
+  read.mockReturnValueOnce(Effect.fail(new Error("Tasks is down")));
   expect(await fire(STUCK)).toMatchObject({ state: "sent" });
-  read.mockReturnValueOnce(new Promise(() => {}));
+  read.mockReturnValueOnce(Effect.never);
   expect(await fire(REBASE)).toMatchObject({ state: "sent" });
 });

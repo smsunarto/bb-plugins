@@ -1,33 +1,36 @@
 import { execFile } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
+import { Effect } from "effect";
 import { readLocalBaseMove } from "./base-move.ts";
-import { errorMessage } from "./deadline.ts";
+import { errorMessage } from "../core/errors.ts";
 import { repoPolicy } from "./repos.ts";
-import { answerIs, PLAN_CHANGES } from "../contract/ask-answer.ts";
-import { FULL_SHA_RE, SUPERSEDED_ANSWER } from "../contract/ship.ts";
+import { answerIs, PLAN_CHANGES } from "../core/ask-answer.ts";
+import { FULL_SHA_RE, SUPERSEDED_ANSWER } from "../core/ship.ts";
 import { askTags, isAskOn } from "./asks.ts";
 import type { Ask } from "./store.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { findCaptainRepo, firstLine, memoOnce, readCrew } from "./crew.ts";
-import { refuseWith } from "./output.ts";
+import { findCaptainRepo, firstLine, readCrew } from "./crew.ts";
+import { attempt, call, deadlineIn, orFail, readOnce, within, type Work } from "./effects.ts";
+import { refusal, refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { reportTexts } from "./report-files.ts";
 import { crewState } from "./status.ts";
 import {
   briefRemoteSaysDirectShip,
   isSafeRef,
-  readTaskCrewInfo,
-  type ShipRepoInfo,
   isLocalReview,
   parseBriefTargetBranch,
-  isProjectDeleted,
   readRepoLines,
-  resolveTaskRepo,
   sameRepo,
-  parseRepoFromPrUrl,
+} from "../core/brief.ts";
+import {
+  readTaskCrewInfo,
+  isProjectDeleted,
+  resolveTaskRepo,
   type ShipPrepared,
   type ShipClassification,
 } from "./ship-data.ts";
+import { type ShipRepoInfo, parseRepoFromPrUrl } from "./forge.ts";
 import type { Finding, Round } from "./store/rounds.ts";
 import type { TasksTask } from "./tasks-client.ts";
 
@@ -36,41 +39,47 @@ export type SaveDeps = Pick<
   "store" | "ship" | "bb" | "drive" | "registry" | "now" | "wakeCheck"
 >;
 type Deps = SaveDeps & Pick<CommandDeps, "files" | "issues" | "tasks">;
-const fail = (reason: string): never =>
-  refuseWith(reason, "check bb captain round show and the task's branch, then retry");
+const FIX = "check bb captain round show and the task's branch, then retry";
+const stop = (reason: string) => refusal(reason, FIX);
+/** `stop` for the plain checks below; `orFail` makes their throw the failure of the round step. */
+const fail = (reason: string): never => refuseWith(reason, FIX);
 function commit(value: string | null, label: string) {
   if (!value || !FULL_SHA_RE.test(value)) return fail("missing or unpushed " + label);
   return value.toLowerCase();
 }
 
-async function checkReviewerHost(deps: Deps, round: Round) {
-  const signal = AbortSignal.timeout(10000);
-  const { environmentId } = await deps.bb.sdk.threads.get({
-    threadId: round.reviewerThreadId,
-    signal,
-  });
-  if (
-    !environmentId ||
-    (await deps.bb.sdk.environments.get({ environmentId, signal })).hostId !== round.hostId
-  )
-    fail("Remote: none requires the Review checkout to run on the server host");
-}
+const checkReviewerHost = Effect.fnUntraced(function* (deps: Deps, round: Round) {
+  const hostId = yield* Effect.gen(function* () {
+    const { environmentId } = yield* call((signal) =>
+      deps.bb.sdk.threads.get({ threadId: round.reviewerThreadId, signal }),
+    );
+    if (!environmentId) return null;
+    return (yield* call((signal) => deps.bb.sdk.environments.get({ environmentId, signal })))
+      .hostId;
+  }).pipe(within(10_000));
+  if (hostId === null || hostId !== round.hostId)
+    return yield* stop("Remote: none requires the Review checkout to run on the server host");
+});
 
-async function localCheckout(deps: Deps, projectId: string, hostId: string | null) {
-  const [{ primaryHostId }, p] = await Promise.all([
-    deps.bb.sdk.system.config(),
-    deps.bb.sdk.projects.get({ projectId }),
-  ]);
+const localCheckout = Effect.fnUntraced(function* (
+  deps: Deps,
+  projectId: string,
+  hostId: string | null,
+) {
+  const [{ primaryHostId }, p] = yield* Effect.all(
+    [call(() => deps.bb.sdk.system.config()), call(() => deps.bb.sdk.projects.get({ projectId }))],
+    { concurrency: "unbounded" },
+  );
   if (!hostId || hostId !== primaryHostId)
-    return fail("Remote: none requires the Review checkout to run on the server host");
+    return yield* stop("Remote: none requires the Review checkout to run on the server host");
   const source = p.sources?.find((s) => s.hostId === primaryHostId);
-  if (!source?.path) return fail("Remote: none requires a checkout on the server host");
+  if (!source?.path) return yield* stop("Remote: none requires a checkout on the server host");
   return {
     repo: "local:" + projectId + ":" + source.path,
     path: source.path,
     hostId: source.hostId,
   };
-}
+});
 
 /** `dispatch --again`, and the user's answer that lets a final round move to another repo. */
 type Move = { again?: boolean; afterAsk?: string };
@@ -104,37 +113,38 @@ export function checkTaskRepo(
   return resolveTaskRepo({ ...rules, task, round, again, approved: !!afterAsk });
 }
 
-async function localScope(
+const localScope = Effect.fnUntraced(function* (
   deps: Deps,
   projectId: string,
   branch: string,
   target: string | null,
   hostId: string | null,
 ) {
-  const checkout = await localCheckout(deps, projectId, hostId);
+  const checkout = yield* localCheckout(deps, projectId, hostId);
   const baseRef =
     target ??
-    (await deps.bb.sdk.projects.branches({ projectId, hostId: checkout.hostId }))
+    (yield* call(() => deps.bb.sdk.projects.branches({ projectId, hostId: checkout.hostId })))
       .defaultWorktreeBaseBranch;
-  if (!baseRef || !isSafeRef(baseRef)) return fail("missing local review baseline");
-  const rev = async (ref: string) => {
-    try {
-      const { stdout } = await promisify(execFile)(
+  if (!baseRef || !isSafeRef(baseRef)) return yield* stop("missing local review baseline");
+  const rev = (ref: string) =>
+    call((signal) =>
+      promisify(execFile)(
         "git",
         ["rev-parse", "--quiet", "--verify", "--end-of-options", ref + "^{commit}"],
-        { cwd: checkout.path, timeout: 10000 },
-      );
-      return stdout.trim();
-    } catch (error) {
-      // --quiet returns 1 for an unresolved revision. Never fall back on operational errors.
-      if (error instanceof Error && "code" in error && error.code === 1) return null;
-      return fail("cannot resolve local review ref " + ref);
-    }
-  };
+        { cwd: checkout.path, timeout: 10000, signal },
+      ),
+    ).pipe(
+      Effect.map(({ stdout }) => stdout.trim()),
+      Effect.catch((error) => {
+        // --quiet returns 1 for an unresolved revision. Never fall back on operational errors.
+        if ("code" in error && error.code === 1) return Effect.succeed(null);
+        return stop("cannot resolve local review ref " + ref);
+      }),
+    );
   const base =
     FULL_SHA_RE.test(baseRef) || /^refs\/(heads|remotes|tags)\//u.test(baseRef)
-      ? await rev(baseRef)
-      : ((await rev("refs/heads/" + baseRef)) ?? (await rev("refs/remotes/" + baseRef)));
+      ? yield* rev(baseRef)
+      : ((yield* rev("refs/heads/" + baseRef)) ?? (yield* rev("refs/remotes/" + baseRef)));
   const { repo, path } = checkout;
   const scope = {
     repo,
@@ -142,38 +152,46 @@ async function localScope(
     branch,
     baseRef,
     baseSha: commit(base, baseRef),
-    currentSha: commit(await rev("refs/heads/" + branch), branch),
+    currentSha: commit(yield* rev("refs/heads/" + branch), branch),
   };
   return {
     scope,
     readBaseMove: (from: string) =>
-      readLocalBaseMove(
-        path,
-        { from, to: scope.baseSha, head: scope.currentSha },
-        AbortSignal.timeout(20000),
-      ),
+      call((signal) =>
+        readLocalBaseMove(path, { from, to: scope.baseSha, head: scope.currentSha }, signal),
+      ).pipe(within(20_000)),
   };
+});
+/** The one read of `key`, held in `reads` from the first time it is asked for. */
+function shared<A>(reads: Map<string, Work<A>>, key: string, read: Work<A>): Work<A> {
+  const known = reads.get(key) ?? readOnce(read);
+  reads.set(key, known);
+  return known;
 }
+
 // One cache per tell batch. Never reuse its observations for a verdict race check.
 export function scopeReads(deps: Deps, captain: Captain) {
-  const crew = memoOnce(() => readCrew(deps, captain.threadId));
-  const repos = new Map<string, Promise<ShipRepoInfo>>();
-  const bases = new Map<string, Promise<string | null>>();
+  const crew = readOnce(readCrew(deps, captain.threadId));
+  const repos = new Map<string, Work<ShipRepoInfo>>();
+  const bases = new Map<string, Work<string | null>>();
   return {
     crew,
-    async implementBase(task: TasksTask) {
-      return (await readTaskCrewInfo(deps, captain.threadId, task.id, await crew()))
+    implementBase: Effect.fnUntraced(function* (task: TasksTask) {
+      return (yield* readTaskCrewInfo(deps, captain.threadId, task.id, yield* crew))
         .implementBaseBranch;
-    },
-    repo(name: string, signal: AbortSignal) {
-      if (!repos.has(name)) repos.set(name, deps.ship.provider.readRepoInfo(name, signal));
-      return repos.get(name)!;
-    },
-    base(name: string, ref: string, signal: AbortSignal) {
-      const key = name + "@" + ref;
-      if (!bases.has(key)) bases.set(key, deps.ship.provider.readBranchHead(name, ref, signal));
-      return bases.get(key)!;
-    },
+    }),
+    repo: (name: string) =>
+      shared(
+        repos,
+        name,
+        call((signal) => deps.ship.provider.readRepoInfo(name, signal)),
+      ),
+    base: (name: string, ref: string) =>
+      shared(
+        bases,
+        name + "@" + ref,
+        call((signal) => deps.ship.provider.readBranchHead(name, ref, signal)),
+      ),
   };
 }
 type ScopeReads = { reads?: ReturnType<typeof scopeReads> };
@@ -183,7 +201,7 @@ function checkBaseline(task: TasksTask, baseline: string | null | undefined) {
     refuseWith("baseline disagrees with target", "update the brief's Target branch: first");
 }
 
-async function resolveScope(
+const resolveScope = Effect.fnUntraced(function* (
   deps: Deps,
   captain: Captain,
   task: TasksTask,
@@ -198,7 +216,8 @@ async function resolveScope(
     bbProjectId !== null
       ? captain.repos.find((r) => r.bbProjectId === bbProjectId)
       : findCaptainRepo(captain, task.key, task.projectId);
-  if (!project || !isSafeRef(branch)) return fail("missing project or invalid review branch");
+  if (!project || !isSafeRef(branch))
+    return yield* stop("missing project or invalid review branch");
   const briefTarget = parseBriefTargetBranch(task.description);
 
   const { bbProjectId: id } = project;
@@ -208,25 +227,26 @@ async function resolveScope(
   const target =
     briefTarget ??
     baseline ??
-    (moved ? null : (saved?.standaloneBaseline ?? (await reads.implementBase(task))));
-  if (target && !isSafeRef(target)) return fail("invalid review baseline");
+    (moved ? null : (saved?.standaloneBaseline ?? (yield* reads.implementBase(task))));
+  if (target && !isSafeRef(target)) return yield* stop("invalid review baseline");
   if (local)
     return {
-      ...(await localScope(deps, id, branch, target, hostId)),
+      ...(yield* localScope(deps, id, branch, target, hostId)),
       repoInfo: undefined,
       moved,
     };
   const provider = deps.ship.provider;
-  const signal = AbortSignal.timeout(20000);
-  const info = await reads.repo(repo, signal);
-  if (info.nameWithOwner.toLowerCase() !== repo.toLowerCase()) return fail("mismatched repo");
+  const deadline = yield* deadlineIn(20_000);
+  const info = yield* deadline(reads.repo(repo));
+  if (info.nameWithOwner.toLowerCase() !== repo.toLowerCase())
+    return yield* stop("mismatched repo");
   const baseRef = target ?? info.defaultBranch;
-  if (!baseRef) return fail("missing target branch");
+  if (!baseRef) return yield* stop("missing target branch");
   const targetRepo = info.isFork && info.parent ? info.parent : repo;
-  const baseSha = commit(await reads.base(targetRepo, baseRef, signal), baseRef);
-  const head = await provider.readBranchHead(repo, branch, signal);
+  const baseSha = commit(yield* deadline(reads.base(targetRepo, baseRef)), baseRef);
+  const head = yield* deadline(call((signal) => provider.readBranchHead(repo, branch, signal)));
   if (head === null)
-    refuseWith(`missing or unpushed ${branch} on ${repo}`, `push ${branch} to ${repo}`);
+    return yield* refusal(`missing or unpushed ${branch} on ${repo}`, `push ${branch} to ${repo}`);
   const currentSha = commit(head, branch);
   return {
     projectId: project.bbProjectId,
@@ -234,13 +254,11 @@ async function resolveScope(
     moved,
     scope: { repo, targetRepo, branch, baseRef, baseSha, currentSha },
     readBaseMove: (from: string) =>
-      provider.readBaseMove(
-        targetRepo,
-        { from, to: baseSha, head: currentSha },
-        AbortSignal.timeout(30000),
-      ),
+      call((signal) =>
+        provider.readBaseMove(targetRepo, { from, to: baseSha, head: currentSha }, signal),
+      ).pipe(within(30_000)),
   };
-}
+});
 
 export function roundSeed(deps: Pick<Deps, "files">, round: Round) {
   const reportLine = `Final: <N> findings at ${round.currentSha} on ${round.baseSha}`;
@@ -337,7 +355,7 @@ export function recoverReviewer(
   const round = deps.store.reviewRound(captainId, taskId);
   if (round?.reviewerThreadId === failed) attachReviewer(deps, round, replacement);
 }
-export async function dispatchRound(
+export const dispatchRound = Effect.fnUntraced(function* (
   deps: Deps,
   captain: Captain,
   task: TasksTask,
@@ -348,18 +366,18 @@ export async function dispatchRound(
   restart?: string,
   projectId?: string,
   move: Move = {},
-): Promise<Round> {
+) {
   const old = deps.store.reviewRound(captain.threadId, task.id);
-  const bbProjectId = await roundProject(deps, captain, task, old, projectId);
+  const bbProjectId = yield* roundProject(deps, captain, task, old, projectId);
   if (restart) {
     if (!old || old.reviewerThreadId !== restart)
-      return fail("missing round or superseded reviewer");
+      return yield* stop("missing round or superseded reviewer");
     if (isLocalReview(task) && old.hostId !== hostId)
-      fail("Remote: none requires the Review checkout to run on the server host");
+      return yield* stop("Remote: none requires the Review checkout to run on the server host");
     return { ...old, hostId, bbProjectId };
   }
   checkBaseline(task, baseline);
-  const { scope, moved } = await resolveScope(
+  const { scope, moved } = yield* resolveScope(
     deps,
     captain,
     task,
@@ -372,10 +390,10 @@ export async function dispatchRound(
   );
   // On another repo nothing of the old round counts but its number.
   if (old && !moved) {
-    if (old.finalRound) refuseWith("final round cannot advance", "bb captain ask");
+    if (old.finalRound) return yield* refusal("final round cannot advance", "bb captain ask");
     checkBase(old, scope, task.key);
     if (old.currentSha !== scope.currentSha || old.branch !== branch)
-      return fail("review head changed, use round rescope or tell");
+      return yield* stop("review head changed, use round rescope or tell");
     return { ...old, hostId, bbProjectId };
   }
   const reason = old && `moved from ${old.repo}`;
@@ -406,8 +424,8 @@ export async function dispatchRound(
   };
   // Saved before the thread starts: that uses up the user's answer.
   return old?.finalRound ? saveRound(deps, fresh, deps.now()) : fresh;
-}
-type ResolvedScope = Awaited<ReturnType<typeof resolveScope>>;
+}, orFail);
+type ResolvedScope = Effect.Success<ReturnType<typeof resolveScope>>;
 type Scope = ResolvedScope["scope"];
 const recheckCommand = (key: string) =>
   "bb captain tell " + key + " --role Review --message recheck";
@@ -546,18 +564,18 @@ function sameScope(round: Round, scope: Scope) {
 }
 
 /** Whether Review was sent this round and is still at work on it, with no report yet. */
-async function isReviewing(
+const isReviewing = Effect.fnUntraced(function* (
   deps: Deps,
   round: Round,
   reads: ReturnType<typeof scopeReads>,
-): Promise<boolean> {
+) {
   const { captainId, taskId, reviewerThreadId } = round;
   const last = deps.store.latestReviewReport(captainId, taskId, reviewerThreadId);
   const due = deps.store.crewRole(reviewerThreadId)?.reportDueSince ?? null;
   if (last && (due === null || last.createdAt >= due)) return false;
-  const member = (await reads.crew()).find(({ thread }) => thread.id === reviewerThreadId);
+  const member = (yield* reads.crew).find(({ thread }) => thread.id === reviewerThreadId);
   return !!member && ["working", "waiting", "blocked"].includes(crewState(member, deps.now()));
-}
+});
 
 const BAD_MOVE = {
   rewritten: "the base was rewritten",
@@ -580,7 +598,7 @@ function resendFinalRound(
  * What a final round may do without the user: be sent again unchanged while no report counts for
  * it, or, with a rescope reason, recheck the same head on a base that only moved forward.
  */
-async function advanceFinalRound(
+const advanceFinalRound = Effect.fnUntraced(function* (
   deps: Deps,
   task: TasksTask,
   round: Round,
@@ -588,32 +606,31 @@ async function advanceFinalRound(
   reports: readonly Report[],
   reason: string | null,
   reads: ReturnType<typeof scopeReads>,
-): Promise<Round> {
-  const refuse = (why: string) =>
-    refuseWith("final round cannot advance: " + why, freshApproval(task.key));
-  if (scope.currentSha !== round.currentSha) refuse("the review head changed");
-  if (scope.baseRef !== round.baseRef) refuse("the base ref changed");
+) {
+  const refuse = (why: string, fix = freshApproval(task.key)) =>
+    refusal("final round cannot advance: " + why, fix);
+  if (scope.currentSha !== round.currentSha) return yield* refuse("the review head changed");
+  if (scope.baseRef !== round.baseRef) return yield* refuse("the base ref changed");
   const moved = scope.baseSha !== round.baseSha;
   if (!reason) return resendFinalRound(task, round, reports, moved);
-  if (hasFinalRegression(round)) refuse("serious new regression in final round");
+  if (hasFinalRegression(round)) return yield* refuse("serious new regression in final round");
   if (!moved) {
     if (reports.some((report) => covers(round, report))) refuseReported(task.key);
-    if (round.rescopeReason === null) refuse("the base has not moved");
+    if (round.rescopeReason === null) return yield* refuse("the base has not moved");
     return round;
   }
   const retry = "bb captain round rescope " + task.key + " --reason <why>";
-  if (await isReviewing(deps, round, reads))
-    refuseWith(
-      "final round cannot advance: Review is still working on it",
-      "wait for its report, then run " + retry,
-    );
-  const move = await readBaseMove(round.baseSha).catch((error: unknown) =>
-    refuseWith(
-      "final round cannot advance: could not check the new base (" + errorMessage(error) + ")",
-      "retry " + retry + "; if it keeps failing, " + freshApproval(task.key),
+  if (yield* isReviewing(deps, round, reads))
+    return yield* refuse("Review is still working on it", "wait for its report, then run " + retry);
+  const move = yield* readBaseMove(round.baseSha).pipe(
+    Effect.catch((error) =>
+      refuse(
+        "could not check the new base (" + errorMessage(error) + ")",
+        "retry " + retry + "; if it keeps failing, " + freshApproval(task.key),
+      ),
     ),
   );
-  if (move !== "clean") refuse(BAD_MOVE[move]);
+  if (move !== "clean") return yield* refuse(BAD_MOVE[move]);
   return {
     ...round,
     ...scope,
@@ -625,10 +642,10 @@ async function advanceFinalRound(
     reportFloor: floorAfter(round, reports),
     rescopeReason: reason,
   };
-}
+});
 
 /** Plan a recheck without committing it. A failed send leaves the last delivered scope intact. */
-export async function advanceRound(
+export const advanceRound = Effect.fnUntraced(function* (
   deps: Deps,
   captain: Captain,
   task: TasksTask,
@@ -636,12 +653,12 @@ export async function advanceRound(
   rescope?: Rescope,
   final = false,
   reads = scopeReads(deps, captain),
-): Promise<Round> {
+) {
   const reason = rescope ? rescopeReason(deps, task, round, rescope) : null;
   if (rescope?.baseline !== undefined) checkBaseline(task, rescope.baseline);
   const standaloneBaseline = rescope?.baseline ?? round.standaloneBaseline;
-  if (isLocalReview(task)) await checkReviewerHost(deps, round);
-  const resolved = await resolveScope(
+  if (isLocalReview(task)) yield* checkReviewerHost(deps, round);
+  const resolved = yield* resolveScope(
     deps,
     captain,
     task,
@@ -654,14 +671,15 @@ export async function advanceRound(
   );
   const { scope } = resolved;
   if (!sameRepo(scope.repo, round.repo) || !sameRepo(scope.targetRepo, round.targetRepo))
-    fail("mismatched repo");
+    return yield* stop("mismatched repo");
   const reports = newReports(deps, round);
   // An explicit approval starts a new review even if the head and base stayed put.
   const approved = rescope?.afterAsk !== undefined;
   const staysFinal = round.finalRound && !approved;
   if (!staysFinal && !reason) checkBase(round, scope, task.key);
-  await requireRecorded(deps, task.key, round, reports);
-  if (staysFinal) return advanceFinalRound(deps, task, round, resolved, reports, reason, reads);
+  yield* requireRecorded(deps, task.key, round, reports);
+  if (staysFinal)
+    return yield* advanceFinalRound(deps, task, round, resolved, reports, reason, reads);
   if (!approved && sameScope(round, scope) && (reason || reports.length === 0)) {
     if (reports.some((report) => covers(round, report))) refuseReported(task.key);
     return final ? { ...round, finalRound: true } : round;
@@ -679,7 +697,7 @@ export async function advanceRound(
     reportFloor: floorAfter(round, reports),
     rescopeReason: reason,
   };
-}
+}, orFail);
 
 function checkTarget(
   round: Round,
@@ -745,7 +763,12 @@ function unrecorded(
 }
 
 /** Refuse once for all reports that still hold something to record. */
-async function requireRecorded(deps: Deps, key: string, round: Round, reports: readonly Report[]) {
+const requireRecorded = Effect.fnUntraced(function* (
+  deps: Deps,
+  key: string,
+  round: Round,
+  reports: readonly Report[],
+) {
   const readText = reportTexts(deps, round.captainId, round.taskId);
   const update = `bb captain round update ${key} --head ${round.currentSha} --data`;
   const missing: Unrecorded[] = [];
@@ -754,12 +777,14 @@ async function requireRecorded(deps: Deps, key: string, round: Round, reports: r
     // A settled report stays settled even when nobody can read it any more.
     if (Object.hasOwn(round.dispositions, token)) continue;
     if (report.firstLine !== null && holdsNothing(report.firstLine)) continue;
-    const found = await readText(report).then(
-      (text) => unrecorded(round, token, text, update),
-      (error: unknown) => ({
-        reason: `cannot read Review report ${token} (${errorMessage(error)})`,
-        fix: (settle: string) =>
-          "retry; if it stays unreadable, record the findings you know of, then " + settle,
+    const found = yield* readText(report).pipe(
+      Effect.match({
+        onSuccess: (text) => unrecorded(round, token, text, update),
+        onFailure: (error) => ({
+          reason: `cannot read Review report ${token} (${errorMessage(error)})`,
+          fix: (settle: string) =>
+            "retry; if it stays unreadable, record the findings you know of, then " + settle,
+        }),
       }),
     );
     if (found) missing.push({ token, ...found });
@@ -770,13 +795,13 @@ async function requireRecorded(deps: Deps, key: string, round: Round, reports: r
   const settle =
     `settle ${more.length ? "those together, and only those," : "it"} with ${update} '{"dispositions":{${tokens}}}'` +
     (round.finalRound ? "; a serious new finding then needs bb captain ask" : "");
-  refuseWith(
+  return yield* refusal(
     missing.map(({ reason }) => reason).join("; "),
     more.length
       ? `read each with bb captain report show <token> and record its new or reopened findings with ${update} '{"findings":[...]}'; if some have no count, stay unreadable or give a finding no ID, ${settle}`
       : first.fix(settle),
   );
-}
+});
 const hasFinalRegression = (round: Round) =>
   round.finalRound && round.findings.some((f) => isNew(round, f) && serious(f));
 function requirePassEvidence(round: Round) {
@@ -786,17 +811,23 @@ function requirePassEvidence(round: Round) {
   if (open.length) fail("unresolved blockers: " + open.map((f) => f.id).join(", "));
   if (!round.checkEvidence.length) fail("missing Captain check evidence");
 }
-async function stagePromotion(deps: Deps, saved: Round, scope: Scope, remoteProjectId?: string) {
+const stagePromotion = Effect.fnUntraced(function* (
+  deps: Deps,
+  saved: Round,
+  scope: Scope,
+  remoteProjectId?: string,
+) {
   if (!remoteProjectId || !saved.repo.startsWith("local:")) return saved;
-  const checkout = await localCheckout(deps, remoteProjectId, saved.hostId);
-  if (saved.repo !== checkout.repo || saved.targetRepo !== checkout.repo) fail("mismatched repo");
+  const checkout = yield* localCheckout(deps, remoteProjectId, saved.hostId);
+  if (saved.repo !== checkout.repo || saved.targetRepo !== checkout.repo)
+    return yield* stop("mismatched repo");
   // Keep the reviewed refs and commits for comparison with the remote and PR.
   return { ...saved, repo: scope.repo, targetRepo: scope.targetRepo };
-}
+});
 
 /** Validate before any ship preparation. The returned commit callback rechecks the
  * captured target and saves the citation only if both observed versions still match. */
-export async function verifyRound(
+export const verifyRound = Effect.fnUntraced(function* (
   deps: CommandDeps,
   captain: Captain,
   task: TasksTask,
@@ -805,9 +836,9 @@ export async function verifyRound(
   token?: string,
 ) {
   const saved = deps.store.reviewRound(captain.threadId, task.id);
-  if (!saved) return fail("missing review round");
-  if (isLocalReview(task)) await checkReviewerHost(deps, saved);
-  const { scope, repoInfo, projectId } = await resolveScope(
+  if (!saved) return yield* stop("missing review round");
+  if (isLocalReview(task)) yield* checkReviewerHost(deps, saved);
+  const { scope, repoInfo, projectId } = yield* resolveScope(
     deps,
     captain,
     task,
@@ -817,12 +848,14 @@ export async function verifyRound(
     saved.bbProjectId,
     saved,
   );
-  const round = await stagePromotion(deps, saved, scope, passed ? projectId : undefined);
+  const round = yield* stagePromotion(deps, saved, scope, passed ? projectId : undefined);
   const promoting = round.repo !== saved.repo;
   checkBase(round, scope, task.key);
-  if (head !== round.currentSha || head !== scope.currentSha) return fail("review head moved");
+  if (head !== round.currentSha || head !== scope.currentSha)
+    return yield* stop("review head moved");
   const role = deps.store.crewRole(round.reviewerThreadId);
-  if (role?.role !== "review" || role.captainId !== captain.threadId) fail("wrong Review thread");
+  if (role?.role !== "review" || role.captainId !== captain.threadId)
+    return yield* stop("wrong Review thread");
   const reports = newReports(deps, round);
   const report = latestOf(round, reports);
   const citation = token ?? round.sourceReportToken;
@@ -832,64 +865,74 @@ export async function verifyRound(
     citation !== report.token ||
     !report.firstLine?.startsWith("Final:")
   )
-    return fail("stale or mismatched report for Review thread " + round.reviewerThreadId);
+    return yield* stop("stale or mismatched report for Review thread " + round.reviewerThreadId);
   if (!covers(round, report))
-    refuseWith(
+    return yield* refusal(
       `Review report does not name head ${round.currentSha} on base ${round.baseSha}`,
       recheckCommand(task.key),
     );
-  await requireRecorded(deps, task.key, round, reports);
+  yield* requireRecorded(deps, task.key, round, reports);
 
   if (passed) requirePassEvidence(round);
   const classified = repoInfo
-    ? await deps.ship.verifyTarget(deps, captain, task, head, repoInfo, projectId)
+    ? yield* deps.ship.verifyTarget(deps, captain, task, head, repoInfo, projectId)
     : undefined;
   if (classified) checkTarget(round, task, classified);
   return {
     classified,
-    commit: async (ship?: { prepared: Extract<ShipPrepared, { ok: true }> | null } | null) => {
+    commit: Effect.fnUntraced(function* (
+      ship?: { prepared: Extract<ShipPrepared, { ok: true }> | null } | null,
+    ) {
       if ((ship || promoting) && classified) {
-        if (ship?.prepared?.summary.headMoved) fail("review head moved");
-        await verifyLiveTips(deps, task, round, classified);
+        if (ship?.prepared?.summary.headMoved) return yield* stop("review head moved");
+        yield* verifyLiveTips(deps, task, round, classified);
       }
       if (
         deps.store.reviewRound(captain.threadId, task.id)?.version !== round.version ||
         newReports(deps, round).at(-1)?.id !== reports.at(-1)?.id
       )
-        fail("round or report changed");
+        return yield* stop("round or report changed");
       if (promoting || round.sourceReportToken !== report.token)
         saveRound(
           deps,
           { ...round, sourceReportToken: report.token!, sourceReportCommentId: report.commentId },
           deps.now(),
         );
-    },
+    }),
   };
-}
-async function verifyLiveTips(
+}, orFail);
+const verifyLiveTips = Effect.fnUntraced(function* (
   deps: Deps,
   task: TasksTask,
   round: Round,
   target: Extract<ShipClassification, { ok: true }>,
 ) {
-  const signal = AbortSignal.timeout(20000);
   const provider = deps.ship.provider;
-  const [base, head, pr] = await Promise.all([
-    provider.readBranchHead(round.targetRepo, round.baseRef, signal),
-    provider.readBranchHead(round.repo, round.branch, signal),
-    target.path === "pr" ? provider.readPullRequest(target.repo, target.pr.number, signal) : null,
-  ]);
-  if (base?.toLowerCase() !== round.baseSha) refuseMovedBase(task.key);
-  if (head?.toLowerCase() !== round.currentSha) fail("review head moved");
+  const [base, head, pr] = yield* Effect.all(
+    [
+      call((signal) => provider.readBranchHead(round.targetRepo, round.baseRef, signal)),
+      call((signal) => provider.readBranchHead(round.repo, round.branch, signal)),
+      target.path === "pr"
+        ? call((signal) => provider.readPullRequestTip(target.repo, target.pr, signal))
+        : Effect.succeed(null),
+    ],
+    { concurrency: "unbounded" },
+  ).pipe(within(20_000));
+  if (base?.toLowerCase() !== round.baseSha) return yield* attempt(() => refuseMovedBase(task.key));
+  if (head?.toLowerCase() !== round.currentSha) return yield* stop("review head moved");
   if (target.path === "pr") {
-    if (!pr || pr.number !== target.pr.number || (pr.state !== "open" && pr.state !== "draft"))
-      return fail("review PR closed or missing");
-    checkTarget(round, task, { ...target, pr, targetBranch: pr.baseBranch });
+    if (!pr || (pr.state !== "open" && pr.state !== "draft"))
+      return yield* stop("review PR closed or missing");
+    checkTarget(round, task, {
+      ...target,
+      pr: { ...target.pr, ...pr },
+      targetBranch: pr.baseBranch,
+    });
   }
-}
+});
 
 /** The project of a round. It moves only when bb deleted the old one; the repo and head stay. */
-async function roundProject(
+const roundProject = Effect.fnUntraced(function* (
   deps: Deps,
   captain: Captain,
   task: TasksTask,
@@ -904,8 +947,8 @@ async function roundProject(
   if (
     old?.bbProjectId &&
     old.bbProjectId !== bbProjectId &&
-    !(await isProjectDeleted(deps, old.bbProjectId))
+    !(yield* isProjectDeleted(deps, old.bbProjectId))
   )
-    fail("mismatched review checkout project");
+    return yield* stop("mismatched review checkout project");
   return bbProjectId;
-}
+});

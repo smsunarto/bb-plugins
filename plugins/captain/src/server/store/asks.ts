@@ -1,17 +1,19 @@
-import { parseColumn, sqlOps, visibleReference } from "./references.ts";
-import type { BrowserSessionRef, ItemLink } from "../../contract/link.ts";
-import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
-import { ANSWER_TRIM_SQL } from "../../contract/ask-answer.ts";
-import { DISMISSED_ANSWER, SUPERSEDED_ANSWER, type ShipPath } from "../../contract/ship.ts";
 import {
-  stepProgressSchema,
-  stepsSchema,
-  type Step,
-  type StepProgress,
-} from "../../contract/steps.ts";
-import type { ShipVerdict } from "../roles.ts";
+  activeThread,
+  IN_IDS,
+  idList,
+  parseColumn,
+  sqlOps,
+  visibleReference,
+  type Database,
+} from "./sql.ts";
+import type { BrowserSessionRef, ItemLink } from "../../core/link.ts";
+import { ASK_KINDS, type AskKind } from "../../core/queue.ts";
+import { ANSWER_TRIM_SQL } from "../../core/ask-answer.ts";
+import { DISMISSED_ANSWER, SUPERSEDED_ANSWER, type ShipPath } from "../../core/ship.ts";
+import { stepProgressSchema, stepsSchema, type Step, type StepProgress } from "../../core/steps.ts";
+import type { ShipVerdict } from "../../core/roles.ts";
 import { actionColumns, actionOf, type ActionRecord } from "./action.ts";
-import { idList, IN_IDS, type Database } from "./migrations.ts";
 
 export { ASK_KINDS, type AskKind };
 
@@ -116,7 +118,7 @@ export type Ask = {
 } & Defer;
 
 const askCols = (p = "") =>
-  `${p}id, ${p}captain_id AS captainId, ${p}linear_issue_key AS taskKey, ${p}linear_issue_id AS issueId, ${p}kind, ${p}head, ${p}verdict,
+  `${p}id, ${activeThread("asks")} AS captainId, ${p}linear_issue_key AS taskKey, ${p}linear_issue_id AS issueId, ${p}kind, ${p}head, ${p}verdict,
    ${p}ship_path AS shipPath, ${p}ship_data AS shipData, ${p}message_seq AS messageSeq,
    ${p}text, ${p}detail, ${p}options, ${p}option_details AS optionDetails,
    ${p}steps, ${p}step_progress AS stepProgress, ${p}asked_at AS askedAt,
@@ -195,7 +197,7 @@ export function nextPrefixedId(db: Database, table: "asks" | "notes", prefix: "a
 }
 
 export function asksTables(db: Database) {
-  const { run, get, all } = sqlOps(db);
+  const { run, get, all, owner } = sqlOps(db);
   const visible = visibleReference;
   const from = `SELECT ${ASK_COLS} FROM asks WHERE ${visible}`;
   const byIdSql = `${from} AND id = ?`;
@@ -211,21 +213,21 @@ export function asksTables(db: Database) {
     asksOf: (captainId: string, filter: { open?: boolean } = {}): Ask[] =>
       listAsks(
         `${from} AND captain_id = ?${filter.open === true ? " AND answer IS NULL" : ""} ORDER BY asked_at, rowid`,
-        [captainId],
+        [owner(captainId)],
       ),
     openSecretStepAsks: (captainId: string): Ask[] =>
       listAsks(
         `SELECT ${ASK_COLS} FROM asks ${OPEN_SECRET_STEP_WHERE} AND ${visible} ORDER BY asked_at,rowid`,
-        [captainId],
+        [owner(captainId)],
       ),
     hasOpenSecretStep: (captainId: string): boolean =>
       get(`SELECT 1 AS one FROM asks ${OPEN_SECRET_STEP_WHERE} AND ${visible} LIMIT 1`, [
-        captainId,
+        owner(captainId),
       ]) !== undefined,
     pendingAsksOf: (captainId: string): Ask[] =>
       listAsks(
         `${from} AND captain_id = ? AND (answer IS NULL OR answer_delivered_at IS NULL) ORDER BY asked_at, rowid`,
-        [captainId],
+        [owner(captainId)],
       ),
     openAsksOnTask: (taskKey: string): Ask[] =>
       listAsks(`${from} AND linear_issue_id = ? AND answer IS NULL ORDER BY asked_at, rowid`, [
@@ -235,7 +237,7 @@ export function asksTables(db: Database) {
     openAskIds: (captainId: string, kind: AskKind, text: string): string[] =>
       all<{ id: string }>(
         `SELECT id FROM asks WHERE ${visible} AND captain_id = ? AND kind = ? AND text = ? AND answer IS NULL`,
-        [captainId, kind, text],
+        [owner(captainId), kind, text],
       ).map(({ id }) => id),
     findOpenAsk: (
       captainId: string,
@@ -245,7 +247,7 @@ export function asksTables(db: Database) {
     ): Ask | null =>
       oneAsk(
         `${from} AND captain_id = ? AND kind = ? AND linear_issue_id IS ? AND text = ? AND answer IS NULL ORDER BY rowid LIMIT 1`,
-        [captainId, kind, taskKey, text],
+        [owner(captainId), kind, taskKey, text],
       ),
     findShipAskForHead: (
       captainId: string,
@@ -256,7 +258,7 @@ export function asksTables(db: Database) {
     ): Ask | null =>
       listAsks(
         `${from} AND captain_id = ? AND kind = 'ship' AND linear_issue_id = ? AND head = ? AND verdict = ? AND (answer IS NULL OR TRIM(answer, ${ANSWER_TRIM_SQL}) IN ('Ship', 'Merge')) ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid`,
-        [captainId, taskKey, head, verdict],
+        [owner(captainId), taskKey, head, verdict],
       ).find(matches) ?? null,
     shipSnapshotsAt(
       captainId: string,
@@ -271,7 +273,7 @@ export function asksTables(db: Database) {
         answer: string | null;
       }>(
         `SELECT linear_issue_id AS task_key, head, ship_data, answer FROM asks WHERE ${visible} AND captain_id = ? AND kind = 'ship' AND (answer IS NULL OR answer <> ?) AND linear_issue_id ${IN_IDS} ORDER BY asked_at DESC, rowid DESC`,
-        [captainId, SUPERSEDED_ANSWER, idList([...heads.keys()])],
+        [owner(captainId), SUPERSEDED_ANSWER, idList([...heads.keys()])],
       );
       for (const row of rows)
         if (!found.has(row.task_key) && row.head?.toLowerCase() === heads.get(row.task_key))
@@ -292,7 +294,7 @@ export function asksTables(db: Database) {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             id,
-            a.captainId,
+            owner(a.captainId),
             a.taskKey,
             a.issueId ?? null,
             a.kind,
@@ -347,10 +349,10 @@ export function asksTables(db: Database) {
         messageSeq,
         id,
       ]).changes > 0,
-    ...answerWrites(run, visible, whereOpen),
+    ...answerWrites(db, run, visible, whereOpen),
     undeliveredAnswers: (maxAttempts?: number): Ask[] =>
       listAsks(
-        `SELECT ${askCols("asks.")} FROM asks JOIN captains ON captains.thread_id = asks.captain_id
+        `SELECT ${askCols("asks.")} FROM asks JOIN captains ON captains.captain_id = asks.captain_id
          WHERE ${visible} AND captains.archived_at IS NULL AND asks.answer IS NOT NULL
            AND asks.answer_delivered_at IS NULL AND asks.delivery_attempts < ?
          ORDER BY asks.answered_at, asks.rowid`,
@@ -371,7 +373,7 @@ export function asksTables(db: Database) {
     ): Ask | null {
       const [column, value] =
         "head" in match ? (["head", match.head] as const) : (["text", match.text] as const);
-      return oneAsk(dismissedAskSql(column), [captainId, kind, taskKey, value]);
+      return oneAsk(dismissedAskSql(column), [owner(captainId), kind, taskKey, value]);
     },
     dismissAsk: (id: string, at: number): boolean =>
       run(
@@ -381,20 +383,45 @@ export function asksTables(db: Database) {
   };
 }
 
-function answerWrites(run: ReturnType<typeof sqlOps>["run"], visible: string, whereOpen: string) {
+function answerWrites(
+  db: Database,
+  run: ReturnType<typeof sqlOps>["run"],
+  visible: string,
+  whereOpen: string,
+) {
   return {
-    answerAsk: (
-      id: string,
-      answer: string,
-      by: Answerer,
-      at: number,
-      options?: { delivered?: boolean; feedback?: string | null },
-    ): boolean =>
-      run(
-        `UPDATE asks SET answer = ?, feedback = ?, answered_by = ?, answered_at = ?,
-           answer_delivered_at = COALESCE(answer_delivered_at, ?) ${whereOpen}`,
-        [answer, options?.feedback ?? null, by, at, options?.delivered === true ? at : null, id],
-      ).changes === 1,
+    /** Record an answer. Maintenance holds its task comment, queued here with it, for later. */
+    answerAsk: db.transaction(
+      (
+        id: string,
+        answer: string,
+        by: Answerer,
+        at: number,
+        options?: { delivered?: boolean; feedback?: string | null },
+      ): boolean => {
+        const answered =
+          run(
+            `UPDATE asks SET answer = ?, feedback = ?, answered_by = ?, answered_at = ?,
+               answer_delivered_at = COALESCE(answer_delivered_at, ?) ${whereOpen}`,
+            [
+              answer,
+              options?.feedback ?? null,
+              by,
+              at,
+              options?.delivered === true ? at : null,
+              id,
+            ],
+          ).changes === 1;
+        if (answered)
+          run(
+            `INSERT OR IGNORE INTO held_answer_comments SELECT id FROM asks
+             WHERE id = ? AND (task_key IS NOT NULL OR linear_issue_id IS NOT NULL)
+               AND (SELECT enabled FROM captain_maintenance) = 1`,
+            [id],
+          );
+        return answered;
+      },
+    ),
     markAnswerDelivered(id: string, at: number): void {
       run(
         `UPDATE asks SET answer_delivered_at = ? WHERE ${visible} AND id = ? AND answer_delivered_at IS NULL`,
@@ -411,8 +438,11 @@ function answerWrites(run: ReturnType<typeof sqlOps>["run"], visible: string, wh
 }
 
 export function noticesTables(db: Database) {
-  const { run, get, all } = sqlOps(db);
+  const { run, get, all, owner } = sqlOps(db);
   function noticeKey(key: string) {
+    // A Captain's own notices are kept under its id, so they stay its own when it moves.
+    const own = /^(health:|default-routine:)((?:thr|cap)_[^:]+)(:.*)$/u.exec(key);
+    if (own) return `${own[1]}${owner(own[2]!)}${own[3]}`;
     const match = /^(health:report:|health:evidence:|push:undeliverable:)(.+)$/u.exec(key);
     if (!match) return key;
     return (

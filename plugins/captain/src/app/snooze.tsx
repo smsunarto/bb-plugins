@@ -6,8 +6,8 @@
  */
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { createKeyedStore } from "./collapsed-storage.ts";
-import type { QueueItem } from "../contract/queue.ts";
+import { captainUi, useCaptainUi } from "./captain-ui.ts";
+import type { QueueItem } from "../core/queue.ts";
 import {
   formatSnoozeTime,
   localDateTimeValue,
@@ -15,7 +15,7 @@ import {
   snoozePresets,
   snoozeProblem,
   SNOOZE_DEFAULT_MS,
-} from "../contract/snooze.ts";
+} from "../core/snooze.ts";
 import { TapButton } from "./banner-dismiss.tsx";
 import { TAP } from "./banner-tokens.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";
@@ -65,29 +65,20 @@ export function useDefer(captainId: string) {
 }
 
 /**
- * Whether each Captain's Snoozed list is open in the Overview, and any pending
- * reveal requested by the banner's `N later` chip. Kept outside the component
- * so a panel remount keeps it.
- */
-const snoozedStore = createKeyedStore<boolean>(false);
-const pendingRevealStore = createKeyedStore<boolean>(false);
-
-/**
  * Opens the Snoozed list and asks the Overview to expand Needs you around it.
  * The request waits for an Overview that is not mounted yet, as when the chip
  * opens the Overview tab.
  */
 export function revealSnoozed(captainId: string): void {
-  pendingRevealStore.set(captainId, true);
-  snoozedStore.set(captainId, true);
+  captainUi.set(captainId, { revealSnoozed: true, snoozedOpen: true });
 }
 
 /** Runs `onReveal` once for each pending `revealSnoozed` of this Captain, then clears it. */
 export function useOnRevealSnoozed(captainId: string, onReveal: () => void): void {
-  const pending = pendingRevealStore.use(captainId);
+  const pending = useCaptainUi(captainId, "revealSnoozed");
   useEffect(() => {
     if (!pending) return;
-    pendingRevealStore.set(captainId, false);
+    captainUi.set(captainId, { revealSnoozed: false });
     onReveal();
   }, [captainId, onReveal, pending]);
 }
@@ -256,7 +247,7 @@ export function SnoozedList(props: {
   now: number;
 }) {
   const { captainId, items, now } = props;
-  const open = snoozedStore.use(captainId);
+  const open = useCaptainUi(captainId, "snoozedOpen");
   const body = useId();
   const { later } = useDefer(captainId);
   const [error, setError] = useState<string | null>(null);
@@ -274,7 +265,7 @@ export function SnoozedList(props: {
           aria-expanded={open}
           aria-controls={body}
           className="min-w-0 flex-1 justify-start gap-1.5 px-2"
-          onClick={() => snoozedStore.set(captainId, !open)}
+          onClick={() => captainUi.set(captainId, { snoozedOpen: !open })}
         >
           <Icon name={open ? "ChevronDown" : "ChevronRight"} aria-hidden className="size-4" />
           <Icon name="Clock" aria-hidden className="size-3.5" />

@@ -1,6 +1,11 @@
-import { definePluginApp, experimental_THREAD_ACTION_GROUPS } from "@get-bb/plugin-sdk/app";
-import { ADOPT_ICON, ADOPT_LABEL, AdoptOverlay, adoptItem, useAdoptData } from "./adopt.tsx";
+import {
+  definePluginApp,
+  experimental_lazy as lazy,
+  experimental_THREAD_ACTION_GROUPS,
+} from "@get-bb/plugin-sdk/app";
+import { ADOPT_ICON, ADOPT_LABEL, adoptItem, useAdoptData } from "./adopt.ts";
 import { NeedsYouBanner } from "./banner.tsx";
+import { useOnCaptain } from "./header-hints.ts";
 import { CAPTAIN_HEADER_ROW_ORDER, CaptainHeaderRow } from "./header-row.tsx";
 import { HIDE_ICON, HIDE_TITLE, hideItem, useHideData } from "./hide.tsx";
 // workaround:captain/panel-new-tab-intent begin
@@ -8,11 +13,19 @@ import { HIDE_ICON, HIDE_TITLE, hideItem, useHideData } from "./hide.tsx";
 import { watchNewTabClicks } from "./overview-default.ts";
 // workaround:captain/panel-new-tab-intent end
 import { OVERVIEW_TAB } from "./overview-default.ts";
-import { OverviewTab, useOverviewVisible } from "./overview.tsx";
 import { PLAN_TAB } from "./plan-tab-id.ts";
-import { PlanTab } from "./plan-tab.tsx";
 import { linearDesktop } from "./task-url-link.tsx";
-import { CrewModelsSettings, TaskLinkSettings } from "./settings.tsx";
+
+// Opened from a tab, a page or a menu, so they load once bb has started. The banner and the header
+// row draw with the thread, and are in the bundle bb starts with.
+const OverviewTab = lazy(async () => ({ default: (await import("./overview.tsx")).OverviewTab }));
+const PlanTab = lazy(async () => ({ default: (await import("./plan-tab.tsx")).PlanTab }));
+const AdoptOverlay = lazy(async () => ({
+  default: (await import("./adopt-dialog.tsx")).AdoptOverlay,
+}));
+const settings = () => import("./settings.tsx");
+const CrewModelsSettings = lazy(async () => ({ default: (await settings()).CrewModelsSettings }));
+const TaskLinkSettings = lazy(async () => ({ default: (await settings()).TaskLinkSettings }));
 
 /**
  * Registers the Needs you banner, the Overview and Plan tabs, the crew model ladders in
@@ -51,7 +64,7 @@ export default definePluginApp((app) => {
     icon: "LayoutList",
     component: OverviewTab,
     layout: "flush",
-    useVisible: useOverviewVisible,
+    useVisible: useOnCaptain,
   });
   // A plan beside the thread it waits in, opened by the banner's Read plan.
   app.slots.experimental_tab({
@@ -60,7 +73,7 @@ export default definePluginApp((app) => {
     icon: "FileText",
     component: PlanTab,
     layout: "flush",
-    useVisible: useOverviewVisible,
+    useVisible: useOnCaptain,
   });
   // Composer banners scope only by composer kind, so this mounts on every
   // thread's composer; it renders only on Captain threads and stopped crew.

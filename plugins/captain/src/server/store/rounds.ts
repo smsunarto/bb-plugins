@@ -1,5 +1,4 @@
-import { ensureColumns, type Database } from "./migrations.ts";
-import { sqlOps } from "./references.ts";
+import { sqlOps, type Database } from "./sql.ts";
 
 export type Finding = {
   id: string;
@@ -43,18 +42,7 @@ export type Round = {
 };
 
 export function roundsTables(db: Database) {
-  const { all, run } = sqlOps(db);
-  db.exec(`CREATE TABLE IF NOT EXISTS review_rounds (
- captain_id TEXT NOT NULL,task_id TEXT,linear_issue_id TEXT,repo TEXT NOT NULL,
- host_id TEXT,target_repo TEXT NOT NULL,branch TEXT NOT NULL,round INTEGER NOT NULL,version INTEGER NOT NULL,
- base_ref TEXT NOT NULL,base_sha TEXT NOT NULL,prior_sha TEXT,prior_base TEXT,current_sha TEXT NOT NULL,
- reviewer_thread_id TEXT NOT NULL,source_report_comment_id TEXT,source_report_token TEXT,report_floor INTEGER NOT NULL,
- findings_json TEXT NOT NULL,dispositions_json TEXT NOT NULL,accepted_decisions_json TEXT NOT NULL,
- fixture_refs_json TEXT NOT NULL,check_evidence_json TEXT NOT NULL,final_round INTEGER NOT NULL,
- rescope_reason TEXT,standalone_baseline TEXT,updated_at INTEGER NOT NULL,
- CHECK ((task_id IS NULL) != (linear_issue_id IS NULL)),
- UNIQUE(captain_id,task_id,repo,version), UNIQUE(captain_id,linear_issue_id,repo,version))`);
-  ensureColumns(db, "review_rounds", ["host_id TEXT", "bb_project_id TEXT"]);
+  const { all, run, owner } = sqlOps(db);
   // Before #628 a replacement Review was saved with floor 0, which forgot what had been handled.
   // Every floor is a report that was there at a send, so the highest one so far still holds.
   const floor = `(SELECT MAX(sent.report_floor) FROM review_rounds sent
@@ -69,7 +57,7 @@ export function roundsTables(db: Database) {
  'acceptedDecisions',json(accepted_decisions_json),'fixtureRefs',json(fixture_refs_json),'checkEvidence',json(check_evidence_json),
  'finalRound',json(iif(final_round,'true','false')),'rescopeReason',rescope_reason,'standaloneBaseline',standalone_baseline,
  'updatedAt',updated_at) data FROM review_rounds r WHERE captain_id=? AND linear_issue_id=? AND (? IS NULL OR LOWER(repo)=LOWER(?)) ORDER BY rowid DESC LIMIT ?`,
-      [captainId, taskId, repo ?? null, repo ?? null, limit],
+      [owner(captainId), taskId, repo ?? null, repo ?? null, limit],
     ).map((row) => Object.assign(JSON.parse(row.data), { captainId, taskId }));
   }
   return {
@@ -86,7 +74,7 @@ export function roundsTables(db: Database) {
  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           r.bbProjectId,
-          r.captainId,
+          owner(r.captainId),
           r.taskId,
           r.repo,
           r.hostId,
@@ -117,47 +105,4 @@ export function roundsTables(db: Database) {
       return next;
     },
   };
-}
-
-/**
- * Give rounds that older `switch-model` moves left on a former Captain id to the
- * Captain that owns that id now. A former id without exactly one owner is left alone.
- *
- * Rows keep their rowid, so the newest round recorded stays the one read. A successor
- * that reviewed the same task again restarted at version 1; its rows are renumbered to
- * follow the older ones, so no round is dropped and the next save cannot collide.
- */
-export function adoptStrandedRounds(db: Database): void {
-  const { all, get, run } = sqlOps(db);
-  const owners = `WITH owners AS (SELECT former_id, captain_id AS owner
-    FROM captain_predecessors GROUP BY former_id HAVING COUNT(*) = 1)`;
-  if (!get(`${owners} SELECT 1 FROM owners JOIN review_rounds ON captain_id = former_id LIMIT 1`))
-    return;
-  db.transaction(() => {
-    const rows = all<{
-      id: number;
-      captain: string;
-      owner: string;
-      issue: string;
-      version: number;
-    }>(
-      `${owners} SELECT r.rowid AS id, r.captain_id AS captain, COALESCE(o.owner, r.captain_id) AS owner,
-        json_array(COALESCE(o.owner, r.captain_id), r.task_id, r.linear_issue_id) AS issue, r.version
-       FROM review_rounds r LEFT JOIN owners o ON o.former_id = r.captain_id
-       WHERE COALESCE(o.owner, r.captain_id) IN (SELECT owner FROM owners) ORDER BY r.rowid`,
-    );
-    const latest = new Map<string, number>();
-    const moved = rows.flatMap((row) => {
-      const version = Math.max(row.version, (latest.get(row.issue) ?? 0) + 1);
-      latest.set(row.issue, version);
-      return row.owner === row.captain && row.version === version ? [] : [{ ...row, version }];
-    });
-    // Newest first: each version is free by the time an older row could need it.
-    for (const { id, owner, version } of moved.reverse())
-      run("UPDATE review_rounds SET captain_id = ?, version = ? WHERE rowid = ?", [
-        owner,
-        version,
-        id,
-      ]);
-  })();
 }

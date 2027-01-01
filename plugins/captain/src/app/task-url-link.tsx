@@ -2,7 +2,7 @@ import { isPlainClick } from "@bb-plugins/review-request";
 import { isNativeShell } from "@bb-plugins/ui/lib/native-shell";
 import { UrlLink, useBbNavigate, type UrlLinkProps } from "@get-bb/plugin-sdk/app";
 import { useEffect } from "react";
-import { linearUrl } from "../contract/task-url.ts";
+import { linearUrl } from "../core/task-url.ts";
 import { createValueStore } from "./collapsed-storage.ts";
 
 const PREFERENCE_KEY = "captain.linearApp.v1";

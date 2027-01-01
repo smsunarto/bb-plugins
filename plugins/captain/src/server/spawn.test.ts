@@ -1,6 +1,7 @@
+import { run } from "../../test/run.ts";
 import { V2Fake, target, uuid } from "../../test/tasks-v2-fake.ts";
 import { describe, expect, test, vi } from "vite-plus/test";
-import { resolveRoleDefaults } from "./roles.ts";
+import { resolveRoleDefaults } from "../core/roles.ts";
 import {
   buildSeedPrompt,
   createTaskGuard,
@@ -28,7 +29,7 @@ import {
   taskCalls,
   type CaptainHost,
 } from "../../test/test-host.ts";
-import { displayWidth, truncateToWidth } from "./width.ts";
+import { displayWidth, truncateToWidth } from "../core/width.ts";
 
 const repoOf = (bbProjectId: string) => ({
   bbProjectId,
@@ -218,15 +219,15 @@ describe("presetSpawnEnvironment host and worktree selection", () => {
     host.projectSources.set(P1, spec.sources ?? MAC_ONLY);
     host.projectKinds.set(P1, spec.kind ?? "standard");
     if (spec.defaultBranch !== undefined) host.projectBranches.set(P1, spec.defaultBranch);
-    expect(await presetSpawnEnvironment(host.bb, spec.defaults ?? wt(), P1, undefined)).toEqual(
-      environment,
-    );
+    expect(
+      await run(presetSpawnEnvironment(host.bb, spec.defaults ?? wt(), P1, undefined)),
+    ).toEqual(environment);
   });
 
   test("starts a worktree from a dispatch base branch even when the role uses project-default", async () => {
     const host = await captainHost();
     const callsBefore = host.sdkCalls("system.config").length;
-    expect(await presetSpawnEnvironment(host.bb, pd, P1, "scott/captain")).toEqual(
+    expect(await run(presetSpawnEnvironment(host.bb, pd, P1, "scott/captain"))).toEqual(
       wtEnv(SERVER_HOST, "scott/captain"),
     );
     expect(host.sdkCalls("system.config")).toHaveLength(callsBefore);
@@ -242,10 +243,12 @@ describe("presetSpawnEnvironment host and worktree selection", () => {
       ],
     ] as const) {
       host.projectSources.set(P1, [...sources]);
-      await expect(presetSpawnEnvironment(host.bb, wt(), P1, undefined)).rejects.toMatchObject({
-        code: "spawn_target_invalid",
-        message,
-      });
+      await expect(run(presetSpawnEnvironment(host.bb, wt(), P1, undefined))).rejects.toMatchObject(
+        {
+          code: "spawn_target_invalid",
+          message,
+        },
+      );
     }
   });
 });
@@ -346,7 +349,7 @@ async function spawnSession(options?: Parameters<typeof captainSession>[0]) {
     attached: (tid: string, id: string) =>
       host.tasks.taskThreads.some((r) => r.taskId === tid && r.threadId === id),
     hasThread: (id: string) => host.tasks.taskThreads.some((r) => r.threadId === id),
-    pass: (signal?: AbortSignal) => host.server.check.pass(signal),
+    pass: (signal?: AbortSignal) => run(host.server.check.pass, signal),
     dispatchRole,
     dispatchOk,
     dispatchWithoutAttach,
@@ -627,6 +630,7 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
     host.spawn.onSpawn = async () => controller.abort(new Error("pass aborted"));
     const { registry, issues, files } = host.server;
     const deps = {
+      run,
       bb: host.bb,
       ship: host.server.ship,
       drive: host.server.drive,
@@ -640,17 +644,19 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
       taskGuard: createTaskGuard(),
     };
     await expect(
-      spawnCrew(deps, registry.get(captainId)!, {
-        taskId: task.id,
-        taskKey: task.key,
-        role: "implement",
-        rung: 1,
-        spec: CLAUDE,
-        defaults: resolveRoleDefaults("implement", null),
-        baseBranch: undefined,
-        known: new Set(),
-        signal: controller.signal,
-      }),
+      run(
+        spawnCrew(deps, registry.get(captainId)!, {
+          taskId: task.id,
+          taskKey: task.key,
+          role: "implement",
+          rung: 1,
+          spec: CLAUDE,
+          defaults: resolveRoleDefaults("implement", null),
+          baseBranch: undefined,
+          known: new Set(),
+        }),
+        controller.signal,
+      ),
     ).rejects.toThrow("pass aborted");
     expect(store.crewRole(lastCrew(host))).toBeNull();
   });

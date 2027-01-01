@@ -1,3 +1,4 @@
+import { run } from "../../test/run.ts";
 import { describe, expect, test } from "vite-plus/test";
 import { captainSession, expectCliOk, seedIssueThread } from "../../test/test-host.ts";
 import { uuid, V2Fake } from "../../test/tasks-v2-fake.ts";
@@ -49,10 +50,10 @@ describe("issue thread lifecycle", () => {
       }
       return snapshot as never;
     });
-    await check.pass();
+    await run(check.pass);
     expect(captured).toBe(true);
     expect(read().liveStatus).toBe("working");
-    await check.pass();
+    await run(check.pass);
     expect(read().liveStatus).toBe("working");
   });
 
@@ -85,7 +86,7 @@ describe("issue thread lifecycle", () => {
     host.addThread({ id: "thr_old", parentThreadId: captainId, archivedAt: 5 });
     bind("thr_old", "idle");
     bind("thr_missing", null);
-    await check.pass();
+    await run(check.pass);
     expect(
       store.issueThreadsOf(["thr_old", "thr_missing"]).map((r) => [r.threadId, r.liveStatus]),
     ).toEqual([

@@ -1,5 +1,4 @@
-import { idList, IN_IDS, ensureColumns, type Database } from "./migrations.ts";
-import { sqlOps } from "./references.ts";
+import { activeThread, IN_IDS, idList, sqlOps, type Database } from "./sql.ts";
 
 type Kind = "report" | "routine";
 export const OBLIGATION_OVERDUE_MS = 15 * 60_000;
@@ -13,34 +12,8 @@ type Pending = {
 };
 type Visible = Pending & { key: string; snoozedUntil: number | null; skipOrder: number | null };
 
-function installTracking(db: Database) {
-  // Schema and baseline commit together. An interrupted upgrade must never turn old deliveries into obligations.
-  db.transaction(() => {
-    for (const table of ["crew_reports", "routine_runs"]) {
-      const tracked = ensureColumns(db, table, []).has("outcome_state");
-      ensureColumns(db, table, [
-        "outcome_state TEXT NOT NULL DEFAULT 'pending'",
-        "outcome_action TEXT",
-        "outcome_detail TEXT",
-        "outcome_at INTEGER",
-        "retried_at INTEGER",
-        "retry_confirmed_at INTEGER",
-      ]);
-      if (!tracked) {
-        const report = table === "crew_reports";
-        db.exec(`UPDATE ${table} SET outcome_state='handled', outcome_action='pre-tracking',
- outcome_at=${report ? "coalesce(delivery_updated_at,created_at)" : "at"}
- WHERE ${report ? "delivery_state='delivered'" : "status IN ('sent','queued')"}`);
-      }
-    }
-    ensureColumns(db, "routine_runs", ["wake_text TEXT", "wake_id TEXT"]);
-  })();
-}
 export function outcomes(db: Database) {
-  const { run, all, get } = sqlOps(db);
-  installTracking(db);
-  db.exec(`CREATE INDEX IF NOT EXISTS report_outcomes ON crew_reports(captain_id) WHERE outcome_state='pending' AND notify=1 AND delivery_state='delivered';
- CREATE UNIQUE INDEX IF NOT EXISTS routine_wake ON routine_runs(wake_id) WHERE wake_id IS NOT NULL;`);
+  const { run, all, get, owner: idOf } = sqlOps(db);
   const reports = `captain_id=? AND notify=1 AND delivery_state='delivered' AND linear_issue_id IS NOT NULL`;
   const runs =
     "routine_id IN (SELECT id FROM routines WHERE captain_id=?) AND status IN ('sent','queued')";
@@ -51,7 +24,8 @@ export function outcomes(db: Database) {
       ? `${reports} AND lookup_token=?`
       : `${runs} AND (wake_id=? OR CAST(id AS TEXT)=? )`;
   const params = (owner: string, kind: Kind, id: string) =>
-    kind === "report" ? [owner, id] : [owner, id, id];
+    kind === "report" ? [idOf(owner), id] : [idOf(owner), id, id];
+  const both = (owner: string) => [idOf(owner), idOf(owner)];
   // Obligation keys use stable report tokens and run IDs.
   const obligations = `WITH pending AS (
  SELECT 'report' kind,lookup_token id,linear_issue_key label,coalesce(delivery_updated_at,created_at) delivered,
@@ -66,8 +40,7 @@ export function outcomes(db: Database) {
   return {
     pendingObligations(owner: string, before: number) {
       return all<Pending>(obligations + " SELECT * FROM obligations WHERE since<=?", [
-        owner,
-        owner,
+        ...both(owner),
         before,
       ]);
     },
@@ -76,7 +49,7 @@ export function outcomes(db: Database) {
         obligations +
           ` SELECT o.key FROM obligations o LEFT JOIN notices n ON n.key=o.key
  WHERE n.sent_at IS NULL AND n.dismissed_at IS NULL AND o.since<=?`,
-        [owner, owner, before],
+        [...both(owner), before],
       );
     },
     // A confirmed retry can become visible again with no thread event. Include the
@@ -85,7 +58,7 @@ export function outcomes(db: Database) {
       return get<{ total: number }>(
         obligations +
           ` SELECT count(*) total FROM obligations o JOIN notices n ON n.key=o.key WHERE o.confirmedAt<=? AND n.sent_at IS NOT NULL AND n.dismissed_at IS NULL`,
-        [owner, owner, before],
+        [...both(owner), before],
       )!.total;
     },
     surfacedObligations(owner: string, before: number) {
@@ -94,13 +67,13 @@ export function outcomes(db: Database) {
           ` SELECT o.*,n.snoozed_until snoozedUntil,n.skip_order skipOrder
  FROM obligations o JOIN notices n ON n.key=o.key
  WHERE n.sent_at IS NOT NULL AND n.dismissed_at IS NULL AND (o.confirmedAt IS NULL OR o.confirmedAt<=?)`,
-        [owner, owner, before],
+        [...both(owner), before],
       );
     },
     pendingRoutineDeliveries(owner: string, at: number) {
       return all<{ id: number; wakeId: string | null; status: "sent" | "queued" }>(
         `SELECT id,wake_id wakeId,status FROM routine_runs WHERE ${runs} AND ${pending} AND at<=?`,
-        [owner, at],
+        [idOf(owner), at],
       );
     },
     handleReports(
@@ -120,7 +93,7 @@ export function outcomes(db: Database) {
         [
           action,
           at,
-          owner,
+          idOf(owner),
           at,
           tasks?.length ? idList(tasks) : key?.toUpperCase(),
           thread ?? null,
@@ -133,18 +106,18 @@ export function outcomes(db: Database) {
       return run(
         `UPDATE routine_runs SET outcome_state='handled',outcome_action=?,outcome_at=?
         WHERE ${runs} AND ${pending} AND id ${IN_IDS}`,
-        [action, at, owner, JSON.stringify(ids)],
+        [action, at, idOf(owner), JSON.stringify(ids)],
       ).changes;
     },
     outcomeOwner(kind: Kind, id: string) {
       const row =
         kind === "report"
           ? get<{ owner: string | null }>(
-              `SELECT captain_id owner FROM crew_reports WHERE lookup_token=? AND notify=1 AND delivery_state='delivered' AND linear_issue_id IS NOT NULL`,
+              `SELECT ${activeThread("crew_reports")} owner FROM crew_reports WHERE lookup_token=? AND notify=1 AND delivery_state='delivered' AND linear_issue_id IS NOT NULL`,
               [id],
             )
           : get<{ owner: string }>(
-              `SELECT r.captain_id owner FROM routine_runs u JOIN routines r ON r.id=u.routine_id WHERE u.status IN ('sent','queued') AND (u.wake_id=? OR CAST(u.id AS TEXT)=?)`,
+              `SELECT ${activeThread("r")} owner FROM routine_runs u JOIN routines r ON r.id=u.routine_id WHERE u.status IN ('sent','queued') AND (u.wake_id=? OR CAST(u.id AS TEXT)=?)`,
               [id, id],
             );
       return row?.owner ?? null;

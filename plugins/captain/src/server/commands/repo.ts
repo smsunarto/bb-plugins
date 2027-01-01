@@ -1,6 +1,7 @@
-import { isSafeRepo, isDirectShipRepo } from "../ship-data.ts";
+import { isSafeRepo } from "../../core/ship.ts";
+import { isDirectShipRepo } from "../ship-data.ts";
 import { cliCommand, type PluginCliContext, type PluginCliResult } from "@get-bb/plugin-sdk";
-import { withCaptainLock } from "../deadline.ts";
+import { withCaptainLock } from "../locks.ts";
 import { removeFolder, syncCaptainFolders, type ProjectWithSources } from "../captain-project.ts";
 import { tasksOrRefuse } from "../crew.ts";
 import { Refusal, render, refuseWith } from "../output.ts";
@@ -8,6 +9,7 @@ import { repoPolicy, resolveBbProject, type BbProject } from "../repos.ts";
 import type { Captain } from "../registry.ts";
 import type { Repo } from "../store.ts";
 import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
+import { call } from "../effects.ts";
 
 const PROJECT = {
   name: "project",
@@ -28,12 +30,16 @@ function runLockedRepo(
   run: (captain: Captain) => Promise<PluginCliResult>,
 ) {
   return runCaptainCommand(deps, command, ctx, options, ({ captain: acting }) =>
-    withCaptainLock(acting.threadId, () => {
-      const captain = deps.registry.get(acting.threadId);
-      if (captain === null)
-        refuseWith(`${acting.name} is no longer a live Captain`, "bb captain status --all");
-      return run(captain);
-    }),
+    deps.run(
+      withCaptainLock(acting.threadId, () =>
+        call(() => {
+          const captain = deps.registry.get(acting.threadId);
+          if (captain === null)
+            refuseWith(`${acting.name} is no longer a live Captain`, "bb captain status --all");
+          return run(captain);
+        }),
+      ),
+    ),
   );
 }
 
@@ -79,7 +85,10 @@ async function addRepo({ deps, captain, project, current, options, projects }: A
   if (current && (options.team !== undefined || options.unbound))
     refuseWith("repo already registered", `bb captain repo bind ${project.id} --team <uuid>`);
   const repo =
-    current ?? (await tasksOrRefuse(() => deps.native.plan(project.id, options, captain.repos)));
+    current ??
+    (await deps.run(
+      tasksOrRefuse(call(() => deps.native.plan(project.id, options, captain.repos))),
+    ));
   if (!current) saveRepos(deps, captain.threadId, repo, [...captain.repos, repo]);
   return render(
     [repoItem(repo, current ? "exists" : "added")],
@@ -160,8 +169,10 @@ export function repoBindCommand(deps: CommandDeps) {
           false,
         );
         if (!current) refuseWith("Unknown bb project ID", "bb captain repo list");
-        const bound = await tasksOrRefuse(() =>
-          deps.native.plan(current.bbProjectId, input.options, captain.repos),
+        const bound = await deps.run(
+          tasksOrRefuse(
+            call(() => deps.native.plan(current.bbProjectId, input.options, captain.repos)),
+          ),
         );
         saveRepos(
           deps,
@@ -252,7 +263,9 @@ async function removeRepoFolder(
   )
     return;
   const { primaryHostId } = await deps.bb.sdk.system.config();
-  const removal = await removeFolder(deps, captain.homeProjectId, primaryHostId ?? "", folder);
+  const removal = await deps.run(
+    removeFolder(deps, captain.homeProjectId, primaryHostId ?? "", folder),
+  );
   if (!removal.removed) {
     const label = removed.linearTeamKey ?? removed.bbProjectId;
     refuseWith(
@@ -273,10 +286,12 @@ async function folderNotes(
   const { primaryHostId } = await deps.bb.sdk.system.config();
   if (primaryHostId === null)
     return ["warning: no folder added: the bb server has no local machine"];
-  const warnings = await syncCaptainFolders(
-    deps,
-    { ...captain, repos },
-    { hostId: primaryHostId, drive: false, projects },
+  const warnings = await deps.run(
+    syncCaptainFolders(
+      deps,
+      { ...captain, repos },
+      { hostId: primaryHostId, drive: false, projects },
+    ),
   );
   return warnings.map((warning) => `warning: ${warning}`);
 }

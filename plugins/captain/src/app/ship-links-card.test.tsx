@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vite-plus/test";
-import type { AskItem, NoteItem } from "../contract/queue.ts";
-import type { ShipSummary } from "../contract/ship.ts";
+import type { AskItem, NoteItem } from "../core/queue.ts";
+import type { ShipSummary } from "../core/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN, SHIP_HEAD: HEAD, ui: U } = A;

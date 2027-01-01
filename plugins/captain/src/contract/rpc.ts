@@ -1,5 +1,5 @@
-import { previewFailure } from "./preview.ts";
-import { taskUrlField } from "./task-url.ts";
+import { previewFailure } from "../core/preview.ts";
+import { taskUrlField } from "../core/task-url.ts";
 /**
  * The app ↔ server contract for the Needs you banner. Reads are tagged; the
  * server invalidates the tags wherever the data changes, so a CLI `ask`, the
@@ -15,10 +15,10 @@ import {
   secretStepStateSchema,
   stepOutcomeSchema,
   stepProgressSchema,
-} from "./steps.ts";
-import { answerProblem, describeAnswerProblem, PLAN_FEEDBACK_MAX } from "./ask-answer.ts";
-import { LADDER_ROLES, ladderSchema, rungSchema } from "./ladder.ts";
-import { BROWSER_SESSION_ID, threadIdSchema as threadId } from "./link.ts";
+} from "../core/steps.ts";
+import { answerProblem, describeAnswerProblem, PLAN_FEEDBACK_MAX } from "../core/ask-answer.ts";
+import { LADDER_ROLES, ladderSchema, rungSchema } from "../core/ladder.ts";
+import { BROWSER_SESSION_ID, threadIdSchema as threadId } from "../core/link.ts";
 import {
   askItemSchema as askItem,
   blockedItemSchema as blockedItem,
@@ -27,12 +27,12 @@ import {
   noteIdSchema as noteId,
   noteItemSchema as noteItem,
   taskSessionSchema,
-} from "./queue.ts";
+} from "../core/queue.ts";
 import {
   shipPullRequestLinkSchema,
   shipReviewResultSchema,
   shipSourceControlLinkSchema,
-} from "./ship.ts";
+} from "../core/ship.ts";
 import {
   ROUTINE_ACTIONS,
   ROUTINE_INSTRUCTION_MAX,
@@ -41,7 +41,7 @@ import {
   routineRunSchema,
   routinesTag,
   routineViewSchema,
-} from "./routines.ts";
+} from "../core/routines.ts";
 
 export const asksTag = (captainId: string) => `asks:${captainId}`;
 export const crewTag = (captainId: string) => `crew:${captainId}`;

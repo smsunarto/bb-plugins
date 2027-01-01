@@ -43,8 +43,8 @@ export function statusCommand(deps: CommandDeps) {
         // Step 1, the Captain's own thread for its health row, and step 4's
         // archived children only for --all.
         const [live, archived, own] = await Promise.all([
-          listCrew(deps.bb, captain.threadId),
-          all ? listChildren(deps.bb, captain.threadId, true) : Promise.resolve([]),
+          deps.run(listCrew(deps.bb, captain.threadId)),
+          all ? deps.run(listChildren(deps.bb, captain.threadId, true)) : Promise.resolve([]),
           deps.bb.sdk.threads.get({ threadId: captain.threadId }).catch(() => null),
         ]);
         // Every thread this Captain ever ran, so a ready task outlives its archived crew.
@@ -55,19 +55,25 @@ export function statusCommand(deps: CommandDeps) {
         ]);
         // Steps 2 and 3 in parallel: one crew read, interactions only for blocked crew.
         const [rows, interactions] = await Promise.all([
-          tasksOrRefuse(() => deps.issues.read([...ids], captain.threadId)),
-          readInteractions(
-            deps,
-            live.filter((thread) => thread.hasPendingInteraction).map((thread) => thread.id),
+          deps.run(tasksOrRefuse(deps.issues.read([...ids], captain.threadId))),
+          deps.run(
+            readInteractions(
+              deps,
+              live.filter((thread) => thread.hasPendingInteraction).map((thread) => thread.id),
+            ),
           ),
         ]);
         // Only an open start's row and its thread's need the metadata to be told apart.
         const meta = starts.length
-          ? await listCrewMetadata(
-              deps.bb,
-              captain.threadId,
-              live.map((thread) => thread.id),
-            ).catch(() => undefined)
+          ? await deps
+              .run(
+                listCrewMetadata(
+                  deps.bb,
+                  captain.threadId,
+                  live.map((thread) => thread.id),
+                ),
+              )
+              .catch(() => undefined)
           : undefined;
         const crew: CrewThread[] = joinCrew(deps, live, rows, meta);
         const status = deriveStatus({

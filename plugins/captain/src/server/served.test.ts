@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vite-plus/test";
 import { fingerprint, unifiedDiff } from "./served.ts";
-import { captainSession, type CaptainHost } from "../../test/test-host.ts";
+import { captainSession, type CaptainHost, runPass } from "../../test/test-host.ts";
 
 const LEAD = "[captain] Captain changed your instructions after this session started";
 
@@ -60,7 +60,7 @@ async function setup() {
     /** Run one pass and return what it sent to these threads. */
     pass: async (...ids: string[]) => {
       const before = host.sent.length;
-      await host.server.check.pass();
+      await runPass(host);
       return host.sent.slice(before).filter((m) => ids.includes(m.threadId));
     },
   };

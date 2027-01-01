@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react
 import { useEffect, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createPortal } from "react-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
-import type { LadderRole, Rung } from "../contract/ladder.ts";
+import type { LadderRole, Rung } from "../core/ladder.ts";
 import * as A from "../../test/app-fixtures.ts";
 
 type PickerProps = ComponentProps<typeof experimental_ProviderModelPicker>;

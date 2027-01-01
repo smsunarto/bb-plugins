@@ -3,7 +3,7 @@ import {
   findSharedProject,
   type ProjectWithSources,
 } from "../captain-project.ts";
-import { errorMessage } from "../deadline.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { refuseWith, type Refusal } from "../output.ts";
 import type { CommandDeps } from "./deps.ts";
 import { isNotFound } from "../audience.ts";
@@ -61,11 +61,11 @@ export async function planHome(
   projectId: string,
 ): Promise<{ home: HomeMove; blockers: Refusal["blockers"] } | null> {
   const hostId = await serverHost(deps);
-  if (projectId === (await findSharedProject(deps, hostId))) return null;
+  if (projectId === (await deps.run(findSharedProject(deps, hostId)))) return null;
   const { sources = [] }: ProjectWithSources = await deps.bb.sdk.projects.get({ projectId });
   const folder = sources.find((each) => each.hostId === hostId)?.path;
   if (!folder) refuseWith(`Project ${projectId} has no folder on the bb server`, "bb project list");
-  const { due, blockers } = await deps.routines.dueForMove(source);
+  const { due, blockers } = await deps.run(deps.routines.dueForMove(source));
   const ownProject = deps.registry.get(source)?.ownProject === true;
   return { home: { projectId, folder, ownProject, due }, blockers };
 }
@@ -74,7 +74,7 @@ export async function planHome(
 export async function sharedPlace(deps: CommandDeps) {
   const hostId = await serverHost(deps);
   return {
-    projectId: await ensureSharedProject(deps, hostId),
+    projectId: await deps.run(ensureSharedProject(deps, hostId)),
     // An environment belongs to its project, so the shared one uses its own.
     environment: { type: "host", hostId, workspace: { type: "unmanaged", path: null } },
   } as const;
@@ -125,11 +125,11 @@ export const missedRuns = ({ store, now }: CommandDeps, home: HomeMove) =>
     });
 
 /** What the old project still holds, and so whether the user can delete it. Captain never does. */
-export async function oldProjectNote({ bb, routines }: CommandDeps, from: string) {
+export async function oldProjectNote({ bb, run, routines }: CommandDeps, from: string) {
   try {
     const [threads, automations] = await Promise.all([
       bb.sdk.threads.list({ projectId: from, archived: false, includeHidden: true, limit: 200 }),
-      routines.automationsIn(from),
+      run(routines.automationsIn(from)),
     ]);
     const left = [
       ...threads.map((thread) => `thread ${thread.id} ${JSON.stringify(thread.title ?? "")}`),

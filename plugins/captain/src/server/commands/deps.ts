@@ -1,5 +1,5 @@
 import { crewTag } from "../../contract/rpc.ts";
-import { routinesTag } from "../../contract/routines.ts";
+import { routinesTag } from "../../core/routines.ts";
 import type { BbPluginApi, PluginCliContext, PluginCliResult } from "@get-bb/plugin-sdk";
 import type { InstructionFiles } from "@bb-plugins/instructions";
 import { actingFor, readCallerFile } from "../caller.ts";
@@ -9,7 +9,9 @@ import type { Issues } from "../issues.ts";
 import type { Notes } from "../notes.ts";
 import { Refusal, refuseWith } from "../output.ts";
 import type { Captain, Registry } from "../registry.ts";
-import { withDeadline, errorMessage } from "../deadline.ts";
+import { errorMessage } from "../../core/errors.ts";
+import { call, within } from "../effects.ts";
+import type { Fork, Run } from "../runtime.ts";
 import type { Routines } from "../routines.ts";
 import type { ShipService } from "../ship-data.ts";
 import type { TaskGuard } from "../spawn.ts";
@@ -17,6 +19,10 @@ import type { Store } from "../store.ts";
 import type { TasksClient, TasksTask } from "../tasks-client.ts";
 
 export type CommandDeps = {
+  /** Runs an effect for promise-based code, such as a command. */
+  run: Run;
+  /** Starts work several callers share, in a fiber that ends with the plugin. */
+  fork: Fork;
   obligationOverdueMs?: number;
   /** Which Linear team each repo's tasks are in, and whether bb may still use it. */
   native: import("../native-bindings.ts").Bindings;
@@ -111,7 +117,7 @@ export async function requireTask(
   key: string,
   issue?: string,
 ): Promise<TasksTask> {
-  const resolved = await tasksOrRefuse(() => resolveTask(deps, captain, key, issue));
+  const resolved = await deps.run(tasksOrRefuse(resolveTask(deps, captain, key, issue)));
   if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
   return resolved.task;
 }
@@ -158,9 +164,10 @@ export async function ensureStorageRoot(deps: CommandDeps): Promise<string | nul
 // while the SDK is answering must not be credited to this earlier action.
 async function dequeuedWakes(deps: CommandDeps, owner: string, candidates: string[]) {
   try {
-    const rows = await withDeadline(
-      (signal) => deps.bb.sdk.threads.queuedMessages.list({ threadId: owner, signal }),
-      5000,
+    const rows = await deps.run(
+      call((signal) => deps.bb.sdk.threads.queuedMessages.list({ threadId: owner, signal })).pipe(
+        within(5000),
+      ),
     );
     const waiting = new Set<string>();
     for (const row of rows) {

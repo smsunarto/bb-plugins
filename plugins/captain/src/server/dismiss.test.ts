@@ -1,10 +1,10 @@
 // These downstream tests start after Review verification. rounds.test.ts exercises the CLI gate.
 vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
-  verifyRound: async () => ({ classified: undefined, commit: async () => {} }),
+  verifyRound: (await import("../../test/verified-round.ts")).verifiedRound,
 }));
 import { describe, expect, test, vi } from "vite-plus/test";
-import { DISMISSED_ANSWER, isShipApproval } from "../contract/ship.ts";
+import { DISMISSED_ANSWER, isShipApproval } from "../core/ship.ts";
 import { ANSWER_BACKOFF_MS } from "./asks.ts";
 import { NOTICE } from "./store.ts";
 import { dismissedAskSql } from "./store/asks.ts";
@@ -21,6 +21,7 @@ import {
   secretInteraction,
   sentTexts,
   writeDrive,
+  runPass,
 } from "../../test/test-host.ts";
 
 type Items = { items: Record<string, unknown>[] };
@@ -153,7 +154,7 @@ describe("Dismiss on an ask", () => {
       "a1 was dismissed by the user: not now",
     );
     host.setNow(host.now() + 60 * 60_000);
-    await host.server.check.pass();
+    await runPass(host);
     expect(wakes()).toEqual([WAKE]);
 
     // Asking again after a Dismiss opens one new ask and says not now; the dismissed one stays closed.
@@ -185,7 +186,7 @@ describe("Dismiss on an ask", () => {
     if (pastRetry) host.setNow(host.now() + (ANSWER_BACKOFF_MS[0] ?? 0) + 1);
     const resend = await resolve("a1");
     expect(resend.stdout + resend.stderr).toContain("another send of it is in flight");
-    if (pastRetry) await host.server.check.pass();
+    if (pastRetry) await runPass(host);
     hold.resolve();
     await dismissed;
     expect(wakes()).toEqual([WAKE]);
@@ -204,7 +205,7 @@ describe("Dismiss on an ask", () => {
     expect(await asks()).toEqual([]);
     host.sendFails.delete(captainId);
     host.setNow(host.now() + (ANSWER_BACKOFF_MS[0] ?? 0));
-    await host.server.check.pass();
+    await runPass(host);
     expect(wakes()).toEqual([WAKE]);
   });
 
@@ -303,7 +304,7 @@ describe("Dismiss on a crew row", () => {
     await rpc("resolveAsk", { askId: "a1", answer: "Redis" }).catch(() => undefined);
     for (let send = 0; send < 6; send += 1) {
       host.setNow(host.now() + 60 * 60_000);
-      await host.server.check.pass();
+      await runPass(host);
     }
     expect((await asks()).map((item) => item["key"])).toEqual([answerKey]);
     await dismiss(answerKey);
