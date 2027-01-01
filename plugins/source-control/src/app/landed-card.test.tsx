@@ -33,12 +33,14 @@ function renderLanded(options: {
   archived?: string[];
   /** The server's answer; a merged #42 by default. */
   landed?: unknown;
+  /** The directive's attributes; #42 by default. */
+  attributes?: Record<string, string>;
 }) {
   const archived = options.archived ?? [];
   return renderSlot(
     { component: LandedDirective },
     {
-      attributes: { prs: "acme/api#42", account: "scott" },
+      attributes: options.attributes ?? { prs: "acme/api#42", account: "scott" },
       source: "",
       message: { id: "m1", threadId: options.threadId, turnId: null, projectId: null },
       openWorkspaceFile: null,
@@ -88,7 +90,7 @@ describe("LandedCard Settle button", () => {
       threadId: "thr_captain",
       thread: threadState("thr_captain", { originPluginId: "captain", parentThreadId: null }),
     });
-    await slot.findByText("Landed");
+    await slot.findByText("Merged");
     const button = slot.getByTestId("sc-landed-settle") as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect(slot.getByText("Captain threads stay open")).toBeTruthy();
@@ -103,7 +105,7 @@ describe("LandedCard Settle button", () => {
         thread: threadState("thr_crew", { originPluginId, parentThreadId: "thr_captain" }),
         archived,
       });
-      await slot.findByText("Landed");
+      await slot.findByText("Merged");
       const button = slot.getByTestId("sc-landed-settle") as HTMLButtonElement;
       expect(button.disabled).toBe(false);
       expect(slot.queryByText("Captain threads stay open")).toBeNull();
@@ -117,12 +119,12 @@ describe("LandedCard Settle button", () => {
       threadId: "thr_a",
       thread: threadState("thr_a", { archivedAt: 200 }),
     });
-    await archived.findByText("Landed");
+    await archived.findByText("Merged");
     const settled = archived.getByRole("button", { name: /Settled/ }) as HTMLButtonElement;
     expect(settled.disabled).toBe(true);
     cleanup();
     const missing = renderLanded({ threadId: "thr_gone" });
-    await missing.findByText("Landed");
+    await missing.findByText("Merged");
     const settle = missing.getByRole("button", { name: /Settle thread/ }) as HTMLButtonElement;
     expect(settle.disabled).toBe(true);
   });
@@ -183,7 +185,63 @@ describe("LandedCard failed read", () => {
         } as never,
       },
     );
-    expect(await slot.findByText("0 of 1 landed")).toBeTruthy();
+    expect(await slot.findByText("0 of 1 merged")).toBeTruthy();
     expect(slot.queryByText("Couldn't check")).toBeNull();
+  });
+});
+
+describe("LandedCard merged look", () => {
+  const MERGED = "text-(--pr-merged)";
+  const pr = (number: number, state: "merged" | "open" | "closed") => ({
+    ref: { owner: "acme", repo: "api", number },
+    title: `PR ${number}`,
+    url: `https://github.com/acme/api/pull/${number}`,
+    state,
+  });
+  const commit = (sha: string, landed: boolean) => ({
+    ref: { owner: "acme", repo: "api", sha },
+    branch: "main",
+    landed,
+    headline: `Commit ${sha}`,
+    url: `https://github.com/acme/api/commit/${sha}`,
+  });
+  const render = (prs: ReturnType<typeof pr>[], commits: ReturnType<typeof commit>[]) =>
+    renderLanded({
+      threadId: "thr_a",
+      attributes: {
+        prs: prs.map((each) => `acme/api#${each.ref.number}`).join(" "),
+        commits: commits.map((each) => `acme/api@${each.ref.sha}`).join(" "),
+        account: "scott",
+      },
+      landed: { ok: true, landed: { prs, commits } },
+    });
+  /** The card's first icon is its header's. */
+  const headerIcon = (slot: ReturnType<typeof render>) =>
+    slot.getByTestId("sc-landed-card").querySelector("[data-icon]")!;
+
+  test("everything done reads Merged, with the merge icon, in the merged colour", async () => {
+    const slot = render([pr(1, "merged")], [commit("abcdef1", true)]);
+    expect((await slot.findByText("Merged")).className).toContain(MERGED);
+    expect(headerIcon(slot).getAttribute("data-icon")).toBe("GitMerge");
+    expect(headerIcon(slot).className).toContain(MERGED);
+    for (const name of ["merged", "on main"])
+      expect(slot.getByLabelText(name).className).toContain(MERGED);
+    const card = slot.getByRole("region", { name: "Merged work" });
+    expect(card.outerHTML).not.toContain("text-success");
+    expect(card.textContent).not.toMatch(/landed/i);
+  });
+
+  test("partly done stays grey, and so do open and closed pull requests and a commit not on main", async () => {
+    const slot = render(
+      [pr(1, "merged"), pr(2, "open"), pr(3, "closed")],
+      [commit("abcdef1", false)],
+    );
+    expect((await slot.findByText("1 of 4 merged")).className).not.toContain(MERGED);
+    expect(headerIcon(slot).className).toContain("text-muted-foreground");
+    expect(slot.getByLabelText("merged").className).toContain(MERGED);
+    for (const name of ["open", "closed", "not on main"]) {
+      expect(slot.getByLabelText(name).className).toContain("text-muted-foreground");
+      expect(slot.getByLabelText(name).className).not.toContain(MERGED);
+    }
   });
 });

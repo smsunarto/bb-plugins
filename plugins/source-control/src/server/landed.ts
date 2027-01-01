@@ -289,7 +289,7 @@ export function createLanded(deps: {
       name: SHARE_LANDED,
       ...files.tool(SHARE_LANDED),
       presentation: {
-        label: { pending: "Checking landed work", completed: "Checked landed work" },
+        label: { pending: "Checking merged work", completed: "Checked merged work" },
       },
       parameters,
       async execute(

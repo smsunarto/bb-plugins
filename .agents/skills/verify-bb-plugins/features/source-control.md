@@ -1,6 +1,6 @@
 # Source Control
 
-Source Control shows each thread's branch and pull request as one Change: checkout state read on the thread's own host with Git, and pull request state read from GitHub with a signed-in `gh`. It adds a **Source Control** tab beside the thread, a status button in the thread header, a one-line strip above the composer, a full-page review at **Source Control** in the navigation, a **Review** side-panel tab per Change, Change and Landed cards inside messages, a `.patch`/`.diff` **Diff view**, branch writes (commit, push, pull, land, rename, delete), pull request writes (draft toggle, close, merge, Create PR, fix checks), and agent tools plus a `bb review playbook` command.
+Source Control shows each thread's branch and pull request as one Change: checkout state read on the thread's own host with Git, and pull request state read from GitHub with a signed-in `gh`. It adds a **Source Control** tab beside the thread, a status button in the thread header, a one-line strip above the composer, a full-page review at **Source Control** in the navigation, a **Review** side-panel tab per Change, Change and Merged cards inside messages, a `.patch`/`.diff` **Diff view**, branch writes (commit, push, pull, land, rename, delete), pull request writes (draft toggle, close, merge, Create PR, fix checks), and agent tools plus a `bb review playbook` command.
 
 ## Sub-features
 
@@ -43,7 +43,7 @@ Needs a message with a directive or link. The free local agent under Preconditio
 - `sc-card-keyed` covers `::source-control{key="…" revision="…"}` (the share tool's output), with the moved and stale notes.
 - `sc-card-checkout` covers `::source-control{path="/abs" branch="name"}` for another checkout.
 - `sc-card-group` covers `::source-control{changes="…"}`, one card for 2 to 25 Changes with `Ship all` and `Merge all`.
-- `sc-landed-card` covers `::source-control-landed{prs="…" commits="…"}` and its legacy name `::code-review-landed`: `Landed work`, the per-item state, `Retry`, and `Settle thread`. Nothing else settles the thread: `Ship to main` tells the agent to leave it open, and GTD Sidebar ignores the merge and the 🚀.
+- `sc-landed-card` covers `::source-control-landed{prs="…" commits="…"}` and its legacy name `::code-review-landed`: `Merged work`, the per-item state, `Retry`, and `Settle thread`. Nothing else settles the thread: `Ship to main` tells the agent to leave it open, and GTD Sidebar ignores the merge and the 🚀.
 - `sc-legacy-card` covers `::code-review{pr=…|branch=…|targets=…}` cards from the retired Code Review plugin.
 - `sc-pr-links` opens a plain click on a GitHub pull request link in a message as a Review tab (`Opening its review…`), which falls back to `Open #N on GitHub` and `Try again`.
 
@@ -219,7 +219,7 @@ Preconditions:
 
   - The first line becomes the thread's Change card: `Local branch`, the branch, the last commit subject, `Open review` and `Ship it`. The absolute-path line renders the same card for that checkout. Do not choose `Open review` (guide run) or `Ship it` (messages the agent).
   - The next three render `This link to a change is not one bb can read.`, `This is not a pull request bb can read. Name it as owner/repo#123 or by its GitHub URL.` and `Name the checkout by its absolute path, such as /home/me/git/repo.` These run together as one line of text.
-  - The valid landed line renders region `Landed work` with `Source Control`, status `Unavailable`, heading `1 commit`, a link to the commit, the alert `No signed-in GitHub account can see octo/repo.` with `Retry`, and `Settle thread`. Choosing `Settle thread` archives the thread and returns to Home; `"$TB" thread show <tid> --json | jq .thread.archivedAt` prints a timestamp. Restore with `"$TB" thread unarchive <tid>`.
+  - The valid landed line renders region `Merged work` with `Source Control`, status `Unavailable`, heading `1 commit`, a link to the commit, the alert `No signed-in GitHub account can see octo/repo.` with `Retry`, and `Settle thread`. Choosing `Settle thread` archives the thread and returns to Home; `"$TB" thread show <tid> --json | jq .thread.archivedAt` prints a timestamp. Restore with `"$TB" thread unarchive <tid>`.
   - The bogus landed and code-review lines render their own source inside `code`, side by side on one line.
   - Scroll the PR link into view and click it. A Review tab `#1 · Review` opens reading `octo/repo#1` and `Opening its review…`, then `No signed-in GitHub account can see octo/repo.` with link `Open #1 on GitHub` and `Try again`. This tab never reaches a Change, so it starts no guide run.
   - `sc-card-keyed` and `sc-card-group` need a key from `source_control_share_change` or several Changes; they are not driven. <!-- unverified -->

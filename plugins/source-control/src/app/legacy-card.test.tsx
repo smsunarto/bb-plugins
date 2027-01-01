@@ -140,7 +140,7 @@ test("the landed card lists what landed as GitHub reports it", async () => {
       } as never,
     },
   );
-  expect(await slot.findByText("1 of 2 landed")).toBeTruthy();
+  expect(await slot.findByText("1 of 2 merged")).toBeTruthy();
   expect(slot.getByText("Route gh")).toBeTruthy();
   expect(slot.getByText("Fix the build")).toBeTruthy();
   // A plain click on the pull request opens its review beside the thread.
@@ -180,7 +180,7 @@ test("a landed card written by hand, with no account, is read as its thread's ho
       } as never,
     },
   );
-  expect(await slot.findByText("Landed")).toBeTruthy();
+  expect(await slot.findByText("Merged")).toBeTruthy();
   expect(asked[0]).toEqual({
     account: null,
     prs: [{ owner: "acme", repo: "api", number: 42 }],
