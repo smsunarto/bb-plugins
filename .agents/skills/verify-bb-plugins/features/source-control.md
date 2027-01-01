@@ -243,4 +243,4 @@ Preconditions:
 - Hover-only UI: the gutter `Comment on this line` button needs a hovered line. Headless Chrome reports `(hover: none)`, so say which path you drove.
 - The header button's name changes with the Change's state (`Unpushed`, `Pushed`, `#12 · Ready to merge`, …) and disappears while detached. Read it from a snapshot before choosing it.
 - The `::code-review` and `::code-review-landed` directive ids clash with the Code Review plugin. bb fails both registrations when it is enabled.
-- The thread tab is a resizable `thread-panel`. Check it at narrow and wide widths per AGENTS.md **Resizable thread side-panel tabs**. <!-- unverified: not resized in this run -->
+- The thread tab is a resizable `thread-panel`. Check it at narrow and wide widths per [UI checks](../references/ui-checks.md). <!-- unverified: not resized in this run -->

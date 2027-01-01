@@ -142,17 +142,16 @@ For changes to the advisor's instructions, [run its benchmark](scripts/advisor-e
 ## Shared UI controls
 
 Shared controls live in `packages/ui`: buttons, inputs, textareas, class merging,
-and hover motion. Plugins keep thin re-exports for their existing import paths;
-compact sizing, native focus, and repository border styles remain explicit variants.
+and hover motion. Plugins import them directly from `@bb-plugins/ui/*`. Compact sizing,
+native focus, and repository border styles remain explicit variants.
 Their CSS ships with the components so BB builds do not depend on Tailwind scanning
 hoisted package sources. Selectors carry a content fingerprint to isolate different
 released versions. After editing control CSS, run `bun scripts/shared-ui-styles.ts`.
-CI checks the fingerprint, re-exports, and each consumer's built CSS.
+CI checks the fingerprint and each consumer's built CSS.
 
 Release Please tracks plugin paths. A shared UI change must include a change under
-every consuming plugin path and release those consumers together: agent-instructions,
-agentation, dotfiles, gtd-sidebar, and scott-tasks. Private plugins use the same rebuild
-step when installed from source.
+every published plugin that uses it and release those plugins together: agentation, devin,
+gtd-sidebar, and monokai. Private plugins use the same rebuild step when installed from source.
 
 ## Test another BB build
 
@@ -167,7 +166,8 @@ pnpm bb:dev plugin install /absolute/path/to/bb-plugins/plugins/monokai
 pnpm bb:dev plugin dev /absolute/path/to/bb-plugins/plugins/monokai
 ```
 
-The launcher reports the build's URLs, data directory, and logs. Use `scripts/bb-dev-app stop` when finished.
+The launcher reports the build's URLs, data directory, and logs. Point `BB_SERVER_URL` at
+its Server port, never the App port. Use `scripts/bb-dev-app stop` when finished.
 This repository does not manage BB checkouts, ports, or server processes.
 
 ## Amp orbs

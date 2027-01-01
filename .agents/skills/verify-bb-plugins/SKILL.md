@@ -5,19 +5,31 @@ description: Drive bb-plugins features in the shared bb test instance and captur
 
 # Verify bb plugins
 
-Prove a plugin's user path in the web UI of the reserved bb test instance. This skill adds a doctor, driving recipes, and a feature map on top of [AGENTS.md](../../../AGENTS.md) **Environment** and **Verification**. Those sections own the test-instance policy, the Monokai and Dark requirements, and the handoff to live. Where they differ from this file, they win.
+Prove a plugin's user path in the web UI of the reserved bb test instance. This skill owns the procedure. The limits on the test instance and the rules for live are in [AGENTS.md](../../../AGENTS.md), under **Test bb** and **Landing and live**.
+
+## Ground rules
+
+- The instance is a systemd user service on Dev PC. Its ports, data, HOME and source copy persist between runs. Mac and iOS checks use the same server.
+- Use only the `server` URL and `cli` wrapper that the launcher prints.
+- Keep live databases, accounts, provider homes, webhooks, machine identities, credentials and `.env` files off the instance. GitHub is the one shared login. For any other, follow the `secrets` skill with test-only credentials.
+- Point fixtures only at test resources. Stop and delete only what this run created.
+- Judge UI and capture evidence in the web browser, not the desktop app. Use bb Monokai, Dark and the SF Pro UI font, never a fallback font.
+- Keep private data out of proof.
 
 ## Launch
 
-1. Reserve the shared instance on Dev PC from the checkout root. For Captain work, take the integration turn the bb Captain assigned. Other work can proceed offline.
+1. Reserve the shared instance on Dev PC from the checkout root. A crew thread first takes the integration turn its Captain assigned.
 
    ```bash
    bun scripts/test-instance.ts status
    bun scripts/test-instance.ts up
    ```
 
-   - If busy, tell Captain the owner and finish available offline work. If verification is the only step left, report `Blocked:` with the owner and wait for Captain to resume you. Never spawn a fallback server or clear another reservation.
+   - If busy, finish available offline work first. Never spawn a fallback server or clear another reservation. When verification is the only step left:
+     - **Crew thread:** report `Blocked:` to your Captain with the owner, and wait to be resumed.
+     - **Any other thread:** read the owner and expiry from `status`, and run `up` again once the instance is released or the reservation expires. If you can't wait, hand off and say the flow is not verified.
    - `up` starts or reuses the dedicated service and mirrors the checkout. The reservation lasts one hour by default. Pass `--hours <n>` to `up` or `sync` for longer checks.
+   - To rebuild on save, run `"$TB" plugin dev` on the plugin's folder in the instance's source copy. Inspect its source, status and logs through `"$TB"` too.
    - Before rechecking edits, stop your dev watcher and run `bun scripts/test-instance.ts sync`. If the service stopped or your reservation expired, run `up` and confirm your source again.
    - Ready means exit 0 and a printed `server`, `cli`, and `reloaded` line. A `FAILED` line means a mirrored write did not apply: read it before driving.
    - A first `up` installs dependencies and builds every plugin, which can take well over two minutes; a relaunch on kept data takes about two. Run it in the background or with a timeout of at least 10 minutes, and wait for it to exit. Its output appears only at the end.
@@ -124,7 +136,7 @@ Save everything under `$EV`, which survives cleanup and release:
 - Prove side effects through a second view: read stored state back with `"$TB" … --json` or reopen the surface after a reload.
 - For a match or alignment claim, measure the same property on the reference and the result with one `eval` probe.
 - Write `$EV/result.md` with the feature and entry point, the expected and observed result, the bb version, `RUN`, and any unreachable path with its missing precondition.
-- Hand phone-edge, sub-pixel, and resize checks to `scripts/phone-shot.ts`, `scripts/webkit-shot.ts`, and AGENTS.md **Resizable thread side-panel tabs**.
+- **If the change affects sub-pixel sizes, UI a phone renders, or a thread side-panel tab:** run the matching [UI checks](references/ui-checks.md).
 
 ## Cleanup
 
@@ -134,7 +146,7 @@ While you still own the reservation, including after a failed check:
 2. Delete fixture records this run created: `"$TB" project delete <project-id> --yes` deletes a fixture project and its threads. Then remove `$BB_THREAD_STORAGE/verify/$RUN-fixtures`.
 3. Restore any setting the run changed, as each feature file's Gotchas say.
 4. Confirm the proof survived: `test -s "$EV/result.md" && ls "$EV"`.
-5. Stop your dev watcher and run `bun scripts/test-instance.ts release`. Include release in your report to Captain. Keep the server warm and its data intact. If cleanup failed, name what remains and alert Captain before another handoff.
+5. Stop your dev watcher and run `bun scripts/test-instance.ts release`. Keep the server warm and its data intact. If cleanup failed, name what remains in your report. A crew thread also tells its Captain about the release and any failed cleanup.
 
 ## Helpers
 

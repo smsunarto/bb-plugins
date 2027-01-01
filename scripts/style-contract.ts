@@ -85,13 +85,13 @@ export const rules: readonly Rule[] = [
     id: "universal-bucket",
     pattern: /(?<![\w-])(?:space-[xy]-|divide-[xy](?![\w-]))/g,
     extensions: [".tsx", ".ts"],
-    fix: "Use flex flex-col gap-* or row borders; space-* and divide-* match every element (CLAUDE.md, Performance).",
+    fix: "Use flex flex-col gap-* or row borders; space-* and divide-* match every element (bb-plugin-ui skill, Rendering cost).",
   },
 ];
 
 /** Selector rule: hand-written CSS must not select an element by a Tailwind
  * utility. bb restyling its own markup renames those classes without notice,
- * and the rule then silently stops matching (CLAUDE.md, DOM hacks). */
+ * and the rule then silently stops matching (bb-plugin-ui skill, DOM hacks). */
 export const UTILITY_ANCHOR = "utility-anchor";
 const utilityAnchorFix =
   "Select bb's element by a data-* attribute, id, or role, or tag it from a content script; Tailwind class names change without notice.";

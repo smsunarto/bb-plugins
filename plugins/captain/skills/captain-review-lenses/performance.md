@@ -1,6 +1,6 @@
 # Lens: Performance
 
-Check the change against the repo's performance rules; in `bb-plugins`, the Performance section of `AGENTS.md`.
+Check the change against the repo's performance rules; in `bb-plugins`, the Performance section of `AGENTS.md` and, for UI, **Rendering cost** in `.agents/skills/bb-plugin-ui/SKILL.md`.
 
 - Stylesheet weight: new CSS, re-emitted host utilities, or generated files in the plugin root.
 - Universal-bucket selectors: `space-*`, `divide-*`, or selectors ending in `:is()` or `:not()`.

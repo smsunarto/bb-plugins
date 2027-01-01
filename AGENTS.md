@@ -1,8 +1,11 @@
 # bb-plugins
 
+Plugins for bb, the agent IDE, with the packages they share.
+
 ## Dev Commands
 
-- Run `bb plugin dev <test-plugin-path>` against the separate test instance described under Environment; reuse a watcher only when its instance and source path match this task.
+- **In a new worktree:** run `bun install` before you commit. It links `@bb-plugins/ui` and installs the Git hooks. After an install with `VP_GIT_HOOKS=0` or `--ignore-scripts`, Git commits and pushes with no checks and no warning. Run `vp config --no-agent` to restore the hooks, and `git hook run pre-commit` to confirm they run.
+- Run `bb plugin dev <test-plugin-path>` against the shared [test bb](#test-bb); reuse a watcher only when its instance and source path match this task.
 - Run `vp check` for format, lint and types, `vp test run <file>` for a focused test, and `vp run check:affected` before handoff. Use `bunx --no-install vp` if the global CLI is absent.
 - **Test memory limit:** a run stops the worker that takes it over 8 GB, all its processes together. Fix the runaway first; if the tests really need more, set `BB_TEST_MEMORY_GB=<n>`. `bun test` has no limit, so never use it here; most folders stop it at once.
 - Import tests from `vite-plus/test`. Keep shared dependency versions in the root catalog. Declare cross-plugin test dependencies as `workspace:*` devDependencies.
@@ -10,179 +13,92 @@
 ## Dev Preferences
 
 - Author plugins directly against `@get-bb/plugin-sdk`: `defineRpcContract` + `bb.rpc.register`, `cliCommand`/`defineCli` + `bb.cli.register`, `bb.agents.registerTool`, and `useRpc` with TanStack Query in the app. Read `plugins/source-control` for the reference layout. Workspace packages under `packages/` export source, never `dist/`.
-- If something can be done through bb-plugin, do it through bb-plugin. When the SDK has no slot or prop for it, a DOM hack that follows [DOM hacks](#dom-hacks) is allowed without asking; flag any other hacky approach to the user for approval first.
-- If an implementation is ONLY possible through modification of bb's core app, flag to the user for approval first. DO NOT start work on bb core app without explicit approval.
-- UI components: import every shared UI component, hook, and helper directly from `@bb-plugins/ui/*` (for example `@bb-plugins/ui/button`, `@bb-plugins/ui/dialog`, `@bb-plugins/ui/select`, `@bb-plugins/ui/surface`, `@bb-plugins/ui/lib/portal-scope`, `@bb-plugins/ui/lib/native-shell`, `@bb-plugins/ui/hooks/use-compact-viewport`) instead of vendoring copies into a plugin's `components/ui/`. `packages/ui/package.json` declares `bb.pluginTailwindContent` (`src/**/*.{ts,tsx}`), and root `postinstall` / `vp run build` (`bun scripts/link-ui-package.ts`) symlinks `@bb-plugins/ui` into each consuming plugin's `node_modules` so `bb plugin build` scans `packages/ui/src` and scopes its Tailwind utilities automatically (run `bun install` or `bun scripts/link-ui-package.ts` in a checkout before reloading live plugins). Private plugins declare `@bb-plugins/ui` in `devDependencies`; published plugins declare it in `dependencies` and `bundledDependencies`. When `@bb-plugins/ui` lacks a component, add it to `packages/ui/src/` (starting from bb's or shadcn's version restyled to match the kit), export it from `packages/ui/package.json`, and list any new Radix/third-party primitive as an optional peer dependency.
-- Before adding, composing, or restyling shadcn components, read [shadcn](.agents/skills/shadcn/SKILL.md). Where it differs from the bullet above, such as which registry to add from, this file wins.
-- `scripts/style-contract.test.ts` fails on new style drift (hand-picked edges, raw colors, local primitive copies, CSS selecting bb's DOM by Tailwind class) and names the fix. After removing drift, run `bun scripts/style-contract.ts --update plugins/<id>`.
-- Code diffs, syntax highlighting: https://diffs.com
-- **Touch targets:** give every control a phone user taps (compact `max-md` or `pointer: coarse` layouts) a hit area of at least 44×44 CSS px, Apple's HIG minimum (44 pt is 44 CSS px on iPhone). The glyph may stay smaller when padding brings the target to 44px. Size the row or bar that holds the control to fit it, with padding between a filled control and a divider. Pulling content back with `translate` or negative margins hides the overflow instead of fixing it.
-- Prefer to use an existing color palette from `/plugins/monokai` theme. If a new color is needed, it should be added to the theme before being used. This is so that when we update the theme, the color change is applied to all plugins that use it.
-- Always check whether the SDK provides an API that can be used to achieve the desired functionality before handrolling our own solution.
+- Check for an SDK API before writing your own. When the SDK has no slot or prop for the need, a DOM hack that follows [DOM hacks](.agents/skills/bb-plugin-ui/references/dom-hacks.md) is allowed without asking. Ask the user before any other hacky approach.
+- Never start work on bb's core app without the user's explicit approval. If a feature is possible only there, say so and ask.
+- **Before adding, changing, styling or reviewing anything a plugin renders:** read [bb-plugin-ui](.agents/skills/bb-plugin-ui/SKILL.md).
 - Before adding or changing an agent tool, or reviewing its description, read and follow [tool-descriptions](.agents/skills/tool-descriptions/SKILL.md).
 - Keep agent-facing text (thread instructions, prompts, tool descriptions) in `<plugin>/instructions/` and read it with `instructionFiles` from `@bb-plugins/instructions`. Tool descriptions go in `instructions/tools/<tool>.md`, with an optional `<tool>.instructions.md` thread snippet. Agent Instructions → Plugins edits these files, so do not inline agent text in code.
+- **Before writing code that works around a bb defect, and after a bb upgrade:** read [bb workarounds](docs/workarounds.md).
 
-## Learning more about Effect
+## Effect
 
-This repository uses the Effect Typescript library.
-
-Before writing any Effect code, first read `node_modules/effect/AGENTS.md`
-**completely**, and follow the links in the file when required.
-
-If you need to learn more about particular Effect apis and concepts that the
-guide doesn't cover, search through the source code in `node_modules/effect/src`.
-
-Plugin server entries bind Effect to the Plugin SDK only through `makePluginRuntime` from `@bb-plugins/effect-bridge`; read `packages/effect-bridge/src/effect-bridge.ts` before wiring a runtime. Host entries and modules the app bundle imports stay Effect-free.
+- **Before writing any Effect code:** read `node_modules/effect/AGENTS.md` **completely**, and follow its links when needed. For APIs it doesn't cover, search `node_modules/effect/src`.
+- Bind Effect to the Plugin SDK in plugin server entries only through `makePluginRuntime` from `@bb-plugins/effect-bridge`. Read `packages/effect-bridge/src/effect-bridge.ts` before wiring a runtime. Keep host entries and modules the app bundle imports free of Effect.
 
 ## Local-first plugin design
 
-Design plugins to remain useful across slow, intermittent, and independently failing connections.
+Plugins must stay useful when connections are slow, drop, or fail one at a time.
 
-- **Topology:** Identify the UI client, BB server, and checkout host separately. Account for a desktop with a local server, Personal Mac connected to a remote BB server with its checkout on either machine, and BB mobile connected to a remote server and a separate checkout host. A phone has no assumed checkout or CLI; a server connection does not establish checkout-host availability.
-- **Platforms:** Support macOS and Ubuntu for server and host code, including mixed-OS connections. Detect the platform and required tools where each operation executes. Use portable runtime and path APIs; handle platform-specific CLI flags, tool locations, filesystem case sensitivity, and permissions explicitly. Keep macOS-only integrations optional with a usable Ubuntu path.
-- **First render:** Always prefer opening and rendering pages immediately while data loads asynchronously. Show available local or cached data immediately; for missing data, reserve the content's expected space with a placeholder and shimmer to prevent layout shift, then replace it as data becomes ready. Refresh in the background. While data has not loaded yet, never show an error, empty, false or assumed state: shimmer with `Skeleton` from `@bb-plugins/ui/skeleton` (`mountUnanswered` in `packages/testing` tests this). A retry after a failed first read goes back to that shimmer until it answers (`failedRead` beside it tests this). Label stale, offline, pending, and failed states accurately. Keep usable data visible through reconnects; a cache miss should load only the requested resource.
-- **Scoped work:** Route reads and commands to the resource's owning host and checkout through the SDK. Resolve known identities directly. Keep fleet-wide discovery off the interaction's critical path and expose independent results as they arrive.
-- **Failure isolation:** An unrelated slow repository, sleeping laptop, or disconnected host must not block available content or actions. Bound request deadlines, concurrency, and retries; coalesce shared reads, cancel obsolete work where supported, and reject late results for superseded selections.
-- **Connection lifecycle:** Gate polling by surface visibility and connection state. Stop repeated discovery for missing resources, offer explicit retry, and reconcile after reconnect. Retry writes only when their semantics make repetition safe.
-- **Consistency:** Share canonical, revision-aware data between cards, lists, and detail views. Preserve authoritative ownership of writes and show pending or failed outcomes; cached state alone must not imply a successful write or completed review.
-- **Verification:** Verify relevant server and checkout-host behavior on both macOS and Ubuntu, including mixed-OS connections; report any untested platform. Exercise supported connection topologies with cold and warm caches, latency, disconnection, and reconnect. Assert that the selected resource becomes usable while an unrelated host stays pending, and that stale responses cannot replace newer data. Measure the complete user interaction and distinguish client-to-server latency from server-to-host work.
+- **Topology:** treat the UI client, bb server and checkout host as separate machines. Support a desktop with a local server, a Mac on a remote server with the checkout on either machine, and a phone on a remote server with a separate checkout host. A phone has no checkout or CLI. Reaching the server doesn't mean the checkout host is up.
+- **Platforms:** support macOS and Ubuntu for server and host code, mixed connections included. Detect the platform and tools where each operation runs. Use portable APIs, and handle differences in CLI flags, tool locations, filename case and permissions. Keep macOS-only integrations optional, with a usable Ubuntu path.
+- **Scoped work:** send reads and commands through the SDK to the host and checkout that own the resource. Resolve known identities directly. Keep fleet-wide discovery off the path the user waits on, and show independent results as they arrive.
+- **Failure isolation:** a slow repository, sleeping laptop or disconnected host must not block anything unrelated. Bound deadlines, concurrency and retries. Share duplicate reads, cancel obsolete work where supported, and reject late results for a selection the user has left.
+- **Connection lifecycle:** poll only while the surface is visible and connected. Stop looking for missing resources, offer an explicit retry, and reconcile after a reconnect. Retry a write only when repeating it is safe.
+- **Consistency:** share one revision-aware copy of data between cards, lists and detail views. Leave writes with their owner, and show pending and failed ones. Cached state must not imply that a write or review succeeded.
+- **Verification:** check server and checkout-host behavior on macOS and Ubuntu, mixed connections included, and report any platform you didn't test.
+  - Cover the supported topologies with cold and warm caches, latency, disconnection and reconnect.
+  - Assert that the selected resource becomes usable while an unrelated host is still pending, and that a stale response can't replace newer data.
+  - Measure the whole interaction, and separate client-to-server latency from server-to-host work.
 
 ## Performance and resource use
 
-Every enabled plugin shares BB's page, server, and host daemon, so plugin costs add up. Choose the implementation that keeps BB responsive and its CPU, memory, network, and disk use low while staying reliable. When the cheaper design would weaken correctness or failure recovery, keep reliability and state the tradeoff. To measure or attribute a slowdown, read [bb-plugin-performance](.agents/skills/bb-plugin-performance/SKILL.md).
+Every enabled plugin shares bb's page, server and host daemon, so costs add up. Keep CPU, memory, network and disk use low. When the cheaper design would weaken correctness or failure recovery, keep reliability and state the tradeoff.
 
-These patterns slowed BB or were implicated in this repository's performance investigations. Check new and changed code for them:
-
-- **Stylesheet weight:** BB matches every loaded plugin stylesheet against the whole document on each thread switch and panel toggle, so the cost is aggregate and no single sheet looks guilty. Use host UI components and utilities instead of re-emitting them, and keep generated, vendored, or copied files out of the plugin root, which the builder scans for Tailwind classes. Give every mount and portal root the plugin's named `data-bb-plugin` identity: BB 0.49+ serves the narrower stylesheet only when the built `app.js` has no unnamed `data-bb-plugin-root`, and `bb plugin build` warns when it finds one.
-- **Universal-bucket selectors:** Blink tests a rule against every element on each style recalc when its rightmost compound has no class, id, tag, or attribute. Tailwind's `space-*` and `divide-*` (`> :not(:last-child)`) and selectors ending in `:is(…)` or `:not(…)` qualify, and every such rule in a loaded sheet costs this however few elements use it. Use `flex flex-col gap-*`, row borders such as `border-t first:border-t-0` or `[&>li+li]:border-t`, and selectors that end in a class, tag, or attribute.
-- **Invisible surfaces:** A registered slot that renders `null` still mounts on every instance and keeps the plugin's stylesheet attached. Register visual slots for visible UI only.
-- **Forced layout on mount:** Synchronous geometry reads such as `getBoundingClientRect` or `offsetHeight` during mount or navigation force pending style and layout. Take sizes from `ResizeObserver` entries, check cheap state before measuring, and batch reads before writes. Scope pointer and keyboard listeners to the component rather than the document.
-- **Unstable identities:** Plugin bundles get no React Compiler. Rebuilding derived arrays, item objects, or handlers on each render re-renders every memoized child, as on a canvas re-rendering all cards per keystroke. Reuse unchanged item objects and pass stable callbacks across list and canvas item boundaries.
-- **Remount churn:** Hidden UI torn down and recreated on each navigation repeats its mount cost. Mount on first activation and keep the instance, preserving shortcuts and focus return.
-- **Fleet fan-out on a default path:** A tool or RPC that queries every host and waits for all of them runs at the slowest host's speed. Default to the calling thread's environment and host, matching canonical paths; make wider discovery an explicit argument. When fixing one caller, audit the other callers of the shared discovery helper.
-- **Heavy payloads:** Inline media or large blobs in thread events, startup context, or turn input bloat BB's database and every reader that parses them. Pass files or attachment references, and parse large JSON once rather than on every poll.
-- **Startup bundle weight:** Keep registration code small. BB 0.51+ splits dynamic imports into chunks and may prefetch them in the background. Measure actual transfers separately. Defer heavy editors and other optional features until their first use. After a production build, run `bun scripts/bundle-budget.ts` to check initial JavaScript (`app.js` plus `entryChunks`) and total JavaScript (including deferred chunks). Investigate growth before changing a limit in that script.
-- **Private zod copy:** `bb plugin build` bundles a 190 KB zod into every app bundle that imports it. The build bb's server runs for a stale `dist` takes zod from the host instead. Before a live `bb plugin reload` of a plugin whose app imports zod, `touch` its app entry so the server rebuilds it, then confirm `runtimeSlots` in `dist/app.meta.json` lists `zod`.
-
-## DOM hacks
-
-A DOM hack changes or restyles DOM that bb rendered, such as adding an icon to a button whose slot takes only a label, or hiding a bb control with CSS. Use one only after checking that no SDK slot, prop, or component covers the need. State the hack and the bb DOM it depends on in the handoff.
-
-- **Content script:** install it with `app.contentScripts.register`, never from a slot component, a `useData` hook, or module scope. bb mounts it once per window and keeps the plugin's stylesheet attached only while it runs. Read `plugins/source-control/src/app/pr-links.ts` for the reference layout.
-- **Cleanup:** stop on the context's `signal` and return a disposer that disconnects observers and removes every node, attribute, and listener the script added.
-- **Selectors:** anchor on bb's `data-*` attributes or roles, not on generated class names. Mark injected nodes with a plugin-prefixed `data-*` attribute so a pass can find and remove them.
-- **Observer cost:** make at most one whole-document query, at mount. After that, inspect only each mutation record's target and added nodes, and observe the narrowest record types the hack needs. A timeline that streams text must not trigger document-wide work.
-- **No forced layout:** read no geometry in a mutation callback. Batch any writes that need it into one animation frame.
-- **Idempotent:** React may replace the decorated node's children at any render. A pass must leave one copy of the decoration however often it runs, and must not fight React by rewriting nodes React owns.
-- **CSS first:** when a rule alone can do it, restyle with CSS and add no observer. Script is for what CSS cannot reach, such as picking an element by its text or adding a node.
-- **CSS placement:** append one `<style>` from the content script, marked with a plugin-prefixed `data-*` attribute, and remove it in the disposer. Keep these rules out of the plugin's `app.css`, which is scoped to the plugin's own roots. Theme-wide restyling belongs in `/plugins/monokai`.
-- **CSS selectors:** end every selector in a class, tag, or attribute, per Universal-bucket selectors above. Keep the rule count small, anchor `:has()` on a nearby element rather than a page-level ancestor, and use `!important` only where bb's own rule would otherwise win.
-- **Accessibility:** hide decorative nodes with `aria-hidden` and leave the element's accessible name unchanged.
-- **Verification:** test mount, a late-mounted target, a re-rendered target, and disposal. In the browser, confirm the decoration survives a thread switch and a plugin reload, and that disabling the plugin removes it.
-
-## bb workarounds
-
-Plugin code that compensates for a bb defect is registered in `workarounds.json`, so a bb upgrade can retire it. `scripts/workarounds.ts` documents the format; `scripts/workarounds.test.ts` fails on an unregistered or unbalanced marker.
-
-- **When adding one:** add an entry with the defect, `verifiedOn` (the bb version), owned `files`, a `probe`, `afterRemoval` commands, and a `verify` step. Fence code in shared files with `workaround:<id> begin` / `workaround:<id> end` comment lines. A design choice, such as matching another app's motion, is not a workaround.
-- **Probes:** `fixed` is a regex for a positive sign of bb's fix; `needed` is one for the defect. Leave either `null` rather than guess.
-- **After a bb upgrade:** run `vp run workarounds check`. For each `fixed` entry, run `vp run workarounds remove <id>` and then its `verify` step. For `unknown` entries, run the `verify` step against bb without the workaround before removing it. Update `verifiedOn` for entries that are still needed.
-
-## Resizable thread side-panel tabs
-
-- Every UI in a Thread side-panel tab (`thread-panel`) must adapt continuously to its container's available width and height as the user resizes it. Use container-aware layouts; browser viewport breakpoints alone do not describe the panel's size.
-- Keep primary controls reachable at narrow widths. Wrap or stack controls, let flex/grid children shrink, and give overflowing content an appropriate scroll region. Reserve horizontal scrolling for inherently wide content such as diffs or tables; keep panel controls within the available width. Preserve UI state and keyboard focus during resize.
-- Verify the actual registered tab at narrow, intermediate, and wide widths and short and tall heights. Drag the divider in both directions and reopen a tab at its saved size. Check for clipped content, overlapping controls, unwanted outer scrolling, and resize-triggered state resets or remounts.
+- **Fleet fan-out on a default path:** a tool or RPC that waits for every host runs at the slowest host's speed. Default to the calling thread's environment and host, matching canonical paths. Make wider discovery an explicit argument. When you fix one caller of a shared discovery helper, check the others.
+- **Heavy payloads:** inline media or large blobs in thread events, startup context or turn input bloat bb's database and everything that parses them. Pass files or attachment references. Parse large JSON once, not on every poll.
+- **UI costs,** such as stylesheets, layout, renders and bundle size: see [Rendering cost](.agents/skills/bb-plugin-ui/SKILL.md#rendering-cost).
+- **To measure or attribute a slowdown:** use [bb-plugin-performance](.agents/skills/bb-plugin-performance/SKILL.md).
 
 ## Agent orchestration
 
-- Prefer BB primitives, such as CLI-managed subthreads, messaging, waiting, and lifecycle cleanup, for agent orchestration. Describe workflows, prompts, and decision points in agent instructions or skills so the agent can compose and adapt the steps to the task.
-- Use small scripts or CLI commands to package repetitive setup, argument construction, or result formatting when they reduce boilerplate and token usage. Keep these helpers composable and inspectable, with explicit inputs, results, and thread identities.
-- Keep planning, branching, and recovery decisions in the agent-guided workflow. Add a custom orchestration tool only for a concrete capability the existing primitives cannot provide reliably; keep its responsibility narrow.
+- Build agent orchestration from bb primitives: CLI-managed subthreads, messages, waits and cleanup. Put workflows, prompts and decision points in agent instructions or skills, so the agent can adapt the steps.
+- Use small scripts or CLI commands for repetitive setup, arguments and formatting. Keep them composable, with explicit inputs, results and thread identities.
+- Leave planning, branching and recovery to the agent. Add a custom orchestration tool only for a concrete capability the primitives can't provide reliably, and keep it narrow.
 
-## Work -> Plugins Routing
+## Where work goes
 
-- Prefer to group work into an existing relevant plugins. Obtain explicit approval before creating a new plugin.
-- Styling, themes, bb UI: `/plugins/monokai`
-- Left sidebar: `/plugins/gtd-sidebar`
-- Misc. Catch-all: `/plugins/kitchen-sink`
+- Extend an existing plugin when one fits. Get the user's explicit approval before creating a new one.
+- **Themes, styling and bb's own UI:** `plugins/monokai`. **Left sidebar:** `plugins/gtd-sidebar`. **Composer:** `plugins/t3-composer`. **Git, PRs and reviews:** `plugins/source-control`. **Linear:** `plugins/linear-agent`. **Anything without a better home:** `plugins/kitchen-sink`.
+- The [feature map](.agents/skills/verify-bb-plugins/features/README.md) lists what the plugins do.
 
 ## Catalogs
 
-`marketplace.json` (repo root) is the public catalog `bb marketplace add` reads. `.bb/plugins.json` is the collection index `bb plugin install --plugin` reads. They are not interchangeable, and bb will not look for `marketplace.json` under `.bb/`.
+- `marketplace.json` is the public catalog `bb marketplace add` reads. `.bb/plugins.json` is the index `bb plugin install --plugin` reads. One can't stand in for the other.
+- **When you add, rename or remove a catalog plugin:** update both files in the same change. Every `marketplace.json` `id` needs a `.bb/plugins.json` entry `{ "name", "source": "./plugins/<id>" }`.
+- Leave unpublished personal plugins out of `marketplace.json`. `.bb/plugins.json` may list them.
 
-When you add, rename, or remove a catalog plugin, update both files in the same change: every `marketplace.json` `id` needs a matching `.bb/plugins.json{ "name", "source": "./plugins/<id>" }`. Leave unpublished personal plugins out of `marketplace.json`. `.bb/plugins.json` may list those extras.
+## Test bb
 
-## Environment
+A bare `bb` command targets the user's live bb. Check plugin changes, Monokai included, on the one shared test bb, and follow [verify-bb-plugins](.agents/skills/verify-bb-plugins/SKILL.md) to reserve, drive and release it.
 
-- Bare `bb` commands normally target the user's live instance. Verify plugin changes on a separate test instance; reserve live plugin mutations for the final Handoff below.
-- **One shared test instance on Dev PC.** Use [verify-bb-plugins](.agents/skills/verify-bb-plugins/SKILL.md) from the checkout being tested. The Linux systemd user service keeps its own ports, data, HOME and source copy between runs. Mac and iOS checks use the same server. Never launch a second instance or fall back to live.
-- **bb Captain schedules integration checks.** Keep coding, unit tests and reviews parallel. Assign one thread at a time for everything that changes or drives the shared instance, including a reviewer rerunning the flow. Keep the waiting order in the Captain's notes. Resume the next ready thread after the owner reports cleanup and release.
-- **Reserve before use.** Run `bun scripts/test-instance.ts status`, then `bun scripts/test-instance.ts up` when ready. Only the reserving BB thread and checkout can sync. If busy, keep working offline and report the owner to Captain when blocked. Never take over another thread's reservation. Run `bun scripts/test-instance.ts sync` before rechecking edits. A successful `up` or `sync` reserves one hour by default. Use `--hours <n>` for longer runs and renew before expiry. Reacquire with `up` after expiry, restart or handoff.
-- **Routing and parity.** Use only the printed test `server` URL and `cli` wrapper. Confirm the checkout, version, running plugins and source before driving. The launcher mirrors live’s enabled plugins and portable settings, then reports exceptions. Keep live databases, accounts, provider homes, webhooks, machine identities, credentials and `.env` files out of the mirror. Bind fixtures only to test resources.
-- **GitHub is the one login exception.** The test server's `gh` uses the host's active github.com account. Use real reads for GitHub verification. Do not copy tokens, sign in again, change accounts, or post, push, merge or otherwise write to GitHub without explicit authorization. Keep private data out of proof. For other credentials follow the `secrets` skill with test-only credentials.
-- **Release after each run, including failures.** Close the owned browser and dev watcher, restore changed settings, remove only this run's fixtures, then run `bun scripts/test-instance.ts release`. Tell Captain the slot is free in the report. Leave the server and its data intact through shipping and follow-ups.
+- Never start a second instance, fall back to live, or take over another thread's reservation. If the test bb is busy, finish the offline work first.
+- Release it after every run, failed runs included.
+- GitHub writes from the test bb are real. Don't post, push or merge there, change accounts, or copy tokens without the user's explicit authorization.
+- Drive the changed user flow in the browser when rendering or host integration matters. A check against live doesn't verify a change.
+- **For SDK tests:** use `@get-bb/plugin-sdk/testing`, `/testing/app` or `/testing/host`, and the `bb-plugin-authoring` skill's `references/testing.md`.
+- **Captain threads:** coding, unit tests and reviews run in parallel. The bb Captain lets one crew thread at a time use the test bb, reviewers included. It keeps the waiting order in its notes and resumes the next thread on release. A crew thread tells its Captain when it is blocked on the test bb and when it has released it.
 
-### Verification
+## Landing and live
 
-Use BB's bundled `bb-plugin-authoring` skill and its `references/testing.md` for SDK tests and the live plugin loop.
+Live gets a change only after it lands on `origin/main`.
 
-To drive a plugin in the shared test instance and capture browser proof, read [verify-bb-plugins](.agents/skills/verify-bb-plugins/SKILL.md). It launches the instance, health-checks it, and maps each plugin's entry points.
+**Before handoff:** pass the checks and the affected flow on the test bb. Leave live alone. Say whether the work is committed, and report the test bb's results and differences from live.
 
-- Review UI and capture visual evidence in the test instance's web browser, not the desktop app. Enable the Monokai plugin, select the **bb Monokai** theme, and set appearance to **Dark** there. Confirm the rendered UI uses both before evaluating it.
-- **UI font:** screenshots draw live's bb Monokai UI font (SF Pro), at desktop and phone widths alike. `bun scripts/ui-font.ts apply` sets it on the instance and installs SF Pro on a Linux host that lacks it; `bun scripts/ui-font.ts check --session <id>` must pass before any screenshot. Never capture evidence in a fallback font.
-- Run focused tests with `@get-bb/plugin-sdk/testing`, `/testing/app`, or `/testing/host` for the affected contracts.
-- Use `bb plugin dev` on the test-owned source when the affected plugin is not already watched on that test instance. Inspect its source, status, logs, or RPC with commands routed to the same test server.
-- Confirm the test instance runs the intended plugin source and current task changes before exercising the flow; a successful check against the live plugin is not verification of the test build.
-- Stop your watcher before syncing or releasing. Start it again after a sync if needed.
-- Verify the changed user flow in one browser session when rendering or host integration matters. Reuse it across viewport checks. Capture and inspect evidence, remove this run's test records, and close only its browser session.
-- **If the result depends on sub-pixel sizes** (hairline borders, widths or insets that round at 3x): measure it with `bun scripts/webkit-shot.ts`, which renders the page in WebKit at a phone's size and pixel ratio. Headless Chrome computes a 0.5px border as 1px where WebKit computes one device pixel, so Chrome cannot show these differences.
-  - A defect it shows is real in WebKit. A clean result is not proof for a phone: WebKitGTK is not iOS Safari, and the script header lists what it cannot show.
-  - `backdrop-filter`, layer compositing, motion, and touch show in neither browser. Hand those off as "not verified on device", never as fixed.
-- **If the change touches UI a phone renders** (compact `max-md` or `pointer-coarse` layouts, drawers, sheets, toasts, bottom bars): check each changed screen as a phone shows it with `bun scripts/phone-shot.ts`. Plain agent-browser screenshots have square corners, zero safe areas, and no touch, so they miss clipping a phone shows. The script's header documents usage.
-  - Run `start <device> --session <id>` before interacting, then `shot --session <id> --out <path>` for each state, and `stop` when done.
-  - On each screen, run `bun scripts/phone-layout.ts --session <id> --plugin <plugin-id>` and fix every issue it reports: controls spilling out of their row or flush against a divider, tap targets under 44 px, raw CSS color names, titles and labels that wrap to a second line (`wrap`), and text cut off with no ellipsis or fade (`clip`). Add `--all-wraps` to list every other wrapped text as `wrap?`, and truncate each one that is not paragraph text.
-  - Inspect `<path>-framed.png` as a whole screen, not only the changed control. It passes when no content, border, or corner falls under the bezel, no label repeats across the title, tabs, and section headers, no control's fill reads as a stuck selection, and every per-row icon carries information.
-  - Repeat with `start --no-insets`, which matches Android and an open keyboard.
-- Use disposable test state and BB's own QA tooling. Stop only test resources that this task created.
+**After the change lands,** update live without asking again. Crew threads stop at handoff, and their Captain does this part with its `captain-ship` skill.
 
-For plugin UI performance investigations, read `.agents/skills/bb-plugin-performance/SKILL.md`.
+1. In `~/git/bb-plugins`, fetch and run `git merge --ff-only origin/main`. If someone's uncommitted edits block it, leave them alone and report the plugin as not reloaded. If the merge changed `bun.lock` or a `package.json`, run `bun install` there.
+2. Run `git status --porcelain -- plugins/<id> packages package.json bun.lock` there. If it lists anything, a reload would put work that hasn't landed on live. Leave the edits alone, don't reload, and report the files that block it.
+3. Confirm that bare `bb` reaches live and that `bb plugin source <id>` shows the path in that checkout. If it doesn't, reinstall the plugin from that path.
+4. Run `touch` on the plugin's `bb.app` entry, named in its `package.json`, in two cases. Otherwise bb may serve the old or a heavier bundle.
+   - The change is under `packages/`: do this for every plugin that imports the changed package.
+   - The plugin's app imports zod: this makes bb's server rebuild it with the host's zod instead of a 190 KB private copy.
+5. Run `bb plugin reload <id>`. Confirm that the plugin is running and its build contains the change. For zod, `runtimeSlots` in `dist/app.meta.json` lists `zod`.
 
-### Handoff
-
-After focused checks and the affected user flow pass on the separate test instance, promote only the validated task changes to live. Explicitly switch CLI routing back to the recorded live server and confirm its identity first.
-
-If modifying an existing plugin:
-
-- Run `bb plugin source <id>` and make sure bb is loading the plugin from the correct local path instead of NPM installation, etc. If it's not, reinstall the plugin using local path source.
-- Reload without asking: once the checks above pass, run `bb plugin reload <id>` against the live bb and confirm it is running. Other agents' applied or uncommitted work in the live checkout is not a reason to wait or ask.
-- **If the change is under `packages/`:** bb rebuilds a plugin's `dist/app.js` only when a file in that plugin's own folder is newer, so reloading serves the old bundle. Before reloading, `touch` the `bb.app` entry from `package.json` of every plugin that imports the changed package. Then confirm each `dist/app.css` or `dist/app.js` contains the change.
-- **If another agent has uncommitted edits in the same plugin:** reload anyway when its typecheck and build pass with those edits. If they fail, wait for that agent's thread to go idle and reload then, as the global Version control instructions describe for a busy branch.
-- If the plugin cannot be reloaded, explicitly state that it was not reloaded and explain the blocking reason to the user. Never silently skip the reload.
-- Do not leave a development watcher targeting live; future edits belong in the test-instance loop.
-
-If creating a new plugin:
-
-- Run `bb plugin install [options] <source>` pointing at the user's live bb instance, without asking first.
-
-If deleting a plugin the user asked to remove:
-
-- Run `bb plugin remove <id>` on live in the same turn, without asking first, once its folder and catalog entries are gone. Removal deletes that plugin's settings, secrets, and schedules; name each removed plugin in the handoff.
-- Ask first only when the user's request did not cover the plugin, such as one found unused during other work.
-
-When communicating the handoff:
-
-- Explicitly state whether your work has been committed or remains uncommitted.
-- Report the test-instance identity, configuration differences, and verification separately from the final live install/reload.
-- **If a plugin was installed, reloaded, or removed, or its reload was skipped:** show one GenUI `Plugins` block titled `Plugin Reloaded`, with one item per plugin. Pass only the id and the `action` you took; the block reads each plugin's name, source, and status from bb and marks a claim bb contradicts.
+- **New plugin:** run `bb plugin install <path>` from that checkout.
+- **Plugin the user asked to delete:** run `bb plugin remove <id>`, which also deletes its settings, secrets and schedules. Name it in the handoff. Ask first if the user's request didn't cover that plugin.
+- Never leave a dev watcher running on live.
+- **In the reply:** show one GenUI `Plugins` block for every plugin installed, reloaded, removed or not reloaded. Give each `not-reloaded` item a `note` with the reason. Outside bb, write a `Plugin Reloaded` heading with one bullet per plugin.
 
   ```ui
-  Card("Plugin Reloaded", [Plugins([{id: "source-control", action: "reloaded"}, {id: "genui", action: "not-reloaded", note: "Type-check fails with another thread's edits; reload once that thread is idle."}])])
+  Card("Plugin Reloaded", [Plugins([{id: "source-control", action: "reloaded"}, {id: "genui", action: "not-reloaded", note: "Another thread's unlanded edits are in its folder."}])])
   ```
-
-  - `action` is `installed`, `reloaded`, `removed`, or `not-reloaded`. Give every `not-reloaded` item a `note` with the blocking reason.
-  - Outside BB, write a `Plugin Reloaded` heading with one bullet per plugin instead.
-
-## Traps
-
-- Do not point `BB_SERVER_URL` at the dev App port, point it the Server port.

@@ -146,7 +146,7 @@ Preconditions:
   - `click '[data-t3-model-picker-trigger]'` opens a bottom sheet with heading `Model` and one tab per provider (`Favorites`, `Claude Code`, `Codex`, …), each model row with a star. No `Agents` section showed for Claude Code. <!-- unverified: Agents section -->
   - `click '[data-new-thread-footer] button[data-promptbox-project-control]'` opens a sheet with heading `Project`, searchbox `Search projects`, `Don't work in a project`, and `New project Add a folder on one of your machines`.
   - With a project chosen, `click '[data-new-thread-footer] button[aria-label="Environment"]'` (or `[aria-label="Machine"]`) opens a sheet headed `Run on` with an `Environment` section.
-  - Capture the edges with `bun scripts/phone-shot.ts` as AGENTS.md describes. <!-- unverified: phone-shot not run -->
+  - Capture the edges with `bun scripts/phone-shot.ts` as [UI checks](../references/ui-checks.md) describes. <!-- unverified: phone-shot not run -->
   - Restore `set viewport 1920 1080 2`.
 - **Proof.** Before and after each change, run `agent-browser --session "$RUN" screenshot "$EV/t3-<state>.png"` and `agent-browser --session "$RUN" snapshot -i -c -s 'form[data-t3-composer]' > "$EV/t3-<state>.snapshot.txt"`.
 - **Cleanup.** Clear the draft, and unstar every model you starred. Remove `"$INST/data/skills/verify-inline"`. Run `"$TB" project delete <t3-id> --yes`, then remove `$FX`.
