@@ -252,7 +252,8 @@ async function popup(projectId = "proj_code") {
 
 /** Opens a failed send's prompt from its toast. */
 async function reopen() {
-  await act(async () => fireEvent.click(await screen.findByText("Reopen")));
+  // Outside `act`, which would hold back the toast that this waits for.
+  fireEvent.click(await screen.findByText("Reopen"));
   await screen.findByRole("button", { name: "Chat" });
   await settle();
 }

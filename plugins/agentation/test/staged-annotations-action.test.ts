@@ -210,9 +210,8 @@ test("send all submits the new-thread draft with every staged annotation", async
     },
   });
   const list = await openList(slot, 2);
-  await act(async () => {
-    fireEvent.click(await list.findByRole("button", { name: "Send all" }));
-  });
+  const all = await list.findByRole("button", { name: "Send all" });
+  await act(async () => void fireEvent.click(all));
 
   expect(slot.inspection.composer.submits).toHaveLength(1);
   expect(slot.inspection.composer.draft.text).toBe("");
@@ -241,9 +240,8 @@ test("discard all discards the displayed batch at once, without asking first", a
     },
   });
   const list = await openList(slot, 2);
-  await act(async () => {
-    fireEvent.click(await list.findByRole("button", { name: "Discard all staged annotations" }));
-  });
+  const all = await list.findByRole("button", { name: "Discard all staged annotations" });
+  await act(async () => void fireEvent.click(all));
 
   expect(slot.inspection.rpcCalls).toContainEqual({
     method: "discardStagedAnnotations",
@@ -296,9 +294,8 @@ test("a blocked new-thread send retains the draft with every annotation pill for
     },
   });
   const list = await openList(slot, 2);
-  await act(async () => {
-    fireEvent.click(await list.findByRole("button", { name: "Send all" }));
-  });
+  const all = await list.findByRole("button", { name: "Send all" });
+  await act(async () => void fireEvent.click(all));
 
   expect(slot.inspection.composer.submits).toHaveLength(0);
   expect(slot.inspection.composer.draft.text.startsWith("Fix these ")).toBe(true);
