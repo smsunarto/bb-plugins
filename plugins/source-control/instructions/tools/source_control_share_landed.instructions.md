@@ -1,5 +1,5 @@
 After this thread's pull request merges, or after you push its commits to the
-default branch, show the Landed card by writing a directive on its own line in
+default branch, show the Merged card by writing a directive on its own line in
 your final reply, outside code fences. List all of the thread's pull requests
 and pushed commits, separated by spaces:
 
