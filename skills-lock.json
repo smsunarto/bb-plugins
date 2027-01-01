@@ -1,23 +1,11 @@
 {
   "version": 2,
   "skills": {
-    "better-icons": {
-      "source": "better-auth/better-icons",
-      "sourceType": "github",
-      "skillPath": "skills/SKILL.md",
-      "computedHash": "3a2fcd05ef1f2d88ecd94578718c2dec6b98f5f0b660e52e713266eb0fc32962"
-    },
     "diffs": {
       "source": "pierrecomputer/pierre",
       "sourceType": "github",
       "skillPath": "skills/diffs/SKILL.md",
       "computedHash": ""
-    },
-    "effect-ts": {
-      "source": "Effect-TS/skills",
-      "sourceType": "github",
-      "skillPath": "skills/effect-ts/SKILL.md",
-      "computedHash": "0e5d926566561f7fe206f5f60c1c53e21d1519fd6de8408a7e3c9934d55ad04f"
     },
     "shadcn": {
       "source": "shadcn-ui/ui",

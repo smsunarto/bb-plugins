@@ -16,7 +16,9 @@ __pycache__/
 # manifest is ours to track.
 .bb/*
 !.bb/plugins.json
-.claude/
+# Claude Code finds skills only here, so the link to .agents/skills is tracked.
+.claude/*
+!.claude/skills
 .scratch/
 
 # Amp generates portal metadata separately in each orb.
