@@ -1,7 +1,7 @@
 # Remote worker contract
 
 You are the remote `/subthread` worker. Coordinate with the parent using
-`bb thread tell <parent-id> "<update>"`. Execute this assignment here, without
+`bb thread tell <parent-id> --mode steer "<update>"`. Execute this assignment here, without
 delegating the same testing task again. Start testing on Codex `gpt-6-astra` low.
 The parent resumes this same thread on Astra high for fixes and retests.
 
@@ -25,7 +25,7 @@ lists arguments. Preserve the run ID across capacity reservations and reports.
    the parent before another machine is considered. Never print credentials.
 2. Reserve `--resource machine-setup` with `claim` before changing shared tools,
    credentials, dotfiles, or services. This conflicts with every other reservation.
-   Explicitly use **dotfiles:sync**, receiving mode, to sync **and apply**
+   Explicitly use the **sync** skill, receiving mode, to sync **and apply**
    `~/git/dotfiles`. Follow its receiver, machine-setup, and BB-restoration
    procedures and report the source commit and apply result. If already converged,
    verify fresh origin/main and concrete apply/setup evidence before reusing it.
@@ -55,9 +55,9 @@ lists arguments. Preserve the run ID across capacity reservations and reports.
    task fixes on the assigned feature branch. Run
    `publish-fix --repo <checkout> --source <source.json>`.
    It permits only appended commits and stops if another writer moved the branch.
-   Pushing the assigned feature branch needs no approval. The helper rejects
+   The user's request to test remotely covers this push. The helper rejects
    `main` and `master`; publish only the assigned feature branch.
-6. Use **media:demo** to capture and inspect the final tested behavior, including
+6. Use the **demo** skill to capture and inspect the final tested behavior, including
    a reviewed thumbnail for video. Return commands, exit statuses, assertions,
    initial and final commits, comparison base, dotfiles evidence, and failures.
    Record again after fixes change the demonstrated behavior. Keep media/logs
@@ -66,7 +66,7 @@ lists arguments. Preserve the run ID across capacity reservations and reports.
    `publish --directory <evidence> --out <new-transfer-directory> --project <id>`
    uploads them through BB in checksummed chunks. Send the generated transfer
    manifest JSON to the parent, which runs `receive` locally. Retain originals
-   until the parent confirms receipt. Show media inline using media:demo.
+   until the parent confirms receipt. Show media inline using the demo skill.
 8. Stop only your servers, browsers, displays, and recorders, then `release --run
    <run-id>`. Preserve evidence. On failure, report remaining processes and the
    reservation so the parent can arrange cleanup. Never clear someone else's work.

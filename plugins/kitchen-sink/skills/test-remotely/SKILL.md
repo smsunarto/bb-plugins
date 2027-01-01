@@ -18,8 +18,9 @@ fixes and retests in that same child at reasoning `high`, preserving its context
    evidence. The helper pushes the branch with Git, pins its commit and
    comparison base, then launches the remote `/subthread`.
 
-   Pushing the task's feature branch needs no approval. The helper rejects
-   `main` and `master`. This does not authorize merging or opening a PR.
+   The user's request to test remotely covers pushing this task's feature branch,
+   because the remote machine has to fetch it. Do not ask again. The helper
+   rejects `main` and `master`. This does not authorize merging or opening a PR.
 
    ```sh
    python3 <skill-dir>/scripts/remote_test.py launch --repo . --branch scott/<task> --base origin/main --task <task.md> --out <new-run-directory> --machine <machine-id>
@@ -31,7 +32,7 @@ fixes and retests in that same child at reasoning `high`, preserving its context
    or capacity evidence with `--machine-reason` when it explains the selection.
 
 3. Read [worker.md](references/worker.md) for the worker contract. Require explicit
-   use of **`dotfiles:sync`** to sync and apply `~/git/dotfiles`, then scaffold missing
+   use of the **`sync`** skill to sync and apply `~/git/dotfiles`, then scaffold missing
    project prerequisites. Setup touching shared tools/configuration is exclusive.
    Concurrent tests need separate directories, ports, profiles, data, and resource
    reservations. Queue conflicting or oversized work instead of disturbing it.
@@ -50,9 +51,9 @@ fixes and retests in that same child at reasoning `high`, preserving its context
    Git fast-forward. If clean and scoped to this branch, repeat with `--apply`.
    It stops if relevant local work or the remote tip moved.
 
-5. Coordinate with `bb thread tell <id> "<message>"`, inspect with
+5. Coordinate with `bb thread tell <id> --mode steer "<message>"`, inspect with
    `bb thread show <id> --json`, and read results with `bb thread output <id>`.
    Collect the worker's artifact manifest using the helper's `receive` command.
-   Review the actual evidence and show screenshots inline. Use **`media:demo`**
+   Review the actual evidence and show screenshots inline. Use the **`demo`** skill
    for recording, review, and BB inline video delivery. Report tested commit,
    machine, checks, failures, and evidence. Idle is not proof of success.
