@@ -14,30 +14,35 @@ const ORIGIN = "http://preview.test/";
 const WIDE = { width: 1200, height: 500 };
 let browser: Browser;
 let script: string;
+let tailwind: Awaited<ReturnType<typeof compile>>;
+let cachedCss: string | null = null;
 
 beforeAll(async () => {
-  script = await browserScript(join(import.meta.dirname, "preview-outline.page.tsx"), {
-    format: "es",
-    define: { "process.env.NODE_ENV": '"development"' },
-  });
-  browser = await chromium.launch();
-});
-afterAll(() => browser?.close());
-
-/** Tailwind's rules for the classes this page uses. */
-async function styles(page: Page): Promise<string> {
-  const classes = await page.evaluate(() =>
-    Array.from(document.querySelectorAll("[class]"), (element) => element.getAttribute("class")),
-  );
   const file = createRequire(import.meta.url).resolve("tailwindcss/index.css");
   const loadStylesheet = async () => ({
     path: file,
     base: import.meta.dirname,
     content: readFileSync(file, "utf8"),
   });
-  return (await compile('@import "tailwindcss";', { loadStylesheet })).build(
-    classes.join(" ").split(/\s+/u),
+  [script, tailwind, browser] = await Promise.all([
+    browserScript(join(import.meta.dirname, "preview-outline.page.tsx"), {
+      format: "es",
+      define: { "process.env.NODE_ENV": '"development"' },
+    }),
+    compile('@import "tailwindcss";', { loadStylesheet }),
+    chromium.launch(),
+  ]);
+});
+afterAll(() => browser?.close());
+
+/** Tailwind's rules for the classes this page uses, compiled once. */
+async function styles(page: Page): Promise<string> {
+  if (cachedCss !== null) return cachedCss;
+  const classes = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("[class]"), (element) => element.getAttribute("class")),
   );
+  cachedCss = tailwind.build(classes.join(" ").split(/\s+/u));
+  return cachedCss;
 }
 
 async function open() {

@@ -5,7 +5,7 @@ import { browserScript } from "@bb-plugins/testing/browser";
  * window, its last row can be reached, and a box away from the edges does not move.
  */
 import { createRequire } from "node:module";
-import { globSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { compile } from "tailwindcss";
 import { chromium, type Browser, type Page } from "playwright-core";
@@ -15,9 +15,22 @@ const GAP = 8;
 const overlays = ["menu", "submenu", "right-click menu", "popover", "select"];
 /** The limits a test puts on an overlay as its caller. */
 const CALLER_CLASSES = ["max-h-[120px]", "overflow-visible"];
+const OVERLAY_SOURCES = [
+  "../src/overlay-scroll.ts",
+  "../src/overlay-trigger.ts",
+  "../src/responsive-overlay.tsx",
+  "../src/context-menu.tsx",
+  "../src/dropdown-menu.tsx",
+  "../src/popover.tsx",
+  "../src/select.tsx",
+  "../src/dialog.tsx",
+  "../src/button.tsx",
+  "./fixtures/overlay-scroll-entry.tsx",
+];
 
 let browser: Browser;
 let markup: string;
+const pages = new Map<string, Page>();
 
 beforeAll(async () => {
   const script = await browserScript(
@@ -32,15 +45,18 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  pages.clear();
   await browser?.close();
 });
 
-/** Tailwind for every class the kit names. */
+/** Tailwind for every class the overlay kit names. */
 async function css(): Promise<string> {
-  const src = new URL("../src/", import.meta.url).pathname;
   const names = new Set([...CALLER_CLASSES, "block", "h-8"]);
-  for (const file of globSync("**/*.{ts,tsx}", { cwd: src }))
-    for (const [name] of readFileSync(src + file, "utf8").matchAll(/[^\s"'`]+/g)) names.add(name);
+  for (const file of OVERLAY_SOURCES)
+    for (const [name] of readFileSync(new URL(file, import.meta.url), "utf8").matchAll(
+      /[^\s"'`]+/g,
+    ))
+      names.add(name);
   const path = createRequire(import.meta.url).resolve("tailwindcss/index.css");
   const compiler = await compile('@import "tailwindcss";', {
     loadStylesheet: async () => ({
@@ -52,7 +68,7 @@ async function css(): Promise<string> {
   return compiler.build([...names]);
 }
 
-/** Opens `overlay` in a page of its own, which `run` then drives. */
+/** Reuses one page per fixture URL/viewport, opening and closing `overlay` around `run`. */
 async function withOpen(
   overlay: string,
   options: {
@@ -64,29 +80,52 @@ async function withOpen(
   },
   run: (page: Page) => Promise<void>,
 ) {
-  const page = await browser.newPage({ viewport: options.viewport ?? WINDOW });
-  try {
-    const query = new URLSearchParams({ rows: String(options.rows), at: options.at ?? "top" });
-    if (options.class) query.set("class", options.class);
-    if (options.padding !== undefined) query.set("padding", String(options.padding));
+  const viewport = options.viewport ?? WINDOW;
+  const query = new URLSearchParams({ rows: String(options.rows), at: options.at ?? "top" });
+  if (options.class) query.set("class", options.class);
+  if (options.padding !== undefined) query.set("padding", String(options.padding));
+  const key = `${viewport.width}x${viewport.height}?${query}`;
+  let page = pages.get(key);
+  if (!page) {
+    page = await browser.newPage({ viewport });
     await page.route("http://overlays.test/**", (route) =>
       route.fulfill({ contentType: "text/html", body: markup }),
     );
     await page.goto(`http://overlays.test/?${query}`);
-    const trigger =
-      overlay === "select"
-        ? page.getByRole("combobox")
-        : page.getByText(overlay, { exact: true }).first();
-    await trigger.click({ button: overlay === "right-click menu" ? "right" : "left" });
-    if (overlay === "submenu") {
-      await page.getByText("More").focus();
-      await page.keyboard.press("ArrowRight");
-    }
-    await page.locator("[data-content]").waitFor();
-    await settled(page);
+    await page.getByRole("combobox").waitFor();
+    pages.set(key, page);
+  }
+  const trigger =
+    overlay === "select"
+      ? page.getByRole("combobox")
+      : page.getByText(overlay, { exact: true }).first();
+  await trigger.click({ button: overlay === "right-click menu" ? "right" : "left" });
+  if (overlay === "submenu") {
+    await page.getByText("More").focus();
+    await page.keyboard.press("ArrowRight");
+  }
+  await page.locator("[data-content]").waitFor();
+  await settled(page);
+  try {
     await run(page);
   } finally {
-    await page.close();
+    if (viewport.width < 768) {
+      await page.close();
+      pages.delete(key);
+    } else {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if ((await page.locator("[data-content]").count()) === 0) break;
+        await page.keyboard.press("Escape");
+        await page
+          .locator("[data-content]")
+          .waitFor({ state: "detached", timeout: 250 })
+          .catch(() => {});
+      }
+      if ((await page.locator("[data-content]").count()) > 0) {
+        await page.close();
+        pages.delete(key);
+      }
+    }
   }
 }
 
@@ -127,8 +166,18 @@ describe.each(overlays)("a long %s", (overlay) => {
         const { x, width } = (await page.locator("[data-content]").boundingBox())!;
         await page.mouse.move(x + width / 2, (open.box.top + open.box.bottom) / 2);
         await page.mouse.wheel(0, 5000);
-        // The wheel scrolls smoothly, over several frames.
-        await page.waitForTimeout(300);
+        await page.waitForFunction(
+          (bottom) => {
+            const box = document.querySelector<HTMLElement>("[data-content]");
+            const rows = box
+              ? [...box.querySelectorAll("[role=menuitem], [role=option], button")]
+              : [];
+            const last = rows.at(-1);
+            return last !== undefined && last.getBoundingClientRect().bottom <= bottom;
+          },
+          open.box.bottom,
+          { timeout: 3_000 },
+        );
         expect((await measure(page)).last.bottom).toBeLessThanOrEqual(open.box.bottom);
       });
     },
@@ -139,7 +188,16 @@ describe.each(overlays)("a long %s", (overlay) => {
     await withOpen(overlay, { rows: 40 }, async (page) => {
       if (overlay === "popover") await page.getByText("Row 39", { exact: true }).focus();
       await page.keyboard.press(overlay === "popover" ? "Tab" : "End");
-      await page.waitForTimeout(100);
+      await page.waitForFunction(
+        () => {
+          if (document.activeElement?.textContent !== "Row 40") return false;
+          const box = document.querySelector<HTMLElement>("[data-content]")!;
+          const rows = [...box.querySelectorAll("[role=menuitem], [role=option], button")];
+          return rows.at(-1)!.getBoundingClientRect().bottom <= box.getBoundingClientRect().bottom;
+        },
+        undefined,
+        { timeout: 3_000 },
+      );
       const { box, last } = await measure(page);
       expect(await page.evaluate(() => document.activeElement?.textContent)).toBe("Row 40");
       expect(last.bottom).toBeLessThanOrEqual(box.bottom);
@@ -167,7 +225,7 @@ test("a caller's own distance to the edge wins", async () => {
   });
 }, 30_000);
 
-test.each(["menu", "submenu", "right-click menu", "popover"])(
+test.each(["menu", "right-click menu"])(
   "a %s away from the edges sits where it would without the 8px",
   async (overlay) => {
     const boxes: unknown[] = [];

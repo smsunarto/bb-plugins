@@ -37,53 +37,60 @@ async function compileCss(html: string): Promise<string> {
   return (await compile('@import "tailwindcss";', { loadStylesheet })).build(classes);
 }
 
-for (const [when, last] of [
-  ["it was never read", undefined],
-  ["its last read is still shown", ready],
-] as const)
-  test(`"offline" stays whole beside a long machine name, when ${when}`, async () => {
-    queryClient.setQueryData(["overview:last-ready", host.id], last);
-    const panel = (await loadPluginApp(() => import("./app.tsx"))).navPanels[0]!;
-    const slot = renderSlot(
-      { component: panel.headerContent! },
-      { subPath: "" } as PluginNavPanelProps,
-      {
-        rpc: {
-          hosts: async () => ({ selectedHostId: host.id, hosts: [{ ...host, connected: false }] }),
-          overview: async () => ({ state: "offline", host }),
-        },
+const appPanel = (await loadPluginApp(() => import("./app.tsx"))).navPanels[0]!;
+
+async function renderHeaderHtml(last: typeof ready | undefined): Promise<string> {
+  queryClient.setQueryData(["overview:last-ready", host.id], last);
+  const slot = renderSlot(
+    { component: appPanel.headerContent! },
+    { subPath: "" } as PluginNavPanelProps,
+    {
+      rpc: {
+        hosts: async () => ({ selectedHostId: host.id, hosts: [{ ...host, connected: false }] }),
+        overview: async () => ({ state: "offline", host }),
       },
+    },
+  );
+  await slot.findByTitle(`${NAME} · offline`);
+  const html = slot.container.innerHTML;
+  cleanup();
+  queryClient.clear();
+  return html;
+}
+
+test('"offline" stays whole beside a long machine name, whether never read or showing its last read', async () => {
+  const coldHtml = await renderHeaderHtml(undefined);
+  const staleHtml = await renderHeaderHtml(ready);
+  expect(staleHtml).toBe(coldHtml);
+
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await page.setContent(
+      `<!doctype html><style>${await compileCss(coldHtml)}</style><body style="font-family:sans-serif">${coldHtml}`,
     );
-    await slot.findByTitle(`${NAME} · offline`);
-    const html = slot.container.innerHTML;
-    const browser = await chromium.launch();
-    try {
-      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-      await page.setContent(
-        `<!doctype html><style>${await compileCss(html)}</style><body style="font-family:sans-serif">${html}`,
-      );
-      const seen = await page.evaluate(() => {
-        const line = document.querySelector<HTMLElement>("[title]")!;
-        const text = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
-        const range = document.createRange();
-        const bar = line.parentElement!.getBoundingClientRect();
-        while (text.nextNode()) {
-          const at = text.currentNode.textContent!.indexOf("offline");
-          if (at < 0) continue;
-          range.setStart(text.currentNode, at);
-          range.setEnd(text.currentNode, at + "offline".length);
-          const word = range.getBoundingClientRect();
-          return {
-            inBar: word.left >= bar.left && word.right <= bar.right,
-            lines: line.offsetHeight <= 16,
-            // The capsule's curved end takes the first few pixels.
-            clearOfCurve: line.getBoundingClientRect().left - bar.left >= 6,
-          };
-        }
-        return null;
-      });
-      expect(seen).toEqual({ inBar: true, lines: true, clearOfCurve: true });
-    } finally {
-      await browser.close();
-    }
-  }, 30_000);
+    const seen = await page.evaluate(() => {
+      const line = document.querySelector<HTMLElement>("[title]")!;
+      const text = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      const bar = line.parentElement!.getBoundingClientRect();
+      while (text.nextNode()) {
+        const at = text.currentNode.textContent!.indexOf("offline");
+        if (at < 0) continue;
+        range.setStart(text.currentNode, at);
+        range.setEnd(text.currentNode, at + "offline".length);
+        const word = range.getBoundingClientRect();
+        return {
+          inBar: word.left >= bar.left && word.right <= bar.right,
+          lines: line.offsetHeight <= 16,
+          // The capsule's curved end takes the first few pixels.
+          clearOfCurve: line.getBoundingClientRect().left - bar.left >= 6,
+        };
+      }
+      return null;
+    });
+    expect(seen).toEqual({ inBar: true, lines: true, clearOfCurve: true });
+  } finally {
+    await browser.close();
+  }
+}, 30_000);

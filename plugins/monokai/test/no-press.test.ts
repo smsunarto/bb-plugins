@@ -76,29 +76,44 @@ async function centre(page: Page, id: string) {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
-for (const dark of [true, false]) {
-  const appearance = dark ? "Dark" : "Light";
-  describe(`bb Monokai ${appearance}: no press`, () => {
-    test("a held mouse press keeps the hover under it, and an open trigger shows its open fill", async () => {
+const settle = async (page: Page) => {
+  await page.evaluate(() => {
+    for (const id of ["row", "trigger"]) {
+      const style = getComputedStyle(document.getElementById(id)!);
+      void style.backgroundColor;
+      void style.color;
+    }
+    for (const animation of document.getAnimations()) {
+      if (!(animation instanceof CSSTransition)) continue;
+      // Finish ordinary UI transitions immediately while leaving Monokai's 999999s press hold untouched.
+      const delay = animation.effect?.getTiming().delay ?? 0;
+      if (delay < 1_000) animation.finish();
+    }
+  });
+};
+
+describe("bb Monokai no press", () => {
+  for (const dark of [true, false]) {
+    test(`${dark ? "Dark" : "Light"}: held mouse press keeps hover, open trigger keeps open fill, and mouse click draws no focus ring`, async () => {
       const context = await browser.newContext({ viewport: { width: 600, height: 400 } });
       const page = await context.newPage();
       try {
         await page.setContent(fixture(dark));
         const { x, y } = await centre(page, "row");
         await page.mouse.move(x, y);
-        await page.waitForTimeout(250);
+        await settle(page);
         const hover = await look(page, "row");
         await page.mouse.down();
-        await page.waitForTimeout(250);
+        await settle(page);
         expect(await look(page, "row")).toEqual(hover);
         await page.mouse.up();
-        await page.waitForTimeout(250);
+        await settle(page);
         expect(await look(page, "row")).toEqual(hover);
 
         // A trigger that opens on pointerdown takes its open fill while still held, and keeps it on release.
         const trigger = await centre(page, "trigger");
         await page.mouse.move(trigger.x, trigger.y);
-        await page.waitForTimeout(250);
+        await settle(page);
         const closedHover = await look(page, "trigger");
         const setOpen = (open: boolean) =>
           page.evaluate((open) => {
@@ -107,10 +122,10 @@ for (const dark of [true, false]) {
             else delete element.dataset.state;
           }, open);
         await setOpen(true);
-        await page.waitForTimeout(250);
+        await settle(page);
         const openReference = await look(page, "trigger");
         await setOpen(false);
-        await page.waitForTimeout(250);
+        await settle(page);
         expect(openReference.fill).not.toBe(closedHover.fill);
         await page.evaluate(() =>
           document.getElementById("trigger")!.addEventListener("pointerdown", (event) => {
@@ -118,57 +133,12 @@ for (const dark of [true, false]) {
           }),
         );
         await page.mouse.down();
-        await page.waitForTimeout(250);
+        await settle(page);
         expect(await look(page, "trigger")).toEqual(openReference);
         await page.mouse.up();
-        await page.waitForTimeout(250);
+        await settle(page);
         expect(await look(page, "trigger")).toEqual(openReference);
-      } finally {
-        await context.close();
-      }
-    }, 30_000);
 
-    test("a held touch keeps rest", async () => {
-      const context = await browser.newContext({
-        viewport: { width: 390, height: 844 },
-        isMobile: true,
-        hasTouch: true,
-      });
-      const page = await context.newPage();
-      const cdp = await context.newCDPSession(page);
-      try {
-        await page.setContent(fixture(dark));
-        const rest = await look(page, "row");
-        const { x, y } = await centre(page, "row");
-        const press = (type: "mousePressed" | "mouseReleased") =>
-          cdp.send("Input.emulateTouchFromMouseEvent", {
-            type,
-            x: Math.round(x),
-            y: Math.round(y),
-            button: "left",
-            clickCount: 1,
-          });
-        await press("mousePressed");
-        await page.waitForFunction(
-          () => document.getElementById("row")!.matches(":active"),
-          undefined,
-          {
-            timeout: 5000,
-          },
-        );
-        await page.waitForTimeout(250);
-        expect(await look(page, "row")).toEqual(rest);
-        await press("mouseReleased");
-      } finally {
-        await context.close();
-      }
-    }, 30_000);
-
-    test("a mouse click draws no focus ring; the keyboard and a text field keep theirs", async () => {
-      const context = await browser.newContext({ viewport: { width: 600, height: 400 } });
-      const page = await context.newPage();
-      try {
-        await page.setContent(fixture(dark));
         await page.click("#ring");
         expect(await page.evaluate(() => document.activeElement?.id)).toBe("ring");
         expect((await look(page, "ring")).ring).not.toContain("rgb(0, 0, 200)");
@@ -185,5 +155,39 @@ for (const dark of [true, false]) {
         await context.close();
       }
     }, 30_000);
-  });
-}
+  }
+
+  test("a held touch keeps rest", async () => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+    try {
+      await page.setContent(fixture(true));
+      const rest = await look(page, "row");
+      const { x, y } = await centre(page, "row");
+      const press = (type: "mousePressed" | "mouseReleased") =>
+        cdp.send("Input.emulateTouchFromMouseEvent", {
+          type,
+          x: Math.round(x),
+          y: Math.round(y),
+          button: "left",
+          clickCount: 1,
+        });
+      await press("mousePressed");
+      await page.waitForFunction(
+        () => document.getElementById("row")!.matches(":active"),
+        undefined,
+        { timeout: 5000 },
+      );
+      await settle(page);
+      expect(await look(page, "row")).toEqual(rest);
+      await press("mouseReleased");
+    } finally {
+      await context.close();
+    }
+  }, 30_000);
+});

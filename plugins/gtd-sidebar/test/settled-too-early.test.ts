@@ -5,8 +5,8 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "vite-plus/test";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { createAutoSettleService } from "../lib/auto-settle.ts";
-import { withGtdPlugin } from "./helpers.ts";
 import {
   ARCHIVED_AT,
   DAY_MS,
@@ -20,24 +20,24 @@ import {
 
 /** `onPrMerge` is the retired setting, on as it was; builds without the rule ignore it. */
 const config = { idleDays: 7, onPrMerge: true };
+const quietLog = { info() {}, warn() {}, error() {}, debug() {} };
 
 /** Two sweeps a day apart, starting at `at`; returns every thread archived. */
 async function sweepTwice(family: PastFamily, at: number): Promise<string[]> {
   const { archived, sdk } = pastWorld(family);
   let now = at;
-  await withGtdPlugin({ sdk }, async ({ bb }) => {
-    const { sweep } = createAutoSettleService({
-      bb,
-      now: () => now,
-      readConfig: async () => config,
-      readSnoozes: () => [],
-      readAutoSettleOverrides: () => new Map(),
-      readBlockedIds: () => new Set(),
-    });
-    await sweep();
-    now += DAY_MS;
-    await sweep();
+  const bb = { sdk, log: quietLog } as unknown as BbPluginApi;
+  const { sweep } = createAutoSettleService({
+    bb,
+    now: () => now,
+    readConfig: async () => config,
+    readSnoozes: () => [],
+    readAutoSettleOverrides: () => new Map(),
+    readBlockedIds: () => new Set(),
   });
+  await sweep();
+  now += DAY_MS;
+  await sweep();
   return archived;
 }
 

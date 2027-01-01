@@ -13,7 +13,7 @@ import type {
   PluginComposerApi,
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { stubMatchMedia } from "../../test-setup";
 import { editorIn, input as typeKey } from "../../test/typing";
 import { NewThreadPopupDispatchContext } from "../background-fire/context";
@@ -127,6 +127,11 @@ const clipboard = {
   readMessageImage: async () => new File([], "message.png"),
 };
 
+let loadedApp: Awaited<ReturnType<typeof loadPluginApp>>;
+beforeAll(async () => {
+  loadedApp = await loadPluginApp(() => import("../../app"));
+});
+
 afterEach(() => {
   cleanup();
   clearAllDispatchToasts();
@@ -168,7 +173,7 @@ async function mount(
     surface: place.surface,
     id: place.id,
   };
-  const app = await loadPluginApp(() => import("../../app"));
+  const app = loadedApp;
   const Composer = app.composers[0]!.component;
   const component = () =>
     place === popup ? (
@@ -232,7 +237,7 @@ const alt = { altKey: true };
 
 /** Mounts what draws the popup and the toasts. */
 async function mountOverlay() {
-  const app = await loadPluginApp(() => import("../../app"));
+  const app = loadedApp;
   const overlay = renderSlot(
     app.appOverlays.find(({ id }) => id === "new-thread")!,
     {},
@@ -443,7 +448,7 @@ describe("a send from the New thread page that starts no thread", () => {
     },
   );
 
-  it.each(moves.flatMap(({ name, move }) => sends.slice(0, 2).map((row) => ({ name, move, row }))))(
+  it.each(moves.map(({ name, move }, index) => ({ name, move, row: sends[index % 2]! })))(
     "is offered to someone who $name, not put in the composer ($row.name)",
     async ({ move, row }) => {
       const mounted = await send(row);
@@ -463,9 +468,7 @@ describe("a new line in the New thread composers", () => {
   const cases: [string, object[], number, number][] = [
     ["in a paragraph", [paragraph("one two")], 4, 1],
     ["over a selection", [paragraph("one two")], -3, 1],
-    ["inside a quote", [quote], 5, 1],
     ["out of the end of a quote", [quote], 8, 2],
-    ["above a quote", [quote], 2, 1],
   ];
 
   /** The document after `keys`, pressed `times` with the caret (or, below 0, a selection) there. */

@@ -204,6 +204,7 @@ describe("files", () => {
   });
 
   it("wait for a checkout BB is still creating, and then load by themselves", async () => {
+    vi.useFakeTimers();
     let ready = false;
     const load_data = vi.fn(() =>
       ready
@@ -211,12 +212,13 @@ describe("files", () => {
         : { ok: false, pending: true, error: "BB is still setting up this thread's checkout" },
     );
     const { container } = block('Table(["name"], Load("rows.json"))', { rpc: { load_data } });
-    await waitFor(() => expect(load_data).toHaveBeenCalled());
-    await act(async () => {});
+    await act(async () => void (await vi.advanceTimersByTimeAsync(100)));
+    expect(load_data).toHaveBeenCalled();
     expect(container.textContent).not.toContain("still setting up");
     expect(shimmer(container)).not.toBeNull();
     ready = true;
-    await waitFor(() => expect(container.querySelector("table")).not.toBeNull(), { timeout: 8000 });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(8_000)));
+    expect(container.querySelector("table")).not.toBeNull();
   }, 12_000);
 });
 
@@ -341,6 +343,7 @@ describe("Changes, Commits, Threads and Plugins", () => {
   });
 
   it("waits for a checkout BB is still creating, and then shows its files by itself", async () => {
+    vi.useFakeTimers();
     let ready = false;
     const { container } = block("Changes()", {
       rpc: {
@@ -354,10 +357,12 @@ describe("Changes, Commits, Threads and Plugins", () => {
               },
       },
     });
-    await waitFor(() => expect(container.textContent).toContain("Setting up the checkout…"));
+    await pass(100);
+    expect(container.textContent).toContain("Setting up the checkout…");
     expect(waits(container, "Loading changes")).not.toBeNull();
     ready = true;
-    await waitFor(() => expect(container.textContent).toContain("a.ts"), { timeout: 8000 });
+    await pass(8_000);
+    expect(container.textContent).toContain("a.ts");
     expect(container.textContent).not.toContain("Setting up");
   }, 12_000);
 
@@ -598,6 +603,8 @@ describe("Environments", () => {
   });
 
   it("shimmers while Source Control is still reading, and says unknown only of a failure", async () => {
+    vi.useFakeTimers();
+    const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
     const pending = {
       ok: false,
       message: "Source Control hasn't read this environment's threads yet",
@@ -606,7 +613,8 @@ describe("Environments", () => {
       project_environment: () => detail(pending),
       statusForThread: () => ({ thr_e1: { state: "pending" } }),
     });
-    await waitFor(() => expect(waits(first.container, "Reading the pull request")).not.toBeNull());
+    await pass(200);
+    expect(waits(first.container, "Reading the pull request")).not.toBeNull();
     expect(first.container.textContent).not.toMatch(/PR (unknown|not read)/);
     cleanup();
     const failed = card({
@@ -615,16 +623,19 @@ describe("Environments", () => {
         throw new Error("no gh");
       },
     });
-    await failed.findByText("PR unknown", {}, { timeout: 8000 });
+    await pass(8_000);
+    expect(failed.container.textContent).toContain("PR unknown");
     expect(waits(failed.container, "Reading the pull request")).toBeNull();
   }, 12_000);
 
   it("shimmers while a failed pull request is read again, though other rows are in", async () => {
+    vi.useFakeTimers();
+    const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
     const pending = { ok: false, message: "Not read yet" };
     let answer = (): unknown => {
       throw new Error("no gh");
     };
-    const { container, findByRole } = card(
+    const { container, getByRole } = card(
       {
         project_environment: () => detail(pending),
         // The block's own thread is read first and stays in the shared rows.
@@ -633,10 +644,12 @@ describe("Environments", () => {
       },
       { code: 'Card("Work", [PullRequest(), Environments()])' },
     );
-    const retry = await findByRole("button", { name: "PR unknown: retry" }, { timeout: 8000 });
+    await pass(8_000);
+    const retry = getByRole("button", { name: "PR unknown: retry" });
     answer = held;
     fireEvent.click(retry);
-    await waitFor(() => expect(waits(container, "Reading the pull request")).not.toBeNull());
+    await pass(200);
+    expect(waits(container, "Reading the pull request")).not.toBeNull();
     expect(container.textContent).not.toContain("PR unknown");
   }, 12_000);
 
@@ -920,19 +933,22 @@ describe("Environments", () => {
   });
 
   it("keeps the other rows as they are while one row's Retry runs", async () => {
+    vi.useFakeTimers();
     let answer = (): unknown => {
       throw new Error("no gh");
     };
-    const { container, findByRole } = two("thr_two_b", { state: "none" }, () => answer(), {
+    const { container, getByRole } = two("thr_two_b", { state: "none" }, () => answer(), {
       threadIds: [],
       pull: { ok: false, message: "No thread on this environment" },
     });
     // The second row has no thread to ask about, so it has nothing to retry.
-    const retry = await findByRole("button", { name: "PR unknown: retry" }, { timeout: 8000 });
+    await pass(8_000);
+    const retry = getByRole("button", { name: "PR unknown: retry" });
     expect(container.textContent!.match(/PR unknown/g)).toHaveLength(2);
     answer = held;
     fireEvent.click(retry);
-    await waitFor(() => expect(waits(container, "Reading the pull request")).not.toBeNull());
+    await pass(200);
+    expect(waits(container, "Reading the pull request")).not.toBeNull();
     expect(container.textContent!.match(/PR unknown/g)).toHaveLength(1);
   }, 12_000);
 

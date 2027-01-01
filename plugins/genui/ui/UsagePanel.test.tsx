@@ -5,13 +5,11 @@ import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { reportOf } from "../project/usage";
 import { NO_USAGE, type UsageStats } from "../core/usage";
+import { resetUsageCache, UsagePanel } from "./UsagePanel";
 
-type Panel = typeof import("./UsagePanel");
-let UsagePanel: Panel["UsagePanel"];
 // The page keeps its last answer; each test starts without one.
-beforeEach(async () => {
-  vi.resetModules();
-  ({ UsagePanel } = await import("./UsagePanel"));
+beforeEach(() => {
+  resetUsageCache();
 });
 beforeAll(() => {
   vi.stubGlobal(
@@ -23,7 +21,10 @@ beforeAll(() => {
     },
   );
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 const report = reportOf([
   {
@@ -70,16 +71,15 @@ it("claims nothing before the first answer", async () => {
 });
 
 it("shimmers through the first count, saying how far it is, then shows the numbers", async () => {
+  vi.useFakeTimers();
   const answers = [done({ report: null, scan: { done: 412, total: 988 } }), done()];
   const { container } = await mount(async () => answers.shift());
-  await waitFor(() =>
-    expect(container.textContent).toContain("Counting replies: 412 of 988 threads"),
-  );
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(container.textContent).toContain("Counting replies: 412 of 988 threads");
   expect(container.querySelector(".animate-pulse")).not.toBeNull();
   expect(rows(container)).toEqual([]);
-  await waitFor(() => expect(rows(container)[0]).toBe("Card: 4 blocks, 5 calls, 1 thread"), {
-    timeout: 3_000,
-  });
+  await act(() => vi.advanceTimersByTimeAsync(1_100));
+  expect(rows(container)[0]).toBe("Card: 4 blocks, 5 calls, 1 thread");
   expect(container.querySelector(".animate-pulse")).toBeNull();
 });
 
@@ -227,29 +227,35 @@ it("asks again on reconnect when its first request failed while disconnected", a
 });
 
 it("asks no more while bb is out of reach, and again once it is back", async () => {
+  vi.useFakeTimers();
   const usage_stats = vi.fn(async (_input: unknown) => done({ scan: { done: 1, total: 2 } }));
   const { container, behavior } = await mount(usage_stats);
-  await waitFor(() => expect(container.textContent).toContain("Counting new replies…"));
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(container.textContent).toContain("Counting new replies…");
   await act(() => behavior.setRealtimeConnectionState("reconnecting"));
   const asked = usage_stats.mock.calls.length;
-  await new Promise((resolve) => setTimeout(resolve, 1_300));
+  await act(() => vi.advanceTimersByTimeAsync(1_300));
   expect(usage_stats).toHaveBeenCalledTimes(asked);
   await act(() => behavior.setRealtimeConnectionState("connected"));
-  await waitFor(() => expect(usage_stats.mock.calls.length).toBeGreaterThan(asked));
+  await act(() => vi.advanceTimersByTimeAsync(1_100));
+  expect(usage_stats.mock.calls.length).toBeGreaterThan(asked);
 });
 
 it("gives its status line one height, loading or loaded, and an ellipsis", async () => {
+  vi.useFakeTimers();
   const answers = [done({ report: null, scan: { done: 412, total: 988 } }), done()];
   const { container } = await mount(async () => answers.shift());
   const line = (text: string) =>
     [...container.querySelectorAll<HTMLElement>("[title]")].find((node) => node.title === text)!;
-  await waitFor(() => expect(line("Counting replies: 412 of 988 threads")).toBeDefined());
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(line("Counting replies: 412 of 988 threads")).toBeDefined();
   const loading = line("Counting replies: 412 of 988 threads");
   const row = loading.parentElement!.className;
   // `text-overflow` does nothing on a flex container.
   expect(loading.classList).toContain("truncate");
   expect(loading.classList).not.toContain("flex");
-  await waitFor(() => expect(line("Counted in 2 threads.")).toBeDefined(), { timeout: 3_000 });
+  await act(() => vi.advanceTimersByTimeAsync(1_100));
+  expect(line("Counted in 2 threads.")).toBeDefined();
   expect(line("Counted in 2 threads.").parentElement!.className).toBe(row);
   // As high as the button that comes and goes in it.
   for (const size of button(container, "Count again").className.match(/\S+:min-h-11/g)!)

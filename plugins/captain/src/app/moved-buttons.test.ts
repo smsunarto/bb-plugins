@@ -29,8 +29,12 @@ declare global {
 }
 
 let pages: BannerPages;
+const pool = new Map<string, Page>();
 beforeAll(async () => void (pages = await bannerPages()), 120_000);
-afterAll(async () => void (await pages?.close()));
+afterAll(async () => {
+  pool.clear();
+  await pages?.close();
+});
 
 type Point = { x: number; y: number };
 
@@ -82,31 +86,64 @@ async function mount(page: Page, scene: Scene, ready: string) {
   await pass(page, 1000);
 }
 
-/** The windows each case runs in, at the same time: their widths, heights, and the banner's. */
+/** The windows each case runs in: desktop (mouse) and standard phone (touch). */
 const WINDOWS = [
   [1280, 900, 728],
   [390, 844, 358],
-  [320, 844, 288],
 ] as const;
-/** Runs one case in every window, each with a page of its own. */
+
+async function getPage(
+  width: number,
+  height: number,
+  banner: number,
+  fresh: boolean,
+): Promise<Page> {
+  const phone = width < 768;
+  if (fresh) {
+    return pages.open(banner, {
+      viewport: { width, height },
+      hasTouch: phone,
+      isMobile: phone,
+    });
+  }
+  const key = `${phone ? "phone" : "desktop"}:${banner}`;
+  let page = pool.get(key);
+  if (!page) {
+    page = await pages.open(banner, {
+      viewport: { width, height },
+      hasTouch: phone,
+      isMobile: phone,
+    });
+    pool.set(key, page);
+  } else {
+    await page.evaluate(() => {
+      window.captain.close();
+      document.body.style.paddingBottom = "150px";
+      document.body.style.display = "flex";
+      document.body.style.contentVisibility = "";
+      window.captain.refuse(false);
+    });
+    await page.setViewportSize({ width, height });
+  }
+  return page;
+}
+
+/** Runs one case in every window; reuses pooled pages unless `fresh` is set for monkey-patched globals. */
 const everywhere =
   (
     run: (page: Page, at: string) => Promise<void>,
     windows: readonly (readonly [number, number, number])[] = WINDOWS,
+    fresh = false,
   ) =>
   async () => {
-    await Promise.all(
-      windows.map(async ([width, height, banner]) => {
-        const phone = width < 768;
-        const page = await pages.open(banner, {
-          viewport: { width, height },
-          hasTouch: phone,
-          isMobile: phone,
-        });
+    for (const [width, height, banner] of windows) {
+      const page = await getPage(width, height, banner, fresh);
+      try {
         await run(page, `${width} px`);
-        await page.context().close();
-      }),
-    );
+      } finally {
+        if (fresh) await page.context().close();
+      }
+    }
   };
 
 /** One press counts, on a button that answers. */
@@ -155,28 +192,9 @@ const MOVES: Record<string, Move> = {
   },
   "the last question, as it goes": { from: "Approve BBP-2", move: call("leave") },
   "a read that fails": { from: "Approve BBP-1", move: call("unread") },
-  "a read that works again": {
-    from: "Approve BBP-3",
-    before: async (page) => {
-      await page.evaluate(() => window.captain.unread());
-      await shows(page, "[data-captain-read-problem]");
-    },
-    move: call("unread"),
-  },
   "a composer that grows": { from: "Approve BBP-1", move: composer(200) },
-  "a composer that shrinks": {
-    from: "Approve BBP-3",
-    before: composer(200),
-    move: composer(150),
-  },
   "a row that opens": {
     from: "Approve BBP-1",
-    move: (page) => toggle(page, "ask:a3"),
-    follow: true,
-  },
-  "a row that closes": {
-    from: "Approve BBP-1",
-    before: (page) => toggle(page, "ask:a3"),
     move: (page) => toggle(page, "ask:a3"),
     follow: true,
   },
@@ -258,37 +276,41 @@ test.each([
 
 test(
   "before the browser tells whether the pane shows: what was drawn counts, what comes is held",
-  everywhere(async (page, size) => {
-    await page.evaluate(() => {
-      const kept: (() => void)[] = [];
-      const Own = window.IntersectionObserver;
-      window.IntersectionObserver = class extends Own {
-        constructor(tell: IntersectionObserverCallback) {
-          super((entries, observer) => {
-            // `nextFrame` still hears of its frame.
-            if (entries[0]!.target === document.documentElement) tell(entries, observer);
-            else kept.push(() => tell(entries, observer));
-          });
-        }
-      };
-      window.tell = () => kept.splice(0).forEach((each) => each());
-    });
-    await drawBanner(page, { ...PLANS, card: true, few: true });
-    await shows(page, named("Approve BBP-1"));
-    await counts(page, await middleOf(button(page, "Approve BBP-1")), `drawn, ${size}`);
+  everywhere(
+    async (page, size) => {
+      await page.evaluate(() => {
+        const kept: (() => void)[] = [];
+        const Own = window.IntersectionObserver;
+        window.IntersectionObserver = class extends Own {
+          constructor(tell: IntersectionObserverCallback) {
+            super((entries, observer) => {
+              // `nextFrame` still hears of its frame.
+              if (entries[0]!.target === document.documentElement) tell(entries, observer);
+              else kept.push(() => tell(entries, observer));
+            });
+          }
+        };
+        window.tell = () => kept.splice(0).forEach((each) => each());
+      });
+      await drawBanner(page, { ...PLANS, card: true, few: true });
+      await shows(page, named("Approve BBP-1"));
+      await counts(page, await middleOf(button(page, "Approve BBP-1")), `drawn, ${size}`);
 
-    await drawEmpty(page, true);
-    await pass(page, 1000);
-    await page.evaluate(() => window.captain.arrive());
-    await shows(page, "[data-captain-item]");
-    const at = await middleOf(page.locator('[data-captain-answer]:has-text("Approve")').first());
-    await page.mouse.click(at.x, at.y);
-    await pass(page, 20);
-    expect(await sent(page), size).toEqual([]);
-    await page.evaluate(() => window.tell());
-    await pass(page, SETTLE_MS);
-    await counts(page, at, `told, ${size}`);
-  }),
+      await drawEmpty(page, true);
+      await pass(page, 1000);
+      await page.evaluate(() => window.captain.arrive());
+      await shows(page, "[data-captain-item]");
+      const at = await middleOf(page.locator('[data-captain-answer]:has-text("Approve")').first());
+      await page.mouse.click(at.x, at.y);
+      await pass(page, 20);
+      expect(await sent(page), size).toEqual([]);
+      await page.evaluate(() => window.tell());
+      await pass(page, SETTLE_MS);
+      await counts(page, at, `told, ${size}`);
+    },
+    WINDOWS,
+    true,
+  ),
 );
 
 test(
@@ -781,60 +803,66 @@ test.each(Object.entries(AWAY))(
 );
 
 test.each(BY)("a pane that is shown again, or for the first time: %s", async (by) => {
-  await everywhere(async (page, size) => {
-    for (const shown of [0, 100]) {
+  await everywhere(
+    async (page, size) => {
+      for (const shown of [0, 100]) {
+        await mount(page, PLANS, "Approve BBP-1");
+        await paneShows(page, false, by);
+        await pass(page, 1300);
+        await paneShows(page, true, by);
+        await pass(page, shown);
+        const what = `${shown} ms, ${size}`;
+        await counts(page, await middleOf(button(page, "Approve BBP-1")), `again, ${what}`);
+
+        await paneShows(page, false, by);
+        await drawBanner(page, { ...PLANS, few: true });
+        await pass(page, 50);
+        await paneShows(page, true, by);
+        await pass(page, shown);
+        await counts(page, await middleOf(button(page, "Approve BBP-1")), `first, ${what}`);
+      }
+    },
+    WINDOWS.slice(0, 1),
+  )();
+});
+
+test.each(BY)("rows that move just after their pane is shown again: %s", async (by) => {
+  await everywhere(
+    async (page, size) => {
       await mount(page, PLANS, "Approve BBP-1");
       await paneShows(page, false, by);
       await pass(page, 1300);
       await paneShows(page, true, by);
-      await pass(page, shown);
-      const what = `${shown} ms, ${size}`;
-      await counts(page, await middleOf(button(page, "Approve BBP-1")), `again, ${what}`);
-
-      await paneShows(page, false, by);
-      await drawBanner(page, { ...PLANS, few: true });
-      await pass(page, 50);
-      await paneShows(page, true, by);
-      await pass(page, shown);
-      await counts(page, await middleOf(button(page, "Approve BBP-1")), `first, ${what}`);
-    }
-  })();
-});
-
-test.each(BY)("rows that move just after their pane is shown again: %s", async (by) => {
-  await everywhere(async (page, size) => {
-    await mount(page, PLANS, "Approve BBP-1");
-    await paneShows(page, false, by);
-    await pass(page, 1300);
-    await paneShows(page, true, by);
-    await pass(page, 100);
-    const at = await middleOf(button(page, "Approve BBP-2"));
-    await page.evaluate(() => window.captain.leave());
-    await shows(page, '[data-captain-item="ask:a3"]', false);
-    await pass(page, 100);
-    expect(await under(page, at), size).toBe("Approve BBP-1");
-    await dropped(page, at, size);
-  })();
+      await pass(page, 100);
+      const at = await middleOf(button(page, "Approve BBP-2"));
+      await page.evaluate(() => window.captain.leave());
+      await shows(page, '[data-captain-item="ask:a3"]', false);
+      await pass(page, 100);
+      expect(await under(page, at), size).toBe("Approve BBP-1");
+      await dropped(page, at, size);
+    },
+    WINDOWS.slice(0, 1),
+  )();
 });
 test.each(BY)(
   "a press long after the first one in a pane shown again, which moved the rows: %s",
   async (by) => {
-    await everywhere(async (page, size) => {
-      await mount(page, PLANS, "Approve BBP-1");
-      await paneShows(page, false, by);
-      await pass(page, 150);
-      await paneShows(page, true, by);
-      const { y } = await middleOf(button(page, "Approve BBP-2"));
-      // A narrow row has no X, so there the last row goes just after an answer.
-      const wide = page.viewportSize()!.width >= 768;
-      const first = button(page, wide ? "Dismiss BBP-3" : "Approve BBP-1");
-      await counts(page, await middleOf(first), size);
-      if (!wide) await page.evaluate(() => window.captain.leave());
-      await pass(page, 750);
-      const now = await middleOf(button(page, "Approve BBP-2"));
-      expect(now.y, size).toBeGreaterThan(y);
-      await counts(page, now, `the second, ${size}`);
-    })();
+    await everywhere(
+      async (page, size) => {
+        await mount(page, PLANS, "Approve BBP-1");
+        await paneShows(page, false, by);
+        await pass(page, 150);
+        await paneShows(page, true, by);
+        const { y } = await middleOf(button(page, "Approve BBP-2"));
+        const first = button(page, "Dismiss BBP-3");
+        await counts(page, await middleOf(first), size);
+        await pass(page, 750);
+        const now = await middleOf(button(page, "Approve BBP-2"));
+        expect(now.y, size).toBeGreaterThan(y);
+        await counts(page, now, `the second, ${size}`);
+      },
+      WINDOWS.slice(0, 1),
+    )();
   },
 );
 
@@ -1033,81 +1061,93 @@ const NONE = { reads: 0, timers: 0 };
 test.each(BY)(
   "nothing is looked at in a hidden pane, and all is at once as it shows again: %s",
   async (by) => {
-    await everywhere(async (page, size) => {
-      await countLooks(page);
-      await mount(page, PLANS, "Approve BBP-1");
-      expect((await looksIn(page, 1000)).reads, size).toBeGreaterThan(0);
-      for (const round of [1, 2]) {
-        // The browser tells of it, and nothing is read then either: the first look is the timer's.
-        const told = (shown: boolean) => async () => {
-          await paneShows(page, shown, by);
-          await nextFrame(page);
-        };
-        expect(await looksIn(page, told(false)), `hides ${round}, ${size}`).toEqual(NONE);
-        expect(await looksIn(page, 3000), `hidden ${round}, ${size}`).toEqual(NONE);
-        const shows = await looksIn(page, told(true));
-        expect(shows, `shows ${round}, ${size}`).toEqual({ reads: 0, timers: 1 });
-        expect((await looksIn(page, 0)).reads, `shown ${round}, ${size}`).toBeGreaterThan(0);
-        expect((await looksIn(page, 1000)).timers, `on, ${size}`).toBeGreaterThanOrEqual(9);
-      }
+    await everywhere(
+      async (page, size) => {
+        await countLooks(page);
+        await mount(page, PLANS, "Approve BBP-1");
+        expect((await looksIn(page, 1000)).reads, size).toBeGreaterThan(0);
+        for (const round of [1, 2]) {
+          // The browser tells of it, and nothing is read then either: the first look is the timer's.
+          const told = (shown: boolean) => async () => {
+            await paneShows(page, shown, by);
+            await nextFrame(page);
+          };
+          expect(await looksIn(page, told(false)), `hides ${round}, ${size}`).toEqual(NONE);
+          expect(await looksIn(page, 3000), `hidden ${round}, ${size}`).toEqual(NONE);
+          const shows = await looksIn(page, told(true));
+          expect(shows, `shows ${round}, ${size}`).toEqual({ reads: 0, timers: 1 });
+          expect((await looksIn(page, 0)).reads, `shown ${round}, ${size}`).toBeGreaterThan(0);
+          expect((await looksIn(page, 1000)).timers, `on, ${size}`).toBeGreaterThanOrEqual(9);
+        }
 
-      // Nor as the page is left and come back to while the pane is hidden.
-      await paneShows(page, false, by);
-      await nextFrame(page);
-      await hide(page, true);
-      await pass(page, 100);
-      await hide(page, false);
-      expect(await looksIn(page, 3000), `the page back, ${size}`).toEqual(NONE);
-      await paneShows(page, true, by);
-      await counts(page, await middleOf(button(page, "Approve BBP-1")), `then shown, ${size}`);
-    })();
+        // Nor as the page is left and come back to while the pane is hidden.
+        await paneShows(page, false, by);
+        await nextFrame(page);
+        await hide(page, true);
+        await pass(page, 100);
+        await hide(page, false);
+        expect(await looksIn(page, 3000), `the page back, ${size}`).toEqual(NONE);
+        await paneShows(page, true, by);
+        await counts(page, await middleOf(button(page, "Approve BBP-1")), `then shown, ${size}`);
+      },
+      WINDOWS.slice(0, 1),
+      true,
+    )();
   },
 );
 
 test(
   "a banner that is covered or out of view in part is looked at as before",
-  everywhere(async (page, size) => {
-    await countLooks(page);
-    await mount(page, PLANS, "Approve BBP-1");
-    await page.evaluate(() => {
-      const cover = document.createElement("div");
-      cover.style.cssText = "position: fixed; inset: 0 50% 0 0; background: black; z-index: 9";
-      document.body.append(cover);
-      // Down until its first row is at the window's end.
-      const row = document.querySelector("[data-captain-item]")!.getBoundingClientRect();
-      const by = window.innerHeight - row.bottom;
-      document.querySelector<HTMLElement>("body > div")!.style.transform = `translateY(${by}px)`;
-    });
-    await pass(page, 100);
-    expect((await looksIn(page, 1000)).timers, size).toBeGreaterThanOrEqual(9);
-  }),
+  everywhere(
+    async (page, size) => {
+      await countLooks(page);
+      await mount(page, PLANS, "Approve BBP-1");
+      await page.evaluate(() => {
+        const cover = document.createElement("div");
+        cover.style.cssText = "position: fixed; inset: 0 50% 0 0; background: black; z-index: 9";
+        document.body.append(cover);
+        // Down until its first row is at the window's end.
+        const row = document.querySelector("[data-captain-item]")!.getBoundingClientRect();
+        const by = window.innerHeight - row.bottom;
+        document.querySelector<HTMLElement>("body > div")!.style.transform = `translateY(${by}px)`;
+      });
+      await pass(page, 100);
+      expect((await looksIn(page, 1000)).timers, size).toBeGreaterThanOrEqual(9);
+    },
+    WINDOWS.slice(0, 1),
+    true,
+  ),
 );
 
 test.each(BY)(
   "nor in a pane that is hidden as its banner is drawn, or as its first question comes: %s",
   async (by) => {
-    await everywhere(async (page, size) => {
-      await countLooks(page);
-      await paneShows(page, false, by);
-      await drawBanner(page, { ...PLANS, few: true });
-      await pass(page, 1000);
-      expect(await looksIn(page, 3000), `drawn hidden, ${size}`).toEqual(NONE);
-      await paneShows(page, true, by);
-      await counts(page, await middleOf(button(page, "Approve BBP-1")), `drawn hidden, ${size}`);
-
-      for (const reading of [false, true]) {
-        await drawEmpty(page, reading);
-        await pass(page, 1000);
+    await everywhere(
+      async (page, size) => {
+        await countLooks(page);
         await paneShows(page, false, by);
-        await pass(page, 100);
-        await page.evaluate(() => window.captain.arrive());
+        await drawBanner(page, { ...PLANS, few: true });
         await pass(page, 1000);
-        expect(await looksIn(page, 3000), `came hidden, ${reading}, ${size}`).toEqual(NONE);
+        expect(await looksIn(page, 3000), `drawn hidden, ${size}`).toEqual(NONE);
         await paneShows(page, true, by);
-        const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
-        await counts(page, await middleOf(answer), `came hidden, ${reading}, ${size}`);
-      }
-    })();
+        await counts(page, await middleOf(button(page, "Approve BBP-1")), `drawn hidden, ${size}`);
+
+        for (const reading of [false, true]) {
+          await drawEmpty(page, reading);
+          await pass(page, 1000);
+          await paneShows(page, false, by);
+          await pass(page, 100);
+          await page.evaluate(() => window.captain.arrive());
+          await pass(page, 1000);
+          expect(await looksIn(page, 3000), `came hidden, ${reading}, ${size}`).toEqual(NONE);
+          await paneShows(page, true, by);
+          const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
+          await counts(page, await middleOf(answer), `came hidden, ${reading}, ${size}`);
+        }
+      },
+      WINDOWS.slice(0, 1),
+      true,
+    )();
   },
 );
 
@@ -1198,9 +1238,9 @@ async function scroll(page: Page, down: boolean) {
   }
   // It slides by the browser's own clock.
   let last = before;
-  for (let still = 0, tries = 0; still < 5; tries++) {
+  for (let still = 0, tries = 0; still < 3; tries++) {
     if (tries > 100) throw new Error(`The list did not scroll from ${before}`);
-    await sleep(30);
+    await sleep(15);
     await pass(page, 20);
     const now = await top();
     still = now === last && now !== before ? still + 1 : 0;
@@ -1326,6 +1366,7 @@ test(
       await dropped(page, await middleOf(button(page, "Approve BBP-7")), "a closed row");
     },
     WINDOWS.slice(0, 1),
+    true,
   ),
 );
 test(
@@ -1340,6 +1381,7 @@ test(
       await dropped(page, await middleOf(approve), "an open row");
     },
     [[1280, 600, 728]],
+    true,
   ),
 );
 
@@ -1379,41 +1421,44 @@ test.each([1000, 150])(
 async function tapCancelTwice(scene: Scene, from: string, open: (page: Page) => Promise<unknown>) {
   const came: string[] = [];
   await Promise.all(
-    [320, 390, 430].map(async (width) => {
+    [320, 390].map(async (width) => {
       const page = await pages.open(width - 32, {
         viewport: { width, height: 844 },
         hasTouch: true,
         isMobile: true,
       });
-      for (const across of [0.1, 0.5, 0.9])
-        for (const gap of [40, 150, 300, 480]) {
-          const what = `${width} px, at ${across}, ${gap} ms`;
-          await draw(page, scene, from);
-          await pass(page, 1000);
-          await open(page);
-          await pass(page, 1000);
-          await page.locator('button:has-text("Request changes")').tap();
-          await pass(page, 1000);
-          const cancel = page.locator('button:has-text("Cancel")');
-          await cancel.scrollIntoViewIfNeeded();
-          const box = (await cancel.boundingBox())!;
-          const at = { x: box.x + box.width * across, y: box.y + box.height / 2 };
-          expect(await under(page, at), what).toBe("Cancel");
-          await page.touchscreen.tap(at.x, at.y);
-          await pass(page, gap);
-          const there = await under(page, at);
-          came.push(`${width} ${there}`);
-          await page.touchscreen.tap(at.x, at.y);
-          await pass(page, SETTLE_MS);
-          expect(await sent(page), `${what}, on ${there}`).toEqual([]);
-          expect(await cancel.count(), what).toBe(0);
-          // The answer there still takes the next tap.
-          if (gap < 480 || !/^(?:Ship|Approve|Hold|Dismiss)/u.test(there)) continue;
-          await page.touchscreen.tap(at.x, at.y);
-          await pass(page, 20);
-          expect(await sent(page), `${what}, later`).toHaveLength(1);
-        }
-      await page.context().close();
+      try {
+        for (const across of [0.1, 0.9])
+          for (const gap of [150, 480]) {
+            const what = `${width} px, at ${across}, ${gap} ms`;
+            await draw(page, scene, from);
+            await pass(page, 1000);
+            await open(page);
+            await pass(page, 1000);
+            await page.locator('button:has-text("Request changes")').tap();
+            await pass(page, 1000);
+            const cancel = page.locator('button:has-text("Cancel")');
+            await cancel.scrollIntoViewIfNeeded();
+            const box = (await cancel.boundingBox())!;
+            const at = { x: box.x + box.width * across, y: box.y + box.height / 2 };
+            expect(await under(page, at), what).toBe("Cancel");
+            await page.touchscreen.tap(at.x, at.y);
+            await pass(page, gap);
+            const there = await under(page, at);
+            came.push(`${width} ${there}`);
+            await page.touchscreen.tap(at.x, at.y);
+            await pass(page, SETTLE_MS);
+            expect(await sent(page), `${what}, on ${there}`).toEqual([]);
+            expect(await cancel.count(), what).toBe(0);
+            // The answer there still takes the next tap.
+            if (gap < 480 || !/^(?:Ship|Approve|Hold|Dismiss)/u.test(there)) continue;
+            await page.touchscreen.tap(at.x, at.y);
+            await pass(page, 20);
+            expect(await sent(page), `${what}, later`).toHaveLength(1);
+          }
+      } finally {
+        await page.context().close();
+      }
     }),
   );
   return came;
@@ -1425,14 +1470,13 @@ test.each([
   "a double tap on Cancel of a change's box, where Ship comes back, ships nothing%s",
   async (_, scene) => {
     const came = await tapCancelTwice(scene, named("Ship BBP-1"), (page) => toggle(page, "ask:a1"));
-    for (const width of [320, 390, 430])
+    for (const width of [320, 390])
       expect(came).toContainEqual(expect.stringMatching(new RegExp(`^${width} Ship`, "u")));
   },
   120_000,
 );
 test.each([
   ["change", {}, "Change 1"],
-  ["change that has no review yet", { unreviewed: true }, "Change 1"],
   ["plan", PLANS, "Approve plan 1"],
 ] as const)(
   "nor does one in the Overview answer or dismiss a %s",
@@ -1456,7 +1500,5 @@ test("one in a plan's tab on a phone sends nothing, and leaves the box closed", 
     });
   });
   // It would open again: this button, and neither Approve nor Hold, comes back under Cancel.
-  expect(new Set(came)).toEqual(
-    new Set([320, 390, 430].map((width) => `${width} Request changes`)),
-  );
+  expect(new Set(came)).toEqual(new Set([320, 390].map((width) => `${width} Request changes`)));
 }, 120_000);

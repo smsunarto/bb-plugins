@@ -47,9 +47,7 @@ test("the plugin imports only the public Plugin SDK, zod, Node, Pierre, sonner, 
     "src/app/page/file-tree-layout.test.tsx": ["playwright-core", "@bb-plugins/testing/browser"],
     "test/file-tree-entry.tsx": ["react-dom/client"],
     "src/app/card-size.test.tsx": ["playwright-core"],
-    "src/app/composer-strip-hold.test.tsx": ["playwright-core"],
     "src/app/composer-strip-layout.test.tsx": ["playwright-core"],
-    "src/app/changes-tab-layout.test.tsx": ["playwright-core"],
   };
   const violations = scan.violations.filter(({ file, reason, specifier }) => {
     const path = file.replaceAll("\\", "/");

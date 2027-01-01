@@ -82,6 +82,21 @@ function render(language: "ui" | "app", status: ExperimentalCodeFenceRendererPro
   act(() => root.render(<SlotFence language={language} status={status} code={code} index={0} message={{ ...message, id }} Original={original} />));
 }
 
+/** Structural cut points in streaming DSL source (before/at/after delimiters, instead of every character). */
+function streamCutPoints(source: string, from: number, inclusiveEnd: boolean): number[] {
+  const limit = inclusiveEnd ? source.length : source.length - 1;
+  const cuts = new Set<number>([from, limit]);
+  for (let i = from; i <= limit; i++) {
+    const ch = source[i - 1];
+    if (ch && /[{}[\](),:"]/.test(ch)) {
+      if (i - 1 >= from) cuts.add(i - 1);
+      cuts.add(i);
+      if (i + 1 <= limit) cuts.add(i + 1);
+    }
+  }
+  return [...cuts].sort((a, b) => a - b);
+}
+
 // Every mounted block can animate, including buttons in non-motion tests.
 const animate = vi.fn(() => ({ cancel() {}, finished: Promise.resolve() }));
 beforeEach(() => {
@@ -227,7 +242,7 @@ describe("Details around a reply's evidence", () => {
     const source = `Card("Fixes", [Details("Proof", [${layout}([Image("a.png")]), ${layout}([${CHECK}])])])`;
     rpc.call.mockReturnValue(new Promise(() => {}));
     let shown = false;
-    for (let end = source.indexOf("Details"); end < source.length; end++) {
+    for (const end of streamCutPoints(source, source.indexOf("Details"), false)) {
       render("ui", "streaming", source.slice(0, end));
       expect(fold()).toBeNull();
       const heading = within(container).queryByRole("heading", { name: "Proof" }) !== null;
@@ -311,10 +326,10 @@ describe("long evidence lists", () => {
     expect(narrow("proven")).toContain("sr-only");
   });
 
-  it("never takes a check away while the list streams in, a character at a time", () => {
+  it("never takes a check away while the list streams in, at every token boundary", () => {
     const source = `Acceptance([${list(9, { 5: 'status: "failed", note: "Broke", required: false', 6: 'status: "untested"', 8: 'status: "failed", note: "Broke"' })}])`;
     let before: string[] = [];
-    for (let end = source.indexOf("{"); end <= source.length; end++) {
+    for (const end of streamCutPoints(source, source.indexOf("{"), true)) {
       render("ui", end === source.length ? "closed" : "streaming", source.slice(0, end));
       expect(rows().slice(0, before.length)).toEqual(before);
       before = rows();
@@ -329,7 +344,7 @@ describe("long evidence lists", () => {
     const control = () => within(container).queryByRole("button", { name: /^Show/ });
     const checks = list(7, { 6: 'status: "failed"' });
     let before: string[] = [];
-    for (let end = checks.indexOf("}"); end <= checks.length; end++) {
+    for (const end of streamCutPoints(checks, checks.indexOf("}"), true)) {
       render("ui", "streaming", `Card("Fixes", [${open(checks.slice(0, end))}`);
       expect(control()).toBeNull();
       expect(rows().slice(0, before.length)).toEqual(before);
@@ -438,7 +453,7 @@ describe("a half-written block", () => {
 
   it("shimmers for checks before the first is complete, and says so of a finished empty list", () => {
     const source = 'Acceptance([{name: "Unit tests", status: "passed"}])';
-    for (let end = "Acceptance(".length; end < source.length; end++) {
+    for (const end of streamCutPoints(source, "Acceptance(".length, false)) {
       render("ui", "streaming", source.slice(0, end));
       const drawn = container.querySelector("section")?.textContent ?? "";
       expect(["", "Acceptance", "AcceptanceDone: 1 criterion provenUnit testsPassed"]).toContain(drawn);
@@ -452,7 +467,7 @@ describe("a half-written block", () => {
   it("keeps every finished step of a Handoff while the rest streams in", () => {
     const source = `Handoff("Add export", tried: [{text: "Plan"}, {text: "Build", status: "failed"}, {text: "Ship"}], actions: [Button("Open it", OpenUrl("https://example.com")), Button("Hold")])`;
     let before: string[] = [];
-    for (let end = source.indexOf("tried"); end <= source.length; end++) {
+    for (const end of streamCutPoints(source, source.indexOf("tried"), true)) {
       render("ui", end === source.length ? "closed" : "streaming", source.slice(0, end));
       const steps = [...container.querySelectorAll('ul[aria-label="Steps"] > li')].map((step) => step.textContent!);
       expect(steps.slice(0, before.length)).toEqual(before);

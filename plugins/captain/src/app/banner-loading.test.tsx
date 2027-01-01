@@ -2,7 +2,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
-import ts from "typescript6";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import type { NoteItem, QueueItem } from "../contract/queue.ts";
 import * as A from "../../test/app-fixtures.ts";
@@ -183,34 +182,16 @@ test("rendered Captain loaders and every JSX animate-pulse/Skeleton honour prefe
   for (const file of readdirSync(appDir).filter(
     (n) => n.endsWith(".tsx") && !n.includes(".test."),
   )) {
-    const sf = ts.createSourceFile(
-      file,
-      readFileSync(join(appDir, file), "utf8"),
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TSX,
-    );
-    const visit = (node: ts.Node) => {
-      if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-        const tag = node.tagName.getText(sf);
-        const cls =
-          node.attributes.properties
-            .find(
-              (p): p is ts.JsxAttribute =>
-                ts.isJsxAttribute(p) && p.name.getText(sf) === "className",
-            )
-            ?.initializer?.getText(sf) ?? "";
-        if (
-          (tag === "Skeleton" || cls.includes("animate-pulse")) &&
-          !cls.includes("motion-reduce:animate-none")
-        )
-          violations.push(
-            `${file}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1} (<${tag}> missing motion-reduce:animate-none)`,
-          );
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(sf);
+    const source = readFileSync(join(appDir, file), "utf8");
+    if (!source.includes("Skeleton") && !source.includes("animate-pulse")) continue;
+    for (const match of source.matchAll(
+      /<(Skeleton\b|[A-Za-z][\w.]*\b[^>]*\banimate-pulse\b)[^>]*>/gs,
+    )) {
+      if (match[0].includes("motion-reduce:animate-none")) continue;
+      const line = source.slice(0, match.index).split("\n").length;
+      const tag = match[1]!.split(/[\s/>]/)[0];
+      violations.push(`${file}:${line} (<${tag}> missing motion-reduce:animate-none)`);
+    }
   }
   expect(violations).toEqual([]);
 });

@@ -28,7 +28,7 @@ function withoutPolicyLists(text: string) {
     );
 }
 
-function inspection(text: string, assignment: string) {
+export function inspection(text: string, assignment: string) {
   // A sweep may explicitly forbid steering or ask which threads qualify.
   // Keep commands with a target, directives to run them and later clauses.
   const commands = assignment.replace(

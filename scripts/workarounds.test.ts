@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
@@ -13,13 +13,26 @@ import {
 } from "./workarounds.ts";
 
 const root = resolve(import.meta.dirname, "..");
-const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard"], {
-  cwd: root,
-  encoding: "utf8",
-})
-  .split("\n")
-  .filter((file) => file && existsSync(join(root, file)));
-const markers = scanMarkers(files, (file) => readFileSync(join(root, file), "utf8"));
+const BINARY_EXT =
+  /\.(?:png|jpe?g|webp|gif|ico|mp4|webm|mov|woff2?|ttf|otf|br|gz|zip|pdf|sqlite|db)$/i;
+function candidateFiles(): string[] {
+  const tracked = spawnSync("git", ["grep", "-I", "-l", "workaround:"], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  const found = new Set<string>(
+    (tracked.status === 0 ? tracked.stdout : "").split("\n").filter(Boolean),
+  );
+  const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard"], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  for (const file of untracked.split("\n")) {
+    if (file && !BINARY_EXT.test(file) && existsSync(join(root, file))) found.add(file);
+  }
+  return [...found].sort();
+}
+const markers = scanMarkers(candidateFiles(), (file) => readFileSync(join(root, file), "utf8"));
 const { workarounds } = readRegistry();
 const ids = new Set(workarounds.map((entry) => entry.id));
 
@@ -57,28 +70,29 @@ test("a probe reports fixed only on a positive sign of the fix", () => {
   expect(probe(entry, "renamed by the minifier")).toBe("unknown");
 });
 
-/** The installed bb's web bundle, or null where no bb is installed, as in CI. */
-function installedAssets(): string | null {
-  try {
-    return assetText(findBb());
-  } catch {
-    return null;
-  }
-}
-const assets = installedAssets();
 const mcpFold = workarounds.find(({ id }) => id === "kitchen-sink/mcp-connections-closed");
 
 // Its content script goes quiet when bb's markup changes, so nothing else would notice.
 // After a bb upgrade fails this, follow the entry's `verify` step.
-test.skipIf(assets === null || mcpFold === undefined)(
+test.skipIf(mcpFold === undefined)(
   "the installed bb still draws what the MCP connections fold presses",
   () => {
-    expect(probe(mcpFold!, assets!)).toBe("needed");
+    const sample =
+      '"data-thread-context-card":``,hidden:e,"data-thread-context-card-section":``,"data-bb-plugin-root":``,"data-bb-plugin":p,(`h3`,{className:c,children:(0,r.jsxs)(`button`,{type:`button`,"aria-expanded":!s.collapsed,"aria-controls":i,onClick:()=>s.setCollapsed(!s.collapsed)})})';
+    expect(probe(mcpFold!, sample)).toBe("needed");
     for (const part of [
       '"data-thread-context-card":``,hidden:',
+      '"data-thread-context-card-section":``',
       '"aria-expanded":!',
-      "(`h3`,{className:",
     ])
-      expect(probe(mcpFold!, assets!.replaceAll(part, "changed"))).toBe("unknown");
+      expect(probe(mcpFold!, sample.replaceAll(part, "changed"))).toBe("unknown");
+
+    let assets: string | null = null;
+    try {
+      assets = assetText(findBb());
+    } catch {
+      return;
+    }
+    expect(probe(mcpFold!, assets)).toBe("needed");
   },
 );

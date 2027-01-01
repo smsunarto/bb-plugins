@@ -15,11 +15,18 @@ import { githubRemote } from "../../test/forge.ts";
 import { isolate } from "../../test/isolate.ts";
 import { plainFork } from "../../test/fork-layouts.ts";
 import { git, ref } from "../../test/repos.ts";
-import { LOOKUP_MS } from "./fork.ts";
-import hostEntry from "./host.ts";
+import { execGh } from "../forge/exec-gh.ts";
+import { cachedParentOf, ghParentOf } from "./fork.ts";
+import { createHostEntry } from "./host.ts";
 
+const TEST_LOOKUP_MS = 3_000;
+const TEST_RETRY_MS = 800;
 const env = await isolate("source-control-fork-host");
-const host = experimental_createHostEntryHarness(hostEntry);
+const host = experimental_createHostEntryHarness(
+  createHostEntry(
+    cachedParentOf(ghParentOf(execGh), { timeoutMs: TEST_LOOKUP_MS, retryMs: TEST_RETRY_MS }),
+  ),
+);
 let shim = "";
 let path = "";
 
@@ -31,7 +38,7 @@ beforeAll(async () => {
     [
       "#!/bin/sh",
       `echo "$*" >> '${shim}/log'`,
-      'case "$*" in *repos/me/slow*) sleep 30;; esac',
+      'case "$*" in *repos/me/slow*) exec sleep 30;; esac',
       `echo '[true,"project/app","main"]'`,
     ].join("\n"),
     { mode: 0o755 },
@@ -79,11 +86,36 @@ test("a fork's main pushes to the fork, GitHub asked once for its origin and rem
   expect(log).toContain("api --hostname github.com repos/me/app");
 });
 
+async function waitForFile(file: string, timeoutMs = 10_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
+    try {
+      await readFile(file);
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  throw new Error(`Timed out waiting for ${file}`);
+}
+
+async function waitForAsked(repo: string, timeoutMs = 10_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
+    if ((await asked(repo)) >= 1) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`Timed out waiting for GitHub lookup of ${repo}`);
+}
+
 test("a GitHub that never answers holds no other write on the repository, and the push goes on once its bound passes", async () => {
   const slow = await forkCheckout("slow");
-  const start = performance.now();
-  const pushing = push(slow.checkout, slow.head, slow.base);
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  let pushSettled = false;
+  const pushing = push(slow.checkout, slow.head, slow.base).finally(() => {
+    pushSettled = true;
+  });
+  await waitForAsked("me/slow");
+  const askedAt = performance.now();
   // Another write on the same repository, asked while GitHub is silent.
   await writeFile(join(slow.checkout, "two.txt"), "two\n");
   const committed = await host.experimental_call("vcsAction", {
@@ -92,47 +124,56 @@ test("a GitHub that never answers holds no other write on the repository, and th
     expected: { head: slow.head, target: slow.base },
   });
   expect(committed).toEqual({ status: "done" });
-  expect(performance.now() - start).toBeLessThan(LOOKUP_MS);
+  expect(pushSettled).toBe(false);
+  expect(performance.now() - askedAt).toBeLessThan(TEST_LOOKUP_MS);
   // Once the bound passes the push goes on, and finds the head the commit moved.
   expect(await pushing).toMatchObject({ status: "conflict" });
-  expect(performance.now() - start).toBeLessThan(LOOKUP_MS + 3_000);
+  expect(performance.now() - askedAt).toBeLessThan(TEST_LOOKUP_MS + 6_000);
   expect(ref(slow.fork, "refs/heads/main")).toBe(slow.base);
-}, 15_000);
+}, 20_000);
 
 test("a write waiting in the queue asks GitHub nothing there: its question timed out and expired while a push held the queue", async () => {
   const slow = await forkCheckout("queued", "me/slow-queued");
+  const startedFile = join(slow.up, "hook-started");
   // GitHub cannot say and nothing is remembered, so main pushes to the upstream it tracks,
-  // which takes 13 s. The push starts once its question times out at LOOKUP_MS, and that
-  // answer is asked again RETRY_MS later: 13 s is longer than RETRY_MS, so the answer is due
-  // again while the push runs.
-  await writeFile(join(slow.up, "hooks", "pre-receive"), "#!/bin/sh\ncat >/dev/null\nsleep 13\n");
+  // which takes 1.3 s. The push starts once its question times out at TEST_LOOKUP_MS, and that
+  // answer is asked again TEST_RETRY_MS later: 1.3 s is longer than TEST_RETRY_MS, so the answer
+  // is due again while the push runs.
+  await writeFile(
+    join(slow.up, "hooks", "pre-receive"),
+    `#!/bin/sh\ncat >/dev/null\ntouch '${startedFile}'\nsleep 1.3\n`,
+  );
   await chmod(join(slow.up, "hooks", "pre-receive"), 0o755);
   let pushed = 0;
+  let tracked = 0;
   const pushing = push(slow.checkout, slow.head, slow.base).then((result) => {
     pushed = performance.now();
     return result;
   });
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const tracking = host.experimental_call("vcsAction", {
-    path: slow.checkout,
-    action: { kind: "track", branch: "main" },
-    expected: { head: slow.head, target: slow.base },
-  });
-  await new Promise((resolve) => setTimeout(resolve, 5_000));
-  await writeFile(join(slow.checkout, "two.txt"), "two\n");
-  const committing = host
+  await waitForAsked("me/slow-queued");
+  const tracking = host
     .experimental_call("vcsAction", {
       path: slow.checkout,
-      action: { kind: "commit", branch: "main", message: "feat: two", paths: ["two.txt"] },
+      action: { kind: "track", branch: "main" },
       expected: { head: slow.head, target: slow.base },
     })
-    .then((result) => ({ result, at: performance.now() }));
+    .then((result) => {
+      tracked = performance.now();
+      return result;
+    });
+  // Wait until the push has timed out GitHub and holds the write queue before queuing commit.
+  await waitForFile(startedFile);
+  await writeFile(join(slow.checkout, "two.txt"), "two\n");
+  const committing = host.experimental_call("vcsAction", {
+    path: slow.checkout,
+    action: { kind: "commit", branch: "main", message: "feat: two", paths: ["two.txt"] },
+    expected: { head: slow.head, target: slow.base },
+  });
   expect(await pushing).toEqual({ status: "done" });
   expect(await tracking).toEqual({ status: "upToDate" });
-  const committed = await committing;
-  expect(committed.result).toEqual({ status: "done" });
+  expect(await committing).toEqual({ status: "done" });
   // The track ahead of the commit read what the push's question left, and asked nothing.
-  expect(committed.at - pushed).toBeLessThan(1_000);
+  expect(tracked - pushed).toBeLessThan(TEST_LOOKUP_MS);
   expect(await asked("me/slow-queued")).toBe(1);
   expect(ref(slow.up, "refs/heads/main")).toBe(slow.head);
 }, 40_000);

@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, it, vi } from "vite-plus/test";
-import { waitFor } from "@testing-library/react";
 import { installDom } from "@bb-plugins/testing";
 import {
   cancelComposeKeyboardHandoff,
@@ -14,7 +12,10 @@ let drawer: HTMLElement;
 let editor: HTMLElement;
 let insertText: ReturnType<typeof vi.fn>;
 
+const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
 beforeEach(() => {
+  vi.useFakeTimers();
   drawer = document.createElement("main");
   drawer.setAttribute("data-sidebar", "inset");
   drawer.setAttribute("data-sidebar-shelf", "open");
@@ -32,6 +33,7 @@ afterEach(() => {
   cancelComposeKeyboardHandoff(document);
   drawer.remove();
   Reflect.deleteProperty(document, "execCommand");
+  vi.useRealTimers();
 });
 
 it("transfers early typing once after the drawer closes and the composer takes focus", async () => {
@@ -40,12 +42,12 @@ it("transfers early typing once after the drawer closes and the composer takes f
   assert.equal(document.activeElement, proxy);
   proxy.value = "Draft";
 
-  await sleep(150);
+  await advance(150);
   assert.equal(document.activeElement, proxy);
   assert.equal(insertText.mock.calls.length, 0);
 
   drawer.setAttribute("data-sidebar-shelf", "closed");
-  await sleep(100);
+  await advance(100);
   assert.equal(document.activeElement, editor);
   assert.equal(proxy.isConnected, false);
   assert.deepEqual(insertText.mock.calls, [["insertText", false, "Draft"]]);
@@ -59,7 +61,7 @@ it("cancels the handoff if the user focuses another field", async () => {
 
   drawer.setAttribute("data-sidebar-shelf", "closed");
   assert.equal(document.querySelector("[data-gtd-keyboard-proxy]"), null);
-  await sleep(150);
+  await advance(150);
   assert.equal(document.activeElement, other);
   assert.equal(insertText.mock.calls.length, 0);
 });
@@ -73,17 +75,17 @@ it("waits for the editor's focus to complete after an early blur", async () => {
 
   // Trusted input can yield to the microtask queue between blur and focusin.
   proxy.dispatchEvent(new view.FocusEvent("blur", { relatedTarget: editor }));
-  await sleep(0);
+  await advance(0);
   assert.equal(insertText.mock.calls.length, 0);
   assert.equal(proxy.isConnected, true);
 
   document.getSelection()?.collapse(editor, 0);
   editor.focus();
-  await waitFor(() => assert.equal(proxy.isConnected, false));
+  await advance(100);
+  assert.equal(proxy.isConnected, false);
   assert.equal(document.activeElement, editor);
   assert.equal(document.getSelection()?.anchorNode, editor);
   assert.equal(document.getSelection()?.anchorOffset, editor.childNodes.length);
-  assert.equal(proxy.isConnected, false);
   assert.deepEqual(insertText.mock.calls, [["insertText", false, "Draft"]]);
 });
 
@@ -130,7 +132,8 @@ for (const [description, selectionEnd] of [
       const proxy = document.querySelector<HTMLTextAreaElement>("[data-gtd-keyboard-proxy]")!;
       proxy.value = "First <draft>&\nSecond";
       editor.focus();
-      await waitFor(() => assert.equal(proxy.isConnected, false));
+      await advance(100);
+      assert.equal(proxy.isConnected, false);
 
       assert.equal(editor.textContent, "ExistingFirst <draft>&\nSecond");
       assert.deepEqual(nativeInsert.mock.calls, [["insertText", false, "First <draft>&\nSecond"]]);
@@ -152,12 +155,13 @@ it("wakes on editor mount without probing a closed, idle drawer", async () => {
   focusComposeEditorWithKeyboard(document);
   const proxy = document.querySelector<HTMLTextAreaElement>("[data-gtd-keyboard-proxy]")!;
   proxy.value = "Delayed draft";
-  await sleep(350);
+  await advance(350);
   assert.equal(document.activeElement, proxy);
   assert.equal(query.mock.calls.length, 1);
 
   prompt.append(editor);
-  await waitFor(() => assert.equal(proxy.isConnected, false));
+  await advance(100);
+  assert.equal(proxy.isConnected, false);
   assert.deepEqual(insertText.mock.calls, [["insertText", false, "Delayed draft"]]);
 });
 
@@ -166,11 +170,11 @@ it("cleans up on expiry and leaves a later editor mount alone", async () => {
   editor.remove();
   drawer.setAttribute("data-sidebar-shelf", "closed");
   focusComposeEditorWithKeyboard(document);
-  await sleep(3100);
+  await advance(3100);
   assert.equal(document.querySelector("[data-gtd-keyboard-proxy]"), null);
 
   prompt.append(editor);
-  await sleep(0);
+  await advance(0);
   assert.notEqual(document.activeElement, editor);
   assert.equal(insertText.mock.calls.length, 0);
 });
@@ -179,7 +183,7 @@ it("cancels the pending handoff when the plugin unmounts", async () => {
   focusComposeEditorWithKeyboard(document);
   cancelComposeKeyboardHandoff(document);
   drawer.setAttribute("data-sidebar-shelf", "closed");
-  await sleep(150);
+  await advance(150);
   assert.equal(document.querySelector("[data-gtd-keyboard-proxy]"), null);
   assert.notEqual(document.activeElement, editor);
 });

@@ -13,26 +13,41 @@ import { chromium, type Browser, type BrowserContextOptions, type Page } from "p
 
 const { resolve } = createRequire(import.meta.url);
 const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+const INK = "rgb(0, 0, 0)";
+const MUTED = "rgb(120, 120, 120)";
+const OWN = "rgb(200, 100, 0)";
 let browser: Browser;
 let script: string;
+let selectScript: string;
 let css: string;
+let tailwind: Awaited<ReturnType<typeof compile>>;
 
 beforeAll(async () => {
-  script = await browserScript(new URL("./fixtures/spinner-entry.tsx", import.meta.url).pathname, {
-    minify: true,
-    stub: {
-      specifier: "@get-bb/plugin-sdk/app",
-      source: `import { createElement } from "react";
+  [script, selectScript, tailwind, browser] = await Promise.all([
+    browserScript(new URL("./fixtures/spinner-entry.tsx", import.meta.url).pathname, {
+      minify: true,
+      stub: {
+        specifier: "@get-bb/plugin-sdk/app",
+        source: `import { createElement } from "react";
               export const experimental_Icon = ({ name, fallback, ...props }) => createElement("svg",
                 { ...props, width: 24, height: 24, viewBox: "0 0 24 24", "data-icon": name, "data-icon-root": "" });`,
-    },
-  });
-  const tailwind = await compile('@import "tailwindcss";', {
-    loadStylesheet: async (id, base) => {
-      const path = resolve(id === "tailwindcss" ? "tailwindcss/index.css" : id);
-      return { path, base, content: readFileSync(path, "utf8") };
-    },
-  });
+      },
+    }),
+    browserScript(new URL("./fixtures/select-colour-entry.tsx", import.meta.url).pathname, {
+      stub: { specifier: "./icon", source: "export const Icon = () => null;" },
+    }),
+    compile(
+      `@import "tailwindcss";
+@theme inline { --color-foreground: ${INK}; --color-muted-foreground: ${MUTED}; --color-warning: ${OWN}; }`,
+      {
+        loadStylesheet: async (id, base) => {
+          const path = resolve(id === "tailwindcss" ? "tailwindcss/index.css" : id);
+          return { path, base, content: readFileSync(path, "utf8") };
+        },
+      },
+    ),
+    chromium.launch(),
+  ]);
   const source = [
     ...["alert", "badge", "button", "input-group", "item", "skeleton", "spinner", "status-dot"].map(
       (name) => `../src/${name}.tsx`,
@@ -47,7 +62,6 @@ beforeAll(async () => {
     read("../src/controls.css"),
     "body { margin: 0; } #root { width: 360px; font: 14px/20px sans-serif; }",
   ].join("\n");
-  browser = await chromium.launch();
 }, 120_000);
 afterAll(() => browser?.close());
 
@@ -111,6 +125,34 @@ const turns = (page: Page) =>
       stopped: spinners.length - running.length,
     };
   });
+
+test("an empty select is muted and a chosen value is in full ink, unless its caller says", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await page.setContent('<!doctype html><body><div id="root"></div></body>');
+    await page.addScriptTag({ content: selectScript });
+    await page.getByRole("combobox").first().waitFor();
+    const classes = await page.evaluate(() =>
+      Array.from(document.querySelectorAll("[class]"), (el) => Array.from(el.classList)).flat(),
+    );
+    await page.addStyleTag({
+      content: `${tailwind.build(classes)} * { transition: none !important }`,
+    });
+    const colour = (name: string) =>
+      page
+        .getByRole("combobox", { name, exact: true })
+        .evaluate((el) => getComputedStyle(el).color);
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      expect(await colour("empty")).toBe(MUTED);
+      expect(await colour("chosen")).toBe(INK);
+      expect(await colour("own colour")).toBe(OWN);
+      expect(await colour("own colour, empty")).toBe(MUTED);
+    }
+  } finally {
+    await page.close();
+  }
+}, 60_000);
 
 test("steps every spinner in view eight times a second, in the same frames", async () => {
   await withPage({ viewport: { width: 1440, height: 500 } }, async (page) => {

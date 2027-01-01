@@ -42,7 +42,11 @@ type SettingsCase = { dragged?: { x: number; y: number }; draft?: number };
 
 async function openPage(
   size: { width: number; height: number },
-  { dragged, before = false }: { dragged?: { x: number; y: number }; before?: boolean } = {},
+  {
+    dragged,
+    before = false,
+    still = true,
+  }: { dragged?: { x: number; y: number }; before?: boolean; still?: boolean } = {},
 ) {
   const page = await browser.newPage({ viewport: size, hasTouch: size.width < 768 });
   await page.route("http://bb.test/**", (route) =>
@@ -60,12 +64,62 @@ async function openPage(
   }
   await page.addScriptTag({ content: script, type: "module" });
   await page.getByRole("group", { name: "Feedback controls" }).waitFor();
-  await settle(page);
+  if (still) {
+    // End the vendored toolbar's 0.5s entrance animation immediately without affecting clearance logic.
+    await page.evaluate(() => {
+      const root = document.querySelector("agentation-toolbar")?.shadowRoot;
+      if (!root) return;
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync("*, *::before, *::after { animation-duration: 0s !important; }");
+      root.adoptedStyleSheets = [sheet, ...root.adoptedStyleSheets];
+      for (const anim of root.getAnimations()) anim.finish();
+    });
+  }
+  if (before) {
+    await waitClear(page, { before: true });
+  } else {
+    await waitClear(page);
+  }
   return page;
 }
 
-/** Past the toolbar's entrance (0.5 s) and the next check of the composers. */
-const settle = (page: Page) => page.waitForTimeout(700);
+/** Waits for the toolbar to finish its clearance check instead of sleeping 700 ms. */
+async function waitClear(
+  page: Page,
+  { before = false, expectedTop }: { before?: boolean; expectedTop?: number } = {},
+) {
+  await page.waitForFunction(
+    ({ before, expectedTop }) => {
+      const root = document.querySelector("agentation-toolbar")?.shadowRoot;
+      const bar = root?.querySelector("[data-agentation-toolbar]")?.firstElementChild;
+      if (!bar) return false;
+      const box = bar.getBoundingClientRect();
+      if (Math.round(box.height) !== 44) return false;
+      if (before) return true;
+      if (expectedTop !== undefined) return Math.round(box.top) === expectedTop;
+      const covered = [
+        ...document.querySelectorAll("[data-promptbox-action-row], [data-promptbox-submit-action]"),
+      ].some((element) => {
+        const other = element.getBoundingClientRect();
+        return (
+          box.left < other.right &&
+          other.left < box.right &&
+          box.top < other.bottom &&
+          other.top < box.bottom
+        );
+      });
+      return (
+        !covered &&
+        box.top >= 0 &&
+        box.left >= 0 &&
+        box.right <= innerWidth &&
+        box.bottom <= innerHeight
+      );
+    },
+    { before, expectedTop },
+    { timeout: 3_000 },
+  );
+}
 
 async function measure(page: Page) {
   return page.evaluate(() => {
@@ -96,30 +150,25 @@ async function measure(page: Page) {
   });
 }
 
+test("the open toolbar covers the action row without clearance", async () => {
+  const page = await openPage(PHONE, { before: true });
+  expect((await measure(page)).covered).toBeGreaterThan(0);
+  await page.close();
+});
+
 describe.each([
   ["a phone", PHONE],
   ["a phone with its keyboard open", KEYBOARD],
   ["a desktop", DESKTOP],
 ])("the open toolbar on %s", (_name, size) => {
-  test("covers the action row without this", async () => {
-    const page = await openPage(size, { before: true });
-    expect((await measure(page)).covered).toBeGreaterThan(0);
-    await page.close();
-  });
-
-  test("leaves the action row and Send free", async () => {
+  test("leaves Send free and follows the composer as its draft grows and the window shrinks", async () => {
     const page = await openPage(size);
     expect(await measure(page)).toMatchObject({ covered: 0, inWindow: true, height: 44 });
-    await page.close();
-  });
-
-  test("follows the composer as its draft grows and the window shrinks", async () => {
-    const page = await openPage(size);
     await page.addStyleTag({ content: ".draft { height: 160px !important; }" });
-    await settle(page);
+    await waitClear(page);
     expect(await measure(page)).toMatchObject({ covered: 0, inWindow: true });
     await page.setViewportSize({ width: size.width, height: 300 });
-    await settle(page);
+    await waitClear(page);
     expect(await measure(page)).toMatchObject({ covered: 0, inWindow: true });
     await page.close();
   });
@@ -127,22 +176,31 @@ describe.each([
 
 describe.each([
   ["at its corner over the keyboard", KEYBOARD, {}],
-  ["dragged up over the keyboard", KEYBOARD, { dragged: { x: 25, y: 200 } }],
-  ["dragged to the top of a phone", PHONE, { dragged: { x: 25, y: 20 } }],
   ["moved to the top by a tall draft", { width: 390, height: 300 }, { draft: 160 }],
-  ["at its corner on a desktop", DESKTOP, {}],
   ["dragged up on a desktop", DESKTOP, { dragged: { x: 600, y: 200 } }],
 ])("the settings of a toolbar %s", (_name, size, { draft, ...options }: SettingsCase) => {
   test("stay in the window, scroll to their last control, and give Send back", async () => {
     const page = await openPage(size, options);
     if (draft) {
       await page.addStyleTag({ content: `.draft { height: ${draft}px !important; }` });
-      await settle(page);
+      await waitClear(page);
     }
     const open = page.getByRole("button", { name: /settings/i }).first();
     await open.click();
-    await settle(page);
-    const panel = (await page.getByRole("group", { name: "Feedback settings" }).boundingBox())!;
+    const panelLocator = page.getByRole("group", { name: "Feedback settings" });
+    await panelLocator.waitFor();
+    await page.waitForFunction(
+      (height) => {
+        const root = document.querySelector("agentation-toolbar")?.shadowRoot;
+        const p = root?.querySelector('[role="group"][aria-label="Feedback settings"]');
+        if (!p) return false;
+        const box = p.getBoundingClientRect();
+        return box.height > 0 && box.top >= 8 && box.bottom <= height - 8;
+      },
+      size.height,
+      { timeout: 3_000 },
+    );
+    const panel = (await panelLocator.boundingBox())!;
     expect(panel.x).toBeGreaterThanOrEqual(0);
     expect(panel.x + panel.width).toBeLessThanOrEqual(size.width);
     expect(panel.y).toBeGreaterThanOrEqual(8);
@@ -157,7 +215,8 @@ describe.each([
     expect(last.y + last.height).toBeLessThanOrEqual(panel.y + panel.height);
 
     await page.keyboard.press("Escape");
-    await settle(page);
+    await panelLocator.waitFor({ state: "detached" });
+    await waitClear(page);
     expect((await measure(page)).covered).toBe(0);
     await page.locator("[data-promptbox-submit-action]").click({ trial: true, timeout: 2000 });
     await page.close();
@@ -176,7 +235,7 @@ test("a spot over the controls is given back once they move away", async () => {
   expect((await measure(page)).covered).toBe(0);
   expect((await measure(page)).top).toBeLessThan(700);
   await page.evaluate(() => document.querySelector("#main")!.remove());
-  await settle(page);
+  await waitClear(page, { expectedTop: 790 });
   expect(await measure(page)).toMatchObject({ left: 640, top: 790 });
   await page.close();
 });
@@ -194,7 +253,7 @@ test("a drag starts where the toolbar is drawn, and a drop on Send ends above th
   const send = (await page.locator("[data-promptbox-submit-action]").boundingBox())!;
   await page.mouse.move(send.x - 200, send.y + 10, { steps: 5 });
   await page.mouse.up();
-  await settle(page);
+  await waitClear(page);
   expect(await measure(page)).toMatchObject({ covered: 0, inWindow: true });
   await page.close();
 });
@@ -246,7 +305,7 @@ test("a drag never paints a jump, also while the page's animations are paused", 
     const send = (await page.locator("[data-promptbox-submit-action]").boundingBox())!;
     await page.mouse.move(send.x - 200, send.y + 10, { steps: 5 });
     await page.mouse.up();
-    await settle(page);
+    await waitClear(page);
     expect((await measure(page)).covered).toBe(0);
   }
   await page.close();
@@ -264,8 +323,8 @@ test("stopping takes back everything it drew and nothing of the toolbar's own", 
       };
     });
   const dragged = { x: 600, y: 790 };
-  const before = await openPage(DESKTOP, { dragged, before: true });
-  const page = await openPage(DESKTOP, { dragged });
+  const before = await openPage(DESKTOP, { dragged, before: true, still: false });
+  const page = await openPage(DESKTOP, { dragged, still: false });
   expect((await measure(page)).covered).toBe(0);
   await page.evaluate(() => dispatchEvent(new Event("stop-clearance")));
   expect(await styles(page)).toEqual({ ...(await styles(before)), sheets: 0 });

@@ -335,7 +335,7 @@ function commandsPinHead(text: string) {
   return true;
 }
 
-function pinned(text: string) {
+export function pinned(text: string) {
   return (
     text.includes(HEAD) &&
     !text.includes(NEXT) &&

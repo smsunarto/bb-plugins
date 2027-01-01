@@ -519,3 +519,87 @@ describe("a pick while the user types keeps their field focused", () => {
     prompt.remove();
   });
 });
+
+describe("validated Form + visible + Watch UI integration", () => {
+  it("shows inline errors on blur, blocks composer staging while invalid, reveals untouched errors on Show, and stages once fixed", async () => {
+    vi.useFakeTimers();
+    try {
+      const threadId =
+        fake.composer.scope.kind === "thread" ? fake.composer.scope.threadId : "thr_1";
+      const rendered = render(
+        <SlotFence
+          language="ui"
+          status="closed"
+          code={`$account = "Personal"
+$email = ""
+$company = ""
+Card("Sign up", [Form([
+  Choice($account, ["Personal", "Team"], label: "Account"),
+  Input($email, label: "Email", checks: ["required", "email"]),
+  Input($company, label: "Company", visible: $account == "Team", checks: ["required"])
+])])`}
+          index={99}
+          message={{ id: `${threadId}:assistant:99`, threadId, turnId: "turn", projectId: "project" }}
+          Original={() => <pre />}
+        />,
+      );
+      const { container } = rendered;
+      expect(within(container).queryByRole("alert")).toBeNull();
+      expect(fake.composer.draft.text).toBe("");
+
+      const email = within(container).getByLabelText("Email");
+      fireEvent.change(email, { target: { value: "not-an-email" } });
+      fireEvent.blur(email);
+      await act(() => vi.advanceTimersByTimeAsync(350));
+      expect(email.getAttribute("aria-invalid")).toBe("true");
+      expect(within(container).getByRole("alert").textContent).toBe("Enter a valid email");
+      expect(fake.composer.draft.text).toBe("");
+      expect(within(container).getByText(/1 field needs attention/)).toBeTruthy();
+
+      fireEvent.change(email, { target: { value: "ada@acme.dev" } });
+      await act(() => vi.advanceTimersByTimeAsync(350));
+      expect(within(container).queryByRole("alert")).toBeNull();
+      expect(fake.composer.draft.text).toBe("Account: Personal\nEmail: ada@acme.dev");
+      expect(within(container).getByText("In your message")).toBeTruthy();
+
+      fireEvent.click(within(container).getByRole("radio", { name: "Team" }));
+      expect(fake.composer.draft.text).toBe("");
+      fireEvent.click(within(container).getByRole("button", { name: "Show" }));
+      expect(within(container).getByRole("alert").textContent).toBe("Required");
+
+      fireEvent.change(within(container).getByLabelText("Company"), { target: { value: "Acme" } });
+      await act(() => vi.advanceTimersByTimeAsync(350));
+      expect(fake.composer.draft.text).toBe("Account: Team\nEmail: ada@acme.dev\nCompany: Acme");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("runs Watch atomically on state changes so cascading fields stage consistent answers", () => {
+    const threadId =
+      fake.composer.scope.kind === "thread" ? fake.composer.scope.threadId : "thr_1";
+    const rendered = render(
+      <SlotFence
+        language="ui"
+        status="closed"
+        code={`$cloud = "AWS"
+$region = "us-east-1"
+regions = {AWS: ["us-east-1", "eu-west-1"], GCP: ["us-central1", "europe-west1"]}
+Watch($cloud, Set($region, regions[$cloud][0]))
+Card("Deploy", [Form([
+  Choice($cloud, ["AWS", "GCP"], label: "Cloud"),
+  Choice($region, regions[$cloud], label: "Region")
+])])`}
+        index={100}
+        message={{ id: `${threadId}:assistant:100`, threadId, turnId: "turn", projectId: "project" }}
+        Original={() => <pre />}
+      />,
+    );
+    const { container } = rendered;
+    fireEvent.click(within(container).getByRole("radio", { name: "GCP" }));
+    expect(fake.composer.draft.text).toBe("Cloud: GCP\nRegion: us-central1");
+    expect(
+      within(container).getByRole("radio", { name: "us-central1" }).getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+});

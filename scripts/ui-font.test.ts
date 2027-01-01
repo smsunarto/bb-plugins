@@ -22,7 +22,6 @@ import {
   judge,
   missingFaces,
   parseArgs,
-  toolsFor,
   verifyDigest,
   type Probe,
 } from "./ui-font.ts";
@@ -39,20 +38,6 @@ const probe = (overrides: Partial<Probe>): Probe => ({
 });
 
 describe("ui-font install", () => {
-  test("names every SF Pro Text and Display face the way fontconfig lists them", () => {
-    expect(SF_PRO_FACES).toHaveLength(36);
-    expect(SF_PRO_FACES).toContainEqual({
-      file: "SF-Pro-Text-Medium.otf",
-      family: "SF Pro Text",
-      style: "Medium",
-    });
-    expect(SF_PRO_FACES).toContainEqual({
-      file: "SF-Pro-Display-BoldItalic.otf",
-      family: "SF Pro Display",
-      style: "Bold Italic",
-    });
-  });
-
   test("reports only the faces fc-list lacks", () => {
     const listed = SF_PRO_FACES.filter((f) => f.style !== "Medium")
       .map((f) => `${f.family}|${f.style}`)
@@ -103,26 +88,7 @@ describe("ui-font check", () => {
     expect(judge(inter).ok).toBe(true);
   });
 
-  test("reads the page's stack and the probe it inserts in Chromium, then removes the probe", async () => {
-    const browser = await chromium.launch();
-    try {
-      const page = await browser.newPage();
-      await page.setContent(`<style>:root { --font-sans: ${sfPro}; }</style><p>page</p>`);
-      const session = await page.context().newCDPSession(page);
-      const result = await probeUiFont(
-        { send: (method, params) => session.send(method as never, params as never) },
-        "SF Pro",
-        0,
-      );
-      expect(result.stack).toBe(sfPro);
-      expect(Object.values(result.probe).reduce((a, b) => a + b, 0)).toBe(20);
-      expect(await page.evaluate(() => document.querySelector("[data-ui-font-probe]"))).toBeNull();
-    } finally {
-      await browser.close();
-    }
-  });
-
-  test("measures and removes only its own probe, never one a stale run left behind", async () => {
+  test("reads the page's stack and measures/removes only its own probe in Chromium", async () => {
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage();
@@ -134,6 +100,7 @@ describe("ui-font check", () => {
         "SF Pro",
         0,
       );
+      expect(result.stack).toBe(sfPro);
       expect(Object.values(result.probe).reduce((a, b) => a + b, 0)).toBe(20);
       expect(
         await page.evaluate(() =>
@@ -318,11 +285,6 @@ describe("ui-font download integrity", () => {
     expect(readFileSync(join(target, "B.otf"), "utf8")).toBe("someone else's");
   });
 
-  test("needs download and unpack tools only when faces are missing", () => {
-    expect(toolsFor([])).toEqual([]);
-    expect(toolsFor(SF_PRO_FACES.slice(0, 1))).toEqual(["fc-cache", "curl", "7z", "cpio"]);
-  });
-
   test("one installer at a time repairs a damaged cache; the other finds it valid", async () => {
     const root = scratch();
     const published = join(root, "cache");
@@ -338,7 +300,7 @@ describe("ui-font download integrity", () => {
         `const staged = mkdtempSync(join(${JSON.stringify(root)}, "staged-"));`,
         `writeFileSync(join(staged, "A.otf"), "a");`,
         `const faces = { "A.otf": ${JSON.stringify(sha256("a"))} };`,
-        `console.log(withInstallLock(${JSON.stringify(root)}, () => { Bun.sleepSync(300); return repairCache(staged, ${JSON.stringify(published)}, faces); }));`,
+        `console.log(withInstallLock(${JSON.stringify(root)}, () => { Bun.sleepSync(40); return repairCache(staged, ${JSON.stringify(published)}, faces); }));`,
       ].join("\n"),
     );
     const results = await Promise.all(

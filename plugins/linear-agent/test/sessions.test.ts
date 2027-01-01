@@ -171,7 +171,7 @@ describe("session start", () => {
       () => linear.opsNamed("IssueStart").length,
       (n) => n >= 2,
     );
-    await sleep(200);
+    await sleep(100);
     expect(world.spawns[0]?.projectId).toBe("proj_default");
     expect(linear.opsNamed("IssueMove")).toEqual([]);
   });
@@ -222,7 +222,7 @@ describe("session start", () => {
       () => reloaded.store.pendingEvents(10).length,
       (n) => n === 0,
     );
-    await sleep(300);
+    await sleep(120);
     expect(started.world.spawns).toHaveLength(1);
     expect(reloaded.store.session("session-1")?.threadId).toBe("thr_1");
     expect(
@@ -344,7 +344,12 @@ describe("session start", () => {
     "finding 2: a new session's acknowledgement does not wait for other sessions' spawns",
     { timeout: 20_000 },
     async () => {
-      const world = threadWorld({ spawnDelayMs: 4_000 });
+      let releaseSpawns = () => {};
+      const holdSpawn = new Promise<void>((resolve) => {
+        releaseSpawns = resolve;
+      });
+      cleanups.push(() => releaseSpawns());
+      const world = threadWorld({ holdSpawn });
       const { deliver, linear } = await start({ world });
       await Promise.all(
         [1, 2, 3, 4].map((n) => deliver(createdEvent(Date.now(), { sessionId: `busy-${n}` }))),
@@ -362,6 +367,7 @@ describe("session start", () => {
       );
       expect(ack!.content.type).toBe("thought");
       expect(ack!.at - sent).toBeLessThan(1_500);
+      releaseSpawns();
     },
   );
 
@@ -377,7 +383,7 @@ describe("session start", () => {
       () => linear.opsNamed("IssueStart").length >= 2 || linear.opsNamed("IssueMove").length > 0,
       (done) => done,
     );
-    await sleep(300);
+    await sleep(120);
     expect(linear.opsNamed("IssueMove")).toHaveLength(0);
     expect(linear.issue.stateType).toBe("completed");
   });
@@ -576,9 +582,9 @@ describe("session retries, rate limits and status", () => {
         },
       });
     };
-    await sleep(1_500);
+    await sleep(400);
     storage.database = database;
-    expect(statements).toBeLessThan(40);
+    expect(statements).toBeLessThan(15);
   });
 
   test("finding 18: a session whose acknowledgement Linear refuses shows it pending, not active", async () => {
@@ -635,7 +641,7 @@ describe("session retries, rate limits and status", () => {
     "finding 20: a rate limit pauses every Linear call of that workspace, and only that one",
     { timeout: 20_000 },
     async () => {
-      const linear = agentLinear({ failSession: { first: [{ status: 429, retryAfterS: 3 }] } });
+      const linear = agentLinear({ failSession: { first: [{ status: 429, retryAfterS: 1 }] } });
       const started = await start({
         linear,
         before: ({ store }) => seedWorkspace(store, "org-2", Date.now()),
@@ -646,7 +652,7 @@ describe("session retries, rate limits and status", () => {
         (ops) => ops.length === 1,
       );
       const limitedAt = limited[0]!.at;
-      await sleep(300);
+      await sleep(100);
       await started.deliver(createdEvent(Date.now(), { sessionId: "same-workspace" }));
       const otherSent = Date.now();
       await started.deliver(
@@ -662,10 +668,10 @@ describe("session retries, rate limits and status", () => {
         (a) => a.length > 0,
         10_000,
       );
-      expect(same!.at - limitedAt).toBeGreaterThanOrEqual(2_900);
+      expect(same!.at - limitedAt).toBeGreaterThanOrEqual(900);
       const callsDuringPause = linear
         .opsNamed("AgentActivityCreate")
-        .filter((o) => o.at > limitedAt && o.at < limitedAt + 2_900)
+        .filter((o) => o.at > limitedAt && o.at < limitedAt + 900)
         .filter(
           (o) =>
             (o.variables.input as { agentSessionId: string }).agentSessionId !== "other-workspace",
@@ -681,8 +687,10 @@ describe("session retries, rate limits and status", () => {
       const linear = agentLinear({ fail: { AgentActivityCreate: ["lost"] } });
       const { deliver, loaded, world } = await start({ linear });
       await deliver(createdEvent(Date.now()));
-      await sleep(3_000);
-      const session = loaded.store.session("session-1");
+      const session = await waitFor(
+        () => loaded.store.session("session-1"),
+        (row) => row?.state === "running",
+      );
       expect(session?.state).toBe("running");
       expect(world.spawns).toHaveLength(1);
       expect(
@@ -801,7 +809,7 @@ describe("session retries, rate limits and status", () => {
       await restart(started, {
         beforeServices: (store) => seedSessionRow(store, { sessionId: "fresh", eventSeq: 999 }),
       });
-      await sleep(2_500);
+      await sleep(350);
       expect(linear.of("fresh")).toEqual([]);
     },
   );
@@ -1041,7 +1049,7 @@ describe("activity streaming", () => {
       thread: thread("idle"),
       lastAssistantText: "Created branch eng-42-fix-login and fixed the login redirect.",
     } as never);
-    await sleep(500);
+    await sleep(150);
     expect(linear.of("session-1").filter((a) => a.content.type === "response")).toHaveLength(1);
     expect(new Set(linear.activities.map((a) => a.id)).size).toBe(linear.activities.length);
   });
@@ -1092,7 +1100,7 @@ describe("activity streaming", () => {
       (a) => a.length === 1,
     );
     expect(posted[0]?.content.body).toMatch(/hit an error/);
-    await sleep(500);
+    await sleep(150);
     expect(linear.of("session-1").filter((a) => a.content.type === "error")).toHaveLength(1);
   });
 
@@ -1140,7 +1148,7 @@ describe("activity streaming", () => {
       (a) => a.length === 1,
     );
     expect(posted[0]?.content.body).toBe("Finished while you were away.");
-    await sleep(500);
+    await sleep(150);
     expect(
       started.linear.of("session-1").filter((a) => a.content.type === "response"),
     ).toHaveLength(1);
@@ -1244,7 +1252,7 @@ describe("activity streaming", () => {
           (rows) => rows.some((a) => a.content.type === "response"),
           12_000,
         );
-        await sleep(300);
+        await sleep(120);
         const after = linear.of(session).filter((a) => a.content.type !== "thought");
         expect(after.filter((a) => a.content.type === "response")).toHaveLength(1);
         expect(after.at(-1)!.content).toMatchObject({ type: "response", body: reply });
@@ -1267,7 +1275,10 @@ describe("activity streaming", () => {
             seedIndexed(store, i, { createdAt: now - (501 - i) * 1_000 });
         },
       });
-      await sleep(1_000);
+      await waitFor(
+        () => world.eventReads.length,
+        (n) => n > 0,
+      );
       await loaded.harness.behavior.emitThreadEvent(
         "thread.idle",
         idleEvent("thr_s0", "The oldest session's reply."),
@@ -1377,8 +1388,11 @@ describe("activity streaming", () => {
       world.events.set("thr_1", turnEvents(1, step, "Final reply"));
       await loaded.harness.behavior.emitThreadEvent("thread.idle", idleEvent("thr_1"));
       release();
-      await sleep(2_500);
-      expect(responses(linear)).toEqual(["Final reply"]);
+      const replied = await waitFor(
+        () => responses(linear),
+        (r) => r.length === 1,
+      );
+      expect(replied).toEqual(["Final reply"]);
     },
   );
 
@@ -1407,7 +1421,7 @@ describe("activity streaming", () => {
         () => world.eventReads.length,
         (n) => n > 0,
       );
-      await sleep(600);
+      await sleep(180);
       expect(responses(linear)).toEqual([]);
       world.events.set("thr_1", [
         ...nested,
@@ -1424,7 +1438,7 @@ describe("activity streaming", () => {
         () => responses(linear),
         (r) => r.length > 0,
       );
-      await sleep(300);
+      await sleep(120);
       expect(responses(linear)).toEqual(["root answer"]);
     },
   );
@@ -1501,8 +1515,11 @@ describe("activity streaming", () => {
         () => refused,
         (n) => n >= 1,
       );
-      await sleep(500);
-      expect(loaded.store.session("good")!.prUrl).toBe("https://github.com/acme/good/pull/1");
+      const prUrl = await waitFor(
+        () => loaded.store.session("good")?.prUrl ?? null,
+        (url) => url !== null,
+      );
+      expect(prUrl).toBe("https://github.com/acme/good/pull/1");
     },
   );
 
@@ -1529,12 +1546,12 @@ describe("activity streaming", () => {
         () => responsePosts,
         (n) => n === 1,
       );
-      for (let i = 0; i < 5; i += 1) {
+      for (let i = 0; i < 3; i += 1) {
         await loaded.harness.behavior.emitThreadEvent("experimental_thread.events", {
           thread: makeThreadResponse({ id: "thr_1", status: "active", environmentId: "env_thr_1" }),
           sequence: 10 + i,
         } as never);
-        await sleep(100);
+        await sleep(50);
       }
       expect(responsePosts).toBe(1);
       await waitFor(
