@@ -75,10 +75,9 @@ export function isShelvedThread(thread: PluginSidebarThread, now: number): boole
  * shows.
  *
  * Two kinds are not. A Captain and everything under it, at any depth: the crew
- * report to the Captain, not to the user. And a family that started by itself,
- * which its root decides as it does for the active shelves: SlopCop's reviews,
- * threads the user put on Automation, and runs of bb's automations. A SlopCop
- * thread nested under the user's work is part of that work.
+ * report to the Captain, not to the user. And a family whose root belongs on
+ * SlopCop or Automation, or runs a bb automation. A worker nested under the
+ * user's work is part of that work.
  *
  * Any other origin plugin only passed on a click, like the user's composer or
  * Source Control's Create PR, so its threads stay. So does a thread whose

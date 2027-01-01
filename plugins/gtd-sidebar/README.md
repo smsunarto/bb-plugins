@@ -79,6 +79,7 @@ plugin.
 - **Blocked** — the agent said it can't go on until something outside the thread changes. The section shows only while a thread is in it. See [Blocked threads](#blocked-threads).
 - **Next Action** — the agent turn is done, an interaction needs input, or the thread is otherwise quiet.
 - **Waiting** — foreground or background agent work is live, in the thread, any of its subthreads, or the hidden Review, Arena and Advisor workers it launched, or its next turn is held in line. See [Threads held in line](#threads-held-in-line). A family moves back to Next Action only when one of its threads asks you something.
+- **Automation** — Game Studio Canvas workers appear here automatically, alongside threads you move here with `bb gtd-sidebar shelve <thread-id> --shelf automation`. They stay here while running or idle. If a worker or its subthread asks for input, the family moves to **Next Action**.
 - **Snoozed** — hidden until the wake time you chose. A snoozed thread comes back early if it starts working or asks you something.
 
 Pinned follows bb's own pinned order — the same order the built-in sidebar
@@ -207,9 +208,9 @@ A subthread sits under its settled parent. When that parent is not on the shelf,
 under the nearest settled thread above it, or on a row of its own when there is none. A
 family sorts by its newest settle.
 
-The shelf leaves out threads that are not your own work: a Captain and everything under
-it, and families whose top thread was started by SlopCop or a bb automation or sits on
-the Automation shelf. Threads another plugin started when you asked, such as Source
+The shelf leaves out Captains and their crews, families started by SlopCop, Game Studio
+or a bb automation, and families you put on the Automation shelf.
+Threads another plugin started when you asked, such as Source
 Control's Create PR, stay. So does a thread whose parents bb can't read. Everything left
 out is still in bb's archive.
 
