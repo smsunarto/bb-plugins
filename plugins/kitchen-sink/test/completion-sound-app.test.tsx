@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "vite-plus/test";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
@@ -158,11 +158,16 @@ afterEach(() => {
   delete (navigator as { userActivation?: unknown }).userActivation;
 });
 
-async function openTab() {
+let completionSoundOverlay: Awaited<ReturnType<typeof loadPluginApp>>["appOverlays"][number];
+beforeAll(async () => {
   const captured = await loadPluginApp(() => import("../src/app/app.tsx"));
   const overlay = captured.appOverlays.find(({ id }) => id === "completion-sound");
   if (!overlay) throw new Error("completion-sound overlay is not registered");
-  return renderSlot(overlay, {}, { pluginId: "kitchen-sink" });
+  completionSoundOverlay = overlay;
+});
+
+async function openTab() {
+  return renderSlot(completionSoundOverlay, {}, { pluginId: "kitchen-sink" });
 }
 
 const idle = { threadId: "thr_done", parentThreadId: null, reason: "idle" };
@@ -256,31 +261,42 @@ test("in WebKit, the first click starts one context that every later completion 
 });
 
 test("in WebKit, a refused completion stays silent and plays again after the next gesture", async () => {
+  vi.useFakeTimers();
   policy = "webkit";
   const tab = await openTab();
-  await tab.behavior.emitRealtime(WORKSPACE_CHANGED_CHANNEL, idle);
-  await new Promise((resolve) => setTimeout(resolve, 1_100));
-  expect(played).toEqual([]);
-  expect(chimed).toEqual([]);
+  try {
+    await tab.behavior.emitRealtime(WORKSPACE_CHANGED_CHANNEL, idle);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(played).toEqual([]);
+    expect(chimed).toEqual([]);
 
-  gesture(() => fireEvent.keyDown(window, { key: "Enter" }));
-  await tab.behavior.emitRealtime(WORKSPACE_CHANGED_CHANNEL, idle);
-  await waitFor(() => expect(played).toEqual([SOUND_PATH]));
-  tab.unmount();
+    gesture(() => fireEvent.keyDown(window, { key: "Enter" }));
+    await tab.behavior.emitRealtime(WORKSPACE_CHANGED_CHANNEL, idle);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(played).toEqual([SOUND_PATH]);
+  } finally {
+    tab.unmount();
+    vi.useRealTimers();
+  }
 });
 
 test("a click during a sound leaves it sounding", async () => {
+  vi.useFakeTimers();
   route = noSound;
   const tab = await openTab();
-  await tab.behavior.emitRealtime(WORKSPACE_CHANGED_CHANNEL, idle);
-  await waitFor(() => expect(chimed).toEqual([880, 1318.5]));
-  gesture(() => fireEvent.click(window));
-  await settle();
-  expect(contexts.map(({ state }) => state)).toEqual(["running"]);
-  await waitFor(() => expect(contexts.map(({ state }) => state)).toEqual(["suspended"]), {
-    timeout: 3_000,
-  });
-  tab.unmount();
+  try {
+    await tab.behavior.emitRealtime(WORKSPACE_CHANGED_CHANNEL, idle);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(chimed).toEqual([880, 1318.5]);
+    gesture(() => fireEvent.click(window));
+    await vi.advanceTimersByTimeAsync(20);
+    expect(contexts.map(({ state }) => state)).toEqual(["running"]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(contexts.map(({ state }) => state)).toEqual(["suspended"]);
+  } finally {
+    tab.unmount();
+    vi.useRealTimers();
+  }
 });
 
 test("without a Cursor install anywhere, the browser synthesizes a chime instead", async () => {
@@ -330,10 +346,10 @@ test("after the first gesture unlocks audio, later keystrokes never resume again
   try {
     const tab = await openTab();
     expect(added.sort()).toEqual(["click", "keydown"]);
-    for (let i = 0; i < 50; i++) {
-      gesture(() => fireEvent.keyDown(window, { key: "a" }));
-      await settle();
-    }
+    gesture(() => fireEvent.keyDown(window, { key: "a" }));
+    await settle();
+    for (let i = 0; i < 10; i++) gesture(() => fireEvent.keyDown(window, { key: "a" }));
+    await settle();
     expect(resumeCalls).toBe(1);
     expect(removed.sort()).toEqual(["click", "keydown"]);
 

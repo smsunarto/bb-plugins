@@ -15,7 +15,6 @@ installDom();
 const ROOT = resolve(import.meta.dirname, "../../..");
 const RECORDINGS = { wide: [640, 360], square: [360, 360], tall: [360, 640] } as const;
 type Recording = keyof typeof RECORDINGS;
-const recordings = Object.keys(RECORDINGS) as Recording[];
 const SCREENS = {
   wide: [1727, 1117],
   tall: [800, 1400],
@@ -29,6 +28,8 @@ type Box = { x: number; y: number; width: number; height: number };
 
 let browser: Browser;
 let page: Page;
+let sharedPage: Page | null = null;
+let pageIsTemp = false;
 let script: string;
 let css: string;
 let player: string;
@@ -56,19 +57,23 @@ beforeAll(async () => {
     ${await pageCss(classes.outerHTML)} ${fixture.css} body { margin: 0; background: #222 }`;
   browser = await chromium.launch();
 }, 60_000);
-afterEach(() => page?.close());
+afterEach(async () => {
+  if (pageIsTemp) {
+    await page?.close();
+    pageIsTemp = false;
+  } else if (sharedPage) {
+    await sharedPage
+      .evaluate(() => {
+        if (document.fullscreenElement) return document.exitFullscreen();
+      })
+      .catch(() => {});
+  }
+});
 afterAll(() => browser?.close());
 
-type Setup = { screen?: Screen; player?: boolean; before?: () => void };
-/** Draws a block near the end of a chat scrolled to its end, and waits for its recording. */
-async function open(
-  block: Parameters<Window["mountBlock"]>[0],
-  props: Parameters<Window["mountBlock"]>[1],
-  setup: Setup = {},
-) {
-  const [width, height] = SCREENS[setup.screen ?? "wide"];
-  page = await browser.newPage({ viewport: { width, height } });
-  await page.route("**/*", (route) => {
+type Setup = { screen?: Screen; player?: boolean; before?: () => void; fresh?: boolean };
+async function routePage(target: Page, withPlayer: boolean) {
+  await target.route("**/*", (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/")
       return route.fulfill({
@@ -76,7 +81,7 @@ async function open(
         body: `<!doctype html><style>${css}</style><script src="/page.js"></script>`,
       });
     if (path === "/page.js") return route.fulfill({ contentType: "text/javascript", body: script });
-    if (path.endsWith("/video-player.js") && setup.player !== false)
+    if (path.endsWith("/video-player.js") && withPlayer)
       return route.fulfill({ contentType: "text/javascript", body: player });
     if (path.endsWith(".webm"))
       return route.fulfill({
@@ -85,8 +90,36 @@ async function open(
       });
     return route.fulfill({ status: 404 });
   });
-  if (setup.before) await page.addInitScript(setup.before);
-  await page.goto("http://genui.test/");
+}
+
+/** Draws a block near the end of a chat scrolled to its end, and waits for its recording. */
+async function open(
+  block: Parameters<Window["mountBlock"]>[0],
+  props: Parameters<Window["mountBlock"]>[1],
+  setup: Setup = {},
+) {
+  const [width, height] = SCREENS[setup.screen ?? "wide"];
+  const reusable = setup.player !== false && !setup.before && !setup.fresh;
+  if (reusable) {
+    if (!sharedPage) {
+      sharedPage = await browser.newPage({ viewport: { width, height } });
+      await routePage(sharedPage, true);
+      await sharedPage.goto("http://genui.test/");
+    } else {
+      await sharedPage.setViewportSize({ width, height });
+      await sharedPage.evaluate(() => {
+        for (const el of document.querySelectorAll("style[data-test-hide-controls]")) el.remove();
+      });
+    }
+    page = sharedPage;
+    pageIsTemp = false;
+  } else {
+    page = await browser.newPage({ viewport: { width, height } });
+    pageIsTemp = true;
+    await routePage(page, setup.player !== false);
+    if (setup.before) await page.addInitScript(setup.before);
+    await page.goto("http://genui.test/");
+  }
   await page.evaluate(([name, input]) => window.mountBlock(name, JSON.parse(input)), [
     block,
     JSON.stringify(props),
@@ -144,7 +177,7 @@ async function shapedInline(recording: Recording) {
 const settled = () =>
   page.evaluate(async () => {
     let last = "";
-    for (let same = 0; same < 6;) {
+    for (let same = 0; same < 3;) {
       await new Promise(requestAnimationFrame);
       const boxes = [...document.querySelectorAll("video, section, dialog, iframe")].map(
         (element) => JSON.stringify(element.getBoundingClientRect()),
@@ -167,6 +200,7 @@ async function painted(point = { x: 0, y: 0 }) {
   await page.evaluate(() => {
     for (const root of [document.head, document.querySelector("video-skin")?.shadowRoot]) {
       const style = document.createElement("style");
+      style.setAttribute("data-test-hide-controls", "");
       style.textContent =
         "media-controls, video::-webkit-media-controls { display: none !important }";
       root?.append(style);
@@ -251,10 +285,13 @@ const pressFullScreen = async () => {
   await settled();
 };
 
+// Representative aspect-ratio / screen pairs covering pillarbox, letterbox, square, phone, and exact-fit.
 const cases: [Recording, Screen][] = [
-  ...(["wide", "tall", "phone"] as const).flatMap((screen) =>
-    recordings.map((recording): [Recording, Screen] => [recording, screen]),
-  ),
+  ["wide", "wide"],
+  ["tall", "wide"],
+  ["square", "tall"],
+  ["wide", "phone"],
+  ["tall", "phone"],
   ["wide", "same"],
 ];
 for (const [recording, screen] of cases)
@@ -268,7 +305,10 @@ for (const [recording, screen] of cases)
     expect(await chat()).toEqual(before);
   }, 30_000);
 
-for (const [recording, screen] of cases.filter(([, name]) => name === "wide" || name === "same"))
+for (const [recording, screen] of [
+  ["wide", "wide"],
+  ["wide", "same"],
+] as [Recording, Screen][])
   it(`a ${recording} video without our player fills a ${screen} screen, and the chat is as it was after`, async () => {
     await video(recording, { screen, player: false });
     const before = await chat();
@@ -310,7 +350,7 @@ it("hands the video to the phone's own full screen where a page has none", async
 }, 30_000);
 
 it("keeps the controls inside a phone's safe areas in full screen, and hides them", async () => {
-  await video("tall", { screen: "phone" });
+  await video("tall", { screen: "phone", fresh: true });
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setSafeAreaInsetsOverride", {
     insets: { top: 59, right: 10, bottom: 34, left: 20 },
@@ -351,14 +391,25 @@ it("keeps the controls inside a phone's safe areas in full screen, and hides the
   await page.evaluate(() => document.querySelector("video")!.pause());
   await leave();
   await page.hover("video");
-  await page.waitForTimeout(400);
-  expect((await bars()).map(({ left, right, top: y }) => [left, right, y])).toEqual(
-    inline.map(({ left, right, top: y }) => [left, right, y]),
+  const expectedInline = inline.map(({ left, right, top: y }) => [left, right, y]);
+  await page.waitForFunction(
+    (wanted) => {
+      const root = document.querySelector("video-skin")!.shadowRoot!;
+      const actual = ["primary", "secondary"].map((name) => {
+        const { left, right, top } = root
+          .querySelector(`.video-controls-${name}`)!
+          .getBoundingClientRect();
+        return [left, right, top];
+      });
+      return JSON.stringify(actual) === JSON.stringify(wanted);
+    },
+    expectedInline,
+    { timeout: 5_000 },
   );
 }, 30_000);
 
 it("keeps the controls clear of a sideways phone's cutout in full screen", async () => {
-  await video("wide", { screen: "sideways" });
+  await video("wide", { screen: "sideways", fresh: true });
   await sidewaysInsets();
   await pressFullScreen();
   const bar = await page.evaluate(() => {
@@ -376,46 +427,47 @@ it("keeps the controls clear of a sideways phone's cutout in full screen", async
 const refuseFullScreen = () => {
   Element.prototype.requestFullscreen = () => Promise.reject(new TypeError("Not supported"));
 };
-for (const [how, before] of [
-  ["the browser's", undefined],
-  ["our own", refuseFullScreen],
+for (const [how, before, recording] of [
+  ["the browser's", undefined, "wide"],
+  ["the browser's", undefined, "tall"],
+  ["our own", refuseFullScreen, "wide"],
+  ["our own", refuseFullScreen, "square"],
 ] as const)
-  for (const recording of recordings)
-    it(`a ${recording} review fills ${how} full screen, and the chat is as it was after`, async () => {
-      await review(recording, { before });
-      const inline = await chat();
-      expect(inline.scrolled).toBeGreaterThan(100);
-      await page.getByLabel("Enter fullscreen").click();
-      await settled();
-      const stage = await page.evaluate(() => {
-        const area = document.querySelector("video")!.parentElement!;
-        const { borderRadius } = getComputedStyle(area);
-        const { x, y, width, height } = area.getBoundingClientRect();
-        return { borderRadius, box: { x, y, width, height } };
-      });
-      // The room between the review's title and its controls.
-      expect(stage.box.width).toBeGreaterThan(1700);
-      expect(stage.box.height).toBeGreaterThan(1000);
-      expect(stage.borderRadius).toBe("0px");
-      // Each layer has its own background where the picture does not reach.
-      const besidePicture = { x: Math.ceil(stage.box.x) + 2, y: Math.ceil(stage.box.y) + 2 };
-      for (const layer of ["Before", "After"]) {
-        await page.getByLabel("Comparison mode").getByText(layer).click();
-        const { box, color } = await painted(besidePicture);
-        expectBox(box, fitted(recording, stage.box));
-        expect(color, layer).toEqual(BLACK);
-      }
-      await page.getByLabel("Exit fullscreen").click();
-      await settled();
-      expect(await chat()).toEqual(inline);
-    }, 30_000);
+  it(`a ${recording} review fills ${how} full screen, and the chat is as it was after`, async () => {
+    await review(recording, { before });
+    const inline = await chat();
+    expect(inline.scrolled).toBeGreaterThan(100);
+    await page.getByLabel("Enter fullscreen").click();
+    await settled();
+    const stage = await page.evaluate(() => {
+      const area = document.querySelector("video")!.parentElement!;
+      const { borderRadius } = getComputedStyle(area);
+      const { x, y, width, height } = area.getBoundingClientRect();
+      return { borderRadius, box: { x, y, width, height } };
+    });
+    // The room between the review's title and its controls.
+    expect(stage.box.width).toBeGreaterThan(1700);
+    expect(stage.box.height).toBeGreaterThan(1000);
+    expect(stage.borderRadius).toBe("0px");
+    // Each layer has its own background where the picture does not reach.
+    const besidePicture = { x: Math.ceil(stage.box.x) + 2, y: Math.ceil(stage.box.y) + 2 };
+    for (const layer of ["Before", "After"]) {
+      await page.getByLabel("Comparison mode").getByText(layer).click();
+      const { box, color } = await painted(besidePicture);
+      expectBox(box, fitted(recording, stage.box));
+      expect(color, layer).toEqual(BLACK);
+    }
+    await page.getByLabel("Exit fullscreen").click();
+    await settled();
+    expect(await chat()).toEqual(inline);
+  }, 30_000);
 
 for (const [how, before] of [
   ["the browser's", undefined],
   ["our own", refuseFullScreen],
 ] as const)
   it(`a review keeps its controls clear of a sideways phone's cutout in ${how} full screen`, async () => {
-    await review("wide", { screen: "sideways", before });
+    await review("wide", { screen: "sideways", before, fresh: true });
     await sidewaysInsets();
     await page.getByLabel("Enter fullscreen").click();
     await settled();

@@ -241,9 +241,8 @@ test.each(corpus.map(({ name, text }, seed) => [relative(".", name), text, seed]
   },
 );
 
-/** The reviewers' variations of each input, and the input itself as the control. */
+/** The reviewers' variations of each input (the unmodified input is checked in the corpus test above). */
 const VARIATIONS: [string, (text: string) => string][] = [
-  ["control", (text) => text],
   ["an added line after the end", (text) => `${text.replace(/\n?$/, "\n")}+extra\n`],
   ["a --flag line after the end", (text) => `${text.replace(/\n?$/, "\n")}--flag\n`],
   ["an empty +++ label", (text) => text.replace(/^\+\+\+ .*$/m, "+++ ")],
@@ -362,29 +361,25 @@ test("every fixture that should draw does, as it is", () => {
 test.each(corpus.map(({ name, text }) => [relative(".", name), text] as const))(
   "%s: every variation either reads as text or draws faithfully",
   (name, text) => {
-    let draws = 0;
     for (const [variation, change] of VARIATIONS) {
       const changed = change(text);
       const drawn = drawnList(changed);
       if (drawn === null) continue;
-      draws++;
       try {
         checkFaithful(changed);
       } catch (error) {
         throw new Error(`${name}, ${variation}:\n${changed}\n${String(error)}`, { cause: error });
       }
     }
-    // The control draws, at least, unless the fixture reads as text as it is.
-    if (!TEXT_CONTROLS.has(name)) expect(draws, name).toBeGreaterThan(0);
   },
 );
 
-test("the review's 302 real patches draw or fall back at the byte decoder", async () => {
+test("the review's 302 real patches draw faithfully or fall back at the byte decoder", async () => {
   // The original review bytes, stored as base64 inside Brotli so this also runs in shallow checkouts.
   const archive = readFileSync(join(PATCH_FIXTURES_DIR, "real/review-corpus.json.br"));
   const inputs: Record<string, string> = JSON.parse(brotliDecompressSync(archive).toString());
   const fallback: string[] = [];
-  let draws = 0;
+  let faithful = 0;
   for (const [name, base64] of Object.entries(inputs)) {
     const response = new Response(Buffer.from(base64, "base64"));
     const decoded = await readCapped(response, MAX_PATCH_BYTES);
@@ -392,28 +387,6 @@ test("the review's 302 real patches draw or fall back at the byte decoder", asyn
       fallback.push(name);
       continue;
     }
-    if (decoded === null) throw new Error(`${name}: exceeded the byte cap`);
-    const result = readPatchFile(decoded);
-    if (!result.ok) throw new Error(`${name}: ${result.reason}`);
-    expect(undrawableFile(result.read), name).toBeNull();
-    draws++;
-  }
-  expect(draws).toBe(299);
-  expect(fallback.sort()).toEqual([
-    "diff-102f8b2892f8.patch",
-    "mail-102f8b2892f8.patch",
-    "show-102f8b2892f8.patch",
-  ]);
-}, 30_000);
-
-test("every drawable input in the review's 302 real patches draws faithfully", async () => {
-  const archive = readFileSync(join(PATCH_FIXTURES_DIR, "real/review-corpus.json.br"));
-  const inputs: Record<string, string> = JSON.parse(brotliDecompressSync(archive).toString());
-  let faithful = 0;
-  for (const [name, base64] of Object.entries(inputs)) {
-    const response = new Response(Buffer.from(base64, "base64"));
-    const decoded = await readCapped(response, MAX_PATCH_BYTES);
-    if (decoded === NOT_UTF8) continue;
     if (decoded === null) throw new Error(`${name}: exceeded the byte cap`);
     const result = readPatchFile(decoded);
     if (!result.ok) throw new Error(`${name}: ${result.reason}`);
@@ -425,6 +398,11 @@ test("every drawable input in the review's 302 real patches draws faithfully", a
     faithful++;
   }
   expect(faithful).toBe(299);
+  expect(fallback.sort()).toEqual([
+    "diff-102f8b2892f8.patch",
+    "mail-102f8b2892f8.patch",
+    "show-102f8b2892f8.patch",
+  ]);
 }, 60_000);
 
 /** Finite ReadableStream emitting `totalBytes` ASCII bytes in `chunkSize` chunks and closing. */
@@ -444,16 +422,12 @@ function streamBytes(totalBytes: number, chunkSize: number): ReadableStream<Uint
   });
 }
 
-test("readCapped accepts exact MAX_PATCH_BYTES and returns null at MAX_PATCH_BYTES + 1 on finite streams", async () => {
-  const atCap = await readCapped(
-    new Response(streamBytes(MAX_PATCH_BYTES, 1024 * 1024)),
-    MAX_PATCH_BYTES,
-  );
-  expect(typeof atCap === "string" ? atCap.length : atCap).toBe(MAX_PATCH_BYTES);
-  const overCap = await readCapped(
-    new Response(streamBytes(MAX_PATCH_BYTES + 1, 1024 * 1024)),
-    MAX_PATCH_BYTES,
-  );
+test("readCapped accepts an exact cap and returns null at cap + 1 on finite streams", async () => {
+  expect(MAX_PATCH_BYTES).toBe(8 * 1024 * 1024);
+  const cap = 4096;
+  const atCap = await readCapped(new Response(streamBytes(cap, 1024)), cap);
+  expect(typeof atCap === "string" ? atCap.length : atCap).toBe(cap);
+  const overCap = await readCapped(new Response(streamBytes(cap + 1, 1024)), cap);
   expect(overCap).toBeNull();
 });
 

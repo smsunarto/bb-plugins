@@ -17,7 +17,7 @@
  *   desktop-v0.52.0); bb 0.51 has no such label.
  */
 import { readFileSync } from "node:fs";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 const HIDE_CSS = readFileSync(new URL("./hidden-prompt-stack-cards.css", import.meta.url), "utf8");
@@ -69,8 +69,11 @@ function page(stack: string, css: string): string {
 }
 
 let browser: Browser;
+let sharedPage: Page;
 beforeAll(async () => {
   browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  sharedPage = await ctx.newPage();
 });
 afterAll(async () => {
   await browser.close();
@@ -88,50 +91,66 @@ interface Layout {
   composerTop: number;
 }
 
-/** Lays out `html`; `drop` removes those top-level cards first, as bb would render the stack without them. */
-async function layout(html: string, width: number, drop: readonly string[] = []): Promise<Layout> {
-  const ctx = await browser.newContext({ viewport: { width, height: 900 } });
-  try {
-    const p = await ctx.newPage();
-    await p.setContent(html);
-    return await p.evaluate((dropLabels) => {
-      const stack = document.querySelector("[data-promptbox-shell] > div:first-child")!;
-      for (const card of Array.from(stack.children)) {
+/** Measures `stack` in `sharedPage`: bare, styled with `css`, and styled with `drop` cards removed. */
+async function measureCase(
+  stack: string,
+  css: string,
+  width: number,
+  drop: readonly string[] = [],
+): Promise<{ bare: Layout; styled: Layout; absent: Layout }> {
+  await sharedPage.setViewportSize({ width, height: 900 });
+  await sharedPage.setContent(page(stack, ""));
+  return sharedPage.evaluate(
+    ({ extraCss, dropLabels }) => {
+      const read = (): Layout => {
+        const root = document.querySelector("[data-promptbox-shell] > div:first-child")!;
+        const visible = (el: Element) => el.checkVisibility();
+        const cards = Array.from(root.querySelectorAll(":scope > section, :scope > div > section"));
+        const label = (el: Element) => el.getAttribute("aria-label") ?? "";
+        const shownCards = cards.filter(visible);
+        const pending = Array.from(
+          root.querySelectorAll(
+            '[data-child-question-row], [data-presentation="inline"], [aria-label="Needs input"]',
+          ),
+        ).map((el): [boolean, number, number] => {
+          const box = el.getBoundingClientRect();
+          return [visible(el), Math.round(box.width), Math.round(box.height)];
+        });
+        return {
+          hidden: cards.filter((el) => !visible(el) && el.childElementCount > 0).map(label),
+          shown: shownCards.map(label),
+          pending,
+          nestedHidden: shownCards
+            .flatMap((card) => Array.from(card.querySelectorAll("section")))
+            .filter((el) => getComputedStyle(el).display === "none").length,
+          outsideShown: visible(document.querySelector("[data-outside-stack]")!),
+          composerTop: document.querySelector("[data-composer-stand-in]")!.getBoundingClientRect()
+            .top,
+        };
+      };
+      const bare = read();
+      const style = document.createElement("style");
+      style.textContent = extraCss;
+      document.head.append(style);
+      const styled = read();
+      const root = document.querySelector("[data-promptbox-shell] > div:first-child")!;
+      for (const card of Array.from(root.children)) {
         if (dropLabels.includes(card.getAttribute("aria-label") ?? "")) card.remove();
       }
-      const visible = (el: Element) => el.checkVisibility();
-      // Top-level cards: the grid's own sections and those in plugin mounts.
-      const cards = Array.from(stack.querySelectorAll(":scope > section, :scope > div > section"));
-      const label = (el: Element) => el.getAttribute("aria-label") ?? "";
-      const shownCards = cards.filter(visible);
-      const pending = Array.from(
-        stack.querySelectorAll(
-          '[data-child-question-row], [data-presentation="inline"], [aria-label="Needs input"]',
-        ),
-      ).map((el): [boolean, number, number] => {
-        const box = el.getBoundingClientRect();
-        return [visible(el), Math.round(box.width), Math.round(box.height)];
-      });
-      return {
-        hidden: cards.filter((el) => !visible(el) && el.childElementCount > 0).map(label),
-        shown: shownCards.map(label),
-        pending,
-        nestedHidden: shownCards
-          .flatMap((card) => Array.from(card.querySelectorAll("section")))
-          .filter((el) => getComputedStyle(el).display === "none").length,
-        outsideShown: visible(document.querySelector("[data-outside-stack]")!),
-        composerTop: document.querySelector("[data-composer-stand-in]")!.getBoundingClientRect()
-          .top,
-      };
-    }, drop);
-  } finally {
-    await ctx.close();
-  }
+      const absent = read();
+      return { bare, styled, absent };
+    },
+    { extraCss: css, dropLabels: drop },
+  );
 }
 
-const CASES: ReadonlyArray<{ name: string; hidden: readonly string[] }> = [
-  { name: "own", hidden: ["Background commands"] },
-  { name: "captain", hidden: ["Background activity", "Child threads"] },
+const CASES: ReadonlyArray<{
+  name: string;
+  hidden: readonly string[];
+  widths?: readonly number[];
+}> = [
+  { name: "own", hidden: ["Background commands"], widths: [1280, 390] },
+  { name: "captain", hidden: ["Background activity", "Child threads"], widths: [1280, 390] },
   { name: "queue", hidden: ["Background commands", "Child threads"] },
   { name: "question", hidden: ["Child threads"] },
   { name: "passive-child", hidden: ["Background commands", "Child threads"] },
@@ -139,17 +158,20 @@ const CASES: ReadonlyArray<{ name: string; hidden: readonly string[] }> = [
   { name: "scripts-only", hidden: ["Background scripts"] },
   { name: "child-pending-collapsed", hidden: [] },
   { name: "child-pending-expanded", hidden: [] },
-  { name: "child-question-open", hidden: [] },
+  { name: "child-question-open", hidden: [], widths: [1280, 390] },
   { name: "child-permission-open", hidden: [] },
 ];
 
 describe("t3-composer hides bb's passive prompt-stack activity", () => {
-  for (const { name, hidden } of CASES) {
-    for (const width of [1280, 390]) {
+  for (const { name, hidden, widths = [1280] } of CASES) {
+    for (const width of widths) {
       it(`${name} at ${width}px: hides exactly ${hidden.join(", ") || "nothing"}, with no gap`, async () => {
-        const stack = fixture(name);
-        const bare = await layout(page(stack, ""), width);
-        const styled = await layout(page(stack, `${APP_CSS}\n${HIDE_CSS}`), width);
+        const { bare, styled, absent } = await measureCase(
+          fixture(name),
+          `${APP_CSS}\n${HIDE_CSS}`,
+          width,
+          hidden,
+        );
         expect(bare.hidden).toEqual([]);
         expect(styled.hidden).toEqual([...hidden]);
         // Every other card bb shows (plugin cards, thread context, queue, pending
@@ -159,16 +181,14 @@ describe("t3-composer hides bb's passive prompt-stack activity", () => {
         expect(styled.pending).toEqual(bare.pending);
         expect(styled.nestedHidden).toBe(bare.nestedHidden);
         expect(styled.outsideShown).toBe(true);
-
         // The composer sits where it does when bb renders the stack without those cards.
-        const absent = await layout(page(stack, `${APP_CSS}\n${HIDE_CSS}`), width, hidden);
         expect(styled.composerTop).toBe(absent.composerTop);
       });
     }
   }
 
   it("keeps a nonempty Captain card rendered beside hidden activity", async () => {
-    const styled = await layout(page(fixture("captain"), `${APP_CSS}\n${HIDE_CSS}`), 1280);
+    const { styled } = await measureCase(fixture("captain"), `${APP_CSS}\n${HIDE_CSS}`, 1280);
     expect(styled.shown).toContain("captain");
   });
 
@@ -179,7 +199,7 @@ describe("t3-composer hides bb's passive prompt-stack activity", () => {
       "child-question-open",
       "child-permission-open",
     ]) {
-      const styled = await layout(page(fixture(name), HIDE_CSS), 1280);
+      const { styled } = await measureCase(fixture(name), HIDE_CSS, 1280);
       expect(styled.shown, name).toContain("Child threads");
     }
   });

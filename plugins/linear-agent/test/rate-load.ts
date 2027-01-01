@@ -26,9 +26,9 @@ export function busyFortyMinutes(gate: Gate, together: number) {
     const at = Math.floor(n / together) * ((length * together) / shows);
     for (let read = 0; read < 7; read++) calls.push({ at, kind: "foreground", patience: 3_000 });
   }
+  // Keep oldest at the tail so popping is O(1) and re-inserting is O(log N) search.
+  calls.sort((a, b) => b.at - a.at);
   while (calls.length) {
-    // Oldest first; a waiting call rejoins the queue at the time it was told.
-    calls.sort((a, b) => b.at - a.at);
     const call = calls.pop()!;
     const { at, kind } = call;
     const data = kind === "foreground" || kind === "background";
@@ -37,7 +37,17 @@ export function busyFortyMinutes(gate: Gate, together: number) {
       : gate.take("org", at, { stream: kind === "streamed" });
     if (typeof answer === "function") answer(new Headers({ "x-complexity": "50" }));
     else if (answer > call.patience) refused[kind]++;
-    else if (answer > 0) calls.push({ at: at + answer, kind, patience: call.patience - answer });
+    else if (answer > 0) {
+      const next = { at: at + answer, kind, patience: call.patience - answer };
+      let lo = 0;
+      let hi = calls.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (calls[mid]!.at > next.at) lo = mid + 1;
+        else hi = mid;
+      }
+      calls.splice(lo, 0, next);
+    }
   }
   return refused;
 }

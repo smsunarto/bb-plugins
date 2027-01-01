@@ -13,6 +13,7 @@ import { outcomes } from "./outcomes.ts";
 import { issuesTables } from "./issues.ts";
 import { itemImageTables } from "./item-images.ts";
 import { openDatabase } from "./schema.ts";
+import { purgeTables } from "./purges.ts";
 import { routinesTables } from "./routines.ts";
 
 export {
@@ -72,6 +73,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     ...noticesTables(db),
     ...issuesTables(db),
     ...itemImageTables(db),
+    ...purgeTables(db),
     ...roundsTables(db),
     ...outcomes(db),
     ...routinesTables(db),

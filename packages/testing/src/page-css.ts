@@ -23,14 +23,21 @@ const BB_PHONE_TYPE = `@media (max-width: 767px) and (pointer: coarse) { :root {
   --text-base: 1rem; --text-base--line-height: 1.5rem;
 } }`;
 
-/** Tailwind for the classes `html` uses, the UI kit's stylesheet, and bb's type scale. */
-export async function pageCss(html: string): Promise<string> {
-  const { build } = await compile(`@import "tailwindcss";\n${BB_THEME}`, {
+let compiledTailwind: Promise<Awaited<ReturnType<typeof compile>>> | null = null;
+
+function tailwindCompiler() {
+  compiledTailwind ??= compile(`@import "tailwindcss";\n${BB_THEME}`, {
     loadStylesheet: async (id) => {
       const path = require.resolve(id === "tailwindcss" ? "tailwindcss/index.css" : id);
       return { path, base: "", content: readFileSync(path, "utf8") };
     },
   });
+  return compiledTailwind;
+}
+
+/** Tailwind for the classes `html` uses, the UI kit's stylesheet, and bb's type scale. */
+export async function pageCss(html: string): Promise<string> {
+  const { build } = await tailwindCompiler();
   const page = document.createElement("template");
   page.innerHTML = html;
   const classes = [...page.content.querySelectorAll("[class]")].flatMap((element) =>

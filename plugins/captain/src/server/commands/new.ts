@@ -1,11 +1,12 @@
 import { bindingOptions } from "./repo.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { CAPTAIN_NAME_MAX, CAPTAINS_TAG } from "../../contract/rpc.ts";
 import { markPersonFacing } from "../audience.ts";
 import { readCallerFile, refuseCrew } from "../caller.ts";
 import { linearProblem, tasksBlocker } from "../crew.ts";
-import { DRIVE_FILES } from "../drive.ts";
+import { DRIVE_FILES, TMP_DRIVE_DIR } from "../drive.ts";
 import { withCaptainLock } from "../locks.ts";
 import { refuse, Refusal, render, type Blocker } from "../output.ts";
 import type { Repo } from "../store.ts";
@@ -345,6 +346,11 @@ function createDriveFiles(deps: CommandDeps, dir: string): string[] {
     } catch (error) {
       warnings.push(`could not create ${file} in the Drive: ${(error as Error).message}`);
     }
+  }
+  try {
+    mkdirSync(join(dir, TMP_DRIVE_DIR), { recursive: true });
+  } catch (error) {
+    warnings.push(`could not create ${TMP_DRIVE_DIR}/ in the Drive: ${(error as Error).message}`);
   }
   return warnings;
 }

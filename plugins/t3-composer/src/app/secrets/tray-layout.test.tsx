@@ -14,8 +14,28 @@ import type { StagedSecret } from "./state";
 import type { SecretPasteController } from "./useSecretPaste";
 
 let browser: Browser;
+let phonePage: Page;
+let desktopPage: Page;
+const cssCache = new Map<string, Promise<string>>();
+const cachedCss = (html: string) => {
+  let pending = cssCache.get(html);
+  if (!pending) {
+    pending = pageCss(html);
+    cssCache.set(html, pending);
+  }
+  return pending;
+};
 beforeAll(async () => {
   browser = await chromium.launch();
+  const phoneCtx = await browser.newContext({
+    viewport: { width: 390, height: 700 },
+    hasTouch: true,
+    isMobile: true,
+    deviceScaleFactor: 3,
+  });
+  phonePage = await phoneCtx.newPage();
+  const desktopCtx = await browser.newContext({ viewport: { width: 800, height: 700 } });
+  desktopPage = await desktopCtx.newPage();
 });
 afterAll(() => browser.close());
 afterEach(cleanup);
@@ -57,14 +77,10 @@ function controller(overrides: Partial<SecretPasteController> = {}): SecretPaste
 
 /** The composer's inner width is the phone's less 48px (app.css). */
 async function openPage(html: string, width: number, device: "phone" | "desktop" = "phone") {
-  const context = await browser.newContext(
-    device === "phone"
-      ? { viewport: { width, height: 700 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3 }
-      : { viewport: { width, height: 700 } },
-  );
-  const page = await context.newPage();
+  const page = device === "phone" ? phonePage : desktopPage;
+  await page.setViewportSize({ width, height: 700 });
   await page.setContent(
-    `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${await pageCss(html)}</style><body style="padding:24px">${html}</body>`,
+    `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${await cachedCss(html)}</style><body style="padding:24px">${html}</body>`,
   );
   return page;
 }

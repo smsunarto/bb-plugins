@@ -12,6 +12,7 @@ import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { configure } from "./configure.ts";
 import { createDrive } from "./drive.ts";
 import { call, supervised } from "./effects.ts";
+import { registerDailyPurge } from "./drive-purge.ts";
 import { createIssues } from "./issues.ts";
 import { leased } from "./locks.ts";
 import { createRegistry } from "./registry.ts";
@@ -159,6 +160,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   issues.register(bb);
   check.register(bb, service);
   routines.register(bb, service);
+  const purges = registerDailyPurge(deps, service);
 
   // `configure` is synchronous, so the Drive root is read once here and cached.
   const ready = run(
@@ -181,6 +183,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     files,
     check,
     routines,
+    purges,
     issues,
     ship: deps.ship,
     ready,

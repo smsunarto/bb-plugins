@@ -23,7 +23,7 @@ let path = "";
 let host = experimental_createHostEntryHarness(hostEntry);
 
 /** How long the slowed `git status` takes, so a workspace read is still running when track answers. */
-const SLOW_MS = 600;
+const SLOW_MS = 240;
 
 beforeAll(async () => {
   repos = await buildRepos(env.root);

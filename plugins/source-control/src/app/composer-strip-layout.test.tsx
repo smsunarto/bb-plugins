@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import type { ComponentType } from "react";
 import { afterAll, beforeAll, expect, test, vi } from "vite-plus/test";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
@@ -180,6 +180,8 @@ const HOST_CSS = `:root { --text-xs: 0.75rem; --text-xs--line-height: calc(1 / 0
 @media (pointer: coarse) { :root { --text-xs: 0.875rem; --text-xs--line-height: 1.25rem; } }`;
 
 let browser: Browser;
+let mousePage: Page;
+let touchPage: Page;
 let markup: Awaited<ReturnType<typeof strip>>;
 let css = "";
 
@@ -191,6 +193,16 @@ beforeAll(async () => {
     readFileSync(resolve(ROOT, "plugins/source-control/src/app/composer-strip.css"), "utf8") +
     HOST_CSS;
   browser = await chromium.launch();
+  const mouseContext = await browser.newContext({ viewport: { width: 728, height: 400 } });
+  mousePage = await mouseContext.newPage();
+  const touchContext = await browser.newContext({
+    viewport: { width: 390, height: 400 },
+    hasTouch: true,
+    isMobile: true,
+    // A phone's 3x screen, where themes may draw the button's edge as an inset ring.
+    deviceScaleFactor: 3,
+  });
+  touchPage = await touchContext.newPage();
 }, 120_000);
 
 afterAll(async () => {
@@ -209,53 +221,43 @@ type Layout = {
 };
 
 async function measure(action: string, width: number, touch: boolean): Promise<Layout> {
-  const context = await browser.newContext({
-    viewport: { width, height: 400 },
-    hasTouch: touch,
-    isMobile: touch,
-    // A phone's 3x screen, where themes may draw the button's edge as an inset ring.
-    deviceScaleFactor: touch ? 3 : 1,
-  });
-  try {
-    const page = await context.newPage();
-    await page.setContent(
-      `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style></head>
-       <body style="margin:0;font-family:sans-serif">${hostRow(markup.summary, action, false)}</body></html>`,
-    );
-    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
-    return await page.evaluate(() => {
-      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-      const row = document.getElementById("row")!;
+  const page = touch ? touchPage : mousePage;
+  await page.setViewportSize({ width, height: 400 });
+  await page.setContent(
+    `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style></head>
+     <body style="margin:0;font-family:sans-serif">${hostRow(markup.summary, action, false)}</body></html>`,
+  );
+  expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
+  return await page.evaluate((measureHit) => {
+    const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    const row = document.getElementById("row")!;
 
-      const createPr = box('[data-testid="sc-strip-create-pr"]');
-      const ship = box('[data-testid="sc-strip-ship-to-main"]');
-      const hitHeight = (selector: string, rect: DOMRect) => {
-        const el = document.querySelector(selector)!;
-        const x = rect.left + rect.width / 2;
-        const y = rect.top + rect.height / 2;
-        const hits = (dy: number) => {
-          const target = document.elementFromPoint(x, y + dy);
-          return target !== null && el.contains(target);
-        };
-        let up = 0;
-        let down = 0;
-        while (up < 40 && hits(-(up + 1))) up++;
-        while (down < 40 && hits(down + 1)) down++;
-        return up + down + 1;
+    const createPr = box('[data-testid="sc-strip-create-pr"]');
+    const ship = box('[data-testid="sc-strip-ship-to-main"]');
+    const hitHeight = (selector: string, rect: DOMRect) => {
+      const el = document.querySelector(selector)!;
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const hits = (dy: number) => {
+        const target = document.elementFromPoint(x, y + dy);
+        return target !== null && el.contains(target);
       };
-      return {
-        inset: Math.round(box("#row").right - ship.right),
-        createPrHeight: Math.round(createPr.height),
-        shipHeight: Math.round(ship.height),
+      let up = 0;
+      let down = 0;
+      while (up < 40 && hits(-(up + 1))) up++;
+      while (down < 40 && hits(down + 1)) down++;
+      return up + down + 1;
+    };
+    return {
+      inset: Math.round(box("#row").right - ship.right),
+      createPrHeight: Math.round(createPr.height),
+      shipHeight: Math.round(ship.height),
 
-        overflow: row.scrollWidth - row.clientWidth,
-        createPrHit: hitHeight('[data-testid="sc-strip-create-pr"]', createPr),
-        shipHit: hitHeight('[data-testid="sc-strip-ship-to-main"]', ship),
-      };
-    });
-  } finally {
-    await context.close();
-  }
+      overflow: row.scrollWidth - row.clientWidth,
+      createPrHit: measureHit ? hitHeight('[data-testid="sc-strip-create-pr"]', createPr) : 0,
+      shipHit: measureHit ? hitHeight('[data-testid="sc-strip-ship-to-main"]', ship) : 0,
+    };
+  }, touch);
 }
 
 // The 4px row padding and bb's 8px action inset.
@@ -266,7 +268,8 @@ for (const [name, width, touch] of [
   ["a 390px phone, touch", 390, true],
 ] as const)
   test(`bb's Merge replaces the no-PR actions without overflow, on ${name}`, async () => {
-    const page = await browser.newPage({ viewport: { width, height: 400 }, hasTouch: touch });
+    const page = touch ? touchPage : mousePage;
+    await page.setViewportSize({ width, height: 400 });
     await page.setContent(
       `<style>${css}body{margin:0}</style>${hostRow(markup.knownSummary, markup.knownPr)}`,
     );
@@ -278,48 +281,43 @@ for (const [name, width, touch] of [
     const height = await page
       .locator("#merge-group")
       .evaluate((el) => Math.round(el.getBoundingClientRect().height));
-    await page.close();
     expect(markup.failed).not.toContain("The thread is busy");
-    for (const action of [markup.idle, markup.failed]) {
-      const layout = await measure(action, width, touch);
-      const { createPrHit, shipHit, ...box } = layout;
-      expect(box).toEqual({
-        inset: ROW_INSET,
-        createPrHeight: height,
-        shipHeight: height,
-        overflow: 0,
-      });
-      // Under a finger, Apple's 44px minimum, whole after bb's card clips.
-      if (touch) {
-        expect(createPrHit).toBeGreaterThanOrEqual(44);
-        expect(shipHit).toBeGreaterThanOrEqual(44);
-      }
+    // A failed ship toasts and leaves the strip markup identical to idle.
+    expect(markup.failed).toBe(markup.idle);
+    const layout = await measure(markup.idle, width, touch);
+    const { createPrHit, shipHit, ...box } = layout;
+    expect(box).toEqual({
+      inset: ROW_INSET,
+      createPrHeight: height,
+      shipHeight: height,
+      overflow: 0,
+    });
+    // Under a finger, Apple's 44px minimum, whole after bb's card clips.
+    if (touch) {
+      expect(createPrHit).toBeGreaterThanOrEqual(44);
+      expect(shipHit).toBeGreaterThanOrEqual(44);
     }
   });
 
 test("the Steps track spans the free space up to Merge through a resize", async () => {
-  const page = await browser.newPage();
-  try {
-    await page.setContent(`<style>${css}</style>${hostRow(markup.knownSummary, markup.knownPr)}`);
-    const strip = page.getByTestId("sc-strip");
-    for (const width of [960, 390, 728, 960]) {
-      await page.setViewportSize({ width, height: 400 });
-      const { remaining, gap, columnGap } = await strip.evaluate((button) => {
-        const track = button.getBoundingClientRect();
-        const last = Array.from(button.lastElementChild!.children)
-          .map((child) => child.getBoundingClientRect())
-          .findLast((rect) => rect.width > 0)!;
-        return {
-          remaining: track.right - last.right - parseFloat(getComputedStyle(button).paddingRight),
-          gap: document.getElementById("merge")!.getBoundingClientRect().left - track.right,
-          columnGap: parseFloat(getComputedStyle(document.getElementById("row")!).columnGap),
-        };
-      });
-      expect(Math.abs(remaining)).toBeLessThan(1);
-      expect(Math.abs(gap - columnGap)).toBeLessThan(1);
-    }
-  } finally {
-    await page.close();
+  const page = mousePage;
+  await page.setContent(`<style>${css}</style>${hostRow(markup.knownSummary, markup.knownPr)}`);
+  const strip = page.getByTestId("sc-strip");
+  for (const width of [960, 390, 728]) {
+    await page.setViewportSize({ width, height: 400 });
+    const { remaining, gap, columnGap } = await strip.evaluate((button) => {
+      const track = button.getBoundingClientRect();
+      const last = Array.from(button.lastElementChild!.children)
+        .map((child) => child.getBoundingClientRect())
+        .findLast((rect) => rect.width > 0)!;
+      return {
+        remaining: track.right - last.right - parseFloat(getComputedStyle(button).paddingRight),
+        gap: document.getElementById("merge")!.getBoundingClientRect().left - track.right,
+        columnGap: parseFloat(getComputedStyle(document.getElementById("row")!).columnGap),
+      };
+    });
+    expect(Math.abs(remaining)).toBeLessThan(1);
+    expect(Math.abs(gap - columnGap)).toBeLessThan(1);
   }
 });
 
@@ -329,11 +327,12 @@ test("a merged summary lightens on hover and keeps the same paint on press", asy
     { ...props, threadId: "merged", segments: [] },
     options,
   );
-  const page = await browser.newPage();
+  const page = mousePage;
   try {
     const summary = await slot.findByTestId("sc-strip");
     expect(summary.textContent).toContain("Merged");
     const html = summary.outerHTML;
+    await page.mouse.move(0, 0);
     await page.setContent(
       `<style>${await compileCss(html)} :root{--state-hover: color-mix(in srgb, white 10%, transparent)}</style>${html}`,
     );
@@ -350,7 +349,6 @@ test("a merged summary lightens on hover and keeps the same paint on press", asy
     expect(await fill()).toBe(hover);
     await page.mouse.up();
   } finally {
-    await page.close();
     slot.unmount();
     cleanup();
   }
@@ -370,8 +368,9 @@ test("the strip hides only a matching PR in its own row and leaves Merge visible
     open,
     options,
   );
-  const page = await browser.newPage({ viewport: { width: 390, height: 400 } });
+  const page = mousePage;
   try {
+    await page.setViewportSize({ width: 390, height: 400 });
     await summary.findByTestId("sc-strip");
     await action.findByRole("link", { name: "Open #482 on GitHub" });
     const style = document.head.querySelector("[data-sc-strip-style]")!;
@@ -409,6 +408,5 @@ test("the strip hides only a matching PR in its own row and leaves Merge visible
   } finally {
     stop.abort();
     cleanup();
-    await page.close();
   }
 });

@@ -69,25 +69,26 @@ function makeSweepThread(id: string, overrides: Partial<SweepThread> = {}): Swee
 
 type World = ReturnType<typeof pastWorld>;
 
+const quietLog = { info() {}, warn() {}, error() {}, debug() {} };
+
 /** Runs `body` with the auto-settle service of a plugin over `world`. */
 async function withService(
   world: World,
   body: (service: ReturnType<typeof createAutoSettleService>) => Promise<void>,
   deps: Partial<AutoSettleServiceDeps> = {},
 ) {
-  await withGtdPlugin({ sdk: world.sdk }, async ({ bb }) => {
-    await body(
-      createAutoSettleService({
-        bb,
-        now: () => NOW,
-        readConfig: async () => ({ idleDays: 7 }),
-        readSnoozes: () => [],
-        readAutoSettleOverrides: () => new Map(),
-        readBlockedIds: () => new Set(),
-        ...deps,
-      }),
-    );
-  });
+  const bb = { sdk: world.sdk, log: quietLog } as unknown as BbPluginApi;
+  await body(
+    createAutoSettleService({
+      bb,
+      now: () => NOW,
+      readConfig: async () => ({ idleDays: 7 }),
+      readSnoozes: () => [],
+      readAutoSettleOverrides: () => new Map(),
+      readBlockedIds: () => new Set(),
+      ...deps,
+    }),
+  );
 }
 
 /** One finished, read thread, idle for eight days, with nothing open. */
@@ -478,7 +479,7 @@ describe("auto-settle while Source Control or a machine is away", () => {
     const world = pastWorld({ ...abandoned(), threads: [{ ...root, id: "thr_asleep" }, root] });
     answer(world, "refreshThread", (input) =>
       (input as { threadId: string }).threadId === "thr_asleep"
-        ? new Promise((resolve) => setTimeout(resolve, 4_000))
+        ? new Promise((resolve) => setTimeout(resolve, 1_000))
         : { ok: true },
     );
     await withService(
@@ -489,10 +490,10 @@ describe("auto-settle while Source Control or a machine is away", () => {
           settled: [],
           kept: [{ threadId: "thr_asleep", reason: "unreadable" }],
         });
-        assert.ok(performance.now() - started < 3_500);
+        assert.ok(performance.now() - started < 800);
         assert.deepEqual((await sweep()).settled, ["thr_root"]);
       },
-      { deadlineMs: 1_000 },
+      { deadlineMs: 120 },
     );
     assert.ok(SWEEP_DEADLINE_MS < AUTO_SETTLE_SWEEP_INTERVAL_MS);
   });

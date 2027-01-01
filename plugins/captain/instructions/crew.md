@@ -32,3 +32,4 @@ The Captain started you for one task. Your brief is the task's description, and 
 - The Drive is `{{drive}}` on the bb server's machine. On that machine, read it by path; from any other machine, use `bb captain drive read <path>`.
 - Write to it only with `bb captain drive write <path> --file <local file>`, on every machine, never by path: bb's sandbox lets a session write only its workspace and its own thread storage.
 - You may write only under `crew/` in the Drive. The rest, `CAPTAIN.md`, `CREW.md`, `NOTES.md` and `skills/` included, is the Captain's: report a change it needs instead of making it.
+- A file in `crew/` is deleted once it has not changed for 3 days, unless its path holds the key of an open task: write to `crew/<key>/…` or `crew/<key>-…`.

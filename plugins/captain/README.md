@@ -17,6 +17,7 @@ bb captain repo bind rampage --team RAMP
 bb captain repo remove rampage
 bb captain drive read CREW.md
 bb captain drive write NOTES.md --file ./notes.md
+bb captain drive purge [--delete]   # in the Captain thread only
 bb captain archive
 
 bb captain create --project PLUG --title "Fix the thing" --description-file brief.md [--status todo] [--priority low]
@@ -52,6 +53,22 @@ bb captain status [--since <cursor>] [--all]
 The Overview's Tasks list shows only the Captain's own open tasks: ones it created with `create` (in one of its repos), dispatched crew on once the thread started, or claimed with `claim`; `release` drops a mistaken claim. Crew the background check adopts as children count as dispatched. Linear does not say which Captain made an issue, so Captain keeps that record in its `task_owners` table. A task with no owner belongs to nobody until a Captain claims or dispatches it.
 
 The list is grouped by who acts next: Working, With the Captain, Ready to ship, Stopped, Not started, and Parked follow-ups (low priority and not started, folded until opened). A task that Needs you names is listed only there. Each group folds, and stays that way per Captain in that browser. Hover a row for the first line of its task's latest report. A row says what its task waits for in the Running tab's words, unless its group's name already does. Anywhere on it opens its crew thread beside the Captain, as in the Running tab and the header's crew menu; a task with no crew thread opens in Linear instead.
+
+## Files in the Drive
+
+A Drive has one folder for working files, `tmp/`. The Captain puts briefs, findings, ship texts, images, scratch and logs in `tmp/<task>/`, or in `tmp/` itself when there is no task. The plugin empties `tmp/`, and `crew/`, where crew write, once a day by itself. It uses no agent and sends no message.
+
+- **What goes:** a file or link that has not changed for 3 days, and a folder left empty, unless the folder is less than 3 days old. `tmp/` and `crew/` themselves stay.
+- **What stays:** anything whose path holds the key of an open task (`BBP-261`, `bbp261`; `BBP-26` does not keep `BBP-261`), until the task is done or canceled. Open tasks are those of the Captain's Linear teams, and any task it owns that Linear does not say is closed. For an open task the Captain does not own, only its current key keeps files, so a rename in Linear ends that for the old key. Nothing else keeps a file: move out what must stay.
+- **When a file changed** is the later of its content's date and the date of its entry on disk, so a file unpacked or copied into `tmp/` with an old date still has 3 days. A folder moved in as a whole keeps the dates of its files. A change of permissions counts as a change.
+- **Outside the two folders nothing is ever deleted**, however old. Links are never followed: a link goes as a link, also when `tmp/` or `crew/` is one, and what it leads to stays. Another disk mounted into `tmp/` or `crew/` is left alone, but a folder of the same disk mounted there counts as part of it, and its files go by the same rule.
+- **It deletes nothing** while the open tasks cannot be read, during maintenance, or while the Captain is moved or archived. The daily run tries again after an hour. A run that was cut off is finished by the next one.
+- **The first daily purge** of a Drive comes 3 days after this version of Captain first sees it. If the server's clock was wrong then, it can come sooner.
+- **A file or folder moved out while a purge runs** is left alone: each one is looked at again right before it is deleted. Only a file being deleted at that very moment can still go.
+
+**If a Drive had a `tmp/` before this version,** it is treated the same. Move out what you want to keep within those 3 days, or put it in a folder named after an open task. Files in the older `briefs/`, `findings/` and `archive/` stay and can be read as before; the daily Drive sweep asks the Captain to look through them and delete there what nothing needs. It keeps a backup unless the Captain made it and what it backs up is safe, and reports a kept backup or anything over 100 MB once.
+
+`bb captain drive purge` shows what would go now, by folder, and changes nothing. With `--delete` it deletes it at once. It also lists each top-level folder outside `tmp/` and `crew/`, and under `.` the loose files, with files, size and newest change. Only the Captain thread itself can run it, on its own Drive; from a crew thread, another thread or a terminal it is refused. A list longer than 20 folders ends in one row for the rest; `--json` has every folder outside the two.
 
 ## Crew the user stopped
 
@@ -274,7 +291,7 @@ Only the user can dismiss, and only on a running Captain. The server refuses a D
 
 - A call from the user's terminal, with no thread, names its Captain with `--captain`.
 - A thread-bound call acts only for its own Captain. A Captain thread acts for itself, and `--captain` may name only that same Captain.
-- A crew thread is the child of a Captain in bb. Crew may run `drive read`, `drive write` and `ask show`, and nothing else that acts for a Captain.
+- A crew thread is the child of a Captain in bb. Crew may run `drive read`, `drive write` and `ask show`, and nothing else that acts for a Captain. `drive purge` runs only in the Captain thread, not from a terminal either.
 - Other threads, neither a Captain nor its crew, are refused by every command that acts for a Captain, `drive read` and `drive write` included. They may still run `ask show` and `bb captain new`. Crew may not run `new`, nor may any thread ever dispatched as crew.
 - `ask resolve` takes the user's terminal, the banner, or the ask's own Captain thread. The Captain may answer its own decision, access or improve asks, and may rerun any answer to retry its send. Only the user gives a ship or plan ask its first answer.
 - Each ask records who answered it, `user` or `captain`, and each ship ask records its full 40-hex `head`, review `verdict`, and classified `shipPath` (`pr` or `direct`); `ask show` prints them. A superseded ship ask reads `captain`; asks answered before this was kept read `unknown`. `captain-ship` ships only on a Ship (or legacy pre-rename approval) whose record says `user` and whose `head` is the full 40-hex reviewed head.
@@ -316,7 +333,7 @@ bb captain routine run <id-or-name>      # a test run, now
 
 - A Claude Code thread on the bb server's machine, pinned, carrying `pluginMetadata { captain: { name } }`, in the one bb project every Captain shares, **Captains**. Captain finds that project by its folder, `~/Captains`, so you may rename it, and makes it when it is missing. The folder is each Captain's working folder.
 - No project folders: every Captain in the project would get them. A Captain reads and writes its Drive, and reaches its repos, by path. `repo add` and `repo remove` only record the repo.
-- Empty `CAPTAIN.md`, `CREW.md` and `NOTES.md` in its thread storage, the Drive. They are created only when missing, so a rerun never overwrites them.
+- Empty `CAPTAIN.md`, `CREW.md` and `NOTES.md` in its thread storage, the Drive. They are created only when missing, so a rerun never overwrites them. Beside them an empty `tmp/`.
 - Each repo's Linear team: the one `--team` names, else the one the Linear plugin maps to that bb project. A repo with neither, or with `--unbound`, has no tasks until `bb captain repo bind`.
 - Its push level set to `input-only` through Push notifications.
 - `audience: "person"` in Generative UI's metadata (`genui`), so the Captain gets GenUI's instructions and `check_ui`. It is written before the first message is sent: the thread spawns with that message held, then it is sent. Crew threads are never marked.
@@ -381,7 +398,7 @@ bb captain maintenance recover
 
 Check that `enabled` is true before going on. If a write is in flight, wait for it to settle and retry. Status includes the calling thread (or server account for a terminal call), the change time in Unix milliseconds and the reason. The setting survives reloads and restarts.
 
-Reads, Drive edits, presentation settings, ask binding and answer recording remain available. Retry refused reports and milestones after maintenance. Captain resumes pending report wakes, answers and held comments automatically. Scheduled firings are logged as skipped so stale prompts cannot pile up. The next scheduled firing runs normally. After turning maintenance off, `recover` reminds idle crew that still owe a report and runs each routine once whose schedule was skipped. Crew the user stopped is left alone and listed. It is safe to run again: each reminder and run is sent once.
+Reads, Drive edits (but no purge), presentation settings, ask binding and answer recording remain available. Retry refused reports and milestones after maintenance. Captain resumes pending report wakes, answers and held comments automatically. Scheduled firings are logged as skipped so stale prompts cannot pile up. The next scheduled firing runs normally. After turning maintenance off, `recover` reminds idle crew that still owe a report and runs each routine once whose schedule was skipped. Crew the user stopped is left alone and listed. It is safe to run again: each reminder and run is sent once.
 
 Archive waits for outstanding answer wakes and held task comments. After six failed attempts to replay a comment, Captain stops retrying it automatically. Run `bb captain status` to find the ask, restore access to the task, then run `bb captain ask resolve <ask-id>` to retry. Captain checks for the original comment before posting and leaves an already delivered wake alone.
 

@@ -130,7 +130,9 @@ export class BbComposer {
   readonly calls: ComposerSelection[] = [];
   text = "";
   private listeners = new Set<() => void>();
+  private loadingWaiters = new Set<() => void>();
   private queue: Promise<unknown> = Promise.resolve();
+  pending = 0;
   private submitted = new Set<() => void>();
   private project: string;
   private place: Place | null = null;
@@ -261,11 +263,18 @@ export class BbComposer {
   release(provider: string) {
     this.world.loading.delete(provider);
     this.publish();
+    for (const wake of this.loadingWaiters) wake();
   }
   private async settled() {
     while (this.world.loading.has(this.execution.providerId ?? ""))
       // oxlint-disable-next-line no-await-in-loop -- waits for a test to release the models.
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          this.loadingWaiters.delete(wake);
+          resolve();
+        };
+        this.loadingWaiters.add(wake);
+      });
   }
   private async apply(change: ComposerSelection) {
     if (Object.keys(change).length) this.calls.push(change);
@@ -286,7 +295,12 @@ export class BbComposer {
     return this.view;
   }
   setSelection = (change: ComposerSelection) => {
-    const run = this.queue.then(() => this.apply(change));
+    this.pending++;
+    const run = this.queue
+      .then(() => this.apply(change))
+      .finally(() => {
+        this.pending--;
+      });
     this.queue = run.catch(() => {});
     return run;
   };

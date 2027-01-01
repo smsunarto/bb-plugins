@@ -116,7 +116,8 @@ test("an install on Linear keeps every row through the upgrade and a second rest
     expect(before[table]!.length, table).toBeGreaterThan(0);
   await runPasses(host);
   const after = withCaptainIds(before);
-  // Default routines nobody edited whose text changed since the fixture was captured.
+  // Tables added since, and default routines nobody edited whose text changed since.
+  after.drive_purges = [];
   after.routines = after.routines!.map(released);
   expect(after["asks"]).toContainEqual(expect.objectContaining({ captain_id: "cap_captain2" }));
   expect(dumpRows(host.database())).toEqual(after);

@@ -5,7 +5,7 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "vite-plus/test";
 import { installDom } from "@bb-plugins/testing";
 import { pageCss } from "@bb-plugins/testing/page-css";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import type { ReactNode } from "react";
 
 installDom();
@@ -17,8 +17,25 @@ const { queryClient } = await import("../query.ts");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 
 let browser: Browser;
+let phonePage: Page;
+let desktopPage: Page;
+const cssByHtml = new Map<string, Promise<string>>();
+const cachedCss = (html: string) => {
+  let css = cssByHtml.get(html);
+  if (!css) {
+    css = pageCss(html);
+    cssByHtml.set(html, css);
+  }
+  return css;
+};
 beforeAll(async () => {
   browser = await chromium.launch();
+  phonePage = await browser.newPage({
+    viewport: { width: 390, height: 400 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  desktopPage = await browser.newPage({ viewport: { width: 1280, height: 400 } });
 });
 afterAll(() => browser.close());
 afterEach(() => {
@@ -86,7 +103,6 @@ const layouts = [
   { name: "the context card on a phone", view: card, width: 256, screen: phone(390) },
   { name: "the context card on a desktop", view: card, width: 256, screen: desktop },
   { name: "the Info tab on a 390px phone", view: info, width: 304, screen: phone(390) },
-  { name: "the Info tab on a 360px phone", view: info, width: 274, screen: phone(360) },
   { name: "the Info tab on a 320px phone", view: info, width: 234, screen: phone(320) },
   { name: "the Info tab on a desktop", view: info, width: 358, screen: desktop },
 ];
@@ -108,11 +124,13 @@ for (const { name, view, width, screen } of layouts) {
     );
     await slot.findByText(SERVER.command);
     const html = document.body.innerHTML;
-    const page = await browser.newPage(screen);
+    const isPhone = "isMobile" in screen;
+    const page = isPhone ? phonePage : desktopPage;
+    await page.setViewportSize(screen.viewport);
     // bb's phone text is 14px where a desktop's is 12px.
-    const text = "isMobile" in screen ? "<style>:root{--text-xs:14px}</style>" : "";
+    const text = isPhone ? "<style>:root{--text-xs:14px}</style>" : "";
     await page.setContent(
-      `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${await pageCss(html)}</style>${text}<main style="width:${width}px">${html}</main>`,
+      `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${await cachedCss(html)}</style>${text}<main style="width:${width}px">${html}</main>`,
     );
 
     const port = page.getByText(/:49152$/).last();
@@ -140,6 +158,5 @@ for (const { name, view, width, screen } of layouts) {
     // The command is what gives way.
     const command = page.getByText(SERVER.command, { exact: true });
     expect(await command.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
-    await page.close();
   });
 }

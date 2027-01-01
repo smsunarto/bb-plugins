@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { installDom } from "@bb-plugins/testing";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { mountBbDomStyles } from "../app/bb-dom-styles.ts";
 import { FRAME_BORDER_CSS } from "../app/frame-border.ts";
+import { NEW_TAB_LAUNCHER_CSS } from "../app/new-tab-launcher.ts";
 import { SEARCH_FIELDS_CSS } from "../app/search-fields.ts";
 import { SIDE_CHAT_CSS } from "../app/side-chat.ts";
 
@@ -591,3 +592,294 @@ for (const [width, height, hasTouch] of [
     }
   });
 }
+
+/* workaround:monokai/lazy-work-image begin */
+test("frames a work image only where bb gives it no size", async () => {
+  const pictures = [
+    [100, 200],
+    [150, 150],
+    [300, 100],
+  ] as const;
+  const states = {
+    "0.52.0": () => 'loading="lazy"',
+    "0.52.1 unsized": () => 'loading="eager"',
+    "0.52.1 loaded": (width: number, height: number) =>
+      `loading="lazy" width="${width}" height="${height}"`,
+  };
+  const rows = Object.entries(states).flatMap(([state, attributes]) =>
+    pictures.map(([width, height]) => {
+      const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='${width}' height='${height}'/>`;
+      return `<button aria-label="Open image preview: a.png"><img data-state="${state}" src="data:image/svg+xml,${encodeURIComponent(svg)}" ${attributes(width, height)}></button>`;
+    }),
+  );
+  const page = await browser.newPage();
+  try {
+    await page.setContent(
+      `<!doctype html><html class="dark"><style>${themeCss}
+        button { display: block; width: 300px; border: 0; padding: 0 }
+        img { display: block; width: 100%; height: auto }</style><body>${rows.join("")}</body></html>`,
+    );
+    const images = page.locator("img");
+    await images.evaluateAll((all) =>
+      Promise.all(all.map((image) => (image as HTMLImageElement).decode())),
+    );
+    const heights = await images.evaluateAll((all) =>
+      all.map((image) => [image.getAttribute("data-state"), image.getBoundingClientRect().height]),
+    );
+    const ownShapes = [600, 300, 100];
+    expect(heights).toEqual([
+      ...[200, 200, 200].map((height) => ["0.52.0", height]),
+      ...ownShapes.map((height) => ["0.52.1 unsized", height]),
+      ...ownShapes.map((height) => ["0.52.1 loaded", height]),
+    ]);
+  } finally {
+    await page.close();
+  }
+});
+/* workaround:monokai/lazy-work-image end */
+
+test("draws the same task checkbox in tight and loose lists", async () => {
+  const item = (checked: string) => `<input type="checkbox" disabled ${checked}> Task`;
+  const list = (wrap: (html: string) => string) =>
+    `<ul>${["", "checked"].map((checked) => `<li class="task-list-item">${wrap(item(checked))}</li>`).join("")}</ul>`;
+  const page = await browser.newPage();
+  try {
+    await page.setContent(
+      `<!doctype html><html class="dark"><style>${themeCss}</style><body>
+        <div data-message-column="assistant" class="group/message"><div data-markdown-preview>
+          ${list((html) => html)}${list((html) => `<p>${html}</p>`)}</div></div></body></html>`,
+    );
+    const boxes = await page.locator("input").evaluateAll((all) =>
+      all.map((box) => {
+        const { appearance, width, maskImage } = getComputedStyle(box);
+        return { appearance, width, maskImage };
+      }),
+    );
+    const [open, done, looseOpen, looseDone] = boxes;
+    expect(open).toMatchObject({ appearance: "none", width: "14px" });
+    expect(done?.maskImage).not.toBe(open?.maskImage);
+    expect([looseOpen, looseDone]).toEqual([open, done]);
+  } finally {
+    await page.close();
+  }
+});
+
+const launcherActions = [
+  { id: "file-search-result-start-terminal", name: "Start terminal", short: "Terminal" },
+  { id: "plugin-action:side-chat:side-chat", name: "Start side chat", short: "Side chat" },
+];
+
+async function mountLauncher(page: Page) {
+  await page.setContent(`
+    <style>
+      [data-testid="secondary-panel-shelf"][data-state="closed"] { visibility: hidden; }
+      .text-foreground { color: rgb(235, 235, 236); }
+    </style>
+    <div data-testid="secondary-panel-shelf" data-state="full">
+      <div data-panel-new-tab-page><div><div data-testid="new-tab-actions"><section>
+        <div>Actions</div>
+        <div>${launcherActions
+          .map(
+            ({ id, name }) => `<div><button id="${id}" title="${name}" data-panel-new-tab-item>
+              <span aria-hidden="true">+</span><span class="text-foreground">${name}</span>
+            </button></div>`,
+          )
+          .join("")}</div>
+      </section></div></div></div>
+    </div>
+  `);
+  await page.addStyleTag({ content: NEW_TAB_LAUNCHER_CSS });
+  return page.getByTestId("secondary-panel-shelf");
+}
+
+for (const forcedColors of ["none", "active"] as const) {
+  test(`launcher paints one label per action and hides it with the shelf (${forcedColors})`, async () => {
+    const page = await browser.newPage({
+      forcedColors,
+      hasTouch: true,
+      isMobile: true,
+      viewport: { width: 393, height: 852 },
+    });
+    try {
+      const shelf = await mountLauncher(page);
+      const labels = () =>
+        shelf.locator("button[data-panel-new-tab-item] > span:nth-child(2)").evaluateAll((spans) =>
+          spans.map((span) => {
+            const source = getComputedStyle(span);
+            const generated = getComputedStyle(span, "::after");
+            return {
+              name: span.textContent,
+              color: source.color,
+              sourceVisibility: source.visibility,
+              sourceFill: source.webkitTextFillColor,
+              generatedVisibility: generated.visibility,
+              generatedFill: generated.webkitTextFillColor,
+              generatedContent: generated.content,
+            };
+          }),
+        );
+      const open = await labels();
+      await shelf.evaluate((element) => element.setAttribute("data-state", "closed"));
+      expect(await shelf.evaluate((element) => getComputedStyle(element).visibility)).toBe(
+        "hidden",
+      );
+      expect(await labels()).toEqual(
+        open.map((label) => ({
+          ...label,
+          sourceVisibility: "hidden",
+          generatedVisibility: "hidden",
+        })),
+      );
+      await shelf.evaluate((element) => element.setAttribute("data-state", "full"));
+      expect(open).toEqual(
+        launcherActions.map(({ name, short }) =>
+          expect.objectContaining({
+            name,
+            sourceVisibility: "visible",
+            generatedVisibility: "visible",
+            generatedContent: forcedColors === "active" ? "none" : `"${short}" / ""`,
+          }),
+        ),
+      );
+      for (const label of open) {
+        if (forcedColors === "active") expect(label.sourceFill).toBe(label.color);
+        else {
+          expect(label.sourceFill).toBe("rgba(0, 0, 0, 0)");
+          expect(label.generatedFill).toBe(label.color);
+        }
+      }
+      for (const { name } of launcherActions) {
+        expect(await shelf.getByRole("button", { name, exact: true }).count()).toBe(1);
+      }
+    } finally {
+      await page.close();
+    }
+  });
+}
+
+test("keeps file-search statuses visible and hides Recent inside the results sibling", async () => {
+  const page = await browser.newPage();
+  try {
+    const shelf = await mountLauncher(page);
+    await shelf
+      .getByTestId("new-tab-actions")
+      .evaluate((element) =>
+        element.insertAdjacentHTML(
+          "afterend",
+          "<div><p>No searchable source is available.</p></div>",
+        ),
+      );
+    expect(await shelf.getByText("No searchable source is available.").isVisible()).toBe(true);
+    const results = shelf.locator('[data-testid="new-tab-actions"] + div');
+    await results.evaluate((element) => {
+      element.innerHTML = "<p>Type to search files.</p>";
+    });
+    expect(await shelf.getByText("Type to search files.").isVisible()).toBe(true);
+    await results.evaluate((element) => {
+      element.innerHTML = `
+        <div role="listbox">
+          <section role="group" aria-label="Recent">Opened file</section>
+          <section role="group" aria-label="Files">Matching file</section>
+        </div>
+        <section>Plans, mockups, and files you open will show up here.</section>
+        <button data-panel-new-tab-item aria-expanded="false">Show more</button>`;
+    });
+    for (const text of ["Opened file", "Plans, mockups, and files you open", "Show more"]) {
+      const element = shelf.getByText(text);
+      expect(await element.count()).toBe(1);
+      expect(await element.isVisible()).toBe(false);
+    }
+    expect(await shelf.getByText("Matching file").isVisible()).toBe(true);
+  } finally {
+    await page.close();
+  }
+});
+
+const CLS_TOUCH_NONE = ["touch", "none"].join("-");
+const CLS_SELECT_TEXT = ["select", "text"].join("-");
+const touchFeelHtml = `<!doctype html><html class="dark"><head>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    @layer theme, base, components, utilities;
+    @layer utilities { .${CLS_TOUCH_NONE} { touch-action: none; } .${CLS_SELECT_TEXT} { user-select: text; -webkit-user-select: text; } }
+  </style><style>${themeCss}</style>
+</head><body>
+  <button id="plain-btn" type="button">Action</button>
+  <button id="selectable-btn" type="button" class="${CLS_SELECT_TEXT}">Selectable button</button>
+  <button id="drag-handle" type="button" class="${CLS_TOUCH_NONE}">Handle</button>
+  <div role="tablist"><button id="tab-item" type="button" role="tab">Tab</button></div>
+  <div role="menu"><button id="menu-item" type="button" role="menuitem">Item</button></div>
+  <div data-message-column="">
+    <div data-markdown-preview=""><p id="prose-p">Text</p><pre><code id="code-el">x</code></pre></div>
+    <div class="bb-markdown-prose"><ul><li id="checklist-item" role="checkbox" aria-checked="false">Item</li></ul></div>
+  </div>
+  <input id="text-input" type="text" value="Editable" />
+  <textarea id="composer-textarea">Editable</textarea>
+  <div id="editable-div" contenteditable="true">Rich text</div>
+</body></html>`;
+
+test("applies tap highlight and layered touch-action/user-select on coarse pointer only", async () => {
+  const touchCtx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    colorScheme: "dark",
+    hasTouch: true,
+    isMobile: true,
+  });
+  const desktopCtx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    colorScheme: "dark",
+  });
+  try {
+    const touchPage = await touchCtx.newPage();
+    await touchPage.setContent(touchFeelHtml);
+    const touch = await touchPage.evaluate(() => {
+      const cs = (id: string) => getComputedStyle(document.getElementById(id)!);
+      return {
+        isCoarse: matchMedia("(pointer: coarse)").matches,
+        tapHighlight: getComputedStyle(document.documentElement).getPropertyValue(
+          "-webkit-tap-highlight-color",
+        ),
+        htmlTouchAction: getComputedStyle(document.documentElement).touchAction,
+        dragHandleTouch: cs("drag-handle").touchAction,
+        btnSelect: cs("plain-btn").userSelect,
+        tabSelect: cs("tab-item").userSelect,
+        menuSelect: cs("menu-item").userSelect,
+        selectableBtnSelect: cs("selectable-btn").userSelect,
+        checklistSelect: cs("checklist-item").userSelect,
+        proseSelect: cs("prose-p").userSelect,
+        codeSelect: cs("code-el").userSelect,
+        inputSelect: cs("text-input").userSelect,
+        textareaSelect: cs("composer-textarea").userSelect,
+        editableSelect: cs("editable-div").userSelect,
+      };
+    });
+    expect(touch).toEqual({
+      isCoarse: true,
+      tapHighlight: "rgba(0, 0, 0, 0)",
+      htmlTouchAction: "manipulation",
+      dragHandleTouch: "none",
+      btnSelect: "none",
+      tabSelect: "none",
+      menuSelect: "none",
+      selectableBtnSelect: "text",
+      checklistSelect: "auto",
+      proseSelect: "auto",
+      codeSelect: "auto",
+      inputSelect: "auto",
+      textareaSelect: "auto",
+      editableSelect: "auto",
+    });
+
+    const desktopPage = await desktopCtx.newPage();
+    await desktopPage.setContent(touchFeelHtml);
+    expect(
+      await desktopPage.evaluate(() => ({
+        isCoarse: matchMedia("(pointer: coarse)").matches,
+        isFine: matchMedia("(pointer: fine)").matches,
+        btnSelect: getComputedStyle(document.getElementById("plain-btn")!).userSelect,
+      })),
+    ).toEqual({ isCoarse: false, isFine: true, btnSelect: "auto" });
+  } finally {
+    await Promise.all([touchCtx.close(), desktopCtx.close()]);
+  }
+});

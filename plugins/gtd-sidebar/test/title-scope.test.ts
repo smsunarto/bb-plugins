@@ -5,8 +5,11 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, it, vi } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
-import { chromium, type Browser } from "playwright-core";
+import { pageCss } from "@bb-plugins/testing/page-css";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { compile } from "tailwindcss";
+import { BLOCKED_REASON_MAX } from "../lib/blocked-line.ts";
+import { mountPhoneDrawerStyle } from "../lib/phone-drawer-style.ts";
 import {
   EMPTY_QUEUE,
   CAPTAIN_RUNNING_PLUGINS,
@@ -272,8 +275,20 @@ const tailwind = await compile(
 
 describe("the chip on a laid-out row", () => {
   let browser: Browser;
+  let desktopPage: Page;
+  let phonePage: Page;
   beforeAll(async () => {
     browser = await chromium.launch();
+    desktopPage = await browser.newPage({
+      viewport: { width: 1440, height: 2400 },
+      deviceScaleFactor: 2,
+    });
+    phonePage = await browser.newPage({
+      viewport: { width: 390, height: 2400 },
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 2,
+    });
   });
   afterAll(() => browser?.close());
 
@@ -283,79 +298,73 @@ describe("the chip on a laid-out row", () => {
     const classes = [...html.matchAll(/class="([^"]*)"/g)].flatMap(([, names]) =>
       names!.replaceAll("&amp;", "&").split(/\s+/),
     );
-    const page = await browser.newPage({
-      viewport: { width: phone ? 390 : 1440, height: 2400 },
-      deviceScaleFactor: 2,
-    });
-    try {
-      await page.setContent(
-        `<style>${tailwind.build(classes)}\n${css}</style>
-         <div style="width:${width}px;height:2400px;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr)">${html}</div>`,
-      );
-      return await page.evaluate(() => {
-        const round = (value: number) => Math.round(value * 10) / 10;
-        const box = (element: Element | null) => {
-          if (element === null) return null;
-          const { left, top, width, height } = element.getBoundingClientRect();
-          return { left, top, width, height, right: left + width };
-        };
-        return Object.fromEntries(
-          Array.from(document.querySelectorAll("[data-gtd-row]"), (row) => {
-            const label = row.querySelector<HTMLElement>(".gtd-fading-text")!;
-            const chip = row.querySelector('[data-slot="scope-chip"]');
-            const scope = chip?.querySelector('[data-slot="single-line"]');
-            // A zero-size inline box stands on the text's baseline.
-            const baselineOf = (element: Element) => {
-              const mark = document.createElement("span");
-              mark.style.display = "inline-block";
-              element.prepend(mark);
-              const { bottom } = mark.getBoundingClientRect();
-              mark.remove();
-              return bottom;
-            };
-            const baseline = baselineOf(label);
-            const middle = (element: Element) => box(element)!.top + box(element)!.height / 2;
-            const at = (selector: string) => box(row.querySelector(selector));
-            // How far the chip stands clear of the nearest edge that would cut it.
-            const chipClearance = () => {
-              let room = Infinity;
-              if (!chip) return room;
-              for (let el = chip.parentElement; el; el = el.parentElement) {
-                if (getComputedStyle(el).overflowY === "visible") continue;
-                const [inner, clip] = [chip.getBoundingClientRect(), el.getBoundingClientRect()];
-                room = Math.min(room, inner.top - clip.top, clip.bottom - inner.bottom);
-              }
-              return room;
-            };
-            return [
-              row.getAttribute("data-gtd-row")!.replace("thr_", ""),
-              {
-                // What the chip must leave where it was.
-                fixed: {
-                  row: [box(row)!.top, box(row)!.height].map(round),
-                  baseline: round(baseline),
-                  start: round(box(chip ?? label)!.left),
-                  end: round(box(label)!.right),
-                  chevron: at("button.gtd-disclosure svg"),
-                  globe: at(".gtd-host-lead svg"),
-                  status: at(".gtd-status-slot"),
-                },
-                text: box(label)!,
-                textCut: label.scrollWidth > label.clientWidth,
-                chip: box(chip),
-                chipClearance: chipClearance(),
-                // The scope's box is trimmed to its capitals.
-                scopeOffCentre: scope ? round(middle(scope) - middle(chip!)) : null,
-                scopeRise: scope ? round(baseline - baselineOf(scope)) : null,
-                scopeCut: scope ? scope.scrollWidth > scope.clientWidth : false,
+    const page = phone ? phonePage : desktopPage;
+    await page.setViewportSize({ width: phone ? 390 : 1440, height: 2400 });
+    await page.setContent(
+      `<style>${tailwind.build(classes)}\n${css}</style>
+       <div style="width:${width}px;height:2400px;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr)">${html}</div>`,
+    );
+    return await page.evaluate(() => {
+      const round = (value: number) => Math.round(value * 10) / 10;
+      const box = (element: Element | null) => {
+        if (element === null) return null;
+        const { left, top, width, height } = element.getBoundingClientRect();
+        return { left, top, width, height, right: left + width };
+      };
+      return Object.fromEntries(
+        Array.from(document.querySelectorAll("[data-gtd-row]"), (row) => {
+          const label = row.querySelector<HTMLElement>(".gtd-fading-text")!;
+          const chip = row.querySelector('[data-slot="scope-chip"]');
+          const scope = chip?.querySelector('[data-slot="single-line"]');
+          // A zero-size inline box stands on the text's baseline.
+          const baselineOf = (element: Element) => {
+            const mark = document.createElement("span");
+            mark.style.display = "inline-block";
+            element.prepend(mark);
+            const { bottom } = mark.getBoundingClientRect();
+            mark.remove();
+            return bottom;
+          };
+          const baseline = baselineOf(label);
+          const middle = (element: Element) => box(element)!.top + box(element)!.height / 2;
+          const at = (selector: string) => box(row.querySelector(selector));
+          // How far the chip stands clear of the nearest edge that would cut it.
+          const chipClearance = () => {
+            let room = Infinity;
+            if (!chip) return room;
+            for (let el = chip.parentElement; el; el = el.parentElement) {
+              if (getComputedStyle(el).overflowY === "visible") continue;
+              const [inner, clip] = [chip.getBoundingClientRect(), el.getBoundingClientRect()];
+              room = Math.min(room, inner.top - clip.top, clip.bottom - inner.bottom);
+            }
+            return room;
+          };
+          return [
+            row.getAttribute("data-gtd-row")!.replace("thr_", ""),
+            {
+              // What the chip must leave where it was.
+              fixed: {
+                row: [box(row)!.top, box(row)!.height].map(round),
+                baseline: round(baseline),
+                start: round(box(chip ?? label)!.left),
+                end: round(box(label)!.right),
+                chevron: at("button.gtd-disclosure svg"),
+                globe: at(".gtd-host-lead svg"),
+                status: at(".gtd-status-slot"),
               },
-            ];
-          }),
-        );
-      });
-    } finally {
-      await page.close();
-    }
+              text: box(label)!,
+              textCut: label.scrollWidth > label.clientWidth,
+              chip: box(chip),
+              chipClearance: chipClearance(),
+              // The scope's box is trimmed to its capitals.
+              scopeOffCentre: scope ? round(middle(scope) - middle(chip!)) : null,
+              scopeRise: scope ? round(baseline - baselineOf(scope)) : null,
+              scopeCut: scope ? scope.scrollWidth > scope.clientWidth : false,
+            },
+          ];
+        }),
+      );
+    });
   }
 
   // Beside the rail, bb's narrowest sidebar (240px) leaves the list 181px.
@@ -389,4 +398,129 @@ describe("the chip on a laid-out row", () => {
     },
     30_000,
   );
+
+  it("cuts the longest blocked reason to the menu's width, with all of it in the tooltip", async () => {
+    const reason = "A long wait ".repeat(20).slice(0, BLOCKED_REASON_MAX);
+    const slot = renderSlot(
+      inbox,
+      {
+        activeThreadId: null,
+        activeProjectId: null,
+        isCompactViewport: false,
+        onNavigate() {},
+        experimental_scrollElement: document.body,
+      },
+      {
+        pluginId: "gtd-sidebar",
+        settings: {},
+        realtimeConnectionState: "connected",
+        sidebarThreads: {
+          status: "ready",
+          threads: [makeSidebarThread("thr_blocked")],
+          projects: makeSidebarProjects(),
+          sections: [],
+          experimental_archived: {
+            status: "ready",
+            hasNextPage: false,
+            isFetchingNextPage: false,
+            isFetchNextPageError: false,
+            fetchNextPage: async () => {},
+          },
+        },
+        rpc: {
+          listLifecycle: () => ({ rows: [] }),
+          listExpandedThreads: () => ({ threadIds: [] }),
+          listAutomationThreads: () => ({ threadIds: [] }),
+          listAutoSettle: () => ({ overrides: {} }),
+          listBlocked: () => ({ marks: [{ threadId: "thr_blocked", reason, markedAt: 1_000 }] }),
+          listGroups: () => ({ groups: [] }),
+          captains: () => ({ ids: [] }),
+          hiddenCaptains: () => ({ ids: [] }),
+          needsYou: () => ({}),
+        },
+        sdk: {
+          subscribe: () => () => {},
+          threads: { list: async () => [], queue: EMPTY_QUEUE },
+          hosts: { list: async () => [] },
+          plugins: { list: async () => ({ plugins: CAPTAIN_RUNNING_PLUGINS }) },
+          system: { config: async () => ({ primaryHostId: "local" }) },
+        },
+      } as never,
+    );
+    await waitFor(() => assert.ok(document.querySelector('[data-gtd-row="thr_blocked"]') !== null));
+    fireEvent.contextMenu(document.querySelector('[data-gtd-row="thr_blocked"] a')!, {
+      clientX: 5,
+      clientY: 5,
+    });
+    const menuEl = await waitFor(() => {
+      const el = document.querySelector('[role="menu"]');
+      assert.ok(el !== null);
+      return el;
+    });
+    const menu = menuEl.parentElement!.outerHTML;
+    slot.unmount();
+    const theme = readFileSync(
+      new URL("../../monokai/themes/bb-monokai.css", import.meta.url),
+      "utf8",
+    );
+    const menuCss = await pageCss(menu);
+    await desktopPage.setViewportSize({ width: 1440, height: 900 });
+    await desktopPage.setContent(
+      `<html class="dark"><style>${menuCss}\n${theme}</style><body>${menu}</body></html>`,
+    );
+    const drawn = await desktopPage.evaluate(() => {
+      const line = document.querySelector<HTMLElement>("[title]")!;
+      return {
+        menu: document.querySelector("[role=menu]")!.getBoundingClientRect().width,
+        cut: line.scrollWidth > line.clientWidth,
+        ellipsis: getComputedStyle(line).textOverflow,
+        tooltip: line.title,
+      };
+    });
+    assert.deepEqual(drawn, {
+      menu: 288,
+      cut: true,
+      ellipsis: "ellipsis",
+      tooltip: reason.trim(),
+    });
+  });
+
+  describe("phone drawer top reserve row", () => {
+    const controller = new AbortController();
+    mountPhoneDrawerStyle(document, controller.signal);
+    const drawerCss = document.querySelector("[data-gtd-phone-drawer-style]")!.textContent!;
+    controller.abort();
+    const OWN = '<div data-sidebar-header-slot><div data-bb-plugin="gtd-sidebar"></div></div>';
+    const drawer = ({ rail, own }: { rail: boolean; own: boolean }) => `
+      <style>${drawerCss}
+        [data-testid$="sidebar-top-reserve-row"] { display: flex; height: 48px; }
+        button { height: 32px; }
+      </style>
+      <div data-sidebar="panel" data-vaul-drawer-direction="left">
+        <div data-testid="${own ? "app" : "plugin"}-sidebar-top-reserve-row">${own ? OWN : ""}
+          <div><button aria-label="Go back"></button><button aria-label="Go forward"></button></div>
+        </div>
+        <div data-sidebar-navigation-placement="rail">
+          ${rail ? '<div><div data-bb-plugin="gtd-sidebar"><nav data-testid="app-nav-rail"></nav></div></div>' : ""}
+        </div>
+        <div data-testid="nav-rail-sidebar-body">List</div>
+      </div>`;
+
+    async function listTop(html: string, touch: boolean): Promise<number> {
+      const page = touch ? phonePage : desktopPage;
+      await page.setViewportSize({ width: 390, height: 800 });
+      await page.setContent(
+        `<!doctype html><meta name="viewport" content="width=device-width"><style>body { margin: 0; }</style>${html}`,
+      );
+      return (await page.getByTestId("nav-rail-sidebar-body").boundingBox())!.y;
+    }
+
+    it("starts another plugin's list where the thread list starts, and keeps bb's top row without rail or touch", async () => {
+      const own = await listTop(drawer({ rail: true, own: true }), true);
+      assert.equal(own, 0);
+      assert.equal(await listTop(drawer({ rail: true, own: false }), true), own);
+      assert.equal(await listTop(drawer({ rail: false, own: false }), true), 48);
+      assert.equal(await listTop(drawer({ rail: true, own: false }), false), 48);
+    });
+  });
 });

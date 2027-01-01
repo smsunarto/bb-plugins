@@ -236,34 +236,40 @@ describe("answering from the banner", () => {
     expect(await shownAnswer()).toBe(answer);
   });
 
-  describe.each([
+  test.each([
     [
       "the resolveAsk RPC",
       // bb answers a schema refusal with one generic message; the schema's own is below.
       () => "rpc input validation failed",
-      (s: Banner, raw: string) => s.resolve(raw),
+      (s: Banner, askId: string, raw: string) => s.resolve(raw, askId),
     ],
     [
       "bb captain ask resolve",
       (refusal: string) => refusal,
-      async (s: Banner, raw: string) => {
-        const r = await s.cli(["ask", "resolve", "a1", "--answer", raw]);
+      async (s: Banner, askId: string, raw: string) => {
+        const r = await s.cli(["ask", "resolve", askId, "--answer", raw]);
         if (r.exitCode !== 0) throw new Error(r.stderr);
       },
     ],
-  ] as const)("%s applies the answer rule", (_path, refused, send) => {
-    test.each(ANSWER_CASES)("$name", async (each) => {
-      const s = await bannerHost();
-      const sending = send(s, each.raw);
-      if ("stored" in each) {
-        await sending;
-        expect(await s.shownAnswer()).toBe(each.stored);
-        return;
+  ] as const)("%s applies the answer rule", async (_path, refused, send) => {
+    const s = await bannerHost();
+    for (const each of ANSWER_CASES) {
+      if ("refusal" in each) {
+        await expect(send(s, "a1", each.raw), each.name).rejects.toThrow(refused(each.refusal));
+        expect(await s.asks(), each.name).toMatchObject([{ key: "ask:a1", answer: null }]);
       }
-      await expect(sending).rejects.toThrow(refused(each.refusal));
-      expect(await s.asks()).toMatchObject([{ key: "ask:a1", answer: null }]);
-      expect(s.host.tasks.comments.some((c) => c.body.includes("Answered"))).toBe(false);
-    });
+    }
+    expect(s.host.tasks.comments.some((c) => c.body.includes("Answered"))).toBe(false);
+    let acceptedIndex = 0;
+    for (const each of ANSWER_CASES) {
+      if (!("stored" in each)) continue;
+      const askId = `a${acceptedIndex + 1}`;
+      if (acceptedIndex > 0)
+        expectCliOk(await s.openAsk(`Ask ${acceptedIndex}`, ["A", "B"], "Detail."));
+      await send(s, askId, each.raw);
+      expect(await s.shownAnswer(askId), each.name).toBe(each.stored);
+      acceptedIndex++;
+    }
   });
 
   test.each(ANSWER_CASES)(
@@ -437,28 +443,32 @@ describe("the sidebar's Needs you count", () => {
     const { host, captainId, blockCrew, needsYou, invalidations } = await bannerHost();
     await blockCrew(T2, "int_1");
     host.unlisted.add(captainId);
-    // The ask is known, the crew's question not yet.
-    expect(await needsYou()).toEqual({ [captainId]: 1 });
     const lists = () => host.sdkCalls("threads.list").length;
-    const hold = deferred();
-    const before = lists();
-    host.threadHolds.list = hold.promise;
-    await vi.waitFor(() => expect(lists()).toBe(before + 1), { timeout: 4_000 });
-    await host.emitThread("thread.active", { id: captainId, status: "active" });
-    host.threadHolds.list = null;
-    hold.resolve();
-    host.unlisted.delete(captainId);
-    await expectInvalidated(
-      invalidations,
-      crewTag(captainId),
-      () => vi.waitFor(() => expect(lists()).toBe(before + 2), { timeout: 4_000 }),
-      true,
-    );
-    expect(await needsYou()).toEqual({ [captainId]: 2 });
-    const known = lists();
-    await sleep(2_300);
-    expect(lists()).toBe(known);
-  }, 15_000);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      // The ask is known, the crew's question not yet.
+      expect(await needsYou()).toEqual({ [captainId]: 1 });
+      const hold = deferred();
+      const before = lists();
+      host.threadHolds.list = hold.promise;
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(lists()).toBe(before + 1);
+      await host.emitThread("thread.active", { id: captainId, status: "active" });
+      host.threadHolds.list = null;
+      hold.resolve();
+      host.unlisted.delete(captainId);
+      const beforeInv = invalidations().length;
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(lists()).toBe(before + 2);
+      expect(invalidations().slice(beforeInv)).toContain(crewTag(captainId));
+      expect(await needsYou()).toEqual({ [captainId]: 2 });
+      const known = lists();
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(lists()).toBe(known);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   test("a crew bb never lists is not read for more than a minute with nobody watching", async () => {
     const { host, captainId, needsYou, invalidations } = await bannerHost();
@@ -1009,8 +1019,8 @@ describe("crewRoster", () => {
   });
 });
 
-describe("zero-arg RPC inputs", () => {
-  test("ladders, captains, hiddenCaptains and homeProjects accept both {} and null, and reject unknown keys", async () => {
+describe("zero-arg RPC inputs and removed methods", () => {
+  test("ladders, captains, hiddenCaptains and homeProjects accept both {} and null, reject unknown keys, and removed icon RPCs return unknown_method", async () => {
     const { captainId, rpc } = await bannerHost();
     for (const method of ["ladders", "captains", "hiddenCaptains", "homeProjects"] as const) {
       expect(await rpc(method, null)).toEqual(await rpc(method, {}));
@@ -1020,16 +1030,12 @@ describe("zero-arg RPC inputs", () => {
     }
     expect(await rpc("captains", null)).toEqual({ ids: [captainId] });
     expect(await rpc("hiddenCaptains", null)).toEqual({ ids: [] });
+    await expect(rpc("captainIcons")).rejects.toMatchObject({ code: "unknown_method" });
+    await expect(rpc("setIcon", { captainId, icon: null })).rejects.toMatchObject({
+      code: "unknown_method",
+    });
+    expect(await rpc("captains")).toEqual({ ids: [captainId] });
   });
-});
-
-test("a page from before BBP-256 gets a plain error for the removed icon calls, and the next call works", async () => {
-  const { captainId, rpc } = await bannerHost();
-  await expect(rpc("captainIcons")).rejects.toMatchObject({ code: "unknown_method" });
-  await expect(rpc("setIcon", { captainId, icon: null })).rejects.toMatchObject({
-    code: "unknown_method",
-  });
-  expect(await rpc("captains")).toEqual({ ids: [captainId] });
 });
 
 describe("crewWatch disposal and stale context", () => {

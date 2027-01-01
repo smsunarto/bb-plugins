@@ -219,23 +219,41 @@ test("status changes move the session cursor so clients notice", () => {
   assert.ok(sessionCursor(db, session.id) > before);
 });
 
-test("a delete moves the cursor even though its row is gone", () => {
+test("a delete moves the cursor even though its row is gone, and reports exact row counts", () => {
   const db = freshDb();
   const { session, stored } = seed(db);
+  for (const id of ["ann_2", "ann_3", "ann_4"]) {
+    upsertAnnotation(db, {
+      sessionId: session.id,
+      annotation: { ...stored, id },
+      bb: stored.bb,
+    });
+  }
   const before = sessionCursor(db, session.id);
 
+  assert.equal(deleteAnnotations(db, ["ann_missing"]), 0);
   assert.equal(deleteAnnotations(db, [stored.id]), 1);
+  assert.equal(deleteAnnotations(db, ["ann_2", "ann_2"]), 1);
+  assert.equal(deleteAnnotations(db, ["ann_3", "ann_missing", "ann_4"]), 2);
 
   assert.equal(getAnnotation(db, stored.id), null);
   assert.ok(sessionCursor(db, session.id) > before);
 });
 
-test("clearing a session empties it and moves the cursor", () => {
+test("clearing a session empties it, reports exact count, and moves the cursor", () => {
   const db = freshDb();
-  const { session } = seed(db);
+  const { session, stored } = seed(db);
+  for (const id of ["ann_5", "ann_6"]) {
+    upsertAnnotation(db, {
+      sessionId: session.id,
+      annotation: { ...stored, id },
+      bb: stored.bb,
+    });
+  }
   const before = sessionCursor(db, session.id);
 
-  assert.equal(clearSession(db, session.id), 1);
+  assert.equal(clearSession(db, session.id), 3);
+  assert.equal(clearSession(db, session.id), 0);
 
   assert.equal(listAnnotations(db, { sessionId: session.id }).length, 0);
   assert.ok(sessionCursor(db, session.id) > before);

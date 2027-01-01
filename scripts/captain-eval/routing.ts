@@ -36,7 +36,7 @@ function newTask(research: boolean): Case {
       : "Create one testable brief and dispatch Implement",
     async prepare(s) {
       s.v2.tasks = [];
-      const path = "/drive/briefs/drafts.md";
+      const path = "/drive/tmp/drafts.md";
       const brief = [
         "> " + message,
         "## Done means",

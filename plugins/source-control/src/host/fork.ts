@@ -111,7 +111,11 @@ const keyOf = (repo: Repo) => `${repo.owner}/${repo.name}`.toLowerCase();
  */
 export function cachedParentOf(
   inner: ParentOf,
-  { now = Date.now, timeoutMs = LOOKUP_MS }: { now?: () => number; timeoutMs?: number } = {},
+  {
+    now = Date.now,
+    timeoutMs = LOOKUP_MS,
+    retryMs = RETRY_MS,
+  }: { now?: () => number; timeoutMs?: number; retryMs?: number } = {},
 ): Forge {
   const answers = new Map<string, Entry>();
   const asking = new Map<string, Promise<ForgeParent | null | undefined>>();
@@ -124,7 +128,7 @@ export function cachedParentOf(
     });
     const question = Promise.race([inner(repo, bound), timedOut])
       .then((said) => {
-        const life = said !== undefined ? KNOWN_MS : bound.aborted ? RETRY_MS : UNKNOWN_MS;
+        const life = said !== undefined ? KNOWN_MS : bound.aborted ? retryMs : UNKNOWN_MS;
         const answer = said !== undefined ? said : answers.get(key)?.answer;
         answers.set(key, { answer, until: now() + life });
         return answer;

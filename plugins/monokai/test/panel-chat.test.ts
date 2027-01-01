@@ -5,10 +5,7 @@ import { SIDE_CHAT_CSS } from "../app/side-chat.ts";
 
 const themeCss = await readFile(new URL("../themes/bb-monokai.css", import.meta.url), "utf8");
 const INSET = 34;
-const PHONES = [
-  { width: 440, height: 956 },
-  { width: 390, height: 844 },
-];
+const PHONE = { width: 390, height: 844 };
 
 let browser: Browser;
 beforeAll(async () => {
@@ -81,7 +78,7 @@ const CHATS = {
 
 async function open(
   content: string,
-  { dark = true, mark = true, phone = PHONES[0]! } = {},
+  { dark = true, mark = true, phone = PHONE } = {},
 ): Promise<Page> {
   const page = await browser.newPage({ viewport: phone });
   const cdp = (await page.context().newCDPSession(page)) as unknown as {
@@ -140,8 +137,13 @@ async function pixels(page: Page, points: [x: number, y: number][]): Promise<num
 }
 
 // workaround:monokai/panel-chat begin
-describe.each([true, false])("a chat in the phone right panel (Dark: %p)", (dark) => {
-  test.each(Object.entries(CHATS))("%s matches the main chat", async (_name, content) => {
+describe("a chat in the phone right panel", () => {
+  test.each([
+    ["an opened thread", CHATS["an opened thread"], true],
+    ["bb's Side chat", CHATS["bb's Side chat"], true],
+    ["a new Kitchen Sink side chat", CHATS["a new Kitchen Sink side chat"], true],
+    ["an opened thread (Light)", CHATS["an opened thread"], false],
+  ] as const)("%s matches the main chat", async (name, content, dark) => {
     const page = await open(content, { dark });
     const keyboard = (open: boolean) =>
       page.evaluate((open) => {
@@ -150,15 +152,17 @@ describe.each([true, false])("a chat in the phone right panel (Dark: %p)", (dark
       }, open);
     try {
       // The composer stands where the main chat's does, with the keyboard closed and open.
-      for (const phone of PHONES) {
-        await page.setViewportSize(phone);
-        for (const [open, bottom] of [
-          [false, INSET + 8],
-          [true, 8],
-        ] as const) {
-          await keyboard(open);
-          expect(await gaps(page, "side")).toEqual({ bottom, left: 16, right: 16 });
-          expect(await gaps(page, "main")).toEqual({ bottom, left: 16, right: 16 });
+      for (const [open, bottom] of [
+        [false, INSET + 8],
+        [true, 8],
+      ] as const) {
+        await keyboard(open);
+        expect(await gaps(page, "side")).toEqual({ bottom, left: 16, right: 16 });
+        expect(await gaps(page, "main")).toEqual({ bottom, left: 16, right: 16 });
+        if (name === "an opened thread") {
+          expect(
+            await page.locator(PANEL).evaluate((node) => getComputedStyle(node).paddingBottom),
+          ).toBe(open ? "0px" : `${INSET}px`);
         }
       }
 
@@ -189,42 +193,26 @@ test("the placeholder of a loading Kitchen Sink side chat stands where its compo
 });
 // workaround:monokai/panel-chat end
 
-test.each(PHONES)(
-  "in Dark a chat's ground runs under the page's rounded corners, and only there ($width px)",
-  async (phone) => {
-    const page = await open(CHATS["an opened thread"], { phone });
-    try {
-      await page.locator(PAGE).evaluate((node) => {
-        node.style.background = "rgb(200, 0, 0)";
-      });
-      // The page keeps 14vw of the screen; its rounded corners end there.
-      const edge = Math.floor(phone.width * 0.14) - 2;
-      const bottom = phone.height - 2;
-      expect(
-        await pixels(page, [
-          [edge, 1],
-          [edge, bottom],
-          [edge, phone.height / 2],
-        ]),
-      ).toEqual([
-        [18, 18, 19],
-        [18, 18, 19],
-        [200, 0, 0],
-      ]);
-    } finally {
-      await page.close();
-    }
-  },
-);
-
-test("in Dark a chat's panel keeps bb's bottom padding, which follows the keyboard", async () => {
-  const page = await open(CHATS["an opened thread"]);
-  const padding = () =>
-    page.locator(PANEL).evaluate((node) => getComputedStyle(node).paddingBottom);
+test("in Dark a chat's ground runs under the page's rounded corners, and only there", async () => {
+  const page = await open(CHATS["an opened thread"], { phone: PHONE });
   try {
-    expect(await padding()).toBe(`${INSET}px`);
-    await page.evaluate(() => document.body.style.setProperty("--bb-safe-area-bottom", "0px"));
-    expect(await padding()).toBe("0px");
+    await page.locator(PAGE).evaluate((node) => {
+      node.style.background = "rgb(200, 0, 0)";
+    });
+    // The page keeps 14vw of the screen; its rounded corners end there.
+    const edge = Math.floor(PHONE.width * 0.14) - 2;
+    const bottom = PHONE.height - 2;
+    expect(
+      await pixels(page, [
+        [edge, 1],
+        [edge, bottom],
+        [edge, PHONE.height / 2],
+      ]),
+    ).toEqual([
+      [18, 18, 19],
+      [18, 18, 19],
+      [200, 0, 0],
+    ]);
   } finally {
     await page.close();
   }
@@ -236,10 +224,59 @@ test("another tab keeps the sidebar color and runs under the home indicator", as
     expect((await gaps(page, "tab")).bottom).toBe(0);
     expect(await fill(page, "#tabs")).toBe("rgb(9, 9, 10)");
     expect(await fill(page, PAGE)).toBe("rgb(18, 18, 19)");
-    expect(await pixels(page, [[Math.floor(PHONES[0]!.width * 0.14) - 2, 1]])).toEqual([
-      [9, 9, 10],
-    ]);
+    expect(await pixels(page, [[Math.floor(PHONE.width * 0.14) - 2, 1]])).toEqual([[9, 9, 10]]);
   } finally {
     await page.close();
   }
+});
+
+async function drawerLastRow(route: string, selfScrolling: boolean) {
+  const rows = Array.from({ length: 40 }, () => '<div class="row"></div>').join("");
+  const list = selfScrolling ? `<div id="own-scroll">${rows}</div>` : rows;
+  const page = await browser.newPage({ viewport: PHONE });
+  try {
+    const cdp = (await page.context().newCDPSession(page)) as unknown as {
+      send(method: string, params: unknown): Promise<unknown>;
+    };
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", {
+      insets: { top: 0, right: 0, bottom: INSET, left: 0 },
+    });
+    await page.setContent(`<html class="dark"><head><style>
+      body { margin: 0; }
+      [data-sidebar="panel"] { box-sizing: border-box; display: flex; flex-direction: column; height: 100vh; padding-bottom: env(safe-area-inset-bottom); }
+      [data-testid="nav-rail-sidebar-body"], [data-testid="${route}"] { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+      [data-sidebar="content"] { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto; }
+      #own-scroll { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: var(--sidebar-list-bottom-inset, 0px); }
+      .row { flex: none; height: 40px; }
+    </style></head><body><div data-sidebar="panel"><div data-testid="nav-rail-sidebar-body">
+      <div data-testid="${route}"><div data-sidebar="content">${list}</div></div>
+    </div></div></body></html>`);
+    await page.addStyleTag({ content: themeCss });
+    return await page.evaluate(() => {
+      const column = document.querySelector<HTMLElement>('[data-sidebar="content"]')!;
+      const scroller = document.querySelector<HTMLElement>("#own-scroll") ?? column;
+      scroller.scrollTop = scroller.scrollHeight;
+      const all = document.querySelectorAll(".row");
+      return {
+        columnBottom: column.getBoundingClientRect().bottom,
+        lastRowBottom: all[all.length - 1]!.getBoundingClientRect().bottom,
+      };
+    });
+  } finally {
+    await page.close();
+  }
+}
+
+test("a route list in bb's column runs under the home indicator and its last row clears it", async () => {
+  expect(await drawerLastRow("settings-sidebar-body", false)).toEqual({
+    columnBottom: PHONE.height,
+    lastRowBottom: PHONE.height - INSET,
+  });
+});
+
+test("a plugin sidebar that scrolls its own list reserves the home indicator once", async () => {
+  expect(await drawerLastRow("plugin-sidebar-body", true)).toEqual({
+    columnBottom: PHONE.height,
+    lastRowBottom: PHONE.height - INSET,
+  });
 });

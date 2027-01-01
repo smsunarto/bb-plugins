@@ -51,9 +51,12 @@ declare global {
     mountBlock: (block: keyof typeof blocks, props: Props) => void;
   }
 }
-window.mountBlock = (block, props) =>
-  void renderSlot(
+let currentSlot: ReturnType<typeof renderSlot> | null = null;
+window.mountBlock = (block, props) => {
+  currentSlot?.unmount();
+  currentSlot = renderSlot(
     { component: Chat },
     { block, props },
     { pluginId: "genui", settings: { animations: true } },
   );
+};

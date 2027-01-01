@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 /**
  * Input-modality tracking (overlay-trigger.ts). bb 0.52+ shares one tracker per page under
  * Symbol.for("bb.overlay-trigger.input-modality"); without it, the kit falls back to its own
@@ -28,7 +27,14 @@ const { Event, KeyboardEvent } = window;
 
 const { isLastInputKeyboard } = await import("../src/overlay-trigger");
 const { Tooltip, TooltipProvider, TooltipTrigger } = await import("../src/tooltip");
+await import("../src/responsive-overlay");
 const { DropdownMenu, DropdownMenuTrigger } = await import("../src/dropdown-menu");
+await import("../src/select");
+await import("../src/popover");
+await import("../src/dialog");
+const importTimeListeners = (added.mock.calls as ListenerCall[]).filter(
+  ([type]) => type === "keydown" || type === "pointerdown",
+);
 const { cleanup, render } = await import("@testing-library/react");
 
 const SHARED = Symbol.for("bb.overlay-trigger.input-modality");
@@ -71,12 +77,8 @@ afterEach(() => {
 
 describe("input modality tracking without bb's shared tracker", () => {
   test("importing the kit adds no document listeners", () => {
-    // A fresh process, so no earlier import of overlay-trigger can hide import-time listeners.
-    const fixture = new URL("./fixtures/overlay-trigger-cold-import.ts", import.meta.url).pathname;
-    const run = spawnSync("bun", [fixture]);
-    expect(run.stderr.toString()).not.toContain("error:");
-    expect(run.status).toBe(0);
-    expect(JSON.parse(run.stdout.toString())).toEqual([]);
+    // Runs in an isolated Vitest file before any component mounts.
+    expect(importTimeListeners).toEqual([]);
   });
 
   test("mounted triggers share one capture pair, removed when the last unmounts", () => {

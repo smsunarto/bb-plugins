@@ -218,6 +218,15 @@ export function taskOwnersTables(db: Database) {
           [owner(captainId)],
         ).map((row) => row.ownerId),
       ),
+    /** Each task a Captain owns: its id and the key it had when it was recorded. */
+    ownedTaskKeys: (captainId: string): Map<string, string> =>
+      new Map(
+        all<{ id: string; key: string }>(
+          `SELECT linear_issue_id AS id, linear_issue_key AS key FROM task_owners
+           WHERE linear_issue_id IS NOT NULL AND linear_issue_key IS NOT NULL AND captain_id = ?`,
+          [owner(captainId)],
+        ).map(({ id, key }) => [id, key]),
+      ),
     /** Drop a Captain's ownership of a task; false when it had none. */
     releaseTaskOwner: (captainId: string, taskId: string): boolean =>
       run(

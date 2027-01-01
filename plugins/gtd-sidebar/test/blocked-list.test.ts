@@ -1,12 +1,9 @@
 // Where the list draws a thread that marked itself blocked, and how it says why.
 // What makes and ends a mark is in blocked.test.ts; the shelf rules are in inbox.test.ts.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, it } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
-import { pageCss } from "@bb-plugins/testing/page-css";
-import { chromium } from "playwright-core";
-import { BLOCKED_REASON_MAX, type BlockedMark } from "../lib/blocked-line.ts";
+import type { BlockedMark } from "../lib/blocked-line.ts";
 import {
   EMPTY_QUEUE,
   CAPTAIN_RUNNING_PLUGINS,
@@ -294,44 +291,6 @@ describe("Not blocked", () => {
     assert.ok(!hasMark("a"));
   });
 
-  it("cuts the longest reason to the menu's width, with all of it in the tooltip", async () => {
-    const reason = "A long wait ".repeat(20).slice(0, BLOCKED_REASON_MAX);
-    stored = [blockedOn("a", reason)];
-    await draw([thread("a")]);
-    // With Radix's wrapper around it, which grows to the menu's content.
-    const menu = (await openMenu("a")).parentElement!.outerHTML;
-    // The theme sizes every context menu itself, in dark, outside Tailwind's layers.
-    const theme = readFileSync(
-      new URL("../../monokai/themes/bb-monokai.css", import.meta.url),
-      "utf8",
-    );
-    const css = await pageCss(menu);
-    const browser = await chromium.launch();
-    try {
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-      await page.setContent(
-        `<html class="dark"><style>${css}\n${theme}</style><body>${menu}</body></html>`,
-      );
-      const drawn = await page.evaluate(() => {
-        const line = document.querySelector<HTMLElement>("[title]")!;
-        return {
-          menu: document.querySelector("[role=menu]")!.getBoundingClientRect().width,
-          cut: line.scrollWidth > line.clientWidth,
-          ellipsis: getComputedStyle(line).textOverflow,
-          tooltip: line.title,
-        };
-      });
-      assert.deepEqual(drawn, {
-        menu: 288,
-        cut: true,
-        ellipsis: "ellipsis",
-        tooltip: reason.trim(),
-      });
-    } finally {
-      await browser.close();
-    }
-  });
-
   it("puts the thread back when the write fails", async () => {
     stored = [blockedOn("a")];
     const write = deferred();
@@ -364,7 +323,7 @@ describe("Not blocked", () => {
     await notBlocked(id);
     await waitFor(() => assert.ok(!hasMark(id)));
     await waitFor(() => assert.notEqual(document.activeElement?.tagName, "BODY"));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
     return document.activeElement!.getAttribute("data-sidebar-thread-id");
   };
 

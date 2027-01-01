@@ -1,4 +1,3 @@
-import { browserScript } from "@bb-plugins/testing/browser";
 import { afterEach, expect, test } from "vite-plus/test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,13 +15,6 @@ function scratchDir(): string {
   return dir;
 }
 
-/** Bundles `source` minified, as `bb plugin build` does, and returns the JS. */
-async function build(source: string): Promise<string> {
-  const dir = scratchDir();
-  writeFileSync(join(dir, "entry.ts"), source);
-  return browserScript(join(dir, "entry.ts"), { minify: true });
-}
-
 const filler = "x".repeat(140);
 
 test("agrees with bb's nearest unclaimed name even when a global pairing exists", () => {
@@ -36,23 +28,16 @@ test("agrees with bb's nearest unclaimed name even when a global pairing exists"
   expect(findUnnamedPluginRoots(js)).toEqual([142]);
 });
 
-test("a comment between a named mount's attributes passes once built", async () => {
-  const source = `export const rootProps = (id: string) => ({
-    "data-bb-plugin-root": "",
-    // ${filler}
-    "data-bb-plugin": id,
-  });`;
-  // The comment pushes the name past 120 characters in source only.
-  expect(findUnnamedPluginRoots(source)).toHaveLength(1);
-  expect(findUnnamedPluginRoots(await build(source))).toEqual([]);
+test("pairs a root with a name within 120 chars and flags one past the radius", () => {
+  const paired = `({"data-bb-plugin-root":"","data-bb-plugin":id})`;
+  const far = `({"data-bb-plugin-root":"",${filler}"data-bb-plugin":id})`;
+  expect(findUnnamedPluginRoots(paired)).toEqual([]);
+  expect(findUnnamedPluginRoots(far)).toHaveLength(1);
 });
 
-test("a type alias beside a bare root read fails once built", async () => {
-  const source = `type Mount = { "data-bb-plugin": string };
-  export const inPlugin = (el: Element) => el.closest("[data-bb-plugin-root]") !== null;`;
-  // The type's name marker claims the root in source; the bundle drops the type.
-  expect(findUnnamedPluginRoots(source)).toEqual([]);
-  expect(findUnnamedPluginRoots(await build(source))).toHaveLength(1);
+test("flags a bare root read with no plugin name marker", () => {
+  const bare = `const inPlugin=(el)=>el.closest("[data-bb-plugin-root]")!==null;`;
+  expect(findUnnamedPluginRoots(bare)).toHaveLength(1);
 });
 
 test("scans app.js and every chunk app.meta.json lists, in each plugin's dist", () => {

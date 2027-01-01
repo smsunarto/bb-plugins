@@ -212,6 +212,8 @@ function stableCaptainIds(db: Database): void {
   rebuild(db, "captain_repos", CAPTAIN_REPOS);
   // Its ids are archived threads', which a pause for one must never outlive.
   db.exec("ALTER TABLE held_pauses RENAME COLUMN captain_id TO thread_id");
+  // Keyed by the Drive's own thread: a moved Captain starts its new Drive's 3-day grace fresh.
+  db.exec("ALTER TABLE drive_purges RENAME COLUMN captain_id TO thread_id");
   keyThreadRows(db);
   db.exec(INDEXES);
 }
@@ -494,6 +496,10 @@ const UNNUMBERED_TABLES = `
     attempts INTEGER NOT NULL DEFAULT 0,
     retry_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (captain_id, routine_id)
+  );
+  CREATE TABLE IF NOT EXISTS drive_purges (
+    captain_id TEXT PRIMARY KEY,
+    due_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS held_answer_comments (id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS held_comment_failures (

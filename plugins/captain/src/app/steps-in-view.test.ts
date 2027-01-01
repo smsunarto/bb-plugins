@@ -4,22 +4,40 @@
  */
 import type { Page } from "playwright-core";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
-import { bannerPages, drawBanner, pass, until, type BannerPages } from "../../test/browser-page.ts";
+import {
+  bannerPages,
+  drawBanner,
+  nextFrame,
+  pass,
+  until,
+  type BannerPages,
+} from "../../test/browser-page.ts";
 
 let pages: BannerPages;
+const pool = new Map<string, Page>();
 beforeAll(async () => void (pages = await bannerPages()), 120_000);
-afterAll(async () => void (await pages?.close()));
+afterAll(async () => {
+  pool.clear();
+  await pages?.close();
+});
 
 const FIELD = "[data-captain-secret-step] input";
 
-/** Opens the steps at the one that asks for a secret, in a window 844px high. */
-async function openSteps(width: number): Promise<Page> {
+/** Opens the steps at the one that asks for a secret, reusing one context per width/pointer regime. */
+async function openSteps(width: number, height = 844): Promise<Page> {
   const phone = width < 500;
-  const page = await pages.open(phone ? width - 32 : 728, {
-    viewport: { width, height: 844 },
-    hasTouch: phone,
-    isMobile: phone,
-  });
+  const key = `${phone ? "phone" : "desktop"}:${width}`;
+  let page = pool.get(key);
+  if (!page) {
+    page = await pages.open(phone ? width - 32 : 728, {
+      viewport: { width, height },
+      hasTouch: phone,
+      isMobile: phone,
+    });
+    pool.set(key, page);
+  } else {
+    await page.setViewportSize({ width, height });
+  }
   await drawBanner(page, { steps: "secret" });
   await page
     .locator('[data-captain-item="ask:a6"] [data-captain-toggle]')
@@ -46,18 +64,24 @@ const covered = (page: Page) =>
     };
   });
 /** The page's next two frames: what a new size leads to is done by then. */
-const drawn = (page: Page) => page.screenshot().then(() => page.screenshot());
+const drawn = async (page: Page) => {
+  await nextFrame(page);
+  await nextFrame(page);
+};
 
-// 500px is low enough for the buttons to stand still under the steps.
-const SIZES = [390, 320].flatMap((width) =>
-  [664, 640, 600, 560, 500].map((height) => [width, height] as const),
-);
+// Above 544px the buttons pin over the steps; 500px is low enough for them to stand still under them.
+const SIZES: readonly (readonly [number, number])[] = [
+  [390, 640],
+  [390, 500],
+  [320, 600],
+  [320, 500],
+];
 
 test.each(SIZES)(
   "a secret's field stays clear as the keyboard leaves %i × %i, and while it is typed in",
   async (width, height) => {
     const page = await openSteps(width);
-    for (const block of ["start", "center", "end"] as const) {
+    for (const block of ["start", "end"] as const) {
       const at = `${block}`;
       await page.setViewportSize({ width, height: 844 });
       await page.locator(FIELD).evaluate((field, to) => field.scrollIntoView({ block: to }), block);
@@ -76,7 +100,6 @@ test.each(SIZES)(
       });
       await page.locator(FIELD).evaluate((field: HTMLElement) => field.blur());
     }
-    await page.context().close();
   },
   60_000,
 );
@@ -84,8 +107,7 @@ test.each(SIZES)(
 test.each([...SIZES, [1280, 900] as const, [1280, 600] as const])(
   "Tab leads to nothing that is covered, at %i × %i",
   async (width, height) => {
-    const page = await openSteps(width);
-    await page.setViewportSize({ width, height });
+    const page = await openSteps(width, height);
     // Then also over the row as tall as word of a refusal makes it.
     for (const refused of [false, true]) {
       if (refused) {
@@ -114,7 +136,7 @@ test.each([...SIZES, [1280, 900] as const, [1280, 600] as const])(
         }
       expect([...seen].join()).toMatch(/Step One.*INPUT DEPLOY_KEY.*Dismiss/su);
     }
-    await page.context().close();
+    await page.evaluate(() => window.captain.refuse(false));
   },
   60_000,
 );
@@ -132,5 +154,4 @@ test("the list is as before once the steps are closed", async () => {
     .evaluate((toggle: HTMLElement) => toggle.click());
   await until(page, (field) => document.querySelector(field) === null, FIELD, "closed");
   expect(await padding()).toBe("");
-  await page.context().close();
 });

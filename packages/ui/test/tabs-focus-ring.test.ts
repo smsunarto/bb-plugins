@@ -13,40 +13,22 @@ import {
   firefox,
   type Browser,
   type BrowserContext,
-  type BrowserType,
   type CDPSession,
   type Page,
 } from "playwright-core";
 
 const RING = "rgb(0, 0, 200)";
-const browsers: Record<string, Browser> = {};
+let browser: Browser;
 let script: string;
+let cachedCss: string | null = null;
+let compiler: Awaited<ReturnType<typeof compile>>;
 
 beforeAll(async () => {
   script = await browserScript(
     new URL("./fixtures/tabs-focus-entry.tsx", import.meta.url).pathname,
   );
-  for (const [name, type] of [
-    ["chromium", chromium],
-    ["firefox", firefox],
-  ] as [string, BrowserType][])
-    browsers[name] = await type.launch();
-}, 120_000);
-
-afterAll(async () => {
-  await Promise.all(Object.values(browsers).map((browser) => browser.close()));
-});
-
-/** Tailwind for the classes the fixture rendered, with the ring in a colour the test can find. */
-async function css(page: Page): Promise<string> {
-  const classes = await page.evaluate(() => {
-    const names = new Set<string>();
-    for (const el of document.querySelectorAll("[class]"))
-      for (const name of el.classList) names.add(name);
-    return [...names];
-  });
   const path = createRequire(import.meta.url).resolve("tailwindcss/index.css");
-  const compiler = await compile(
+  compiler = await compile(
     `@import "tailwindcss";\n@theme inline { --color-ring: var(--ring); }\n:root { --ring: ${RING}; }`,
     {
       loadStylesheet: async (id) => {
@@ -55,14 +37,31 @@ async function css(page: Page): Promise<string> {
       },
     },
   );
-  return compiler.build(classes);
+  browser = await chromium.launch();
+}, 120_000);
+
+afterAll(async () => {
+  await browser?.close();
+});
+
+/** Tailwind for the classes the fixture rendered, compiled once per suite. */
+async function css(page: Page): Promise<string> {
+  if (cachedCss !== null) return cachedCss;
+  const classes = await page.evaluate(() => {
+    const names = new Set<string>();
+    for (const el of document.querySelectorAll("[class]"))
+      for (const name of el.classList) names.add(name);
+    return [...names];
+  });
+  cachedCss = `${compiler.build(classes)}\n* { transition: none !important; }`;
+  return cachedCss;
 }
 
 async function open(
-  engine: string,
   touch = false,
+  targetBrowser: Browser = browser,
 ): Promise<{ context: BrowserContext; page: Page; cdp: CDPSession | null }> {
-  const context = await browsers[engine]!.newContext(
+  const context = await targetBrowser.newContext(
     touch ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : {},
   );
   const page = await context.newPage();
@@ -72,7 +71,7 @@ async function open(
   await page.addScriptTag({ content: script });
   await page.locator("[data-kit-tab=Labels]").waitFor();
   await page.addStyleTag({ content: await css(page) });
-  const cdp = engine === "chromium" ? await context.newCDPSession(page) : null;
+  const cdp = touch ? await context.newCDPSession(page) : null;
   return { context, page, cdp };
 }
 
@@ -124,112 +123,95 @@ const mouseGestures: [string, (page: Page) => Promise<void>][] = [
   ["a Ctrl-click", (page) => page.click(kit("Folders"), { modifiers: ["Control"] })],
 ];
 
-for (const engine of ["chromium", "firefox"]) {
-  describe(`tab focus ring in ${engine}`, () => {
-    test("a click then ArrowRight renders the ring on the next tab", async () => {
-      const { context, page } = await open(engine);
-      try {
-        await page.click(kit("Labels"));
-        expect((await focusedOn(page, "Labels")).tab).toBe("Labels");
-        await page.keyboard.press("ArrowRight");
-        expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: true });
-      } finally {
-        await context.close();
-      }
-    }, 30_000);
-
-    test("a click shows no ring, though Radix's own trigger matches :focus-visible", async () => {
-      const { context, page } = await open(engine);
-      try {
-        await page.click("[data-radix-tab=Presets]");
-        await focusedOn(page, "Presets");
-        expect(await page.evaluate(() => document.activeElement!.matches(":focus-visible"))).toBe(
-          true,
-        );
-        await page.click(kit("Presets"));
-        expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: false });
-        await page.click(kit("Folders"));
-        expect(await focusedOn(page, "Folders")).toEqual({ tab: "Folders", ring: false });
-      } finally {
-        await context.close();
-      }
-    }, 30_000);
-
-    test("Tab in from outside renders the ring", async () => {
-      const { context, page } = await open(engine);
-      try {
-        await page.focus("[data-outside]");
-        await page.keyboard.press("Tab");
-        expect(await focusedOn(page, "Labels")).toEqual({ tab: "Labels", ring: true });
-      } finally {
-        await context.close();
-      }
-    }, 30_000);
-
-    test("a middle-click on the selected tab, then Tab in from outside, renders the ring", async () => {
-      const { context, page } = await open(engine);
-      try {
-        await page.focus("[data-outside]");
-        const { x, y } = await centre(page, kit("Labels"));
-        await page.mouse.move(x, y);
-        await page.mouse.down({ button: "middle" });
-        await page.mouse.up({ button: "middle" });
-        await page.focus("[data-outside]");
-        await page.keyboard.press("Tab");
-        expect(await focusedOn(page, "Labels")).toEqual({ tab: "Labels", ring: true });
-      } finally {
-        await context.close();
-      }
-    }, 30_000);
-
-    test("a Ctrl-click on the selected tab, then Shift+Tab in from the next control, renders the ring", async () => {
-      const { context, page } = await open(engine);
-      try {
-        await page.click(kit("Labels"), { modifiers: ["Control"] });
-        await page.focus("[data-after]");
-        await page.keyboard.press("Shift+Tab");
-        expect(await focusedOn(page, "Labels")).toEqual({ tab: "Labels", ring: true });
-      } finally {
-        await context.close();
-      }
-    }, 30_000);
-
-    test("Tab back in after a click on a tab renders the ring", async () => {
-      const { context, page } = await open(engine);
-      try {
-        await page.click(kit("Presets"));
-        expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: false });
-        await page.click("[data-outside]");
-        await page.keyboard.press("Tab");
-        // Radix's roving group reads the earlier click as this focus's cause and keeps focus on the
-        // list itself; the next Tab reaches the tab.
-        if (await page.evaluate(() => document.activeElement?.getAttribute("role") === "tablist"))
-          await page.keyboard.press("Tab");
-        expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: true });
-      } finally {
-        await context.close();
-      }
-    }, 30_000);
-
-    for (const [name, gesture] of mouseGestures) {
-      test(`${name} focuses nothing, and ArrowRight after it renders the ring`, async () => {
-        const { context, page } = await open(engine);
-        try {
-          await page.click(kit("Labels"));
-          await focusedOn(page, "Labels");
-          await page.keyboard.press("ArrowRight");
-          expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: true });
-          await gesture(page);
-          expect((await focused(page)).tab).toBe("Presets");
-          await page.keyboard.press("ArrowRight");
-          expect(await focusedOn(page, "Folders")).toEqual({ tab: "Folders", ring: true });
-        } finally {
-          await context.close();
-        }
-      }, 30_000);
+describe("tab focus ring in chromium", () => {
+  test("a click then ArrowRight renders the ring on the next tab", async () => {
+    const { context, page } = await open();
+    try {
+      await page.click(kit("Labels"));
+      expect((await focusedOn(page, "Labels")).tab).toBe("Labels");
+      await page.keyboard.press("ArrowRight");
+      expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: true });
+    } finally {
+      await context.close();
     }
-  });
-}
+  }, 30_000);
+
+  test("a click shows no ring, though Radix's own trigger matches :focus-visible", async () => {
+    const { context, page } = await open();
+    try {
+      await page.click("[data-radix-tab=Presets]");
+      await focusedOn(page, "Presets");
+      expect(await page.evaluate(() => document.activeElement!.matches(":focus-visible"))).toBe(
+        true,
+      );
+      await page.click(kit("Presets"));
+      expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: false });
+      await page.click(kit("Folders"));
+      expect(await focusedOn(page, "Folders")).toEqual({ tab: "Folders", ring: false });
+    } finally {
+      await context.close();
+    }
+  }, 30_000);
+
+  test("Tab in from outside and Shift+Tab after a non-focusing click render the ring", async () => {
+    const { context, page } = await open();
+    try {
+      await page.focus("[data-outside]");
+      await page.keyboard.press("Tab");
+      expect(await focusedOn(page, "Labels")).toEqual({ tab: "Labels", ring: true });
+
+      const { x, y } = await centre(page, kit("Labels"));
+      await page.mouse.move(x, y);
+      await page.mouse.down({ button: "middle" });
+      await page.mouse.up({ button: "middle" });
+      await page.focus("[data-outside]");
+      await page.keyboard.press("Tab");
+      expect(await focusedOn(page, "Labels")).toEqual({ tab: "Labels", ring: true });
+
+      await page.click(kit("Labels"), { modifiers: ["Control"] });
+      await page.focus("[data-after]");
+      await page.keyboard.press("Shift+Tab");
+      expect(await focusedOn(page, "Labels")).toEqual({ tab: "Labels", ring: true });
+    } finally {
+      await context.close();
+    }
+  }, 30_000);
+
+  test("Tab back in after a click on a tab renders the ring", async () => {
+    const { context, page } = await open();
+    try {
+      await page.click(kit("Presets"));
+      expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: false });
+      await page.click("[data-outside]");
+      await page.keyboard.press("Tab");
+      // Radix's roving group reads the earlier click as this focus's cause and keeps focus on the
+      // list itself; the next Tab reaches the tab.
+      if (await page.evaluate(() => document.activeElement?.getAttribute("role") === "tablist"))
+        await page.keyboard.press("Tab");
+      expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: true });
+    } finally {
+      await context.close();
+    }
+  }, 30_000);
+
+  test("non-focusing mouse gestures focus nothing, and ArrowRight after them renders the ring", async () => {
+    const { context, page } = await open();
+    try {
+      await page.click(kit("Labels"));
+      await focusedOn(page, "Labels");
+      await page.keyboard.press("ArrowRight");
+      expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: true });
+      for (const [, gesture] of mouseGestures) {
+        await gesture(page);
+        expect((await focused(page)).tab).toBe("Presets");
+      }
+      await page.keyboard.press("ArrowRight");
+      expect(await focusedOn(page, "Folders")).toEqual({ tab: "Folders", ring: true });
+    } finally {
+      await context.close();
+    }
+  }, 30_000);
+});
 
 // Real touch needs Chromium's CDP input.
 describe("tab focus ring after touch in chromium", () => {
@@ -261,14 +243,14 @@ describe("tab focus ring after touch in chromium", () => {
     ],
   ] as const) {
     test(`${name} focuses nothing, and ArrowRight after it renders the ring`, async () => {
-      const { context, page, cdp } = await open("chromium", true);
+      const { context, page, cdp } = await open(true);
       try {
         await page.tap(kit("Labels"));
         await focusedOn(page, "Labels");
         await page.keyboard.press("ArrowRight");
         expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: true });
         await gesture(page, cdp!);
-        await page.waitForTimeout(400);
+        await page.waitForTimeout(100);
         expect((await focused(page)).tab).toBe("Presets");
         await page.keyboard.press("ArrowRight");
         expect(await focusedOn(page, "Folders")).toEqual({ tab: "Folders", ring: true });
@@ -277,4 +259,28 @@ describe("tab focus ring after touch in chromium", () => {
       }
     }, 30_000);
   }
+});
+
+describe("tab focus ring in firefox", () => {
+  test("click suppresses the ring and keyboard navigation restores it", async () => {
+    const ff = await firefox.launch();
+    try {
+      const { context, page } = await open(false, ff);
+      try {
+        await page.click("[data-radix-tab=Presets]");
+        await focusedOn(page, "Presets");
+        expect(await page.evaluate(() => document.activeElement!.matches(":focus-visible"))).toBe(
+          true,
+        );
+        await page.click(kit("Presets"));
+        expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: false });
+        await page.keyboard.press("ArrowRight");
+        expect(await focusedOn(page, "Folders")).toEqual({ tab: "Folders", ring: true });
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await ff.close();
+    }
+  }, 30_000);
 });

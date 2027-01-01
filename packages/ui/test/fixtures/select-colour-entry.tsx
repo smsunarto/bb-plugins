@@ -1,4 +1,4 @@
-// Browser fixture for select-colour.test.ts: the kit's select with and without a value, plain and
+// Browser fixture for spinner-box.test.ts: the kit's select with and without a value, plain and
 // with a caller's own colour.
 import { createRoot } from "react-dom/client";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../src/select";

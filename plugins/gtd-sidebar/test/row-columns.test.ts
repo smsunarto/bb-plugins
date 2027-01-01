@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, it } from "vite-plus/test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { compile } from "tailwindcss";
 import {
   EMPTY_QUEUE,
@@ -163,6 +163,8 @@ interface Options {
   captainsPlaced?: boolean;
   /** False holds the answer that says whose a settled child is. */
   settledKnown?: boolean;
+  /** Sweep elementFromPoint around each chevron to measure its clipped touch hit area. */
+  measureTarget?: boolean;
 }
 
 const held = () => new Promise<never>(() => {});
@@ -323,98 +325,110 @@ interface Measured {
 }
 
 let browser: Browser;
+let desktopPage: Page;
+let phonePage: Page;
+let desktopTouchPage: Page;
 beforeAll(async () => {
   browser = await chromium.launch();
+  desktopPage = await (
+    await browser.newContext({ viewport: { width: 1440, height: 6000 } })
+  ).newPage();
+  phonePage = await (
+    await browser.newContext({
+      viewport: { width: 390, height: 6000 },
+      hasTouch: true,
+      isMobile: true,
+    })
+  ).newPage();
+  desktopTouchPage = await (
+    await browser.newContext({
+      viewport: { width: 1440, height: 6000 },
+      hasTouch: true,
+      isMobile: false,
+    })
+  ).newPage();
 });
 afterAll(() => browser?.close());
 
 async function measure(options: Options): Promise<Measured> {
   const html = await drawn(options);
-  const context = await browser.newContext({
-    viewport: options.phone ? { width: 390, height: 6000 } : { width: 1440, height: 6000 },
-    hasTouch: options.phone || options.touch === true,
-    isMobile: options.phone,
-  });
-  try {
-    const page = await context.newPage();
-    await page.setContent(
-      `<meta name="viewport" content="width=device-width"><style>${styles(html)}</style>
-       <div style="width:320px;height:6000px;display:flex">${html}</div>`,
-    );
-    return await page.evaluate(() => {
-      const edge = document
-        .querySelector("[data-gtd-thread-content]")!
-        .getBoundingClientRect().left;
-      const left = (element: Element | null | undefined) =>
-        element ? element.getBoundingClientRect().left - edge : null;
-      const middle = (element: Element | null | undefined) =>
-        element ? left(element)! + element.getBoundingClientRect().width / 2 : null;
-      const rows: Record<string, Edges> = {};
-      for (const row of document.querySelectorAll("[data-gtd-row]")) {
-        const button = row.querySelector("button.gtd-disclosure");
-        const glyph = button?.querySelector("svg");
-        const chevron = glyph?.getBoundingClientRect();
-        const box = button?.getBoundingClientRect();
-        const hits = (x: number, y: number) =>
-          document.elementFromPoint(x, y)?.closest("button") === button;
-        const reach = (from: number, count: number, hit: (at: number) => boolean) =>
-          Array.from({ length: count }, (_, step) => Math.round(from) + step).filter(hit);
-        const tapped = box && {
-          x: reach(edge - 20, 160, (x) => hits(x, box.top + box.height / 2)),
-          y: reach(box.top - 10, box.height + 20, (y) => hits(box.left + box.width / 2, y)),
-        };
-        const globe = row.querySelector(".gtd-host-lead svg");
-        const title = left(row.querySelector(".gtd-fading-text"));
-        const guide = left(
-          document
-            .getElementById(button?.getAttribute("aria-controls") ?? "")
-            ?.querySelector(".gtd-tree-line:last-child"),
-        );
-        rows[row.getAttribute("data-gtd-row")!.replace("thr_", "")] = {
-          chevron: middle(glyph),
-          gap: chevron ? (left(globe) ?? title)! - (chevron.right - edge) : null,
-          guide,
-          ring:
-            box && chevron
-              ? { left: chevron.left - box.left, right: box.right - chevron.right }
-              : null,
-          target: tapped
-            ? {
-                left: tapped.x[0]! - edge,
-                right: tapped.x.at(-1)! + 1 - edge,
-                height: tapped.y.length,
-              }
+  const page = options.phone ? phonePage : options.touch ? desktopTouchPage : desktopPage;
+  await page.setContent(
+    `<meta name="viewport" content="width=device-width"><style>${styles(html)}</style>
+     <div style="width:320px;height:6000px;display:flex">${html}</div>`,
+  );
+  return await page.evaluate((measureTarget) => {
+    const edge = document.querySelector("[data-gtd-thread-content]")!.getBoundingClientRect().left;
+    const left = (element: Element | null | undefined) =>
+      element ? element.getBoundingClientRect().left - edge : null;
+    const middle = (element: Element | null | undefined) =>
+      element ? left(element)! + element.getBoundingClientRect().width / 2 : null;
+    const rows: Record<string, Edges> = {};
+    for (const row of document.querySelectorAll("[data-gtd-row]")) {
+      const button = row.querySelector("button.gtd-disclosure");
+      const glyph = button?.querySelector("svg");
+      const chevron = glyph?.getBoundingClientRect();
+      const box = button?.getBoundingClientRect();
+      const hits = (x: number, y: number) =>
+        document.elementFromPoint(x, y)?.closest("button") === button;
+      const reach = (from: number, count: number, hit: (at: number) => boolean) =>
+        Array.from({ length: count }, (_, step) => Math.round(from) + step).filter(hit);
+      const tapped =
+        measureTarget && box
+          ? {
+              x: reach(edge - 20, 160, (x) => hits(x, box.top + box.height / 2)),
+              y: reach(box.top - 10, box.height + 20, (y) => hits(box.left + box.width / 2, y)),
+            }
+          : null;
+      const globe = row.querySelector(".gtd-host-lead svg");
+      const title = left(row.querySelector(".gtd-fading-text"));
+      const guide = left(
+        document
+          .getElementById(button?.getAttribute("aria-controls") ?? "")
+          ?.querySelector(".gtd-tree-line:last-child"),
+      );
+      rows[row.getAttribute("data-gtd-row")!.replace("thr_", "")] = {
+        chevron: middle(glyph),
+        gap: chevron ? (left(globe) ?? title)! - (chevron.right - edge) : null,
+        guide,
+        ring:
+          box && chevron
+            ? { left: chevron.left - box.left, right: box.right - chevron.right }
             : null,
-          globe: middle(globe),
-          title,
-        };
-      }
-      const loading: Record<string, number[]> = {};
-      const waiting: Record<string, number> = {};
-      for (const bar of document.querySelectorAll(".gtd-shimmer-row > *")) {
-        const section = bar.closest("section")?.getAttribute("aria-label") ?? "";
-        (loading[section] ??= []).push(left(bar)!);
-        const row = bar.closest("[data-gtd-row]")?.getAttribute("data-gtd-row");
-        if (row) waiting[row.replace("thr_", "")] = left(bar)!;
-      }
-      return {
-        rows,
-        loading,
-        waiting,
-        folderIcons: [...document.querySelectorAll("span.gtd-project-group-icon svg")].map((icon) =>
-          middle(icon)!,
-        ),
-        folderNames: [...document.querySelectorAll(".gtd-project-group-name")].map((name) =>
-          left(name)!,
-        ),
-        shelvedDivider: left(
-          document.querySelector("[data-gtd-shelved-group] .gtd-project-group-toggle > span"),
-        ),
+        target: tapped
+          ? {
+              left: tapped.x[0]! - edge,
+              right: tapped.x.at(-1)! + 1 - edge,
+              height: tapped.y.length,
+            }
+          : null,
+        globe: middle(globe),
+        title,
       };
-    });
-  } finally {
-    await context.close();
-  }
+    }
+    const loading: Record<string, number[]> = {};
+    const waiting: Record<string, number> = {};
+    for (const bar of document.querySelectorAll(".gtd-shimmer-row > *")) {
+      const section = bar.closest("section")?.getAttribute("aria-label") ?? "";
+      (loading[section] ??= []).push(left(bar)!);
+      const row = bar.closest("[data-gtd-row]")?.getAttribute("data-gtd-row");
+      if (row) waiting[row.replace("thr_", "")] = left(bar)!;
+    }
+    return {
+      rows,
+      loading,
+      waiting,
+      folderIcons: [...document.querySelectorAll("span.gtd-project-group-icon svg")].map((icon) =>
+        middle(icon)!,
+      ),
+      folderNames: [...document.querySelectorAll(".gtd-project-group-name")].map((name) =>
+        left(name)!,
+      ),
+      shelvedDivider: left(
+        document.querySelector("[data-gtd-shelved-group] .gtd-project-group-toggle > span"),
+      ),
+    };
+  }, Boolean(options.measureTarget));
 }
 
 beforeEach(() => {
@@ -440,9 +454,21 @@ const LAYOUTS = [
 describe.each(LAYOUTS)("row columns: $name", ({ phone, grouped, folder, names, icon, title }) => {
   /** Where a loose row on a parked shelf starts: at the folders' names, if there are folders. */
   const loose = grouped ? names : title;
+  let cachedDefault: Measured | null = null;
+  async function defaultMeasured(): Promise<Measured> {
+    if (!cachedDefault) {
+      localStorage.clear();
+      disposeCaptainAvailability();
+      cachedDefault = await measure({ phone, grouped });
+      cleanup();
+      disposeCaptainAvailability();
+      localStorage.clear();
+    }
+    return cachedDefault;
+  }
 
   it("starts each root's title in its section's one column", async () => {
-    const { rows, folderIcons, folderNames, shelvedDivider } = await measure({ phone, grouped });
+    const { rows, folderIcons, folderNames, shelvedDivider } = await defaultMeasured();
     const titles = (ids: string[]) => Object.fromEntries(ids.map((id) => [id, rows[id]!.title]));
     const all = (ids: string[], at: number) => Object.fromEntries(ids.map((id) => [id, at]));
 
@@ -491,7 +517,7 @@ describe.each(LAYOUTS)("row columns: $name", ({ phone, grouped, folder, names, i
   }, 30_000);
 
   it("centers each root's chevron under the folders, or in the icon column behind them", async () => {
-    const { rows } = await measure({ phone, grouped });
+    const { rows } = await defaultMeasured();
     const chevrons = Object.fromEntries(
       Object.entries(rows)
         .filter(([id, row]) => row.chevron !== null && !/crew|child/.test(id))
@@ -522,7 +548,7 @@ describe.each(LAYOUTS)("row columns: $name", ({ phone, grouped, folder, names, i
   }, 30_000);
 
   it("steps a family in under its parent, with one column for its globes, chevrons and line", async () => {
-    const { rows } = await measure({ phone, grouped });
+    const { rows } = await defaultMeasured();
     const parentOf = new Map(
       THREADS.flatMap(({ id, parentThreadId }) =>
         parentThreadId ? [[id.replace("thr_", ""), parentThreadId.replace("thr_", "")]] : [],
@@ -547,7 +573,7 @@ describe.each(LAYOUTS)("row columns: $name", ({ phone, grouped, folder, names, i
   }, 30_000);
 
   it("leaves no empty slot after any chevron, on every shelf and at every depth", async () => {
-    const { rows } = await measure({ phone, grouped });
+    const { rows } = await defaultMeasured();
     const parents = Object.entries(rows).filter(([, { chevron }]) => chevron !== null);
     assert.deepEqual(
       parents.map(([id]) => `thr_${id}`).sort(),
@@ -612,7 +638,7 @@ describe.each(LAYOUTS)("row columns: $name", ({ phone, grouped, folder, names, i
   }, 30_000);
 
   it("gives a finger 44px on each chevron and leaves the title to the row", async () => {
-    const { rows } = await measure({ phone, grouped, touch: true });
+    const { rows } = await measure({ phone, grouped, touch: true, measureTarget: true });
     for (const [id, { target, title: start, chevron, globe }] of Object.entries(rows)) {
       if (target === null) continue;
       assert.equal(target.right - target.left, 44, `${id}'s touch width`);
@@ -626,7 +652,7 @@ describe.each(LAYOUTS)("row columns: $name", ({ phone, grouped, folder, names, i
   }, 30_000);
 
   it("draws parents at once, without a globe, while the main machine is unknown", async () => {
-    const loaded = await measure({ phone, grouped });
+    const loaded = await defaultMeasured();
     // Beside the folders, a loose family with children is `shelf` or `shared`.
     const waits = (id: string) => grouped && /^(pinned-loose|settled)-(?!far$)/.test(id);
     for (const machine of ["held", "fails"] as const) {

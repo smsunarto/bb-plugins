@@ -9,7 +9,7 @@ import type {
   PluginCommandContext,
   PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
-import { afterEach, describe, expect, it, vi, onTestFinished } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, it, vi, onTestFinished } from "vite-plus/test";
 import { stubMatchMedia } from "../../../test-setup";
 import { isDraftEmpty } from "../../core/draft";
 import { copyPromptLink } from "./copy";
@@ -161,6 +161,11 @@ function makeComposer(options?: {
   return { composer, focus, submit, setSelection, replace };
 }
 
+let loadedApp: Awaited<ReturnType<typeof loadPluginApp>>;
+beforeAll(async () => {
+  loadedApp = await loadPluginApp(() => import("../app"));
+});
+
 afterEach(() => {
   cleanup();
   localStorage.clear();
@@ -175,7 +180,7 @@ afterEach(() => {
 
 describe("Safe Prompt Links", () => {
   it("copies plain and repo+model prompt links via command palette without permissionMode", async () => {
-    const app = await loadPluginApp(() => import("../app"));
+    const app = loadedApp;
     const copyPlain = app.commands.find((c) => c.id === "copy-prompt-link")!;
     const copyWithContext = app.commands.find((c) => c.id === "copy-prompt-link-with-context")!;
     expect(copyPlain.title).toBe("Copy prompt link");
@@ -220,7 +225,7 @@ describe("Safe Prompt Links", () => {
   });
 
   it("strips hidden Unicode characters, cleans URL via replaceState, displays warning banner, and never auto-sends or escalates permissionMode", async () => {
-    const app = await loadPluginApp(() => import("../app"));
+    const app = loadedApp;
     const overlaySlot = app.appOverlays.find((s) => s.id === "prompt-links")!;
     const mounted = renderSlot(overlaySlot, {});
     onTestFinished(() => mounted.unmount());
@@ -263,7 +268,7 @@ describe("Safe Prompt Links", () => {
   });
 
   it("falls back gracefully with a notice when provider or repo is not configured", async () => {
-    const app = await loadPluginApp(() => import("../app"));
+    const app = loadedApp;
     const overlaySlot = app.appOverlays.find((s) => s.id === "prompt-links")!;
     const mounted = renderSlot(overlaySlot, {});
     onTestFinished(() => mounted.unmount());
@@ -301,7 +306,7 @@ describe("Safe Prompt Links", () => {
   });
 
   it("confirms before overwriting an existing draft in a targeted thread and can stash current first", async () => {
-    const app = await loadPluginApp(() => import("../app"));
+    const app = loadedApp;
     const overlaySlot = app.appOverlays.find((s) => s.id === "prompt-links")!;
     const mounted = renderSlot(overlaySlot, {});
     onTestFinished(() => mounted.unmount());
@@ -347,7 +352,7 @@ describe("Safe Prompt Links", () => {
   });
 
   it("handles hashchange dynamically after mount and disposes cleanly", async () => {
-    const app = await loadPluginApp(() => import("../app"));
+    const app = loadedApp;
     const overlaySlot = app.appOverlays.find((s) => s.id === "prompt-links")!;
     const mounted = renderSlot(overlaySlot, {});
     onTestFinished(() => mounted.unmount());
@@ -416,7 +421,7 @@ async function openLink(path: string, params: string) {
     popups.push(opening);
     if (doesPopupOpen) linkIn(opening).onShown();
   });
-  const app = await loadPluginApp(() => import("../app"));
+  const app = loadedApp;
   const overlay = app.appOverlays.find(({ id }) => id === "prompt-links")!;
   shared.promptLinks.addLink(
     parsePromptLinkUrl(`${window.location.origin}${path}#bb-prompt?${params}`)!,
@@ -433,7 +438,7 @@ const change = (
     composersRef.current = [...composers];
     providersStateRef.current = { ...providersStateRef.current, status };
     composersRef.redraw();
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await new Promise((resolve) => setTimeout(resolve, 10));
   });
 function showComposePage() {
   const page = document.createElement("div");
@@ -786,7 +791,7 @@ describe("copying a prompt link with its repo and model", () => {
     const { composer } = makeComposer({ text: "Fix it", ...options });
     const ctx = { composer, sdk: { projects: { get: projectsGet } } };
     await copyPromptLink(ctx as unknown as PluginCommandContext, { includeContext: true });
-    const app = await loadPluginApp(() => import("../app"));
+    const app = loadedApp;
     const mounted = renderSlot(
       app.appOverlays.find(({ id }) => id === "prompt-links")!,
       {},

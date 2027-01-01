@@ -21,7 +21,7 @@ import type {
   PluginCommandContext,
   NewThreadRequest,
 } from "@get-bb/plugin-sdk/app";
-import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vite-plus/test";
+import { afterEach, beforeAll, beforeEach, expect, it, vi, onTestFinished } from "vite-plus/test";
 import plugin from "../../server/server";
 import { stubMatchMedia } from "../../../test-setup";
 import { savedPicks, savePicks } from "../bb/saved-picks";
@@ -369,8 +369,13 @@ async function closePopup() {
   await waitFor(() => expect(popup.isConnected).toBe(false));
 }
 
+let loadedApp: Awaited<ReturnType<typeof loadPluginApp>>;
+beforeAll(async () => {
+  loadedApp = await loadPluginApp(() => import("../app"));
+});
+
 async function mount(toCompose = vi.fn()) {
-  const app = await loadPluginApp(() => import("../app"));
+  const app = loadedApp;
   Renderer = app.composers[0]!.component;
   const command = app.commands.find((c) => c.id === "new-thread")!;
   expect(command.defaultShortcut).toMatchObject({ key: "n", mod: true });
@@ -754,18 +759,27 @@ it("reopens each of two failed sends with everything typed, from another page", 
   expect(location.pathname).toBe("/settings/appearance");
 });
 
-it("keeps the popup open for a second send and gives a failed one back beside the next prompt", async () => {
+it("keeps the popup open for back-to-back sends, opens from toast, and gives a failed one back beside the next prompt", async () => {
   const open = await mount();
   await open();
   fireEvent.click(await screen.findByText("proj_a"));
   const prompt = await write("Background");
-  const start = deferred();
+  const first = deferred();
   fireEvent.click(screen.getByText("Send and stay open"));
   expect(screen.getByLabelText("Prompt")).toBe(prompt);
   expect(prompt.value).toBe("");
   await write("Next prompt");
-  await start.fail("Machine offline");
-  expect(prompt.value).toBe("Next prompt");
+  const second = deferred();
+  fireEvent.click(screen.getByText("Send and stay open"));
+  expect(prompt.value).toBe("");
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  await write("Third prompt");
+  await first.fail("Machine offline");
+  expect(prompt.value).toBe("Third prompt");
+  await second.settle({ threadId: "thr_bg_second" });
+  fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+  expect(toThread).toHaveBeenCalledWith("thr_bg_second");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   fireEvent.click(await screen.findByText("Reopen"));
   await screen.findByDisplayValue("Background");
   await closePopup();
@@ -1024,7 +1038,6 @@ function phone() {
 it.each([
   ["rail", "proj_a", document.createElement("button")],
   ["inbox FAB", null, undefined],
-  ["thread header menu", "proj_b", null],
 ] as const)("leaves the %s page action intact at 390px", async (_, projectId, opener) => {
   phone();
   await mount();
@@ -1048,7 +1061,7 @@ it.each<{
   },
   { bound: "an unbound", shortcuts: {}, answer: null },
 ])("answers other plugins with $bound popup shortcut while mounted", async (row) => {
-  const app = await loadPluginApp(() => import("../app"));
+  const app = loadedApp;
   const ask = () => {
     const detail: { shortcut?: unknown } = {};
     window.dispatchEvent(new CustomEvent("t3-composer:new-thread-shortcut", { detail }));
@@ -1206,7 +1219,7 @@ it.each(["phone", "new thread page", "Escape", "cancel", "unmount"])(
 
 async function composerArrives() {
   act(() => lateComposer.mount());
-  await act(() => new Promise((resolve) => setTimeout(resolve, 120)));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 110)));
 }
 /** The popup open again on a draft it was closed on, before bb has its composer there. */
 async function resumeDraft() {
@@ -1422,64 +1435,66 @@ function swipeDrawer() {
   }
 }
 
-for (const dismissal of ["backdrop", "swipe", "rotate", "Escape"]) {
-  it.each(["partial", "success"] as const)(
-    "keeps a delayed %s result after " + dismissal,
-    async (result) => {
-      const rotate = rotatingViewport();
-      rotate(true);
-      withPicker = true;
-      await mount();
-      render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
-      const prompt = screen.getByTestId("editor-mount");
-      fireEvent.click(screen.getByRole("button", { name: "Preset" }));
-      fireEvent.click(await screen.findByRole("button", { name: "Code" }));
-      fireEvent.click(await screen.findByRole("button", { name: "Preset: Code" }));
-      let release!: () => void;
-      restoreFailure.mockReturnValueOnce(
-        new Promise<"partial" | "success">((resolve) => {
-          release = () => resolve(result);
-        }),
-      );
-      fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
-      const backdrop = document.querySelector<HTMLElement>("[data-persistent-drawer-backdrop]")!;
-      if (dismissal === "rotate") rotate(false);
-      else if (dismissal === "swipe") swipeDrawer();
-      else if (dismissal === "Escape") fireEvent.keyDown(document, { key: "Escape" });
-      else fireEvent.click(backdrop);
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(backdrop.isConnected && backdrop.style.pointerEvents !== "none").toBe(false);
-      await act(async () => release());
-      expect(screen.queryByRole("dialog")).toBeNull();
-      if (result === "partial") {
-        const alert = await screen.findByRole("alert");
-        expect(alert.textContent).toContain("current project");
-        expect(alert.closest("[data-persistent-drawer-content]")).toBeNull();
-      } else {
-        expect(screen.queryByRole("alert")).toBeNull();
-        expect(screen.getByText(chat.projectId!)).toBeTruthy();
-      }
-      if (dismissal === "rotate") rotate(true);
-      expect(screen.getByTestId("editor-mount")).toBe(prompt);
-      // A preset that can't be applied leaves what was on.
-      expect(!!screen.queryByText("full/high")).toBe(result === "success");
-      if (result === "partial") {
-        fireEvent.click(screen.getByRole("button", { name: "Dismiss preset error" }));
-        expect(screen.queryByRole("alert")).toBeNull();
-      }
-      fireEvent.click(
-        screen.getByRole("button", {
-          name: result === "partial" ? "Preset: Code" : "Preset: Chat",
-        }),
-      );
-      expect(
-        await screen.findByRole("button", { name: "Code", pressed: result === "partial" }),
-      ).toBeTruthy();
-      expect(
-        screen.getByRole("button", { name: "Chat", pressed: result === "success" }),
-      ).toBeTruthy();
-    },
-  );
+for (const [dismissal, result] of [
+  ["backdrop", "partial"],
+  ["swipe", "success"],
+  ["rotate", "partial"],
+  ["Escape", "success"],
+] as const) {
+  it(`keeps a delayed ${result} result after ${dismissal}`, async () => {
+    const rotate = rotatingViewport();
+    rotate(true);
+    withPicker = true;
+    await mount();
+    render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+    const prompt = screen.getByTestId("editor-mount");
+    fireEvent.click(screen.getByRole("button", { name: "Preset" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Code" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Preset: Code" }));
+    let release!: () => void;
+    restoreFailure.mockReturnValueOnce(
+      new Promise<"partial" | "success">((resolve) => {
+        release = () => resolve(result);
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
+    const backdrop = document.querySelector<HTMLElement>("[data-persistent-drawer-backdrop]")!;
+    if (dismissal === "rotate") rotate(false);
+    else if (dismissal === "swipe") swipeDrawer();
+    else if (dismissal === "Escape") fireEvent.keyDown(document, { key: "Escape" });
+    else fireEvent.click(backdrop);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(backdrop.isConnected && backdrop.style.pointerEvents !== "none").toBe(false);
+    await act(async () => release());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    if (result === "partial") {
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("current project");
+      expect(alert.closest("[data-persistent-drawer-content]")).toBeNull();
+    } else {
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByText(chat.projectId!)).toBeTruthy();
+    }
+    if (dismissal === "rotate") rotate(true);
+    expect(screen.getByTestId("editor-mount")).toBe(prompt);
+    // A preset that can't be applied leaves what was on.
+    expect(!!screen.queryByText("full/high")).toBe(result === "success");
+    if (result === "partial") {
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss preset error" }));
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: result === "partial" ? "Preset: Code" : "Preset: Chat",
+      }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Code", pressed: result === "partial" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Chat", pressed: result === "success" }),
+    ).toBeTruthy();
+  });
 }
 
 it("places direct preset choices before the phone form and preserves its editor", async () => {

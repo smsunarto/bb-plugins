@@ -24,7 +24,10 @@ beforeAll(() => {
     },
   );
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 const report = reportOf([
   {
@@ -85,15 +88,16 @@ it("claims nothing before the first answer", async () => {
 });
 
 it("shimmers through the first count, saying how far it is, then shows the numbers", async () => {
+  vi.useFakeTimers();
   const answers = [done({ report: null, scan: { done: 412, total: 988 } }), done()];
   const { container, counted } = await mount(async () => answers.shift());
-  await waitFor(() =>
-    expect(container.textContent).toContain("Counting replies: 412 of 988 threads"),
-  );
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(container.textContent).toContain("Counting replies: 412 of 988 threads");
   expect(container.querySelector(".animate-pulse")).not.toBeNull();
   expect(rows(container)).toEqual([]);
   await counted();
-  await waitFor(() => expect(rows(container)[0]).toBe("Card: 4 blocks, 5 calls, 1 thread"));
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(rows(container)[0]).toBe("Card: 4 blocks, 5 calls, 1 thread");
   expect(container.querySelector(".animate-pulse")).toBeNull();
 });
 
@@ -246,18 +250,21 @@ it("asks again on reconnect when its first request failed while disconnected", a
 });
 
 it("gives its status line one height, loading or loaded, and an ellipsis", async () => {
+  vi.useFakeTimers();
   const answers = [done({ report: null, scan: { done: 412, total: 988 } }), done()];
   const { container, counted } = await mount(async () => answers.shift());
   const line = (text: string) =>
     [...container.querySelectorAll<HTMLElement>("[title]")].find((node) => node.title === text)!;
-  await waitFor(() => expect(line("Counting replies: 412 of 988 threads")).toBeDefined());
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(line("Counting replies: 412 of 988 threads")).toBeDefined();
   const loading = line("Counting replies: 412 of 988 threads");
   const row = loading.parentElement!.className;
   // `text-overflow` does nothing on a flex container.
   expect(loading.classList).toContain("truncate");
   expect(loading.classList).not.toContain("flex");
   await counted();
-  await waitFor(() => expect(line("Counted in 2 threads.")).toBeDefined());
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(line("Counted in 2 threads.")).toBeDefined();
   expect(line("Counted in 2 threads.").parentElement!.className).toBe(row);
   // As high as the button that comes and goes in it.
   for (const size of button(container, "Count again").className.match(/\S+:min-h-11/g)!)
