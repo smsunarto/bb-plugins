@@ -59,6 +59,18 @@ interface Stored {
   joined: ReadonlySet<string>;
 }
 
+// workaround:devin-external-sessions
+// The same relationship must hold before and after the first catalog read.
+function compatibilityParent(id: string) {
+  return id === "devin-cloud" ? "devin" : undefined;
+}
+
+function withPickerParent(provider: CatalogProvider): CatalogProvider {
+  if (provider.pickerParentId) return provider;
+  const parent = compatibilityParent(provider.id);
+  return parent ? { ...provider, pickerParentId: parent } : provider;
+}
+
 /** The providers every machine this window has read offers. */
 export class MachineOffers {
   /** Insertion order is recency: `store` moves a record to the end. */
@@ -112,7 +124,7 @@ export class MachineOffers {
       if (provider) return provider.pickerParentId;
     }
     // The popup reads saved preferences synchronously, even on a cold start with no catalog.
-    return providerId === "devin-cloud" ? "devin" : undefined;
+    return compatibilityParent(providerId);
   }
 
   /**
@@ -163,8 +175,9 @@ export class MachineOffers {
     routing: CatalogRouting,
     providerId: string,
     turn: ReadTurn,
-    listed: readonly CatalogProvider[],
+    rawListed: readonly CatalogProvider[],
   ): Stored {
+    const listed = rawListed.map(withPickerParent);
     const route = routingKey(routing);
     const record = this.#records.get(route) ?? newRecord(routing);
     this.#records.delete(route);

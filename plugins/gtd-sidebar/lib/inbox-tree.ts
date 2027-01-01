@@ -22,6 +22,7 @@ export type InboxShelf =
 
 /** The plugin id bb stamps on threads SlopCop dispatches for its GitHub rules. */
 const SLOPCOP_PLUGIN_ID = "slopcop";
+const GAME_STUDIO_PLUGIN_ID = "game-studio";
 const NO_CAPTAINS: ReadonlySet<string> = new Set();
 const NO_AUTOMATIONS: ReadonlySet<string> = new Set();
 const NO_MARKS: BlockedTimes = new Map();
@@ -315,25 +316,22 @@ function aggregateFamilies(roots: readonly InboxThreadNode[]): void {
 }
 
 /**
- * The shelf a family started by SlopCop, or put on Automation by the user,
- * keeps to while nobody has to act on it; null for the user's own work. Pass
- * the family's root.
+ * Game Studio workers share Automation with threads the user shelved there.
+ * SlopCop has its own shelf. Only the family's root decides.
  */
 export function unattendedShelf(
   root: Pick<PluginSidebarThread, "id" | "originPluginId">,
   automationIds: ReadonlySet<string>,
 ): "automation" | "slopcop" | null {
-  if (automationIds.has(root.id)) return "automation";
+  if (automationIds.has(root.id) || root.originPluginId === GAME_STUDIO_PLUGIN_ID)
+    return "automation";
   return root.originPluginId === SLOPCOP_PLUGIN_ID ? "slopcop" : null;
 }
 
 /**
- * SlopCop's automated reviews and triages share one shelf, and the threads the
- * user shelved on Automation share another, apart from the user's own work,
- * whether they run or rest. Only the family's root decides: a SlopCop thread
- * nested under the user's work still counts toward that family like any
- * child. A raised hand stays in Next Action and a blocked mark in Blocked,
- * where a folded shelf cannot hide it.
+ * Unattended families keep their shelf whether they run or rest. A raised hand
+ * stays in Next Action and a blocked mark in Blocked, where a folded shelf
+ * cannot hide it.
  */
 function rootShelf(node: InboxThreadNode, automationIds: ReadonlySet<string>): InboxShelf {
   const shelf = unattendedShelf(node.thread, automationIds);

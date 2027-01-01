@@ -10,7 +10,7 @@ interface ArchiveOwner {
   detail(id: string): Promise<Details>;
   write(id: string, archived: boolean): Promise<Details>;
   verify(ref: Identity): Promise<Binding>;
-  project(row: Binding, archived: boolean): void;
+  project(row: Binding, archived: boolean): Promise<void>;
   refresh(): void;
   notify(): void;
 }
@@ -87,9 +87,17 @@ export class Archives {
     return row;
   }
   private reflect(action: Archive, override?: boolean) {
-    for (const id of [action.root, ...action.children]) {
-      const row = this.owner.store.get(id);
-      if (row?.access === "eligible") this.owner.project(row, override ?? row.archived);
+    return this.reflectRows([action.root, ...action.children], override);
+  }
+  private async reflectRows(ids: string[], override?: boolean) {
+    for (let offset = 0; offset < ids.length; offset += 4) {
+      this.guard();
+      await Promise.all(
+        ids.slice(offset, offset + 4).map(async (id) => {
+          const row = this.owner.store.get(id);
+          if (row?.access === "eligible") await this.owner.project(row, override ?? row.archived);
+        }),
+      );
     }
   }
   private async tree(root: string) {
@@ -164,10 +172,10 @@ export class Archives {
       this.save(action);
       for (const old of childOperations) this.remove(old);
       try {
-        this.reflect(action, true);
+        await this.reflect(action, true);
       } catch (error) {
         this.remove(action);
-        this.reflect(action);
+        await this.reflect(action);
         throw error;
       }
       return this.receipt(action);
@@ -179,7 +187,7 @@ export class Archives {
     if (!action || action.phase !== "waiting" || action.deadline <= Date.now())
       throw new CloudError("This Undo expired. Reopen the session separately.");
     this.remove(action);
-    this.reflect(action);
+    return this.reflect(action);
   }
   dismiss(operation: string) {
     const a = this.read(operation);
@@ -189,8 +197,7 @@ export class Archives {
     this.safeRow(ref);
     const action = this.roots().find((a) => covers(a, ref.providerThreadId));
     if (action) {
-      this.undo(action.id);
-      return Promise.resolve();
+      return this.undo(action.id);
     }
     return this.sequence(async () => {
       const row = await this.owner.verify(ref);
@@ -206,44 +213,47 @@ export class Archives {
         updatedAt: Math.max(result.updated_at, latest.updatedAt),
       };
       this.owner.store.save(updated);
-      this.owner.project(updated, false);
+      await this.owner.project(updated, false);
       this.owner.refresh();
     });
   }
   // A remote archive supersedes a countdown. Loss of assignment never writes to Devin.
   reconcile(row: Binding, previous?: Binding) {
+    const refresh = new Set<string>();
     for (const action of this.owner.store.archives()) {
       if (!covers(action, row.id)) continue;
-      if (row.access !== "eligible") {
-        this.remove(action);
-        this.reflect(action);
-      } else if (row.id === action.root && row.archived) {
-        const changed = !previous?.remoteArchived || previous.archivedAt !== row.archivedAt;
-        if (
-          (action.phase === "waiting" && changed) ||
-          (row.lifecycle === "suspended" && !pending(action))
-        ) {
-          this.remove(action);
-          this.reflect(action);
-        }
-      }
+      const changed = !previous?.remoteArchived || previous.archivedAt !== row.archivedAt;
+      const superseded =
+        row.id === action.root &&
+        row.archived &&
+        ((action.phase === "waiting" && changed) ||
+          (row.lifecycle === "suspended" && !pending(action)));
+      if (row.access === "eligible" && !superseded) continue;
+      this.remove(action);
+      refresh.add(action.root);
+      for (const child of action.children) refresh.add(child);
     }
+    return this.reflectRows([...refresh]);
   }
-  private confirm(action: Archive, details: Details) {
+  private async confirm(action: Archive, details: Details) {
     this.guard();
     if (!this.read(action.id)) return;
-    const confirmed: Binding[] = [];
+    const root = this.owner.store.get(action.root);
+    if (
+      root?.access === "eligible" &&
+      root.updatedAt > details.updated_at + 999 &&
+      !root.remoteArchived
+    ) {
+      await this.fail(
+        action,
+        "conflict",
+        "Devin received newer activity. Review the session before settling again.",
+      );
+      return;
+    }
     for (const id of [action.root, ...action.children]) {
       const row = this.owner.store.get(id);
       if (row?.access !== "eligible") continue;
-      if (id === action.root && row.updatedAt > details.updated_at + 999 && !row.remoteArchived) {
-        this.fail(
-          action,
-          "conflict",
-          "Devin received newer activity. Review the session before settling again.",
-        );
-        return;
-      }
       const next = {
         ...row,
         archived: true,
@@ -252,20 +262,19 @@ export class Archives {
         updatedAt: Math.max(row.updatedAt, id === action.root ? details.updated_at : 0),
       };
       this.owner.store.save(next);
-      confirmed.push(next);
     }
     this.remove(action);
     this.owner.refresh();
-    for (const row of confirmed) this.owner.project(row, true);
+    await this.reflect(action, true);
   }
-  private fail(action: Archive, phase: "conflict" | "failed", error: string) {
+  private async fail(action: Archive, phase: "conflict" | "failed", error: string) {
     this.save({ ...action, phase, error });
-    this.reflect(action);
+    await this.reflect(action);
   }
-  private checkLater(action: Archive) {
+  private async checkLater(action: Archive) {
     const checks = action.checks ?? 0;
     if (checks >= 8) {
-      this.fail(
+      await this.fail(
         action,
         "failed",
         "Devin hasn’t confirmed sleep. Check the session before trying again.",
@@ -286,10 +295,10 @@ export class Archives {
         return child && sleeping(child);
       })
     )
-      this.confirm(action, status);
-    else if (status.is_archived || (action.checks ?? 0) < 3) this.checkLater(action);
+      await this.confirm(action, status);
+    else if (status.is_archived || (action.checks ?? 0) < 3) await this.checkLater(action);
     else
-      this.fail(
+      await this.fail(
         action,
         "failed",
         "The archive wasn’t confirmed. Review the session before trying again.",
@@ -299,11 +308,11 @@ export class Archives {
     const { detail, children, awake } = await this.tree(action.root);
     if (!this.read(action.id)) return false;
     if (sleeping(detail)) {
-      this.checkLater(action);
+      await this.checkLater(action);
       return false;
     }
     if (detail.is_archived && !row.remoteArchived) {
-      this.checkLater(action);
+      await this.checkLater(action);
       return false;
     }
     const latest = await this.owner.verify(identity(row));
@@ -317,7 +326,7 @@ export class Archives {
       latest.lastTurn !== action.turn ||
       (running(latest) && !action.active)
     ) {
-      this.fail(
+      await this.fail(
         action,
         "conflict",
         "This session or its children changed. Review the current work and settle again.",
@@ -331,7 +340,7 @@ export class Archives {
     const row = this.owner.store.get(action.root);
     if (!row || row.access !== "eligible") {
       this.remove(action);
-      this.reflect(action);
+      await this.reflect(action);
       return;
     }
     let attempted = action.phase !== "waiting";
@@ -344,19 +353,19 @@ export class Archives {
       attempted = true;
       const result = await this.owner.write(row.id, true);
       if (!this.read(action.id)) return;
-      if (sleeping(result) && !action.children.length) this.confirm(action, result);
+      if (sleeping(result) && !action.children.length) await this.confirm(action, result);
       else if (sleeping(result)) await this.recover(action);
-      else this.checkLater(action);
+      else await this.checkLater(action);
     } catch (error) {
       if (this.stopped || !this.read(action.id)) return;
       if (
         attempted &&
         !(error instanceof CloudError && error.code && error.code >= 400 && error.code < 500)
       ) {
-        this.checkLater(action);
+        await this.checkLater(action);
         return;
       }
-      this.fail(
+      await this.fail(
         action,
         "failed",
         "Devin couldn’t confirm the archive. Check access and try again.",

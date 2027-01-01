@@ -124,6 +124,31 @@ describe("auto-settle row rule", () => {
     );
   });
 
+  it("skips quiet Game Studio families for Next Action but selects a pending interaction", () => {
+    const context = {
+      now: NOW,
+      snoozeByThreadId: new Map(),
+      automationIds: new Set<string>(),
+      blockedIds: new Set<string>(),
+      waitingIds: new Set<string>(),
+    };
+    const canvas = makeSweepThread("canvas", { originPluginId: "game-studio" });
+    const child = makeSweepThread("child", { parentThreadId: canvas.id });
+    assert.equal(selectNextActionThread([canvas, child], context), null);
+    assert.equal(
+      selectNextActionThread([{ ...canvas, hasPendingInteraction: true }, child], context),
+      "canvas",
+    );
+    assert.equal(
+      selectNextActionThread([canvas, { ...child, hasPendingInteraction: true }], context),
+      "child",
+    );
+    assert.equal(
+      selectNextActionThread([canvas, { ...child, originKind: "fork" }], context),
+      "child",
+    );
+  });
+
   it("passes over a blocked thread for Next Action, unless it asks the user something", () => {
     const context = {
       now: 3000,

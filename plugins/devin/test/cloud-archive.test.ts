@@ -37,7 +37,7 @@ test("a ten-second Settle survives restart and Undo from another client restores
   expect((await f.sync.archives.settle(child)).operationId).toBe(op.operationId);
   await f.restart();
   expect(f.sync.archives.notices()[0]).toMatchObject(op);
-  f.sync.archives.undo(op.operationId);
+  await f.sync.archives.undo(op.operationId);
   expect(f.get(root.threadId).archived).toBe(false);
   expect(f.get(child.threadId).archived).toBe(false);
   expect(f.get(old.threadId).archived).toBe(true);

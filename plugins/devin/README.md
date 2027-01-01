@@ -2,10 +2,10 @@
 
 **Run [Devin](https://devin.ai/cli) in a bb thread, locally or on a Devin Cloud VM.**
 
-Choose **Devin** once in the provider picker. Local threads run the signed-in
-CLI on the checkout machine. On a personal bb with external session support,
-**Cloud** uses the bb server’s connection to Devin. Cloud work stays available
-on a phone or desktop when the checkout machine is offline.
+Choose **Devin** for the signed-in CLI on your checkout machine. Connect
+**Devin Cloud** on a personal bb to bring in sessions you started elsewhere.
+Your phone and desktop use the same connection on the bb server, even when
+the checkout machine is offline.
 
 ## Install
 
@@ -19,22 +19,27 @@ run `devin auth login` on each machine you want to use.
 
 ## Connect Devin Cloud
 
-1. On a single-owner bb, open **Settings → Devin**. The server holds one
-   connection. Use a [personal access token](https://docs.devin.ai/api-reference/personal-access-tokens)
-   from **Devin API → PATs** in the workspace you want to sync. A token has
-   your account permissions. Use only the secret setting to supply it.
-2. If the suggested workspace is wrong or absent, enter the workspace’s
+1. On a single-owner bb, open **Settings → Devin**. On bb 0.52.1, choose
+   **Cloud import project** before connecting. To group imports together,
+   create a project named **Devin Cloud** using an empty folder. Leaving
+   the selection blank uses Personal. A new connection on a bb with native
+   support creates a private **Devin Cloud** project automatically.
+2. Create a [personal access token](https://docs.devin.ai/api-reference/personal-access-tokens)
+   under **Devin API → PATs**. Enter it only in **Devin personal access token**.
+   It carries your account permissions. The server holds one connection.
+   If the suggested workspace is wrong or absent, enter the workspace’s
    `org-` identifier. The server verifies your identity and workspace. It
    refuses to merge data from a different account or workspace.
 3. Run `bb devin status` to check connectivity and pending operations.
    Use `bb devin sync` to retry or reconcile the whole workspace. If the
-   import project is missing, restore the same private project before retrying.
+   import project is missing, restore the same project before retrying.
 
 The server discovers sessions you started, sessions assigned to you and
 runs of automations you own. It needs session view and management permissions
 and permission to view automations. The optional **Limit sync to sessions**
 setting takes comma-separated `devin-` IDs on a fresh test connection.
-It also disables new Cloud jobs.
+It disables new Cloud jobs. Changing or clearing this list pauses sync until
+you restore the original selection.
 
 ## Work with a session
 
@@ -43,15 +48,14 @@ It also disables new Cloud jobs.
   Each draft has its own switch. The new thread stays in that project. If
   the project has a Git remote, bb checks the repository against Devin’s
   choices before sending. With no remote, Devin uses its workspace defaults.
-- **Start elsewhere.** New and historical jobs arrive in the private
-  **Devin Cloud** project. Opening a thread or searching history sends
+- **Start elsewhere.** New and historical jobs arrive in your import
+  project. Opening a thread or searching history sends
   no prompt. The plugin uses [ACP v2](https://docs.devin.ai/api-reference/acp)
   for live work and REST v3 to reconcile messages, access and archives.
   Devin labels the live interface unstable.
 - **Reply or steer.** Send text in the native composer. Follow live tools,
   answer questions and review permissions in the timeline. A blocked job
-  may just need a normal reply. When a decision is answered elsewhere,
-  bb withdraws it. Check the original in Devin before clearing a delivery
+  may just need a normal reply. Check the original in Devin before clearing a delivery
   warning or retrying a message.
 - **Stop.** Interrupt the foreground run. Background tasks can continue.
   The thread keeps the same session ID. Start a new thread if you need
@@ -69,9 +73,27 @@ Reassignment away from you pauses sync and keeps previously authorized
 history in Settled if you can still view the job. Losing access removes that
 history from bb.
 
+## Compatibility on bb 0.52.1
+
+`bb devin status` reports `compat` for a connected plugin on 0.52.1.
+T3 Composer groups the Cloud switch under Devin. The standard bb picker
+also lists **Devin Cloud** separately. The server acknowledges a hidden
+setup message locally when it links a session. This sends no prompt to
+Devin. It reads sleeping sessions without resuming them.
+
+- bb records historical turns at import time. The plugin preserves message
+  order, marks the initial import read and skips previously imported IDs.
+  History can trigger ordinary bb turn notifications. Imported action
+  directives display as text and code fences can lose highlighting.
+- An approval answered in Devin can remain visible until the turn ends.
+  The plugin ignores late answers. Use a new thread for a fresh context.
+- When bb adds native support, status switches to `native`. The import
+  project and existing threads stay in place. New jobs use the native
+  session API. Existing links continue to use the compatibility adapter.
+
 ## Local and legacy CLI behavior
 
-On older bb releases without external session support, Cloud still runs
+Without a server connection on older bb releases, Cloud still runs
 `devin acp --cloud` through the checkout machine. Its one-shot switch expires
 after ten minutes. Existing CLI Cloud threads retain their original target.
 The following model and mode settings apply to CLI threads.

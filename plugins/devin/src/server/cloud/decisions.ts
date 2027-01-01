@@ -183,7 +183,7 @@ function formDecision(params: Notification["params"]): Decision | null {
       values?.map((v) => ({ value: v, label: v }));
     return {
       id,
-      prompt: [message, p.title ?? id, p.description].filter(Boolean).join("\n"),
+      prompt: [...new Set([message, p.title ?? id, p.description].filter(Boolean))].join("\n"),
       required: required.has(id),
       multiSelect: p.type === "array",
       allowFreeText: !options,

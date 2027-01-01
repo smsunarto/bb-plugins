@@ -521,6 +521,26 @@ describe("inbox families", () => {
     );
   });
 
+  it("keeps Game Studio workers on Automation until the family needs input", () => {
+    const studio = { originPluginId: "game-studio" };
+    const tree = buildInboxTree(
+      [
+        thread({ ...studio, id: "idle" }),
+        thread({ ...studio, id: "running", indicator: "runtime" }),
+        thread({ ...studio, id: "asking", hasPendingInteraction: true }),
+        thread({ ...studio, id: "parent", indicator: "runtime" }),
+        thread({ id: "child", parentThreadId: "parent", hasPendingInteraction: true }),
+      ],
+      active,
+    );
+    assert.deepEqual(Object.fromEntries(tree.map((node) => [node.thread.id, node.shelf])), {
+      idle: "automation",
+      running: "automation",
+      asking: "nextAction",
+      parent: "nextAction",
+    });
+  });
+
   it("leaves a SlopCop thread that needs the user in Next Action", () => {
     const tree = buildInboxTree(
       [

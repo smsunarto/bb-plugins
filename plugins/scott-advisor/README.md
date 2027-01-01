@@ -2,7 +2,9 @@
 
 Gives agents an `advisor` tool, modelled on the one built into Claude Code. A second model reads the agent's thread and answers with advice or `Approved`.
 
-The agent asks before choosing an approach to substantial work and when it gets stuck. For longer tasks, it saves the result locally and asks for a closing review before handoff or publication. Reviews carry across messages and restarts. The agent verifies routine corrections and successful releases directly. It asks again if the work, evidence or risk changes enough to affect the decision.
+For substantive work, the agent saves the result locally and asks for a closing review before handoff and, when feasible, before publication. It asks early when the scope is unclear, a design choice has lasting consequences, constraints are tight or an action is hard to undo. It also asks when stuck or when new evidence changes the decision.
+
+Reviews carry across messages and restarts. The agent verifies routine corrections and successful releases directly.
 
 - **The advisor is a bb thread:** a hidden child of the agent's thread, started in its checkout and with its permission mode. It reads the transcript with `bb thread log`, and may read code and run checks.
 - **It is told not to edit.** That is an instruction, not a lock: with full access it could.
@@ -42,7 +44,7 @@ Settings → Advisor lists every agent with its advisor's model and a switch. Cl
 
 `instructions/` holds all text that agents read, and Agent Instructions → Plugin prompts edits it. The tool's description, its thread instructions and the advisor's instructions are adapted from Claude Code's advisor. What differs:
 
-- **For the agent:** a separate thread reads its transcript, instead of the transcript being sent along. The call may end the turn, so it is told to wait for the advice. A question for the advisor goes in a message before the call, since the advisor sees nothing the transcript leaves out. The advice reaches it as a message, so it is told that neither advice nor `Approved` is your permission for anything. It skips the advisor for errands, since a review here takes a minute or more.
+- **For the agent:** a separate thread reads its transcript, instead of the transcript being sent along. The call may end the turn, so it is told to wait for the advice. A question for the advisor goes in a message before the call, since the advisor sees nothing the transcript leaves out. The advice reaches it as a message, so it is told that neither advice nor `Approved` is your permission for anything. It skips opening reviews for straightforward work and skips reviews entirely for routine errands.
 - **For the advisor:** how to read the transcript and find what its log leaves out, that it may run checks but must not edit, that the project's rules come before its own caution, that its earlier advice is in its own thread, and to reply `Approved` when nothing needs to change.
 
 Before you change the advisor's instructions, [run its benchmark](../../scripts/advisor-eval/README.md).
