@@ -1,41 +1,27 @@
 {
   "compilerOptions": {
     "strict": true,
-    "target": "ES2022",
+    "target": "ES2023",
     "module": "ESNext",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
     "lib": [
-      "ES2022",
+      "ES2023",
       "DOM",
       "DOM.Iterable"
     ],
-    "types": ["node"],
-    "paths": {
-      "@/*": [
-        "./*"
-      ]
-    },
+    "types": [
+      "node"
+    ],
     "noEmit": true,
     "skipLibCheck": false
   },
   "include": [
-    "server.ts",
-    "host.ts",
-    "data-source.ts",
-    "fallback.ts",
-    "app.tsx",
-    "instructions.ts",
-    "*.test.ts",
-    "test-setup.ts",
+    "src",
     "core",
     "ui",
-    "components",
-    "lib",
-    "hooks",
-    "web",
-    "preview",
-    "project",
-    "test"
+    "test",
+    "scripts/*.ts",
+    "test-setup.ts"
   ]
 }
